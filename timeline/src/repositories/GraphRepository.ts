@@ -6,6 +6,7 @@ import { isoOfAxisTime, storedCalendarSet, toAxisTime } from '@althistory/calend
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
+import { AppError, DataCorruptionError, LocalStorageError } from '@/utils/errors';
 import {
   Graph,
   IGraph,
@@ -96,22 +97,54 @@ export class GraphRepository {
    * Get a graph by ID
    */
   async findById(id: string): Promise<Graph | null> {
+    // `null` means only that there is no metadata file. Anything else that
+    // stops the file being read is raised, not answered as "no such graph":
+    // reporting a graph that exists as missing (404) sends a caller off to
+    // recreate it or drop references to it. One retry covers a read that a
+    // rename on Windows refuses for a moment (EBUSY, EPERM).
     try {
-      const metadata = await this.loadGraphMetadata(id);
+      return await this.readGraph(id);
+    } catch (error) {
+      if (isMissingFile(error)) return null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, METADATA_RETRY_MS));
+    try {
+      return await this.readGraph(id);
+    } catch (error) {
+      if (isMissingFile(error)) return null;
+      if (error instanceof AppError) throw error;
+      throw new LocalStorageError(
+        `Graph '${id}' metadata cannot be read: ${(error as Error).message}`,
+        'read',
+        this.getGraphMetadataPath(id),
+        error as Error
+      );
+    }
+  }
+
+  /** The graph its metadata file describes. A file that does not describe one is `DataCorruptionError`. */
+  private async readGraph(id: string): Promise<Graph> {
+    const metadata = await this.loadGraphMetadata(id);
+    try {
       return new Graph(metadata);
-    } catch {
-      return null;
+    } catch (error) {
+      throw new DataCorruptionError(
+        `Graph metadata does not describe a graph: ${(error as Error).message}`,
+        this.getGraphMetadataPath(id),
+        'invalid',
+        undefined,
+        undefined,
+        error as Error
+      );
     }
   }
 
   /**
    * Whether a graph is known to exist.
    *
-   * `findById` answers `null` both for a graph that does not exist and for one
-   * whose metadata could not be read, and the two mean different things to a
-   * caller: a missing graph is a dangling reference, an unreadable one is a
-   * transient failure. The index says which ids exist, so a caller can tell
-   * them apart.
+   * Read from the index alone, without opening the graph's metadata, so it
+   * answers for a graph whose metadata cannot be read (`findById` raises for
+   * one).
    */
   async exists(id: string): Promise<boolean> {
     const index = await this.loadIndex();
@@ -638,11 +671,17 @@ export class GraphRepository {
     const content = await fs.promises.readFile(metadataPath, 'utf-8');
     try {
       return JSON.parse(content) as IGraph;
-    } catch {
-      // Both callers treat any throw as "metadata unusable" (findById returns
-      // null, findAll skips the graph), so a descriptive error is as good as
-      // the raw SyntaxError and names the file that is malformed.
-      throw new Error(`Graph metadata is not valid JSON: ${metadataPath}`);
+    } catch (error) {
+      // Metadata is written atomically (see `saveGraphMetadata`), so a file
+      // that does not parse was damaged, not caught mid-write.
+      throw new DataCorruptionError(
+        `Graph metadata is not valid JSON: ${metadataPath}`,
+        metadataPath,
+        'unparseable',
+        undefined,
+        undefined,
+        error as Error
+      );
     }
   }
 
@@ -653,7 +692,8 @@ export class GraphRepository {
     
     const metadataPath = this.getGraphMetadataPath(graph.id);
     // As stored: a calendar field a newer rule refuses is kept on disk, not dropped by an unrelated edit.
-    await fs.promises.writeFile(metadataPath, JSON.stringify(graph.toStoredJSON(), null, 2), 'utf-8');
+    // Atomically: a reader that caught the file half written reported the graph missing (#45).
+    await writeFileAtomically(metadataPath, JSON.stringify(graph.toStoredJSON(), null, 2));
   }
 
   /**
@@ -682,30 +722,9 @@ export class GraphRepository {
     }
   }
 
-  /**
-   * Written to a temporary file and renamed into place, so a reader never sees
-   * half an index (which `loadIndex` would read as an empty one).
-   */
+  /** Atomically, so a reader never sees half an index (which `loadIndex` would read as an empty one). */
   private async saveIndex(index: GraphIndex): Promise<void> {
-    const temporary = `${this.graphsIndexPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    try {
-      await fs.promises.writeFile(temporary, JSON.stringify(index, null, 2), 'utf-8');
-      // On Windows a rename onto a file that a scanner or indexer has open
-      // fails for a moment (EPERM, EBUSY, EACCES); it is retried briefly.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await fs.promises.rename(temporary, this.graphsIndexPath);
-          return;
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
-          await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
-        }
-      }
-    } catch (error) {
-      await fs.promises.unlink(temporary).catch(() => undefined);
-      throw error;
-    }
+    await writeFileAtomically(this.graphsIndexPath, JSON.stringify(index, null, 2));
   }
 
 
@@ -730,6 +749,39 @@ export class GraphRepository {
     // A failed change must not block the ones queued after it.
     indexQueues.set(key, run.catch(() => undefined));
     return run;
+  }
+}
+
+/** How long `findById` waits before its one retry of a read that failed. */
+const METADATA_RETRY_MS = 25;
+
+function isMissingFile(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+/**
+ * Write a file so that a reader sees either the old contents or the new, never
+ * part of either: to a temporary file beside it, then renamed into place.
+ */
+async function writeFileAtomically(target: string, content: string): Promise<void> {
+  const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    await fs.promises.writeFile(temporary, content, 'utf-8');
+    // On Windows a rename onto a file that a scanner or indexer has open
+    // fails for a moment (EPERM, EBUSY, EACCES); it is retried briefly.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.promises.rename(temporary, target);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+      }
+    }
+  } catch (error) {
+    await fs.promises.unlink(temporary).catch(() => undefined);
+    throw error;
   }
 }
 

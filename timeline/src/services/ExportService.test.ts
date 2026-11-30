@@ -1502,6 +1502,25 @@ describe('ExportService', () => {
       expect(result.export.data.crossGraphRefs?.[0].embeddedEntityStatus).toBe('unreadable');
     });
 
+    it('should report a referenced graph whose metadata raises on read as unreadable', async () => {
+      // `findById` raises for metadata it cannot parse (#45), rather than answering null.
+      mockGraphRepository.findById.mockImplementation(async (id: string) => {
+        if (id === 'graph_remote') throw new Error('Graph metadata is not valid JSON');
+        return createMockGraph();
+      });
+      mockGraphRepository.checkout.mockResolvedValue(treeWithRef());
+
+      const result = await exportService.exportGraph({
+        graphId: 'graph_123',
+        scope: 'full',
+        includeProvenance: false,
+        embedReferences: true,
+        canReadGraph: () => true,
+      });
+
+      expect(result.export.data.crossGraphRefs?.[0].embeddedEntityStatus).toBe('unreadable');
+    });
+
     it('should decide the status before any repository lookup', async () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.checkout.mockResolvedValue(treeWithRef());
