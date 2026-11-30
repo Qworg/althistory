@@ -284,6 +284,25 @@ describe('GraphRepository Unit Tests', () => {
       expect(result?.name).toBe('Test Graph');
     });
 
+    it('reads again once after a read that failed for a moment', async () => {
+      const graphData = { id: 'busy-id', name: 'Busy', status: 'active' };
+      vi.mocked(fs.promises.readFile)
+        .mockRejectedValueOnce(Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }))
+        .mockResolvedValueOnce(JSON.stringify(graphData));
+
+      const result = await repository.findById('busy-id');
+
+      expect(result?.name).toBe('Busy');
+    });
+
+    it('does not read again for a file that is not there', async () => {
+      vi.mocked(fs.promises.readFile).mockClear();
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
+
+      await expect(repository.findById('gone-id')).resolves.toBeNull();
+      expect(fs.promises.readFile).toHaveBeenCalledTimes(1);
+    });
+
     it('should return null when graph not found', async () => {
       vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 

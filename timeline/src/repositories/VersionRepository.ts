@@ -799,7 +799,10 @@ export class VersionRepository {
     beginCommit();
     const graphDir = this.getGraphDir(graphId);
     this.headTrees.delete(graphId);
-    await fs.promises.rm(graphDir, { recursive: true, force: true });
+    // A metadata write in flight adds a temporary file after `rm` has listed
+    // the directory, so its final rmdir fails ENOTEMPTY; `maxRetries` lists and
+    // removes again (#45).
+    await fs.promises.rm(graphDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 
   /**

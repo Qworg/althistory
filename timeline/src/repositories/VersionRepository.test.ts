@@ -937,7 +937,7 @@ describe('VersionRepository Unit Tests', () => {
 
       expect(fs.promises.rm).toHaveBeenCalledWith(
         path.join(testDataDir, 'graphs', 'graph-1'),
-        { recursive: true, force: true }
+        expect.objectContaining({ recursive: true, force: true, maxRetries: expect.any(Number) })
       );
     });
   });

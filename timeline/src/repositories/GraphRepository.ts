@@ -6,7 +6,6 @@ import { isoOfAxisTime, storedCalendarSet, toAxisTime } from '@althistory/calend
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
-import { AppError, DataCorruptionError, LocalStorageError } from '@/utils/errors';
 import {
   Graph,
   IGraph,
@@ -97,54 +96,31 @@ export class GraphRepository {
    * Get a graph by ID
    */
   async findById(id: string): Promise<Graph | null> {
-    // `null` means only that there is no metadata file. Anything else that
-    // stops the file being read is raised, not answered as "no such graph":
-    // reporting a graph that exists as missing (404) sends a caller off to
-    // recreate it or drop references to it. One retry covers a read that a
-    // rename on Windows refuses for a moment (EBUSY, EPERM).
+    // Metadata is written atomically, so a reader no longer catches it half
+    // written (#45). A read that still fails for any reason but a missing file
+    // is tried once more: on Windows a rename can refuse a read for a moment
+    // (EBUSY, EPERM). After that, `null` means no usable metadata; `exists`
+    // says whether the graph is listed all the same.
     try {
-      return await this.readGraph(id);
+      return new Graph(await this.loadGraphMetadata(id));
     } catch (error) {
       if (isMissingFile(error)) return null;
     }
     await new Promise((resolve) => setTimeout(resolve, METADATA_RETRY_MS));
     try {
-      return await this.readGraph(id);
-    } catch (error) {
-      if (isMissingFile(error)) return null;
-      if (error instanceof AppError) throw error;
-      throw new LocalStorageError(
-        `Graph '${id}' metadata cannot be read: ${(error as Error).message}`,
-        'read',
-        this.getGraphMetadataPath(id),
-        error as Error
-      );
-    }
-  }
-
-  /** The graph its metadata file describes. A file that does not describe one is `DataCorruptionError`. */
-  private async readGraph(id: string): Promise<Graph> {
-    const metadata = await this.loadGraphMetadata(id);
-    try {
-      return new Graph(metadata);
-    } catch (error) {
-      throw new DataCorruptionError(
-        `Graph metadata does not describe a graph: ${(error as Error).message}`,
-        this.getGraphMetadataPath(id),
-        'invalid',
-        undefined,
-        undefined,
-        error as Error
-      );
+      return new Graph(await this.loadGraphMetadata(id));
+    } catch {
+      return null;
     }
   }
 
   /**
    * Whether a graph is known to exist.
    *
-   * Read from the index alone, without opening the graph's metadata, so it
-   * answers for a graph whose metadata cannot be read (`findById` raises for
-   * one).
+   * `findById` answers `null` both for a graph that does not exist and for one
+   * whose metadata could not be read, and the two mean different things to a
+   * caller: a missing graph is a dangling reference, an unreadable one is
+   * damaged. The index says which ids exist, so a caller can tell them apart.
    */
   async exists(id: string): Promise<boolean> {
     const index = await this.loadIndex();
@@ -671,17 +647,11 @@ export class GraphRepository {
     const content = await fs.promises.readFile(metadataPath, 'utf-8');
     try {
       return JSON.parse(content) as IGraph;
-    } catch (error) {
-      // Metadata is written atomically (see `saveGraphMetadata`), so a file
-      // that does not parse was damaged, not caught mid-write.
-      throw new DataCorruptionError(
-        `Graph metadata is not valid JSON: ${metadataPath}`,
-        metadataPath,
-        'unparseable',
-        undefined,
-        undefined,
-        error as Error
-      );
+    } catch {
+      // Both callers treat any throw as "metadata unusable" (findById returns
+      // null, findAll skips the graph), so a descriptive error is as good as
+      // the raw SyntaxError and names the file that is malformed.
+      throw new Error(`Graph metadata is not valid JSON: ${metadataPath}`);
     }
   }
 
@@ -755,8 +725,10 @@ export class GraphRepository {
 /** How long `findById` waits before its one retry of a read that failed. */
 const METADATA_RETRY_MS = 25;
 
+/** No file at the path: ENOTDIR when a part of it is a file (an id such as `index.json`). */
 function isMissingFile(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 /**

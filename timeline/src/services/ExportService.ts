@@ -1255,16 +1255,10 @@ export class ExportService {
       return null;
     }
 
-    let graph;
-    try {
-      graph = await this.graphRepository.findById(graphId);
-    } catch {
-      // `findById` raises for metadata it could not read.
-      return 'unreadable';
-    }
+    const graph = await this.graphRepository.findById(graphId);
     if (!graph) {
-      // No metadata file. A graph the index still lists has lost it, which is
-      // unreadable rather than gone.
+      // `findById` answers null both for a graph that does not exist and for
+      // one it could not read. The index says which ids exist.
       return (await this.graphRepository.exists(graphId)) ? 'unreadable' : null;
     }
 

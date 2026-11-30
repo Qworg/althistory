@@ -3,7 +3,6 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { GraphRepository } from './GraphRepository';
-import { DataCorruptionError } from '@/utils/errors';
 
 /**
  * Graph metadata on a real disk (#45). A graph's `graph.json` used to be
@@ -69,18 +68,33 @@ describe('GraphRepository metadata on disk', () => {
     await expect(repository.findById('no-such-graph')).resolves.toBeNull();
   });
 
-  it('raises, rather than answering null, for metadata that cannot be read', async () => {
+  it('answers null for an id that runs into a file', async () => {
+    await repository.create({ name: 'Listed' });
+    // graphs/index.json is a file, so graphs/index.json/graph.json is ENOTDIR.
+    await expect(repository.findById('index.json')).resolves.toBeNull();
+  });
+
+  it('answers null for damaged metadata, which the index still lists', async () => {
     const graph = await repository.create({ name: 'Damaged graph' });
     await fs.writeFile(metadataPath(graph.id), '{"id": "', 'utf-8');
 
-    await expect(repository.findById(graph.id)).rejects.toBeInstanceOf(DataCorruptionError);
+    await expect(repository.findById(graph.id)).resolves.toBeNull();
+    await expect(repository.exists(graph.id)).resolves.toBe(true);
   });
 
-  it('raises for metadata that parses but does not describe a graph', async () => {
-    const graph = await repository.create({ name: 'Nameless graph' });
-    await fs.writeFile(metadataPath(graph.id), JSON.stringify({ id: graph.id, name: '' }), 'utf-8');
+  it('removes a graph completely while its metadata is being rewritten', async () => {
+    for (let trial = 0; trial < 30; trial++) {
+      const graph = await repository.create({ name: `Doomed ${trial}` });
+      const updates = Array.from({ length: 5 }, (_, i) =>
+        repository.update(graph.id, { name: `Doomed ${trial}.${i}` }).catch(() => null)
+      );
+      const deleted = await repository.hardDelete(graph.id);
+      await Promise.all(updates);
 
-    await expect(repository.findById(graph.id)).rejects.toBeInstanceOf(DataCorruptionError);
+      expect(deleted).toBe(true);
+      await expect(repository.exists(graph.id)).resolves.toBe(false);
+      await expect(repository.findById(graph.id)).resolves.toBeNull();
+    }
   });
 
   it('still lists the other graphs when one has damaged metadata', async () => {
