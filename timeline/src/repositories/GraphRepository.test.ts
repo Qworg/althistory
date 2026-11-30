@@ -470,6 +470,21 @@ describe('GraphRepository Unit Tests', () => {
       expect(result?.version).toBe(2); // Version should increment
     });
 
+    it('never writes graph.json in place: a temporary file is renamed onto it (#45)', async () => {
+      const graphData = { id: 'test-id', name: 'Original Name', status: 'active' };
+      vi.mocked(fs.promises.readFile).mockResolvedValueOnce(JSON.stringify(graphData));
+      vi.mocked(fs.promises.writeFile).mockClear();
+      vi.mocked(fs.promises.rename).mockClear();
+
+      await repository.update('test-id', { name: 'Updated Name' });
+
+      const metadataPath = path.join(testDataDir, 'graphs', 'test-id', 'graph.json');
+      const written = vi.mocked(fs.promises.writeFile).mock.calls.map(([target]) => String(target));
+      expect(written).not.toContain(metadataPath);
+      expect(written.some((target) => target.startsWith(`${metadataPath}.`) && target.endsWith('.tmp'))).toBe(true);
+      expect(vi.mocked(fs.promises.rename).mock.calls.map(([, target]) => String(target))).toContain(metadataPath);
+    });
+
     it('writes a stored calendar back as it was on a rename, though it shows only what checks out', async () => {
       const calendar = { epochYear: 1000, eraLabel: 'AR', monthNames: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L, M'] };
       const graphData = {
