@@ -476,7 +476,8 @@ the copy starts, and it fills while the copy runs, so wait for `completed`
 before reading it. A copy that fails is removed, graph and all: its status is
 `failed`, with a plain reason in `error_message`. A copy the server was running
 when it stopped is removed when the server starts again; copy the graph again.
-A copy cannot be cancelled.
+So is a copy whose end the server could not record (its disk was full, say):
+its status stays `in_progress` until then. A copy cannot be cancelled.
 
 ### Webhooks
 

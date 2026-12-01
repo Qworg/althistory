@@ -75,8 +75,9 @@ export class JobRepository {
    */
   async create(data: CreateJobData): Promise<AsyncJob> {
     const job = new AsyncJob(data);
-    this.jobs.set(job.id, job);
+    // Listed only once it is on the disk: a job whose first write failed is no job.
     await this.persistJob(job);
+    this.jobs.set(job.id, job);
     return job;
   }
 
