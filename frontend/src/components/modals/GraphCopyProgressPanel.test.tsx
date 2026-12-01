@@ -61,7 +61,10 @@ describe('GraphCopyProgressPanel', () => {
     render(<GraphCopyProgressPanel isOpen onClose={vi.fn()} />)
     expect(screen.getByText('Cancelling…')).toBeInTheDocument()
     expect(screen.queryByText(/Copying/)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Cancel the copy Big copy' })).toBeDisabled()
+    const cancel = screen.getByRole('button', { name: 'Cancel the copy Big copy' })
+    expect(cancel).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(cancel)
+    expect(vi.mocked(useGraphCopy).mock.results.slice(-1)[0]!.value.cancelCopy).not.toHaveBeenCalled()
   })
 
   it('shows a cancelled copy as cancelled, with no way to switch to it', () => {

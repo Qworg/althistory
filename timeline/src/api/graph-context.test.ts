@@ -193,6 +193,15 @@ describe('resolveGraphContext', () => {
     expect(lookup.getActiveGraphCalls).toBe(1);
   });
 
+  it('refuses a graph a copy is still filling, named by the header or as the active graph (#47)', async () => {
+    const filling = { id: 'graph-filling', status: 'copying' };
+    const named = buildApp(new FakeGraphLookup(new Map([[filling.id, filling]]), { id: 'graph-a' }));
+    expect((await request(named.app).get('/scoped').set('X-Graph-Id', filling.id).expect(409)).body.error.message).toContain('still being copied');
+    const active = buildApp(new FakeGraphLookup(new Map(), filling));
+    await request(active.app).get('/scoped').expect(409);
+    expect([...named.handlerCalls, ...active.handlerCalls]).toEqual([]);
+  });
+
   it('fails loudly when a graph-reading handler is reached without the resolver mounted', async () => {
     const app = express();
     app.use(express.json());

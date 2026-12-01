@@ -482,9 +482,12 @@ graph.
 
 A copy that fails is removed, graph and all: its status is `failed`, with a
 plain reason in `error_message`. A copy the server was running when it stopped
-is removed when the server starts again; copy the graph again. So is a copy
-whose end the server could not record (its disk was full, say): its status
-stays `in_progress` until then.
+is removed when the server starts again; copy the graph again. A copy that
+finished but whose end the server could not record (its disk was full, say)
+is listed and usable as soon as it finished, while its status stays
+`in_progress`; the next start records it as `completed`. A copy's graph is
+never made the active graph while it fills, even when the active graph is
+deleted meanwhile.
 
 To stop a copy, `POST /api/graphs/copy/:id/cancel` (with `write:graphs`; a key
 limited to some graphs may cancel the copies it started). It answers `202` at

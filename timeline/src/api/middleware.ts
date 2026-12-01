@@ -190,6 +190,10 @@ export function resolveGraphContext(
               'graph'
             );
           }
+          if (activeGraph.status === 'copying') {
+            // Never made active while it fills; kept out all the same (#47).
+            throw new GraphBeingCopiedError(activeGraph.id);
+          }
           graphId = activeGraph.id;
         }
 

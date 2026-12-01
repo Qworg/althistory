@@ -201,13 +201,15 @@ export class GraphRepository {
     await this.saveGraphMetadata(deleted);
     this.versionRepository.forgetGraph?.(id);
 
-    // Remove from active if it was active
+    // Remove from active if it was active; the next active graph is one
+    // that can be opened (not a copy still filling, #47).
+    let wasActive = false;
     await this.mutateIndex((index) => {
       if (index.activeGraphId !== id) return false;
-      // Find another active graph
-      const activeGraphs = index.graphs.filter(gid => gid !== id);
-      index.activeGraphId = activeGraphs.length > 0 ? activeGraphs[0] : null;
+      wasActive = true;
+      index.activeGraphId = null;
     });
+    if (wasActive) await this.promoteActiveGraph();
 
     return true;
   }
@@ -234,14 +236,40 @@ export class GraphRepository {
     }
 
     // Remove from index
+    let wasActive = false;
     await this.mutateIndex((index) => {
       index.graphs = index.graphs.filter(gid => gid !== id);
       if (index.activeGraphId === id) {
-        index.activeGraphId = index.graphs.length > 0 ? index.graphs[0] : null;
+        wasActive = true;
+        index.activeGraphId = null;
       }
     });
+    if (wasActive) await this.promoteActiveGraph();
 
     return true;
+  }
+
+  /**
+   * The active graph went: make the first other graph whose status is
+   * `active` the active one, if there is one and nothing was made active
+   * meanwhile. Never a copy still filling, nor an archived or deleted graph
+   * (#47): the next request without X-Graph-Id would read and write it.
+   */
+  private async promoteActiveGraph(): Promise<void> {
+    const index = await this.loadIndex();
+    let successor: string | null = null;
+    for (const graphId of index.graphs) {
+      const graph = await this.findById(graphId).catch(() => null);
+      if (graph?.status === 'active') {
+        successor = graphId;
+        break;
+      }
+    }
+    if (successor === null) return;
+    await this.mutateIndex((current) => {
+      if (current.activeGraphId !== null) return false;
+      current.activeGraphId = successor;
+    });
   }
 
   /**

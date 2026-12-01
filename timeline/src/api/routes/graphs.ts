@@ -361,6 +361,19 @@ graphRoutes.get(
         });
         return;
       }
+      if (!job) {
+        // A graph still filling whose job is gone: it is in progress until the
+        // next start removes it, not a 409 that a client would retry for ever.
+        const filling = await req.container.graphRepository.findById(req.params.copyId).catch(() => null);
+        if (filling?.status === 'copying') {
+          res.json({
+            success: true,
+            data: { id: filling.id, name: filling.name, status: 'in_progress', progress: 0, created_at: filling.createdAt, targetGraphId: filling.id },
+            requestId: req.requestId,
+          });
+          return;
+        }
+      }
       const graph = await req.container.graphService.getGraph(req.params.copyId);
       res.json({
         success: true,

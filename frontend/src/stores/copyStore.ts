@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
-import { axisOf, isoOfAxisTime, toInstant } from '@althistory/calendar'
+import { axisOf, isoOfAxisTime, storedCalendarSet, toInstant } from '@althistory/calendar'
 import { CopyOperation } from '@/types'
 
 /** Whether a copy has ended: it no longer runs on the server. */
@@ -36,26 +36,65 @@ function toStored(operation: CopyOperation): StoredOperation {
   }
 }
 
-function fromStored(stored: StoredOperation): CopyOperation {
-  const { timeRange, ...parameters } = stored.parameters ?? {}
-  return {
-    ...stored,
-    parameters: timeRange ? { ...parameters, timeRange: { start: toInstant(timeRange.start), end: toInstant(timeRange.end) } } : parameters,
-  }
-}
+const COPY_TYPES: ReadonlyArray<CopyOperation['type']> = ['full', 'time_range', 'filtered']
+const COPY_STATUSES: ReadonlyArray<CopyOperation['status']> = ['pending', 'in_progress', 'completed', 'failed', 'cancelled']
 
-/** Only well-formed entries survive a reload: the storage is the browser's, and anything may be in it. */
-function isStoredOperation(value: unknown): value is StoredOperation {
-  const op = value as Partial<StoredOperation> | null
-  return (
-    typeof op === 'object' &&
-    op !== null &&
-    typeof op.id === 'string' &&
-    typeof op.name === 'string' &&
-    typeof op.status === 'string' &&
-    ['pending', 'in_progress', 'completed', 'failed', 'cancelled'].includes(op.status) &&
-    typeof op.created_at === 'string'
-  )
+const textOr = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+const texts = (value: unknown): string[] | undefined =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
+
+/**
+ * A stored copy, rebuilt field by field: the storage is the browser's, and
+ * anything may be in it (another version of the app, a hand edit). An entry
+ * without an id, a name, a known status and a start is dropped; any other
+ * field that is not what the panels expect is left out, so nothing a panel
+ * renders can be an object it cannot show.
+ */
+function restoreOperation(value: unknown): CopyOperation | null {
+  if (typeof value !== 'object' || value === null) return null
+  const op = value as Record<string, unknown>
+  const status = op.status as CopyOperation['status']
+  if (typeof op.id !== 'string' || typeof op.name !== 'string' || typeof op.created_at !== 'string' || !COPY_STATUSES.includes(status)) {
+    return null
+  }
+  const parameters = (typeof op.parameters === 'object' && op.parameters !== null ? op.parameters : {}) as Record<string, unknown>
+  const range = parameters.timeRange as { start?: unknown; end?: unknown } | undefined
+  const start = typeof range?.start === 'string' ? toInstant(range.start) : null
+  const end = typeof range?.end === 'string' ? toInstant(range.end) : null
+  const filter = typeof parameters.filter === 'object' && parameters.filter !== null ? (parameters.filter as Record<string, unknown>) : null
+  const restored: CopyOperation = {
+    id: op.id,
+    name: op.name,
+    type: COPY_TYPES.includes(op.type as CopyOperation['type']) ? (op.type as CopyOperation['type']) : 'full',
+    status,
+    progress: typeof op.progress === 'number' && Number.isFinite(op.progress) ? op.progress : 0,
+    created_at: op.created_at,
+    parameters: {
+      ...(start && end && axisOf(start) !== null && axisOf(end) !== null ? { timeRange: { start, end } } : {}),
+      ...(filter
+        ? {
+            filter: {
+              ...(texts(filter.actors) ? { actors: texts(filter.actors) } : {}),
+              ...(texts(filter.targets) ? { targets: texts(filter.targets) } : {}),
+              ...(texts(filter.event_types) ? { event_types: texts(filter.event_types) } : {}),
+              ...(typeof filter.confidence_threshold === 'number' ? { confidence_threshold: filter.confidence_threshold } : {}),
+            },
+          }
+        : {}),
+    },
+  }
+  for (const key of ['estimated_completion', 'error_message', 'completed_at'] as const) {
+    const text = textOr(op[key])
+    if (text !== undefined) restored[key] = text
+  }
+  if (op.cancelling === true && !isCopyDone(status)) restored.cancelling = true
+  // A calendar that no longer checks out is left out: the dates then read in the open graph's calendar.
+  if (op.sourceCalendar === null) restored.sourceCalendar = null
+  else if (op.sourceCalendar !== undefined) {
+    const calendar = storedCalendarSet(op.sourceCalendar)
+    if (calendar) restored.sourceCalendar = calendar
+  }
+  return restored
 }
 
 /** An ended copy is no longer cancelling, whatever the last poll said. */
@@ -66,7 +105,76 @@ function endedOperation(operation: CopyOperation): CopyOperation {
 }
 
 const restore = (list: unknown): CopyOperation[] =>
-  Array.isArray(list) ? list.filter(isStoredOperation).map(fromStored) : []
+  Array.isArray(list) ? list.map(restoreOperation).filter((op): op is CopyOperation => op !== null) : []
+
+/** When a copy ended, for ordering the history and for "Clear list". */
+const endOf = (operation: CopyOperation): string => operation.completed_at ?? operation.created_at
+
+/** The same copy as two tabs know it: an ended copy wins over a running one, and of two running ones, the further along. */
+function combine(ours: CopyOperation, theirs: CopyOperation): CopyOperation {
+  const oursDone = isCopyDone(ours.status)
+  if (oursDone !== isCopyDone(theirs.status)) return oursDone ? ours : theirs
+  if (oursDone) return ours
+  const ahead = theirs.progress > ours.progress ? theirs : ours
+  return ours.cancelling || theirs.cancelling ? { ...ahead, cancelling: true } : ahead
+}
+
+/**
+ * This tab's copies and another tab's (or the page before a reload), as one
+ * set of lists. Every tab writes the whole lists, so taking either side alone
+ * would drop the copies only the other knows. Ended copies from before the
+ * last "Clear list" (in any tab) stay cleared.
+ */
+export function mergeCopies(
+  ours: { activeOperations: CopyOperation[]; completedOperations: CopyOperation[]; clearedAt?: string },
+  theirs: { activeOperations: CopyOperation[]; completedOperations: CopyOperation[]; clearedAt?: string }
+): { activeOperations: CopyOperation[]; completedOperations: CopyOperation[]; clearedAt?: string } {
+  const byId = new Map<string, CopyOperation>()
+  for (const operation of [...ours.activeOperations, ...ours.completedOperations, ...theirs.activeOperations, ...theirs.completedOperations]) {
+    const known = byId.get(operation.id)
+    byId.set(operation.id, known ? combine(known, operation) : operation)
+  }
+  const clearedAt = [ours.clearedAt, theirs.clearedAt].filter((at): at is string => typeof at === 'string').sort().pop()
+  const all = [...byId.values()]
+  return {
+    activeOperations: all.filter((operation) => !isCopyDone(operation.status)),
+    completedOperations: all
+      .filter((operation) => isCopyDone(operation.status) && (clearedAt === undefined || endOf(operation) > clearedAt))
+      .map(endedOperation)
+      .sort((a, b) => (endOf(a) < endOf(b) ? -1 : endOf(a) > endOf(b) ? 1 : 0)),
+    ...(clearedAt !== undefined ? { clearedAt } : {}),
+  }
+}
+
+/**
+ * The browser's storage, made unable to throw: a full quota (the offline
+ * queue can fill it) or storage the browser refuses must not break the
+ * store's actions, which run inside polls, the copy form and app start-up.
+ * The copies are then kept for this page only.
+ */
+const safeLocalStorage = {
+  getItem: (name: string): string | null => {
+    try {
+      return localStorage.getItem(name)
+    } catch {
+      return null
+    }
+  },
+  setItem: (name: string, value: string): void => {
+    try {
+      localStorage.setItem(name, value)
+    } catch (error) {
+      console.warn('Could not keep the copy list in the browser storage:', error)
+    }
+  },
+  removeItem: (name: string): void => {
+    try {
+      localStorage.removeItem(name)
+    } catch {
+      // Nothing to keep.
+    }
+  },
+}
 
 /**
  * The state of the graph-copy operations, shared by everything that shows
@@ -87,6 +195,8 @@ interface CopyStoreState {
   activeOperations: CopyOperation[]
   /** Copies that have finished, successfully or not. */
   completedOperations: CopyOperation[]
+  /** When the history was last cleared, in any tab: ended copies from before it stay cleared. */
+  clearedAt?: string
 
   /** The polling interval of each copy being watched, by copy id. */
   pollingIntervals: Map<string, ReturnType<typeof setInterval>>
@@ -103,8 +213,10 @@ interface CopyStoreState {
   ) => void
   /** Remove a completed copy from the history. */
   clearCompletedOperations: () => void
-  /** A running copy was asked to stop: it shows as cancelling until the server says it has. */
-  markCancelling: (id: string) => void
+  /** A running copy was asked to stop (or, `false`, the request did not reach it): it shows as cancelling until the server says it has. */
+  markCancelling: (id: string, cancelling?: boolean) => void
+  /** Stop tracking a copy whose status can no longer be read. */
+  forgetOperation: (id: string) => void
 
   /** Start watching a copy, unless it is already watched. */
   startPolling: (id: string, interval: ReturnType<typeof setInterval>) => void
@@ -161,15 +273,25 @@ export const useCopyStore = create<CopyStoreState>()(
           }
         }),
 
-      clearCompletedOperations: () => set({ completedOperations: [] }),
+      clearCompletedOperations: () => set({ completedOperations: [], clearedAt: new Date().toISOString() }),
 
-      markCancelling: (id) =>
+      forgetOperation: (id) =>
+        set((state) => ({
+          activeOperations: state.activeOperations.filter((operation) => operation.id !== id),
+          completedOperations: state.completedOperations.filter((operation) => operation.id !== id),
+        })),
+
+      markCancelling: (id, cancelling = true) =>
         set((state) =>
           state.activeOperations.some((operation) => operation.id === id)
             ? {
-                activeOperations: state.activeOperations.map((operation) =>
-                  operation.id === id ? { ...operation, cancelling: true } : operation
-                ),
+                activeOperations: state.activeOperations.map((operation) => {
+                  if (operation.id !== id) return operation
+                  if (cancelling) return { ...operation, cancelling: true }
+                  const rest = { ...operation }
+                  delete rest.cancelling
+                  return rest
+                }),
               }
             : state
         ),
@@ -207,25 +329,40 @@ export const useCopyStore = create<CopyStoreState>()(
     {
       name: COPY_STORAGE_KEY,
       version: 1,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => safeLocalStorage),
       // The lists only: an interval does not outlive the page. The copies
       // still running are watched again when the app starts
       // (`resumeCopyPolling`).
       partialize: (state) => ({
         activeOperations: state.activeOperations.map(toStored),
         completedOperations: state.completedOperations.slice(-KEPT_COMPLETED).map(toStored),
+        ...(state.clearedAt !== undefined ? { clearedAt: state.clearedAt } : {}),
       }),
+      // What is stored is merged with what this page holds, not put in its
+      // place: on a reload that is the same thing, and when another tab wrote
+      // (the `storage` listener below) neither tab's copies are lost.
       merge: (persisted, current) => {
-        const stored = (persisted ?? {}) as { activeOperations?: unknown; completedOperations?: unknown }
+        const stored = (persisted ?? {}) as { activeOperations?: unknown; completedOperations?: unknown; clearedAt?: unknown }
         return {
           ...current,
-          activeOperations: restore(stored.activeOperations).filter((operation) => !isCopyDone(operation.status)),
-          completedOperations: restore(stored.completedOperations),
+          ...mergeCopies(current, {
+            activeOperations: restore(stored.activeOperations).filter((operation) => !isCopyDone(operation.status)),
+            completedOperations: restore(stored.completedOperations).filter((operation) => isCopyDone(operation.status)),
+            ...(typeof stored.clearedAt === 'string' ? { clearedAt: stored.clearedAt } : {}),
+          }),
         }
       },
     }
   )
 )
+
+// Another tab wrote its copies: read them in, merged with this tab's. (The
+// tab that writes is not told, so this cannot echo back and forth.)
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === COPY_STORAGE_KEY) void useCopyStore.persist.rehydrate()
+  })
+}
 
 // The polling intervals are released when a copy finishes, when the server
 // no longer knows it, and by `stopAllPolling`. A hot reload of a file that imports this

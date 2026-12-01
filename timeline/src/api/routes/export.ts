@@ -574,10 +574,7 @@ function canAccessJobGraph(req: RequestWithContainer, job: AsyncJob): boolean {
  * missing job: a 403 would confirm that the id exists.
  */
 function assertJobGraphAccess(req: RequestWithContainer, job: AsyncJob): void {
-  // A copy's job is followed and cancelled through /graphs/copy/:id, which
-  // stops the copy and removes its graph; cancelling it here would only mark
-  // it while the copy carried on (#47).
-  if (job.type === 'copy' || !canAccessJobGraph(req, job)) {
+  if (!canAccessJobGraph(req, job)) {
     throw new NotFoundError('Export job not found', 'Job', job.id);
   }
 }

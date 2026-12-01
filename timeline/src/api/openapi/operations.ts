@@ -124,7 +124,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responseIsList: true,
     auth: 'required',
     query: [
-      { name: 'status', type: 'string', description: 'Only the graphs with this status.' },
+      {
+        name: 'status',
+        type: 'string',
+        description: 'Only the graphs with this status. Without it, every graph but those a copy is still filling (`copying`), which are listed only when asked for.',
+      },
       ...LIMIT_OFFSET,
     ],
   },

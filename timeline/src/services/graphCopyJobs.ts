@@ -155,6 +155,7 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
     targetName: plan.target.name,
     copyType: plan.copyType,
     ...(plan.requestedBy ? { requestedBy: plan.requestedBy } : {}),
+    madeCopying: true,
   };
   let job: AsyncJob | undefined;
   try {
@@ -228,6 +229,8 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
       await cancelCopy(container, job, target.id);
       return;
     }
+    // Failing now: a cancel that comes while the copy is removed is refused, not answered 202.
+    state.finishing = true;
     console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, error);
     await failCopy(container, job, target.id);
   }
@@ -396,10 +399,27 @@ export async function recoverInterruptedCopies(
   const unremoved = jobs.filter(
     (job) => (job.status === 'failed' || job.status === 'cancelled') && (job.result?.summary as CopyOutcome | undefined)?.removed === false
   );
-  for (const job of [...unfinished, ...unremoved]) {
+  const completed: AsyncJob[] = [];
+  for (const job of unfinished) {
+    const { targetGraphId, madeCopying, sourceGraphId } = job.parameters as CopyJobParams;
+    // Made `active` only once the copy completed: the copy finished, and only
+    // its end went unrecorded (the disk was full). It is kept, and so said.
+    if (madeCopying && targetGraphId && (await container.graphRepository.findById(targetGraphId).catch(() => null))?.status === 'active') {
+      if (job.status === 'pending') job.start();
+      job.complete({ summary: { sourceGraphId, targetGraphId } });
+      await container.jobRepository.update(job);
+      completed.push(job);
+      console.warn(`Recorded copy ${targetGraphId} as completed: it finished, but its end was not recorded (job ${job.id})`);
+    }
+  }
+  const stranded = unfinished.filter((job) => !completed.includes(job));
+  for (const job of [...stranded, ...unremoved]) {
     const { targetGraphId } = job.parameters as CopyJobParams;
     const removed = targetGraphId ? await discardCopy(container, targetGraphId) : true;
-    if (job.status !== 'failed') job.fail('The server stopped during the copy, so its partial graph was removed. Copy the graph again.');
+    // A cancelled or failed copy keeps its own ending; only `removed` is brought up to date.
+    if (job.status !== 'failed' && job.status !== 'cancelled') {
+      job.fail('The server stopped during the copy, so its partial graph was removed. Copy the graph again.');
+    }
     job.result = { summary: { removed } };
     await container.jobRepository.update(job);
     console.warn(`Removed copy ${targetGraphId} left unfinished or half removed (job ${job.id})${removed ? '' : '; some of it could not be removed yet'}`);
@@ -408,7 +428,7 @@ export async function recoverInterruptedCopies(
   // lost, or never recorded): it can never complete, and nothing would list
   // or open it, so it is removed too.
   const filling = new Set([...runs.values()].map((run) => run.targetGraphId));
-  const handled = new Set([...unfinished, ...unremoved].map((job) => (job.parameters as CopyJobParams).targetGraphId));
+  const handled = new Set([...stranded, ...unremoved].map((job) => (job.parameters as CopyJobParams).targetGraphId));
   const { graphs } = await container.graphRepository.findAll({ status: 'copying', limit: Number.MAX_SAFE_INTEGER });
   let orphans = 0;
   for (const graph of graphs) {

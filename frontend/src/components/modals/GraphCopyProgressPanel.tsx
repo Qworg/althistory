@@ -71,11 +71,14 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
               </button>
+              {/* aria-disabled, not disabled: the button keeps focus once pressed, so focus does not drop out of the dialog. */}
               <button
                 type="button"
-                onClick={() => void cancelCopy(operation.id)}
-                disabled={operation.cancelling}
-                className="px-2 py-1 rounded-md text-sm text-ink-secondary hover:text-ink hover:bg-subtle transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                onClick={() => {
+                  if (!operation.cancelling) void cancelCopy(operation.id)
+                }}
+                aria-disabled={operation.cancelling ? true : undefined}
+                className="px-2 py-1 rounded-md text-sm text-ink-secondary hover:text-ink hover:bg-subtle transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                 aria-label={`Cancel the copy ${operation.name}`}
               >
                 Cancel
@@ -115,7 +118,7 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
       </p>
 
       {isActive && (
-        <p className="mt-2 text-sm text-ink-secondary" aria-live="polite">
+        <p className="mt-2 text-sm text-ink-secondary">
           {operation.cancelling ? (
             'Cancelling…'
           ) : (

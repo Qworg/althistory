@@ -300,6 +300,8 @@ describe('the shared copy state', () => {
       // One check, not one every 2 s while it hung; then no more.
       expect(vi.mocked(apiClient.graph.getCopyStatus)).toHaveBeenCalledTimes(1)
       expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
+      // Nor is it kept, to read "Copying" after every reload.
+      expect(useCopyStore.getState().activeOperations.find((op) => op.id === 'copy-9')).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }
@@ -338,7 +340,7 @@ describe('the shared copy state', () => {
       useCopyStore.setState({
         activeOperations: [{ id: 'copy-c', name: 'Copy C', type: 'full', status: 'in_progress', progress: 20, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
       })
-      vi.mocked(apiClient.graph.cancelCopy).mockResolvedValue({ ...copyResult('copy-c', 'Copy C'), status: 'in_progress', cancelling: true })
+      vi.mocked(apiClient.graph.cancelCopy).mockResolvedValue({ accepted: true, copy: { ...copyResult('copy-c', 'Copy C'), status: 'in_progress', cancelling: true } })
       // A check already under way when the cancel went answers without the mark: it is kept.
       vi.mocked(apiClient.graph.getCopyStatus).mockResolvedValueOnce({ ...copyResult('copy-c', 'Copy C'), status: 'in_progress', progress: 25 })
       const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
@@ -367,17 +369,40 @@ describe('the shared copy state', () => {
     }
   })
 
-  it('says so when the copy finished before the cancel arrived (409), and does not mark it cancelling (#47)', async () => {
+  it('says so when the copy finished before the cancel arrived (409), and does not leave it cancelling (#47)', async () => {
     useCopyStore.setState({
       activeOperations: [{ id: 'copy-f', name: 'Copy F', type: 'full', status: 'in_progress', progress: 99, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
     })
-    vi.mocked(apiClient.graph.cancelCopy).mockRejectedValue(Object.assign(new Error('already ended'), { status: 409 }))
+    vi.mocked(apiClient.graph.cancelCopy).mockResolvedValue({ accepted: false, copy: { ...copyResult('copy-f', 'Copy F'), status: 'completed' } })
     const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
     await act(async () => {
       await result.current.cancelCopy('copy-f')
     })
     expect(useCopyStore.getState().activeOperations[0]!.cancelling).toBeUndefined()
     expect(addError).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: expect.stringContaining('already finished') }))
+  })
+
+  it('says nothing when a second cancel finds the copy already cancelled, and sends one request for two clicks (#47)', async () => {
+    useCopyStore.setState({
+      activeOperations: [{ id: 'copy-d', name: 'Copy D', type: 'full', status: 'in_progress', progress: 10, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
+    })
+    let answer!: (value: { accepted: boolean; copy?: CopyResult }) => void
+    vi.mocked(apiClient.graph.cancelCopy).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+    let first!: Promise<void>
+    act(() => {
+      first = result.current.cancelCopy('copy-d')
+    })
+    await act(async () => {
+      await result.current.cancelCopy('copy-d')
+    })
+    expect(apiClient.graph.cancelCopy).toHaveBeenCalledTimes(1)
+    expect(useCopyStore.getState().activeOperations[0]).toMatchObject({ cancelling: true })
+    await act(async () => {
+      answer({ accepted: false, copy: { ...copyResult('copy-d', 'Copy D'), status: 'cancelled' } })
+      await first
+    })
+    expect(addError).not.toHaveBeenCalled()
   })
 
   it('watches again, after a reload, the copies that were running (#47)', async () => {

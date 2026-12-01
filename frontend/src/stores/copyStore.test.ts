@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { AxisDate, axisOf } from '@althistory/calendar'
-import { COPY_STORAGE_KEY, useCopyStore } from './copyStore'
+import { COPY_STORAGE_KEY, mergeCopies, useCopyStore } from './copyStore'
 import { CopyOperation } from '@/types'
 
 /**
@@ -103,5 +103,107 @@ describe('cancelling', () => {
     const before = useCopyStore.getState().activeOperations
     useCopyStore.getState().markCancelling('nobody')
     expect(useCopyStore.getState().activeOperations).toBe(before)
+  })
+})
+
+describe('two tabs', () => {
+  beforeEach(() => {
+    useCopyStore.getState().stopAllPolling()
+    localStorage.clear()
+    useCopyStore.setState({ activeOperations: [], completedOperations: [], clearedAt: undefined, pollingIntervals: new Map() })
+  })
+
+  /** What another tab writing its own lists looks like to this one. */
+  async function otherTabWrites(state: object): Promise<void> {
+    localStorage.setItem(COPY_STORAGE_KEY, JSON.stringify({ version: 1, state }))
+    window.dispatchEvent(new StorageEvent('storage', { key: COPY_STORAGE_KEY }))
+    await useCopyStore.persist.rehydrate()
+  }
+
+  it('keeps both tabs\' copies when the other tab writes, and writes both back', async () => {
+    useCopyStore.getState().addOperation(running('mine'))
+    await otherTabWrites({ activeOperations: [running('theirs')], completedOperations: [] })
+    expect(useCopyStore.getState().activeOperations.map((op) => op.id).sort()).toEqual(['mine', 'theirs'])
+
+    useCopyStore.getState().updateOperation('mine', { progress: 40 })
+    const stored = JSON.parse(localStorage.getItem(COPY_STORAGE_KEY)!).state.activeOperations.map((op: CopyOperation) => op.id)
+    expect(stored.sort()).toEqual(['mine', 'theirs'])
+  })
+
+  it('takes the other tab\'s word that a copy ended, and the further progress of a running one', async () => {
+    useCopyStore.getState().addOperation(running('a', { progress: 10 }))
+    useCopyStore.getState().addOperation(running('b', { progress: 60 }))
+    await otherTabWrites({
+      activeOperations: [running('b', { progress: 20 })],
+      completedOperations: [running('a', { status: 'completed', progress: 100, completed_at: '2026-11-30T02:00:00Z' })],
+    })
+    expect(useCopyStore.getState().activeOperations).toEqual([expect.objectContaining({ id: 'b', progress: 60 })])
+    expect(useCopyStore.getState().completedOperations).toEqual([expect.objectContaining({ id: 'a', status: 'completed' })])
+  })
+
+  it('does not bring back what either tab cleared', async () => {
+    useCopyStore.getState().addOperation(running('old', { status: 'failed', completed_at: '2026-11-30T01:00:00Z' }))
+    await otherTabWrites({ activeOperations: [], completedOperations: [], clearedAt: '2026-11-30T01:30:00Z' })
+    expect(useCopyStore.getState().completedOperations).toEqual([])
+
+    useCopyStore.getState().clearCompletedOperations()
+    const cleared = useCopyStore.getState().clearedAt!
+    await otherTabWrites({ activeOperations: [], completedOperations: [running('older', { status: 'completed', completed_at: '2026-01-01T00:00:00Z' })] })
+    expect(useCopyStore.getState().completedOperations).toEqual([])
+    expect(useCopyStore.getState().clearedAt).toBe(cleared)
+  })
+
+  it('merges in any order to the same lists', () => {
+    const one = { activeOperations: [running('x', { progress: 5 })], completedOperations: [running('y', { status: 'cancelled' })] }
+    const two = { activeOperations: [running('x', { progress: 9, cancelling: true }), running('z')], completedOperations: [] }
+    const summary = (lists: ReturnType<typeof mergeCopies>) => ({
+      active: lists.activeOperations.map((op) => `${op.id}:${op.progress}:${op.cancelling === true}`).sort(),
+      completed: lists.completedOperations.map((op) => op.id),
+    })
+    expect(summary(mergeCopies(one, two))).toEqual(summary(mergeCopies(two, one)))
+    expect(mergeCopies(one, two).activeOperations.find((op) => op.id === 'x')).toMatchObject({ progress: 9, cancelling: true })
+  })
+})
+
+describe('storage that misbehaves', () => {
+  beforeEach(() => {
+    useCopyStore.getState().stopAllPolling()
+    localStorage.clear()
+    useCopyStore.setState({ activeOperations: [], completedOperations: [], pollingIntervals: new Map() })
+  })
+
+  it('never lets a full quota break an action', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      expect(() => useCopyStore.getState().addOperation(running('q'))).not.toThrow()
+      expect(() => useCopyStore.getState().updateOperation('q', { status: 'completed' })).not.toThrow()
+      expect(useCopyStore.getState().completedOperations.map((op) => op.id)).toEqual(['q'])
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('leaves out fields a panel could not show, and a calendar that does not check out', async () => {
+    localStorage.setItem(
+      COPY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          activeOperations: [
+            { ...running('odd'), error_message: { nested: true }, progress: 'lots', type: 'sideways', sourceCalendar: { calendars: 'nope' }, parameters: { filter: { actors: 'Ann' }, timeRange: { start: 'soon', end: 3 } } },
+          ],
+          completedOperations: [],
+        },
+      })
+    )
+    await useCopyStore.persist.rehydrate()
+    const restored = useCopyStore.getState().activeOperations.find((op) => op.id === 'odd')!
+    expect(restored.error_message).toBeUndefined()
+    expect(restored.progress).toBe(0)
+    expect(restored.type).toBe('full')
+    expect(restored.sourceCalendar).toBeUndefined()
+    expect(restored.parameters).toEqual({ filter: {} })
   })
 })

@@ -29,7 +29,7 @@ export const COPY_GONE_MESSAGE = 'The server no longer knows this copy; it was n
  * copy form is open.
  */
 export function watchCopy(copyId: string): void {
-  const { pollingIntervals, startPolling, stopPolling, updateOperation } = useCopyStore.getState()
+  const { pollingIntervals, startPolling, stopPolling, updateOperation, forgetOperation } = useCopyStore.getState()
   if (pollingIntervals.has(copyId)) {
     return // Already polling
   }
@@ -72,8 +72,12 @@ export function watchCopy(copyId: string): void {
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status
       if (status === 401 || status === 403) {
-        // This key may not read the copy's status (any more): asking again will not change that.
+        // This key may not read the copy's status (any more): asking again
+        // will not change that, and a copy kept across reloads would read
+        // "Copying" for good, so it is no longer tracked.
         stopPolling(copyId)
+        forgetOperation(copyId)
+        console.warn(`No longer tracking copy ${copyId}: this key may not read its status`)
         return
       }
       if (status === 404) {
@@ -107,6 +111,10 @@ export function resumeCopyPolling(): void {
     watchCopy(operation.id)
   }
 }
+
+// A copy another tab started reaches this one when its lists are read back
+// in (the store's `storage` listener): it is watched here too.
+useCopyStore.persist.onFinishHydration(() => resumeCopyPolling())
 
 interface UseGraphCopyReturn {
   // State
@@ -366,16 +374,25 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
   }, [clearCompleted])
 
   const cancelCopy = useCallback(async (copyId: string) => {
+    const operation = useCopyStore.getState().activeOperations.find((candidate) => candidate.id === copyId)
+    // Asked once: a second click, or a cancel already asked in another tab, sends nothing more.
+    if (!operation || operation.cancelling) return
+    // Shown at once, so the button cannot be pressed twice; taken back if the server did not take the cancel.
+    markCancelling(copyId)
     try {
-      await apiClient.graph.cancelCopy(copyId)
-      markCancelling(copyId)
-    } catch (error) {
-      if ((error as { status?: unknown } | null)?.status === 409) {
-        // It ended, or finished copying, before the cancel arrived: the next check shows how.
-        addError({ type: 'info', message: 'The copy had already finished copying, so it was not cancelled.' })
-      } else {
-        reportApiError('Failed to cancel the copy', error, 'network', addError)
+      const { accepted, copy } = await apiClient.graph.cancelCopy(copyId)
+      if (!accepted) {
+        markCancelling(copyId, false)
+        // It ended, or finished copying, first: say how, as the server says it.
+        if (copy?.status === 'completed' || (copy && !isCopyDone(copy.status))) {
+          addError({ type: 'info', message: `The copy "${operation.name}" had already finished copying, so it was not cancelled.` })
+        } else if (copy?.status === 'failed') {
+          addError({ type: 'info', message: `The copy "${operation.name}" had already failed, and nothing of it was kept.` })
+        }
       }
+    } catch (error) {
+      markCancelling(copyId, false)
+      reportApiError('Failed to cancel the copy', error, 'network', addError)
     } finally {
       // Watched until it ends either way (a restored copy may not be yet).
       watchCopy(copyId)

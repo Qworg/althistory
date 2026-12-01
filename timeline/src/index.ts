@@ -350,10 +350,10 @@ class Application {
             rateLimitService: container.rateLimitService,
             // A message's dates are read with the graph's world calendars, as the routes read them.
             graphCalendar: async (graphId) => (await container.graphRepository.findById(graphId))?.calendar,
-            // A graph that is gone cannot be watched.
+            // A graph that is gone cannot be watched, nor one a copy is still filling (#47).
             graphExists: async (graphId) => {
               const graph = await container.graphRepository.findById(graphId);
-              return Boolean(graph) && graph?.status !== 'deleted';
+              return Boolean(graph) && graph?.status !== 'deleted' && graph?.status !== 'copying';
             },
           },
           // Every committed change to a graph, whoever made it, reaches the sockets watching it.
