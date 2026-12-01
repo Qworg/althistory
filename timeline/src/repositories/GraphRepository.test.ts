@@ -1026,12 +1026,15 @@ describe('GraphRepository Unit Tests', () => {
       };
 
       vi.spyOn(repository, 'findById').mockResolvedValue(graph);
-      const calculateMetadata = vi.spyOn(repository, 'calculateMetadata').mockResolvedValue(metadata);
+      // A full recount: the rolled-back tree is not the one a kept summary describes.
+      const recount = vi
+        .spyOn(repository as unknown as { recount: (id: string) => Promise<{ metadata: typeof metadata }> }, 'recount')
+        .mockResolvedValue({ metadata });
       const update = vi.spyOn(repository, 'update').mockResolvedValue(graph);
 
       await repository.rollback('test-id', 1, 'user-123');
 
-      expect(calculateMetadata).toHaveBeenCalledWith('test-id');
+      expect(recount).toHaveBeenCalledWith('test-id');
       expect(update).toHaveBeenCalledWith('test-id', { metadata });
     });
   });

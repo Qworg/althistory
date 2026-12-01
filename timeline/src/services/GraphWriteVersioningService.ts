@@ -783,7 +783,10 @@ export class GraphWriteVersioningService {
    * cascade on node deletion.
    */
   private async incidentRelationshipIds(graphId: string, eventId: string): Promise<string[]> {
-    const data = await this.graphRepository.checkout(graphId);
+    // Only the links: an event delete reads every link, but not every event (#46).
+    const data = this.graphRepository.checkoutSelected
+      ? await this.graphRepository.checkoutSelected(graphId, { relationships: 'all' })
+      : await this.graphRepository.checkout(graphId);
     return Object.entries(data.relationships)
       .filter(([, rel]) => rel.cause_event_id === eventId || rel.effect_event_id === eventId)
       .map(([id]) => id);

@@ -93,6 +93,38 @@ describe('recording a batch', () => {
     expect(cost.writes).toBe(2);
   });
 
+  // Issue 46: an event edit or delete used to recount the metadata from every event in the head.
+  it('reads no more objects to edit an event in a large graph than in a small one', async () => {
+    const small = await graphOf(5, 10);
+    const large = await graphOf(300, 600);
+    const edit = () => document([], [event('e3', 'Edited', '1901-01-01T00:00:00.000Z')]);
+
+    const inSmall = await counted(() => run(edit(), small, 'overwrite'));
+    const inLarge = await counted(() => run(edit(), large, 'overwrite'));
+
+    expect(inLarge.reads).toBe(inSmall.reads);
+    // The event as it was, for the overwrite and for the metadata, and as it is now.
+    expect(inLarge.reads).toBeLessThanOrEqual(4);
+    expect((await container.graphRepository.findById(large))!.metadata).toEqual(await container.graphRepository.calculateMetadata(large));
+  });
+
+  it('reads no more objects to delete an event in a large graph than in a small one', async () => {
+    const small = await graphOf(5, 10);
+    const large = await graphOf(300, 600);
+    const remove = async (graphId: string) => {
+      const scoped = await container.graphScopedRepositories(graphId);
+      await scoped.eventRepository.delete('e3');
+      await container.graphWriteVersioningService.recordDeletion(graphId, 'event', 'e3');
+    };
+
+    const inSmall = await counted(() => remove(small));
+    const inLarge = await counted(() => remove(large));
+
+    expect(inLarge.reads).toBe(inSmall.reads);
+    expect(inLarge.reads).toBeLessThanOrEqual(4);
+    expect((await container.graphRepository.findById(large))!.metadata).toEqual(await container.graphRepository.calculateMetadata(large));
+  });
+
   it('keeps the graph metadata as a full recount of the head gives it', async () => {
     const graphId = await graphOf(3, 4);
     await run(document([arc('x1')], [event('x-early', 'Zed', '1700-01-01T00:00:00.000Z'), event('x-late', 'A', '1990-06-01T00:00:00.000Z')]), graphId);
@@ -207,6 +239,40 @@ describe('recording a batch', () => {
       expect(kept.actors).toEqual(['Abe', 'Zed']);
       expect(kept).toEqual(await container.graphRepository.calculateMetadata(graphId));
     });
+
+    it('is advanced, not recounted, through edits, deletes and adds, and still equals a recount', async () => {
+      let seed = 4242;
+      const random = (n: number): number => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed % n;
+      };
+      // Few actors and moments, so deletes often take an actor's last event or the earliest or latest one.
+      const actors = ['Ada', 'Bo', 'Cy', '__proto__'];
+      const times = ['1700-01-01T00:00:00.000Z', '1850-06-01T00:00:00.000Z', '1999-12-31T00:00:00.000Z', '-100000-01-01T00:00:00.000Z', '+100000-01-01T00:00:00.000Z'];
+      const graphId = await graphOf(0, 0);
+      await run(document([], Array.from({ length: 30 }, (_, i) => event(`p${i}`, actors[i % 4], times[i % 5]))), graphId);
+      let next = 0;
+      for (let step = 0; step < 60; step++) {
+        const scoped = await container.graphScopedRepositories(graphId);
+        const ids = (await scoped.eventRepository.findAll()).map((e) => e.id);
+        const roll = random(3);
+        const cost = await counted(async () => {
+          if (roll === 0 || ids.length < 20) {
+            await run(document([], [event(`q${next++}`, actors[random(4)], times[random(5)])]), graphId);
+          } else if (roll === 1) {
+            await run(document([], [event(ids[random(ids.length)], actors[random(4)], times[random(5)])]), graphId, 'overwrite');
+          } else {
+            const id = ids[random(ids.length)];
+            await scoped.eventRepository.delete(id);
+            await container.graphWriteVersioningService.recordDeletion(graphId, 'event', id);
+          }
+        });
+        // A recount would read every event (20 or more).
+        expect(cost.reads, `reads at step ${step} (roll ${roll})`).toBeLessThanOrEqual(4);
+        const kept = (await container.graphRepository.findById(graphId))!.metadata;
+        expect(kept, `after step ${step} (roll ${roll})`).toEqual(await container.graphRepository.calculateMetadata(graphId));
+      }
+    }, 120000);
 
     it('equals a full recount after any mix of batches, deletes, rollbacks, branches and merges', async () => {
       let seed = 12345;
