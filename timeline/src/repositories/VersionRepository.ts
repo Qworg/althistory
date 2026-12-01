@@ -690,7 +690,8 @@ export class VersionRepository {
 
         // Collect tree for this version
         try {
-          const tree = await this.getTree(graphId, vRef.treeHash);
+          // Old trees, read for the pack: not kept, so the head stays in memory.
+          const tree = await this.getTree(graphId, vRef.treeHash, { keep: false });
           treesToInclude[vRef.treeHash] = tree;
         } catch {
           // Tree may already be in a pack

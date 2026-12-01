@@ -416,7 +416,8 @@ export class GraphRepository {
     try {
       const kept = await this.loadSummary(graphId);
       if (!kept) return undefined;
-      const after = await this.versionRepository.getTree(graphId, headTree);
+      // Not kept: under overlapping commits this can lag the head a commit has just stored.
+      const after = await this.versionRepository.getTree(graphId, headTree, { keep: false });
       const before =
         known?.hash === kept.headTree ? known.tree : await this.versionRepository.getTree(graphId, kept.headTree, { keep: false });
       // A summary of every event its tree names, or none to start from.
