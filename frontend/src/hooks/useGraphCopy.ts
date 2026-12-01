@@ -86,7 +86,8 @@ export function watchCopy(copyId: string): void {
         updateOperation(copyId, {
           status: 'failed',
           error_message: COPY_GONE_MESSAGE,
-          completed_at: new Date().toISOString(),
+          // No end time: every end the app keeps is the server's, and "Clear
+          // list" compares them; this one would be the browser's clock.
         })
         return
       }
@@ -375,7 +376,7 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
 
   const cancelCopy = useCallback(async (copyId: string) => {
     const operation = useCopyStore.getState().activeOperations.find((candidate) => candidate.id === copyId)
-    // Asked once: a second click, or a cancel already asked in another tab, sends nothing more.
+    // Asked once: a second click while this tab's cancel is under way sends nothing more.
     if (!operation || operation.cancelling) return
     // Shown at once, so the button cannot be pressed twice; taken back if the server did not take the cancel.
     markCancelling(copyId)

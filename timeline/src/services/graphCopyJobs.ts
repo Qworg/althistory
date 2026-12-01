@@ -400,22 +400,31 @@ export async function recoverInterruptedCopies(
   const unremoved = jobs.filter(
     (job) => (job.status === 'failed' || job.status === 'cancelled') && (job.result?.summary as CopyOutcome | undefined)?.removed === false
   );
-  const completed: AsyncJob[] = [];
+  // Recorded as completed, or left for the next start: not removed.
+  const kept: AsyncJob[] = [];
   for (const job of unfinished) {
     const { targetGraphId, madeCopying, sourceGraphId } = job.parameters as CopyJobParams;
     // Made `active` only once the copy completed: a graph no longer `copying`
     // finished (the user may have archived or deleted it since), and only its
     // end went unrecorded (the disk was full). It is kept, and so said.
-    const status = madeCopying && targetGraphId ? (await container.graphRepository.findById(targetGraphId).catch(() => null))?.status : undefined;
+    const graph = madeCopying && targetGraphId ? await container.graphRepository.findById(targetGraphId).catch(() => null) : null;
+    if (madeCopying && targetGraphId && !graph && (await container.graphRepository.exists(targetGraphId).catch(() => true))) {
+      // Listed, but its record could not be read: whether it finished is not
+      // known, so it is neither kept as finished nor removed. The next start looks again.
+      kept.push(job);
+      console.warn(`Left copy ${targetGraphId} for the next start: its graph record could not be read (job ${job.id})`);
+      continue;
+    }
+    const status = graph?.status;
     if (status !== undefined && status !== 'copying') {
       if (job.status === 'pending') job.start();
       job.complete({ summary: { sourceGraphId, targetGraphId } });
       await container.jobRepository.update(job);
-      completed.push(job);
+      kept.push(job);
       console.warn(`Recorded copy ${targetGraphId} as completed: it finished, but its end was not recorded (job ${job.id})`);
     }
   }
-  const stranded = unfinished.filter((job) => !completed.includes(job));
+  const stranded = unfinished.filter((job) => !kept.includes(job));
   for (const job of [...stranded, ...unremoved]) {
     const { targetGraphId } = job.parameters as CopyJobParams;
     const removed = targetGraphId ? await discardCopy(container, targetGraphId) : true;

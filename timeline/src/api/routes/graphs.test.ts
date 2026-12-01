@@ -1023,6 +1023,32 @@ describe('Graph routes (request-level)', () => {
       expect((await findCopyJob(container, id))?.status).toBe('completed');
     });
 
+    it('neither keeps nor removes, on start, a copy whose graph record cannot be read (#47)', async () => {
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
+        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+      });
+      const update = vi.spyOn(container.jobRepository, 'update');
+      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Unreadable for a moment' }).expect(202)).body.data.id;
+      update.mockRejectedValue(new Error('the disk is full'));
+      try {
+        await Promise.all(runningCopies());
+      } finally {
+        update.mockRestore();
+      }
+      const findById = container.graphRepository.findById.bind(container.graphRepository);
+      const read = vi.spyOn(container.graphRepository, 'findById').mockImplementation(async (graphId) => (graphId === id ? null : findById(graphId)));
+      try {
+        await recoverInterruptedCopies(container);
+      } finally {
+        read.mockRestore();
+      }
+      expect((await container.graphRepository.findById(id))?.status).toBe('active');
+      expect((await findCopyJob(container, id))?.status).toBe('processing');
+      // Readable again: the next start records it as completed.
+      await recoverInterruptedCopies(container);
+      expect((await findCopyJob(container, id))?.status).toBe('completed');
+    });
+
     it('keeps a cancelled copy cancelled when the next start finishes removing it (#47)', async () => {
       const { release } = holdCopy();
       const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Cancelled, hard to remove' }).expect(202)).body.data.id;
