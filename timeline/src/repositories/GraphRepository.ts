@@ -437,11 +437,14 @@ export class GraphRepository {
    * one: only the events whose object differs between the two trees are read,
    * the one before to take its part out and the one after to put its part in,
    * so an edit or delete costs what it changed, not what the graph holds
-   * (#46). Undefined (the caller recounts) when there is no summary, it does
-   * not add up for the tree it is labelled with, that tree or an object cannot
-   * be read, or so much changed that a recount reads less. `known` is a tree
-   * already in hand (the head a commit followed), used when it is the one the
-   * summary describes; any other is read without displacing the kept head.
+   * (#46). An event whose object cannot be read is noted as unread, and tried
+   * again at the next refresh, rather than costing every later commit a
+   * recount. Undefined (the caller recounts) when there is no summary, it does
+   * not add up for the tree it is labelled with, that tree or an event it would
+   * take out cannot be read, or so much changed that a recount reads less.
+   * `known` is a tree already in hand (the head a commit followed), used when
+   * it is the one the summary describes; any other is read without displacing
+   * the kept head.
    */
   private async advanceMetadata(graphId: string, headTree: string, known?: KnownTree): Promise<Reckoned | undefined> {
     try {
@@ -451,21 +454,62 @@ export class GraphRepository {
       const after = await this.versionRepository.getTree(graphId, headTree, { keep: false });
       const before =
         known?.hash === kept.headTree ? known.tree : await this.versionRepository.getTree(graphId, kept.headTree, { keep: false });
-      // A summary of every event its tree names, or none to start from.
+      // A summary of every event its tree names, or none to start from; each
+      // unread event one that tree names, with the object it could not read.
       if (kept.events !== Object.keys(before.events).length) return undefined;
+      for (const id of Object.keys(kept.unread)) if (own(before.events, id) !== own(kept.unread, id)) return undefined;
       const changed = new Set<string>();
-      for (const id of Object.keys(before.events)) if (before.events[id] !== after.events[id]) changed.add(id);
-      for (const id of Object.keys(after.events)) if (before.events[id] !== after.events[id]) changed.add(id);
-      // Up to two reads per changed event, against one per event for a recount.
-      if (changed.size * 2 > Object.keys(after.events).length) return undefined;
+      for (const id of Object.keys(before.events)) if (own(before.events, id) !== own(after.events, id)) changed.add(id);
+      for (const id of Object.keys(after.events)) if (own(before.events, id) !== own(after.events, id)) changed.add(id);
+      // The unread events this commit left alone, read again: one that could not be read for a moment is read now.
+      const retried = Object.keys(kept.unread).filter((id) => !changed.has(id));
+      // Up to two reads per changed event and one per unread one, against one per event for a recount.
+      if (changed.size * 2 + retried.length > Object.keys(after.events).length) return undefined;
 
-      const summary: MetadataSummary = { v: SUMMARY_VERSION, headTree, events: kept.events, actors: { ...kept.actors }, moments: { ...kept.moments } };
+      const summary: MetadataSummary = {
+        v: SUMMARY_VERSION,
+        headTree,
+        events: kept.events,
+        actors: { ...kept.actors },
+        moments: { ...kept.moments },
+        unread: { ...kept.unread },
+      };
+      // Null, rather than a throw, when an object cannot be read.
+      const read = (hash: string) => this.versionRepository.getObject(graphId, hash).catch(() => null);
       for (const id of changed) {
-        for (const [hash, sign] of [[before.events[id], -1], [after.events[id], 1]] as const) {
-          if (!hash) continue;
-          const object = await this.versionRepository.getObject(graphId, hash);
-          if (!object || !contribute(summary, object.data, sign)) return undefined;
+        const was = own(before.events, id);
+        const now = own(after.events, id);
+        if (was !== undefined) {
+          const unread = own(kept.unread, id);
+          if (unread !== undefined) {
+            // Unread, so it gave no actor or moment: only its count goes.
+            if (unread !== was) return undefined;
+            summary.events -= 1;
+            delete summary.unread[id];
+          } else {
+            // Its part must be taken out, so it must be read.
+            const object = await read(was);
+            if (!object || !contribute(summary, object.data, -1)) return undefined;
+          }
         }
+        if (now !== undefined) {
+          const object = await read(now);
+          if (object) {
+            if (!contribute(summary, object.data, 1)) return undefined;
+          } else {
+            summary.events += 1;
+            setOwn(summary.unread, id, now);
+          }
+        }
+      }
+      for (const id of retried) {
+        const hash = own(after.events, id);
+        // The tree still names it, with the object the summary could not read.
+        if (hash === undefined || hash !== own(kept.unread, id)) return undefined;
+        const object = await read(hash);
+        if (!object) continue;
+        delete summary.unread[id];
+        if (!contribute(summary, object.data, 1, false)) return undefined;
       }
       if (summary.events !== Object.keys(after.events).length || !addsUp(summary)) return undefined;
       return { metadata: metadataOf(summary, after), summary };
@@ -621,12 +665,22 @@ export class GraphRepository {
 
     const summary = emptySummary(latest.treeHash);
     for (const event of Object.values(data.events)) contribute(summary, event as Record<string, unknown>, 1);
-    const metadata = metadataOf(summary, tree);
     // An event that could not be read (for a moment, or for good) is in the
-    // count but not in the actors or range; a summary that left it out would
-    // be advanced from for every later commit, so none is kept and the next
-    // commit counts again.
-    return missing.length > 0 ? { metadata } : { metadata, summary };
+    // count but not in the actors or range. The summary notes it as unread,
+    // with the object it could not read, and the next refresh reads it again:
+    // a moment's read error cannot drop an actor for good, and an object lost
+    // for good costs each later commit one lookup, not a recount (the version
+    // store indexes its packs, so a hash in none of them reads no pack again).
+    for (const { type, id } of missing) {
+      if (type !== 'event') continue;
+      const hash = own(tree.events, id);
+      // Both reads are of one version, so this should not happen; if it does, keep
+      // no summary, and the next commit counts again.
+      if (hash === undefined) return { metadata: metadataOf(summary, tree) };
+      summary.events += 1;
+      setOwn(summary.unread, id, hash);
+    }
+    return { metadata: metadataOf(summary, tree), summary };
   }
 
   /** Keep reckoned metadata: in the graph's record, and its summary beside it. */
@@ -756,7 +810,10 @@ export class GraphRepository {
  * `metadata-summary.json` for the tree it describes: how many events each
  * actor has, and how many fall at each moment (an `AxisTime`, as a decimal
  * string), so removing an event can tell whether it was an actor's last or
- * the earliest. Internal: it is never sent or exported. `v` changes whenever
+ * the earliest. An event whose object could not be read is counted in
+ * `events` and listed in `unread` with that object's hash; it gives no actor
+ * or moment, as a recount that cannot read it gives none, and each refresh
+ * reads it again. Internal: it is never sent or exported. `v` changes whenever
  * what an event contributes does, so a summary from older rules is recounted.
  */
 interface MetadataSummary {
@@ -765,10 +822,15 @@ interface MetadataSummary {
   events: number;
   actors: Record<string, number>;
   moments: Record<string, number>;
+  /** The events that could not be read, by id, with the object each tree entry names. */
+  unread: Record<string, string>;
 }
 
-/** Bump when what an event contributes changes: its actor rule, or how `toAxisTime` reads a timestamp. */
-const SUMMARY_VERSION = 1;
+/**
+ * Bump when what an event contributes changes: its actor rule, or how
+ * `toAxisTime` reads a timestamp. 2: unread events are listed.
+ */
+const SUMMARY_VERSION = 2;
 
 /** A tree and its hash. */
 interface KnownTree {
@@ -788,7 +850,7 @@ const metadataQueues = new Map<string, Promise<unknown>>();
 const emptyTree = { events: {}, arcs: {}, relationships: {}, pressures: {} };
 
 function emptySummary(headTree: string): MetadataSummary {
-  return { v: SUMMARY_VERSION, headTree, events: 0, actors: {}, moments: {} };
+  return { v: SUMMARY_VERSION, headTree, events: 0, actors: {}, moments: {}, unread: {} };
 }
 
 function isCountMap(value: unknown, key: (k: string) => boolean = () => true): value is Record<string, number> {
@@ -805,6 +867,9 @@ function isMomentKey(key: string): boolean {
   return /^-?(0|[1-9]\d*)$/.test(key) && inAxisRange(BigInt(key));
 }
 
+/** A tree object's hash (sha256, hex). */
+const HASH = /^[0-9a-f]{64}$/;
+
 function isMetadataSummary(value: unknown): value is MetadataSummary {
   const summary = value as Partial<MetadataSummary> | null;
   return (
@@ -813,19 +878,40 @@ function isMetadataSummary(value: unknown): value is MetadataSummary {
     summary.v === SUMMARY_VERSION &&
     // A tree's hash (sha256, hex): the label is read as a path, so nothing else.
     typeof summary.headTree === 'string' &&
-    /^[0-9a-f]{64}$/.test(summary.headTree) &&
+    HASH.test(summary.headTree) &&
     Number.isSafeInteger(summary.events) &&
     (summary.events as number) >= 0 &&
     isCountMap(summary.actors) &&
     isCountMap(summary.moments, isMomentKey) &&
+    isHashMap(summary.unread) &&
     addsUp(summary as MetadataSummary)
   );
 }
 
-/** No more events credited to actors, or to moments, than there are events. */
+function isHashMap(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((hash) => typeof hash === 'string' && HASH.test(hash))
+  );
+}
+
+/** No more events credited to actors, or to moments, than there are events read. */
 function addsUp(summary: MetadataSummary): boolean {
   const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
-  return total(summary.actors) <= summary.events && total(summary.moments) <= summary.events;
+  const read = summary.events - Object.keys(summary.unread).length;
+  return read >= 0 && total(summary.actors) <= read && total(summary.moments) <= read;
+}
+
+/** A record's own value at `key`: never one inherited, such as `__proto__`'s. */
+function own<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+/** Set a record's own value at `key`, as `bump` does: an id named `__proto__` is a key like any other. */
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 /** Add one to a count, or take one away; false when there was none to take. */
@@ -834,7 +920,7 @@ function bump(counts: Record<string, number>, key: string, sign: 1 | -1): boolea
   if (next < 0) return false;
   if (next === 0) delete counts[key];
   // Defined, not assigned: an actor named `__proto__` is a count like any other.
-  else Object.defineProperty(counts, key, { value: next, writable: true, enumerable: true, configurable: true });
+  else setOwn(counts, key, next);
   return true;
 }
 
@@ -842,10 +928,11 @@ function bump(counts: Record<string, number>, key: string, sign: 1 | -1): boolea
  * Put an event's part in the summary (`sign` 1) or take it out (-1). False
  * when the summary had no such part to take out: it did not describe the tree
  * it was labelled with. An actor or timestamp that is not text (which the
- * Event model never stores) contributes nothing.
+ * Event model never stores) contributes nothing. `counted` false: the event is
+ * in the count already (it was unread), so only its actor and moment go in.
  */
-function contribute(summary: MetadataSummary, event: Record<string, unknown>, sign: 1 | -1): boolean {
-  summary.events += sign;
+function contribute(summary: MetadataSummary, event: Record<string, unknown>, sign: 1 | -1, counted = true): boolean {
+  if (counted) summary.events += sign;
   if (summary.events < 0) return false;
   const actor = event.actor;
   if (typeof actor === 'string' && actor && !bump(summary.actors, actor, sign)) return false;

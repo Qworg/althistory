@@ -1,0 +1,79 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { VersionRepository } from './VersionRepository';
+
+/**
+ * Objects looked up in pack files, on a real directory. An object lost for
+ * good is in no pack, and the metadata summary retries it on every commit
+ * (#46): once the packs are indexed, that miss must not read and parse every
+ * pack again.
+ */
+describe('VersionRepository pack lookups', () => {
+  let dir: string;
+  let repository: VersionRepository;
+
+  beforeEach(async () => {
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'version-packs-'));
+    // Packs every fifth version, from version 0, as the store does every hundredth.
+    repository = new VersionRepository({ dataDir: dir, packThreshold: 5 });
+    await repository.initializeGraph('g1');
+    for (let i = 0; i < 16; i++) {
+      await repository.commit(
+        'g1',
+        { added: [{ type: 'event', id: `e${i}`, data: { description: `Event ${i}` } }], modified: [], deleted: [] },
+        'create',
+        `Added e${i}`
+      );
+    }
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+
+  const packReads = (spy: { mock: { calls: ReadonlyArray<ReadonlyArray<unknown>> } }) =>
+    spy.mock.calls.filter(([file]) => String(file).includes(`${path.sep}packs${path.sep}`)).length;
+
+  it('reads no pack again for a hash that is in none of them', async () => {
+    const packs = await fs.promises.readdir(path.join(dir, 'graphs', 'g1', 'packs'));
+    expect(packs.length).toBeGreaterThan(1);
+    const missing = 'f'.repeat(64);
+
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    expect(await repository.getObject('g1', missing)).toBeNull();
+    expect(packReads(readFile)).toBe(packs.length);
+
+    readFile.mockClear();
+    expect(await repository.getObject('g1', missing)).toBeNull();
+    expect(await repository.getObject('g1', missing)).toBeNull();
+    expect(packReads(readFile)).toBe(0);
+  });
+
+  it('still finds a packed object whose loose file is gone, reading only the pack that holds it', async () => {
+    const head = await repository.getHeadTree('g1');
+    const hash = head!.tree.events.e0!;
+    // Prime the index, then lose the loose copy: only a pack holds it now.
+    await repository.getObject('g1', 'f'.repeat(64));
+    await fs.promises.unlink(path.join(dir, 'graphs', 'g1', 'objects', `${hash}.json`));
+
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    expect((await repository.getObject('g1', hash))?.data).toMatchObject({ description: 'Event 0' });
+    expect(packReads(readFile)).toBe(1);
+
+    // The packs after the one that held it stay indexed: a miss still reads none.
+    readFile.mockClear();
+    expect(await repository.getObject('g1', 'f'.repeat(64))).toBeNull();
+    expect(packReads(readFile)).toBe(0);
+  });
+
+  it('reads a pack written after the index was made', async () => {
+    const missing = 'e'.repeat(64);
+    await repository.getObject('g1', missing);
+    const pack = { id: 'late', createdAt: new Date().toISOString(), versionRange: { start: 0, end: 0 }, objects: { [missing]: { type: 'event', data: { id: 'late' } } }, trees: {}, versions: [] };
+    await fs.promises.writeFile(path.join(dir, 'graphs', 'g1', 'packs', 'late.json'), JSON.stringify(pack));
+    expect((await repository.getObject('g1', missing))?.data).toMatchObject({ id: 'late' });
+  });
+});

@@ -257,6 +257,9 @@ describe('recording a batch', () => {
     };
     const editEvent = (graphId: string, id: string, actor: string, timestamp = '1950-01-01T00:00:00.000Z') =>
       run(document([], [event(id, actor, timestamp)]), graphId, 'overwrite');
+    // An edit recorded as a version directly: a batch refuses to overlay an event whose object is lost.
+    const replaceEvent = (graphId: string, id: string, actor: string, timestamp = '1950-01-01T00:00:00.000Z') =>
+      container.graphRepository.commitChanges(graphId, { added: [], modified: [{ type: 'event', id, data: event(id, actor, timestamp) }], deleted: [] }, 'update');
     const deleteEvent = async (graphId: string, id: string) => {
       const scoped = await container.graphScopedRepositories(graphId);
       await scoped.eventRepository.delete(id);
@@ -286,6 +289,9 @@ describe('recording a batch', () => {
         ['a moment that is not one', JSON.stringify({ ...good, moments: { '1e3': 1 } })],
         ['a moment past the axis', JSON.stringify({ ...good, moments: { '99999999999999999999999999': 1 } })],
         ['a label that is not a hash', JSON.stringify({ ...good, headTree: '../../index' })],
+        ['no list of unread events', JSON.stringify({ ...good, unread: undefined })],
+        ['an unread object that is not a hash', JSON.stringify({ ...good, unread: { e1: '../e1' } })],
+        ['an unread event that also gave an actor', JSON.stringify({ ...good, unread: { e1: '0'.repeat(64) } })],
       ];
       for (const [i, [label, text]] of bad.entries()) {
         await fs.writeFile(summaryPath(graphId), text);
@@ -318,7 +324,7 @@ describe('recording a batch', () => {
       expect(await metadataOf(graphId)).toEqual(await recount(graphId));
     });
 
-    it('is not kept from a recount that could not read every event, so it cannot lose one for good', async () => {
+    it('notes an event a recount could not read as unread, and reads it at the next commit, so it cannot lose one for good', async () => {
       const graphId = await graphOf(0, 30);
       await editEvent(graphId, 'e0', 'Only');
       // A recount runs while Only's event cannot be read for a moment.
@@ -334,6 +340,145 @@ describe('recording a batch', () => {
       expect(kept).toEqual(await recount(graphId));
       expect(kept?.actors).toContain('Only');
     });
+    // Issue 46, its known low: an event object lost for good cost every later commit a recount.
+    it('notes an event lost for good as unread, so later commits still read only what they change', async () => {
+      const prepare = async (events: number) => {
+        const graphId = await graphOf(0, events);
+        await fs.rm(await objectOf(graphId, 'e1'));
+        // A recount while it is lost (here, the summary is gone).
+        await fs.rm(summaryPath(graphId));
+        await editEvent(graphId, 'e2', 'Start');
+        return graphId;
+      };
+      const small = await prepare(10);
+      const large = await prepare(600);
+      for (const [i, id] of ['e3', 'e4', 'e5'].entries()) {
+        const inSmall = await counted(() => editEvent(small, id, `Edit ${i}`));
+        const inLarge = await counted(() => editEvent(large, id, `Edit ${i}`));
+        expect(inLarge.reads, `edit ${i}`).toBe(inSmall.reads);
+        // The edit's two reads, the event as it was and is, and the lost one tried again.
+        expect(inLarge.reads, `edit ${i}`).toBeLessThanOrEqual(5);
+        expect(await metadataOf(large), `edit ${i}`).toEqual(await recount(large));
+      }
+      const summary = JSON.parse(await fs.readFile(summaryPath(large), 'utf-8')) as { unread: Record<string, string> };
+      expect(Object.keys(summary.unread)).toEqual(['e1']);
+    });
+
+    // Whether the refresh that could not read it advanced the summary or recounted it.
+    for (const recounted of [false, true]) {
+      it(`reads an event that could not be read for a moment again at the next commit (${recounted ? 'after a recount' : 'advanced'})`, async () => {
+        const graphId = await graphOf(0, 600);
+        const versions = (container.graphRepository as unknown as { versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>> }).versionRepository;
+        const getObject = versions.getObject;
+        let failing = true;
+        // The store answers null for an object it cannot read, as it does for a missing file.
+        versions.getObject = async function (this: unknown, ...args: unknown[]) {
+          const object = (await getObject.apply(this, args)) as { data?: { actor?: unknown } } | null;
+          return failing && object?.data?.actor === 'Brief' ? null : object;
+        };
+        try {
+          if (recounted) await fs.rm(summaryPath(graphId));
+          await editEvent(graphId, 'e0', 'Brief', '1500-01-01T00:00:00.000Z');
+          expect((await metadataOf(graphId))?.actors).not.toContain('Brief');
+          failing = false;
+          const cost = await counted(() => editEvent(graphId, 'e7', 'Next'));
+          // The edit's reads and Brief's: not a recount.
+          expect(cost.reads).toBeLessThanOrEqual(5);
+        } finally {
+          versions.getObject = getObject;
+        }
+        const kept = await metadataOf(graphId);
+        expect(kept).toEqual(await recount(graphId));
+        expect(kept?.actors).toContain('Brief');
+        expect(kept?.temporalRange?.start).toBe('1500-01-01T00:00:00.000Z');
+      });
+    }
+
+    it('takes an unread event out, or reads it as edited, without a recount', async () => {
+      const graphId = await graphOf(0, 600);
+      await fs.rm(await objectOf(graphId, 'e1'));
+      await fs.rm(await objectOf(graphId, 'e2'));
+      await fs.rm(summaryPath(graphId));
+      await editEvent(graphId, 'e3', 'Start');
+
+      const edit = await counted(() => replaceEvent(graphId, 'e1', 'Back', '1400-01-01T00:00:00.000Z'));
+      // The event as it is now, and e2 tried again: e1 as it was is not read.
+      expect(edit.reads).toBe(2);
+      expect(await metadataOf(graphId)).toEqual(await recount(graphId));
+      expect((await metadataOf(graphId))?.actors).toContain('Back');
+
+      const removal = await counted(() => deleteEvent(graphId, 'e2'));
+      expect(removal.reads).toBeLessThanOrEqual(5);
+      expect(await metadataOf(graphId)).toEqual(await recount(graphId));
+      const summary = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as { unread: Record<string, string> };
+      expect(summary.unread).toEqual({});
+    });
+
+    it('is recounted when what it lists as unread is not what its tree names', async () => {
+      const graphId = await graphOf(0, 30);
+      await editEvent(graphId, 'e1', 'Bea');
+      const good = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as { moments: Record<string, number> };
+      // Counts that add up, but e1 is listed as unread with an object its tree does not name.
+      const moments = Object.fromEntries(Object.entries(good.moments).filter(([, n]) => n !== 1));
+      await fs.writeFile(summaryPath(graphId), JSON.stringify({ ...good, actors: { A: 29 }, moments, unread: { e1: '0'.repeat(64) } }));
+      await editEvent(graphId, 'e5', 'Other');
+      const kept = await metadataOf(graphId);
+      expect(kept).toEqual(await recount(graphId));
+      expect(kept?.actors).toContain('Bea');
+
+      // An unread event its tree does not name at all.
+      const now = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as { actors: Record<string, number>; moments: Record<string, number> };
+      const [busiest] = Object.entries(now.moments).sort(([, a], [, b]) => b - a);
+      const ghostly = { actors: { ...now.actors, A: now.actors.A - 1 }, moments: { ...now.moments, [busiest[0]]: busiest[1] - 1 }, unread: { ghost: '0'.repeat(64) } };
+      await fs.writeFile(summaryPath(graphId), JSON.stringify({ ...now, ...ghostly }));
+      await editEvent(graphId, 'e6', 'Later');
+      expect(await metadataOf(graphId)).toEqual(await recount(graphId));
+      expect(JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')).unread).toEqual({});
+    });
+
+    it('recounts a summary kept before unread events were listed', async () => {
+      const graphId = await graphOf(0, 30);
+      const { unread: _unread, ...rest } = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as Record<string, unknown>;
+      await fs.writeFile(summaryPath(graphId), JSON.stringify({ ...rest, v: 1 }));
+      const cost = await counted(() => editEvent(graphId, 'e3', 'Later'));
+      // A recount reads every event.
+      expect(cost.reads).toBeGreaterThanOrEqual(30);
+      expect(await metadataOf(graphId)).toEqual(await recount(graphId));
+      expect(JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8'))).toMatchObject({ v: 2, unread: {} });
+    });
+
+    it('is advanced through edits, deletes and adds of a graph with lost events, and still equals a recount', async () => {
+      let seed = 777;
+      const random = (n: number): number => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed % n;
+      };
+      const actors = ['Ada', 'Bo', 'Cy'];
+      const times = ['1700-01-01T00:00:00.000Z', '1850-06-01T00:00:00.000Z', '-100000-01-01T00:00:00.000Z'];
+      const graphId = await graphOf(0, 0);
+      await run(document([], Array.from({ length: 30 }, (_, i) => event(`p${i}`, actors[i % 3], times[i % 3]))), graphId);
+      for (const id of ['p3', 'p7', 'p11']) await fs.rm(await objectOf(graphId, id));
+      await fs.rm(summaryPath(graphId));
+      await run(document([], [event('start', 'Ada')]), graphId);
+      let next = 0;
+      for (let step = 0; step < 40; step++) {
+        const scoped = await container.graphScopedRepositories(graphId);
+        const ids = (await scoped.eventRepository.findAll()).map((e) => e.id);
+        const roll = random(3);
+        const cost = await counted(async () => {
+          if (roll === 0 || ids.length < 20) {
+            await run(document([], [event(`q${next++}`, actors[random(3)], times[random(3)])]), graphId);
+          } else if (roll === 1) {
+            await replaceEvent(graphId, ids[random(ids.length)], actors[random(3)], times[random(3)]);
+          } else {
+            await deleteEvent(graphId, ids[random(ids.length)]);
+          }
+        });
+        // Two reads for the changed event, and one per lost event still unread.
+        expect(cost.reads, `reads at step ${step} (roll ${roll})`).toBeLessThanOrEqual(5);
+        expect(await metadataOf(graphId), `after step ${step} (roll ${roll})`).toEqual(await recount(graphId));
+      }
+    }, 120000);
   });
 
   describe('the graph metadata', () => {
