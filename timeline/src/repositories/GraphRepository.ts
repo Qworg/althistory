@@ -2,7 +2,7 @@
  * Graph Repository for managing multiple graphs with versioning
  */
 
-import { isoOfAxisTime, storedCalendarSet, toAxisTime } from '@althistory/calendar';
+import { inAxisRange, isoOfAxisTime, storedCalendarSet, toAxisTime } from '@althistory/calendar';
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -326,10 +326,7 @@ export class GraphRepository {
     // the metadata recompute in `commitChanges` does not run. Without this the
     // graph's counts keep describing the pre-rollback head, which the export
     // entity-count trigger reads.
-    const graph = await this.findById(graphId);
-    if (graph) {
-      await this.storeMetadata(graphId, await this.recount(graphId));
-    }
+    await this.refreshMetadata(graphId);
 
     return versionRef;
   }
@@ -373,56 +370,73 @@ export class GraphRepository {
     // Update graph metadata. The version is recorded by now, so the metadata
     // is part of the same write: a timeout that arrives meanwhile waits for it
     // rather than answering 408 over a version that stays.
-    await commitSection(async () => {
-      const graph = await this.findById(graphId);
-      if (graph) {
-        const parent = versionRef.parentVersion === null ? null : await this.versionRepository.getVersionRef(graphId, versionRef.parentVersion);
-        const reckoned = (parent ? await this.advanceMetadata(graphId, parent.treeHash, versionRef.treeHash) : undefined) ?? (await this.recount(graphId));
-        await this.storeMetadata(graphId, reckoned);
-      }
-    });
+    await commitSection(() => this.refreshMetadata(graphId));
 
     return versionRef;
   }
 
   /**
-   * The metadata after a commit, from the summary kept for the head it
-   * followed: only the events whose object differs between the two trees are
-   * read, the one before to take its part out and the one after to put its
-   * part in, so an edit or delete costs what it changed, not what the graph
-   * holds (#46). Undefined (the caller recounts) when no summary describes
-   * the parent tree, when an object cannot be read, or when so much changed
-   * that a recount reads less.
+   * Bring the graph's metadata up to its head. One graph's refreshes run one
+   * after another, and each describes the head as it is when it runs, not the
+   * tree of the commit that asked: two commits finishing out of order would
+   * otherwise leave the metadata of the earlier one.
    */
-  private async advanceMetadata(graphId: string, parentTree: string, headTree: string): Promise<Reckoned | undefined> {
-    const kept = await this.loadSummary(graphId);
-    if (!kept || kept.headTree !== parentTree) return undefined;
-    const [before, after] = await Promise.all([
-      this.versionRepository.getTree(graphId, parentTree),
-      this.versionRepository.getTree(graphId, headTree),
-    ]);
-    const changed = new Set<string>();
-    for (const id of Object.keys(before.events)) if (before.events[id] !== after.events[id]) changed.add(id);
-    for (const id of Object.keys(after.events)) if (before.events[id] !== after.events[id]) changed.add(id);
-    // Up to two reads per changed event, against one per event for a recount.
-    if (changed.size * 2 > Object.keys(after.events).length) return undefined;
+  private refreshMetadata(graphId: string): Promise<void> {
+    const key = path.resolve(this.getSummaryPath(graphId));
+    const run = (metadataQueues.get(key) ?? Promise.resolve()).then(async () => {
+      if (!(await this.findById(graphId))) return;
+      const latest = await this.versionRepository.getLatestVersion(graphId);
+      const reckoned = (latest ? await this.advanceMetadata(graphId, latest.treeHash) : undefined) ?? (await this.recount(graphId));
+      await this.storeMetadata(graphId, reckoned);
+    });
+    const settled = run.catch(() => undefined);
+    metadataQueues.set(key, settled);
+    // The last in the queue lets the key go, so the map does not keep every graph.
+    void settled.then(() => {
+      if (metadataQueues.get(key) === settled) metadataQueues.delete(key);
+    });
+    return run;
+  }
 
-    const summary: MetadataSummary = { headTree, events: kept.events, actors: { ...kept.actors }, moments: { ...kept.moments } };
-    for (const id of changed) {
-      for (const [hash, sign] of [[before.events[id], -1], [after.events[id], 1]] as const) {
-        if (!hash) continue;
-        const object = await this.versionRepository.getObject(graphId, hash);
-        if (!object || !contribute(summary, object.data, sign)) return undefined;
+  /**
+   * The metadata of the tree `headTree`, from the summary kept for an earlier
+   * one: only the events whose object differs between the two trees are read,
+   * the one before to take its part out and the one after to put its part in,
+   * so an edit or delete costs what it changed, not what the graph holds
+   * (#46). Undefined (the caller recounts) when there is no summary, it does
+   * not add up for the tree it is labelled with, that tree or an object cannot
+   * be read, or so much changed that a recount reads less.
+   */
+  private async advanceMetadata(graphId: string, headTree: string): Promise<Reckoned | undefined> {
+    try {
+      const kept = await this.loadSummary(graphId);
+      if (!kept) return undefined;
+      const [before, after] = await Promise.all([
+        this.versionRepository.getTree(graphId, kept.headTree),
+        this.versionRepository.getTree(graphId, headTree),
+      ]);
+      // A summary of every event its tree names, or none to start from.
+      if (kept.events !== Object.keys(before.events).length) return undefined;
+      const changed = new Set<string>();
+      for (const id of Object.keys(before.events)) if (before.events[id] !== after.events[id]) changed.add(id);
+      for (const id of Object.keys(after.events)) if (before.events[id] !== after.events[id]) changed.add(id);
+      // Up to two reads per changed event, against one per event for a recount.
+      if (changed.size * 2 > Object.keys(after.events).length) return undefined;
+
+      const summary: MetadataSummary = { v: SUMMARY_VERSION, headTree, events: kept.events, actors: { ...kept.actors }, moments: { ...kept.moments } };
+      for (const id of changed) {
+        for (const [hash, sign] of [[before.events[id], -1], [after.events[id], 1]] as const) {
+          if (!hash) continue;
+          const object = await this.versionRepository.getObject(graphId, hash);
+          if (!object || !contribute(summary, object.data, sign)) return undefined;
+        }
       }
+      if (summary.events !== Object.keys(after.events).length || !addsUp(summary)) return undefined;
+      return { metadata: metadataOf(summary, after), summary };
+    } catch {
+      // A tree since collected, a summary that does not parse as moments: recount.
+      return undefined;
     }
-    return {
-      metadata: metadataOf(summary, {
-        arcs: Object.keys(after.arcs).length,
-        relationships: Object.keys(after.relationships).length,
-        pressures: Object.keys(after.pressures).length,
-      }),
-      summary,
-    };
   }
 
   /**
@@ -542,13 +556,9 @@ export class GraphRepository {
     });
 
     // Update metadata
-    const reckoned = await this.recount(branchGraph.id);
-    await this.storeMetadata(branchGraph.id, reckoned);
+    await this.refreshMetadata(branchGraph.id);
 
-    return new Graph({
-      ...branchGraph.toStoredJSON(),
-      metadata: reckoned.metadata,
-    });
+    return (await this.findById(branchGraph.id)) ?? branchGraph;
   }
 
   /**
@@ -566,17 +576,21 @@ export class GraphRepository {
    */
   private async recount(graphId: string): Promise<Reckoned> {
     const latest = await this.versionRepository.getLatestVersion(graphId);
-    // That very version, so the summary describes the tree it is labelled with.
-    const data = latest ? await this.checkout(graphId, latest.version) : await this.checkout(graphId);
+    if (!latest) return { metadata: metadataOf(emptySummary(''), emptyTree, false) };
+    // That very version, so the summary describes the tree it is labelled
+    // with; only its events are read, the other kinds are counted from it.
+    const tree = await this.versionRepository.getTree(graphId, latest.treeHash);
+    const missing: Array<{ type: EntityType; id: string }> = [];
+    const data = await this.versionRepository.checkoutSelected(graphId, latest.version, { events: 'all' }, { missing });
 
-    const summary: MetadataSummary = { headTree: latest?.treeHash ?? '', events: 0, actors: {}, moments: {} };
+    const summary = emptySummary(latest.treeHash);
     for (const event of Object.values(data.events)) contribute(summary, event as Record<string, unknown>, 1);
-    const counts = {
-      arcs: Object.keys(data.arcs).length,
-      relationships: Object.keys(data.relationships).length,
-      pressures: Object.keys(data.pressures).length,
-    };
-    return latest ? { metadata: metadataOf(summary, counts), summary } : { metadata: metadataOf(summary, counts, false) };
+    const metadata = metadataOf(summary, tree);
+    // An event that could not be read (for a moment, or for good) is in the
+    // count but not in the actors or range; a summary that left it out would
+    // be advanced from for every later commit, so none is kept and the next
+    // commit counts again.
+    return missing.length > 0 ? { metadata } : { metadata, summary };
   }
 
   /** Keep reckoned metadata: in the graph's record, and its summary beside it. */
@@ -706,28 +720,46 @@ export class GraphRepository {
  * `metadata-summary.json` for the tree it describes: how many events each
  * actor has, and how many fall at each moment (an `AxisTime`, as a decimal
  * string), so removing an event can tell whether it was an actor's last or
- * the earliest. Internal: it is never sent or exported.
+ * the earliest. Internal: it is never sent or exported. `v` changes whenever
+ * what an event contributes does, so a summary from older rules is recounted.
  */
 interface MetadataSummary {
+  v: number;
   headTree: string;
   events: number;
   actors: Record<string, number>;
   moments: Record<string, number>;
 }
 
+const SUMMARY_VERSION = 1;
+
 interface Reckoned {
   metadata: GraphMetadata;
-  /** Absent for a graph with no versions yet: there is no tree to label it with. */
+  /** Absent when it could not describe every event of a tree: nothing is kept then. */
   summary?: MetadataSummary;
 }
 
-function isCountMap(value: unknown): value is Record<string, number> {
+/** The queue of metadata refreshes for each graph, shared by every repository in the process. */
+const metadataQueues = new Map<string, Promise<unknown>>();
+
+const emptyTree = { events: {}, arcs: {}, relationships: {}, pressures: {} };
+
+function emptySummary(headTree: string): MetadataSummary {
+  return { v: SUMMARY_VERSION, headTree, events: 0, actors: {}, moments: {} };
+}
+
+function isCountMap(value: unknown, key: (k: string) => boolean = () => true): value is Record<string, number> {
   return (
     typeof value === 'object' &&
     value !== null &&
     !Array.isArray(value) &&
-    Object.values(value).every((n) => Number.isSafeInteger(n) && (n as number) > 0)
+    Object.entries(value).every(([k, n]) => key(k) && Number.isSafeInteger(n) && (n as number) > 0)
   );
+}
+
+/** A decimal integer on the axis, as `contribute` writes a moment. */
+function isMomentKey(key: string): boolean {
+  return /^-?(0|[1-9]\d*)$/.test(key) && inAxisRange(BigInt(key));
 }
 
 function isMetadataSummary(value: unknown): value is MetadataSummary {
@@ -735,12 +767,22 @@ function isMetadataSummary(value: unknown): value is MetadataSummary {
   return (
     typeof summary === 'object' &&
     summary !== null &&
+    summary.v === SUMMARY_VERSION &&
+    // A tree's hash (sha256, hex): the label is read as a path, so nothing else.
     typeof summary.headTree === 'string' &&
+    /^[0-9a-f]{64}$/.test(summary.headTree) &&
     Number.isSafeInteger(summary.events) &&
     (summary.events as number) >= 0 &&
     isCountMap(summary.actors) &&
-    isCountMap(summary.moments)
+    isCountMap(summary.moments, isMomentKey) &&
+    addsUp(summary as MetadataSummary)
   );
+}
+
+/** No more events credited to actors, or to moments, than there are events. */
+function addsUp(summary: MetadataSummary): boolean {
+  const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
+  return total(summary.actors) <= summary.events && total(summary.moments) <= summary.events;
 }
 
 /** Add one to a count, or take one away; false when there was none to take. */
@@ -756,7 +798,8 @@ function bump(counts: Record<string, number>, key: string, sign: 1 | -1): boolea
 /**
  * Put an event's part in the summary (`sign` 1) or take it out (-1). False
  * when the summary had no such part to take out: it did not describe the tree
- * it was labelled with.
+ * it was labelled with. An actor or timestamp that is not text (which the
+ * Event model never stores) contributes nothing.
  */
 function contribute(summary: MetadataSummary, event: Record<string, unknown>, sign: 1 | -1): boolean {
   summary.events += sign;
@@ -770,10 +813,14 @@ function contribute(summary: MetadataSummary, event: Record<string, unknown>, si
   return true;
 }
 
-/** The metadata a summary gives, with the other kinds' counts from the tree. */
+/**
+ * The metadata a summary gives. Every count is what the tree names, so an
+ * entity whose object cannot be read is counted the same whichever way the
+ * metadata was reached.
+ */
 function metadataOf(
   summary: MetadataSummary,
-  counts: { arcs: number; relationships: number; pressures: number },
+  tree: { events: object; arcs: object; relationships: object; pressures: object },
   labelled = true
 ): GraphMetadata {
   let temporalRange: GraphMetadata['temporalRange'] = undefined;
@@ -784,10 +831,10 @@ function metadataOf(
     temporalRange = { start: isoOfAxisTime(earliest), end: isoOfAxisTime(latest) };
   }
   return {
-    eventCount: summary.events,
-    arcCount: counts.arcs,
-    relationshipCount: counts.relationships,
-    pressureCount: counts.pressures,
+    eventCount: Object.keys(tree.events).length,
+    arcCount: Object.keys(tree.arcs).length,
+    relationshipCount: Object.keys(tree.relationships).length,
+    pressureCount: Object.keys(tree.pressures).length,
     temporalRange,
     actors: Object.keys(summary.actors).sort(),
     ...(labelled ? { headTree: summary.headTree } : {}),

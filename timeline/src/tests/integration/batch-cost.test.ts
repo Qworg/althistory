@@ -219,6 +219,98 @@ describe('recording a batch', () => {
     });
   });
 
+  describe('the kept summary of the metadata', () => {
+    const summaryPath = (graphId: string) => path.join(testDataDir, 'graphs', graphId, 'metadata-summary.json');
+    const metadataOf = async (graphId: string) => (await container.graphRepository.findById(graphId))!.metadata;
+    const recount = (graphId: string) => container.graphRepository.calculateMetadata(graphId);
+    // The object file the head holds for an event, which a test can take away and put back.
+    const objectOf = async (graphId: string, eventId: string) => {
+      const versions = (container.graphRepository as unknown as { versionRepository: { getTree(g: string, h: string): Promise<{ events: Record<string, string> }> } }).versionRepository;
+      const head = (await container.graphRepository.getLatestVersion(graphId))!;
+      const hash = (await versions.getTree(graphId, head.treeHash)).events[eventId];
+      return path.join(testDataDir, 'graphs', graphId, 'objects', `${hash}.json`);
+    };
+    const editEvent = (graphId: string, id: string, actor: string, timestamp = '1950-01-01T00:00:00.000Z') =>
+      run(document([], [event(id, actor, timestamp)]), graphId, 'overwrite');
+    const deleteEvent = async (graphId: string, id: string) => {
+      const scoped = await container.graphScopedRepositories(graphId);
+      await scoped.eventRepository.delete(id);
+      await container.graphWriteVersioningService.recordDeletion(graphId, 'event', id);
+    };
+
+    it('is advanced from an earlier head it describes, to the head as it now is', async () => {
+      const graphId = await graphOf(0, 30);
+      const earlier = await fs.readFile(summaryPath(graphId), 'utf-8');
+      await editEvent(graphId, 'e1', 'Bea', '1600-01-01T00:00:00.000Z');
+      await deleteEvent(graphId, 'e2');
+      // As if the last two refreshes had been lost: the summary is two heads behind.
+      await fs.writeFile(summaryPath(graphId), earlier);
+      await editEvent(graphId, 'e3', 'Cal');
+      expect(await metadataOf(graphId)).toEqual(await recount(graphId));
+      expect((await metadataOf(graphId))?.actors).toEqual(['A', 'Bea', 'Cal']);
+    });
+
+    it('is recounted, not believed, when it is not a summary of its tree', async () => {
+      const graphId = await graphOf(0, 30);
+      const good = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as Record<string, unknown>;
+      const bad: Array<[string, string]> = [
+        ['truncated', JSON.stringify(good).slice(0, 40)],
+        ['another format', JSON.stringify({ ...good, v: 0 })],
+        ['more events than its tree', JSON.stringify({ ...good, events: 500 })],
+        ['more actors than events', JSON.stringify({ ...good, actors: { A: 30, Ghost: 1 } })],
+        ['a moment that is not one', JSON.stringify({ ...good, moments: { '1e3': 1 } })],
+        ['a moment past the axis', JSON.stringify({ ...good, moments: { '99999999999999999999999999': 1 } })],
+        ['a label that is not a hash', JSON.stringify({ ...good, headTree: '../../index' })],
+      ];
+      for (const [i, [label, text]] of bad.entries()) {
+        await fs.writeFile(summaryPath(graphId), text);
+        await editEvent(graphId, `e${i}`, `Edited ${i}`);
+        expect(await metadataOf(graphId), label).toEqual(await recount(graphId));
+      }
+    });
+
+    it('describes the newest head after edits that finish out of order', async () => {
+      const graphId = await graphOf(0, 60);
+      await Promise.all(Array.from({ length: 12 }, (_, i) => editEvent(graphId, `e${i}`, `Racer ${i}`, `${1500 + i}-01-01T00:00:00.000Z`)));
+      const kept = await metadataOf(graphId);
+      expect(kept?.headTree).toBe((await container.graphRepository.getLatestVersion(graphId))!.treeHash);
+      expect(kept).toEqual(await recount(graphId));
+    });
+
+    it('is recounted when a commit changes more events than a recount would read', async () => {
+      const graphId = await graphOf(0, 10);
+      await run(document([], Array.from({ length: 10 }, (_, i) => event(`e${i}`, `New ${i}`, '1777-07-07T00:00:00.000Z'))), graphId, 'overwrite');
+      const kept = await metadataOf(graphId);
+      expect(kept).toEqual(await recount(graphId));
+      expect(kept?.actors).toHaveLength(10);
+    });
+
+    it('is recounted when an event it would take out cannot be read', async () => {
+      const graphId = await graphOf(0, 30);
+      await fs.rm(await objectOf(graphId, 'e4'));
+      // A delete needs only the tree entry; the metadata would need the object to take its part out.
+      await deleteEvent(graphId, 'e4');
+      expect(await metadataOf(graphId)).toEqual(await recount(graphId));
+    });
+
+    it('is not kept from a recount that could not read every event, so it cannot lose one for good', async () => {
+      const graphId = await graphOf(0, 30);
+      await editEvent(graphId, 'e0', 'Only');
+      // A recount runs while Only's event cannot be read for a moment.
+      const object = await objectOf(graphId, 'e0');
+      await fs.rename(object, `${object}.away`);
+      await fs.rm(summaryPath(graphId));
+      await editEvent(graphId, 'e5', 'Other');
+      await fs.rename(`${object}.away`, object);
+      // Later commits must not start from a summary that left Only out.
+      await editEvent(graphId, 'e6', 'Third');
+      await deleteEvent(graphId, 'e7');
+      const kept = await metadataOf(graphId);
+      expect(kept).toEqual(await recount(graphId));
+      expect(kept?.actors).toContain('Only');
+    });
+  });
+
   describe('the graph metadata', () => {
     it('is recounted, not extended, when it describes another head though its counts match', async () => {
       const graphId = await graphOf(1, 2);

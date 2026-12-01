@@ -45,6 +45,13 @@ const mockCheckout = vi.fn().mockResolvedValue({
   pressures: {},
 });
 const mockGc = vi.fn().mockResolvedValue({ removedObjects: 0, freedBytes: 0 });
+// A selected checkout and a version's tree, as the data `mockCheckout` gives describes them.
+const mockCheckoutSelected = vi.fn((...args: unknown[]) => mockCheckout(...args));
+const mockGetTree = vi.fn(async () => {
+  const data = (await mockCheckout()) as Record<'events' | 'arcs' | 'relationships' | 'pressures', Record<string, unknown>>;
+  const entries = (entities: Record<string, unknown>) => Object.fromEntries(Object.keys(entities).map((id) => [id, `hash-${id}`]));
+  return { events: entries(data.events), arcs: entries(data.arcs), relationships: entries(data.relationships), pressures: entries(data.pressures) };
+});
 
 // Mock VersionRepository
 vi.mock('./VersionRepository', () => ({
@@ -57,6 +64,8 @@ vi.mock('./VersionRepository', () => ({
     rollback: mockRollback,
     commit: mockCommit,
     checkout: mockCheckout,
+    checkoutSelected: mockCheckoutSelected,
+    getTree: mockGetTree,
     gc: mockGc,
   })),
 }));
