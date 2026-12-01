@@ -161,10 +161,8 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         selectedFilter: null
       }))
 
-      // The backend copies synchronously: the response already says whether it
-      // finished, and a finished copy is not polled. Polling it would replace
-      // the real outcome with the status of the graph the copy created, which
-      // is `completed` even when the copy itself failed.
+      // The server copies as a job: it answers at once with the copy in
+      // progress, and the copy is polled until it is completed or failed.
       if (result.status === 'pending' || result.status === 'in_progress') {
         startStatusPolling(result.id)
       }

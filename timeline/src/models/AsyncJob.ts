@@ -2,7 +2,7 @@
  * Async Job model for long-running operations like export, import, and ingestion
  */
 
-export type JobType = 'export' | 'import' | 'ingest';
+export type JobType = 'export' | 'import' | 'ingest' | 'copy';
 export type JobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
 
 /**
@@ -40,7 +40,16 @@ export interface IAsyncJob {
   error?: string;
 }
 
-export type JobParameters = ExportJobParams | ImportJobParams | IngestJobParams;
+export type JobParameters = ExportJobParams | ImportJobParams | IngestJobParams | CopyJobParams;
+
+/** A graph copy (see services/graphCopyJobs.ts): the copy's id, to the API, is `targetGraphId`. */
+export interface CopyJobParams {
+  type: 'copy';
+  sourceGraphId: string;
+  targetGraphId: string;
+  copyType: 'full' | 'time_range' | 'filtered';
+  requestedBy?: string;
+}
 
 export interface ExportJobParams {
   type: 'export';

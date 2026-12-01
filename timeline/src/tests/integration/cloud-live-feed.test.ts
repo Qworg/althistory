@@ -145,6 +145,17 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     const response = await fetch(`${base}${url}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   }
+  /** A copy runs as a job (#47): its status, polled until it is no longer in progress, or its error. */
+  async function copyFinished(copyId: string): Promise<string> {
+    for (let i = 0; i < 600; i++) {
+      const res = await http('GET', `/api/graphs/copy/${copyId}`, agentKey, undefined);
+      const data = res.body.data as { status: string; error_message?: string } | undefined;
+      if (data && data.status !== 'in_progress') return data.error_message ?? data.status;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`copy ${copyId} did not finish`);
+  }
+
 
   async function token(key: string, graph: string, mode?: 'feed'): Promise<{ status: number; token?: string }> {
     const res = await http('POST', '/api/stream/token', key, graph, mode ? { mode } : {});
@@ -356,9 +367,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect((await http('POST', '/api/causal/link', agentKey, source, { causeEventId: first, effectEventId: second, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' } })).status).toBe(201);
 
       const copied = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: 'Copy target' });
-      expect(copied.status).toBe(201);
+      expect(copied.status).toBe(202);
       const target = ((copied.body.data as { id: string }).id);
       graphsMade.push(target);
+      expect(await copyFinished(target)).toBe('completed');
 
       // The copy's entities answer to the source's ids.
       expect((await http('GET', `/api/events/${first}`, agentKey, target)).status).toBe(200);
@@ -466,10 +478,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     async function copyOf(source: string, name: string, body: Record<string, unknown> = {}): Promise<string> {
       const res = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: name, ...body });
-      expect(res.status).toBe(201);
-      const data = res.body.data as { id: string; status: string };
-      expect((data as { status: string; error_message?: string }).error_message ?? data.status).toBe('completed');
+      expect(res.status).toBe(202);
+      const data = res.body.data as { id: string };
       graphsMade.push(data.id);
+      expect(await copyFinished(data.id)).toBe('completed');
       return data.id;
     }
 
@@ -550,10 +562,12 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort();
         const holdingBefore = await holding();
         const res = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: 'Unversionable copy', ...body });
+        // The copy runs as a job (#47): it fails there, and its status says so.
+        expect(res.status).toBe(202);
+        const ended = await copyFinished((res.body.data as { id: string }).id);
         spy.mockRestore();
-        // An error, with no graph id to chase, and nothing written before the version was refused.
-        expect(res.status).toBe(500);
-        expect(res.body.data).toBeUndefined();
+        // Removed, and nothing written before the version was refused.
+        expect(ended).toContain('removed');
         expect((await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort()).toEqual(before);
         expect(await holding()).toEqual(holdingBefore);
       }
@@ -787,10 +801,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort();
 
       const res = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: 'Unbuildable copy' });
+      expect(res.status).toBe(202);
+      const ended = await copyFinished((res.body.data as { id: string }).id);
       spy.mockRestore();
 
-      expect(res.status).toBe(500);
-      expect(res.body.data).toBeUndefined();
+      expect(ended).toContain('removed');
       expect((await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort()).toEqual(before);
     });
 

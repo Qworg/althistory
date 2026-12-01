@@ -127,6 +127,15 @@ export function runWithBudget<T>(budget: RequestBudget, fn: () => T): T {
 }
 
 /** Whether `error`, or anything it wraps, is the cancellation of a timed-out request. */
+/**
+ * Run `fn` outside any request's budget: work a request starts but does not
+ * wait for (a job) would otherwise inherit it, and be cancelled when the
+ * request's time ran out.
+ */
+export function detachedFromRequest<T>(fn: () => T): T {
+  return storage.exit(fn);
+}
+
 export function isCancellation(error: unknown): boolean {
   for (let depth = 0; depth < 6 && error instanceof Error; depth++) {
     if (error instanceof RequestCancelledError) return true;

@@ -177,6 +177,7 @@ export class JobRepository {
         export: 0,
         import: 0,
         ingest: 0,
+        copy: 0,
       },
     };
 

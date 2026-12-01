@@ -29,6 +29,8 @@ import type { CopyResult as GraphCopyServiceResult } from '@/services/GraphCopyS
 import { AddressInfo } from 'net';
 import { RemoteEngine } from '@/cli/engine/RemoteEngine';
 import { ImportService } from '@/services/ImportService';
+import { findCopyJob, recoverInterruptedCopies, runningCopies, startCopyJob } from '@/services/graphCopyJobs';
+import { RequestBudget, checkpoint, runWithBudget } from '@/utils/requestBudget';
 
 describe('Graph routes (request-level)', () => {
   let app: Express;
@@ -392,7 +394,8 @@ describe('Graph routes (request-level)', () => {
         .post('/api/graphs/copy')
         .set('X-API-Key', writeKey)
         .send({ sourceGraphId: world.id, targetName: 'World Copy' })
-        .expect(201);
+        .expect(202);
+      await Promise.all(runningCopies());
       const copied = await container.graphService.getGraph(copy.body.data.id);
       expect(copied.calendar).toEqual(legacyCalendarSet(calendar));
     });
@@ -539,6 +542,17 @@ describe('Graph routes (request-level)', () => {
   });
 
   describe('copy (frontend apiClient.graph.copy*)', () => {
+    // A copy runs as a job (#47): the POST answers 202 in progress, and the copy is polled to its end.
+    const settled = async (copyId: string) => {
+      for (let i = 0; i < 200; i++) {
+        const res = await request(app).get(`/api/graphs/copy/${copyId}`).set('X-API-Key', readKey);
+        if (res.body.data?.status !== 'in_progress') return res;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`copy ${copyId} did not finish`);
+    };
+    const copyArgs = { beforeCopy: expect.any(Function), progressCallback: expect.any(Function) };
+
     it('POST /api/graphs/copy creates a copy and returns a completed copy result', async () => {
       const copyResult: GraphCopyServiceResult = {
         sourceGraphId: sourceGraph.id,
@@ -557,13 +571,14 @@ describe('Graph routes (request-level)', () => {
         .post('/api/graphs/copy')
         .set('X-API-Key', writeKey)
         .send({ targetName: 'Route Test Copy', copyType: 'full' })
-        .expect(201);
+        .expect(202);
 
       const targetId = response.body.data.id;
-      expect(response.body.data.status).toBe('completed');
-      expect(response.body.data.progress).toBe(100);
-      // The route hands the service the step that records the copy's first version.
-      expect(copySpy).toHaveBeenCalledWith(sourceGraph.id, targetId, { beforeCopy: expect.any(Function) });
+      expect(response.body.data).toMatchObject({ status: 'in_progress', targetGraphId: targetId, jobId: expect.any(String) });
+      const done = await settled(targetId);
+      expect(done.body.data).toMatchObject({ id: targetId, status: 'completed', progress: 100, copiedNodes: 2, copiedRelationships: 1 });
+      // The job hands the service the step that records the copy's first version.
+      expect(copySpy).toHaveBeenCalledWith(sourceGraph.id, targetId, copyArgs);
       // The target graph really exists, so GET /graphs/copy/:id can resolve it.
       const target = await container.graphService.getGraph(targetId);
       expect(target.name).toBe('Route Test Copy');
@@ -591,7 +606,8 @@ describe('Graph routes (request-level)', () => {
           copyType: 'time_range',
           timeRange: { start: '1914-01-01T00:00:00.000Z', end: '1919-01-01T00:00:00.000Z' },
         })
-        .expect(201);
+        .expect(202);
+      await settled(response.body.data.id);
 
       expect(rangeSpy).toHaveBeenCalledWith(
         sourceGraph.id,
@@ -600,7 +616,7 @@ describe('Graph routes (request-level)', () => {
           end: new Date('1919-01-01T00:00:00.000Z'),
         },
         response.body.data.id,
-        { beforeCopy: expect.any(Function) }
+        copyArgs
       );
     });
 
@@ -626,17 +642,24 @@ describe('Graph routes (request-level)', () => {
           copyType: 'filtered',
           filter: { actors: ['Actor A'], targets: ['Target B'], eventTypes: ['battle'] },
         })
-        .expect(201);
+        .expect(202);
+      await settled(response.body.data.id);
 
       expect(filterSpy).toHaveBeenCalledWith(
         sourceGraph.id,
         { actors: ['Actor A'], targets: ['Target B'], eventTypes: ['battle'] },
         response.body.data.id,
-        { beforeCopy: expect.any(Function) }
+        copyArgs
       );
     });
 
-    it('POST /api/graphs/copy leaves no graph behind when the copy fails, or throws, and answers with an error and no id (#35)', async () => {
+    it('POST /api/graphs/copy refuses a filtered copy without a filter, and makes no graph', async () => {
+      const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.length;
+      await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'No filter', copyType: 'filtered' }).expect(400);
+      expect((await container.graphService.listGraphs({ limit: 1000 })).graphs.length).toBe(before);
+    });
+
+    it('POST /api/graphs/copy leaves no graph behind when the copy fails, or throws, and says so in the copy status (#35, #47)', async () => {
       const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort();
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
         sourceGraphId: sourceGraph.id,
@@ -647,15 +670,67 @@ describe('Graph routes (request-level)', () => {
         success: false,
         errors: ['Node batch copy failed'],
       });
-      const failed = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Failing Copy' }).expect(500);
-      expect(failed.body.data).toBeUndefined();
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Failing Copy' }).expect(202);
+      const failed = await settled(started.body.data.id);
+      expect(failed.body.data.status).toBe('failed');
       // A plain reason: the store's own words are for the server log.
-      expect(JSON.stringify(failed.body)).not.toContain('Node batch copy failed');
-      expect(JSON.stringify(failed.body)).toContain('removed');
+      expect(failed.body.data.error_message).not.toContain('Node batch copy failed');
+      expect(failed.body.data.error_message).toContain('removed');
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockRejectedValueOnce(new Error('the store is down'));
-      await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Throwing Copy' }).expect(500);
+      const thrown = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Throwing Copy' }).expect(202);
+      expect((await settled(thrown.body.data.id)).body.data).toMatchObject({ status: 'failed', error_message: expect.stringContaining('removed') });
       const after = (await container.graphService.listGraphs({ limit: 1000 })).graphs;
       expect(after.map((g) => g.id).sort()).toEqual(before);
+    });
+
+    it('runs the copy outside the request: a request whose time runs out does not cancel it (#47)', async () => {
+      const budget = new RequestBudget(60_000, () => undefined);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target, config) => {
+        await held;
+        // Both would throw under the request's spent budget.
+        checkpoint();
+        await config?.beforeCopy?.(null);
+        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+      });
+      const target = await container.graphService.createGraph({ name: 'Outlives its request' });
+      const job = await runWithBudget(budget, () =>
+        startCopyJob(container, { sourceGraphId: sourceGraph.id, sourceName: sourceGraph.name, target, copyType: 'full' })
+      );
+      budget.expireNow();
+      release();
+      await Promise.all(runningCopies());
+      expect((await findCopyJob(container, target.id))?.status).toBe('completed');
+      expect(job.id).toBeTruthy();
+      await expect(container.graphService.getGraph(target.id)).resolves.toBeTruthy();
+    });
+
+    it('removes, on start, a copy a stopped server left unfinished, and fails its job; a copy still running is left alone', async () => {
+      // As a stopped server leaves it: a job still processing, and the graph it was filling.
+      const stranded = await container.graphService.createGraph({ name: 'Half copied' });
+      const job = await container.jobRepository.create({
+        type: 'copy',
+        parameters: { type: 'copy', sourceGraphId: sourceGraph.id, targetGraphId: stranded.id, copyType: 'full' },
+      });
+      job.start();
+      await container.jobRepository.update(job);
+
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target) => {
+        await held;
+        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+      });
+      const live = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Still copying' }).expect(202);
+
+      expect(await recoverInterruptedCopies(container)).toBe(1);
+      await expect(container.graphService.getGraph(stranded.id)).rejects.toThrow();
+      const status = await request(app).get(`/api/graphs/copy/${stranded.id}`).set('X-API-Key', readKey).expect(200);
+      expect(status.body.data).toMatchObject({ status: 'failed', error_message: expect.stringContaining('server stopped') });
+
+      release();
+      expect((await settled(live.body.data.id)).body.data.status).toBe('completed');
     });
 
     it('POST /api/graphs/copy rejects a copy without a target name', async () => {

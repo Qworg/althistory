@@ -32,6 +32,7 @@ import { LiveStoreSyncService } from '@/services/LiveStoreSyncService';
 import { ChangeFeedService, replacedSummary } from '@/services/ChangeFeedService';
 import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { GenerationJobService } from '@/services/GenerationJobService';
+import { recoverInterruptedCopies } from '@/services/graphCopyJobs';
 
 /**
  * Minimal shape for a component that may expose an async `initialize()`.
@@ -766,6 +767,11 @@ export class Container implements ServiceContainer {
       }
 
       await this.exportService.initialize();
+      // Copies a stopped server left half made are removed first: the job
+      // service's startup sweep would fail their jobs and leave the graphs (#47).
+      await this.jobRepository.initialize();
+      const removedCopies = await recoverInterruptedCopies(this);
+      if (removedCopies > 0) console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
       await this.jobService.initialize();
       this.jobService.start();
 

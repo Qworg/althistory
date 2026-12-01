@@ -267,9 +267,13 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   CopyProgress: {
     type: 'object',
     properties: {
-      id: { type: 'string' },
-      status: { type: 'string' },
+      id: { type: 'string', description: 'The copy, named by the graph it makes.' },
+      jobId: { type: 'string' },
+      status: { type: 'string', enum: ['in_progress', 'completed', 'failed'] },
       progress: { type: 'number' },
+      error_message: { type: 'string', description: 'Why a failed copy failed; it was removed.' },
+      sourceGraphId: { type: 'string' },
+      targetGraphId: { type: 'string' },
       copiedNodes: { type: 'integer' },
       copiedRelationships: { type: 'integer' },
     },
