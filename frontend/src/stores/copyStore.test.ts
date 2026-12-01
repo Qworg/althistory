@@ -116,8 +116,12 @@ describe('two tabs', () => {
   /** What another tab writing its own lists looks like to this one. */
   async function otherTabWrites(state: object): Promise<void> {
     localStorage.setItem(COPY_STORAGE_KEY, JSON.stringify({ version: 1, state }))
+    // The store's own listener reads it in; nothing here rehydrates for it.
+    let hydrated = false
+    const done = useCopyStore.persist.onFinishHydration(() => (hydrated = true))
     window.dispatchEvent(new StorageEvent('storage', { key: COPY_STORAGE_KEY }))
-    await useCopyStore.persist.rehydrate()
+    await vi.waitFor(() => expect(hydrated).toBe(true))
+    done()
   }
 
   it('keeps both tabs\' copies when the other tab writes, and writes both back', async () => {
@@ -153,15 +157,42 @@ describe('two tabs', () => {
     expect(useCopyStore.getState().clearedAt).toBe(cleared)
   })
 
-  it('merges in any order to the same lists', () => {
+  it('merges in any order to the same lists, keeping only this tab\'s own cancel mark', () => {
     const one = { activeOperations: [running('x', { progress: 5 })], completedOperations: [running('y', { status: 'cancelled' })] }
     const two = { activeOperations: [running('x', { progress: 9, cancelling: true }), running('z')], completedOperations: [] }
     const summary = (lists: ReturnType<typeof mergeCopies>) => ({
-      active: lists.activeOperations.map((op) => `${op.id}:${op.progress}:${op.cancelling === true}`).sort(),
+      active: lists.activeOperations.map((op) => `${op.id}:${op.progress}`).sort(),
       completed: lists.completedOperations.map((op) => op.id),
     })
     expect(summary(mergeCopies(one, two))).toEqual(summary(mergeCopies(two, one)))
-    expect(mergeCopies(one, two).activeOperations.find((op) => op.id === 'x')).toMatchObject({ progress: 9, cancelling: true })
+    expect(mergeCopies(one, two).activeOperations.find((op) => op.id === 'x')).toEqual(expect.not.objectContaining({ cancelling: true }))
+    expect(mergeCopies(two, one).activeOperations.find((op) => op.id === 'x')).toMatchObject({ progress: 9, cancelling: true })
+  })
+
+  it('never shares a cancel mark, so one tab taking it back is not undone by another', async () => {
+    useCopyStore.getState().addOperation(running('c'))
+    useCopyStore.getState().markCancelling('c')
+    expect(localStorage.getItem(COPY_STORAGE_KEY)).not.toContain('cancelling')
+    // Another tab wrote the same copy, running, as it sees it: this tab's mark stays this tab's.
+    await otherTabWrites({ activeOperations: [running('c', { progress: 50 })], completedOperations: [] })
+    expect(useCopyStore.getState().activeOperations[0]).toMatchObject({ progress: 50, cancelling: true })
+    useCopyStore.getState().markCancelling('c', false)
+    await otherTabWrites({ activeOperations: [running('c', { progress: 60, cancelling: true } as Partial<CopyOperation>)], completedOperations: [] })
+    expect(useCopyStore.getState().activeOperations[0]!.cancelling).toBeUndefined()
+  })
+
+  it('clears by the latest end in the list, so a copy that ends after the clear stays', async () => {
+    useCopyStore.getState().addOperation(running('e1', { status: 'completed', completed_at: '2026-11-30T05:00:00.000Z' }))
+    useCopyStore.getState().clearCompletedOperations()
+    expect(useCopyStore.getState().clearedAt).toBe('2026-11-30T05:00:00.000Z')
+    await otherTabWrites({
+      activeOperations: [],
+      completedOperations: [
+        running('e1', { status: 'completed', completed_at: '2026-11-30T05:00:00.000Z' }),
+        running('e2', { status: 'completed', completed_at: '2026-11-30T05:00:01.000Z' }),
+      ],
+    })
+    expect(useCopyStore.getState().completedOperations.map((op) => op.id)).toEqual(['e2'])
   })
 })
 

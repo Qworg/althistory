@@ -30,8 +30,13 @@ const isoOf = (date: Date): string => {
 
 function toStored(operation: CopyOperation): StoredOperation {
   const { timeRange, ...parameters } = operation.parameters
+  // `cancelling` is this tab's own mark, never shared: another tab would keep
+  // it after this one took it back, and pass it round for good. A tab learns
+  // a cancel the server is making from the server (its polls).
+  const shared = { ...operation }
+  delete shared.cancelling
   return {
-    ...operation,
+    ...shared,
     parameters: timeRange ? { ...parameters, timeRange: { start: isoOf(timeRange.start), end: isoOf(timeRange.end) } } : parameters,
   }
 }
@@ -87,7 +92,6 @@ function restoreOperation(value: unknown): CopyOperation | null {
     const text = textOr(op[key])
     if (text !== undefined) restored[key] = text
   }
-  if (op.cancelling === true && !isCopyDone(status)) restored.cancelling = true
   // A calendar that no longer checks out is left out: the dates then read in the open graph's calendar.
   if (op.sourceCalendar === null) restored.sourceCalendar = null
   else if (op.sourceCalendar !== undefined) {
@@ -110,13 +114,18 @@ const restore = (list: unknown): CopyOperation[] =>
 /** When a copy ended, for ordering the history and for "Clear list". */
 const endOf = (operation: CopyOperation): string => operation.completed_at ?? operation.created_at
 
-/** The same copy as two tabs know it: an ended copy wins over a running one, and of two running ones, the further along. */
+/**
+ * The same copy as this tab and the stored lists know it: an ended copy wins
+ * over a running one, and of two running ones, the further along. Whether
+ * this tab is cancelling it stays this tab's (`toStored` never shares it).
+ */
 function combine(ours: CopyOperation, theirs: CopyOperation): CopyOperation {
   const oursDone = isCopyDone(ours.status)
   if (oursDone !== isCopyDone(theirs.status)) return oursDone ? ours : theirs
   if (oursDone) return ours
-  const ahead = theirs.progress > ours.progress ? theirs : ours
-  return ours.cancelling || theirs.cancelling ? { ...ahead, cancelling: true } : ahead
+  const ahead = { ...(theirs.progress > ours.progress ? theirs : ours) }
+  delete ahead.cancelling
+  return ours.cancelling ? { ...ahead, cancelling: true } : ahead
 }
 
 /**
@@ -273,7 +282,14 @@ export const useCopyStore = create<CopyStoreState>()(
           }
         }),
 
-      clearCompletedOperations: () => set({ completedOperations: [], clearedAt: new Date().toISOString() }),
+      // Cleared up to the latest end in the list, by the server's clock (as
+      // every end is), not the browser's: a copy that ends after it stays.
+      clearCompletedOperations: () =>
+        set((state) => {
+          const latest = state.completedOperations.map(endOf).sort().pop()
+          const clearedAt = [state.clearedAt, latest].filter((at): at is string => at !== undefined).sort().pop()
+          return { completedOperations: [], ...(clearedAt !== undefined ? { clearedAt } : {}) }
+        }),
 
       forgetOperation: (id) =>
         set((state) => ({

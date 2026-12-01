@@ -384,8 +384,11 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
       if (!accepted) {
         markCancelling(copyId, false)
         // It ended, or finished copying, first: say how, as the server says it.
-        if (copy?.status === 'completed' || (copy && !isCopyDone(copy.status))) {
-          addError({ type: 'info', message: `The copy "${operation.name}" had already finished copying, so it was not cancelled.` })
+        if (copy?.status === 'completed') {
+          addError({ type: 'info', message: `The copy "${operation.name}" had already finished, so it was not cancelled.` })
+        } else if (copy && !isCopyDone(copy.status)) {
+          // Finishing, or being removed after a failure: the next check says which.
+          addError({ type: 'info', message: `The copy "${operation.name}" was already ending, so it was not cancelled.` })
         } else if (copy?.status === 'failed') {
           addError({ type: 'info', message: `The copy "${operation.name}" had already failed, and nothing of it was kept.` })
         }

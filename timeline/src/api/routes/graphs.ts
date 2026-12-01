@@ -417,7 +417,7 @@ graphRoutes.post(
           error: {
             message:
               job.status === 'pending' || job.status === 'processing'
-                ? 'The copy has finished copying and can no longer be cancelled'
+                ? 'The copy is already ending (finishing, or being removed after a failure) and can no longer be cancelled'
                 : `The copy has already ended (${toCopyResponse(target, job).status})`,
             timestamp: new Date().toISOString(),
             path: req.path,

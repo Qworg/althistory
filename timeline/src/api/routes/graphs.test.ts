@@ -1004,6 +1004,25 @@ describe('Graph routes (request-level)', () => {
       expect((await settled(id)).body.data.status).toBe('completed');
     });
 
+    it('keeps, on start, a finished copy the user archived before its end was recorded (#47)', async () => {
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
+        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+      });
+      const update = vi.spyOn(container.jobRepository, 'update');
+      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Archived before recorded' }).expect(202)).body.data.id;
+      update.mockRejectedValue(new Error('the disk is full'));
+      try {
+        await Promise.all(runningCopies());
+      } finally {
+        update.mockRestore();
+      }
+      await container.graphService.updateGraph(id, { status: 'archived' });
+
+      expect(await recoverInterruptedCopies(container)).toBe(0);
+      expect((await container.graphRepository.findById(id))?.status).toBe('archived');
+      expect((await findCopyJob(container, id))?.status).toBe('completed');
+    });
+
     it('keeps a cancelled copy cancelled when the next start finishes removing it (#47)', async () => {
       const { release } = holdCopy();
       const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Cancelled, hard to remove' }).expect(202)).body.data.id;

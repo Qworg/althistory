@@ -326,9 +326,11 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
 }
 
 /**
- * Write a job's end, trying a few times: a copy whose end never reaches the
- * disk is taken for unfinished on the next start, and removed. Nothing is
- * written once the server is stopping (see `stopping`).
+ * Write a job's end, trying a few times. A copy whose end never reaches the
+ * disk reads `in_progress` until the next start, which records a completed
+ * one (its graph already made usable by `finishCopy`) as completed and
+ * removes any other. Nothing is written once the server is stopping (see
+ * `stopping`).
  */
 async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJob) => void): Promise<void> {
   if (stopping) return;
@@ -341,10 +343,9 @@ async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJ
     } catch (error) {
       if (attempt >= 3) {
         // What is reported is what is on the disk: an end that was not written
-        // is not reported either, so a copy is not offered as finished and then
-        // removed by the next start as unfinished.
+        // is not reported either. The next start settles it (see above).
         Object.assign(job, before);
-        console.error(`Could not record the end of copy job ${job.id}; the next start will take it for unfinished:`, error);
+        console.error(`Could not record the end of copy job ${job.id}; the next start will settle it:`, error);
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
@@ -402,9 +403,11 @@ export async function recoverInterruptedCopies(
   const completed: AsyncJob[] = [];
   for (const job of unfinished) {
     const { targetGraphId, madeCopying, sourceGraphId } = job.parameters as CopyJobParams;
-    // Made `active` only once the copy completed: the copy finished, and only
-    // its end went unrecorded (the disk was full). It is kept, and so said.
-    if (madeCopying && targetGraphId && (await container.graphRepository.findById(targetGraphId).catch(() => null))?.status === 'active') {
+    // Made `active` only once the copy completed: a graph no longer `copying`
+    // finished (the user may have archived or deleted it since), and only its
+    // end went unrecorded (the disk was full). It is kept, and so said.
+    const status = madeCopying && targetGraphId ? (await container.graphRepository.findById(targetGraphId).catch(() => null))?.status : undefined;
+    if (status !== undefined && status !== 'copying') {
       if (job.status === 'pending') job.start();
       job.complete({ summary: { sourceGraphId, targetGraphId } });
       await container.jobRepository.update(job);
@@ -437,5 +440,6 @@ export async function recoverInterruptedCopies(
     orphans++;
     console.warn(`Removed graph ${graph.id}, left marked as a copy in progress with no copy running`);
   }
-  return unfinished.length + unremoved.length + orphans;
+  // Copies removed, not those found finished and kept.
+  return stranded.length + unremoved.length + orphans;
 }
