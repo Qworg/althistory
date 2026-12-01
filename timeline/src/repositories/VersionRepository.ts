@@ -147,6 +147,7 @@ export class VersionRepository {
   /** Drop what is kept in memory for a graph (it is being deleted). */
   forgetGraph(graphId: string): void {
     this.headTrees.delete(graphId);
+    this.packIndexes.delete(graphId);
   }
 
   /** Whether a graph's tree is kept in memory. */
@@ -969,7 +970,13 @@ export class VersionRepository {
           }
         }
       } finally {
-        // Only the packs there now: a removed pack is forgotten.
+        // Only the packs there now: a removed pack is forgotten. A pack this
+        // lookup did not reach (it stopped at the one holding the hash) keeps
+        // its entry; its size and mtime are checked again at the next lookup.
+        for (const packFile of packFiles) {
+          const entry = known.get(packFile);
+          if (!index.has(packFile) && entry) index.set(packFile, entry);
+        }
         this.packIndexes.set(graphId, index);
       }
     } catch {

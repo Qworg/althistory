@@ -62,6 +62,11 @@ describe('VersionRepository pack lookups', () => {
     const readFile = vi.spyOn(fs.promises, 'readFile');
     expect((await repository.getObject('g1', hash))?.data).toMatchObject({ description: 'Event 0' });
     expect(packReads(readFile)).toBe(1);
+
+    // The packs after the one that held it stay indexed: a miss still reads none.
+    readFile.mockClear();
+    expect(await repository.getObject('g1', 'f'.repeat(64))).toBeNull();
+    expect(packReads(readFile)).toBe(0);
   });
 
   it('reads a pack written after the index was made', async () => {
