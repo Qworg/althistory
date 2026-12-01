@@ -349,7 +349,8 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
                         </button>
                       )}
 
-                      {onDeleteCopy && (
+                      {/* A running copy's graph is still being filled, and a failed one's is gone. */}
+                      {operation.status === 'completed' && onDeleteCopy && (
                         <button
                           type="button"
                           onClick={() => setPendingDelete(operation)}

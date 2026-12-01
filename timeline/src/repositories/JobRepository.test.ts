@@ -17,6 +17,7 @@ vi.mock('fs', () => ({
     readdir: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn().mockResolvedValue(undefined),
+    rename: vi.fn().mockResolvedValue(undefined),
     unlink: vi.fn().mockResolvedValue(undefined),
   },
 }));
@@ -30,6 +31,11 @@ describe('JobRepository Unit Tests', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // `resetAllMocks` (afterEach) drops these; a job is written to a temporary file and renamed into place.
+    vi.mocked(fs.promises.writeFile).mockResolvedValue(undefined);
+    vi.mocked(fs.promises.rename).mockResolvedValue(undefined);
+    vi.mocked(fs.promises.unlink).mockResolvedValue(undefined);
+    vi.mocked(fs.promises.mkdir).mockResolvedValue(undefined);
     repository = new JobRepository({ dataDir: testDataDir, cleanupIntervalMs: 1000 });
   });
 
@@ -244,11 +250,10 @@ describe('JobRepository Unit Tests', () => {
 
       const job = await repository.create(jobData);
 
-      expect(fs.promises.writeFile).toHaveBeenCalledWith(
-        path.join(testDataDir, 'jobs', `${job.id}.json`),
-        expect.any(String),
-        'utf8'
-      );
+      // Atomically: written beside it, then renamed onto it.
+      const jobPath = path.join(testDataDir, 'jobs', `${job.id}.json`);
+      expect(fs.promises.writeFile).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), expect.any(String), 'utf-8');
+      expect(fs.promises.rename).toHaveBeenCalledWith(expect.stringContaining(`${job.id}.json.`), jobPath);
     });
 
     it('should include webhook URL if provided', async () => {
@@ -654,6 +659,28 @@ describe('JobRepository Unit Tests', () => {
       const count = await repository.cleanupExpiredJobs();
 
       expect(count).toBe(1);
+    });
+
+    it('keeps an expired failed copy whose graph was not removed yet, and removes one whose graph went (#47)', async () => {
+      const pastExpiry = new Date(Date.now() - 1000).toISOString();
+      const copyJob = async (removed: boolean) => {
+        const job = await repository.create({
+          type: 'copy',
+          parameters: { type: 'copy', sourceGraphId: 'g1', targetGraphId: `copy-${removed}`, copyType: 'full' },
+          expiresAt: pastExpiry,
+        });
+        job.fail('The copy failed');
+        job.result = { summary: { removed } };
+        await repository.update(job);
+        return job;
+      };
+      const unremoved = await copyJob(false);
+      const removed = await copyJob(true);
+
+      expect(await repository.cleanupExpiredJobs()).toBe(1);
+      // Its job is how the next start finds the graph to remove.
+      expect(await repository.findById(unremoved.id)).not.toBeNull();
+      expect(await repository.findById(removed.id)).toBeNull();
     });
 
     it('should remove expired cancelled jobs', async () => {

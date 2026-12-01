@@ -22,12 +22,12 @@ import {
   UpdateGraphRequest,
   BranchGraphRequest,
   MergeGraphRequest,
-  IGraph,
   findInvalidManualResolutions,
 } from '../../models/Graph';
-import type { CopyPlan, CopyResult as GraphCopyResult, EntityFilter } from '../../services/GraphCopyService';
-import { DatabaseError, ValidationError } from '../../utils/errors';
-import { versionCopyFromHead } from '../../services/CopyVersioning';
+import type { EntityFilter } from '../../services/GraphCopyService';
+import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
+import { findCopyJob, startCopyJob } from '../../services/graphCopyJobs';
+import { ValidationError } from '../../utils/errors';
 
 export const graphRoutes = Router();
 
@@ -104,43 +104,33 @@ interface CopyGraphRequest {
 }
 
 /**
- * Map the synchronous GraphCopyService result onto the copy-job shape the
- * frontend `CopyResult` type expects. The service is synchronous, so a copy is
- * `completed` or `failed` the moment the request returns; `id` is the target
- * graph id so the client can poll `GET /graphs/copy/:id`.
+ * A copy job as the app's `CopyResult` reads it. The copy's `id` is the graph
+ * it makes (the app switches to a copy by it); `jobId` names the job.
  */
-function toCopyResponse(targetGraph: IGraph, result: GraphCopyResult) {
+function toCopyResponse(target: { id: string; name: string; createdAt: string }, job: AsyncJob | null) {
+  if (!job) {
+    // A copy from before copies were jobs, or one whose job has expired: the graph is there, so it finished.
+    return { id: target.id, name: target.name, status: 'completed' as const, progress: 100, created_at: target.createdAt, targetGraphId: target.id };
+  }
+  const parameters = job.parameters as CopyJobParams;
+  const summary = (job.result?.summary ?? {}) as { copiedNodes?: number; copiedRelationships?: number; duration?: number };
+  const status =
+    job.status === 'completed' ? ('completed' as const) : job.status === 'failed' || job.status === 'cancelled' ? ('failed' as const) : ('in_progress' as const);
   return {
-    id: targetGraph.id,
-    name: targetGraph.name,
-    status: result.success ? ('completed' as const) : ('failed' as const),
-    progress: result.success ? 100 : 0,
-    created_at: targetGraph.createdAt,
-    completed_at: new Date().toISOString(),
-    ...(result.success ? {} : { error_message: (result.errors || []).join('; ') }),
-    sourceGraphId: result.sourceGraphId,
-    targetGraphId: targetGraph.id,
-    copiedNodes: result.copiedNodes,
-    copiedRelationships: result.copiedRelationships,
-    duration: result.duration,
+    id: target.id,
+    jobId: job.id,
+    name: target.name,
+    status,
+    progress: job.progress,
+    created_at: job.createdAt,
+    ...(job.completedAt ? { completed_at: job.completedAt } : {}),
+    ...(status === 'failed' ? { error_message: job.error ?? 'The copy failed' } : {}),
+    sourceGraphId: parameters.sourceGraphId,
+    targetGraphId: target.id,
+    ...(summary.copiedNodes !== undefined ? { copiedNodes: summary.copiedNodes } : {}),
+    ...(summary.copiedRelationships !== undefined ? { copiedRelationships: summary.copiedRelationships } : {}),
+    ...(summary.duration !== undefined ? { duration: summary.duration } : {}),
   };
-}
-
-/**
- * Remove the graph a copy was made into, and every live node it holds. Best effort: what cannot be
- * removed is logged, and the copy's own error is the one the caller sees.
- */
-async function discardCopy(container: RequestWithContainer['container'], graphId: string): Promise<void> {
-  try {
-    await container.clearLiveStore(graphId);
-  } catch (error) {
-    console.error(`Could not remove the live data of the failed copy ${graphId}:`, error);
-  }
-  try {
-    await container.graphRepository.hardDelete(graphId);
-  } catch (error) {
-    console.error(`Could not remove the failed copy ${graphId}:`, error);
-  }
 }
 
 /**
@@ -217,10 +207,11 @@ graphRoutes.post('/', ...writeGraphsAuth, async (req: RequestWithContainer, res:
 /**
  * POST /graphs/copy - Copy a graph (the active one by default) into a new graph
  *
- * The multi-graph copy modal creates a synchronous copy, so this route creates
- * the target graph, delegates the data copy to the already-registered
- * `GraphCopyService`, and returns a copy-job-shaped payload. Its `id` is the
- * target graph id, which the client then polls through GET /graphs/copy/:id.
+ * The request is checked and the target graph made here; the copy itself runs
+ * as a job (services/graphCopyJobs.ts), so a large graph does not outlast the
+ * client's or a proxy's timeout (#47). Answers 202 with the copy in progress;
+ * its `id` is the target graph id, which the client polls through
+ * GET /graphs/copy/:id. A copy that fails is removed.
  */
 graphRoutes.post(
   '/copy',
@@ -229,7 +220,6 @@ graphRoutes.post(
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const graphService = req.container.graphService;
-      const copyService = req.container.graphCopyService;
       const request = req.body as CopyGraphRequest;
 
       const targetName = typeof request.targetName === 'string' ? request.targetName.trim() : '';
@@ -277,65 +267,32 @@ graphRoutes.post(
         }
       }
 
+      if (copyType === 'filtered' && !request.filter) {
+        throw new ValidationError('filter is required for a filtered copy', 'filter');
+      }
+      const filter: EntityFilter | undefined = copyType === 'filtered' ? request.filter : undefined;
+
       const targetGraph = await graphService.createGraph({
         name: targetName,
         description: request.description,
         calendar: sourceGraph.calendar,
       });
 
-      // The copy's first version is the source's head (what a branch records), made before the live
-      // store is written: a copy that cannot be versioned has written nothing.
-      let versionedNodes = 0;
-      const beforeCopy = async (selected: ReadonlySet<string> | null): Promise<CopyPlan> => {
-        const plan = await versionCopyFromHead(req.container, sourceGraphId, targetGraph.id, sourceGraph.name, selected);
-        versionedNodes = plan.versionedNodes ?? 0;
-        return plan;
-      };
+      // Removes the target graph itself if the job cannot be recorded.
+      const job: AsyncJob = await startCopyJob(req.container, {
+        sourceGraphId,
+        sourceName: sourceGraph.name,
+        target: targetGraph,
+        copyType,
+        range,
+        filter,
+        requestedBy: (req as AuthenticatedRequest).apiKey?.id,
+      });
 
-      let result: GraphCopyResult;
-      try {
-        if (copyType === 'time_range' && range) {
-          result = await copyService.copyByTimeRange(sourceGraphId, range, targetGraph.id, { beforeCopy });
-        } else if (copyType === 'filtered') {
-          if (!request.filter) {
-            throw new ValidationError('filter is required for a filtered copy', 'filter');
-          }
-          result = await copyService.copyByEntityFilter(sourceGraphId, request.filter, targetGraph.id, { beforeCopy });
-        } else {
-          result = await copyService.copyFullGraph(sourceGraphId, targetGraph.id, { beforeCopy });
-        }
-      } catch (error) {
-        await discardCopy(req.container, targetGraph.id);
-        throw error;
-      }
-      // A source whose version holds events or arcs its live store does not (it was never rebuilt, or only
-      // in part) cannot be copied node by node into a copy that matches: when the copy wrote fewer events
-      // and arcs than its version holds (pressures do not count), its live store is built from the version
-      // just recorded, as a branch's is. `materialize` clears the target first, so nothing is written twice.
-      if (result.success && versionedNodes > 0) {
-        try {
-          const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(targetGraph.id);
-          const written = (await eventRepository.count()) + (await arcRepository.count());
-          if (written < versionedNodes) {
-            const built = await req.container.liveStoreSyncService.materialize(targetGraph.id, 'branch');
-            result = { ...result, copiedNodes: built.events + built.arcs, copiedRelationships: built.relationships };
-          }
-        } catch (error) {
-          result = { ...result, success: false, errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`] };
-        }
-      }
-      // A failed copy leaves no graph behind, empty or half-filled, and answers with a plain reason, not
-      // with the id of a graph that is gone. The store's own words stay in the server log.
-      if (!result.success) {
-        console.error(`Graph copy ${sourceGraphId} -> ${targetGraph.id} failed and was removed:`, result.errors);
-        await discardCopy(req.container, targetGraph.id);
-        throw new DatabaseError('The copy failed and was removed; nothing of it was kept. The reason is in the server log.', 'copyGraph');
-      }
-
-      res.status(201).json({
+      res.status(202).json({
         success: true,
-        data: toCopyResponse(targetGraph, result),
-        message: result.success ? 'Graph copy completed successfully' : 'Graph copy completed with errors',
+        data: toCopyResponse(targetGraph, job),
+        message: 'Graph copy started. Poll GET /api/graphs/copy/:id for its status.',
         requestId: req.requestId,
       });
     } catch (error) {
@@ -345,29 +302,57 @@ graphRoutes.post(
 );
 
 /**
- * GET /graphs/copy/:copyId - Report the status of a copy operation
+ * GET /graphs/copy/:copyId - Report the status of a copy
  *
- * Copy is synchronous, so once the target graph exists the operation is done.
- * The copy id returned by POST /graphs/copy is the target graph id.
+ * The copy id returned by POST /graphs/copy is the target graph id. Its job
+ * says how far the copy is; a failed copy's graph is gone, and the job still
+ * says why. A copy with no job (made before copies were jobs, or whose job has
+ * expired) is finished when its graph is there.
  */
+/**
+ * The copy's graph is new, so a key limited to some graphs never lists it:
+ * such a key may still follow a copy it started itself, of a graph it can
+ * read. Any other key is checked against the copy's graph, as before.
+ */
+const copyRequestedByCaller: RequestHandler = (req, _res, next) => {
+  const authed = req as AuthenticatedRequest & RequestWithContainer & { copyRequestedByCaller?: boolean };
+  const key = authed.apiKey;
+  if (!key || key.canAccessGraph(req.params.copyId)) {
+    next();
+    return;
+  }
+  findCopyJob(authed.container, req.params.copyId)
+    .then((job) => {
+      const parameters = job?.parameters as CopyJobParams | undefined;
+      authed.copyRequestedByCaller = Boolean(parameters && parameters.requestedBy === key.id && key.canAccessGraph(parameters.sourceGraphId));
+      next();
+    })
+    .catch(next);
+};
+
 graphRoutes.get(
   '/copy/:copyId',
   ...readGraphsAuth,
-  authorizeGraphAccess(copyIdFromParams) as RequestHandler,
+  copyRequestedByCaller,
+  authorizeGraphAccess((req) =>
+    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller ? undefined : copyIdFromParams(req)
+  ) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
+      const job = await findCopyJob(req.container, req.params.copyId);
+      if (job && job.status !== 'completed') {
+        // In progress, or failed and removed: the job is all there is to report.
+        res.json({
+          success: true,
+          data: toCopyResponse({ id: req.params.copyId, name: (job.parameters as CopyJobParams).targetName ?? '', createdAt: job.createdAt }, job),
+          requestId: req.requestId,
+        });
+        return;
+      }
       const graph = await req.container.graphService.getGraph(req.params.copyId);
-
       res.json({
         success: true,
-        data: {
-          id: graph.id,
-          name: graph.name,
-          status: 'completed',
-          progress: 100,
-          created_at: graph.createdAt,
-          completed_at: graph.updatedAt,
-        },
+        data: toCopyResponse(graph, job),
         requestId: req.requestId,
       });
     } catch (error) {

@@ -8,6 +8,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { writeFileAtomically } from '../utils/atomicWrite';
 import { AsyncJob, IAsyncJob, JobType, JobStatus, CreateJobData } from '../models/AsyncJob';
 
 export interface JobRepositoryConfig {
@@ -74,8 +75,9 @@ export class JobRepository {
    */
   async create(data: CreateJobData): Promise<AsyncJob> {
     const job = new AsyncJob(data);
-    this.jobs.set(job.id, job);
+    // Listed only once it is on the disk: a job whose first write failed is no job.
     await this.persistJob(job);
+    this.jobs.set(job.id, job);
     return job;
   }
 
@@ -177,6 +179,7 @@ export class JobRepository {
         export: 0,
         import: 0,
         ingest: 0,
+        copy: 0,
       },
     };
 
@@ -197,6 +200,9 @@ export class JobRepository {
 
     const jobs = Array.from(this.jobs.values());
     for (const job of jobs) {
+      // A failed copy whose graph could not be removed yet is kept: its job is
+      // how the next start finds the graph to remove (services/graphCopyJobs.ts).
+      if (job.type === 'copy' && (job.result?.summary as { removed?: boolean } | undefined)?.removed === false) continue;
       if (job.expiresAt < now && (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled')) {
         const outputPath = job.result?.outputPath;
         if (typeof outputPath === 'string' && outputPath.length > 0) {
@@ -271,11 +277,9 @@ export class JobRepository {
 
   private async persistJob(job: AsyncJob): Promise<void> {
     const jobPath = path.join(this.jobsDir, `${job.id}.json`);
-    await fs.promises.writeFile(
-      jobPath,
-      JSON.stringify(job.toJSON(), null, 2),
-      'utf8'
-    );
+    // Atomically: a crash mid-write left a file that does not parse, and the
+    // job was then lost (a copy's job is how its half-made graph is found).
+    await writeFileAtomically(jobPath, JSON.stringify(job.toJSON(), null, 2));
   }
 }
 

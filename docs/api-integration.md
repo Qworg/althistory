@@ -464,6 +464,21 @@ a tight loop will be turned away before a large export finishes.
 Cancel a job you no longer want; an abandoned job keeps working and keeps its
 file.
 
+A graph copy is always a job:
+
+```http
+POST /api/graphs/copy               # 202: { id, jobId, status: "in_progress", ... }
+GET /api/graphs/copy/:id            # in_progress (with progress), completed, or failed
+```
+
+The copy's `id` is the id of the graph it makes. That graph exists as soon as
+the copy starts, and it fills while the copy runs, so wait for `completed`
+before reading it. A copy that fails is removed, graph and all: its status is
+`failed`, with a plain reason in `error_message`. A copy the server was running
+when it stopped is removed when the server starts again; copy the graph again.
+So is a copy whose end the server could not record (its disk was full, say):
+its status stays `in_progress` until then. A copy cannot be cancelled.
+
 ### Webhooks
 
 `POST /api/export/jobs` accepts an optional `webhook` field — the URL to

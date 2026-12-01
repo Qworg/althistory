@@ -280,6 +280,26 @@ export class GraphService {
   }
 
   /**
+   * Remove a graph for good (a copy that failed), and tell the graph list it
+   * is gone. A graph that is not there already is no error.
+   */
+  async removeGraph(id: string): Promise<void> {
+    let before: { name: string } | null = null;
+    try {
+      before = await this.graphRepository.findById(id);
+    } catch {
+      before = null;
+    }
+    if (!(await this.graphRepository.hardDelete(id))) return;
+    this.announce(id, {
+      kind: 'graph',
+      operation: 'delete',
+      ...(before ? { name: before.name } : {}),
+      summary: before ? `Removed the graph “${before.name}”` : 'Removed a graph',
+    });
+  }
+
+  /**
    * Get the active graph
    */
   async getActiveGraph(): Promise<IGraph | null> {

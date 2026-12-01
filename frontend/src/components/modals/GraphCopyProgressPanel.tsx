@@ -1,11 +1,10 @@
 /**
  * The copy panel: what happened to each copy, and how to get to it.
  *
- * There is no progress bar. `POST /graphs/copy` is synchronous: the graph is
- * copied inside the request, so the answer is already `completed` or
- * `failed` and there is no in-progress state to draw. The panel used to show
- * a 0-100% bar and an ETA for a status the server never produces, which read
- * as "still working" when nothing was.
+ * A copy runs on the server as a job (`POST /graphs/copy` answers at once, in
+ * progress), and the panel shows how far it has got until it ends. There is
+ * no Cancel: the server cannot stop a copy, and marking one cancelled here
+ * while it carries on there would report a copy that later appears as gone.
  */
 
 import React from 'react'
@@ -39,7 +38,6 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
     operation.sourceCalendar === undefined ? activeCalendar : operation.sourceCalendar
   const {
     copyState,
-    cancelCopy,
     refreshCopyStatus,
     clearCompletedOperations
   } = useGraphCopy()
@@ -69,17 +67,6 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                onClick={() => cancelCopy(operation.id)}
-                className={`${iconButton} hover:text-red-700 dark:hover:text-red-300`}
-                title="Cancel copy"
-                aria-label={`Cancel copy ${operation.name}`}
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
             </>
@@ -115,6 +102,12 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
           </span>
         )}
       </p>
+
+      {isActive && (
+        <p className="mt-2 text-sm text-ink-secondary">
+          Copying… <span className="font-mono-code">{Math.round(operation.progress ?? 0)}%</span>
+        </p>
+      )}
 
       {/* Error Message */}
       {operation.error_message && (

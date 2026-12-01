@@ -32,6 +32,7 @@ import { LiveStoreSyncService } from '@/services/LiveStoreSyncService';
 import { ChangeFeedService, replacedSummary } from '@/services/ChangeFeedService';
 import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { GenerationJobService } from '@/services/GenerationJobService';
+import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
 
 /**
  * Minimal shape for a component that may expose an async `initialize()`.
@@ -766,6 +767,12 @@ export class Container implements ServiceContainer {
       }
 
       await this.exportService.initialize();
+      // Copies a stopped server left half made are removed first: the job
+      // service's startup sweep would fail their jobs and leave the graphs (#47).
+      await this.jobRepository.initialize();
+      resumeCopies();
+      const removedCopies = await recoverInterruptedCopies(this);
+      if (removedCopies > 0) console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
       await this.jobService.initialize();
       this.jobService.start();
 
@@ -828,6 +835,9 @@ export class Container implements ServiceContainer {
    */
   async cleanup(): Promise<void> {
     console.log('Cleaning up service container...');
+    // First: the stores a running copy writes to are about to close. Such a
+    // copy now records nothing, and the next start removes what it made (#47).
+    stopCopies();
 
     try {
       // Stop Phase 1 I/O services

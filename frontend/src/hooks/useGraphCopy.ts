@@ -13,16 +13,14 @@ import {
   GraphCopyState 
 } from '@/types'
 
-/** How many consecutive status failures end the polling of a copy. */
+/** How many consecutive status failures before the polling of a copy slows down. */
 const MAX_POLL_FAILURES = 5
 
-/**
- * The error message of a copy the user cancelled.
- *
- * A cancellation is not a failure the user needs to be told about, so the
- * completion notice skips it.
- */
-export const CANCELLED_MESSAGE = 'Cancelled by user'
+/** The longest wait between status checks of a copy that cannot be reached, in 2 s ticks (30 s). */
+const MAX_POLL_SKIP = 14
+
+/** What a copy the server no longer knows (no job, no graph) is reported as. */
+export const COPY_GONE_MESSAGE = 'The server no longer knows this copy; it was not kept.'
 
 interface UseGraphCopyReturn {
   // State
@@ -37,7 +35,6 @@ interface UseGraphCopyReturn {
   createFullCopy: () => Promise<void>
   createTimeRangeCopy: () => Promise<void>
   createFilteredCopy: (filter?: EntityFilter) => Promise<void>
-  cancelCopy: (copyId: string) => void
   
   // Status tracking
   refreshCopyStatus: (copyId: string) => void
@@ -161,10 +158,8 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         selectedFilter: null
       }))
 
-      // The backend copies synchronously: the response already says whether it
-      // finished, and a finished copy is not polled. Polling it would replace
-      // the real outcome with the status of the graph the copy created, which
-      // is `completed` even when the copy itself failed.
+      // The server copies as a job: it answers at once with the copy in
+      // progress, and the copy is polled until it is completed or failed.
       if (result.status === 'pending' || result.status === 'in_progress') {
         startStatusPolling(result.id)
       }
@@ -185,12 +180,22 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
       return // Already polling
     }
 
-    // How many consecutive failures are tolerated before the poll gives up.
-    // The copy may be gone (a restarted backend forgets it) or the network may
-    // be down; polling for the life of the page in either case is waste.
+    // A copy runs on the server for as long as it takes (#47), and a server
+    // that restarts meanwhile marks it failed: the polling slows down while the
+    // server cannot be reached, up to every 30 s, but does not give up, or the
+    // copy would read "Copying" for good.
     let consecutiveFailures = 0
+    let skip = 0
+    // A check that hangs is not joined by more: one at a time.
+    let checking = false
 
     const interval = setInterval(async () => {
+      if (checking) return
+      if (skip > 0) {
+        skip -= 1
+        return
+      }
+      checking = true
       try {
         const result = await apiClient.graph.getCopyStatus(copyId)
         consecutiveFailures = 0
@@ -208,16 +213,31 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
           stopPolling(copyId)
         }
       } catch (error) {
+        const status = (error as { status?: unknown } | null)?.status
+        if (status === 401 || status === 403) {
+          // This key may not read the copy's status (any more): asking again will not change that.
+          stopPolling(copyId)
+          return
+        }
+        if (status === 404) {
+          // Neither its job nor its graph is there: it is not coming back.
+          stopPolling(copyId)
+          updateOperation(copyId, {
+            status: 'failed',
+            error_message: COPY_GONE_MESSAGE,
+            completed_at: new Date().toISOString(),
+          })
+          return
+        }
         consecutiveFailures += 1
         console.error(`Failed to check status for copy ${copyId}:`, error)
-
+        // A network outage says nothing about the copy, so it is left as it
+        // is; the checks only come less often.
         if (consecutiveFailures >= MAX_POLL_FAILURES) {
-          stopPolling(copyId)
-          // The copy is left as it is. A network outage says nothing about the
-          // copy, and recording it as failed would report a successful copy as
-          // a failure for ever, because a finished copy is never polled again.
-          // The user can still refresh it.
+          skip = Math.min(2 ** (consecutiveFailures - MAX_POLL_FAILURES + 1), MAX_POLL_SKIP + 1) - 1
         }
+      } finally {
+        checking = false
       }
     }, 2000) // Poll every 2 seconds
 
@@ -318,24 +338,6 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
     })
   }, [copyState.copyName, copyState.selectedFilter, createCopyMutation, addError])
 
-  const cancelCopy = useCallback((copyId: string) => {
-    // Stop polling for this operation
-    stopPolling(copyId)
-
-    // The current operations are read from the store, not from the render's
-    // copy of them: a cancel can arrive while the list is out of date.
-    const operationToCancel = useCopyStore
-      .getState()
-      .activeOperations.find((operation) => operation.id === copyId)
-    if (!operationToCancel) return
-
-    updateOperation(copyId, {
-      status: 'failed',
-      error_message: CANCELLED_MESSAGE,
-      completed_at: new Date().toISOString(),
-    })
-  }, [stopPolling, updateOperation])
-
   const refreshCopyStatus = useCallback((copyId: string) => {
     startStatusPolling(copyId)
   }, [startStatusPolling])
@@ -352,7 +354,6 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
     createFullCopy,
     createTimeRangeCopy,
     createFilteredCopy,
-    cancelCopy,
     refreshCopyStatus,
     clearCompletedOperations,
     isCreatingCopy: createCopyMutation.isPending || copyState.isCreatingCopy,

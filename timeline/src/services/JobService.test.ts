@@ -461,7 +461,7 @@ describe('JobService', () => {
       const mockStats: JobStats = {
         total: 10,
         byStatus: { pending: 2, processing: 1, completed: 5, failed: 1, cancelled: 1 },
-        byType: { export: 6, import: 3, ingest: 1 },
+        byType: { export: 6, import: 3, ingest: 1, copy: 0 },
       };
       mockJobRepository.getStats.mockResolvedValue(mockStats);
 

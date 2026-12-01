@@ -250,16 +250,20 @@ link to another graph's event). Two cases differ:
   in the live copy, so the copy's own export imports. Selection is by label and id
   together, so an event and an arc that share an id are two entities.
 
+A copy runs as a job. `POST /api/graphs/copy` checks the request, makes the target
+graph and answers `202` with the copy `in_progress`; its `id` is the target graph's id,
+and `GET /api/graphs/copy/:id` reports `in_progress` (with a percentage), `completed`
+(with the nodes and relationships copied) or `failed`. A large copy therefore no longer
+outlasts the client's timeout or a proxy's.
+
 A copy is checked when it ends: a full copy against the whole source, a partial one
 against the nodes and relationships it selected. An empty source is a successful empty
 copy. A copy that fails the check, or fails, or cannot be versioned, is removed (its
-graph and its live nodes) and the request answers `500` with a plain reason and no graph
-id (the store's own message goes to the server log); no empty graph is left. An `InferredPressure` is the one entity given a new id (its
+graph and its live nodes) and its status is `failed` with a plain reason (the store's
+own message goes to the server log); no empty graph is left. A copy the server was
+running when it stopped is removed when it starts again, and its status is `failed`,
+saying so: copy the graph again. An `InferredPressure` is the one entity given a new id (its
 constraint is still database-wide); the inference recomputes pressures.
-
-A copy walks every node and relationship, so `/api/graphs/copy` has its own request
-budget, `COPY_TIMEOUT_MS` (default `120000`), where the rest of the API keeps
-`QUERY_TIMEOUT_MS` (2 s).
 
 Rolling back to an older release needs the old constraints again, which fail if
 any branch now holds an id its parent holds; take a Neo4j backup before upgrading.

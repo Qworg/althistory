@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useGraphCopy } from './useGraphCopy'
+import { COPY_GONE_MESSAGE, useGraphCopy } from './useGraphCopy'
 import { useCopyStore } from '@/stores/copyStore'
 import { apiClient } from '@/services/api'
 import { CopyOperation, CopyResult } from '@/types'
@@ -226,7 +226,7 @@ describe('the shared copy state', () => {
     expect(useCopyStore.getState().pollingIntervals.get('copy-6')).toBe(first)
   })
 
-  it('stops polling a copy that cannot be reached, without failing it', async () => {
+  it('keeps checking a copy that cannot be reached, less and less often, without failing it (#47)', async () => {
     vi.useFakeTimers()
     try {
       vi.mocked(apiClient.graph.copyFull).mockResolvedValue(copyResult('copy-7', 'Copy Seven'))
@@ -242,19 +242,88 @@ describe('the shared copy state', () => {
         await result.current.createFullCopy()
       })
 
-      // Five consecutive failures end the polling.
+      // A minute of outage: every 2 s at first, then less often.
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000 * 6)
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
+      const checks = vi.mocked(apiClient.graph.getCopyStatus).mock.calls.length
+      expect(checks).toBeGreaterThan(5)
+      expect(checks).toBeLessThan(30)
+
+      // Still watched: a server that restarts marks the copy failed, and the app must hear it.
+      expect(useCopyStore.getState().pollingIntervals.size).toBe(1)
+      const operation = useCopyStore.getState().activeOperations.find((candidate) => candidate.id === 'copy-7')
+      expect(operation).toBeDefined()
+      expect(operation?.status).not.toBe('failed')
+
+      // The server answers again, with the copy failed by its restart.
+      vi.mocked(apiClient.graph.getCopyStatus).mockResolvedValue({
+        ...copyResult('copy-7', 'Copy Seven'),
+        status: 'failed',
+        error_message: 'The server stopped during the copy, so its partial graph was removed. Copy the graph again.',
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000)
+      })
+      expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
+      expect(useCopyStore.getState().completedOperations.find((candidate) => candidate.id === 'copy-7')).toMatchObject({
+        status: 'failed',
+        error_message: expect.stringContaining('server stopped'),
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops checking a copy whose status this key may not read (403), and never runs two checks at once (#47)', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(apiClient.graph.copyFull).mockResolvedValue(copyResult('copy-9', 'Copy Nine'))
+      // The first check hangs for 7 s, then the key is refused.
+      vi.mocked(apiClient.graph.getCopyStatus).mockImplementation(
+        () => new Promise((_resolve, reject) => setTimeout(() => reject(Object.assign(new Error('Forbidden'), { status: 403 })), 7_000))
+      )
+      const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+      act(() => {
+        result.current.setCopyName('Copy Nine')
+      })
+      await act(async () => {
+        await result.current.createFullCopy()
+      })
+      // The first check starts at 2 s and is refused at 9 s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      // One check, not one every 2 s while it hung; then no more.
+      expect(vi.mocked(apiClient.graph.getCopyStatus)).toHaveBeenCalledTimes(1)
+      expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a copy the server no longer knows (404) as failed, and stops checking it (#47)', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(apiClient.graph.copyFull).mockResolvedValue(copyResult('copy-8', 'Copy Eight'))
+      vi.mocked(apiClient.graph.getCopyStatus).mockRejectedValue(Object.assign(new Error('Graph not found'), { status: 404 }))
+
+      const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+      act(() => {
+        result.current.setCopyName('Copy Eight')
+      })
+      await act(async () => {
+        await result.current.createFullCopy()
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
       })
 
       expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
-      // A network outage says nothing about the copy: it is still running, and
-      // the user can refresh it.
-      const operation = useCopyStore
-        .getState()
-        .activeOperations.find((candidate) => candidate.id === 'copy-7')
-      expect(operation).toBeDefined()
-      expect(operation?.status).not.toBe('failed')
+      expect(useCopyStore.getState().completedOperations.find((candidate) => candidate.id === 'copy-8')).toMatchObject({
+        status: 'failed',
+        error_message: COPY_GONE_MESSAGE,
+      })
     } finally {
       vi.useRealTimers()
     }

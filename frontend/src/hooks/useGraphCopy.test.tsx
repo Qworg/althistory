@@ -406,41 +406,6 @@ describe('useGraphCopy', () => {
     expect(result.current.isCreatingCopy).toBe(false)
   })
 
-  it('should cancel copy operation', () => {
-    const { result } = renderHook(() => useGraphCopy(), {
-      wrapper: createWrapper()
-    })
-
-    // The operation is seeded in the STORE, and the hook instance that
-    // cancels it was rendered before the seed -- so its closure is stale.
-    // Pushing into the store's own array instead would hide a stale-closure
-    // bug, because the closure would see the same mutated array.
-    act(() => {
-      useCopyStore.getState().addOperation({
-        id: 'copy-123',
-        name: 'Test Copy',
-        type: 'full',
-        status: 'in_progress',
-        progress: 50,
-        created_at: '2023-01-01T00:00:00Z',
-        parameters: {}
-      })
-    })
-
-    // Cancel the operation
-    act(() => {
-      result.current.cancelCopy('copy-123')
-    })
-
-    expect(result.current.copyState.activeOperations).toHaveLength(0)
-    expect(result.current.copyState.completedOperations).toHaveLength(1)
-    expect(result.current.copyState.completedOperations[0]).toMatchObject({
-      id: 'copy-123',
-      status: 'failed',
-      error_message: 'Cancelled by user'
-    })
-  })
-
   it('should clear completed operations', () => {
     const { result } = renderHook(() => useGraphCopy(), {
       wrapper: createWrapper()
