@@ -424,8 +424,10 @@ export class GraphRepository {
       const after = await this.versionRepository.getTree(graphId, headTree, { keep: false });
       const before =
         known?.hash === kept.headTree ? known.tree : await this.versionRepository.getTree(graphId, kept.headTree, { keep: false });
-      // A summary of every event its tree names, or none to start from.
+      // A summary of every event its tree names, or none to start from; each
+      // unread event one that tree names, with the object it could not read.
       if (kept.events !== Object.keys(before.events).length) return undefined;
+      for (const id of Object.keys(kept.unread)) if (own(before.events, id) !== own(kept.unread, id)) return undefined;
       const changed = new Set<string>();
       for (const id of Object.keys(before.events)) if (own(before.events, id) !== own(after.events, id)) changed.add(id);
       for (const id of Object.keys(after.events)) if (own(before.events, id) !== own(after.events, id)) changed.add(id);
@@ -637,11 +639,13 @@ export class GraphRepository {
     // count but not in the actors or range. The summary notes it as unread,
     // with the object it could not read, and the next refresh reads it again:
     // a moment's read error cannot drop an actor for good, and an object lost
-    // for good costs each later commit one read, not a recount.
+    // for good costs each later commit one lookup, not a recount (the version
+    // store indexes its packs, so a hash in none of them reads no pack again).
     for (const { type, id } of missing) {
       if (type !== 'event') continue;
       const hash = own(tree.events, id);
-      // Not the tree it read from: keep no summary, so the next commit counts again.
+      // Both reads are of one version, so this should not happen; if it does, keep
+      // no summary, and the next commit counts again.
       if (hash === undefined) return { metadata: metadataOf(summary, tree) };
       summary.events += 1;
       setOwn(summary.unread, id, hash);

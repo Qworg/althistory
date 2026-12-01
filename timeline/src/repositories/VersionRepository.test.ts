@@ -692,6 +692,7 @@ describe('VersionRepository Unit Tests', () => {
         throw new Error('ENOENT');
       });
       vi.mocked(fs.promises.readdir).mockResolvedValue(['pack-1.json'] as any);
+      vi.mocked(fs.promises.stat).mockResolvedValue({ size: 1, mtimeMs: 1 } as any);
 
       const result = await repository.getObject('graph-1', 'packed-hash');
 

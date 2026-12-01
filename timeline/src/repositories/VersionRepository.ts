@@ -125,6 +125,15 @@ export class VersionRepository {
   /** The tree last read or stored for each graph (see `getTree`), least recently used first, at most `MAX_KEPT_TREES`. */
   private readonly headTrees = new Map<string, { hash: string; tree: TreeObject }>();
 
+  /**
+   * Which object hashes each pack file of a graph holds, by file, with the
+   * file's size and mtime when it was read. A hash in no pack (an object lost
+   * for good, which the metadata summary retries on every commit) then costs
+   * a directory listing and a stat per pack, not a read and parse of every
+   * pack (#46). A pack whose size or mtime changed is read again.
+   */
+  private readonly packIndexes = new Map<string, Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>>();
+
   private keepTree(graphId: string, hash: string, tree: TreeObject): void {
     this.headTrees.delete(graphId);
     this.headTrees.set(graphId, { hash, tree });
@@ -811,6 +820,7 @@ export class VersionRepository {
     beginCommit();
     const graphDir = this.getGraphDir(graphId);
     this.headTrees.delete(graphId);
+    this.packIndexes.delete(graphId);
     // A metadata write in flight adds a temporary file after `rm` has listed
     // the directory, so its final rmdir fails ENOTEMPTY; `maxRetries` lists and
     // removes again (#45).
@@ -939,14 +949,28 @@ export class VersionRepository {
     
     try {
       const packFiles = await fs.promises.readdir(packsDir);
-      for (const packFile of packFiles) {
-        const packPath = path.join(packsDir, packFile);
-        const content = await fs.promises.readFile(packPath, 'utf-8');
-        const pack = JSON.parse(content) as PackFile;
-        
-        if (pack.objects[hash]) {
-          return pack.objects[hash];
+      const known = this.packIndexes.get(graphId) ?? new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
+      const index = new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
+      try {
+        for (const packFile of packFiles) {
+          const packPath = path.join(packsDir, packFile);
+          const stat = await fs.promises.stat(packPath).catch(() => null);
+          if (!stat) continue;
+          const entry = known.get(packFile);
+          if (entry && entry.size === stat.size && entry.mtimeMs === stat.mtimeMs) {
+            index.set(packFile, entry);
+            if (!entry.hashes.has(hash)) continue;
+          }
+          // A pack not indexed yet (or changed since), or the one that holds the hash: read it.
+          const pack = JSON.parse(await fs.promises.readFile(packPath, 'utf-8')) as PackFile;
+          index.set(packFile, { size: stat.size, mtimeMs: stat.mtimeMs, hashes: new Set(Object.keys(pack.objects)) });
+          if (Object.prototype.hasOwnProperty.call(pack.objects, hash)) {
+            return pack.objects[hash] ?? null;
+          }
         }
+      } finally {
+        // Only the packs there now: a removed pack is forgotten.
+        this.packIndexes.set(graphId, index);
       }
     } catch {
       // Packs dir might not exist
