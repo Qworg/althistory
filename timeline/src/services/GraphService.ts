@@ -24,7 +24,7 @@ import {
   GraphListResult,
 } from '../repositories/GraphRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
-import { ValidationError, NotFoundError } from '../utils/errors';
+import { ValidationError, NotFoundError, GraphBeingCopiedError } from '../utils/errors';
 import {
   validateMergedEntity,
   describeMergedEntityProblems,
@@ -168,7 +168,11 @@ export class GraphService {
   /**
    * Create a new graph
    */
-  async createGraph(request: CreateGraphRequest): Promise<IGraph> {
+  async createGraph(
+    request: CreateGraphRequest,
+    /** `copying`: the graph a copy will fill; announced by `finishCopy` once it is complete (#47). */
+    options: { copying?: boolean } = {}
+  ): Promise<IGraph> {
     // Validate request
     if (!request.name || request.name.trim().length === 0) {
       throw new ValidationError('Graph name is required', 'name');
@@ -178,8 +182,10 @@ export class GraphService {
       name: request.name.trim(),
       description: request.description?.trim(),
       calendar: request.calendar === undefined ? undefined : checkedCalendar(request.calendar),
+      ...(options.copying ? { status: 'copying' as const } : {}),
     });
 
+    if (options.copying) return graph.toJSON();
     this.announce(graph.id, {
       kind: 'graph',
       operation: 'create',
@@ -202,14 +208,44 @@ export class GraphService {
   }
 
   /**
+   * A graph to read or change: missing is a 404, and a copy still filling is
+   * a 409, since it is incomplete until the copy ends (#47).
+   */
+  private async usableGraph(id: string, notFound = 'Graph not found'): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
+    const graph = await this.graphRepository.findById(id);
+    if (!graph) {
+      throw new NotFoundError(notFound, 'Graph', id);
+    }
+    if (graph.status === 'copying') {
+      throw new GraphBeingCopiedError(id);
+    }
+    return graph;
+  }
+
+  /**
+   * A copy has filled its graph: it becomes an ordinary graph, listed and
+   * opened like any other, and is announced to the graph list now rather
+   * than when it was made. False when the graph is no longer a copy filling.
+   */
+  async finishCopy(id: string): Promise<boolean> {
+    const graph = await this.graphRepository.findById(id);
+    if (!graph || graph.status !== 'copying') return false;
+    const updated = await this.graphRepository.update(id, { status: 'active' });
+    if (!updated) return false;
+    this.announce(id, {
+      kind: 'graph',
+      operation: 'create',
+      name: updated.name,
+      summary: `Created the graph “${updated.name}”`,
+    });
+    return true;
+  }
+
+  /**
    * Get a graph by ID
    */
   async getGraph(id: string): Promise<IGraph> {
-    const graph = await this.graphRepository.findById(id);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', id);
-    }
-    return graph.toJSON();
+    return (await this.usableGraph(id)).toJSON();
   }
 
   /**
@@ -223,6 +259,10 @@ export class GraphService {
    * Update a graph
    */
   async updateGraph(id: string, request: UpdateGraphRequest): Promise<IGraph> {
+    if ((request.status as string | undefined) === 'copying') {
+      throw new ValidationError('Status must be active or archived', 'status', request.status);
+    }
+    await this.usableGraph(id);
     const graph = await this.graphRepository.update(id, {
       name: request.name?.trim(),
       description: request.description?.trim(),
@@ -261,11 +301,15 @@ export class GraphService {
    */
   async deleteGraph(id: string): Promise<void> {
     // Its name, for the announcement; a graph that cannot be read is still deleted.
-    let before: { name: string } | null | undefined;
+    let before: { name: string; status: string } | null | undefined;
     try {
       before = await this.graphRepository.findById(id);
     } catch {
       before = null;
+    }
+    // A copy still filling is stopped by cancelling it, which removes it (#47).
+    if (before?.status === 'copying') {
+      throw new GraphBeingCopiedError(id);
     }
     const success = await this.graphRepository.delete(id);
     if (!success) {
@@ -311,6 +355,9 @@ export class GraphService {
    * Set the active graph
    */
   async setActiveGraph(id: string): Promise<void> {
+    if ((await this.graphRepository.findById(id))?.status === 'copying') {
+      throw new GraphBeingCopiedError(id);
+    }
     const success = await this.graphRepository.setActiveGraph(id);
     if (!success) {
       throw new ValidationError('Cannot activate graph - not found or not active status', 'id');
@@ -325,10 +372,7 @@ export class GraphService {
     limit = 50,
     offset = 0
   ): Promise<{ versions: VersionRef[]; total: number }> {
-    const graph = await this.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', graphId);
-    }
+    await this.usableGraph(graphId);
 
     return this.graphRepository.getVersionHistory(graphId, limit, offset);
   }
@@ -338,10 +382,7 @@ export class GraphService {
    * clear its name with an empty label. At most 80 characters.
    */
   async setVersionLabel(graphId: string, version: number, label: string): Promise<VersionRef> {
-    const graph = await this.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', graphId);
-    }
+    await this.usableGraph(graphId);
     const target = await this.graphRepository.getVersion(graphId, version);
     if (!target) {
       throw new NotFoundError('Version not found', 'Version', version.toString());
@@ -362,10 +403,7 @@ export class GraphService {
     version: number,
     userId?: string
   ): Promise<VersionRef> {
-    const graph = await this.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', graphId);
-    }
+    await this.usableGraph(graphId);
 
     // Verify the target version exists
     const targetVersion = await this.graphRepository.getVersion(graphId, version);
@@ -390,10 +428,7 @@ export class GraphService {
       throw new ValidationError('Branch name is required', 'name');
     }
 
-    const sourceGraph = await this.graphRepository.findById(sourceGraphId);
-    if (!sourceGraph) {
-      throw new NotFoundError('Source graph not found', 'Graph', sourceGraphId);
-    }
+    const sourceGraph = await this.usableGraph(sourceGraphId, 'Source graph not found');
 
     const branchGraph = await this.graphRepository.branch(
       sourceGraphId,
@@ -450,15 +485,8 @@ export class GraphService {
     }
     this.rateLimiter.recordOperation('merge');
 
-    const targetGraph = await this.graphRepository.findById(targetGraphId);
-    if (!targetGraph) {
-      throw new NotFoundError('Target graph not found', 'Graph', targetGraphId);
-    }
-
-    const sourceGraph = await this.graphRepository.findById(request.sourceGraphId);
-    if (!sourceGraph) {
-      throw new NotFoundError('Source graph not found', 'Graph', request.sourceGraphId);
-    }
+    const targetGraph = await this.usableGraph(targetGraphId, 'Target graph not found');
+    const sourceGraph = await this.usableGraph(request.sourceGraphId, 'Source graph not found');
 
     // Reject malformed manual resolutions before doing any merge work. The
     // merge's fallback resolves anything that is not 'keep-source' as
@@ -621,10 +649,7 @@ export class GraphService {
    * Get the full data for a graph
    */
   async getGraphData(graphId: string, version?: number): Promise<ResolvedGraphData> {
-    const graph = await this.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', graphId);
-    }
+    await this.usableGraph(graphId);
 
     return this.graphRepository.checkout(graphId, version);
   }
@@ -639,10 +664,7 @@ export class GraphService {
     description?: string,
     userId?: string
   ): Promise<VersionRef> {
-    const graph = await this.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', graphId);
-    }
+    await this.usableGraph(graphId);
 
     const versionRef = await this.graphRepository.commitChanges(
       graphId,
@@ -659,10 +681,7 @@ export class GraphService {
    * Run garbage collection on a graph
    */
   async gcGraph(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
-    const graph = await this.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundError('Graph not found', 'Graph', graphId);
-    }
+    await this.usableGraph(graphId);
 
     return this.graphRepository.gc(graphId);
   }

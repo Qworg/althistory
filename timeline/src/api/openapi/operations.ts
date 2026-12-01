@@ -230,9 +230,23 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'GET /api/graphs/copy/:copyId': {
-    summary: 'The progress of a copy: in_progress, completed, or failed (a failed copy was removed, and no graph was kept).',
+    summary:
+      'The progress of a copy: in_progress, completed, failed or cancelled (a failed or cancelled copy was removed, and no graph was kept). ' +
+      'Until it completes, the copy\'s graph is not listed and any other request about it is a 409.',
     response: 'CopyProgress',
     auth: 'required',
+  },
+  'POST /api/graphs/copy/:copyId/cancel': {
+    summary:
+      'Stop a running copy: it stops at its next batch, its graph is removed, and its status becomes cancelled ' +
+      '(`cancelling` until then).',
+    response: 'CopyProgress',
+    status: 202,
+    auth: 'required',
+    responses: {
+      404: 'No copy has that id.',
+      409: 'The copy has ended, or has finished copying and is recording its end: it can no longer be cancelled.',
+    },
   },
 
   // --- events --------------------------------------------------------------

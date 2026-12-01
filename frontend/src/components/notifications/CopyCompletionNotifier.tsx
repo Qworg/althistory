@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CopyCompletionNotification } from '@/components/notifications/CopyCompletionNotification'
 import { useCopyStore } from '@/stores/copyStore'
 import { useSwitchGraph } from '@/hooks/useGraphs'
+import { resumeCopyPolling } from '@/hooks/useGraphCopy'
 import { CopyOperation } from '@/types'
 
 /**
@@ -17,6 +18,12 @@ import { CopyOperation } from '@/types'
 export const CopyCompletionNotifier: React.FC = () => {
   const completedOperations = useCopyStore((state) => state.completedOperations)
 
+  // The copies still running when the page was last left are kept across a
+  // reload (#47): this lives as long as the layout, so it watches them again.
+  useEffect(() => {
+    resumeCopyPolling()
+  }, [])
+
   // Which copies have already been announced, by id. Counting them would not
   // work: the history can be cleared, and a notice that is dismissed does not
   // remove the copy from it, so the count goes down as well as up.
@@ -24,11 +31,12 @@ export const CopyCompletionNotifier: React.FC = () => {
     () => new Set(completedOperations.map((operation) => operation.id))
   )
 
-  // The first copy that has not been announced yet.
+  // The first copy that has not been announced yet. A cancelled copy is not
+  // announced: the user stopped it, and the copy panel already says so.
   const pending = useMemo(
     () =>
       completedOperations.find(
-        (operation) => !announced.has(operation.id)
+        (operation) => !announced.has(operation.id) && operation.status !== 'cancelled'
       ),
     [completedOperations, announced]
   )

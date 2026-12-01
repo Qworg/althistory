@@ -65,6 +65,22 @@ describe('CopyCompletionNotifier', () => {
     expect(screen.getByText(/Copy One/)).toBeInTheDocument()
   })
 
+  it('does not announce a copy the user cancelled (#47)', () => {
+    const { container } = render(<CopyCompletionNotifier />)
+    act(() => {
+      useCopyStore.setState({ completedOperations: [{ ...completedCopy('copy-x', 'Stopped copy'), status: 'cancelled' }] })
+    })
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('watches again the copies a reload restored as running (#47)', () => {
+    useCopyStore.setState({
+      activeOperations: [{ ...completedCopy('copy-r', 'Restored copy'), status: 'in_progress', progress: 10, completed_at: undefined }],
+    })
+    render(<CopyCompletionNotifier />)
+    expect(useCopyStore.getState().pollingIntervals.has('copy-r')).toBe(true)
+  })
+
   it('does not announce a copy that had already finished', () => {
     useCopyStore.setState({ completedOperations: [completedCopy('copy-1', 'Copy One')] })
 

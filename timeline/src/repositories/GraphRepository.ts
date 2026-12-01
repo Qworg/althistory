@@ -82,10 +82,11 @@ export class GraphRepository {
     // Save graph metadata
     await this.saveGraphMetadata(graph);
 
-    // Add to index; if this is the first graph, make it active
+    // Add to index; if this is the first graph, make it active (not a copy
+    // still filling: it cannot be opened until it completes).
     await this.mutateIndex((index) => {
       index.graphs.push(graph.id);
-      if (!index.activeGraphId) {
+      if (!index.activeGraphId && graph.status === 'active') {
         index.activeGraphId = graph.id;
       }
     });
@@ -143,8 +144,9 @@ export class GraphRepository {
       try {
         const metadata = await this.loadGraphMetadata(graphId);
         
-        // Filter by status if specified
-        if (status && metadata.status !== status) {
+        // Filter by status if specified. A copy still filling is listed only
+        // when asked for by its status: it cannot be opened yet (#47).
+        if (status ? metadata.status !== status : metadata.status === 'copying') {
           continue;
         }
         

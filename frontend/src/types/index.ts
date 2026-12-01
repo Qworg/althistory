@@ -207,7 +207,9 @@ export interface Pattern {
 export interface CopyResult {
   id: string
   name: string
-  status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+  /** A cancel was asked for and the copy has not stopped yet (#47). */
+  cancelling?: boolean
   progress: number
   estimated_completion?: string
   error_message?: string
@@ -219,7 +221,10 @@ export interface CopyOperation {
   id: string
   name: string
   type: 'full' | 'time_range' | 'filtered'
-  status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  /** `cancelled`: stopped on request, and its graph removed (#47). */
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+  /** A cancel was asked for and the copy has not stopped yet. */
+  cancelling?: boolean
   progress: number
   estimated_completion?: string
   error_message?: string
@@ -340,7 +345,8 @@ export interface SessionData {
 }
 
 // Graph Management Types
-export type GraphStatus = 'active' | 'archived' | 'deleted'
+/** `copying`: a copy still filling the graph; the server neither lists nor opens it until it completes (#47). */
+export type GraphStatus = 'active' | 'archived' | 'deleted' | 'copying'
 
 export interface GraphMetadata {
   eventCount: number

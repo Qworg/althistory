@@ -753,6 +753,21 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
+
+        /**
+         * Ask the server to stop a running copy (#47). It answers at once,
+         * with the copy still in progress and `cancelling`; the copy then
+         * stops at its next batch, its graph is removed, and its status reads
+         * `cancelled`. A 409 means it ended (or finished copying) first.
+         */
+        cancelCopy: async (copyId: string): Promise<CopyResult> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post(`/graphs/copy/${encodeURIComponent(copyId)}/cancel`)
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
     }
 
     // Graph Management operations

@@ -51,7 +51,7 @@ const GRAPH_HEADER_PARAMETER = {
   schema: { type: 'string' },
   description:
     'The graph the request is about. Without it the active graph is used; ' +
-    'a graph that does not exist is a 404.',
+    'a graph that does not exist is a 404, and one a copy is still filling is a 409.',
 }
 
 /**
@@ -212,7 +212,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       id: { type: 'string' },
       name: { type: 'string' },
       description: { type: 'string' },
-      status: { type: 'string', enum: ['active', 'archived', 'deleted'] },
+      status: {
+        type: 'string',
+        enum: ['active', 'archived', 'deleted', 'copying'],
+        description: '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes.',
+      },
       version: { type: 'integer' },
       parentGraphId: { type: 'string' },
       createdAt: { type: 'string', format: 'date-time' },
@@ -270,8 +274,9 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       id: { type: 'string', description: 'The copy, named by the graph it makes.' },
       jobId: { type: 'string' },
       name: { type: 'string' },
-      status: { type: 'string', enum: ['in_progress', 'completed', 'failed'] },
+      status: { type: 'string', enum: ['in_progress', 'completed', 'failed', 'cancelled'] },
       progress: { type: 'number' },
+      cancelling: { type: 'boolean', description: 'Present (true) while a cancelled copy is stopping; it then reads `cancelled`.' },
       created_at: { type: 'string', format: 'date-time' },
       completed_at: { type: 'string', format: 'date-time' },
       duration: { type: 'number', description: 'How long the copy took, in milliseconds.' },

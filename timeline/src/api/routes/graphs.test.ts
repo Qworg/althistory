@@ -694,7 +694,7 @@ describe('Graph routes (request-level)', () => {
         await config?.beforeCopy?.(null);
         return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
       });
-      const target = await container.graphService.createGraph({ name: 'Outlives its request' });
+      const target = await container.graphService.createGraph({ name: 'Outlives its request' }, { copying: true });
       const job = await runWithBudget(budget, () =>
         startCopyJob(container, { sourceGraphId: sourceGraph.id, sourceName: sourceGraph.name, target, copyType: 'full' })
       );
@@ -762,8 +762,8 @@ describe('Graph routes (request-level)', () => {
       const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Hard to remove' }).expect(202);
       const id = started.body.data.id;
       expect((await settled(id)).body.data.status).toBe('failed');
-      // Not removed yet: the graph is still there, and its job says so.
-      await expect(container.graphService.getGraph(id)).resolves.toBeTruthy();
+      // Not removed yet: the graph is still there, still marked as filling, and its job says so.
+      expect((await container.graphRepository.findById(id))?.status).toBe('copying');
       expect((await findCopyJob(container, id))?.result?.summary).toMatchObject({ removed: false });
 
       expect(await recoverInterruptedCopies(container)).toBe(1);
@@ -807,7 +807,7 @@ describe('Graph routes (request-level)', () => {
       expect(jobs[0]).toMatchObject({ status: 'failed', result: { summary: { removed: false } } });
       // The startup sweep finishes the removal.
       const target = (jobs[0]!.parameters as { targetGraphId: string }).targetGraphId;
-      await expect(container.graphService.getGraph(target)).resolves.toBeTruthy();
+      expect((await container.graphRepository.findById(target))?.status).toBe('copying');
       await recoverInterruptedCopies(container);
       await expect(container.graphService.getGraph(target)).rejects.toThrow();
     });
@@ -829,6 +829,144 @@ describe('Graph routes (request-level)', () => {
       const status = await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200);
       expect(status.body.data).toMatchObject({ status: 'completed', name: 'Scoped copy' });
       await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', other).expect(403);
+    });
+
+    /** A copy held mid-way: `release` lets it run on; `progress` reports a batch, as the service does after each one. */
+    const holdCopy = () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const spy = vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target, config) => {
+        await config?.beforeCopy?.(null);
+        await held;
+        config?.progressCallback?.({ totalNodes: 2, copiedNodes: 1, totalRelationships: 0, copiedRelationships: 0, currentBatch: 1, totalBatches: 2, percentage: 50 });
+        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 2, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+      });
+      return { release, spy };
+    };
+
+    it('keeps a copy out of the graph list, and out of reach, until it completes (#47)', async () => {
+      const { release } = holdCopy();
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Still filling' }).expect(202);
+      const id = started.body.data.id;
+
+      const listed = async () => (await request(app).get('/api/graphs').set('X-API-Key', readKey).expect(200)).body.data.map((g: IGraph) => g.id);
+      expect(await listed()).not.toContain(id);
+      // Every door to it is a 409 while it fills: by id, by X-Graph-Id, and as a copy's or a merge's source (an import's target: import.test.ts).
+      const refused = [
+        await request(app).get(`/api/graphs/${id}`).set('X-API-Key', readKey),
+        await request(app).get(`/api/graphs/${id}/data`).set('X-API-Key', readKey),
+        await request(app).get(`/api/graphs/${id}/versions`).set('X-API-Key', readKey),
+        await request(app).put(`/api/graphs/${id}`).set('X-API-Key', writeKey).send({ status: 'active' }),
+        await request(app).delete(`/api/graphs/${id}`).set('X-API-Key', writeKey),
+        await request(app).post(`/api/graphs/${id}/activate`).set('X-API-Key', writeKey),
+        await request(app).post(`/api/graphs/${id}/branch`).set('X-API-Key', writeKey).send({ name: 'Branch of a filling copy' }),
+        await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ sourceGraphId: id, targetName: 'Copy of a filling copy' }),
+        await request(app).post(`/api/graphs/${sourceGraph.id}/merge`).set('X-API-Key', writeKey).send({ sourceGraphId: id, conflictResolution: 'keep-target', dryRun: true }),
+        await request(app).get('/api/events').set('X-API-Key', writeKey).set('X-Graph-Id', id),
+      ];
+      expect(refused.map((res) => res.status)).toEqual(refused.map(() => 409));
+      expect(refused[0]!.body.error.message).toContain('still being copied');
+      // Nor is it made the active graph, though it was made while one could be missing.
+      expect((await container.graphService.getActiveGraph())?.id).not.toBe(id);
+
+      release();
+      await Promise.all(runningCopies());
+      expect((await settled(id)).body.data.status).toBe('completed');
+      expect(await listed()).toContain(id);
+      expect((await request(app).get(`/api/graphs/${id}`).set('X-API-Key', readKey).expect(200)).body.data.status).toBe('active');
+    });
+
+    it('cancels a running copy: it stops at its next batch, its graph is removed, and it reads cancelled (#47)', async () => {
+      const { release } = holdCopy();
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'To be cancelled' }).expect(202);
+      const id = started.body.data.id;
+
+      const cancel = await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', writeKey).expect(202);
+      expect(cancel.body.data).toMatchObject({ status: 'in_progress', cancelling: true });
+      const polled = await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', readKey).expect(200);
+      expect(polled.body.data).toMatchObject({ status: 'in_progress', cancelling: true });
+
+      release();
+      await Promise.all(runningCopies());
+      const done = (await settled(id)).body.data;
+      expect(done).toMatchObject({ status: 'cancelled' });
+      expect(done.cancelling).toBeUndefined();
+      expect(done.error_message).toBeUndefined();
+      expect(await container.graphRepository.findById(id)).toBeNull();
+      expect(await container.graphRepository.exists(id)).toBe(false);
+      expect((await findCopyJob(container, id))?.result?.summary).toMatchObject({ removed: true });
+      // Ended: a second cancel is refused, saying how it ended.
+      const again = await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', writeKey).expect(409);
+      expect(again.body.data.status).toBe('cancelled');
+    });
+
+    it('cancels a copy before it writes anything when the cancel comes first (#47)', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let versioned = false;
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target, config) => {
+        await held;
+        try {
+          await config?.beforeCopy?.(null);
+          versioned = true;
+        } catch (error) {
+          return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: false, errors: [String(error)] };
+        }
+        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+      });
+      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Cancelled early' }).expect(202)).body.data.id;
+      await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', writeKey).expect(202);
+      release();
+      await Promise.all(runningCopies());
+      expect(versioned).toBe(false);
+      expect((await settled(id)).body.data.status).toBe('cancelled');
+    });
+
+    it('refuses to cancel a copy that has completed, and one it does not know (#47)', async () => {
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
+        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+      });
+      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Done before the cancel' }).expect(202)).body.data.id;
+      await Promise.all(runningCopies());
+      const refused = await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', writeKey).expect(409);
+      expect(refused.body.data.status).toBe('completed');
+      expect((await container.graphService.getGraph(id)).status).toBe('active');
+      await request(app).post('/api/graphs/copy/graph_never_made/cancel').set('X-API-Key', writeKey).expect(404);
+      // Cancelling needs write:graphs.
+      await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', readKey).expect(403);
+    });
+
+    it('lets a key limited to some graphs cancel a copy it started, and no other key so limited (#47)', async () => {
+      const allowed = await container.graphService.createGraph({ name: 'Cancel scope source' });
+      const create = async (name: string) =>
+        (await container.authService.createApiKey({ name, permissions: ['read:graphs', 'write:graphs'], allowedGraphs: [allowed.id] })).key;
+      const own = await create('Cancel scope own');
+      const other = await create('Cancel scope other');
+      const { release } = holdCopy();
+      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', own).send({ sourceGraphId: allowed.id, targetName: 'Scoped cancel' }).expect(202)).body.data.id;
+      await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', other).expect(403);
+      await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', own).expect(202);
+      release();
+      await Promise.all(runningCopies());
+      expect((await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200)).body.data.status).toBe('cancelled');
+    });
+
+    it('removes, on start, a graph left marked as a copy in progress that no job names (#47)', async () => {
+      const orphan = await container.graphService.createGraph({ name: 'Orphaned copy' }, { copying: true });
+      expect(await recoverInterruptedCopies(container)).toBe(1);
+      expect(await container.graphRepository.findById(orphan.id)).toBeNull();
+      expect(await recoverInterruptedCopies(container)).toBe(0);
+    });
+
+    it('does not let the export job routes cancel or show a copy\'s job (#47)', async () => {
+      const { release } = holdCopy();
+      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Not an export' }).expect(202)).body.data.id;
+      const job = await findCopyJob(container, id);
+      await request(app).get(`/api/export/jobs/${job!.id}`).set('X-API-Key', writeKey).expect(404);
+      await request(app).delete(`/api/export/jobs/${job!.id}`).set('X-API-Key', writeKey).expect(404);
+      release();
+      await Promise.all(runningCopies());
+      expect((await settled(id)).body.data.status).toBe('completed');
     });
 
     it('POST /api/graphs/copy rejects a copy without a target name', async () => {

@@ -26,8 +26,8 @@ import {
 } from '../../models/Graph';
 import type { EntityFilter } from '../../services/GraphCopyService';
 import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
-import { findCopyJob, startCopyJob } from '../../services/graphCopyJobs';
-import { ValidationError } from '../../utils/errors';
+import { findCopyJob, isCancelling, requestCopyCancel, startCopyJob } from '../../services/graphCopyJobs';
+import { NotFoundError, ValidationError } from '../../utils/errors';
 
 export const graphRoutes = Router();
 
@@ -115,7 +115,13 @@ function toCopyResponse(target: { id: string; name: string; createdAt: string },
   const parameters = job.parameters as CopyJobParams;
   const summary = (job.result?.summary ?? {}) as { copiedNodes?: number; copiedRelationships?: number; duration?: number };
   const status =
-    job.status === 'completed' ? ('completed' as const) : job.status === 'failed' || job.status === 'cancelled' ? ('failed' as const) : ('in_progress' as const);
+    job.status === 'completed'
+      ? ('completed' as const)
+      : job.status === 'failed'
+        ? ('failed' as const)
+        : job.status === 'cancelled'
+          ? ('cancelled' as const)
+          : ('in_progress' as const);
   return {
     id: target.id,
     jobId: job.id,
@@ -125,6 +131,8 @@ function toCopyResponse(target: { id: string; name: string; createdAt: string },
     created_at: job.createdAt,
     ...(job.completedAt ? { completed_at: job.completedAt } : {}),
     ...(status === 'failed' ? { error_message: job.error ?? 'The copy failed' } : {}),
+    // A cancel was asked for and the copy has not stopped yet.
+    ...(status === 'in_progress' && isCancelling(job.id) ? { cancelling: true } : {}),
     sourceGraphId: parameters.sourceGraphId,
     targetGraphId: target.id,
     ...(summary.copiedNodes !== undefined ? { copiedNodes: summary.copiedNodes } : {}),
@@ -272,11 +280,15 @@ graphRoutes.post(
       }
       const filter: EntityFilter | undefined = copyType === 'filtered' ? request.filter : undefined;
 
-      const targetGraph = await graphService.createGraph({
-        name: targetName,
-        description: request.description,
-        calendar: sourceGraph.calendar,
-      });
+      // Not listed, opened or written until the copy completes (#47).
+      const targetGraph = await graphService.createGraph(
+        {
+          name: targetName,
+          description: request.description,
+          calendar: sourceGraph.calendar,
+        },
+        { copying: true }
+      );
 
       // Removes the target graph itself if the job cannot be recorded.
       const job: AsyncJob = await startCopyJob(req.container, {
@@ -353,6 +365,58 @@ graphRoutes.get(
       res.json({
         success: true,
         data: toCopyResponse(graph, job),
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /graphs/copy/:copyId/cancel - Stop a running copy
+ *
+ * The copy stops at its next batch, its graph is removed, and its status
+ * becomes `cancelled`; until then it reads `in_progress` with `cancelling`.
+ * Answers 202 with the copy's status. A copy that has ended, or is recording
+ * its end, can no longer be cancelled: 409, with its status. The same keys
+ * may cancel a copy as may follow it.
+ */
+graphRoutes.post(
+  '/copy/:copyId/cancel',
+  ...writeGraphsAuth,
+  copyRequestedByCaller,
+  authorizeGraphAccess((req) =>
+    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller ? undefined : copyIdFromParams(req)
+  ) as RequestHandler,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const job = await findCopyJob(req.container, req.params.copyId);
+      if (!job) {
+        throw new NotFoundError('Copy not found', 'copy', req.params.copyId);
+      }
+      const outcome = requestCopyCancel(job.id);
+      const target = { id: req.params.copyId, name: (job.parameters as CopyJobParams).targetName ?? '', createdAt: job.createdAt };
+      if (outcome === 'not-running') {
+        res.status(409).json({
+          success: false,
+          data: toCopyResponse(target, job),
+          error: {
+            message:
+              job.status === 'pending' || job.status === 'processing'
+                ? 'The copy has finished copying and can no longer be cancelled'
+                : `The copy has already ended (${toCopyResponse(target, job).status})`,
+            timestamp: new Date().toISOString(),
+            path: req.path,
+            requestId: req.requestId || 'unknown',
+          },
+        });
+        return;
+      }
+      res.status(202).json({
+        success: true,
+        data: toCopyResponse(target, job),
+        message: 'Cancelling the copy. Poll GET /api/graphs/copy/:id until it reads cancelled.',
         requestId: req.requestId,
       });
     } catch (error) {

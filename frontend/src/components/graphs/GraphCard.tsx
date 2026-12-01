@@ -31,6 +31,8 @@ const statusConfig: Record<GraphStatus, { bg: string; text: string; label: strin
   active: { bg: 'bg-green-100', text: 'text-green-700', label: 'Active' },
   archived: { bg: 'bg-yellow-100', text: 'text-yellow-700', label: 'Archived' },
   deleted: { bg: 'bg-red-100', text: 'text-red-700', label: 'Deleted' },
+  // The server lists a copy only once it is complete; kept so the type is total.
+  copying: { bg: 'bg-blue-100', text: 'text-blue-700', label: 'Copying' },
 }
 
 export const GraphCard = memo(function GraphCard({

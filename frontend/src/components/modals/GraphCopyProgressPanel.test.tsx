@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import { GraphCopyProgressPanel } from './GraphCopyProgressPanel'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { CopyOperation } from '@/types'
@@ -36,6 +36,7 @@ describe('GraphCopyProgressPanel', () => {
       createTimeRangeCopy: vi.fn(() => Promise.resolve()),
       createFilteredCopy: vi.fn(() => Promise.resolve()),
       refreshCopyStatus: vi.fn(),
+      cancelCopy: vi.fn(),
       clearCompletedOperations: vi.fn(),
       isCreatingCopy: false,
       isRefreshingStatus: false,
@@ -43,11 +44,38 @@ describe('GraphCopyProgressPanel', () => {
   })
 
   // A copy runs on the server as a job (#47).
-  it('shows how far a running copy has got, and offers no Cancel the server could not honour', () => {
+  it('shows how far a running copy has got, and offers to cancel it on the server', () => {
     render(<GraphCopyProgressPanel isOpen onClose={vi.fn()} />)
 
     expect(screen.getByText(/Copying/)).toHaveTextContent('Copying… 40%')
     expect(screen.getByRole('button', { name: 'Refresh status of Big copy' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Cancel copy/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel the copy Big copy' }))
+    expect(vi.mocked(useGraphCopy).mock.results[0]!.value.cancelCopy).toHaveBeenCalledWith('graph-copy-1')
+  })
+
+  it('reads Cancelling… until the server says the copy stopped, and offers no second cancel', () => {
+    vi.mocked(useGraphCopy).mockReturnValue({
+      ...vi.mocked(useGraphCopy)(),
+      copyState: { ...copyState, activeOperations: [{ ...running, cancelling: true }] },
+    })
+    render(<GraphCopyProgressPanel isOpen onClose={vi.fn()} />)
+    expect(screen.getByText('Cancelling…')).toBeInTheDocument()
+    expect(screen.queryByText(/Copying/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel the copy Big copy' })).toBeDisabled()
+  })
+
+  it('shows a cancelled copy as cancelled, with no way to switch to it', () => {
+    vi.mocked(useGraphCopy).mockReturnValue({
+      ...vi.mocked(useGraphCopy)(),
+      copyState: {
+        ...copyState,
+        activeOperations: [],
+        completedOperations: [{ ...running, status: 'cancelled', completed_at: '2026-11-30T01:00:00Z' }],
+      },
+    })
+    render(<GraphCopyProgressPanel isOpen onClose={vi.fn()} onSwitchToGraph={vi.fn()} />)
+    expect(screen.getAllByText('Cancelled').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Switch to copy' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Cancel the copy/ })).not.toBeInTheDocument()
   })
 })

@@ -15,6 +15,12 @@
  *
  * The copy's id, to the API and the app, stays the target graph's id: the app
  * switches to a copy by it. The job is found from it (`findCopyJob`).
+ *
+ * The target graph is made with the status `copying`: it is not listed, and
+ * nothing can open, read or write it, until the copy completes and makes it
+ * `active` (`GraphService.finishCopy`). A running copy can be cancelled
+ * (`requestCopyCancel`): it stops at its next batch, its graph is removed and
+ * its job ends `cancelled`.
  */
 
 import type { Container } from '../container';
@@ -49,6 +55,50 @@ export interface CopyRequestPlan {
 
 /** The copies this process is running, by job id: a startup sweep never touches these. */
 const running = new Map<string, Promise<void>>();
+
+/** Where a running copy is: whether a cancel was asked for, and whether it is past the point a cancel can stop it. */
+interface CopyRun {
+  targetGraphId: string;
+  cancelRequested: boolean;
+  /** Set once the copy has finished copying and is recording its end: too late to cancel. */
+  finishing: boolean;
+}
+
+/** Each running copy's state, by job id. */
+const runs = new Map<string, CopyRun>();
+
+/** Thrown into a copy whose cancel was asked for, at its next batch. */
+class CopyCancelledError extends Error {
+  constructor() {
+    super('The copy was cancelled');
+    this.name = 'CopyCancelledError';
+  }
+}
+
+/** What became of a request to cancel a copy. */
+export type CancelRequest =
+  /** The copy will stop at its next batch, and its graph be removed. */
+  | 'cancelling'
+  /** The copy is not running here: it has ended, or it is recording its end. */
+  | 'not-running';
+
+/**
+ * Ask a running copy to stop. It stops at its next batch (or before it writes
+ * anything, if it has not begun), its graph is removed, and its job ends
+ * `cancelled`. A copy that has finished copying is past cancelling: it ends
+ * as it would have.
+ */
+export function requestCopyCancel(jobId: string): CancelRequest {
+  const run = runs.get(jobId);
+  if (!run || run.finishing) return 'not-running';
+  run.cancelRequested = true;
+  return 'cancelling';
+}
+
+/** Whether a cancel was asked for of the copy that job runs, and it has not ended yet. */
+export function isCancelling(jobId: string): boolean {
+  return runs.get(jobId)?.cancelRequested === true;
+}
 
 /**
  * Set when the server begins to stop: the stores a copy writes to are being
@@ -125,9 +175,14 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
   }
 
   // Not under the request's budget, which would cancel the copy when the request's time ran out.
-  const run = detachedFromRequest(() => runCopy(container, plan, job));
+  const state: CopyRun = { targetGraphId: plan.target.id, cancelRequested: false, finishing: false };
+  runs.set(job.id, state);
+  const run = detachedFromRequest(() => runCopy(container, plan, job, state));
   running.set(job.id, run);
-  void run.finally(() => running.delete(job.id));
+  void run.finally(() => {
+    running.delete(job.id);
+    runs.delete(job.id);
+  });
   return job;
 }
 
@@ -136,15 +191,26 @@ export function runningCopies(): Promise<void>[] {
   return [...running.values()];
 }
 
-async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: AsyncJob): Promise<void> {
+async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: AsyncJob, state: CopyRun): Promise<void> {
   const { sourceGraphId, target } = plan;
   try {
-    const result = await copyInto(container, plan, job);
+    const result = await copyInto(container, plan, job, state);
+    // Checked and marked in one step: a cancel asked for after this is refused, not lost.
+    if (state.cancelRequested) {
+      await cancelCopy(container, job, target.id);
+      return;
+    }
+    state.finishing = true;
     if (!result.success) {
       // The store's own words stay in the server log; the job says it plainly.
       console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, result.errors);
       await failCopy(container, job, target.id);
       return;
+    }
+    if (stopping) return;
+    // Listed and opened from now on; a copy that cannot be made usable is removed.
+    if (!(await container.graphService.finishCopy(target.id))) {
+      throw new Error('The copy could not be made usable: its graph is gone or no longer a copy in progress');
     }
     await settle(container, job, (j) =>
       j.complete({
@@ -158,9 +224,26 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
       })
     );
   } catch (error) {
+    if (state.cancelRequested && !state.finishing) {
+      await cancelCopy(container, job, target.id);
+      return;
+    }
     console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, error);
     await failCopy(container, job, target.id);
   }
+}
+
+/** Remove a cancelled copy and record it cancelled, as `failCopy` records a failure. */
+async function cancelCopy(container: CopyContainer, job: AsyncJob, targetGraphId: string): Promise<void> {
+  if (stopping) return;
+  const removed = await discardCopy(container, targetGraphId);
+  if (stopping) return;
+  const outcome: CopyOutcome = { removed };
+  await settle(container, job, (j) => {
+    j.cancel();
+    j.progressMessage = 'Cancelled; nothing of the copy was kept';
+    j.result = { summary: { ...outcome } };
+  });
 }
 
 const FAILED = 'The copy failed and was removed; nothing of it was kept. The reason is in the server log.';
@@ -182,14 +265,19 @@ async function failCopy(container: CopyContainer, job: AsyncJob, targetGraphId: 
 }
 
 /** The copy itself: what the route used to do inside the request. */
-async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: AsyncJob): Promise<CopyResult> {
+async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: AsyncJob, state: CopyRun): Promise<CopyResult> {
   const { sourceGraphId, sourceName, target, copyType, range, filter } = plan;
   const copyService = container.graphCopyService;
+  // A cancel stops the copy where it checks: before it writes anything, and after each batch.
+  const checkCancel = (): void => {
+    if (state.cancelRequested) throw new CopyCancelledError();
+  };
 
   // The copy's first version is the source's head (what a branch records), made before the live
   // store is written: a copy that cannot be versioned has written nothing.
   let versionedNodes = 0;
   const beforeCopy = async (selected: ReadonlySet<string> | null): Promise<CopyPlan> => {
+    checkCancel();
     const versioned = await versionCopyFromHead(container, sourceGraphId, target.id, sourceName, selected);
     versionedNodes = versioned.versionedNodes ?? 0;
     return versioned;
@@ -197,6 +285,7 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
 
   let written = 0;
   const progressCallback = (progress: CopyProgress): void => {
+    checkCancel();
     const percentage = Math.max(0, Math.min(99, Math.floor(progress.percentage)));
     if (percentage < written + PROGRESS_STEP) return;
     written = percentage;
@@ -218,7 +307,7 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
   // in part) cannot be copied node by node into a copy that matches: when the copy wrote fewer events
   // and arcs than its version holds (pressures do not count), its live store is built from the version
   // just recorded, as a branch's is. `materialize` clears the target first, so nothing is written twice.
-  if (result.success && versionedNodes > 0) {
+  if (result.success && versionedNodes > 0 && !state.cancelRequested) {
     try {
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(target.id);
       const count = (await eventRepository.count()) + (await arcRepository.count());
@@ -304,7 +393,9 @@ export async function recoverInterruptedCopies(
 ): Promise<number> {
   const jobs = (await container.jobRepository.findAll({ type: 'copy' })).filter((job) => !running.has(job.id));
   const unfinished = jobs.filter((job) => job.status === 'pending' || job.status === 'processing');
-  const unremoved = jobs.filter((job) => job.status === 'failed' && (job.result?.summary as CopyOutcome | undefined)?.removed === false);
+  const unremoved = jobs.filter(
+    (job) => (job.status === 'failed' || job.status === 'cancelled') && (job.result?.summary as CopyOutcome | undefined)?.removed === false
+  );
   for (const job of [...unfinished, ...unremoved]) {
     const { targetGraphId } = job.parameters as CopyJobParams;
     const removed = targetGraphId ? await discardCopy(container, targetGraphId) : true;
@@ -313,5 +404,18 @@ export async function recoverInterruptedCopies(
     await container.jobRepository.update(job);
     console.warn(`Removed copy ${targetGraphId} left unfinished or half removed (job ${job.id})${removed ? '' : '; some of it could not be removed yet'}`);
   }
-  return unfinished.length + unremoved.length;
+  // A graph still marked as filling that no copy here is filling (its job was
+  // lost, or never recorded): it can never complete, and nothing would list
+  // or open it, so it is removed too.
+  const filling = new Set([...runs.values()].map((run) => run.targetGraphId));
+  const handled = new Set([...unfinished, ...unremoved].map((job) => (job.parameters as CopyJobParams).targetGraphId));
+  const { graphs } = await container.graphRepository.findAll({ status: 'copying', limit: Number.MAX_SAFE_INTEGER });
+  let orphans = 0;
+  for (const graph of graphs) {
+    if (filling.has(graph.id) || handled.has(graph.id)) continue;
+    await discardCopy(container, graph.id);
+    orphans++;
+    console.warn(`Removed graph ${graph.id}, left marked as a copy in progress with no copy running`);
+  }
+  return unfinished.length + unremoved.length + orphans;
 }

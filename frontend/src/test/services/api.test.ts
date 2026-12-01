@@ -413,5 +413,14 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.get).toHaveBeenCalledWith('/graphs/copy/copy1')
       expect(result).toEqual(mockCopyResult)
     })
+
+    it('asks the server to cancel a copy (#47)', async () => {
+      mockAxiosInstance.post.mockResolvedValue({ data: { success: true, data: { ...mockCopyResult, cancelling: true } } })
+
+      const result = await apiClient.graph.cancelCopy('copy1')
+
+      expect(mockAxiosInstance.post).toHaveBeenCalledWith('/graphs/copy/copy1/cancel')
+      expect(result).toMatchObject({ cancelling: true })
+    })
   })
 })

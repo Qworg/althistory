@@ -41,7 +41,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
   
   const [sortField, setSortField] = useState<SortField>('created_at')
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
-  const [filterStatus, setFilterStatus] = useState<'all' | 'completed' | 'failed'>('all')
+  const [filterStatus, setFilterStatus] = useState<'all' | 'completed' | 'failed' | 'cancelled'>('all')
   const [searchQuery, setSearchQuery] = useState('')
   /**
    * The copy the user asked to delete, held until they confirm.
@@ -248,12 +248,13 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
         <select
           id="filter-status"
           value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value as 'all' | 'completed' | 'failed')}
+          onChange={(e) => setFilterStatus(e.target.value as 'all' | 'completed' | 'failed' | 'cancelled')}
           className={fieldClass}
         >
           <option value="all">All statuses</option>
           <option value="completed">Completed</option>
           <option value="failed">Failed</option>
+          <option value="cancelled">Cancelled</option>
         </select>
 
         <button

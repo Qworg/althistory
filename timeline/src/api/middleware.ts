@@ -4,6 +4,7 @@ import {
   ErrorHandler,
   GraphContextError,
   NotFoundError,
+  GraphBeingCopiedError,
 } from '@/utils/errors';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { getContainer } from '@/container';
@@ -175,6 +176,10 @@ export function resolveGraphContext(
             // "well-formed but absent or deleted" (404) is acceptable because
             // the route is authenticated and graph access is authorised below.
             throw new NotFoundError(`Graph '${headerValue}' not found`, 'graph', headerValue);
+          }
+          if (graph.status === 'copying') {
+            // Incomplete until its copy ends; a failed or cancelled copy is removed (#47).
+            throw new GraphBeingCopiedError(graph.id);
           }
           graphId = graph.id;
         } else {
