@@ -66,6 +66,7 @@ vi.mock('./VersionRepository', () => ({
     checkout: mockCheckout,
     checkoutSelected: mockCheckoutSelected,
     getTree: mockGetTree,
+    getHeadTree: vi.fn().mockResolvedValue(null),
     gc: mockGc,
   })),
 }));

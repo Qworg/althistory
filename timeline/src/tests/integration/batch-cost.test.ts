@@ -125,6 +125,31 @@ describe('recording a batch', () => {
     expect((await container.graphRepository.findById(large))!.metadata).toEqual(await container.graphRepository.calculateMetadata(large));
   });
 
+  it('reads no tree from disk for an add, an edit or a delete: the head stays in memory', async () => {
+    const graphId = await graphOf(10, 300);
+    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, unknown> }).versionRepository;
+    const kept = versions.headTrees as Map<string, { hash: string }>;
+    const getTree = versions.getTree as (graphId: string, hash: string, options?: unknown) => Promise<unknown>;
+    let fromDisk = 0;
+    versions.getTree = function (this: unknown, id: string, hash: string, options?: unknown) {
+      if (kept.get(id)?.hash !== hash) fromDisk++;
+      return getTree.call(this, id, hash, options);
+    };
+    try {
+      await run(document([], [event('warm-up')]), graphId);
+      fromDisk = 0;
+      await run(document([], [event('added', 'New')]), graphId);
+      await run(document([], [event('e5', 'Edited')]), graphId, 'overwrite');
+      const scoped = await container.graphScopedRepositories(graphId);
+      await scoped.eventRepository.delete('e6');
+      await container.graphWriteVersioningService.recordDeletion(graphId, 'event', 'e6');
+    } finally {
+      versions.getTree = getTree;
+    }
+    expect(fromDisk).toBe(0);
+    expect((await container.graphRepository.findById(graphId))!.metadata).toEqual(await container.graphRepository.calculateMetadata(graphId));
+  });
+
   it('keeps the graph metadata as a full recount of the head gives it', async () => {
     const graphId = await graphOf(3, 4);
     await run(document([arc('x1')], [event('x-early', 'Zed', '1700-01-01T00:00:00.000Z'), event('x-late', 'A', '1990-06-01T00:00:00.000Z')]), graphId);

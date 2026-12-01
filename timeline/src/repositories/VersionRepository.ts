@@ -378,6 +378,12 @@ export class VersionRepository {
     return this.resolveTree(graphId, tree, options, selection);
   }
 
+  /** The head's tree and its hash, or null for a graph with no versions (no objects are read). */
+  async getHeadTree(graphId: string): Promise<{ hash: string; tree: TreeObject } | null> {
+    const hash = await this.getCurrentTree(graphId);
+    return hash ? { hash, tree: await this.getTree(graphId, hash) } : null;
+  }
+
   /**
    * How many entities of each kind the graph's head names (no objects are read).
    */
@@ -597,13 +603,18 @@ export class VersionRepository {
   /**
    * Get a tree object by hash
    */
-  async getTree(graphId: string, hash: string): Promise<TreeObject> {
+  async getTree(
+    graphId: string,
+    hash: string,
+    /** `keep: false` reads an older tree without displacing the one kept (the head, usually). */
+    { keep = true }: { keep?: boolean } = {}
+  ): Promise<TreeObject> {
     // The tree last read or stored for the graph is kept: a tree is named by
     // the hash of its content, so it cannot be stale, and a write that reads
     // the head several times parses it once. The result is shared: read-only.
     const kept = this.headTrees.get(graphId);
     if (kept?.hash === hash) {
-      this.keepTree(graphId, hash, kept.tree);
+      if (keep) this.keepTree(graphId, hash, kept.tree);
       return kept.tree;
     }
     const objectPath = this.getObjectPath(graphId, hash);
@@ -611,7 +622,7 @@ export class VersionRepository {
     try {
       const content = await fs.promises.readFile(objectPath, 'utf-8');
       const tree = JSON.parse(content) as TreeObject;
-      this.keepTree(graphId, hash, tree);
+      if (keep) this.keepTree(graphId, hash, tree);
       return tree;
     } catch {
       // Check pack files

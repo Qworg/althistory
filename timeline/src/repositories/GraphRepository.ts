@@ -345,6 +345,9 @@ export class GraphRepository {
   ): Promise<VersionRef> {
     // A request that timed out records no version.
     checkpoint();
+    // The head this commit follows, as kept in memory: the summary of it is
+    // advanced without reading it again, nor displacing the new head (#46).
+    const before = await this.versionRepository.getHeadTree(graphId).catch(() => null);
     // Commit to version repository. Optional arguments are forwarded only when
     // present so a linear commit keeps its existing five-argument call shape
     // (and a merge parent is never recorded as `undefined`).
@@ -370,7 +373,7 @@ export class GraphRepository {
     // Update graph metadata. The version is recorded by now, so the metadata
     // is part of the same write: a timeout that arrives meanwhile waits for it
     // rather than answering 408 over a version that stays.
-    await commitSection(() => this.refreshMetadata(graphId));
+    await commitSection(() => this.refreshMetadata(graphId, before ?? undefined));
 
     return versionRef;
   }
@@ -381,12 +384,12 @@ export class GraphRepository {
    * tree of the commit that asked: two commits finishing out of order would
    * otherwise leave the metadata of the earlier one.
    */
-  private refreshMetadata(graphId: string): Promise<void> {
+  private refreshMetadata(graphId: string, known?: KnownTree): Promise<void> {
     const key = path.resolve(this.getSummaryPath(graphId));
     const run = (metadataQueues.get(key) ?? Promise.resolve()).then(async () => {
       if (!(await this.findById(graphId))) return;
       const latest = await this.versionRepository.getLatestVersion(graphId);
-      const reckoned = (latest ? await this.advanceMetadata(graphId, latest.treeHash) : undefined) ?? (await this.recount(graphId));
+      const reckoned = (latest ? await this.advanceMetadata(graphId, latest.treeHash, known) : undefined) ?? (await this.recount(graphId));
       await this.storeMetadata(graphId, reckoned);
     });
     const settled = run.catch(() => undefined);
@@ -405,16 +408,17 @@ export class GraphRepository {
    * so an edit or delete costs what it changed, not what the graph holds
    * (#46). Undefined (the caller recounts) when there is no summary, it does
    * not add up for the tree it is labelled with, that tree or an object cannot
-   * be read, or so much changed that a recount reads less.
+   * be read, or so much changed that a recount reads less. `known` is a tree
+   * already in hand (the head a commit followed), used when it is the one the
+   * summary describes; any other is read without displacing the kept head.
    */
-  private async advanceMetadata(graphId: string, headTree: string): Promise<Reckoned | undefined> {
+  private async advanceMetadata(graphId: string, headTree: string, known?: KnownTree): Promise<Reckoned | undefined> {
     try {
       const kept = await this.loadSummary(graphId);
       if (!kept) return undefined;
-      const [before, after] = await Promise.all([
-        this.versionRepository.getTree(graphId, kept.headTree),
-        this.versionRepository.getTree(graphId, headTree),
-      ]);
+      const after = await this.versionRepository.getTree(graphId, headTree);
+      const before =
+        known?.hash === kept.headTree ? known.tree : await this.versionRepository.getTree(graphId, kept.headTree, { keep: false });
       // A summary of every event its tree names, or none to start from.
       if (kept.events !== Object.keys(before.events).length) return undefined;
       const changed = new Set<string>();
@@ -731,7 +735,14 @@ interface MetadataSummary {
   moments: Record<string, number>;
 }
 
+/** Bump when what an event contributes changes: its actor rule, or how `toAxisTime` reads a timestamp. */
 const SUMMARY_VERSION = 1;
+
+/** A tree and its hash. */
+interface KnownTree {
+  hash: string;
+  tree: { events: Record<string, string> };
+}
 
 interface Reckoned {
   metadata: GraphMetadata;
