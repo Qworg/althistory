@@ -76,7 +76,6 @@ const createMockUseGraphCopy = (copyState: ReturnType<typeof useGraphCopy>['copy
   createFullCopy: vi.fn(() => Promise.resolve()),
   createTimeRangeCopy: vi.fn(() => Promise.resolve()),
   createFilteredCopy: vi.fn(() => Promise.resolve()),
-  cancelCopy: vi.fn(),
   refreshCopyStatus: vi.fn(),
   clearCompletedOperations: vi.fn(),
   isCreatingCopy: false,
@@ -321,7 +320,9 @@ describe('CopyHistoryPanel', () => {
       { wrapper: createWrapper() }
     )
 
+    // Only a finished copy can be deleted: a running one is still being filled, a failed one is gone (#47).
     const deleteButtons = screen.getAllByText('Delete')
+    expect(deleteButtons).toHaveLength(1)
     const firstDeleteButton = deleteButtons[0]
     if (!firstDeleteButton) throw new Error('expected at least one Delete button')
     await user.click(firstDeleteButton)
@@ -333,8 +334,7 @@ describe('CopyHistoryPanel', () => {
 
     await user.click(screen.getByRole('button', { name: 'Delete copy' }))
 
-    // Operations are sorted by created_at desc, so first row is most recent (id: '3')
-    expect(mockOnDeleteCopy).toHaveBeenCalledWith('3')
+    expect(mockOnDeleteCopy).toHaveBeenCalledWith('1')
   })
 
   it('should not delete when the confirmation is cancelled', async () => {

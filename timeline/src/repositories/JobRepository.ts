@@ -8,6 +8,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { writeFileAtomically } from '../utils/atomicWrite';
 import { AsyncJob, IAsyncJob, JobType, JobStatus, CreateJobData } from '../models/AsyncJob';
 
 export interface JobRepositoryConfig {
@@ -272,11 +273,9 @@ export class JobRepository {
 
   private async persistJob(job: AsyncJob): Promise<void> {
     const jobPath = path.join(this.jobsDir, `${job.id}.json`);
-    await fs.promises.writeFile(
-      jobPath,
-      JSON.stringify(job.toJSON(), null, 2),
-      'utf8'
-    );
+    // Atomically: a crash mid-write left a file that does not parse, and the
+    // job was then lost (a copy's job is how its half-made graph is found).
+    await writeFileAtomically(jobPath, JSON.stringify(job.toJSON(), null, 2));
   }
 }
 

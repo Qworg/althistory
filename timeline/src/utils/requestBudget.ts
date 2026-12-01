@@ -126,16 +126,19 @@ export function runWithBudget<T>(budget: RequestBudget, fn: () => T): T {
   return storage.run(budget, fn);
 }
 
-/** Whether `error`, or anything it wraps, is the cancellation of a timed-out request. */
 /**
- * Run `fn` outside any request's budget: work a request starts but does not
- * wait for (a job) would otherwise inherit it, and be cancelled when the
- * request's time ran out.
+ * Run `fn` on a budget of its own that never runs out, not the request's:
+ * work a request starts but does not wait for (a job) would otherwise be
+ * cancelled when the request's time ran out. A budget, rather than none, so a
+ * Neo4j write still runs as a managed transaction that the driver retries on
+ * a transient error (see `cancellableSession`).
  */
 export function detachedFromRequest<T>(fn: () => T): T {
-  return storage.exit(fn);
+  // Never started, so its timer never fires.
+  return storage.run(new RequestBudget(0, () => undefined), fn);
 }
 
+/** Whether `error`, or anything it wraps, is the cancellation of a timed-out request. */
 export function isCancellation(error: unknown): boolean {
   for (let depth = 0; depth < 6 && error instanceof Error; depth++) {
     if (error instanceof RequestCancelledError) return true;

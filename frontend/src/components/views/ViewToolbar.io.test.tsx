@@ -73,7 +73,6 @@ vi.mock('@/hooks/useGraphCopy', () => ({
     createFullCopy: vi.fn(),
     createTimeRangeCopy: vi.fn(),
     createFilteredCopy: vi.fn(),
-    cancelCopy: vi.fn(),
     refreshCopyStatus: vi.fn(),
     clearCompletedOperations: vi.fn(),
     isCreatingCopy: false,

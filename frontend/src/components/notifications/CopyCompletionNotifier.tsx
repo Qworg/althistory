@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { CopyCompletionNotification } from '@/components/notifications/CopyCompletionNotification'
 import { useCopyStore } from '@/stores/copyStore'
-import { CANCELLED_MESSAGE } from '@/hooks/useGraphCopy'
 import { useSwitchGraph } from '@/hooks/useGraphs'
 import { CopyOperation } from '@/types'
 
@@ -25,15 +24,11 @@ export const CopyCompletionNotifier: React.FC = () => {
     () => new Set(completedOperations.map((operation) => operation.id))
   )
 
-  // The first copy that has not been announced yet. A copy the user
-  // cancelled is not announced: they know, and a red "Copy Failed" notice for
-  // something they just did on purpose is noise.
+  // The first copy that has not been announced yet.
   const pending = useMemo(
     () =>
       completedOperations.find(
-        (operation) =>
-          !announced.has(operation.id) &&
-          operation.error_message !== CANCELLED_MESSAGE
+        (operation) => !announced.has(operation.id)
       ),
     [completedOperations, announced]
   )

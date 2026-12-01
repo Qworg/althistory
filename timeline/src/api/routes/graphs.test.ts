@@ -29,7 +29,7 @@ import type { CopyResult as GraphCopyServiceResult } from '@/services/GraphCopyS
 import { AddressInfo } from 'net';
 import { RemoteEngine } from '@/cli/engine/RemoteEngine';
 import { ImportService } from '@/services/ImportService';
-import { findCopyJob, recoverInterruptedCopies, runningCopies, startCopyJob } from '@/services/graphCopyJobs';
+import { findCopyJob, recoverInterruptedCopies, resumeCopies, runningCopies, startCopyJob, stopCopies } from '@/services/graphCopyJobs';
 import { RequestBudget, checkpoint, runWithBudget } from '@/utils/requestBudget';
 
 describe('Graph routes (request-level)', () => {
@@ -731,6 +731,64 @@ describe('Graph routes (request-level)', () => {
 
       release();
       expect((await settled(live.body.data.id)).body.data.status).toBe('completed');
+    });
+
+    it('records nothing for a copy that ends while the server is stopping; the next start removes it (#47)', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target) => {
+        await held;
+        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+      });
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Cut short' }).expect(202);
+      const id = started.body.data.id;
+      stopCopies();
+      try {
+        release();
+        await Promise.all(runningCopies());
+        // Its end was not written: the stores it wrote to were closing.
+        expect((await findCopyJob(container, id))?.status).toBe('processing');
+      } finally {
+        resumeCopies();
+      }
+      expect(await recoverInterruptedCopies(container)).toBe(1);
+      await expect(container.graphService.getGraph(id)).rejects.toThrow();
+      expect((await settled(id)).body.data).toMatchObject({ status: 'failed', error_message: expect.stringContaining('server stopped') });
+    });
+
+    it('keeps a failed copy whose removal did not finish for the next start to remove (#47)', async () => {
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockRejectedValueOnce(new Error('the store is down'));
+      vi.spyOn(container.graphService, 'removeGraph').mockRejectedValueOnce(new Error('the store is still down'));
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Hard to remove' }).expect(202);
+      const id = started.body.data.id;
+      expect((await settled(id)).body.data.status).toBe('failed');
+      // Not removed yet: the graph is still there, and its job says so.
+      await expect(container.graphService.getGraph(id)).resolves.toBeTruthy();
+      expect((await findCopyJob(container, id))?.result?.summary).toMatchObject({ removed: false });
+
+      expect(await recoverInterruptedCopies(container)).toBe(1);
+      await expect(container.graphService.getGraph(id)).rejects.toThrow();
+      expect((await findCopyJob(container, id))?.result?.summary).toMatchObject({ removed: true });
+      expect(await recoverInterruptedCopies(container)).toBe(0);
+    });
+
+    it('lets a key limited to some graphs follow a copy it started, and no other key so limited (#47)', async () => {
+      const allowed = await container.graphService.createGraph({ name: 'Copy scope source' });
+      const own = (
+        await container.authService.createApiKey({ name: 'Copy scope own', permissions: ['read:graphs', 'write:graphs'], allowedGraphs: [allowed.id] })
+      ).key;
+      const other = (
+        await container.authService.createApiKey({ name: 'Copy scope other', permissions: ['read:graphs', 'write:graphs'], allowedGraphs: [allowed.id] })
+      ).key;
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
+        sourceGraphId: allowed.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+      });
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', own).send({ sourceGraphId: allowed.id, targetName: 'Scoped copy' }).expect(202);
+      const id = started.body.data.id;
+      await Promise.all(runningCopies());
+      const status = await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200);
+      expect(status.body.data).toMatchObject({ status: 'completed', name: 'Scoped copy' });
+      await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', other).expect(403);
     });
 
     it('POST /api/graphs/copy rejects a copy without a target name', async () => {

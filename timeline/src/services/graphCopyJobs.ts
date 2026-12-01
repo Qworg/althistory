@@ -33,6 +33,7 @@ type CopyContainer = Pick<
   | 'graphWriteVersioningService'
   | 'liveStoreSyncService'
   | 'clearLiveStore'
+  | 'graphService'
 >;
 
 /** What `POST /graphs/copy` has checked and made before the copy runs. */
@@ -48,6 +49,28 @@ export interface CopyRequestPlan {
 
 /** The copies this process is running, by job id: a startup sweep never touches these. */
 const running = new Map<string, Promise<void>>();
+
+/**
+ * Set when the server begins to stop: the stores a copy writes to are being
+ * closed, so a copy that ends after this records nothing and removes nothing.
+ * Its job stays `processing`, and the next start removes what it made.
+ */
+let stopping = false;
+
+/** The server is stopping: running copies will be removed on the next start (see `stopping`). */
+export function stopCopies(): void {
+  stopping = true;
+}
+
+/** For tests: copies may end normally again. */
+export function resumeCopies(): void {
+  stopping = false;
+}
+
+/** How a failed copy's removal went: `removed: false` sends it back to the startup sweep. */
+interface CopyOutcome {
+  removed?: boolean;
+}
 
 /** How far the progress must move before it is written again, in percent. */
 const PROGRESS_STEP = 5;
@@ -78,15 +101,23 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
     type: 'copy',
     sourceGraphId: plan.sourceGraphId,
     targetGraphId: plan.target.id,
+    targetName: plan.target.name,
     copyType: plan.copyType,
     ...(plan.requestedBy ? { requestedBy: plan.requestedBy } : {}),
   };
   const job = await container.jobRepository.create({ type: 'copy', parameters });
   job.start();
   job.progressMessage = 'Copying';
-  await write(container, job);
+  try {
+    await write(container, job);
+  } catch (error) {
+    // The route removes the graph; the job is left saying why, not `processing` for ever.
+    job.fail('The copy could not be started.');
+    await write(container, job).catch(() => undefined);
+    throw error;
+  }
 
-  // Not the request's: its budget would cancel the copy when the request's time ran out.
+  // Not under the request's budget, which would cancel the copy when the request's time ran out.
   const run = detachedFromRequest(() => runCopy(container, plan, job));
   running.set(job.id, run);
   void run.finally(() => running.delete(job.id));
@@ -104,9 +135,8 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
     const result = await copyInto(container, plan, job);
     if (!result.success) {
       // The store's own words stay in the server log; the job says it plainly.
-      console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed and was removed:`, result.errors);
-      await discardCopy(container, target.id);
-      await settle(container, job, (j) => j.fail('The copy failed and was removed; nothing of it was kept. The reason is in the server log.'));
+      console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, result.errors);
+      await failCopy(container, job, target.id);
       return;
     }
     await settle(container, job, (j) =>
@@ -121,10 +151,27 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
       })
     );
   } catch (error) {
-    console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed and was removed:`, error);
-    await discardCopy(container, target.id);
-    await settle(container, job, (j) => j.fail('The copy failed and was removed; nothing of it was kept. The reason is in the server log.'));
+    console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, error);
+    await failCopy(container, job, target.id);
   }
+}
+
+const FAILED = 'The copy failed and was removed; nothing of it was kept. The reason is in the server log.';
+
+/**
+ * Remove a failed copy and record it failed. A removal that did not finish
+ * (the store it writes to is down) is recorded too, so the next start tries
+ * it again rather than leaving the copy's nodes behind with no record.
+ */
+async function failCopy(container: CopyContainer, job: AsyncJob, targetGraphId: string): Promise<void> {
+  if (stopping) return;
+  const removed = await discardCopy(container, targetGraphId);
+  if (stopping) return;
+  const outcome: CopyOutcome = { removed };
+  await settle(container, job, (j) => {
+    j.fail(FAILED);
+    j.result = { summary: { ...outcome } };
+  });
 }
 
 /** The copy itself: what the route used to do inside the request. */
@@ -179,31 +226,51 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
   return result;
 }
 
-/** Write a job's end. Best effort: a job that cannot be written is logged, and its copy stands or is gone regardless. */
+/**
+ * Write a job's end, trying a few times: a copy whose end never reaches the
+ * disk is taken for unfinished on the next start, and removed. Nothing is
+ * written once the server is stopping (see `stopping`).
+ */
 async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJob) => void): Promise<void> {
-  try {
-    end(job);
-    await write(container, job);
-  } catch (error) {
-    console.error(`Could not record the end of copy job ${job.id}:`, error);
+  if (stopping) return;
+  end(job);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await write(container, job);
+      return;
+    } catch (error) {
+      if (attempt >= 3) {
+        console.error(`Could not record the end of copy job ${job.id}; the next start will take it for unfinished:`, error);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+    }
   }
 }
 
 /**
- * Remove the graph a copy was made into, and every live node it holds. Best effort: what cannot be
+ * Remove the graph a copy was made into, and every live node it holds, and
+ * tell the graph list it is gone. True when all of it went; what cannot be
  * removed is logged, and the copy's own error is the one the caller sees.
  */
-export async function discardCopy(container: Pick<CopyContainer, 'clearLiveStore' | 'graphRepository'>, graphId: string): Promise<void> {
+export async function discardCopy(
+  container: Pick<CopyContainer, 'clearLiveStore' | 'graphRepository' | 'graphService'>,
+  graphId: string
+): Promise<boolean> {
+  let removed = true;
   try {
     await container.clearLiveStore(graphId);
   } catch (error) {
+    removed = false;
     console.error(`Could not remove the live data of the failed copy ${graphId}:`, error);
   }
   try {
-    await container.graphRepository.hardDelete(graphId);
+    await container.graphService.removeGraph(graphId);
   } catch (error) {
+    removed = false;
     console.error(`Could not remove the failed copy ${graphId}:`, error);
   }
+  return removed;
 }
 
 /** The latest copy job that made `targetGraphId`, or null when there is none (an older copy, or one cleaned up). */
@@ -215,20 +282,24 @@ export async function findCopyJob(container: Pick<CopyContainer, 'jobRepository'
 }
 
 /**
- * Remove what copies a stopped server left half made, and fail their jobs.
- * Run at startup, before anything can start a copy and before `JobService`
- * fails every job no process owns (which would leave the partial graph).
+ * Remove what copies a stopped server left half made, and fail their jobs;
+ * and finish removing failed copies whose removal did not finish. Run at
+ * startup, before anything can start a copy and before `JobService` fails
+ * every job no process owns (which would leave the partial graph).
  */
-export async function recoverInterruptedCopies(container: Pick<CopyContainer, 'jobRepository' | 'clearLiveStore' | 'graphRepository'>): Promise<number> {
-  const stranded = (await container.jobRepository.findAll({ type: 'copy', status: ['pending', 'processing'] })).filter(
-    (job) => !running.has(job.id)
-  );
-  for (const job of stranded) {
+export async function recoverInterruptedCopies(
+  container: Pick<CopyContainer, 'jobRepository' | 'clearLiveStore' | 'graphRepository' | 'graphService'>
+): Promise<number> {
+  const jobs = (await container.jobRepository.findAll({ type: 'copy' })).filter((job) => !running.has(job.id));
+  const unfinished = jobs.filter((job) => job.status === 'pending' || job.status === 'processing');
+  const unremoved = jobs.filter((job) => job.status === 'failed' && (job.result?.summary as CopyOutcome | undefined)?.removed === false);
+  for (const job of [...unfinished, ...unremoved]) {
     const { targetGraphId } = job.parameters as CopyJobParams;
-    if (targetGraphId) await discardCopy(container, targetGraphId);
-    job.fail('The server stopped during the copy, so its partial graph was removed. Copy the graph again.');
+    const removed = targetGraphId ? await discardCopy(container, targetGraphId) : true;
+    if (job.status !== 'failed') job.fail('The server stopped during the copy, so its partial graph was removed. Copy the graph again.');
+    job.result = { summary: { removed } };
     await container.jobRepository.update(job);
-    console.warn(`Removed copy ${targetGraphId} that a stopped server left unfinished (job ${job.id})`);
+    console.warn(`Removed copy ${targetGraphId} left unfinished or half removed (job ${job.id})${removed ? '' : '; some of it could not be removed yet'}`);
   }
-  return stranded.length;
+  return unfinished.length + unremoved.length;
 }

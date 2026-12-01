@@ -314,10 +314,34 @@ graphRoutes.post(
  * says why. A copy with no job (made before copies were jobs, or whose job has
  * expired) is finished when its graph is there.
  */
+/**
+ * The copy's graph is new, so a key limited to some graphs never lists it:
+ * such a key may still follow a copy it started itself, of a graph it can
+ * read. Any other key is checked against the copy's graph, as before.
+ */
+const copyRequestedByCaller: RequestHandler = (req, _res, next) => {
+  const authed = req as AuthenticatedRequest & RequestWithContainer & { copyRequestedByCaller?: boolean };
+  const key = authed.apiKey;
+  if (!key || key.canAccessGraph(req.params.copyId)) {
+    next();
+    return;
+  }
+  findCopyJob(authed.container, req.params.copyId)
+    .then((job) => {
+      const parameters = job?.parameters as CopyJobParams | undefined;
+      authed.copyRequestedByCaller = Boolean(parameters && parameters.requestedBy === key.id && key.canAccessGraph(parameters.sourceGraphId));
+      next();
+    })
+    .catch(next);
+};
+
 graphRoutes.get(
   '/copy/:copyId',
   ...readGraphsAuth,
-  authorizeGraphAccess(copyIdFromParams) as RequestHandler,
+  copyRequestedByCaller,
+  authorizeGraphAccess((req) =>
+    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller ? undefined : copyIdFromParams(req)
+  ) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const job = await findCopyJob(req.container, req.params.copyId);
@@ -325,7 +349,7 @@ graphRoutes.get(
         // In progress, or failed and removed: the job is all there is to report.
         res.json({
           success: true,
-          data: toCopyResponse({ id: req.params.copyId, name: '', createdAt: job.createdAt }, job),
+          data: toCopyResponse({ id: req.params.copyId, name: (job.parameters as CopyJobParams).targetName ?? '', createdAt: job.createdAt }, job),
           requestId: req.requestId,
         });
         return;

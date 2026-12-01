@@ -269,8 +269,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       id: { type: 'string', description: 'The copy, named by the graph it makes.' },
       jobId: { type: 'string' },
+      name: { type: 'string' },
       status: { type: 'string', enum: ['in_progress', 'completed', 'failed'] },
       progress: { type: 'number' },
+      created_at: { type: 'string', format: 'date-time' },
+      completed_at: { type: 'string', format: 'date-time' },
+      duration: { type: 'number', description: 'How long the copy took, in milliseconds.' },
       error_message: { type: 'string', description: 'Why a failed copy failed; it was removed.' },
       sourceGraphId: { type: 'string' },
       targetGraphId: { type: 'string' },

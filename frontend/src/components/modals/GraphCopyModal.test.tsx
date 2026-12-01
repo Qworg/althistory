@@ -108,7 +108,6 @@ const mockUseGraphCopy: GraphCopyHook = {
   createFullCopy: vi.fn(() => Promise.resolve()),
   createTimeRangeCopy: vi.fn(() => Promise.resolve()),
   createFilteredCopy: vi.fn(() => Promise.resolve()),
-  cancelCopy: vi.fn(),
   refreshCopyStatus: vi.fn(),
   clearCompletedOperations: vi.fn(),
   isCreatingCopy: false,

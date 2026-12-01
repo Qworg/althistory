@@ -213,20 +213,4 @@ describe('CopyCompletionNotifier', () => {
     expect(mockSwitchGraph).toHaveBeenCalledWith('copy-1')
   })
 
-  it('does not announce a copy the user cancelled', async () => {
-    render(<CopyCompletionNotifier />)
-
-    act(() => {
-      useCopyStore.setState({
-        completedOperations: [
-          { ...completedCopy('copy-1', 'Copy One'), error_message: 'Cancelled by user' },
-        ],
-      })
-    })
-
-    // A cancellation the user made is not a failure to report.
-    await waitFor(() => {
-      expect(screen.queryByText('Copy finished')).not.toBeInTheDocument()
-    })
-  })
 })

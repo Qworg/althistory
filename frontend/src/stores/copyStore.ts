@@ -53,7 +53,7 @@ export const useCopyStore = create<CopyStoreState>((set, get) => ({
   addOperation: (operation) =>
     set((state) => {
       // A copy that has already finished is not running: it goes straight to
-      // the completed list, so the panels do not offer to refresh or cancel it.
+      // the completed list, so the panels do not offer to refresh it.
       if (operation.status === 'completed' || operation.status === 'failed') {
         return {
           completedOperations: [...state.completedOperations, operation],
@@ -127,7 +127,7 @@ export const useCopyStore = create<CopyStoreState>((set, get) => ({
   },
 }))
 
-// The polling intervals are released when a copy finishes, when it is
-// cancelled, and by `stopAllPolling`. A hot reload of a file that imports this
+// The polling intervals are released when a copy finishes, when the server
+// no longer knows it, and by `stopAllPolling`. A hot reload of a file that imports this
 // one does not re-evaluate this module, so the store -- and the intervals it
 // holds -- survive the reload.

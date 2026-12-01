@@ -47,6 +47,8 @@ export interface CopyJobParams {
   type: 'copy';
   sourceGraphId: string;
   targetGraphId: string;
+  /** The copy's name, for its status once its graph is gone. */
+  targetName?: string;
   copyType: 'full' | 'time_range' | 'filtered';
   requestedBy?: string;
 }
