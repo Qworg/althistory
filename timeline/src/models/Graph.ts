@@ -61,7 +61,7 @@ export interface GraphMetadata {
     end: string;
   };
   actors?: string[];
-  /** The tree hash of the head these were computed from: metadata is extended only from the head it describes. */
+  /** The tree hash of the head these were computed from. */
   headTree?: string;
 }
 

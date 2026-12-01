@@ -372,11 +372,13 @@ describe('batch writes after the first review', () => {
   });
 
   describe('3. a versioning failure outside the commit', () => {
+    // The batch reads the head with `checkoutSelected` (#40); a mocked `checkout`
+    // was reached only by the metadata recount, which edits no longer run (#46).
     it('is announced as not versioned, and the 500 says so', async () => {
       const graphId = await newGraph('Head unreadable');
       const existing = await addEvent(graphId, 'Existing', '1600-01-01T00:00:00.000Z');
       const { heard, stop } = listen(graphId);
-      vi.spyOn(container.graphRepository, 'checkout').mockRejectedValueOnce(new Error('head unreadable'));
+      vi.spyOn(container.graphRepository, 'checkoutSelected').mockRejectedValueOnce(new Error('head unreadable'));
       try {
         await batch(graphId, 'transaction', {
           operations: [{ type: 'update_event', data: { id: existing, description: 'Changed' } }],
@@ -390,7 +392,7 @@ describe('batch writes after the first review', () => {
     it('keeps the 400 and its result on an atomic failure', async () => {
       const graphId = await newGraph('Atomic failure, head unreadable');
       const existing = await addEvent(graphId, 'Existing', '1600-01-01T00:00:00.000Z');
-      vi.spyOn(container.graphRepository, 'checkout').mockRejectedValueOnce(new Error('head unreadable'));
+      vi.spyOn(container.graphRepository, 'checkoutSelected').mockRejectedValueOnce(new Error('head unreadable'));
 
       const res = await batch(graphId, 'transaction', {
         atomic: true,
@@ -406,7 +408,7 @@ describe('batch writes after the first review', () => {
     it('keeps the 400 of an aborted batch', async () => {
       const graphId = await newGraph('Aborted, head unreadable');
       const a = await addEvent(graphId, 'A', '1500-01-01T00:00:00.000Z');
-      vi.spyOn(container.graphRepository, 'checkout').mockRejectedValue(new Error('head unreadable'));
+      vi.spyOn(container.graphRepository, 'checkoutSelected').mockRejectedValue(new Error('head unreadable'));
       const res = await batch(graphId, 'relationships', {
         relationships: [{ cause_event_id: a, effect_event_id: 'nope', evidence: 'x' }],
       }).expect(400);
