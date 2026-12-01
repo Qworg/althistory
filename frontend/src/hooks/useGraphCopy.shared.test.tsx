@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { COPY_GONE_MESSAGE, useGraphCopy } from './useGraphCopy'
+import { COPY_GONE_MESSAGE, resumeCopyPolling, useGraphCopy } from './useGraphCopy'
 import { useCopyStore } from '@/stores/copyStore'
 import { apiClient } from '@/services/api'
 import { CopyOperation, CopyResult } from '@/types'
@@ -13,13 +13,16 @@ vi.mock('@/services/api', () => ({
       copyByTimeRange: vi.fn(),
       copyByFilter: vi.fn(),
       getCopyStatus: vi.fn(),
+      cancelCopy: vi.fn(),
     },
   },
 }))
 
+const { addError } = vi.hoisted(() => ({ addError: vi.fn() }))
+
 vi.mock('@/stores/globalStore', () => ({
   useGlobalStore: () => ({
-    addError: vi.fn(),
+    addError,
     addLoadingOperation: vi.fn(),
     removeLoadingOperation: vi.fn(),
   }),
@@ -297,6 +300,8 @@ describe('the shared copy state', () => {
       // One check, not one every 2 s while it hung; then no more.
       expect(vi.mocked(apiClient.graph.getCopyStatus)).toHaveBeenCalledTimes(1)
       expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
+      // Nor is it kept, to read "Copying" after every reload.
+      expect(useCopyStore.getState().activeOperations.find((op) => op.id === 'copy-9')).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }
@@ -324,6 +329,98 @@ describe('the shared copy state', () => {
         status: 'failed',
         error_message: COPY_GONE_MESSAGE,
       })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a copy: it reads cancelling until the server says it stopped, then cancelled (#47)', async () => {
+    vi.useFakeTimers()
+    try {
+      useCopyStore.setState({
+        activeOperations: [{ id: 'copy-c', name: 'Copy C', type: 'full', status: 'in_progress', progress: 20, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
+      })
+      vi.mocked(apiClient.graph.cancelCopy).mockResolvedValue({ accepted: true, copy: { ...copyResult('copy-c', 'Copy C'), status: 'in_progress', cancelling: true } })
+      // A check already under way when the cancel went answers without the mark: it is kept.
+      vi.mocked(apiClient.graph.getCopyStatus).mockResolvedValueOnce({ ...copyResult('copy-c', 'Copy C'), status: 'in_progress', progress: 25 })
+      const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+
+      await act(async () => {
+        await result.current.cancelCopy('copy-c')
+      })
+      expect(apiClient.graph.cancelCopy).toHaveBeenCalledWith('copy-c')
+      expect(useCopyStore.getState().activeOperations[0]).toMatchObject({ cancelling: true })
+      expect(useCopyStore.getState().pollingIntervals.has('copy-c')).toBe(true)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(useCopyStore.getState().activeOperations[0]).toMatchObject({ cancelling: true, progress: 25 })
+
+      vi.mocked(apiClient.graph.getCopyStatus).mockResolvedValue({ ...copyResult('copy-c', 'Copy C'), status: 'cancelled', progress: 25 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(useCopyStore.getState().activeOperations).toEqual([])
+      expect(useCopyStore.getState().completedOperations.find((op) => op.id === 'copy-c')).toMatchObject({ status: 'cancelled' })
+      expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says so when the copy finished before the cancel arrived (409), and does not leave it cancelling (#47)', async () => {
+    useCopyStore.setState({
+      activeOperations: [{ id: 'copy-f', name: 'Copy F', type: 'full', status: 'in_progress', progress: 99, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
+    })
+    vi.mocked(apiClient.graph.cancelCopy).mockResolvedValue({ accepted: false, copy: { ...copyResult('copy-f', 'Copy F'), status: 'completed' } })
+    const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+    await act(async () => {
+      await result.current.cancelCopy('copy-f')
+    })
+    expect(useCopyStore.getState().activeOperations[0]!.cancelling).toBeUndefined()
+    expect(addError).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: expect.stringContaining('already finished') }))
+  })
+
+  it('says nothing when a second cancel finds the copy already cancelled, and sends one request for two clicks (#47)', async () => {
+    useCopyStore.setState({
+      activeOperations: [{ id: 'copy-d', name: 'Copy D', type: 'full', status: 'in_progress', progress: 10, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
+    })
+    let answer!: (value: { accepted: boolean; copy?: CopyResult }) => void
+    vi.mocked(apiClient.graph.cancelCopy).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+    let first!: Promise<void>
+    act(() => {
+      first = result.current.cancelCopy('copy-d')
+    })
+    await act(async () => {
+      await result.current.cancelCopy('copy-d')
+    })
+    expect(apiClient.graph.cancelCopy).toHaveBeenCalledTimes(1)
+    expect(useCopyStore.getState().activeOperations[0]).toMatchObject({ cancelling: true })
+    await act(async () => {
+      answer({ accepted: false, copy: { ...copyResult('copy-d', 'Copy D'), status: 'cancelled' } })
+      await first
+    })
+    expect(addError).not.toHaveBeenCalled()
+  })
+
+  it('watches again, after a reload, the copies that were running (#47)', async () => {
+    vi.useFakeTimers()
+    try {
+      // As the store reads them back from storage: running, and watched by nobody yet.
+      useCopyStore.setState({
+        activeOperations: [{ id: 'copy-r', name: 'Copy R', type: 'full', status: 'in_progress', progress: 10, created_at: '2024-01-01T00:00:00Z', parameters: {} }],
+      })
+      vi.mocked(apiClient.graph.getCopyStatus).mockResolvedValue({ ...copyResult('copy-r', 'Copy R'), status: 'completed', progress: 100 })
+      resumeCopyPolling()
+      resumeCopyPolling()
+      expect(useCopyStore.getState().pollingIntervals.size).toBe(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(apiClient.graph.getCopyStatus).toHaveBeenCalledTimes(1)
+      expect(useCopyStore.getState().completedOperations.find((op) => op.id === 'copy-r')).toMatchObject({ status: 'completed' })
     } finally {
       vi.useRealTimers()
     }

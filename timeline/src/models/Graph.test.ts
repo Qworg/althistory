@@ -259,7 +259,7 @@ describe('Graph Model', () => {
         status: 'invalid-status' as GraphStatus,
       });
       expect(result.isValid).toBe(false);
-      expect(result.errors).toContain('Status must be active, archived, or deleted');
+      expect(result.errors).toContain('Status must be active, archived, deleted or copying');
     });
 
     it('should accept valid status values', () => {

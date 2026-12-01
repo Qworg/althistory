@@ -468,16 +468,34 @@ A graph copy is always a job:
 
 ```http
 POST /api/graphs/copy               # 202: { id, jobId, status: "in_progress", ... }
-GET /api/graphs/copy/:id            # in_progress (with progress), completed, or failed
+GET /api/graphs/copy/:id            # in_progress (with progress), completed, failed or cancelled
+POST /api/graphs/copy/:id/cancel    # 202: still in_progress, with cancelling: true
 ```
 
 The copy's `id` is the id of the graph it makes. That graph exists as soon as
-the copy starts, and it fills while the copy runs, so wait for `completed`
-before reading it. A copy that fails is removed, graph and all: its status is
-`failed`, with a plain reason in `error_message`. A copy the server was running
-when it stopped is removed when the server starts again; copy the graph again.
-So is a copy whose end the server could not record (its disk was full, say):
-its status stays `in_progress` until then. A copy cannot be cancelled.
+the copy starts, with the status `copying`, and it fills while the copy runs.
+Until the copy completes it is not listed by `GET /api/graphs` (ask for
+`?status=copying` to see it), and any other request about it, by id or by
+`X-Graph-Id`, as a copy's, a merge's or a branch's source, or as an import's
+target, is a `409`. When the copy completes it becomes `active`, like any
+graph.
+
+A copy that fails is removed, graph and all: its status is `failed`, with a
+plain reason in `error_message`. A copy the server was running when it stopped
+is removed when the server starts again; copy the graph again. A copy that
+finished but whose end the server could not record (its disk was full, say)
+is listed and usable as soon as it finished, while its status stays
+`in_progress`; the next start records it as `completed`. A copy's graph is
+never made the active graph while it fills, even when the active graph is
+deleted meanwhile.
+
+To stop a copy, `POST /api/graphs/copy/:id/cancel` (with `write:graphs`; a key
+limited to some graphs may cancel the copies it started). It answers `202` at
+once, and the copy reads `in_progress` with `cancelling: true` until it stops at
+its next batch; its graph is then removed and its status is `cancelled`. A copy
+that has ended, or has finished copying and is recording its end, can no longer
+be cancelled: `409`, with its status in `data`. The export job routes do not
+show or cancel a copy's job.
 
 ### Webhooks
 

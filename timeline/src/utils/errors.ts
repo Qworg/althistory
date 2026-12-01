@@ -84,6 +84,20 @@ export class NotFoundError extends AppError {
 }
 
 /**
+ * A graph that a copy is still filling (#47). It is not listed and cannot be
+ * opened, read or written until the copy completes; a copy that fails or is
+ * cancelled is removed instead.
+ */
+export class GraphBeingCopiedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(public readonly graphId: string) {
+    super(`Graph '${graphId}' is still being copied; it can be used once the copy completes`);
+  }
+}
+
+/**
  * An upstream service (Wikipedia, Wikidata) refused or failed a request the
  * server made on the caller's behalf. 503 when it is limiting load, so the
  * client knows to wait rather than to fix its request; 502 otherwise.
@@ -386,6 +400,8 @@ export class ErrorHandler {
     } else if (error instanceof NotFoundError) {
       details.resourceType = error.resourceType;
       details.resourceId = error.resourceId;
+    } else if (error instanceof GraphBeingCopiedError) {
+      details.graphId = error.graphId;
     } else if (error instanceof UpstreamServiceError) {
       details.service = error.service;
       details.upstreamStatus = error.upstreamStatus;

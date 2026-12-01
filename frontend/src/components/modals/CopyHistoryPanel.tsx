@@ -41,7 +41,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
   
   const [sortField, setSortField] = useState<SortField>('created_at')
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
-  const [filterStatus, setFilterStatus] = useState<'all' | 'completed' | 'failed'>('all')
+  const [filterStatus, setFilterStatus] = useState<'all' | 'completed' | 'failed' | 'cancelled'>('all')
   const [searchQuery, setSearchQuery] = useState('')
   /**
    * The copy the user asked to delete, held until they confirm.
@@ -248,12 +248,13 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
         <select
           id="filter-status"
           value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value as 'all' | 'completed' | 'failed')}
+          onChange={(e) => setFilterStatus(e.target.value as 'all' | 'completed' | 'failed' | 'cancelled')}
           className={fieldClass}
         >
           <option value="all">All statuses</option>
           <option value="completed">Completed</option>
           <option value="failed">Failed</option>
+          <option value="cancelled">Cancelled</option>
         </select>
 
         <button
@@ -381,7 +382,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
 
       {/* Summary Stats */}
       {allOperations.length > 0 && (
-        <dl className="mt-6 pt-6 border-t border-line grid grid-cols-2 sm:grid-cols-4 gap-4 text-center">
+        <dl className="mt-6 pt-6 border-t border-line grid grid-cols-2 sm:grid-cols-5 gap-4 text-center">
           <div className="flex flex-col-reverse">
             <dt className="text-sm text-ink-secondary">Total copies</dt>
             <dd className="font-mono-code text-2xl font-semibold text-ink">{allOperations.length}</dd>
@@ -395,13 +396,19 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
           <div className="flex flex-col-reverse">
             <dt className="text-sm text-ink-secondary">In progress</dt>
             <dd className="font-mono-code text-2xl font-semibold text-ink">
-              {allOperations.filter(op => op.status === 'in_progress').length}
+              {allOperations.filter(op => op.status === 'in_progress' || op.status === 'pending').length}
             </dd>
           </div>
           <div className="flex flex-col-reverse">
             <dt className="text-sm text-ink-secondary">Failed</dt>
             <dd className="font-mono-code text-2xl font-semibold text-ink">
               {allOperations.filter(op => op.status === 'failed').length}
+            </dd>
+          </div>
+          <div className="flex flex-col-reverse">
+            <dt className="text-sm text-ink-secondary">Cancelled</dt>
+            <dd className="font-mono-code text-2xl font-semibold text-ink">
+              {allOperations.filter(op => op.status === 'cancelled').length}
             </dd>
           </div>
         </dl>

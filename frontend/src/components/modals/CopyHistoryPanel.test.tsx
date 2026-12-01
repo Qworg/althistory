@@ -77,6 +77,7 @@ const createMockUseGraphCopy = (copyState: ReturnType<typeof useGraphCopy>['copy
   createTimeRangeCopy: vi.fn(() => Promise.resolve()),
   createFilteredCopy: vi.fn(() => Promise.resolve()),
   refreshCopyStatus: vi.fn(),
+  cancelCopy: vi.fn(),
   clearCompletedOperations: vi.fn(),
   isCreatingCopy: false,
   isRefreshingStatus: false

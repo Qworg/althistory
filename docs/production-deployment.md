@@ -253,8 +253,12 @@ link to another graph's event). Two cases differ:
 A copy runs as a job. `POST /api/graphs/copy` checks the request, makes the target
 graph and answers `202` with the copy `in_progress`; its `id` is the target graph's id,
 and `GET /api/graphs/copy/:id` reports `in_progress` (with a percentage), `completed`
-(with the nodes and relationships copied) or `failed`. A large copy therefore no longer
-outlasts the client's timeout or a proxy's.
+(with the nodes and relationships copied), `failed` or `cancelled`. A large copy therefore
+no longer outlasts the client's timeout or a proxy's. Until it completes, its graph has the
+status `copying`: it is not listed and every other request about it is a `409`.
+`POST /api/graphs/copy/:id/cancel` stops a running copy at its next batch and removes it.
+On start, the server also removes any graph still marked `copying` that no copy is
+filling (one whose job was lost).
 
 A copy is checked when it ends: a full copy against the whole source, a partial one
 against the nodes and relationships it selected. An empty source is a successful empty
@@ -262,7 +266,8 @@ copy. A copy that fails the check, or fails, or cannot be versioned, is removed 
 graph and its live nodes) and its status is `failed` with a plain reason (the store's
 own message goes to the server log); no empty graph is left. A copy the server was
 running when it stopped is removed when it starts again, and its status is `failed`,
-saying so: copy the graph again. An `InferredPressure` is the one entity given a new id (its
+saying so: copy the graph again. The app keeps its list of copies in the browser's
+storage, so a page reload mid-copy goes on showing its progress. An `InferredPressure` is the one entity given a new id (its
 constraint is still database-wide); the inference recomputes pressures.
 
 Rolling back to an older release needs the old constraints again, which fail if

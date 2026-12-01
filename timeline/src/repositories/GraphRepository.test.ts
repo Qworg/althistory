@@ -601,21 +601,36 @@ describe('GraphRepository Unit Tests', () => {
         status: 'active',
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
-      const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'test-id' };
-      
-      vi.mocked(fs.promises.readFile)
-        .mockResolvedValueOnce(JSON.stringify(graphData))
-        .mockResolvedValueOnce(JSON.stringify(indexData));
+      // A small disk: files as last written (atomically: written, then renamed into place).
+      const disk = new Map<string, string>()
+      const indexPath = (name: string) => name.endsWith('index.json')
+      const initialIndex = { graphs: ['test-id', 'copying-id', 'other-id'], activeGraphId: 'test-id' };
+      vi.mocked(fs.promises.readFile).mockImplementation(async (file) => {
+        const name = String(file);
+        if (disk.has(name)) return disk.get(name)!;
+        if (indexPath(name)) return JSON.stringify(initialIndex);
+        if (name.includes('copying-id')) return JSON.stringify({ ...graphData, id: 'copying-id', status: 'copying' });
+        if (name.includes('other-id')) return JSON.stringify({ ...graphData, id: 'other-id' });
+        return JSON.stringify(graphData);
+      });
+      vi.mocked(fs.promises.writeFile).mockImplementation(async (file, content) => {
+        disk.set(String(file), String(content));
+      });
+      vi.mocked(fs.promises.rename).mockImplementation(async (from, to) => {
+        disk.set(String(to), disk.get(String(from)) ?? '');
+      });
+      const activeGraphId = () => JSON.parse([...disk].find(([name]) => indexPath(name))![1]).activeGraphId;
 
-      await repository.delete('test-id');
-
-      const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const indexCall = writeCalls.find(call =>
-        (call[0] as string).includes('index.json')
-      );
-      expect(indexCall).toBeDefined();
-      const indexContent = JSON.parse(indexCall![1] as string);
-      expect(indexContent.activeGraphId).toBe('other-id');
+      try {
+        await repository.delete('test-id');
+        // Not the copy still filling, though it comes first.
+        expect(activeGraphId()).toBe('other-id');
+      } finally {
+        // The by-path answers are this test's alone.
+        vi.mocked(fs.promises.readFile).mockReset();
+        vi.mocked(fs.promises.writeFile).mockReset().mockResolvedValue(undefined);
+        vi.mocked(fs.promises.rename).mockReset().mockResolvedValue(undefined);
+      }
     });
   });
 

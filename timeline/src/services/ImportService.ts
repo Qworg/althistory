@@ -262,6 +262,11 @@ export class ImportService {
     this.staleJobThresholdMs = config.staleJobThresholdMs ?? DEFAULT_STALE_JOB_THRESHOLD_MS;
   }
 
+  /** Whether a copy is still filling the graph: nothing is imported into it, nor validated against it, until it completes (#47). */
+  async isBeingCopied(graphId: string): Promise<boolean> {
+    return (await this.graphRepository.findById(graphId).catch(() => null))?.status === 'copying';
+  }
+
   /**
    * Initialize the service
    */

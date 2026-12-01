@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, act } from '@testing-library/react'
 import { CopyCompletionNotifier } from './CopyCompletionNotifier'
-import { useCopyStore } from '@/stores/copyStore'
+import { COPY_STORAGE_KEY, useCopyStore } from '@/stores/copyStore'
 import { CopyOperation } from '@/types'
 
 const mockSwitchGraph = vi.fn()
@@ -9,6 +9,11 @@ const mockSwitchGraph = vi.fn()
 vi.mock('@/hooks/useGraphs', () => ({
   useGraphs: () => ({ data: { graphs: [] } }),
   useSwitchGraph: () => ({ mutate: mockSwitchGraph }),
+}))
+
+// The copies a reload restores are polled: never against a real server here.
+vi.mock('@/services/api', () => ({
+  apiClient: { graph: { getCopyStatus: vi.fn(() => new Promise(() => undefined)) } },
 }))
 
 vi.mock('@/stores/globalStore', () => ({
@@ -63,6 +68,30 @@ describe('CopyCompletionNotifier', () => {
       expect(screen.getByText('Copy finished')).toBeInTheDocument()
     })
     expect(screen.getByText(/Copy One/)).toBeInTheDocument()
+  })
+
+  it('does not announce a copy the user cancelled (#47)', () => {
+    const { container } = render(<CopyCompletionNotifier />)
+    act(() => {
+      useCopyStore.setState({ completedOperations: [{ ...completedCopy('copy-x', 'Stopped copy'), status: 'cancelled' }] })
+    })
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('watches again the copies a reload restored from storage as running (#47)', async () => {
+    // As the page before the reload left them.
+    localStorage.setItem(
+      COPY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        state: { activeOperations: [{ ...completedCopy('copy-r', 'Restored copy'), status: 'in_progress', progress: 10, completed_at: undefined }], completedOperations: [] },
+      })
+    )
+    await useCopyStore.persist.rehydrate()
+    useCopyStore.getState().stopAllPolling()
+    render(<CopyCompletionNotifier />)
+    expect(useCopyStore.getState().pollingIntervals.has('copy-r')).toBe(true)
+    localStorage.clear()
   })
 
   it('does not announce a copy that had already finished', () => {

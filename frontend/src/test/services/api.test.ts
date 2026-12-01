@@ -413,5 +413,20 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.get).toHaveBeenCalledWith('/graphs/copy/copy1')
       expect(result).toEqual(mockCopyResult)
     })
+
+    it('asks the server to cancel a copy (#47)', async () => {
+      mockAxiosInstance.post.mockResolvedValue({ data: { success: true, data: { ...mockCopyResult, cancelling: true } } })
+
+      const result = await apiClient.graph.cancelCopy('copy1')
+
+      expect(mockAxiosInstance.post).toHaveBeenCalledWith('/graphs/copy/copy1/cancel')
+      expect(result).toMatchObject({ accepted: true, copy: { cancelling: true } })
+    })
+
+    it('reads a 409 to a cancel as the copy having ended first, with its status (#47)', async () => {
+      mockAxiosInstance.post.mockRejectedValue({ response: { status: 409, data: { success: false, data: { ...mockCopyResult, status: 'completed' } } } })
+
+      await expect(apiClient.graph.cancelCopy('copy1')).resolves.toMatchObject({ accepted: false, copy: { status: 'completed' } })
+    })
   })
 })

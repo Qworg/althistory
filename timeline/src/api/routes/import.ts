@@ -29,7 +29,7 @@ import {
 } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import { AlthistoryExport } from '../../services/ExportService';
-import { ValidationError } from '../../utils/errors';
+import { GraphBeingCopiedError, ValidationError } from '../../utils/errors';
 import { createLogger } from '../../utils/logger';
 import { assertSafeGraphId } from '../../utils/GraphContextStore';
 
@@ -724,6 +724,20 @@ export function createImportRouter(config: ImportRouterConfig): Router {
   const targetGraphAccess = createGraphAccessMiddleware(config, 'targetGraphId');
   const graphAccess = createGraphAccessMiddleware(config, 'graphId');
   const queryTargetAccess = createGraphAccessMiddleware(config, 'targetGraphId', 'query');
+  // A graph a copy is still filling takes no import until the copy completes (#47).
+  const notBeingCopied =
+    (field: 'targetGraphId' | 'graphId', from: 'body' | 'query' = 'body'): RequestHandler =>
+    (req: Request, _res: Response, next: NextFunction): void => {
+      const graphId: unknown = from === 'body' ? req.body?.[field] : req.query?.[field];
+      if (typeof graphId !== 'string' || graphId.length === 0) {
+        next();
+        return;
+      }
+      importService
+        .isBeingCopied(graphId)
+        .then((copying) => next(copying ? new GraphBeingCopiedError(graphId) : undefined))
+        .catch(next);
+    };
 
   // FIX #6: Apply CSRF protection to state-changing routes
   const csrfMiddleware = createCsrfMiddleware(config);
@@ -740,7 +754,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * Request body: AlthistoryExport JSON
    * Response: ImportValidationResult
    */
-  router.post('/validate', queryTargetAccess, async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/validate', queryTargetAccess, notBeingCopied('targetGraphId', 'query'), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const data = req.body;
 
@@ -780,7 +794,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * 
    * Response: ImportPreview
    */
-  router.post('/preview', targetGraphAccess, async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/preview', targetGraphAccess, notBeingCopied('targetGraphId'), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { data, targetGraphId, mode = 'create-new' } = req.body;
 
@@ -833,7 +847,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    */
   // FIX #6: CSRF protection on state-changing endpoint
   // FIX B#53: Idempotency key support for safe retries
-  router.post('/', targetGraphAccess, csrfMiddleware, idempotencyMiddleware, checkConcurrentImport, async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/', targetGraphAccess, notBeingCopied('targetGraphId'), csrfMiddleware, idempotencyMiddleware, checkConcurrentImport, async (req: Request, res: Response, next: NextFunction) => {
     const extReq = req as Request & { importLockGraphId?: string; userId?: string };
     try {
       const {
@@ -1066,7 +1080,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * 
    * Response: { valid: boolean, conflicts: ImportConflict[], wouldCreate: EntityCounts }
    */
-  router.post('/validate-incremental', graphAccess, async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/validate-incremental', graphAccess, notBeingCopied('graphId'), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { graphId, additions } = req.body;
 

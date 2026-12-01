@@ -51,6 +51,13 @@ export interface CopyJobParams {
   targetName?: string;
   copyType: 'full' | 'time_range' | 'filtered';
   requestedBy?: string;
+  /**
+   * The target graph was made `copying`, and made `active` only once the
+   * copy completed (#47): a job left unfinished whose graph is `active`
+   * finished, and only its end went unrecorded. Absent on older jobs, whose
+   * graph was active while it filled.
+   */
+  madeCopying?: boolean;
 }
 
 export interface ExportJobParams {

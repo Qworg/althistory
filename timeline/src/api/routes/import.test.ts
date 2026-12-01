@@ -157,6 +157,24 @@ describe('Import API Routes', () => {
       expect(into.body.errors).toEqual([]);
     });
 
+    it('refuses a graph a copy is still filling, at every door that names one (#47)', async () => {
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      const filling = await repository.create({ name: 'Still filling', status: 'copying' });
+      const doc = createValidExport();
+      const responses = [
+        await request(app).post('/api/import/validate').query({ targetGraphId: filling.id, mode: 'merge' }).send(doc),
+        await request(app).post('/api/import/preview').send({ data: doc, targetGraphId: filling.id, mode: 'merge' }),
+        await request(app).post('/api/import').send({ data: doc, targetGraphId: filling.id, mode: 'merge' }),
+        await request(app).post('/api/import/validate-incremental').send({ graphId: filling.id, entities: [] }),
+      ];
+      expect(responses.map((res) => res.status)).toEqual([409, 409, 409, 409]);
+      expect(responses[0]!.body.error).toContain('still being copied');
+      // Once complete it takes imports like any graph.
+      await repository.update(filling.id, { status: 'active' });
+      await request(app).post('/api/import/validate').query({ targetGraphId: filling.id, mode: 'merge' }).send(doc).expect(200);
+    });
+
     it('should reject invalid data structure', async () => {
       const response = await request(app)
         .post('/api/import/validate')

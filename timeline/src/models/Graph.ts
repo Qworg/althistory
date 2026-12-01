@@ -49,7 +49,11 @@ export interface IGraph {
   calendar?: WorldCalendarSet;
 }
 
-export type GraphStatus = 'active' | 'archived' | 'deleted';
+/**
+ * `copying`: a copy is still filling the graph (#47). It is not listed, opened,
+ * read or written until the copy completes and makes it `active`.
+ */
+export type GraphStatus = 'active' | 'archived' | 'deleted' | 'copying';
 
 export interface GraphMetadata {
   eventCount: number;
@@ -137,8 +141,8 @@ export class Graph implements IGraph {
       errors.push('Description must be 2000 characters or less');
     }
 
-    if (data.status && !['active', 'archived', 'deleted'].includes(data.status)) {
-      errors.push('Status must be active, archived, or deleted');
+    if (data.status && !['active', 'archived', 'deleted', 'copying'].includes(data.status)) {
+      errors.push('Status must be active, archived, deleted or copying');
     }
 
     return {

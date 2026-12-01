@@ -4,6 +4,7 @@ import {
   ErrorHandler,
   GraphContextError,
   NotFoundError,
+  GraphBeingCopiedError,
 } from '@/utils/errors';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { getContainer } from '@/container';
@@ -176,6 +177,10 @@ export function resolveGraphContext(
             // the route is authenticated and graph access is authorised below.
             throw new NotFoundError(`Graph '${headerValue}' not found`, 'graph', headerValue);
           }
+          if (graph.status === 'copying') {
+            // Incomplete until its copy ends; a failed or cancelled copy is removed (#47).
+            throw new GraphBeingCopiedError(graph.id);
+          }
           graphId = graph.id;
         } else {
           const activeGraph = await lookup.getActiveGraph();
@@ -184,6 +189,10 @@ export function resolveGraphContext(
               'No graph context available: send an X-Graph-Id header or activate a graph',
               'graph'
             );
+          }
+          if (activeGraph.status === 'copying') {
+            // Never made active while it fills; kept out all the same (#47).
+            throw new GraphBeingCopiedError(activeGraph.id);
           }
           graphId = activeGraph.id;
         }

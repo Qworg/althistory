@@ -2,9 +2,10 @@
  * The copy panel: what happened to each copy, and how to get to it.
  *
  * A copy runs on the server as a job (`POST /graphs/copy` answers at once, in
- * progress), and the panel shows how far it has got until it ends. There is
- * no Cancel: the server cannot stop a copy, and marking one cancelled here
- * while it carries on there would report a copy that later appears as gone.
+ * progress), and the panel shows how far it has got until it ends. Cancel
+ * asks the server to stop it; the copy reads "Cancelling…" until the server
+ * says it has stopped and removed what it made (#47), and only then
+ * "Cancelled": the panel never reports a cancel the server has not made.
  */
 
 import React from 'react'
@@ -39,6 +40,7 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
   const {
     copyState,
     refreshCopyStatus,
+    cancelCopy,
     clearCompletedOperations
   } = useGraphCopy()
 
@@ -68,6 +70,18 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
+              </button>
+              {/* aria-disabled, not disabled: the button keeps focus once pressed, so focus does not drop out of the dialog. */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!operation.cancelling) void cancelCopy(operation.id)
+                }}
+                aria-disabled={operation.cancelling ? true : undefined}
+                className="px-2 py-1 rounded-md text-sm text-ink-secondary hover:text-ink hover:bg-subtle transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                aria-label={`Cancel the copy ${operation.name}`}
+              >
+                Cancel
               </button>
             </>
           )}
@@ -105,7 +119,13 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
 
       {isActive && (
         <p className="mt-2 text-sm text-ink-secondary">
-          Copying… <span className="font-mono-code">{Math.round(operation.progress ?? 0)}%</span>
+          {operation.cancelling ? (
+            'Cancelling…'
+          ) : (
+            <>
+              Copying… <span className="font-mono-code">{Math.round(operation.progress ?? 0)}%</span>
+            </>
+          )}
         </p>
       )}
 
@@ -119,7 +139,7 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
       {/* Completion info: a wall-clock time, so the viewer's local time */}
       {operation.completed_at && (
         <p className="text-xs text-ink-muted mt-2">
-          {operation.status === 'completed' ? 'Completed' : 'Failed'}{' '}
+          {operation.status === 'completed' ? 'Completed' : operation.status === 'cancelled' ? 'Cancelled' : 'Failed'}{' '}
           <span className="font-mono-code">{new Date(operation.completed_at).toLocaleString()}</span>
         </p>
       )}

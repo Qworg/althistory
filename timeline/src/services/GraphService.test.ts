@@ -199,6 +199,7 @@ describe('GraphService', () => {
   describe('updateGraph', () => {
     it('should update a graph with valid data', async () => {
       const mockGraph = createMockGraph();
+      mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.update.mockResolvedValue(mockGraph);
 
       const result = await graphService.updateGraph('graph_123', {
@@ -211,6 +212,7 @@ describe('GraphService', () => {
 
     it('should trim whitespace from updates', async () => {
       const mockGraph = createMockGraph();
+      mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.update.mockResolvedValue(mockGraph);
 
       await graphService.updateGraph('graph_123', {
@@ -234,6 +236,7 @@ describe('GraphService', () => {
 
     it('should allow updating status', async () => {
       const mockGraph = createMockGraph({ status: 'archived' });
+      mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.update.mockResolvedValue(mockGraph);
 
       const result = await graphService.updateGraph('graph_123', { status: 'archived' });
