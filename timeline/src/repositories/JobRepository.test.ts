@@ -661,6 +661,28 @@ describe('JobRepository Unit Tests', () => {
       expect(count).toBe(1);
     });
 
+    it('keeps an expired failed copy whose graph was not removed yet, and removes one whose graph went (#47)', async () => {
+      const pastExpiry = new Date(Date.now() - 1000).toISOString();
+      const copyJob = async (removed: boolean) => {
+        const job = await repository.create({
+          type: 'copy',
+          parameters: { type: 'copy', sourceGraphId: 'g1', targetGraphId: `copy-${removed}`, copyType: 'full' },
+          expiresAt: pastExpiry,
+        });
+        job.fail('The copy failed');
+        job.result = { summary: { removed } };
+        await repository.update(job);
+        return job;
+      };
+      const unremoved = await copyJob(false);
+      const removed = await copyJob(true);
+
+      expect(await repository.cleanupExpiredJobs()).toBe(1);
+      // Its job is how the next start finds the graph to remove.
+      expect(await repository.findById(unremoved.id)).not.toBeNull();
+      expect(await repository.findById(removed.id)).toBeNull();
+    });
+
     it('should remove expired cancelled jobs', async () => {
       const pastExpiry = new Date(Date.now() - 1000).toISOString();
       const job = await repository.create({

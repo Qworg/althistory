@@ -26,7 +26,7 @@ import {
 } from '../../models/Graph';
 import type { EntityFilter } from '../../services/GraphCopyService';
 import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
-import { discardCopy, findCopyJob, startCopyJob } from '../../services/graphCopyJobs';
+import { findCopyJob, startCopyJob } from '../../services/graphCopyJobs';
 import { ValidationError } from '../../utils/errors';
 
 export const graphRoutes = Router();
@@ -278,21 +278,16 @@ graphRoutes.post(
         calendar: sourceGraph.calendar,
       });
 
-      let job: AsyncJob;
-      try {
-        job = await startCopyJob(req.container, {
-          sourceGraphId,
-          sourceName: sourceGraph.name,
-          target: targetGraph,
-          copyType,
-          range,
-          filter,
-          requestedBy: (req as AuthenticatedRequest).apiKey?.id,
-        });
-      } catch (error) {
-        await discardCopy(req.container, targetGraph.id);
-        throw error;
-      }
+      // Removes the target graph itself if the job cannot be recorded.
+      const job: AsyncJob = await startCopyJob(req.container, {
+        sourceGraphId,
+        sourceName: sourceGraph.name,
+        target: targetGraph,
+        copyType,
+        range,
+        filter,
+        requestedBy: (req as AuthenticatedRequest).apiKey?.id,
+      });
 
       res.status(202).json({
         success: true,

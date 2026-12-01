@@ -772,6 +772,46 @@ describe('Graph routes (request-level)', () => {
       expect(await recoverInterruptedCopies(container)).toBe(0);
     });
 
+    it('reports no end it could not write: a copy whose completion never reached the disk is not offered as finished (#47)', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target) => {
+        await held;
+        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+      });
+      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Unrecorded end' }).expect(202);
+      const update = vi.spyOn(container.jobRepository, 'update').mockRejectedValue(new Error('the disk is full'));
+      try {
+        release();
+        await Promise.all(runningCopies());
+      } finally {
+        update.mockRestore();
+      }
+      // As on the disk: still processing, which the next start will remove.
+      expect((await findCopyJob(container, started.body.data.id))?.status).toBe('processing');
+    });
+
+    it('records whether the graph went when a copy cannot even be started, so the next start can finish removing it (#47)', async () => {
+      const update = vi.spyOn(container.jobRepository, 'update').mockRejectedValue(new Error('the disk is full'));
+      const remove = vi.spyOn(container.graphService, 'removeGraph').mockRejectedValueOnce(new Error('the store is down'));
+      try {
+        await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Never started' }).expect(500);
+      } finally {
+        update.mockRestore();
+        remove.mockRestore();
+      }
+      const jobs = (await container.jobRepository.findAll({ type: 'copy' })).filter(
+        (job) => (job.parameters as { targetName?: string }).targetName === 'Never started'
+      );
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toMatchObject({ status: 'failed', result: { summary: { removed: false } } });
+      // The startup sweep finishes the removal.
+      const target = (jobs[0]!.parameters as { targetGraphId: string }).targetGraphId;
+      await expect(container.graphService.getGraph(target)).resolves.toBeTruthy();
+      await recoverInterruptedCopies(container);
+      await expect(container.graphService.getGraph(target)).rejects.toThrow();
+    });
+
     it('lets a key limited to some graphs follow a copy it started, and no other key so limited (#47)', async () => {
       const allowed = await container.graphService.createGraph({ name: 'Copy scope source' });
       const own = (

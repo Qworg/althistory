@@ -186,12 +186,16 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
     // copy would read "Copying" for good.
     let consecutiveFailures = 0
     let skip = 0
+    // A check that hangs is not joined by more: one at a time.
+    let checking = false
 
     const interval = setInterval(async () => {
+      if (checking) return
       if (skip > 0) {
         skip -= 1
         return
       }
+      checking = true
       try {
         const result = await apiClient.graph.getCopyStatus(copyId)
         consecutiveFailures = 0
@@ -209,7 +213,13 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
           stopPolling(copyId)
         }
       } catch (error) {
-        if ((error as { status?: unknown } | null)?.status === 404) {
+        const status = (error as { status?: unknown } | null)?.status
+        if (status === 401 || status === 403) {
+          // This key may not read the copy's status (any more): asking again will not change that.
+          stopPolling(copyId)
+          return
+        }
+        if (status === 404) {
           // Neither its job nor its graph is there: it is not coming back.
           stopPolling(copyId)
           updateOperation(copyId, {
@@ -226,6 +236,8 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         if (consecutiveFailures >= MAX_POLL_FAILURES) {
           skip = Math.min(2 ** (consecutiveFailures - MAX_POLL_FAILURES + 1), MAX_POLL_SKIP + 1) - 1
         }
+      } finally {
+        checking = false
       }
     }, 2000) // Poll every 2 seconds
 

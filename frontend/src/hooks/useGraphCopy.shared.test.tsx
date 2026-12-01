@@ -275,6 +275,33 @@ describe('the shared copy state', () => {
     }
   })
 
+  it('stops checking a copy whose status this key may not read (403), and never runs two checks at once (#47)', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(apiClient.graph.copyFull).mockResolvedValue(copyResult('copy-9', 'Copy Nine'))
+      // The first check hangs for 7 s, then the key is refused.
+      vi.mocked(apiClient.graph.getCopyStatus).mockImplementation(
+        () => new Promise((_resolve, reject) => setTimeout(() => reject(Object.assign(new Error('Forbidden'), { status: 403 })), 7_000))
+      )
+      const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+      act(() => {
+        result.current.setCopyName('Copy Nine')
+      })
+      await act(async () => {
+        await result.current.createFullCopy()
+      })
+      // The first check starts at 2 s and is refused at 9 s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      // One check, not one every 2 s while it hung; then no more.
+      expect(vi.mocked(apiClient.graph.getCopyStatus)).toHaveBeenCalledTimes(1)
+      expect(useCopyStore.getState().pollingIntervals.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reports a copy the server no longer knows (404) as failed, and stops checking it (#47)', async () => {
     vi.useFakeTimers()
     try {

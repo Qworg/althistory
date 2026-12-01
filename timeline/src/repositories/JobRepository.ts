@@ -199,6 +199,9 @@ export class JobRepository {
 
     const jobs = Array.from(this.jobs.values());
     for (const job of jobs) {
+      // A failed copy whose graph could not be removed yet is kept: its job is
+      // how the next start finds the graph to remove (services/graphCopyJobs.ts).
+      if (job.type === 'copy' && (job.result?.summary as { removed?: boolean } | undefined)?.removed === false) continue;
       if (job.expiresAt < now && (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled')) {
         const outputPath = job.result?.outputPath;
         if (typeof outputPath === 'string' && outputPath.length > 0) {

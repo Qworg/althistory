@@ -94,7 +94,8 @@ function write(container: Pick<CopyContainer, 'jobRepository'>, job: AsyncJob): 
 
 /**
  * Record a copy job and start the copy. Resolves once the job is recorded;
- * the copy carries on after the request has been answered.
+ * the copy carries on after the request has been answered. If the job cannot
+ * be recorded, the target graph is removed here and the call rejects.
  */
 export async function startCopyJob(container: CopyContainer, plan: CopyRequestPlan): Promise<AsyncJob> {
   const parameters: CopyJobParams = {
@@ -105,15 +106,21 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
     copyType: plan.copyType,
     ...(plan.requestedBy ? { requestedBy: plan.requestedBy } : {}),
   };
-  const job = await container.jobRepository.create({ type: 'copy', parameters });
-  job.start();
-  job.progressMessage = 'Copying';
+  let job: AsyncJob | undefined;
   try {
+    job = await container.jobRepository.create({ type: 'copy', parameters });
+    job.start();
+    job.progressMessage = 'Copying';
     await write(container, job);
   } catch (error) {
-    // The route removes the graph; the job is left saying why, not `processing` for ever.
-    job.fail('The copy could not be started.');
-    await write(container, job).catch(() => undefined);
+    // The graph goes; the job, if it was made, says why and whether the
+    // removal finished (the next start finishes it), not `processing` for ever.
+    const removed = await discardCopy(container, plan.target.id);
+    if (job) {
+      job.fail('The copy could not be started.');
+      job.result = { summary: { removed } satisfies CopyOutcome };
+      await write(container, job).catch(() => undefined);
+    }
     throw error;
   }
 
@@ -233,6 +240,7 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
  */
 async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJob) => void): Promise<void> {
   if (stopping) return;
+  const before = { status: job.status, progress: job.progress, completedAt: job.completedAt, result: job.result, error: job.error };
   end(job);
   for (let attempt = 1; ; attempt++) {
     try {
@@ -240,6 +248,10 @@ async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJ
       return;
     } catch (error) {
       if (attempt >= 3) {
+        // What is reported is what is on the disk: an end that was not written
+        // is not reported either, so a copy is not offered as finished and then
+        // removed by the next start as unfinished.
+        Object.assign(job, before);
         console.error(`Could not record the end of copy job ${job.id}; the next start will take it for unfinished:`, error);
         return;
       }
