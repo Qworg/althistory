@@ -27,6 +27,9 @@ vi.mock('fs', () => ({
   },
 }));
 
+/** The error `readFile` raises for a file that is not there. */
+const enoent = () => Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+
 // Create mock functions for version repository
 const mockInitializeGraph = vi.fn().mockResolvedValue(undefined);
 const mockDeleteGraph = vi.fn().mockResolvedValue(undefined);
@@ -119,7 +122,9 @@ describe('GraphRepository Unit Tests', () => {
     it('refuses to change an index it cannot parse, rather than replacing the list', async () => {
       vi.mocked(fs.promises.readFile).mockResolvedValue('{ not json');
       await expect(repository.create({ name: 'On a damaged index' })).rejects.toThrow(/cannot be read/);
-      expect(fs.promises.rename).not.toHaveBeenCalled();
+      // The new graph's own metadata is written; the index is not replaced.
+      const renamedOnto = vi.mocked(fs.promises.rename).mock.calls.map(([, target]) => String(target));
+      expect(renamedOnto.filter((target) => target.endsWith('index.json'))).toEqual([]);
     });
   });
 
@@ -279,8 +284,27 @@ describe('GraphRepository Unit Tests', () => {
       expect(result?.name).toBe('Test Graph');
     });
 
+    it('reads again once after a read that failed for a moment', async () => {
+      const graphData = { id: 'busy-id', name: 'Busy', status: 'active' };
+      vi.mocked(fs.promises.readFile)
+        .mockRejectedValueOnce(Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }))
+        .mockResolvedValueOnce(JSON.stringify(graphData));
+
+      const result = await repository.findById('busy-id');
+
+      expect(result?.name).toBe('Busy');
+    });
+
+    it('does not read again for a file that is not there', async () => {
+      vi.mocked(fs.promises.readFile).mockClear();
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
+
+      await expect(repository.findById('gone-id')).resolves.toBeNull();
+      expect(fs.promises.readFile).toHaveBeenCalledTimes(1);
+    });
+
     it('should return null when graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
       const result = await repository.findById('non-existent');
 
@@ -417,7 +441,7 @@ describe('GraphRepository Unit Tests', () => {
 
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(indexData))
-        .mockRejectedValueOnce(new Error('ENOENT'))
+        .mockRejectedValueOnce(enoent())
         .mockResolvedValueOnce(JSON.stringify(graph2Data));
 
       const result = await repository.findAll();
@@ -446,6 +470,21 @@ describe('GraphRepository Unit Tests', () => {
       expect(result?.version).toBe(2); // Version should increment
     });
 
+    it('never writes graph.json in place: a temporary file is renamed onto it (#45)', async () => {
+      const graphData = { id: 'test-id', name: 'Original Name', status: 'active' };
+      vi.mocked(fs.promises.readFile).mockResolvedValueOnce(JSON.stringify(graphData));
+      vi.mocked(fs.promises.writeFile).mockClear();
+      vi.mocked(fs.promises.rename).mockClear();
+
+      await repository.update('test-id', { name: 'Updated Name' });
+
+      const metadataPath = path.join(testDataDir, 'graphs', 'test-id', 'graph.json');
+      const written = vi.mocked(fs.promises.writeFile).mock.calls.map(([target]) => String(target));
+      expect(written).not.toContain(metadataPath);
+      expect(written.some((target) => target.startsWith(`${metadataPath}.`) && target.endsWith('.tmp'))).toBe(true);
+      expect(vi.mocked(fs.promises.rename).mock.calls.map(([, target]) => String(target))).toContain(metadataPath);
+    });
+
     it('writes a stored calendar back as it was on a rename, though it shows only what checks out', async () => {
       const calendar = { epochYear: 1000, eraLabel: 'AR', monthNames: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L, M'] };
       const graphData = {
@@ -468,7 +507,7 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should return null if graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
       const result = await repository.update('non-existent', { name: 'New Name' });
 
@@ -535,7 +574,7 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should return false if graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
       const result = await repository.delete('non-existent');
 
@@ -595,7 +634,7 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should return false if graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
       const result = await repository.hardDelete('non-existent');
 
@@ -658,7 +697,7 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should not set active graph for non-existent graph', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
       const result = await repository.setActiveGraph('non-existent');
 
@@ -729,7 +768,8 @@ describe('GraphRepository Unit Tests', () => {
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(sourceGraphData))
         .mockResolvedValueOnce(JSON.stringify(indexData))
-        .mockResolvedValueOnce(JSON.stringify(indexData));
+        // The branch's own metadata, read back to store its counts.
+        .mockResolvedValueOnce(JSON.stringify({ ...sourceGraphData, id: 'branch-id', name: 'Branch Name' }));
 
       // The fork point is the source's real version-repository head, not the
       // metadata `version` counter, so the source head must be mocked directly.
@@ -762,7 +802,7 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should throw error if source graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
       await expect(
         repository.branch('non-existent', 'Branch Name')
@@ -784,7 +824,8 @@ describe('GraphRepository Unit Tests', () => {
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(sourceGraphData))
         .mockResolvedValueOnce(JSON.stringify(indexData))
-        .mockResolvedValueOnce(JSON.stringify(indexData));
+        // The branch's own metadata, read back to store its counts.
+        .mockResolvedValueOnce(JSON.stringify({ ...sourceGraphData, id: 'branch-id', name: 'Branch Name' }));
 
       // Note: branch() calls checkout() on the source which uses getLatestVersion first
       mockGetLatestVersion.mockResolvedValue({

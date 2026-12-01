@@ -262,7 +262,8 @@ describe('the point of divergence event', () => {
     expect(Object.keys(without).length).toBeGreaterThan(0)
     expect(without.e10).toBeFalsy()
     expect(without.e11).toBeFalsy()
-  })
+    // 84 full timeline renders: about 5 s alone, past vitest's 5 s default under a loaded runner.
+  }, 20_000)
 })
 
 describe('the links the plate is planned over', () => {

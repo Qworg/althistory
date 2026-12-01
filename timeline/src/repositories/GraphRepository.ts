@@ -96,9 +96,19 @@ export class GraphRepository {
    * Get a graph by ID
    */
   async findById(id: string): Promise<Graph | null> {
+    // Metadata is written atomically, so a reader no longer catches it half
+    // written (#45). A read that still fails for any reason but a missing file
+    // is tried once more: on Windows a rename can refuse a read for a moment
+    // (EBUSY, EPERM). After that, `null` means no usable metadata; `exists`
+    // says whether the graph is listed all the same.
     try {
-      const metadata = await this.loadGraphMetadata(id);
-      return new Graph(metadata);
+      return new Graph(await this.loadGraphMetadata(id));
+    } catch (error) {
+      if (isMissingFile(error)) return null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, METADATA_RETRY_MS));
+    try {
+      return new Graph(await this.loadGraphMetadata(id));
     } catch {
       return null;
     }
@@ -109,9 +119,8 @@ export class GraphRepository {
    *
    * `findById` answers `null` both for a graph that does not exist and for one
    * whose metadata could not be read, and the two mean different things to a
-   * caller: a missing graph is a dangling reference, an unreadable one is a
-   * transient failure. The index says which ids exist, so a caller can tell
-   * them apart.
+   * caller: a missing graph is a dangling reference, an unreadable one is
+   * damaged. The index says which ids exist, so a caller can tell them apart.
    */
   async exists(id: string): Promise<boolean> {
     const index = await this.loadIndex();
@@ -653,7 +662,8 @@ export class GraphRepository {
     
     const metadataPath = this.getGraphMetadataPath(graph.id);
     // As stored: a calendar field a newer rule refuses is kept on disk, not dropped by an unrelated edit.
-    await fs.promises.writeFile(metadataPath, JSON.stringify(graph.toStoredJSON(), null, 2), 'utf-8');
+    // Atomically: a reader that caught the file half written reported the graph missing (#45).
+    await writeFileAtomically(metadataPath, JSON.stringify(graph.toStoredJSON(), null, 2));
   }
 
   /**
@@ -682,30 +692,9 @@ export class GraphRepository {
     }
   }
 
-  /**
-   * Written to a temporary file and renamed into place, so a reader never sees
-   * half an index (which `loadIndex` would read as an empty one).
-   */
+  /** Atomically, so a reader never sees half an index (which `loadIndex` would read as an empty one). */
   private async saveIndex(index: GraphIndex): Promise<void> {
-    const temporary = `${this.graphsIndexPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    try {
-      await fs.promises.writeFile(temporary, JSON.stringify(index, null, 2), 'utf-8');
-      // On Windows a rename onto a file that a scanner or indexer has open
-      // fails for a moment (EPERM, EBUSY, EACCES); it is retried briefly.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await fs.promises.rename(temporary, this.graphsIndexPath);
-          return;
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
-          await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
-        }
-      }
-    } catch (error) {
-      await fs.promises.unlink(temporary).catch(() => undefined);
-      throw error;
-    }
+    await writeFileAtomically(this.graphsIndexPath, JSON.stringify(index, null, 2));
   }
 
 
@@ -730,6 +719,41 @@ export class GraphRepository {
     // A failed change must not block the ones queued after it.
     indexQueues.set(key, run.catch(() => undefined));
     return run;
+  }
+}
+
+/** How long `findById` waits before its one retry of a read that failed. */
+const METADATA_RETRY_MS = 25;
+
+/** No file at the path: ENOTDIR when a part of it is a file (an id such as `index.json`). */
+function isMissingFile(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/**
+ * Write a file so that a reader sees either the old contents or the new, never
+ * part of either: to a temporary file beside it, then renamed into place.
+ */
+async function writeFileAtomically(target: string, content: string): Promise<void> {
+  const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    await fs.promises.writeFile(temporary, content, 'utf-8');
+    // On Windows a rename onto a file that a scanner or indexer has open
+    // fails for a moment (EPERM, EBUSY, EACCES); it is retried briefly.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.promises.rename(temporary, target);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+      }
+    }
+  } catch (error) {
+    await fs.promises.unlink(temporary).catch(() => undefined);
+    throw error;
   }
 }
 
