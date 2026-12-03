@@ -253,7 +253,9 @@ data/
   and the runs of readable versions on either side of it are packed. A pack is
   never rewritten, and versions a pack already holds are never packed again:
   their own files, left by a crash before they were removed, are removed by
-  the next pack. Older releases packed from version 0 every time, each pack
+  the next pack (only a file that is the very record the pack holds, and never
+  the head's: a version an older release numbered over a packed one is kept,
+  and logged). Older releases packed from version 0 every time, each pack
   holding the one before it; when the next pack is written, every such pack
   that another covers is removed, keeping the widest. The version history
   lists packed versions as well as loose ones. A garbage collection
@@ -270,13 +272,18 @@ data/
     disk). If it is the newest version, the graph records no new version
     (each write still lands in the live store); stop the app and move
     `graphs/<graphId>/versions/<n>.json` out of the data directory, and the
-    next write records version `n` again. If it is an older one, versions are
+    next write records version `n` again; the writes made while versions were
+    not recorded stay in the live store but never reach the history (a later
+    edit of each such entity versions it). If it is an older one, versions are
     still recorded and packing leaves it loose, but garbage collection
     refuses to run; moving it out leaves a gap at `n` in the history
     (checking `n` out fails) and lets collection run again.
   - **Not readable** (`EACCES`, `EMFILE`, `EIO`): the file may be intact, so
     do not move it; fix the permissions, the open-file limit or the disk, and
-    carry on.
+    carry on. A version left loose this way while packing passed it stays
+    loose once it is readable again (harmless: it is read from its own file).
+  - **Vanished** (listed, then gone): an operation running at the same time
+    moved it; retry.
 - **Ids are never overwritten.** Creating an event or arc whose id is already
   taken in the graph, by an event or an arc, is refused with a `400`.
 - **A failed atomic transaction** (`POST /api/batch/transaction` with

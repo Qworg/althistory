@@ -438,6 +438,50 @@ describe('VersionRepository durability', () => {
       expect((await before.getHeadIds('g', 'event')).length).toBe(10);
     });
 
+    it('keeps a loose version a pack holds a different record of, and the head (review 3)', async () => {
+      repository = new VersionRepository({ dataDir: dir, packThreshold: 5 });
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      for (let i = 0; i < 11; i++) {
+        await addEvent(`e${i}`);
+        await repository.waitForPacking('g1');
+      }
+      // A version 3 numbered over the packed one (a store from before #57), not a leftover of the pack.
+      const packed = (await fs.promises.readdir(path.join(graphDir, 'packs'))).find((file) => file.startsWith('pack_v1-5_'))!;
+      const pack = JSON.parse(fs.readFileSync(path.join(graphDir, 'packs', packed), 'utf-8')) as { versions: Array<{ version: number; timestamp: string }> };
+      const other = { ...pack.versions.find((v) => v.version === 3)!, timestamp: '1999-01-01T00:00:00.000Z' };
+      fs.writeFileSync(path.join(graphDir, 'versions', '3.json'), JSON.stringify(other));
+      for (let i = 11; i < 16; i++) {
+        await addEvent(`e${i}`);
+        await repository.waitForPacking('g1');
+      }
+      expect(fs.existsSync(path.join(graphDir, 'versions', '3.json'))).toBe(true);
+      expect((await repository.getVersionRef('g1', 3))?.timestamp).toBe('1999-01-01T00:00:00.000Z');
+    });
+
+    it('lists and counts in the history only what is a version record (review 3)', async () => {
+      for (let i = 0; i < 4; i++) await addEvent(`e${i}`);
+      fs.writeFileSync(path.join(graphDir, 'versions', '1.json'), 'null');
+      fs.writeFileSync(path.join(graphDir, 'versions', '2.json'), '{}');
+      const history = await repository.getVersionHistory('g1', 100);
+      expect(history.versions.map((v) => v.version)).toEqual([3, 0]);
+      expect(history.total).toBe(2);
+    });
+
+    it('says a listed version that vanished is to be retried, not moved (review 3)', async () => {
+      for (let i = 0; i < 3; i++) await addEvent(`e${i}`);
+      const gone = Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      const realRead = fs.promises.readFile;
+      vi.spyOn(fs.promises, 'readFile').mockImplementation(((file: fs.PathLike, ...rest: unknown[]) =>
+        String(file).endsWith(`${path.sep}versions${path.sep}2.json`)
+          ? Promise.reject(gone)
+          : (realRead as (...args: unknown[]) => Promise<unknown>)(file, ...rest)) as typeof fs.promises.readFile);
+      const error = await addEvent('x').then(() => null, (failure: unknown) => failure);
+      vi.restoreAllMocks();
+      expect(error).toBeInstanceOf(UnreadableVersionError);
+      expect((error as Error).message).toContain('vanished');
+      expect((error as Error).message).not.toContain('out of the data directory');
+    });
+
     it('reads the head from the latest version when current.json lags it', async () => {
       await addEvent('a');
       const lagging = await fs.promises.readFile(path.join(graphDir, 'current.json'), 'utf-8');
