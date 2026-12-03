@@ -229,12 +229,15 @@ export function worldTicks(
   maxTicks: number,
   label: TickLabeller = (unit, ticks) => labelled(calendar, unit, ticks)
 ): WorldTick[] {
-  const ends = domain.map((end) => (typeof end === 'bigint' ? end : Number.isFinite(end) ? BigInt(Math.trunc(end)) : null))
-  if (ends[0] === null || ends[1] === null || ends[0] === undefined || ends[1] === undefined) return []
-  const [a, b] = [ends[0], ends[1]]
+  const [first, last] = domain
+  if (first === undefined || last === undefined) return []
+  if ((typeof first === 'number' && !Number.isFinite(first)) || (typeof last === 'number' && !Number.isFinite(last))) return []
+  const [low, high] = (typeof first === 'bigint' && typeof last === 'bigint' ? first > last : Number(first) > Number(last)) ? [last, first] : [first, last]
+  // The whole milliseconds inside the domain: a fractional end is rounded towards the domain, never out of it.
+  const whole = (end: AxisTime | number, round: (value: number) => number) => (typeof end === 'bigint' ? end : BigInt(round(end)))
   const clamp = (value: AxisTime) => (value < MIN_AXIS_MS ? MIN_AXIS_MS : value > MAX_AXIS_MS ? MAX_AXIS_MS : value)
-  const lo = clamp(a < b ? a : b)
-  const hi = clamp(a < b ? b : a)
+  const lo = clamp(whole(low, Math.ceil))
+  const hi = clamp(whole(high, Math.floor))
   if (!(hi > lo) || maxTicks < 1) return []
   const span = Number(hi - lo)
   const units = UNITS
@@ -284,15 +287,19 @@ function labelled(calendar: CompiledCalendar, unit: Unit, ticks: AxisTime[]): st
   const precision: WorldPrecision = unit === 'year' ? 'year' : unit === 'month' ? 'month' : 'day'
   let labels = dates.map((date) => formatWorldFields(calendar, date, precision))
   // A time to the unit: the notation's for hours and minutes; with the
-  // seconds for seconds; and the milliseconds into the second after them.
+  // seconds for seconds; and for milliseconds, those into the second after
+  // it: as a decimal fraction where a second is 1,000 ms ("14:30:05.250"),
+  // and otherwise as milliseconds said so ("14:30:05 +250 ms", the second's
+  // start "14:30:05"), since ".250" of a 1,250 ms second is not a quarter of it.
+  const earthSecond = secondMs(calendar) === 1000
   const timeOf = (date: WorldDate, position: AxisTime) => {
     if (unit !== 'second' && unit !== 'millisecond') return formatWorldTime(calendar, date)
     const time = formatWorldTime(calendar, date, true)
     if (unit === 'second') return time
     const { msInDay } = splitPosition(calendar, position)
     const intoSecond = msInDay - secondStart(calendar, secondIndexAt(calendar, msInDay))
-    const width = Math.max(3, String(Math.ceil(secondMs(calendar)) - 1).length)
-    return `${time}.${String(intoSecond).padStart(width, '0')}`
+    if (earthSecond) return `${time}.${String(intoSecond).padStart(3, '0')}`
+    return intoSecond === 0 ? time : `${time} +${intoSecond} ms`
   }
   if (unit !== 'year' && unit !== 'month' && unit !== 'day') {
     // As a d3 axis reads: a day's first moment by its date, the rest by their time.

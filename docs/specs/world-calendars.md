@@ -148,8 +148,11 @@ hours, minutes and seconds, and below a second milliseconds counted from the
 second's start, so a domain however narrow has a tick. The ticks lie inside
 the domain, in order, and are labelled in the calendar's notation, with every
 label distinct; a tick in seconds writes its seconds even where the notation's
-time leaves them out ("14h30:05"), and one in milliseconds adds them
-("14:30:05.250").
+time leaves them out ("14h30:05"), and one in milliseconds adds those into
+the second: as a decimal of it where a second is 1,000 ms ("14:30:05.250"),
+and otherwise said as milliseconds ("14:30:05 +250 ms"; the second's start
+is "14:30:05"), since ".250" of a 1,250 ms second would read as a quarter of
+it.
 
 **Req 18. Everywhere.** Every surface that shows or accepts a date in a world
 graph uses the graph's calendar set: the app, the API, the CLI and MCP tools,

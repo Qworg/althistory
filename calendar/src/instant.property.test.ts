@@ -69,8 +69,9 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
 
         let text = yearText
         let exists = yearText !== '-000000'
-        // ISO 8601 signs a year past 9999: "12000" or "202301" names no year (#118).
-        if (/^\d{5,}$/.test(yearText)) exists = false
+        // Five or six digits without a sign are a year only before a month:
+        // alone, "202301" could be 2023-01 run together (#118).
+        if (/^\d{5,}$/.test(yearText) && precision === 'year') exists = false
         const month = precision === 'year' ? 1 : f.month
         const day = precision === 'year' || precision === 'month' ? 1 : f.day
         if (precision !== 'year') text += `-${pad(f.month)}`
@@ -139,9 +140,10 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
       ['2023-01-01+00:00', null],
       ['2023-01-01Z', '2023-01-01T00:00:00.000Z'],
       ['2023-01-01 UTC', '2023-01-01T00:00:00.000Z'],
-      // A year past 9999 has its sign, as ISO 8601 writes it (#118).
+      // A year past 9999 without its sign is read before a month, never alone (#118).
       ['202301', null],
-      ['12000-01-01', null],
+      ['12000', null],
+      ['12000-01-01', '+012000-01-01T00:00:00.000Z'],
       ['+012000-01-01', '+012000-01-01T00:00:00.000Z'],
     ]
     for (const [text, expected] of cases) {
@@ -151,7 +153,7 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
     expect(readTimestamp('202301')).toBeNull()
     expect(readTimestamp('2023-01')).toMatchObject({ iso: '2023-01-01T00:00:00.000Z', precision: 'month' })
     // Never read in the host's zone instead, as V8 would ("202301" as local midnight of the year 202,301).
-    for (const text of ['202301', '12000', '12000-01-01', '2023-01-01+05:00']) {
+    for (const text of ['202301', '12000', '2023-01-01+05:00']) {
       expect(Number.isNaN(toInstant(text).getTime()), text).toBe(true)
     }
     // A date field holds a whole date: a year or a month alone is part-way through typing.

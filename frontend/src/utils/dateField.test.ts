@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { dateFieldIso, dateFieldValue, readDateFieldValue } from './dateField'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { dateFieldIso, dateFieldValue, isNativeDateValue, nativeStep, readDateFieldValue } from './dateField'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
@@ -27,6 +27,44 @@ describe('a date field without a world calendar', () => {
     expect(dateFieldIso('500000-06-15 14:30', { calendar: null })).toBe('+500000-06-15T14:30:00.000Z')
     // A free-text field part-way through a native date is still no date.
     expect(dateFieldIso('1066', { calendar: null })).toBe('')
+  })
+})
+
+describe('a native date and time field, in every time zone (#118)', () => {
+  const ZONES = ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Asia/Kathmandu']
+  /** Each zone's offset on 1 January 2023, to show the pass really ran in it. */
+  const OFFSETS: Record<string, number> = { UTC: 0, 'America/Los_Angeles': 480, 'Pacific/Kiritimati': -840, 'Pacific/Pago_Pago': 660, 'Asia/Kathmandu': -345 }
+
+  it('keeps the seconds and milliseconds it is given, so an untouched field reads back as the same instant', () => {
+    try {
+      for (const tz of ZONES) {
+        // Node reads TZ afresh: each pass is in that zone, as the calendar package's five projects are.
+        vi.stubEnv('TZ', tz)
+        expect(new Date(Date.UTC(2023, 0, 1)).getTimezoneOffset(), tz).toBe(OFFSETS[tz])
+        for (const edge of ['start', 'end'] as const) {
+          for (const iso of ['2023-01-01T14:30:45.000Z', '2023-01-01T23:59:59.999Z', '2023-01-01T14:30:45.250Z', '2023-01-01T14:30:00.007Z', '2023-01-01T14:30:00.000Z', '0001-01-01T00:00:01.000Z']) {
+            const shown = dateFieldValue(iso, 'datetime', { calendar: null, edge })
+            expect(isNativeDateValue(shown), `${tz} ${shown}`).toBe(true)
+            expect(dateFieldIso(shown, { calendar: null, edge }), `${tz} ${edge} ${shown}`).toBe(iso)
+          }
+          // Beyond what the picker holds, typed year first, also to the millisecond.
+          for (const iso of ['+012000-01-01T14:30:45.250Z', '-000043-03-15T14:30:05.250Z']) {
+            expect(dateFieldIso(dateFieldValue(iso, 'datetime', { calendar: null, edge }), { calendar: null, edge }), `${tz} ${iso}`).toBe(iso)
+          }
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(dateFieldValue('2023-01-01T23:59:59.999Z', 'datetime', { calendar: null, edge: 'end' })).toBe('2023-01-01T23:59:59.999')
+    expect(dateFieldValue('2023-01-01T14:30:45.000Z', 'datetime', { calendar: null })).toBe('2023-01-01T14:30:45')
+  })
+
+  it('asks the picker for a step fine enough for the value', () => {
+    expect(nativeStep('2023-01-01T14:30')).toBeUndefined()
+    expect(nativeStep('2023-01-01T14:30:45')).toBe('1')
+    expect(nativeStep('2023-01-01T14:30:45.250')).toBe('0.001')
+    expect(nativeStep('2023-01-01')).toBeUndefined()
   })
 })
 

@@ -12,6 +12,7 @@ import {
   clampedInstantOfMs,
   civilOfAxisTime,
   compareAxisTime,
+  copyInstant,
   dateOfAxisTime,
   formatHistoricalDate,
   formatHistoricalTimestamp,
@@ -204,11 +205,12 @@ describe('a Date for an instant beyond a Date (Req 7)', () => {
     )
   })
 
-  it('is copied with instantOfAxisTime(axisOf(d)), never new Date(d) or structuredClone, which lose a deep one (#118)', () => {
+  it('is copied with copyInstant, never new Date(d) or structuredClone, which lose a deep one (#118)', () => {
     fc.assert(
       fc.property(arb.axisTime, (time) => {
         const date = instantOfAxisTime(time)!
-        const copy = instantOfAxisTime(axisOf(date)!)!
+        const copy = copyInstant(date)
+        expect(copy).not.toBe(date)
         expect(axisOf(copy)).toBe(time)
         expect(copy.toISOString()).toBe(date.toISOString())
         // What the docs warn of (docs/specs/deep-time.md, Req 7): a copy that reads the time value.
@@ -218,6 +220,10 @@ describe('a Date for an instant beyond a Date (Req 7)', () => {
       }),
       arb.runs(500)
     )
+    // An invalid Date copies as one, and what names no axis time names no instant (not 1970).
+    expect(Number.isNaN(copyInstant(new Date(NaN)).getTime())).toBe(true)
+    expect(instantOfAxisTime(axisOf(new Date(NaN)) as bigint)).toBeNull()
+    expect(instantOfAxisTime(undefined as unknown as bigint)).toBeNull()
   })
 
   it('has the weekday a Date has, wherever a Date has one', () => {

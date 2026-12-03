@@ -117,6 +117,27 @@ describe("a bound in ISO 8601's own spelling of a year outside 1-9999", () => {
     expect(zero.ok && zero.text).toBe('1 BCE')
   })
 
+  it('reads a year past 9999 written without its sign before a month at every door, in a world too; alone it is a year-first year (#118)', () => {
+    const thirty = { version: 2 as const, dayLength: 108_000, primary: 'g', calendars: [gregorianDefinition({ id: 'g', name: 'G', eraLabel: 'AR' })] }
+    fc.assert(
+      fc.property(fc.integer({ min: 10_000, max: 999_999 }), fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 28 }), edge, (year, month, day, side) => {
+        const rest = `-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+        const signed = readWorldTimestamp(null, `+${String(year).padStart(6, '0')}${rest}`, side)!
+        expect(signed).not.toBeNull()
+        expect(readWorldTimestamp(null, `${year}${rest}`, side), `${year}${rest}`).toEqual(signed)
+        expect(readWorldTimestamp(thirty, `${year}${rest}`, side), `${year}${rest}`).toEqual(signed)
+        expect(readTimestamp(`${year}${rest}`)?.iso).toBe(readTimestamp(`+${String(year).padStart(6, '0')}${rest}`)!.iso)
+      }),
+      arb.runs(200)
+    )
+    // A bare number is no ISO year ("202301" could be January 2023 run together), but year-first text
+    // reads it as a year, as it reads "312" and as an axis labels the year 300,000 "300000".
+    expect(readTimestamp('202301')).toBeNull()
+    expect(readWorldTimestamp(null, '202301')).toMatchObject({ iso: '+202301-01-01T00:00:00.000Z', precision: 'year' })
+    expect(readWorldTimestamp(thirty, '202301')).toBeNull()
+    expect(readWorldTimestamp(thirty, '12000-01-01T14:30Z')).toMatchObject({ iso: '+012000-01-01T14:30:00.000Z' })
+  })
+
   it('has no negative zero: "-000000" is refused at every door, as parseIsoInstant refuses it (#118)', () => {
     fc.assert(
       fc.property(fc.option(fc.integer({ min: 1, max: 12 }), { nil: undefined }), fc.integer({ min: 1, max: 28 }), edge, (month, day, side) => {

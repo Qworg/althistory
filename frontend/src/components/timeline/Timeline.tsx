@@ -63,7 +63,7 @@ import {
   type MarkKey,
   type NavMove,
 } from './timelineNavigation'
-import { addInstantMs, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
+import { addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
 
 /**
  * A branch's baseline, drawn as a ghosted lane under the active events.
@@ -1050,8 +1050,10 @@ const Timeline = memo(function Timeline({
     const fullSpan = msApart(originalExtent.start, originalExtent.end)
     const offset = Math.min(Math.max(msApart(originalExtent.start, t) - span / 2, 0), Math.max(0, fullSpan - span))
     const from = addInstantMs(originalExtent.start, offset)
-    const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
     const k = fullSpan / span
+    // An extent that names no span (an invalid edge, or none at all) has nowhere to pan to.
+    if (axisOf(from) === null || !Number.isFinite(k) || k <= 0) return
+    const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     d3.select(svgRef.current)
       .transition()

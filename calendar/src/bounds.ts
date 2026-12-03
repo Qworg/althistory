@@ -288,9 +288,13 @@ export function boundPrecision(text: string): DatePrecision {
  * bound, an ISO 8601 date and time, is the instant it names. Year-first text
  * ("312", "1843-11") is no date of the world's, and is refused. Without a world, {@link parseHistoricalDate}. The text returned is
  * the canonical spelling (in a world, in the calendar shown): what the field
- * shows once it is left, and it reads back as the same bound. (An ISO date
- * whose UTC day is no day of the world's, as where days are 30 hours, keeps
- * its ISO spelling; so does an instant on the axis's first or last day.)
+ * shows once it is left. Typed as a bound (a year, a month or a day, in the
+ * world's notation or year first, or an ISO date), that text reads back as
+ * the same bound: an ISO date whose UTC day is no day of the world's, as
+ * where days are 30 hours, keeps its ISO spelling, and so does an instant on
+ * the axis's first or last day. An ISO date and time (a link's) is the
+ * instant it names, but its text is the bound around it, its day (or the
+ * year or month it starts or ends), as a filter field shows a bound.
  */
 export function readDateBound(input: string, edge: DateBoundEdge, calendar: WorldCalendarSet | null): HistoricalDateParse {
   if (!calendar) {

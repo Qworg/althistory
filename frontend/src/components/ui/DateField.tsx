@@ -1,7 +1,7 @@
 import { useId, useState, type InputHTMLAttributes } from 'react'
 import type { DateBoundEdge } from '@althistory/calendar'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
-import { type DateFieldKind, isNativeDateValue, readDateFieldValue } from '@/utils/dateField'
+import { type DateFieldKind, isNativeDateValue, nativeStep, readDateFieldValue } from '@/utils/dateField'
 
 type NativeProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange'>
 
@@ -36,6 +36,8 @@ export function DateField({ value, onChange, kind, edge = 'start', className, on
     return (
       <>
         <input
+          // Fine enough for the seconds or milliseconds the value holds, or the picker calls it invalid.
+          step={kind === 'datetime' ? nativeStep(value) : undefined}
           {...rest}
           type={kind === 'date' ? 'date' : 'datetime-local'}
           value={value}

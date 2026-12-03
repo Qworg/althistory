@@ -75,11 +75,15 @@ reach and never to `NaN`.
 What an `AxisDate` cannot answer is anything that reads a `Date`'s internal
 time value rather than calling its methods, because that value is `NaN`:
 `new Date(d)` and `structuredClone(d)` copy it to an Invalid Date, and the
-local-time getters (`getFullYear()`, `getHours()`, …) and `toLocale*String`
-say `NaN` or "Invalid Date" (historical dates are UTC, so nothing should call
-them). Never copy a moment with `new Date(d)` or `structuredClone`: pass the
-`Date` itself (nothing mutates one), or copy it with
-`instantOfAxisTime(axisOf(d)!)`. No call site copies one today.
+local-time getters (`getFullYear()`, `getHours()`, …), `toUTCString()`,
+`toDateString()`, `toTimeString()` and `toLocale*String` say `NaN` or
+"Invalid Date" (historical dates are shown by the calendar package's
+formatters, so nothing should call them). Never copy a moment with
+`new Date(d)` or `structuredClone`: pass the `Date` itself (nothing mutates
+one), or copy it with `copyInstant(d)`, which gives an invalid Date for an
+invalid one. (`instantOfAxisTime` takes only an `AxisTime`: given the null
+`axisOf` returns for an invalid Date it names no instant, not 1970.) No call
+site copies one today.
 
 **Req 8. A world over the whole axis.** `dateAt(calendar, t)` and
 `positionOf(calendar, fields)` take and give `AxisTime`, so every position

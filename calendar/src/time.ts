@@ -215,10 +215,12 @@ export class AxisDate extends Date {
 
 /**
  * The instant an axis time names, as a Date: a plain one within a Date's
- * range, an {@link AxisDate} beyond it. Null when it is past the bound.
+ * range, an {@link AxisDate} beyond it. Null when it is past the bound, or is
+ * no axis time at all (the null `axisOf` gives an invalid Date, which a
+ * comparison would otherwise read as 0, 1970).
  */
 export function instantOfAxisTime(time: AxisTime): Date | null {
-  if (!inAxisRange(time)) return null
+  if (typeof time !== 'bigint' || !inAxisRange(time)) return null
   return inDateRange(time) ? new Date(Number(time)) : new AxisDate(time)
 }
 
@@ -241,6 +243,17 @@ export function clampedInstantOfMs(ms: number): Date {
   if (Number.isNaN(ms)) return new Date(NaN)
   const bound = ms >= Number(MAX_AXIS_MS) ? MAX_AXIS_MS : ms <= Number(MIN_AXIS_MS) ? MIN_AXIS_MS : BigInt(Math.trunc(ms))
   return instantOfAxisTime(bound) ?? new Date(NaN)
+}
+
+/**
+ * A copy of an instant: a new Date for the same moment (an {@link AxisDate}
+ * for one beyond a Date's range), or an invalid Date for an invalid one.
+ * `new Date(d)` and `structuredClone(d)` read a Date's own time value, which
+ * an AxisDate's is not, and copy a deep one to an invalid Date.
+ */
+export function copyInstant(date: Date): Date {
+  const time = axisOf(date)
+  return (time === null ? null : instantOfAxisTime(time)) ?? new Date(NaN)
 }
 
 /** The plain Date of an axis time, or null beyond a Date's range. */

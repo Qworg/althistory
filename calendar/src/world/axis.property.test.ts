@@ -132,6 +132,35 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     expect(ticks.map((tick) => tick.position - day)).toEqual([6_250n, 12_500n, 18_750n, 25_000n])
   })
 
+  it('labels milliseconds as a decimal of the second only where a second is 1,000 ms (#118)', () => {
+    // Days of 30 hours divided as Earth's: a second is 1,250 ms, so ".250" would not be a quarter of one.
+    const set = { version: 2 as const, dayLength: 108_000, primary: 'x', calendars: [{ id: 'x', name: 'X', parts: [{ name: 'Q', days: 10 }], epoch: 0 }] }
+    const calendar = calendarIn(set)
+    const day = BigInt(calendar.dayMs) * 3n
+    const label = (from: bigint, to: bigint, max: number) => worldTicks(calendar, [day + from, day + to], max).map((tick) => tick.label)
+    expect(label(6_250n, 7_400n, 5)).toEqual(['00:00:05', '00:00:05 +500 ms', '00:00:05 +1000 ms'])
+    expect(label(6_250n, 6_300n, 6)).toEqual(['00:00:05', '00:00:05 +10 ms', '00:00:05 +20 ms', '00:00:05 +30 ms', '00:00:05 +40 ms', '00:00:05 +50 ms'])
+  })
+
+  it('puts every tick inside a domain whose ends are not whole milliseconds (#118)', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.double({ min: -1e7, max: 1e7, noNaN: true }), fc.double({ min: 0, max: 1e5, noNaN: true }), fc.integer({ min: 2, max: 12 }), (set, lo, width, maxTicks) => {
+        const hi = lo + width
+        for (const ticks of [worldTicks(calendarIn(set), [lo, hi], maxTicks), worldTicks(calendarIn(set), [hi, lo], maxTicks), gregorianTicks([lo, hi], maxTicks)]) {
+          for (const tick of ticks) {
+            expect(Number(tick.position)).toBeGreaterThanOrEqual(lo)
+            expect(Number(tick.position)).toBeLessThanOrEqual(hi)
+          }
+        }
+      }),
+      arb.runs(500)
+    )
+    const g = compileCalendar(gregorianDefinition({ eraLabel: 'AR' }), 86_400)
+    // The reviewer's case: a tick at 0 lay past the domain's end.
+    expect(worldTicks(g, [-1.5, -0.5], 5)).toEqual([])
+    expect(worldTicks(g, [10.5, 12.9], 5).map((tick) => tick.position)).toEqual([11n, 12n])
+  })
+
   it('ticks a few milliseconds inside a second that lasts a whole day, and quickly (#118)', () => {
     // A day of a million seconds with one second in it: its second is 1e9 ms.
     const set = {
