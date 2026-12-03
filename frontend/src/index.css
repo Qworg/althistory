@@ -186,6 +186,14 @@ time,
   box-sizing: border-box;
 }
 
+/* A sideways swipe that reaches the page itself, past any element that
+   scrolls sideways, does not bounce it or (where the browser honours this)
+   go back in history. The body clips the page's own sideways overflow.
+   Elements that scroll sideways keep their swipes: no script cancels them. */
+html {
+  overscroll-behavior-x: none;
+}
+
 body {
   margin: 0;
   min-width: 320px;

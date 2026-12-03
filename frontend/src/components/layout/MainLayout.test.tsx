@@ -461,4 +461,31 @@ describe('MainLayout', () => {
       localStorage.removeItem('active_graph_id')
     })
   })
+
+  // #98: a document-level touchmove handler cancelled every horizontal swipe on
+  // a phone, so nothing that scrolls sideways (tables, chain controls) could.
+  it('leaves a horizontal swipe on a phone to the browser', () => {
+    mockInnerWidth(390)
+    renderWithRouter(
+      <MainLayout>
+        <div style={{ overflowX: 'auto' }}>
+          <div>A wide table</div>
+        </div>
+      </MainLayout>
+    )
+    const target = screen.getByText('A wide table')
+    const touch = (type: string, x: number, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'touches', { value: [{ clientX: x, clientY: y }] })
+      target.dispatchEvent(event)
+      return event
+    }
+
+    touch('touchstart', 200, 300)
+    const move = touch('touchmove', 120, 302)
+    touch('touchend', 120, 302)
+
+    expect(move.defaultPrevented).toBe(false)
+    mockInnerWidth(1200)
+  })
 })

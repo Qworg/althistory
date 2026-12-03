@@ -97,57 +97,9 @@ export function MainLayout({ children }: MainLayoutProps) {
     return () => window.removeEventListener('resize', checkMobile)
   }, [])
 
-  // Handle touch gestures for mobile
-  useEffect(() => {
-    if (!isMobile) return
-
-    let startX = 0
-    let startY = 0
-    let isScrolling = false
-
-    const handleTouchStart = (e: TouchEvent) => {
-      if (e.touches.length > 0) {
-        startX = e.touches[0]!.clientX
-        startY = e.touches[0]!.clientY
-        isScrolling = false
-      }
-    }
-
-    const handleTouchMove = (e: TouchEvent) => {
-      if (!startX || !startY || e.touches.length === 0) return
-
-      const currentX = e.touches[0]!.clientX
-      const currentY = e.touches[0]!.clientY
-      const diffX = startX - currentX
-      const diffY = startY - currentY
-
-      // Determine if user is scrolling vertically
-      if (Math.abs(diffY) > Math.abs(diffX)) {
-        isScrolling = true
-      }
-
-      // Prevent horizontal scrolling when not scrolling vertically
-      if (!isScrolling && Math.abs(diffX) > 10) {
-        e.preventDefault()
-      }
-    }
-
-    const handleTouchEnd = () => {
-      startX = 0
-      startY = 0
-      isScrolling = false
-    }
-
-    document.addEventListener('touchstart', handleTouchStart, { passive: true })
-    document.addEventListener('touchmove', handleTouchMove, { passive: false })
-    document.addEventListener('touchend', handleTouchEnd, { passive: true })
-
-    return () => {
-      document.removeEventListener('touchstart', handleTouchStart)
-      document.removeEventListener('touchmove', handleTouchMove)
-      document.removeEventListener('touchend', handleTouchEnd)
-    }
-  }, [isMobile])
+  // No touch handler here: one on the document cancelled every horizontal
+  // swipe on a phone, so nothing that scrolls sideways could. The page's own
+  // sideways overflow is clipped in CSS instead (body, in index.css).
 
   // Show sidebar only on desktop in sidebar mode
   const showSidebar = !isMobile && layoutMode === 'sidebar'
