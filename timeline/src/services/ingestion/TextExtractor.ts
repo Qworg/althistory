@@ -2,16 +2,18 @@
  * Text extractor (spec Req 9).
  *
  * Pattern-based extraction always works offline. When an {@link LLMClient} is
- * configured and `useLLM` is not disabled, the LLM is tried first; any failure
- * falls back to the pattern path (spec Req 10.3). The resulting entities carry
- * their provenance, so a reviewer can tell AI-generated rows from pattern ones
- * (spec Req 10.4).
+ * configured and `useLLM` is not disabled, the LLM is tried first; a failure
+ * falls back to the pattern path (spec Req 10.3), and the result says why in
+ * `llmError` rather than passing the pattern rows off as the model's answer.
+ * The resulting entities carry their provenance, so a reviewer can tell
+ * AI-generated rows from pattern ones (spec Req 10.4).
  *
  * On the LLM path the extractor also asks the model for causal relationships
  * between the events it just returned (`suggestRelationships`), which is the
  * only way an extraction acquires relationships today; no source produces arcs.
- * Relationship suggestion is best-effort: when the call fails or returns links
- * pointing outside the event set, the events are still returned.
+ * Relationship suggestion is best-effort: when the call fails the events are
+ * still returned, with the failure in `llmError`, and links pointing outside
+ * the event set are dropped.
  *
  * `enrichDescription` is deliberately NOT called from here or from anywhere
  * else in production code yet. See the disclosure in `./index.ts`.
@@ -26,7 +28,7 @@
 
 import { hasLinkEvidence } from '@/utils/linkEvidence';
 import { DataSource } from '../ExportService';
-import { LLMClient } from '../llm/LLMClient';
+import { LLMClient, describeLLMError } from '../llm/LLMClient';
 import { newTempId } from './ids';
 import {
   DatePrecision,
@@ -81,8 +83,14 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
     const wantsLLM = input.useLLM !== false && this.llmClient !== null;
 
     if (wantsLLM && this.llmClient) {
-      const llmResult = await this.extractWithLLM(input, context);
-      if (llmResult) {
+      let llmResult: ExtractionResult | null;
+      try {
+        llmResult = await this.extractWithLLM(input, context);
+      } catch (error) {
+        // The patterns still read the text, and the result says the model was not used, and why.
+        return { ...this.extractWithPatterns(input.text, context), llmError: describeLLMError(error) };
+      }
+      if (llmResult && llmResult.events.length > 0) {
         return llmResult;
       }
     }
@@ -93,49 +101,52 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
   /**
    * Extract with the language model only.
    *
-   * Returns `null` when no model is configured, when the call fails, or when
-   * the model returned nothing. A caller that wants to know whether the model
-   * was actually used -- the CLI's `hybrid` mode merges the two paths, and its
-   * `llm` mode refuses to pretend a pattern extraction was a model extraction
-   * -- needs that difference, which {@link extract} does not expose.
+   * Returns `null` when no model is configured, and an empty result when the
+   * model found no events. A failed request -- a refused key, a retired
+   * model, an answer cut off at the token limit -- is thrown, not turned into
+   * `null`: the CLI's `llm` mode reports it, and `hybrid` keeps the pattern
+   * reading and says why the model's is missing. A failure to suggest links
+   * keeps the model's events and is reported in `llmError`.
    */
   async extractWithLLM(
     input: TextExtractionInput,
     context?: ExtractionContext
   ): Promise<ExtractionResult | null> {
     if (!this.llmClient) return null;
-    try {
-      const events = await this.llmClient.extractEvents(input.text, context);
-      if (events.length === 0) return null;
-      return this.toResult(events, 'llm', await this.suggestRelationships(events, context));
-    } catch {
-      return null;
-    }
+    const events = await this.llmClient.extractEvents(input.text, context);
+    if (events.length === 0) return this.toResult([], 'llm', []);
+    const links = await this.suggestRelationships(events, context);
+    return { ...this.toResult(events, 'llm', links.relationships), ...(links.error ? { llmError: links.error } : {}) };
   }
 
   /**
    * Ask the configured model for causal links between the extracted events.
    *
    * Best-effort by design: a failure (or a link naming an event outside `events`)
-   * must not lose the events, so it returns no relationships rather than
-   * failing the extraction. Fewer than two events cannot have a causal link, so
-   * that case skips the provider call entirely.
+   * must not lose the events, so it returns no relationships, and the reason,
+   * rather than failing the extraction. Fewer than two events cannot have a
+   * causal link, so that case skips the provider call entirely.
    */
-  private async suggestRelationships(events: ExtractedEvent[], context?: ExtractionContext): Promise<ExtractedRelationship[]> {
-    if (!this.llmClient || events.length < 2) return [];
+  private async suggestRelationships(
+    events: ExtractedEvent[],
+    context?: ExtractionContext
+  ): Promise<{ relationships: ExtractedRelationship[]; error?: string }> {
+    if (!this.llmClient || events.length < 2) return { relationships: [] };
     try {
       const suggested = await this.llmClient.suggestRelationships(events, context);
       const eventIds = new Set(events.map((event) => event.tempId));
       // A link the model gave no reason for has no evidence, and a link needs
       // evidence (utils/linkEvidence): it is not suggested.
-      return suggested.filter(
-        (relationship) =>
-          eventIds.has(relationship.causeEventTempId) &&
-          eventIds.has(relationship.effectEventTempId) &&
-          hasLinkEvidence(relationship.reasoning)
-      );
-    } catch {
-      return [];
+      return {
+        relationships: suggested.filter(
+          (relationship) =>
+            eventIds.has(relationship.causeEventTempId) &&
+            eventIds.has(relationship.effectEventTempId) &&
+            hasLinkEvidence(relationship.reasoning)
+        ),
+      };
+    } catch (error) {
+      return { relationships: [], error: `The model's events were kept, but it suggested no links: ${describeLLMError(error)}` };
     }
   }
 

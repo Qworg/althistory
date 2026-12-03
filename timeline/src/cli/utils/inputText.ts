@@ -8,7 +8,7 @@
  * nothing else.
  */
 
-import * as fs from 'fs';
+import { readUserFile } from './userPath';
 
 /** Where the text may come from. */
 export interface InputTextOptions {
@@ -31,7 +31,8 @@ export interface InputTextOptions {
  */
 export async function readInputText(options: InputTextOptions): Promise<string> {
   if (options.file) {
-    return fs.readFileSync(options.file, 'utf-8');
+    // Read against the caller's directory: "File not found", or "Not a file" for a directory.
+    return readUserFile(options.file);
   }
 
   if (options.inlineText) {

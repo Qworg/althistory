@@ -916,6 +916,12 @@ export interface ExtractionResult {
   skippedSentenceTexts?: string[]
   /** Wikidata: results that became no event, counted by reason. Absent when none were left out. */
   droppedRows?: DroppedRows
+  /**
+   * Why the configured language model's reading is missing, or only partly
+   * here (a refused key, a retired model, an answer cut off at its token
+   * limit). Absent when the model answered, or when none is configured.
+   */
+  llmError?: string
 }
 
 export interface DroppedRows {

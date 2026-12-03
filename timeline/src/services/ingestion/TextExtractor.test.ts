@@ -154,6 +154,22 @@ describe('TextExtractor (LLM-assisted)', () => {
     expect(result.events).toHaveLength(1);
     expect(result.events[0].source.type).toBe('text');
     expect(result.sources[0].type).toBe('text-extraction');
+    // ...and says the model was not used, and why, instead of passing the
+    // pattern reading off silently (a retired default model did exactly that).
+    expect(result.llmError).toBe('provider unavailable');
+  });
+
+  it('throws from extractWithLLM when the model fails, rather than returning null', async () => {
+    const llm = fakeLLMClient({
+      extractEvents: vi.fn().mockRejectedValue(new Error('Anthropic request to claude-x failed: 404 not_found_error')),
+    });
+    await expect(new TextExtractor({ llmClient: llm }).extractWithLLM({ text: 'x' })).rejects.toThrow(/404 not_found_error/);
+  });
+
+  it('returns null from extractWithLLM only when no model is configured', async () => {
+    await expect(new TextExtractor().extractWithLLM({ text: 'x' })).resolves.toBeNull();
+    const empty = await new TextExtractor({ llmClient: fakeLLMClient({ extractEvents: vi.fn().mockResolvedValue([]) }) }).extractWithLLM({ text: 'x' });
+    expect(empty?.events).toEqual([]);
   });
 
   it('falls back to patterns when the LLM returns no events', async () => {
@@ -243,6 +259,21 @@ describe('TextExtractor (LLM relationships)', () => {
     expect(result.events).toHaveLength(1);
     expect(result.events[0].source.type).toBe('llm');
     expect(result.relationships).toHaveLength(0);
+  });
+
+  it('says why the links are missing when the model could not suggest them', async () => {
+    const first = fakeEvent({ tempId: 'llm-1' });
+    const second = fakeEvent({ tempId: 'llm-2', timestamp: '1067-01-01T00:00:00Z' });
+    const llm = fakeLLMClient({
+      extractEvents: vi.fn().mockResolvedValue([first, second]),
+      suggestRelationships: vi.fn().mockRejectedValue(new Error('stopped at max_tokens')),
+    });
+
+    const result = await new TextExtractor({ llmClient: llm }).extract({ text: 'anything' });
+
+    expect(result.events).toHaveLength(2);
+    expect(result.relationships).toHaveLength(0);
+    expect(result.llmError).toMatch(/kept, but it suggested no links: stopped at max_tokens/);
   });
 
   it('does not ask for relationships when a single event was extracted', async () => {

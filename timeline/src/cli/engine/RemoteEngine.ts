@@ -37,6 +37,9 @@ import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../valida
 import { GraphExporter } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { parseExportDocument } from '../export/exportDocument';
+import { readDocumentArgument, resolveUserPath } from '../utils/userPath';
+import { importRefusal } from '../export/importRefusal';
+import { DEFAULT_STALE_JOB_THRESHOLD_MS } from '@/services/ImportService';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
@@ -885,8 +888,15 @@ export class RemoteEngine implements IEngine {
    * entity was created -- and names the job the entities are waiting in,
    * rather than claiming that the graph now holds them.
    */
+  /** Why the daemon's model was not used, as its extraction reports it. */
+  private llmErrorOf(raw: unknown): string | undefined {
+    const extraction = isRecord(raw) && isRecord(raw.extraction) ? raw.extraction : undefined;
+    return extraction && typeof extraction.llmError === 'string' && extraction.llmError ? extraction.llmError : undefined;
+  }
+
   private toIngestResult(raw: unknown, graphId: string | undefined): IngestResultDto {
     const body = isRecord(raw) ? raw : {};
+    const llmError = this.llmErrorOf(raw);
     const extraction = isRecord(body.extraction) ? body.extraction : {};
     const events = Array.isArray(extraction.events) ? extraction.events : [];
     const arcs = Array.isArray(extraction.arcs) ? extraction.arcs : [];
@@ -907,6 +917,8 @@ export class RemoteEngine implements IEngine {
       },
       // What the extraction left out, as the server counted it.
       ...(isRecord(extraction.droppedRows) ? { droppedRows: extraction.droppedRows as unknown as IngestResultDto['droppedRows'] } : {}),
+      // Why the daemon's model was not used, when it failed.
+      ...(llmError ? { llmError } : {}),
       entities: {
         events: events.map((entry) => {
           const event = isRecord(entry) ? entry : {};
@@ -989,9 +1001,14 @@ export class RemoteEngine implements IEngine {
       if (options.mode === 'llm' && !this.wasModelUsed(res.data)) {
         // The daemon read the text with its patterns, because it has no model
         // configured or the model did not answer. The direct engine refuses to
-        // report a pattern extraction as a model one, and so does this.
+        // report a pattern extraction as a model one, and so does this; when
+        // the model failed, the daemon said why, and so does this.
+        const llmError = this.llmErrorOf(res.data);
+        if (llmError) {
+          throw new CLIError(`LLM extraction failed on the daemon: ${llmError}`, ExitCode.GENERAL_ERROR, 'LLM_FAILED');
+        }
         throw new ValidationErrorCLI(
-          'LLM extraction produced nothing: no provider answered the request. ' +
+          'LLM extraction produced nothing: the daemon has no provider configured, or the model found no events. ' +
             'The daemon holds the provider configuration, so configure it there, or use ' +
             '--mode hybrid, which falls back to pattern extraction.'
         );
@@ -1540,7 +1557,7 @@ export class RemoteEngine implements IEngine {
       if (outputPath) {
         const fs = await import('fs');
         const path = await import('path');
-        const resolvedPath = path.resolve(outputPath);
+        const resolvedPath = resolveUserPath(outputPath);
         await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
         await fs.promises.writeFile(resolvedPath, content, 'utf8');
       }
@@ -1549,7 +1566,7 @@ export class RemoteEngine implements IEngine {
         graphId,
         format,
         content,
-        outputPath: outputPath ? (await import('path')).resolve(outputPath) : undefined,
+        outputPath: outputPath ? resolveUserPath(outputPath) : undefined,
         bytesWritten: Buffer.byteLength(content, 'utf8'),
       };
     } catch (err) {
@@ -1644,42 +1661,215 @@ export class RemoteEngine implements IEngine {
     contentOrPath: string,
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
   ): Promise<ImportResultDto> {
+    const strategy = options?.strategy || 'skip';
+    // Read before the request, so "file not found" is not reported as a daemon error.
+    const content = await readDocumentArgument(contentOrPath);
+    let document: unknown;
     try {
-      const fs = await import('fs');
-      let content = contentOrPath;
-      if (fs.existsSync(contentOrPath)) {
-        content = await fs.promises.readFile(contentOrPath, 'utf8');
-      }
-      const res = await this.client.post('/api/import', {
-        data: JSON.parse(content),
-        targetGraphId: options?.graphId,
-        mode: options?.graphId ? 'merge' : 'create-new',
-        conflictResolution: options?.strategy || 'skip',
-      });
-      const body = isRecord(res.data) ? res.data : {};
-      const imported = isRecord(body.imported) ? body.imported : {};
-      const skipped = isRecord(body.skipped) ? body.skipped : {};
-      return {
-        graphId: readString(body.graphId, options?.graphId || 'imported'),
-        imported: {
-          events: readNumber(imported.events, 0),
-          arcs: readNumber(imported.arcs, 0),
-          relationships: readNumber(imported.relationships, 0),
+      document = JSON.parse(content);
+    } catch {
+      throw new ValidationErrorCLI('Import content must be valid JSON');
+    }
+    try {
+      const res = await this.client.post(
+        '/api/import',
+        {
+          data: document,
+          targetGraphId: options?.graphId,
+          mode: options?.graphId ? 'merge' : 'create-new',
+          conflictResolution: strategy,
         },
-        skipped: {
-          events: readNumber(skipped.events, 0),
-          arcs: readNumber(skipped.arcs, 0),
-          relationships: readNumber(skipped.relationships, 0),
-        },
-        conflicts: Array.isArray(body.errors) ? body.errors.length : 0,
-        strategy: options?.strategy || 'skip',
-        // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
-        ...(Array.isArray(body.warnings) && body.warnings.length > 0
-          ? { warnings: body.warnings.map((warning) => (isRecord(warning) ? readString(warning.message) : String(warning))) }
-          : {}),
-      };
+        // A large document is validated before the daemon answers.
+        { timeout: IMPORT_REQUEST_TIMEOUT_MS }
+      );
+      // Above the daemon's threshold (100 entities) the import runs as a job,
+      // and the answer is 202 with the job's id, not the result: the job is
+      // waited for, and its result is the import's.
+      const body = res.status === 202 || (isRecord(res.data) && res.data.async === true)
+        ? await this.awaitImportJob(res.data)
+        : res.data;
+      return importOutcome(body, strategy);
     } catch (err) {
+      if (err instanceof CLIError) throw err;
+      // A refused import answers 400 with the result, whose errors say why.
+      if (axios.isAxiosError(err) && err.response?.status === 400 && isRecord(err.response.data) && Array.isArray(err.response.data.errors)) {
+        return importOutcome(err.response.data, strategy);
+      }
       return this.handleError(err, 'importing graph');
     }
   }
+
+  /**
+   * Wait for an import job and return the result it recorded.
+   *
+   * Polled every two seconds (the status route is behind the rate limiter, as
+   * the export job's is), for at most ten minutes in all, by the clock -- a
+   * slow daemon or a long `Retry-After` does not stretch it. A read that fails
+   * (a 429, a 5xx, a dropped connection) is tried again, after the
+   * `Retry-After` the daemon asked for when it gave one, and only five
+   * failures in a row give up the wait. However the wait ends without an outcome, the error names the
+   * job, says it may still be running and how to look it up, so the caller does
+   * not start a second import of the same document.
+   */
+  private async awaitImportJob(answer: unknown): Promise<unknown> {
+    const jobId = isRecord(answer) ? answer.jobId ?? (isRecord(answer.data) ? answer.data.jobId : undefined) : undefined;
+    if (typeof jobId !== 'string' || jobId.length === 0) {
+      throw new CLIError('The daemon started an asynchronous import but did not name the job', ExitCode.GENERAL_ERROR);
+    }
+    const jobUrl = `/api/import/jobs/${encodeURIComponent(jobId)}`;
+    const unfinished = (why: string): CLIError =>
+      new CLIError(
+        `${why}. The import job ${jobId} may still be running, and may yet write its graph: GET ${jobUrl} on the daemon reports its outcome. ` +
+          'Check it (or list the graphs) before importing the document again, or it is imported twice.',
+        ExitCode.GENERAL_ERROR,
+        'IMPORT_JOB_UNFINISHED'
+      );
+
+    let lastStatus = 'pending';
+    let failures = 0;
+    // Time spent: the clock's, or the waits asked for when they are longer
+    // (an injected sleep, in tests, takes no time).
+    const started = Date.now();
+    let slept = 0;
+    const waited = (): number => Math.max(Date.now() - started, slept);
+    const pause = async (ms: number): Promise<void> => {
+      const wait = Math.max(0, Math.min(ms, IMPORT_JOB_WAIT_MS - waited()));
+      slept += wait;
+      await this.sleep(wait);
+    };
+    while (waited() < IMPORT_JOB_WAIT_MS) {
+      let res: { data: unknown; headers?: unknown };
+      try {
+        res = await this.client.get(jobUrl);
+        failures = 0;
+      } catch (err) {
+        if (axios.isAxiosError(err) && err.response?.status === 404) {
+          throw new CLIError(
+            `The daemon no longer knows the import job ${jobId}: it may have restarted, and the import may or may not have been written. ` +
+              'List the graphs before importing the document again.',
+            ExitCode.GENERAL_ERROR,
+            'IMPORT_JOB_LOST'
+          );
+        }
+        failures += 1;
+        if (failures >= POLL_MAX_FAILURES) {
+          throw unfinished(`Reading the import job failed ${failures} times in a row (${describeRequestFailure(err)})`);
+        }
+        await pause(retryAfterMs(err) ?? IMPORT_JOB_POLL_MS);
+        continue;
+      }
+      const job = isRecord(res.data) && isRecord(res.data.data) && typeof res.data.data.status === 'string' ? res.data.data : res.data;
+      const status = isRecord(job) && typeof job.status === 'string' ? job.status : undefined;
+      if (status) lastStatus = status;
+
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+        const result = isRecord(job) ? job.result : undefined;
+        // A failed import records its result, whose errors say why; a job
+        // that threw has only its error.
+        if (status !== 'cancelled' && isRecord(result)) return result;
+        const reason = isRecord(job) && typeof job.error === 'string' ? `: ${job.error}` : '';
+        throw new CLIError(`The daemon's import job ${jobId} ended as "${status}"${reason}`, ExitCode.GENERAL_ERROR);
+      }
+
+      // A job the daemon's records still show as running long after it began
+      // was most likely lost when the daemon restarted (its own clean-up only
+      // ends the jobs of the process that started them). A job this import
+      // started cannot reach that age within the wait; this guards against
+      // an old job handed back, as a repeated request might be given. Its age is measured
+      // on the daemon's clock (the answer's Date header), never against this
+      // machine's, which may be set differently.
+      const startedAt = isRecord(job) && typeof job.startedAt === 'string' ? Date.parse(job.startedAt) : NaN;
+      const daemonNow = Date.parse(String(isRecord(res.headers) ? res.headers.date ?? '' : ''));
+      if (!Number.isNaN(startedAt) && !Number.isNaN(daemonNow) && daemonNow - startedAt > DEFAULT_STALE_JOB_THRESHOLD_MS) {
+        throw unfinished(
+          `The import job has been "${lastStatus}" since ${new Date(startedAt).toISOString()}, longer than the daemon's ` +
+            `${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)}-minute threshold for a stale job; it was probably lost when the daemon restarted`
+        );
+      }
+
+      await pause(IMPORT_JOB_POLL_MS);
+    }
+
+    throw unfinished(
+      `The import did not finish within ${Math.round(IMPORT_JOB_WAIT_MS / 60000)} minutes (last status: ${lastStatus}; ` +
+        `a job still "${lastStatus}" ${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)} minutes after it began was probably lost with a daemon restart)`
+    );
+  }
+}
+
+/** How long a 429 or 503 asked the client to wait (`Retry-After`, in seconds or as a date), capped at a minute. */
+function retryAfterMs(err: unknown): number | undefined {
+  if (!axios.isAxiosError(err)) return undefined;
+  const header = err.response?.headers?.['retry-after'];
+  if (typeof header !== 'string' && typeof header !== 'number') return undefined;
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(String(header)) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 60_000) : undefined;
+}
+
+/** A failed request, said briefly: its status, or what went wrong on the way. */
+function describeRequestFailure(err: unknown): string {
+  if (axios.isAxiosError(err)) {
+    if (err.response) return `the daemon answered ${err.response.status}`;
+    return err.code ? `${err.code}: ${err.message}` : err.message;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** How long the import request itself may take: the daemon validates the whole document before it answers. */
+const IMPORT_REQUEST_TIMEOUT_MS = 120_000;
+/** How often an import job is polled, and for how long in all. */
+const IMPORT_JOB_POLL_MS = 2000;
+const IMPORT_JOB_WAIT_MS = 10 * 60 * 1000;
+
+/**
+ * The daemon's import result as the CLI reports it, or the refusal it was.
+ *
+ * A result that did not succeed (`success: false`) is an error with the
+ * daemon's reasons, never a success that imported nothing; and the graph id
+ * is the daemon's, never a stand-in.
+ */
+function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename'): ImportResultDto {
+  if (!isRecord(body)) {
+    throw new CLIError('The daemon answered the import without a result', ExitCode.GENERAL_ERROR);
+  }
+  const errors = Array.isArray(body.errors) ? body.errors : [];
+  if (body.success === false || errors.length > 0) {
+    if (errors.length === 0) throw new ValidationErrorCLI('Import refused by the daemon', body);
+    // Worded as the direct engine words the same refusal.
+    throw importRefusal(
+      errors.map((entry) =>
+        isRecord(entry)
+          ? { path: readString(entry.path), message: readString(entry.message), code: readString(entry.code) }
+          : { path: '', message: String(entry) }
+      )
+    );
+  }
+  const graphId = readString(body.graphId);
+  if (!graphId) {
+    throw new CLIError('The daemon reported the import without naming the graph it wrote', ExitCode.GENERAL_ERROR, 'CLI_ERROR', body);
+  }
+  const imported = isRecord(body.imported) ? body.imported : {};
+  const skipped = isRecord(body.skipped) ? body.skipped : {};
+  const skippedEvents = readNumber(skipped.events, 0);
+  const skippedArcs = readNumber(skipped.arcs, 0);
+  const skippedLinks = readNumber(skipped.relationships, 0);
+  return {
+    graphId,
+    imported: {
+      events: readNumber(imported.events, 0),
+      arcs: readNumber(imported.arcs, 0),
+      relationships: readNumber(imported.relationships, 0),
+    },
+    skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks },
+    // The daemon's result counts what it skipped, not what it overwrote or
+    // renamed: under `skip` this is every conflict, as in direct mode; under
+    // `overwrite` and `rename` it is 0 (ImportResultDto.conflicts says so).
+    conflicts: skippedEvents + skippedArcs + skippedLinks,
+    strategy,
+    // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
+    ...(Array.isArray(body.warnings) && body.warnings.length > 0
+      ? { warnings: body.warnings.map((warning) => (isRecord(warning) ? readString(warning.message) : String(warning))) }
+      : {}),
+  };
 }

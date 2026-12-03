@@ -273,7 +273,7 @@ describe('DirectEngine Ingestion', () => {
     // has nothing to offer and the command says so.
     await expect(
       engine.ingestText(undefined, text, { mode: 'llm', dryRun: true })
-    ).rejects.toThrow(/LLM extraction produced nothing/);
+    ).rejects.toThrow(/LLM extraction is not available: no provider is configured/);
   });
 
   it('reads the text both ways in hybrid mode', async () => {

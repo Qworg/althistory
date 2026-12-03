@@ -163,6 +163,12 @@ export interface ImportResultDto {
     arcs: number;
     relationships: number;
   };
+  /**
+   * Entities whose id the target graph already held. In direct mode every one
+   * is counted, whatever the strategy. In remote mode the daemon reports only
+   * what it skipped, so this is exact under `skip` and 0 under `overwrite` and
+   * `rename`, whose collisions the daemon does not count.
+   */
   conflicts: number;
   strategy: 'skip' | 'overwrite' | 'rename';
   /** What the import did that the caller may not expect (a document's calendars the graph does not keep). */
@@ -255,6 +261,13 @@ export interface IngestResultDto {
    * asked for). Absent when every row was kept.
    */
   droppedRows?: DroppedRows;
+  /**
+   * Why the language model's answer was not used, or not all of it (a refused
+   * request, an answer cut off at the token limit): the extraction kept the
+   * pattern reading, or the model's events without its links. Absent when the
+   * model answered or none was configured.
+   */
+  llmError?: string;
 }
 
 /**
@@ -341,6 +354,13 @@ export interface GenerationResultDto {
    * rewrite. Absent for a simulation, which is a pressure model, not prose.
    */
   source?: 'model' | 'template';
+  /**
+   * Why a configured model's answer was not used, when `source` is
+   * `template` although a model was asked: the request failed (a retired
+   * model, a refused key, a rate limit past the retries), the answer was cut
+   * off at the token limit, or it held too few usable events.
+   */
+  modelError?: string;
   eventCount: number;
   arcCount: number;
   relationshipCount: number;
