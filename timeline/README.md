@@ -194,7 +194,15 @@ data/
   older snapshot can never land after a newer one. A save that fails (a full
   disk) fails the write with a `500`, but the change stays in memory, where
   reads see it and the next successful save writes it; to drop it, restart
-  the app before another write.
+  the app before another write. A batch's save comes after its version is
+  recorded, so a batch answered `500` this way is in the version history (see
+  `docs/api-integration.md` before sending it again).
+- **The live store can be ahead of its head.** A write lands in the live store,
+  is saved, and then is versioned: a process killed between the two leaves a
+  change the live store holds and no version does. Startup does not undo it
+  (the store records the head it held before, which is still the head), so
+  the change stays in the graph unversioned until a later edit of that entity
+  versions it; a rollback or a branch does not include it.
 - **Every file is replaced atomically**: written whole to a temporary file,
   flushed to the disk (`fsync`), then renamed over the old one. A crash
   mid-save leaves the previous complete file, never a torn one. The version
@@ -207,18 +215,29 @@ data/
   snapshot it is for). At startup a live store that is behind its head (the
   process was killed between a write's two saves, or mid-rebuild after a
   rollback, branch or merge) is first copied to
-  `backups/<graphId>_before-repair_<time>.json` (never pruned) and then rebuilt
-  from the head. A file from an older release, which has no record, may hold
-  what no version does: every event, arc and link in it that the head lacks
-  is committed as a new version first (the head wins where both hold an id;
-  something deleted in a version but still in the file comes back, and the
-  log lists the ids). It is then rebuilt if it was last saved before the
-  head's latest version, and otherwise kept. A graph with no version at all
-  has its live store committed as its first version. Rebuilding skips an
-  event or arc whose id the other kind already took (the log names it), and
-  reports, rather than drops silently, an object the version store cannot
-  read. The CLI's direct engine with `ALTHISTORY_ALLOW_DIRECT=1` does not run
-  the repair: the app beside it does.
+  `backups/<graphId>_before-repair_<time>.json` (with a `repair` note of what
+  was found; the newest three of each graph are kept), marked as rebuilding
+  (so a rebuild that fails is done again at the next start) and rebuilt from
+  the head.
+  A file from an older release, which has no record, may hold what no
+  version does. Every event, arc and link in it that **no version of the
+  graph ever held** is committed as a new version first. One that a version
+  held but the head does not was deleted: it is not brought back, and a file
+  that still holds one is rebuilt (the copy's note lists the ids). Otherwise
+  the file is rebuilt if it was last saved before the head's latest version
+  (more than two seconds before, as a file's time is coarser than a
+  version's), and kept if not. Until a repair settles such a file it stays
+  "unknown": a commit never marks it current, and a write to it keeps the
+  time the older release last saved it, so a store whose repair failed is
+  repaired at the next start. A graph with no version at all has its live
+  store committed as its first version. Rebuilding skips an event or arc
+  whose id the other kind already took (the log names it), and reports,
+  rather than drops silently, an object the version store cannot read.
+  One process repairs a data directory at a time: the app (before it listens)
+  and the CLI's direct engine take `<data>/.live-store-repair.lock` (its pid
+  and start time; taken over when that process is gone or after ten minutes).
+  The app waits for it; the direct engine, meeting an app that is starting,
+  stops with a message and writes nothing.
 - **Backups** are taken from a fresh save of the live store, are named after
   the graph (`<graphId>_backup_<time>.json`), and are not repeated for a graph
   that has not changed; the last 10 of each graph are kept (found by their names

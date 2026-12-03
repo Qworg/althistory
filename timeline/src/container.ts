@@ -34,7 +34,7 @@ import { ChangeFeedService, replacedSummary } from '@/services/ChangeFeedService
 import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
-import { repairLiveStores } from '@/services/liveStoreRepair';
+import { acquireRepairLock, repairLiveStores, type LiveOnlyPlan } from '@/services/liveStoreRepair';
 
 /**
  * Minimal shape for a component that may expose an async `initialize()`.
@@ -742,11 +742,13 @@ export class Container implements ServiceContainer {
    * Initialize all services and perform health checks
    */
   /**
-   * `repairLiveStores: false` skips the startup repair of the live stores: for
-   * a second process on the same files (the CLI's direct engine beside an app),
-   * which must not rebuild a store the app holds.
+   * In local mode the live stores are repaired under a lock on the data
+   * directory (see `acquireRepairLock`). `whenRepairLocked`: what to do when
+   * another process holds it -- `wait` for it (the app), or `fail` with
+   * `RepairLockHeldError` (the CLI's direct engine, which then writes
+   * nothing).
    */
-  async initialize({ repairLiveStores = true }: { repairLiveStores?: boolean } = {}): Promise<void> {
+  async initialize({ whenRepairLocked = 'wait' }: { whenRepairLocked?: 'wait' | 'fail' } = {}): Promise<void> {
     console.log('🔧 Initializing service container...');
 
     try {
@@ -798,8 +800,13 @@ export class Container implements ServiceContainer {
       // A live store a killed process left behind its version head is rebuilt
       // from the head before anything reads or writes it (#56). After the copy
       // sweep, so a copy it removed is not rebuilt; before the jobs start.
-      if (this.config.localExecution.enabled && repairLiveStores) {
-        await this.repairLiveStores();
+      if (this.config.localExecution.enabled) {
+        const release = await acquireRepairLock(this.config.localExecution.dataDirectory, { wait: whenRepairLocked === 'wait' });
+        try {
+          await this.repairLiveStores();
+        } finally {
+          await release();
+        }
       }
       await this.jobService.initialize();
       this.jobService.start();
@@ -867,7 +874,7 @@ export class Container implements ServiceContainer {
       latestVersion: (graphId) => this.graphRepository.getLatestVersion(graphId),
       liveStoreFile: (graphId) => this.graphContextStore.getFilePath(graphId),
       backupDirectory: path.join(this.config.localExecution.dataDirectory, 'backups'),
-      versionLiveOnly: (graphId) => this.versionLiveOnly(graphId),
+      planLiveOnly: (graphId) => this.planLiveOnly(graphId),
       materialize: (graphId) => this.liveStoreSyncService.materialize(graphId, 'sync'),
       withStore: (graphId, use) => this.graphContextStore.withStore(graphId, use),
     });
@@ -879,46 +886,64 @@ export class Container implements ServiceContainer {
   }
 
   /**
-   * Commit, as one version, every event, arc and link of a graph's live store
-   * that its version head does not hold (startup repair, #56); the ids.
+   * Compare a graph's live store with every version the graph has had
+   * (startup repair of a store from before the record, #56): what no version
+   * ever held, to be committed as one version, and what a version held but the
+   * head does not, which was deleted. Reads the whole history once, packs
+   * included: a one-time cost per store from an older release.
    */
-  private async versionLiveOnly(graphId: string): Promise<string[]> {
+  private async planLiveOnly(graphId: string): Promise<LiveOnlyPlan> {
     const { eventRepository, arcRepository, causalService } = await this.graphScopedRepositories(graphId);
-    const [events, arcs, links, headEvents, headArcs, headLinks] = await Promise.all([
+    const [events, arcs, links, headEvents, headArcs, headLinks, history] = await Promise.all([
       eventRepository.findAll(),
       arcRepository.findAll(),
       causalService.getAllRelationships(),
       this.graphRepository.getHeadIds(graphId, 'event'),
       this.graphRepository.getHeadIds(graphId, 'arc'),
       this.graphRepository.getHeadIds(graphId, 'relationship'),
+      this.graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0),
     ]);
-    const inHead = { events: new Set(headEvents), arcs: new Set(headArcs), links: new Set(headLinks) };
-    const newEvents = events.filter((event) => !inHead.events.has(event.id));
-    const newArcs = arcs.filter((arc) => !inHead.arcs.has(arc.id));
-    const newLinks = (links as StoredCausalRelationship[]).filter((link) => !inHead.links.has(link.id));
-    if (newEvents.length + newArcs.length + newLinks.length === 0) return [];
-
-    const pairs = new Map<string, { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }>();
-    for (const link of newLinks) {
-      const key = `${link.cause_event_id}\u0000${link.effect_event_id}`;
-      const pair = pairs.get(key) ?? { cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id, live: [] };
-      pair.live.push(link);
-      pairs.set(key, pair);
+    const ever = { event: new Set(headEvents), arc: new Set(headArcs), relationship: new Set(headLinks) };
+    for (const version of history.versions) {
+      for (const change of [...version.changes.added, ...version.changes.modified, ...version.changes.deleted]) {
+        if (change.type === 'event' || change.type === 'arc' || change.type === 'relationship') ever[change.type].add(change.id);
+      }
     }
-    const parentOf = (arc: { metadata?: Record<string, unknown> }): string | null =>
-      typeof arc.metadata?.parentArcId === 'string' ? arc.metadata.parentArcId : null;
-    await this.graphWriteVersioningService.recordBatch(
-      graphId,
-      {
-        events: new Map(newEvents.map((event) => [event.id, event])),
-        arcs: new Map(newArcs.map((arc) => [arc.id, arc])),
-        links: [...pairs.values()],
-        parents: new Map(newArcs.map((arc) => [arc.id, parentOf(arc)] as const)),
-      },
-      [],
-      { announceIfNotVersioned: false, summary: 'Kept what the live store held at startup' }
-    );
-    return [...newEvents.map((event) => event.id), ...newArcs.map((arc) => arc.id), ...newLinks.map((link) => link.id)];
+    const inHead = { event: new Set(headEvents), arc: new Set(headArcs), relationship: new Set(headLinks) };
+    const newEvents = events.filter((event) => !ever.event.has(event.id));
+    const newArcs = arcs.filter((arc) => !ever.arc.has(arc.id));
+    const newLinks = (links as StoredCausalRelationship[]).filter((link) => !ever.relationship.has(link.id));
+    const deletedInHistory = [
+      ...events.filter((event) => ever.event.has(event.id) && !inHead.event.has(event.id)).map((event) => event.id),
+      ...arcs.filter((arc) => ever.arc.has(arc.id) && !inHead.arc.has(arc.id)).map((arc) => arc.id),
+      ...(links as StoredCausalRelationship[]).filter((link) => ever.relationship.has(link.id) && !inHead.relationship.has(link.id)).map((link) => link.id),
+    ];
+    const unversioned = [...newEvents.map((event) => event.id), ...newArcs.map((arc) => arc.id), ...newLinks.map((link) => link.id)];
+
+    const commit = async (): Promise<void> => {
+      if (unversioned.length === 0) return;
+      const pairs = new Map<string, { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }>();
+      for (const link of newLinks) {
+        const key = `${link.cause_event_id}\u0000${link.effect_event_id}`;
+        const pair = pairs.get(key) ?? { cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id, live: [] };
+        pair.live.push(link);
+        pairs.set(key, pair);
+      }
+      const parentOf = (arc: { metadata?: Record<string, unknown> }): string | null =>
+        typeof arc.metadata?.parentArcId === 'string' ? arc.metadata.parentArcId : null;
+      await this.graphWriteVersioningService.recordBatch(
+        graphId,
+        {
+          events: new Map(newEvents.map((event) => [event.id, event])),
+          arcs: new Map(newArcs.map((arc) => [arc.id, arc])),
+          links: [...pairs.values()],
+          parents: new Map(newArcs.map((arc) => [arc.id, parentOf(arc)] as const)),
+        },
+        [],
+        { announceIfNotVersioned: false, summary: 'Kept what the live store held at startup' }
+      );
+    };
+    return { unversioned, deletedInHistory, commit };
   }
 
   /**

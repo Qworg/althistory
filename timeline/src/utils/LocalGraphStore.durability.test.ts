@@ -189,18 +189,32 @@ describe('LocalGraphStore durability', () => {
       expect(store.getSyncedVersion()).toBe(0);
     });
 
-    it('is unknown for a file written before it was recorded, and the next commit is taken as current', async () => {
+    it('is unknown for a file written before it was recorded, and a commit leaves it unknown (review 2)', async () => {
       fs.writeFileSync(dataFile, JSON.stringify({ nodes: {}, relationships: {}, nodesByLabel: {}, relationshipsByType: {}, backups: [] }));
+      const longAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      fs.utimesSync(dataFile, longAgo, longAgo);
       const legacy = new LocalGraphStore({ dataFile });
       await legacy.load();
       expect(legacy.getSyncedVersion()).toBeUndefined();
-      expect((await readSyncedVersion(dataFile)).syncedVersion).toBeUndefined();
-      // The write that version 0 records is in the store (review 1: never left unknown, which
-      // let the next start rebuild the store from that version alone).
+      // The store may lack versions before this one: only the startup repair settles it.
       await legacy.recordCommitted(null, 0);
-      expect(legacy.getSyncedVersion()).toBe(0);
-      expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(0);
+      expect(legacy.getSyncedVersion()).toBeUndefined();
+      // A write saves the file, which still reads as saved when the older release last saved it.
+      await legacy.createNode(['Event'], { id: 'e1', description: 'written meanwhile' });
+      const read = await readSyncedVersion(dataFile);
+      expect(read.syncedVersion).toBeUndefined();
+      expect(Math.abs(read.mtimeMs - longAgo.getTime())).toBeLessThan(1000);
+      const reloaded = new LocalGraphStore({ dataFile });
+      await reloaded.load();
+      await reloaded.createNode(['Event'], { id: 'e2', description: 'and after a restart' });
+      expect(Math.abs((await readSyncedVersion(dataFile)).mtimeMs - longAgo.getTime())).toBeLessThan(1000);
+      // Once the repair records a version, the old time is dropped.
+      reloaded.setSyncedVersion(3);
+      await reloaded.flush();
+      expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(3);
+      expect(JSON.parse(fs.readFileSync(dataFile, 'utf8'))).not.toHaveProperty('legacySavedAt');
       await legacy.shutdown();
+      await reloaded.shutdown();
     });
 
     it('is recorded after a commit without saving the whole store again (review 1)', async () => {

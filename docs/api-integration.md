@@ -326,6 +326,16 @@ as a step that throws does.
   answers `207` with `success: false` (before, a step that did not apply left it a
   `200`).
 
+**A batch answered `500` may have landed.** In local mode a batch (and a
+transaction) records its version, and then saves the graph's live store once
+before it answers. If that save fails (a full disk, say), the answer is a `500`
+although the entities are in the graph and in its version history (the next
+successful save, or the next start, puts them in the live store too). Do not
+send a batch of creates again because it failed with a `500`: read the graph
+first (`GET /api/events`, say) and send only what is missing, or give the
+entities ids of your own, so a repeat is refused as a duplicate instead of
+making them twice. There are no idempotency keys for batches.
+
 **The arc steps of a batch land or fail together.** If any arc step fails when it
 is carried out (a create the store refuses, say), every arc write the batch made
 is put back, whether `atomic` is set or not, and every arc step that had

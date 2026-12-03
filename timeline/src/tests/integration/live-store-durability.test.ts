@@ -18,6 +18,7 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
+import { REPAIR_LOCK_FILE, RepairLockHeldError } from '@/services/liveStoreRepair';
 
 describe('live store durability', () => {
   let app: Express;
@@ -25,10 +26,11 @@ describe('live store durability', () => {
   let testDataDir: string;
   let key: string;
 
-  async function boot(): Promise<void> {
+  async function boot(patch?: (container: Container) => void, options?: Parameters<Container['initialize']>[0]): Promise<void> {
     const config = loadConfig();
     container = initializeContainer(initializeDatabaseManager(config.database), config);
-    await container.initialize();
+    patch?.(container);
+    await container.initialize(options);
     app = express();
     app.use(express.json());
     app.use(injectContainer);
@@ -162,6 +164,63 @@ describe('live store durability', () => {
     const backupsOf = async (graphId: string): Promise<string[]> =>
       (await fs.readdir(path.join(testDataDir, 'backups')).catch(() => [] as string[])).filter((name) => name.startsWith(`${graphId}_before-repair_`));
 
+    /**
+     * A store an older release left: saved after A and B were made, and
+     * before B was deleted and C made (both versioned), then killed.
+     */
+    async function legacyCrash(name: string): Promise<string> {
+      const graphId = await newGraph(name);
+      await postEvent(graphId, { id: `${graphId}-a`, description: 'A' }).expect(201);
+      await postEvent(graphId, { id: `${graphId}-b`, description: 'B' }).expect(201);
+      const snapshot = JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')) as Record<string, unknown>;
+      await asKey(request(app).delete(`/api/events/${graphId}-b`), graphId).expect((response) => expect(response.status).toBeLessThan(300));
+      await postEvent(graphId, { id: `${graphId}-c`, description: 'C' }).expect(201);
+      kill();
+      delete snapshot.syncedVersion;
+      delete snapshot.saveId;
+      await fs.writeFile(liveFile(graphId), JSON.stringify(snapshot, null, 2));
+      const longAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      await fs.utimes(liveFile(graphId), longAgo, longAgo);
+      return graphId;
+    }
+    const failingRebuildOf = (graphId: string) => (booted: Container) => {
+      const sync = booted.liveStoreSyncService;
+      const materialize = sync.materialize.bind(sync);
+      sync.materialize = (async (id: string, ...rest: unknown[]) => {
+        if (id === graphId) throw new Error('simulated: the rebuild failed');
+        return (materialize as (...args: unknown[]) => Promise<unknown>)(id, ...rest);
+      }) as typeof sync.materialize;
+    };
+
+    it('does not bring back what a version deleted in a store from before the record (review 2)', async () => {
+      const graphId = await legacyCrash('Legacy, deleted since');
+      await boot();
+      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
+    });
+
+    it('repairs a store from before the record again after its rebuild failed, a write meanwhile included (review 2)', async () => {
+      const graphId = await legacyCrash('Legacy, rebuild failed');
+      await boot(failingRebuildOf(graphId));
+      // A write while the store is still stale (its repair failed): it neither makes the store look current nor is lost.
+      await postEvent(graphId, { id: `${graphId}-d`, description: 'D' }).expect(201);
+      kill();
+      await boot();
+      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-a`, `${graphId}-c`, `${graphId}-d`]);
+    });
+
+    it('lets a direct engine write nothing while another process repairs the data directory (review 2)', async () => {
+      const lock = path.join(testDataDir, REPAIR_LOCK_FILE);
+      kill();
+      // Held by a live process other than this one (the parent stands in for an app starting up).
+      await fs.writeFile(lock, JSON.stringify({ pid: process.ppid, startedAt: new Date().toISOString() }));
+      try {
+        await expect(boot(undefined, { whenRepairLocked: 'fail' })).rejects.toBeInstanceOf(RepairLockHeldError);
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+      await boot();
+    });
+
     it('makes a store from before the record, of a graph with no version, its first version (review 1)', async () => {
       const graphId = await newGraph('Legacy, no version');
       expect(await container.graphRepository.getLatestVersion(graphId)).toBeNull();
@@ -206,7 +265,10 @@ describe('live store durability', () => {
       await boot();
       const copies = await backupsOf(graphId);
       expect(copies).toHaveLength(1);
-      expect(await fs.readFile(path.join(testDataDir, 'backups', copies[0]), 'utf8')).toBe(snapshot);
+      // The store as it was, with a note of what the repair found.
+      const { repair, ...copy } = JSON.parse(await fs.readFile(path.join(testDataDir, 'backups', copies[0]), 'utf8')) as Record<string, unknown>;
+      expect(copy).toEqual(JSON.parse(snapshot));
+      expect(repair).toMatchObject({ reason: expect.any(String), headVersion: 1 });
     });
 
     it('leaves a current store alone', async () => {

@@ -1365,6 +1365,13 @@ export class LocalGraphStore {
   private backedUpGeneration = -1;
   /** See `SyncedVersion`. A store with no file yet holds a graph with no versions. */
   private syncedVersion: SyncedVersion = null;
+  /**
+   * For a file from before the record (`syncedVersion` unknown): when it was
+   * last saved by a process that recorded nothing. Kept in the file until the
+   * startup repair settles the store, so a write made meanwhile (by a process
+   * that did not repair it) cannot make a stale file look new to that repair.
+   */
+  private legacySavedAt: number | undefined;
   /** The id of the snapshot the file holds (written with it), for the synced-version sidecar. */
   private lastSaveId: string | undefined;
   /**
@@ -1769,6 +1776,7 @@ export class LocalGraphStore {
     return {
       ...(this.syncedVersion !== undefined ? { syncedVersion: this.syncedVersion } : {}),
       ...(saveId !== undefined ? { saveId } : {}),
+      ...(this.syncedVersion === undefined && this.legacySavedAt !== undefined ? { legacySavedAt: this.legacySavedAt } : {}),
       nodes: Object.fromEntries(this.graphData.nodes),
       relationships: Object.fromEntries(this.graphData.relationships),
       nodesByLabel: Object.fromEntries(
@@ -1793,6 +1801,7 @@ export class LocalGraphStore {
   setSyncedVersion(version: number | null): void {
     if (this.syncedVersion === version) return;
     this.syncedVersion = version;
+    this.legacySavedAt = undefined;
     this.generation += 1;
   }
 
@@ -1805,9 +1814,10 @@ export class LocalGraphStore {
    * Whether it advanced.
    */
   advanceSyncedVersion(parentVersion: number | null, version: number): boolean {
-    // Unknown (a file from before the record that startup did not settle) is
-    // taken as current: the write this version records is in the store.
-    if (this.syncedVersion !== undefined && this.syncedVersion !== parentVersion) return false;
+    // Unknown (a file from before the record that no startup repair has
+    // settled yet) stays unknown: the store may be missing versions before
+    // this one, and taking it for current would keep it from being rebuilt.
+    if (this.syncedVersion === undefined || this.syncedVersion !== parentVersion) return false;
     this.setSyncedVersion(version);
     return true;
   }
@@ -1877,6 +1887,12 @@ export class LocalGraphStore {
       this.graphData.backups = parsed.backups || [];
       // A file from before stores recorded it holds a version nobody knows.
       this.syncedVersion = parseSyncedVersion(parsed.syncedVersion);
+      if (this.syncedVersion === undefined) {
+        this.legacySavedAt =
+          typeof parsed.legacySavedAt === 'number' && Number.isFinite(parsed.legacySavedAt)
+            ? parsed.legacySavedAt
+            : (await fs.stat(this.dataFile)).mtimeMs;
+      }
       this.lastSaveId = typeof parsed.saveId === 'string' ? parsed.saveId : undefined;
       const sidecar = await readSidecar(this.dataFile);
       if (sidecar && this.lastSaveId !== undefined && sidecar.saveId === this.lastSaveId) {
@@ -2084,8 +2100,9 @@ async function readSidecar(dataFile: string): Promise<{ saveId: string; syncedVe
  * The `syncedVersion` a live-store file holds, and when the file was last
  * written, read without loading the store: the number and the snapshot's
  * `saveId` are the first fields of the file (see `toSerializable`), and the
- * sidecar's number wins when it names that snapshot. `exists: false` when
- * there is no file.
+ * sidecar's number wins when it names that snapshot. For a file from before
+ * the record, `mtimeMs` is its `legacySavedAt` when it has one (see
+ * `LocalGraphStore`). `exists: false` when there is no file.
  */
 export async function readSyncedVersion(dataFile: string): Promise<{ exists: boolean; syncedVersion: SyncedVersion; mtimeMs: number }> {
   let handle: fs.FileHandle;
@@ -2103,9 +2120,12 @@ export async function readSyncedVersion(dataFile: string): Promise<{ exists: boo
     const head = Buffer.alloc(256);
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
     const text = head.subarray(0, bytesRead).toString('utf8');
-    const match = /^\{\s*(?:"syncedVersion":\s*(null|-?\d+)\s*(?:,|(?=\})))?\s*(?:"saveId":\s*"([^"\\]*)")?/.exec(text);
+    const match =
+      /^\{\s*(?:"syncedVersion":\s*(null|-?\d+)\s*(?:,|(?=\})))?\s*(?:"saveId":\s*"([^"\\]*)"\s*(?:,|(?=\})))?\s*(?:"legacySavedAt":\s*(\d+(?:\.\d+)?))?/.exec(text);
     syncedVersion = match?.[1] !== undefined ? parseSyncedVersion(JSON.parse(match[1])) : undefined;
     saveId = match?.[2];
+    // A file from before the record is judged by when it was saved by a process that recorded nothing.
+    if (syncedVersion === undefined && match?.[3] !== undefined) mtimeMs = Number(match[3]);
   } finally {
     await handle.close();
   }

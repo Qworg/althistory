@@ -56,6 +56,8 @@ import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecis
 import type { IGraph } from '@/models/Graph';
 import { validateCausalRelationshipFields } from '@/services/CausalService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
+import { RepairLockHeldError } from '@/services/liveStoreRepair';
+import { CLIError, ExitCode } from '../utils/exitCodes';
 
 export interface DirectEngineOptions {
   /**
@@ -121,10 +123,18 @@ export class DirectEngine implements IEngine {
           const config = loadConfig();
           const databaseManager = await initializeDatabaseManager(config.database);
           const container = initializeContainer(databaseManager, config);
-          // With ALTHISTORY_ALLOW_DIRECT an app may be running beside this
-          // process: the startup repair of the live stores is the app's to do,
-          // not a second writer's.
-          await container.initialize({ repairLiveStores: process.env.ALTHISTORY_ALLOW_DIRECT !== '1' });
+          // The live stores are repaired under a lock on the data directory.
+          // An app starting on it repairs them before it listens, so a CLI
+          // that found no app may meet that repair: it then writes nothing,
+          // rather than writing to stores being rebuilt under it.
+          try {
+            await container.initialize({ whenRepairLocked: 'fail' });
+          } catch (error) {
+            if (error instanceof RepairLockHeldError) {
+              throw new CLIError(error.message, ExitCode.GENERAL_ERROR, 'REPAIR_IN_PROGRESS');
+            }
+            throw error;
+          }
           return container;
         }
       })();
