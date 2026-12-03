@@ -52,9 +52,10 @@ services:
   # Runs ONLY the suites the default test run excludes because they need real
   # Neo4j/Redis, inside the production build's toolchain image.
   cloud-tests:
-    # One tag for every run's project, so per-run projects do not each leave
-    # an image behind.
-    image: althistory-cloud-tests:local
+    # scripts/run-cloud-tests.sh tags the image per run (the project's name)
+    # and removes it afterwards: with one shared tag, two runs from different
+    # checkouts could each run the code the other had just built.
+    image: ${CLOUD_TESTS_IMAGE:-althistory-cloud-tests:local}
     build:
       context: .
       target: build

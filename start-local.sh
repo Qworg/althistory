@@ -267,6 +267,8 @@ if [ "$ENABLE_TAILSCALE" = true ]; then
     echo -e "  ${YELLOW}The UI carries no API key in this mode${NC}: each browser asks for one."
     echo -e "    On your own devices, paste the admin key (above). For anyone else, create a"
     echo -e "    narrower key with it (docs/api-integration.md) -- the admin key manages keys."
+    echo -e "  ${YELLOW}This is Vite's development server${NC}: for a tailnet whose devices you trust."
+    echo -e "    To share the app further, deploy it (docs/production-deployment.md)."
     echo ""
 else
     echo -e "  ${YELLOW}Tip:${NC} Run ${BLUE}./start-local.sh --tailscale${NC} (or ${BLUE}npm run dev:tailscale${NC}) for Tailscale access."

@@ -61,6 +61,8 @@ export interface CloudTarget {
  *  - the repository suites (`EventRepository.test.ts` and its siblings):
  *    NEO4J_TEST_*, else localhost and the `test` database;
  *  - `utils/test-utils.ts`: NEO4J_TEST_*, else NEO4J_*, else the same defaults;
+ *  - `GraphCopyService.test.ts`: NEO4J_* (not the TEST ones), else localhost,
+ *    and always the `neo4j` database, whatever NEO4J_DATABASE says;
  *  - the code under test (`getDatabaseManager()`): the application's own
  *    configuration, passed in as `app` (from `loadConfig()`, after the .env
  *    files are read).
@@ -78,6 +80,12 @@ export function cloudTargets(env: NodeJS.ProcessEnv, app: CloudTarget): CloudTar
       username: env.NEO4J_TEST_USERNAME || env.NEO4J_USERNAME || 'neo4j',
       password: env.NEO4J_TEST_PASSWORD || env.NEO4J_PASSWORD || 'password',
       database: env.NEO4J_TEST_DATABASE || env.NEO4J_DATABASE || 'test',
+    },
+    {
+      uri: env.NEO4J_URI || 'bolt://localhost:7687',
+      username: env.NEO4J_USERNAME || 'neo4j',
+      password: env.NEO4J_PASSWORD || 'password',
+      database: 'neo4j',
     },
     app,
   ];

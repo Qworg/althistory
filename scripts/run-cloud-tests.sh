@@ -32,6 +32,10 @@ fi
 # COMPOSE_PROJECT_NAME in the production `.env` would otherwise beat the
 # file's own `name:`, and the empty env file keeps that `.env` out altogether.
 PROJECT="althistory-test-$(date +%s)-$$"
+# The runner image is this run's too: under a shared tag, a run started from
+# another checkout meanwhile could rebuild it with its own code, and this run
+# would test that.
+export CLOUD_TESTS_IMAGE="althistory-cloud-tests:${PROJECT#althistory-test-}"
 compose() {
   docker compose --project-name "$PROJECT" --file docker-compose.test.yml --env-file /dev/null "$@"
 }
@@ -50,6 +54,9 @@ cleanup() {
   else
     compose down -v --remove-orphans
   fi
+  # scripts/run-cloud-tests-fast.sh runs from a stock Node image, so even a
+  # kept stack has no use for this one.
+  docker image rm "$CLOUD_TESTS_IMAGE" >/dev/null 2>&1 || true
   exit "$status"
 }
 trap cleanup EXIT

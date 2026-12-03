@@ -49,8 +49,16 @@ describe('cloudTargets', () => {
     expect(uris).toContain('bolt://app:7687|neo4j');
   });
 
+  it("guards the `neo4j` database GraphCopyService.test.ts hard-codes, on NEO4J_URI", () => {
+    // NEO4J_DATABASE unset: the other suites default to `test`, that one does not.
+    const env = { NEO4J_URI: 'bolt://prod:7687', NEO4J_TEST_URI: 'bolt://throwaway:7687' };
+    const uris = cloudTargets(env, app).map((t) => `${t.uri}|${t.database}`);
+    expect(uris).toContain('bolt://prod:7687|neo4j');
+    expect(cloudTargets({}, app).map((t) => `${t.uri}|${t.database}`)).toContain('bolt://localhost:7687|neo4j');
+  });
+
   it('keeps each distinct database once', () => {
-    const env = { NEO4J_TEST_URI: 'bolt://app:7687', NEO4J_TEST_DATABASE: 'neo4j' };
+    const env = { NEO4J_URI: 'bolt://app:7687', NEO4J_TEST_URI: 'bolt://app:7687', NEO4J_TEST_DATABASE: 'neo4j' };
     expect(cloudTargets(env, app)).toHaveLength(1);
   });
 });

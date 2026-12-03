@@ -80,6 +80,16 @@ others. Paste the admin key on your own devices; for anyone else, create a
 narrower key with it ([`docs/api-integration.md`](docs/api-integration.md)),
 since the admin key also manages keys.
 
+This is still Vite's **development** server, so use it on a tailnet whose
+devices you trust. It compiles and serves source on request and keeps a
+WebSocket open for hot reload; it has had file-read advisories of its own
+(this repository pins a Vite release with every known one fixed, so keep it
+current with `npm audit`). Its "open in editor" link answers only this machine,
+so it does nothing from another device. To share the app beyond your own
+devices, deploy the built bundle behind Caddy instead
+([`docs/production-deployment.md`](docs/production-deployment.md); its
+Tailscale overlay serves it on the tailnet with HTTPS).
+
 Or run the two packages by hand. The graph routes need a key in every mode, so
 give the backend an admin key and the frontend the same one:
 

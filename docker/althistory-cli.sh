@@ -22,8 +22,10 @@ if [ -z "${ADMIN_API_KEY:-}" ]; then
 fi
 
 # Paths the caller gives are relative to where they ran the command, not to
-# the directory the CLI runs from.
-ALTHISTORY_CWD="${ALTHISTORY_CWD:-$PWD}"
+# the directory the CLI runs from. Set on every run, as bin/althistory does: a
+# value left in the environment (docker compose exec -e, an image ENV) would be
+# stale.
+ALTHISTORY_CWD="$PWD"
 export ALTHISTORY_CWD
 
 cd /app/timeline
