@@ -383,6 +383,81 @@ describe('Keys Routes', () => {
     });
   });
 
+  describe('malformed key fields (#76)', () => {
+    const valid = { name: 'Shaped Key', permissions: ['read:events'] };
+
+    it.each([
+      ['allowedGraphs a number', { allowedGraphs: 42 }, /allowedGraphs/],
+      ['allowedGraphs a string other than *', { allowedGraphs: 'graph_1' }, /allowedGraphs/],
+      ['allowedGraphs an empty string', { allowedGraphs: '' }, /allowedGraphs/],
+      ['allowedGraphs null', { allowedGraphs: null }, /allowedGraphs/],
+      ['allowedGraphs an empty array', { allowedGraphs: [] }, /empty array/],
+      ['allowedGraphs holding a non-string', { allowedGraphs: ['g1', 7] }, /allowedGraphs/],
+      ['rateLimit a string', { rateLimit: 'lots' }, /rateLimit/],
+      ['a rateLimit field a string', { rateLimit: { requestsPerMinute: 'lots' } }, /requestsPerMinute/],
+      ['a rateLimit field zero', { rateLimit: { requestsPerMinute: 0 } }, /requestsPerMinute/],
+      ['a rateLimit field fractional', { rateLimit: { batchSizeLimit: 2.5 } }, /batchSizeLimit/],
+      ['an unknown rateLimit field', { rateLimit: { requestsPerWeek: 5 } }, /requestsPerWeek/],
+      ['permissions a string', { permissions: 'admin' }, /permission/],
+      ['permissions holding a non-string', { permissions: ['read:events', 3] }, /Invalid permissions/],
+      ['expiresAt a number', { expiresAt: 1767225600 }, /expiresAt/],
+    ])('refuses to create a key with %s', async (_label, fields, message) => {
+      const response = await request(app)
+        .post('/api/keys')
+        .set('X-API-Key', 'valid-admin-key')
+        .send({ ...valid, ...fields })
+        .expect(400);
+
+      expect(response.body.error.message).toMatch(message);
+      expect(mockAuthService.createApiKey).not.toHaveBeenCalled();
+    });
+
+    it('accepts well-formed fields', async () => {
+      await request(app)
+        .post('/api/keys')
+        .set('X-API-Key', 'valid-admin-key')
+        .send({ ...valid, allowedGraphs: ['g1', 'g2'], rateLimit: { requestsPerMinute: 2, batchSizeLimit: 10 } })
+        .expect(201);
+      await request(app)
+        .post('/api/keys')
+        .set('X-API-Key', 'valid-admin-key')
+        .send({ ...valid, allowedGraphs: '*', expiresAt: null })
+        .expect(201);
+
+      expect(mockAuthService.createApiKey).toHaveBeenCalledTimes(2);
+      expect(mockAuthService.createApiKey.mock.calls[1][0].expiresAt).toBeUndefined();
+    });
+
+    it.each([
+      ['permissions a string', { permissions: 'admin' }, /permission/],
+      ['permissions empty', { permissions: [] }, /permission/],
+      ['allowedGraphs a number', { allowedGraphs: 42 }, /allowedGraphs/],
+      ['allowedGraphs a string other than *', { allowedGraphs: 'graph_1' }, /allowedGraphs/],
+      ['a rateLimit field a string', { rateLimit: { requestsPerMinute: 'lots' } }, /requestsPerMinute/],
+      ['a blank name', { name: '  ' }, /name/],
+      ['isActive a string', { isActive: 'yes' }, /isActive/],
+    ])('refuses to update a key with %s', async (_label, fields, message) => {
+      const response = await request(app)
+        .put('/api/keys/test-key-id')
+        .set('X-API-Key', 'valid-admin-key')
+        .send(fields)
+        .expect(400);
+
+      expect(response.body.error.message).toMatch(message);
+      expect(mockAuthService.updateApiKey).not.toHaveBeenCalled();
+    });
+
+    it('passes only the fields a key has to the update', async () => {
+      await request(app)
+        .put('/api/keys/test-key-id')
+        .set('X-API-Key', 'valid-admin-key')
+        .send({ allowedGraphs: ['g1'], keyHash: 'chosen', id: 'other' })
+        .expect(200);
+
+      expect(mockAuthService.updateApiKey).toHaveBeenCalledWith('test-key-id', { allowedGraphs: ['g1'] });
+    });
+  });
+
   describe('GET /api/keys/:id', () => {
     it('should get key by ID', async () => {
       const response = await request(app)

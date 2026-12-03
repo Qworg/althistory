@@ -27,16 +27,18 @@
  * same order the already-authenticated groups use.
  */
 
-import type { RequestHandler, Router } from 'express';
+import type { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import {
   asRequestHandler,
   authenticate,
   authorize,
   authorizeGraphAccess,
+  extractApiKeyFromRequest,
   rateLimit,
   requireAuth,
   requireGraphId,
 } from '@/api/middleware';
+import { isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 import type { Permission } from '@/models/ApiKey';
 import { loadConfig } from '@/utils/config';
 
@@ -69,6 +71,57 @@ export function entityOperationAuth(): 'required' | 'optional' {
 }
 
 /**
+ * Refuse a request that presented a key the server did not accept.
+ *
+ * Used where keys are optional: a request with NO key is anonymous and goes
+ * on, but one that sends a key is held to it. Without this, a revoked key, a
+ * made-up one and a read-only one all got the anonymous caller's full access
+ * (#71) -- a key narrowed for an agent narrowed nothing.
+ */
+function refuseUnacceptedKey(req: Request, res: Response, next: NextFunction): void {
+  if (extractApiKeyFromRequest(req) !== undefined && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
+    res.status(401).json({
+      error: {
+        message: 'Invalid or expired API key',
+        timestamp: new Date().toISOString(),
+        path: req.path,
+        requestId: req.requestId || 'unknown',
+      },
+    });
+    return;
+  }
+  next();
+}
+
+/**
+ * Refuse an anonymous request that may come from a page on an untrusted origin
+ * (`isUntrustedBrowserRequest`), read or write. Where keys are optional the
+ * entity routes serve keyless requests, and a page on another site must not
+ * be able to make them through the developer's browser (#70).
+ */
+function refuseUntrustedAnonymous(req: Request, res: Response, next: NextFunction): void {
+  if (!req.apiKey && isUntrustedBrowserRequest(req)) {
+    refuseUntrustedOrigin(req, res);
+    return;
+  }
+  next();
+}
+
+/**
+ * Run `handler` only for a request that carries a verified key; an anonymous
+ * one (allowed only where keys are optional) skips it.
+ */
+function forKeyedRequests(handler: RequestHandler): RequestHandler {
+  return (req, res, next) => {
+    if (!req.apiKey) {
+      next();
+      return;
+    }
+    handler(req, res, next);
+  };
+}
+
+/**
  * Mount the authentication half of the guard on an entity router.
  *
  * `authenticate` reads the key (and is the only middleware that inspects it),
@@ -80,14 +133,24 @@ export function entityOperationAuth(): 'required' | 'optional' {
  * refused without a graph lookup: otherwise a 404-vs-401 difference would tell
  * an anonymous caller whether a given graph exists.
  *
- * In the local-execution default it mounts nothing, which is exactly the
- * behaviour those routes had before: anonymous access, and the OpenAPI document
- * says so. It does not mount `authenticate` alone, because that would start
- * rejecting a key it cannot verify (401/403 on a write) in a mode that never
- * asked anyone for one.
+ * Where keys are optional (the local-execution default) a request with no key
+ * is still served anonymously, as the OpenAPI document says. A request that
+ * PRESENTS a key is another matter: it is authenticated, refused with 401 if
+ * the key is unknown, revoked or expired, charged to the key's rate limit, and
+ * held to the key's permissions and graphs by {@link entityPermission} and
+ * {@link mountEntityGraphAccess}. A key never gets less checking for being
+ * sent where it was not required. And a keyless request that a page on an
+ * untrusted origin may have made through the developer's browser is refused
+ * (403 `UNTRUSTED_ORIGIN`).
  */
 export function mountEntityAccessGuard(router: Router): void {
   if (!entityRoutesRequireApiKey()) {
+    router.use(
+      asRequestHandler(authenticate),
+      refuseUnacceptedKey,
+      refuseUntrustedAnonymous,
+      asRequestHandler(rateLimit())
+    );
     return;
   }
 
@@ -101,8 +164,9 @@ export function mountEntityAccessGuard(router: Router): void {
 /**
  * The permission a single entity route requires, as route middleware.
  *
- * Returns nothing when the group does not require a key, so the route keeps its
- * previous behaviour; the OpenAPI marker says `optional` in that case.
+ * When the group does not require a key, an anonymous request is let through
+ * (the OpenAPI marker says `optional`), but a request with a key is held to
+ * the key's permissions exactly as when keys are required.
  *
  * Pass every permission the route needs: `authorize` requires ALL of them. A
  * route that reads two kinds of entity (a timeline reads events *and* arcs)
@@ -120,11 +184,8 @@ export function entityPermission(...permissions: Permission[]): RequestHandler[]
     );
   }
 
-  if (!entityRoutesRequireApiKey()) {
-    return [];
-  }
-
-  return [asRequestHandler(authorize(...permissions))];
+  const check = asRequestHandler(authorize(...permissions));
+  return [entityRoutesRequireApiKey() ? check : forKeyedRequests(check)];
 }
 
 /**
@@ -137,15 +198,10 @@ export function entityPermission(...permissions: Permission[]): RequestHandler[]
  * write graph B.
  *
  * Mounted *after* `resolveGraphContext`, because it reads the graph that
- * middleware resolved. In local execution nothing is mounted, matching the
- * rest of the guard.
+ * middleware resolved. Where keys are optional it applies to the requests
+ * that carry one, matching the rest of the guard.
  */
 export function mountEntityGraphAccess(router: Router): void {
-  if (!entityRoutesRequireApiKey()) {
-    return;
-  }
-
-  // `router.use()` with nothing to mount throws, so this is a mount helper
-  // rather than a spread: in local execution there is nothing to add.
-  router.use(asRequestHandler(authorizeGraphAccess((req) => requireGraphId(req))));
+  const check = asRequestHandler(authorizeGraphAccess((req) => requireGraphId(req)));
+  router.use(entityRoutesRequireApiKey() ? check : forKeyedRequests(check));
 }

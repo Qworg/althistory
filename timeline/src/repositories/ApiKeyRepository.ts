@@ -36,6 +36,41 @@ const KEY_PREFIX_LENGTH = 8;
 const KEY_RANDOM_BYTES = 32;
 
 /**
+ * How long a key that passed bcrypt is recognised without running it again.
+ *
+ * bcrypt at cost 12 takes ~150 ms of a libuv thread, and every request the UI
+ * makes carries its key, so verifying each one capped the whole API at a few
+ * authenticated requests a second (#72). A verified key is remembered by a
+ * SHA-256 of the raw key: keys are 32 random bytes, so a fast hash is as good
+ * as a slow one for recognising a value already proven. Revoking, deleting or
+ * changing a key forgets it at once, and every hit re-checks that the key is
+ * still active and unexpired. The TTL is renewed on each use; an entry whose
+ * TTL has run out is dropped when it is next looked up, or by the sweep each
+ * time a key is newly verified. There is at most one entry per key.
+ */
+export const VERIFIED_KEY_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * How often a key's `lastUsedAt` is written to disk. It is updated in memory
+ * on every use; the keys file used to be rewritten on every request as well.
+ */
+export const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
+
+/**
+ * How fit a key is to answer for its prefix when records share one: a usable
+ * key first, then a revoked or expired one. (A record that could not load is
+ * never a key here at all.)
+ */
+function prefixRank(apiKey: ApiKey): number {
+  return apiKey.isValid() ? 2 : 1;
+}
+
+/** The in-memory name of a raw key: never stored, never logged. */
+function fingerprintOf(rawKey: string): string {
+  return crypto.createHash('sha256').update(rawKey).digest('hex');
+}
+
+/**
  * Repository for persisting and managing API keys
  */
 export class ApiKeyRepository {
@@ -49,6 +84,21 @@ export class ApiKeyRepository {
   private initialized = false;
   /** The last queued write of the keys file; see {@link persistKeys}. */
   private persistQueue: Promise<void> = Promise.resolve();
+  /** Keys that passed bcrypt recently: fingerprint of the raw key -> key id and expiry. */
+  private verifiedKeys: Map<string, { id: string; expiresAt: number }> = new Map();
+  /** bcrypt checks running, by fingerprint of the raw key. */
+  private verifying: Map<string, Promise<ApiKey | null>> = new Map();
+  /** When each key's `lastUsedAt` was last written to disk. */
+  private lastUsedWrittenAt: Map<string, number> = new Map();
+  /**
+   * Stored records that could not be loaded as keys -- that would not have
+   * loaded before #76 either ({@link ApiKey.fromStorage}). They are inert: no
+   * lookup sees them (validation, listing, the admin-key check, the prefix
+   * index, usage, rate limits); they are only written back, value for value
+   * (the file is re-serialised: an integer past 2^53 is not kept exactly), so
+   * reading the file never deletes a record from it, and deleted by id.
+   */
+  private unloadableRecords: unknown[] = [];
 
   constructor(config: ApiKeyRepositoryConfig) {
     this.dataDir = config.dataDir;
@@ -95,7 +145,14 @@ export class ApiKeyRepository {
    */
   async create(request: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
     beginCommit();
-    const { rawKey, keyHash, keyPrefix } = await this.generateKey();
+    // A prefix names one key. 8 random characters rarely repeat, but when one
+    // does the key is drawn again rather than taking the lookup from another.
+    let generated = await this.generateKey();
+    for (let attempt = 1; this.prefixIndex.has(generated.keyPrefix); attempt++) {
+      if (attempt >= 5) throw new Error('Could not generate an API key with an unused prefix');
+      generated = await this.generateKey();
+    }
+    const { rawKey, keyHash, keyPrefix } = generated;
 
     const keyData: CreateApiKeyData = {
       name: request.name,
@@ -103,7 +160,7 @@ export class ApiKeyRepository {
       keyPrefix,
       permissions: request.permissions,
       rateLimit: { ...DEFAULT_RATE_LIMITS, ...request.rateLimit },
-      allowedGraphs: request.allowedGraphs || '*',
+      allowedGraphs: request.allowedGraphs ?? '*',
       expiresAt: request.expiresAt,
     };
 
@@ -119,7 +176,7 @@ export class ApiKeyRepository {
     } catch (error) {
       // Rollback in-memory changes on persist failure
       this.keys.delete(apiKey.id);
-      this.prefixIndex.delete(keyPrefix);
+      this.unindexPrefix(apiKey);
       throw error;
     }
 
@@ -142,6 +199,35 @@ export class ApiKeyRepository {
   }
 
   /**
+   * Index a loaded key by its prefix, unless the prefix already names a key
+   * more fit to answer for it ({@link prefixRank}): a key that could not load,
+   * or a revoked or expired one, never takes the lookup from a working key
+   * with the same prefix. Between equals the later record wins, as it did.
+   */
+  private indexPrefix(apiKey: ApiKey): void {
+    const current = this.keys.get(this.prefixIndex.get(apiKey.keyPrefix) ?? '');
+    if (current && current !== apiKey && prefixRank(current) > prefixRank(apiKey)) return;
+    this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
+  }
+
+  /**
+   * Drop a key from the prefix index -- only if the index names this key --
+   * and let another key with the same prefix take its place, a usable one
+   * first. Two records can share a prefix: a key the file could not read and
+   * the key {@link ensureAdminKey} registered beside it, say.
+   */
+  private unindexPrefix(apiKey: ApiKey): void {
+    if (this.prefixIndex.get(apiKey.keyPrefix) !== apiKey.id) return;
+    this.prefixIndex.delete(apiKey.keyPrefix);
+    const sharing = Array.from(this.keys.values()).filter((key) => key !== apiKey && key.keyPrefix === apiKey.keyPrefix);
+    let next: ApiKey | undefined;
+    for (const key of sharing) {
+      if (!next || prefixRank(key) >= prefixRank(next)) next = key;
+    }
+    if (next) this.prefixIndex.set(next.keyPrefix, next.id);
+  }
+
+  /**
    * Find a key by prefix (for key lookup during validation)
    */
   async findByPrefix(prefix: string): Promise<ApiKey | null> {
@@ -151,9 +237,58 @@ export class ApiKeyRepository {
   }
 
   /**
+   * The key a raw key was recently verified as, without running bcrypt, or
+   * null when it was not (or the key has since been revoked, deleted or has
+   * expired). Cheap, so it can answer before any throttling of failed attempts.
+   */
+  findRecentlyVerified(rawKey: string): ApiKey | null {
+    const fingerprint = fingerprintOf(rawKey);
+    const entry = this.verifiedKeys.get(fingerprint);
+    if (!entry) return null;
+
+    const apiKey = this.keys.get(entry.id);
+    const now = Date.now();
+    if (entry.expiresAt <= now || !apiKey || !apiKey.isValid()) {
+      this.verifiedKeys.delete(fingerprint);
+      return null;
+    }
+    // A key in use stays remembered: every hit re-checks the live key, so a
+    // fresh bcrypt adds nothing, and needing one would put a key in use behind
+    // the failed-attempt throttle of an address it shares with an attacker.
+    entry.expiresAt = now + VERIFIED_KEY_TTL_MS;
+    return apiKey;
+  }
+
+  /**
    * Validate a raw API key and return the associated ApiKey if valid
    */
   async validateKey(rawKey: string): Promise<ApiKey | null> {
+    const recent = this.findRecentlyVerified(rawKey);
+    if (recent) {
+      await this.recordUse(recent);
+      return recent;
+    }
+
+    // The same key checked by several requests at once (the first requests
+    // after a restart) runs bcrypt once; the others wait for that answer.
+    const fingerprint = fingerprintOf(rawKey);
+    let verifying = this.verifying.get(fingerprint);
+    if (!verifying) {
+      verifying = this.verifyWithBcrypt(rawKey, fingerprint).finally(() => this.verifying.delete(fingerprint));
+      this.verifying.set(fingerprint, verifying);
+    }
+    const apiKey = await verifying;
+
+    // Revoked or deleted while it was being checked: not accepted.
+    if (!apiKey || this.keys.get(apiKey.id) !== apiKey || !apiKey.isValid()) {
+      return null;
+    }
+    await this.recordUse(apiKey);
+    return apiKey;
+  }
+
+  /** The bcrypt half of {@link validateKey}: the key a raw key is, or null. */
+  private async verifyWithBcrypt(rawKey: string, fingerprint: string): Promise<ApiKey | null> {
     // Extract prefix from raw key
     if (!rawKey.startsWith('ak_') || rawKey.length < KEY_PREFIX_LENGTH + 3) {
       return null;
@@ -177,11 +312,47 @@ export class ApiKeyRepository {
       return null;
     }
 
-    // Update last used timestamp
-    apiKey.touch();
-    await this.update(apiKey);
+    // Revoked or deleted while bcrypt ran: not remembered, not accepted.
+    if (this.keys.get(apiKey.id) !== apiKey || !apiKey.isValid()) {
+      return null;
+    }
 
+    const now = Date.now();
+    for (const [other, entry] of this.verifiedKeys) {
+      if (entry.expiresAt <= now) this.verifiedKeys.delete(other);
+    }
+    this.verifiedKeys.set(fingerprint, { id: apiKey.id, expiresAt: now + VERIFIED_KEY_TTL_MS });
     return apiKey;
+  }
+
+  /**
+   * Record that a key was used: `lastUsedAt` in memory every time, on disk at
+   * most once per {@link LAST_USED_WRITE_INTERVAL_MS} per key. (Any other write
+   * of the file carries the in-memory value too.) A failed write is logged,
+   * not raised: the key is valid whether or not its last use could be saved.
+   */
+  private async recordUse(apiKey: ApiKey): Promise<void> {
+    apiKey.touch();
+
+    const now = Date.now();
+    const lastWritten = this.lastUsedWrittenAt.get(apiKey.id);
+    if (lastWritten !== undefined && now - lastWritten < LAST_USED_WRITE_INTERVAL_MS) {
+      return;
+    }
+    this.lastUsedWrittenAt.set(apiKey.id, now);
+
+    try {
+      await this.persistKeys();
+    } catch (error) {
+      console.warn(`[Auth] Could not record the last use of key ${apiKey.keyPrefix}...:`, error);
+    }
+  }
+
+  /** Forget that a key was verified, so its next use runs bcrypt and every check again. */
+  private forgetVerified(id: string): void {
+    for (const [fingerprint, entry] of this.verifiedKeys) {
+      if (entry.id === id) this.verifiedKeys.delete(fingerprint);
+    }
   }
 
   /**
@@ -233,6 +404,7 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = await this.findById(id);
     if (!apiKey) return null;
+    this.forgetVerified(id);
 
     if (updates.name !== undefined) {
       (apiKey as { name: string }).name = updates.name;
@@ -242,6 +414,8 @@ export class ApiKeyRepository {
     }
     if (updates.rateLimit !== undefined) {
       apiKey.rateLimit = { ...apiKey.rateLimit, ...updates.rateLimit };
+      // Set explicitly: a newer version's limits are not carried past it.
+      if (apiKey.storedExtras) apiKey.storedExtras = { ...apiKey.storedExtras, rateLimit: {} };
     }
     if (updates.allowedGraphs !== undefined) {
       apiKey.allowedGraphs = updates.allowedGraphs;
@@ -262,6 +436,7 @@ export class ApiKeyRepository {
     if (!apiKey) return false;
 
     apiKey.revoke();
+    this.forgetVerified(id);
     await this.update(apiKey);
     return true;
   }
@@ -272,12 +447,30 @@ export class ApiKeyRepository {
   async delete(id: string): Promise<boolean> {
     beginCommit();
     const apiKey = this.keys.get(id);
-    if (!apiKey) return false;
+    if (!apiKey) return this.deleteUnloadable(id);
 
     this.keys.delete(id);
-    this.prefixIndex.delete(apiKey.keyPrefix);
+    this.unindexPrefix(apiKey);
+    this.forgetVerified(id);
+    this.lastUsedWrittenAt.delete(id);
     await this.persistKeys();
 
+    return true;
+  }
+
+  /**
+   * Delete a stored record that could not be loaded as a key, by its id: the
+   * one thing that can be done with one besides editing the file.
+   */
+  private async deleteUnloadable(id: string): Promise<boolean> {
+    // Compared as text: the id in the path is text, a stored one may not be.
+    const index = this.unloadableRecords.findIndex((record) => {
+      const stored = typeof record === 'object' && record !== null ? (record as { id?: unknown }).id : undefined;
+      return stored !== undefined && stored !== null && String(stored) === id;
+    });
+    if (index === -1) return false;
+    this.unloadableRecords.splice(index, 1);
+    await this.persistKeys();
     return true;
   }
 
@@ -339,67 +532,90 @@ export class ApiKeyRepository {
     // over from an earlier run (with its own auto-generated key) silently
     // ignores the key the operator - or start-local.sh - configured, and
     // every client sending it gets 401.
-    if (envAdminKey && (await this.hasAdminKey())) {
-      const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
-      const existing = await this.findByPrefix(prefix);
-      if (existing) {
-        // Already registered (possibly revoked - a revoked key stays revoked),
-        // or a different key shares its prefix; never clobber either.
-        if (!(await bcrypt.compare(envAdminKey, existing.keyHash))) {
-          console.warn(
-            `⚠️  ${this.adminKeyEnvVar} shares its prefix with a different stored key; not registering it`
-          );
-        }
-        return;
-      }
-      await this.createWithRawKey(envAdminKey, {
-        name: 'Admin Key (from env)',
-        permissions: PERMISSION_GROUPS.admin,
-      });
-      console.log(`🔑 Admin API key loaded from ${this.adminKeyEnvVar} environment variable`);
-      return;
-    }
+    if (envAdminKey) await this.registerEnvAdminKey(envAdminKey);
 
+    // Whatever happened to the env key, the server is not left without an
+    // admin key: one is generated, as when none is configured. (So too when
+    // the env key's own record was narrowed below admin: the narrowing stands.)
     const hasAdmin = await this.hasAdminKey();
     if (hasAdmin) return;
 
-    if (envAdminKey) {
-      // Create admin key with provided key
-      await this.createWithRawKey(envAdminKey, {
-        name: 'Admin Key (from env)',
-        permissions: PERMISSION_GROUPS.admin,
-      });
-      console.log(`🔑 Admin API key loaded from ${this.adminKeyEnvVar} environment variable`);
+    // Auto-generate admin key
+    const response = await this.create({
+      name: 'Auto-generated Admin Key',
+      permissions: PERMISSION_GROUPS.admin,
+    });
+    
+    // In production, write key to a secure file instead of console
+    // In development, show the key but still warn about security
+    const isProd = process.env.NODE_ENV === 'production';
+    
+    console.log('');
+    console.log('🔑 ═══════════════════════════════════════════════════════════');
+    console.log('   AUTO-GENERATED ADMIN API KEY (save this - shown only once!)');
+    if (isProd) {
+      // In production, mask most of the key for security
+      const maskedKey = response.key.substring(0, 12) + '...' + response.key.substring(response.key.length - 4);
+      console.log('   ' + maskedKey);
+      console.log('   ⚠️  Full key written to: ./data/keys/admin-key.txt');
+      // Write full key to secure file
+      const keyFilePath = path.join(this.keysDir, 'admin-key.txt');
+      fs.writeFileSync(keyFilePath, response.key, { mode: 0o600 });
     } else {
-      // Auto-generate admin key
-      const response = await this.create({
-        name: 'Auto-generated Admin Key',
-        permissions: PERMISSION_GROUPS.admin,
-      });
-      
-      // In production, write key to a secure file instead of console
-      // In development, show the key but still warn about security
-      const isProd = process.env.NODE_ENV === 'production';
-      
-      console.log('');
-      console.log('🔑 ═══════════════════════════════════════════════════════════');
-      console.log('   AUTO-GENERATED ADMIN API KEY (save this - shown only once!)');
-      if (isProd) {
-        // In production, mask most of the key for security
-        const maskedKey = response.key.substring(0, 12) + '...' + response.key.substring(response.key.length - 4);
-        console.log('   ' + maskedKey);
-        console.log('   ⚠️  Full key written to: ./data/keys/admin-key.txt');
-        // Write full key to secure file
-        const keyFilePath = path.join(this.keysDir, 'admin-key.txt');
-        fs.writeFileSync(keyFilePath, response.key, { mode: 0o600 });
-      } else {
-        console.log('   ' + response.key);
-      }
-      console.log('═══════════════════════════════════════════════════════════════');
-      console.log('');
-      console.log(`   To set a custom admin key, add ${this.adminKeyEnvVar}=your_key to .env.local`);
-      console.log('');
+      console.log('   ' + response.key);
     }
+    console.log('═══════════════════════════════════════════════════════════════');
+    console.log('');
+    console.log(`   To set a custom admin key, add ${this.adminKeyEnvVar}=your_key to .env.local`);
+    console.log('');
+  }
+
+  /**
+   * Register `ADMIN_API_KEY` unless the store holds it already (and then
+   * {@link restoreEnvAdminKey}). A different stored key with the same prefix
+   * is never clobbered while it works, or while another admin key does; but a
+   * revoked, expired one -- an earlier env key with the same first characters,
+   * say, after a rotation -- does not keep the configured key out when no admin
+   * key works: the env key takes the prefix, and the old record stays in the
+   * file.
+   */
+  private async registerEnvAdminKey(envAdminKey: string): Promise<void> {
+    const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
+    const existing = await this.findByPrefix(prefix);
+    let takePrefix = false;
+    if (existing) {
+      if (await bcrypt.compare(envAdminKey, existing.keyHash)) {
+        await this.restoreEnvAdminKey(existing);
+        return;
+      }
+      if (existing.isValid() || (await this.hasAdminKey())) {
+        console.warn(`⚠️  ${this.adminKeyEnvVar} shares its prefix with a different stored key; not registering it`);
+        return;
+      }
+      takePrefix = true;
+    }
+    await this.createWithRawKey(
+      envAdminKey,
+      { name: 'Admin Key (from env)', permissions: PERMISSION_GROUPS.admin },
+      { takePrefix }
+    );
+    console.log(`🔑 Admin API key loaded from ${this.adminKeyEnvVar} environment variable`);
+  }
+
+  /**
+   * `ADMIN_API_KEY` is stored already. If it is revoked or expired while no
+   * other admin key works, make it usable again, as registering it afresh used
+   * to. While another admin key works, a revoked one stays revoked. (A record
+   * of it that could not load is not a key here: the env key is registered
+   * beside it, as it used to be.)
+   */
+  private async restoreEnvAdminKey(apiKey: ApiKey): Promise<void> {
+    if (apiKey.isValid() || (await this.hasAdminKey())) return;
+    apiKey.isActive = true;
+    apiKey.expiresAt = undefined;
+    this.indexPrefix(apiKey);
+    await this.persistKeys();
+    console.log(`🔑 Re-enabled ${this.adminKeyEnvVar}: it was revoked or expired, and no other admin key works`);
   }
 
   /**
@@ -411,9 +627,13 @@ export class ApiKeyRepository {
       rateLimit?: CreateApiKeyRequest['rateLimit'];
       allowedGraphs?: CreateApiKeyRequest['allowedGraphs'];
       expiresAt?: CreateApiKeyRequest['expiresAt'];
-    }
+    },
+    options: { takePrefix?: boolean } = {}
   ): Promise<ApiKey> {
     const keyPrefix = rawKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
+    if (this.prefixIndex.has(keyPrefix) && !options.takePrefix) {
+      throw new Error(`A stored key already has the prefix of ${request.name}; not registering it`);
+    }
     const keyHash = await bcrypt.hash(rawKey, this.bcryptRounds);
 
     const keyData: CreateApiKeyData = {
@@ -422,7 +642,7 @@ export class ApiKeyRepository {
       keyPrefix,
       permissions: request.permissions,
       rateLimit: { ...DEFAULT_RATE_LIMITS, ...request.rateLimit },
-      allowedGraphs: request.allowedGraphs || '*',
+      allowedGraphs: request.allowedGraphs ?? '*',
       expiresAt: request.expiresAt,
     };
 
@@ -439,13 +659,22 @@ export class ApiKeyRepository {
       const content = await fs.promises.readFile(this.keysFilePath, 'utf8');
       const data = JSON.parse(content) as IApiKey[];
 
-      for (const keyData of data) {
+      for (const [position, keyData] of data.entries()) {
         try {
           const apiKey = ApiKey.fromStorage(keyData);
           this.keys.set(apiKey.id, apiKey);
-          this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
+          this.indexPrefix(apiKey);
         } catch (err) {
-          console.error(`Failed to load API key ${keyData.id}:`, err);
+          const storedId = typeof keyData === 'object' && keyData !== null ? (keyData as { id?: unknown }).id : undefined;
+          const hasId = storedId !== undefined && storedId !== null && String(storedId).length > 0;
+          console.error(
+            hasId
+              ? `API key ${String(storedId)} could not be loaded (${(err as Error).message}); it is kept in the file ` +
+                  `unused. Delete it with DELETE /api/keys/${encodeURIComponent(String(storedId))}, or correct the file.`
+              : `The record at position ${position} of ${this.keysFilePath} could not be loaded ` +
+                  `(${(err as Error).message}) and has no id; it is kept in the file unused. Remove or correct it by hand.`
+          );
+          this.unloadableRecords.push(keyData);
         }
       }
     } catch (err) {
@@ -459,8 +688,8 @@ export class ApiKeyRepository {
   /**
    * Write the keys file.
    *
-   * Every authenticated request records `lastUsedAt`, so this runs on every
-   * request, often concurrently. Writes are queued so two never overlap, and
+   * Authenticated requests record `lastUsedAt` (at most once a minute per key,
+   * see {@link recordUse}), so this can run often, and concurrently. Writes are queued so two never overlap, and
    * each one goes to a temporary file that is renamed over the keys file, so a
    * crash mid-write leaves the previous file rather than a truncated one that
    * would stop the server from starting. Each write serialises the keys as
@@ -470,7 +699,10 @@ export class ApiKeyRepository {
     const write = this.persistQueue
       .catch(() => undefined)
       .then(async () => {
-        const keysArray = Array.from(this.keys.values()).map((k) => k.toStorage());
+        const keysArray = [
+          ...Array.from(this.keys.values()).map((k) => k.toStorage()),
+          ...this.unloadableRecords,
+        ];
         const tempPath = `${this.keysFilePath}.${process.pid}.${Date.now()}.tmp`;
         try {
           await fs.promises.writeFile(tempPath, JSON.stringify(keysArray, null, 2), {
