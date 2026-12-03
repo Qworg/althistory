@@ -132,7 +132,7 @@ export class ApiKeyRepository {
       keyPrefix,
       permissions: request.permissions,
       rateLimit: { ...DEFAULT_RATE_LIMITS, ...request.rateLimit },
-      allowedGraphs: request.allowedGraphs || '*',
+      allowedGraphs: request.allowedGraphs ?? '*',
       expiresAt: request.expiresAt,
     };
 
@@ -513,7 +513,7 @@ export class ApiKeyRepository {
       keyPrefix,
       permissions: request.permissions,
       rateLimit: { ...DEFAULT_RATE_LIMITS, ...request.rateLimit },
-      allowedGraphs: request.allowedGraphs || '*',
+      allowedGraphs: request.allowedGraphs ?? '*',
       expiresAt: request.expiresAt,
     };
 

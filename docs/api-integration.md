@@ -81,6 +81,14 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
+The fields are checked before anything is stored, on create and on
+`PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
+non-empty list of the permissions below; `allowedGraphs` is `"*"` (the
+default) or a non-empty list of graph ids, matched exactly; each `rateLimit`
+field (`requestsPerMinute`, `requestsPerHour`, `requestsPerDay`,
+`batchSizeLimit`, `concurrentStreams`) is a positive integer; `isActive` (on
+update) is `true` or `false`.
+
 `GET /api/keys/me` returns what the current key is and may do.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent.
 

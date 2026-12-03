@@ -40,6 +40,119 @@ export interface IApiKey {
   metadata?: Record<string, unknown>;
 }
 
+/** Every permission a key may hold. */
+export const ALL_PERMISSIONS: readonly Permission[] = [
+  'read:events', 'write:events',
+  'read:arcs', 'write:arcs',
+  'read:relationships', 'write:relationships',
+  'read:graphs', 'write:graphs',
+  'export', 'import', 'ingest', 'generate', 'admin',
+];
+
+/** The fields of a key's `rateLimit`. */
+export const RATE_LIMIT_FIELDS: readonly (keyof RateLimitConfig)[] = [
+  'requestsPerMinute',
+  'requestsPerHour',
+  'requestsPerDay',
+  'batchSizeLimit',
+  'concurrentStreams',
+];
+
+function isPermission(value: unknown): value is Permission {
+  return typeof value === 'string' && (ALL_PERMISSIONS as readonly string[]).includes(value);
+}
+
+/**
+ * Why a value cannot be a key's `allowedGraphs`, or null if it can: `'*'`, or
+ * a non-empty array of graph ids. Anything else used to be stored as given --
+ * a number made every request with the key a 500, a string matched graph ids
+ * by substring, and `""` became `'*'` (#76).
+ */
+export function allowedGraphsError(value: unknown): string | null {
+  if (value === '*') return null;
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return 'allowedGraphs cannot be an empty array (would deny all graph access). Use "*" for all graphs or specify graph IDs.';
+    }
+    if (value.every((id) => typeof id === 'string' && id.trim().length > 0 && id !== '*')) return null;
+  }
+  return 'allowedGraphs must be "*" or a non-empty array of graph ids';
+}
+
+/**
+ * Why a value cannot be (part of) a key's `rateLimit`, or null if it can: an
+ * object whose fields are among {@link RATE_LIMIT_FIELDS}, each a positive
+ * integer. A non-number used to be stored and then compared as such, which let
+ * every request through (#76).
+ */
+export function rateLimitError(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return 'rateLimit must be an object';
+  }
+  for (const [field, limit] of Object.entries(value)) {
+    if (!(RATE_LIMIT_FIELDS as readonly string[]).includes(field)) {
+      return `Unknown rateLimit field: ${field}`;
+    }
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) {
+      return `rateLimit.${field} must be a positive integer`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Why the body of `POST /api/keys` (`create`) or `PUT /api/keys/:id`
+ * (`update`, where every field is optional) cannot be applied, or null if it
+ * can. Checked before anything is stored, so a malformed field is a 400 rather
+ * than a key that fails or is unlimited on every later request.
+ */
+export function apiKeyRequestError(body: unknown, mode: 'create' | 'update'): string | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return 'Request body must be a JSON object';
+  }
+  const input = body as Record<string, unknown>;
+  const has = (field: string): boolean => input[field] !== undefined;
+
+  if (mode === 'create' || has('name')) {
+    if (typeof input.name !== 'string' || input.name.trim().length === 0) {
+      return mode === 'create' ? 'Name is required' : 'name must be a non-empty string';
+    }
+  }
+
+  if (mode === 'create' || has('permissions')) {
+    if (!Array.isArray(input.permissions) || input.permissions.length === 0) {
+      return mode === 'create'
+        ? 'At least one permission is required'
+        : 'permissions must be a non-empty array of permissions';
+    }
+    const invalid = input.permissions.filter((permission) => !isPermission(permission));
+    if (invalid.length > 0) {
+      return `Invalid permissions: ${invalid.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(', ')}`;
+    }
+  }
+
+  if (has('allowedGraphs')) {
+    const error = allowedGraphsError(input.allowedGraphs);
+    if (error) return error;
+  }
+
+  if (has('rateLimit')) {
+    const error = rateLimitError(input.rateLimit);
+    if (error) return error;
+  }
+
+  // `null` is taken as "no expiry", as an omitted field is.
+  if (mode === 'create' && has('expiresAt') && input.expiresAt !== null && typeof input.expiresAt !== 'string') {
+    return 'expiresAt must be an ISO 8601 date-time string';
+  }
+
+  if (mode === 'update' && has('isActive') && typeof input.isActive !== 'boolean') {
+    return 'isActive must be true or false';
+  }
+
+  return null;
+}
+
 /**
  * Default rate limits for new API keys
  */
@@ -145,7 +258,7 @@ export class ApiKey implements IApiKey {
     this.keyPrefix = data.keyPrefix;
     this.permissions = data.permissions;
     this.rateLimit = { ...DEFAULT_RATE_LIMITS, ...data.rateLimit };
-    this.allowedGraphs = data.allowedGraphs || '*';
+    this.allowedGraphs = data.allowedGraphs ?? '*';
     this.createdAt = data.createdAt || new Date().toISOString();
     this.lastUsedAt = data.lastUsedAt;
     this.expiresAt = data.expiresAt;
@@ -175,27 +288,23 @@ export class ApiKey implements IApiKey {
       errors.push('At least one permission is required');
     }
 
-    const validPermissions: Permission[] = [
-      'read:events', 'write:events',
-      'read:arcs', 'write:arcs',
-      'read:relationships', 'write:relationships',
-      'read:graphs', 'write:graphs',
-      'export', 'import', 'ingest', 'generate', 'admin',
-    ];
-    
-    if (data.permissions) {
+    if (Array.isArray(data.permissions)) {
       for (const perm of data.permissions) {
-        if (!validPermissions.includes(perm)) {
-          errors.push(`Invalid permission: ${perm}`);
+        if (!isPermission(perm)) {
+          errors.push(`Invalid permission: ${String(perm)}`);
         }
       }
     }
 
-    // Validate allowedGraphs - empty array would deny all graph access
-    if (data.allowedGraphs !== undefined && data.allowedGraphs !== '*') {
-      if (Array.isArray(data.allowedGraphs) && data.allowedGraphs.length === 0) {
-        errors.push('allowedGraphs cannot be an empty array (would deny all graph access). Use "*" for all graphs or specify graph IDs.');
-      }
+    // `'*'` or a non-empty list of graph ids; an empty list would deny every graph.
+    if (data.allowedGraphs !== undefined) {
+      const error = allowedGraphsError(data.allowedGraphs);
+      if (error) errors.push(error);
+    }
+
+    if (data.rateLimit !== undefined) {
+      const error = rateLimitError(data.rateLimit);
+      if (error) errors.push(error);
     }
 
     return {
@@ -230,7 +339,10 @@ export class ApiKey implements IApiKey {
    */
   canAccessGraph(graphId: string): boolean {
     if (this.allowedGraphs === '*') return true;
-    return this.allowedGraphs.includes(graphId);
+    // An array, checked by exact id: `includes` on a string would match a
+    // substring. The constructor refuses anything else; this fails closed
+    // should a non-array ever be assigned later.
+    return Array.isArray(this.allowedGraphs) && this.allowedGraphs.includes(graphId);
   }
 
   /**

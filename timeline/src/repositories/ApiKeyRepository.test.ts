@@ -412,6 +412,41 @@ describe('ApiKeyRepository', () => {
     });
   });
 
+  describe('malformed key fields (#76)', () => {
+    beforeEach(async () => {
+      await repository.initialize();
+    });
+
+    it('refuses to create a key whose allowedGraphs or rateLimit is malformed', async () => {
+      const bad = [
+        { allowedGraphs: 42 },
+        { allowedGraphs: 'graph_1' },
+        { allowedGraphs: '' },
+        { rateLimit: { requestsPerMinute: 'lots' } },
+      ];
+      for (const fields of bad) {
+        await expect(
+          repository.create({ name: 'Bad', permissions: ['read:events'], ...(fields as object) })
+        ).rejects.toThrow(/validation failed/);
+      }
+      expect((await repository.findAll()).filter((key) => key.name === 'Bad')).toEqual([]);
+    });
+
+    it('matches allowed graphs by exact id, never by substring', async () => {
+      const response = await repository.create({ name: 'Exact', permissions: ['read:events'], allowedGraphs: ['graph_1'] });
+      const key = await repository.findById(response.id);
+
+      expect(key?.canAccessGraph('graph_1')).toBe(true);
+      expect(key?.canAccessGraph('graph_17')).toBe(false);
+      expect(key?.canAccessGraph('graph_')).toBe(false);
+
+      // Should a malformed value ever be assigned, access fails closed rather
+      // than throwing or matching by substring.
+      (key as unknown as { allowedGraphs: unknown }).allowedGraphs = 'graph_17';
+      expect(key?.canAccessGraph('graph_1')).toBe(false);
+    });
+  });
+
   describe('verified keys and their last use (#72)', () => {
     beforeEach(async () => {
       await repository.initialize();
