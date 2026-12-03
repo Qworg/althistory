@@ -387,6 +387,10 @@ const Timeline = memo(function Timeline({
     end: xDomain[1]
   }), [xDomain])
 
+  // The zoom factor d3 holds now (kept by the zoom handler): keyboard pan
+  // steps are divided by it, so they are the same distance on screen at any zoom.
+  const zoomScaleRef = useRef(1)
+
   // Reset visible range when original extent changes (it is keyed on the
   // extent's values, so a refetch or an edit inside it does not). d3 keeps its
   // own transform on the SVG; reset that too, silently (a fresh behaviour has
@@ -394,6 +398,7 @@ const Timeline = memo(function Timeline({
   // wheel tick would jump back to the old zoom.
   useEffect(() => {
     setVisibleTimeRange(originalExtent)
+    zoomScaleRef.current = 1
     if (svgRef.current) {
       const reset = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
       d3.select(svgRef.current).call(reset.transform, d3.zoomIdentity)
@@ -962,6 +967,13 @@ const Timeline = memo(function Timeline({
     }
 
     const handleMouseMove = (native: MouseEvent) => {
+      // The button is no longer held: its mouseup was lost (released outside
+      // the window, or over another app after Alt+Tab). Cancel, or the next
+      // unrelated click anywhere would commit the drag.
+      if ((native.buttons & 1) === 0) {
+        cleanup()
+        return
+      }
       if (!moved && Math.abs(native.clientX - startClientX) < DRAG_THRESHOLD_PX) return
       moved = true
       lastClientX = native.clientX
@@ -999,10 +1011,14 @@ const Timeline = memo(function Timeline({
       cleanup()
     }
 
+    // Leaving the window (Alt+Tab mid-drag) loses the mouseup: cancel then too.
+    const handleBlur = () => cleanup()
+
     cleanup = () => {
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
       window.removeEventListener('keydown', handleKeyDown, true)
+      window.removeEventListener('blur', handleBlur)
       if (frame !== null && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(frame)
       }
@@ -1015,6 +1031,7 @@ const Timeline = memo(function Timeline({
     window.addEventListener('mousemove', handleMouseMove)
     window.addEventListener('mouseup', handleMouseUp)
     window.addEventListener('keydown', handleKeyDown, true)
+    window.addEventListener('blur', handleBlur)
     dragCleanupRef.current = cleanup
   }, [clientXToDate, draggedTime])
 
@@ -1097,6 +1114,7 @@ const Timeline = memo(function Timeline({
       .extent([[0, 0], [width, svgHeight]])
       .on('zoom', (event) => {
         const { transform } = event
+        zoomScaleRef.current = transform.k
 
         // Calculate new domain from the ORIGINAL scale
         const newTimeScale = rescaleInstantX(transform, baseTimeScale)
@@ -1167,8 +1185,11 @@ const Timeline = memo(function Timeline({
     if (!svgRef.current || !zoom) return false
 
     const svg = d3.select(svgRef.current)
-    const panStep = 60
-    const pageStep = 240
+    // translateBy moves in the zoomed space, k screen pixels to the unit:
+    // divided by k, a step is the same distance on screen at any zoom.
+    const k = zoomScaleRef.current > 0 ? zoomScaleRef.current : 1
+    const panStep = 60 / k
+    const pageStep = 240 / k
     const zoomAt = (factor: number) => {
       if (focusX === undefined) {
         svg.call(zoom.scaleBy, factor)
@@ -1366,6 +1387,15 @@ const Timeline = memo(function Timeline({
       return
     }
 
+    // Zoom before the Shift bail-out: '+' is Shift+'=' on many layouts.
+    if (MARK_ZOOM_KEYS.has(event.key)) {
+      const span = markSpan(navModel, key)
+      const scale = xScaleRef.current
+      const x = span ? scale(instantOfAxisTime((span.start + span.end) / 2n) ?? new Date(NaN)) : undefined
+      handleViewportKey(event, x !== undefined ? clampInnerX(x, innerWidthRef.current) : undefined)
+      return
+    }
+
     if (event.shiftKey) return
 
     switch (event.key) {
@@ -1404,13 +1434,6 @@ const Timeline = memo(function Timeline({
         event.stopPropagation()
         svgRef.current?.focus()
         return
-      default:
-        if (MARK_ZOOM_KEYS.has(event.key)) {
-          const span = markSpan(navModel, key)
-          const scale = xScaleRef.current
-          const x = span ? scale(instantOfAxisTime((span.start + span.end) / 2n) ?? new Date(NaN)) : undefined
-          handleViewportKey(event, x !== undefined ? clampInnerX(x, innerWidthRef.current) : undefined)
-        }
     }
   }, [navModel, focusMark, openMarkMenu, moveMarkInTime, resizeArcEdge, handleViewportKey])
 

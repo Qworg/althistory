@@ -431,6 +431,7 @@ const translateX = (el: Element): number => {
   if (!match) throw new Error('no transform')
   return Number(match[1])
 }
+const spanOf = (range: { start: Date; end: Date }) => range.end.getTime() - range.start.getTime()
 
 // #69: the extent was memoised on the identity of the arrays, so any refetch,
 // edit or live update reset the view to the whole history, while d3 kept its
@@ -470,3 +471,36 @@ describe('Timeline viewport across data changes', () => {
   })
 })
 
+// #97: keyboard pan steps and Shift+'+' on a mark.
+describe('Timeline keyboard pan and zoom', () => {
+  it('pans the same distance on screen at any zoom', () => {
+    const onTimeRangeChange = vi.fn()
+    render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    const panFraction = () => {
+      const before = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+      fireEvent.keyDown(canvas(), { key: 'ArrowRight' })
+      const after = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+      return (after.start.getTime() - before.start.getTime()) / spanOf(before)
+    }
+
+    fireEvent.keyDown(canvas(), { key: '+' })
+    const near = panFraction()
+    for (let i = 0; i < 8; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBeGreaterThan(5)
+    const far = panFraction()
+
+    expect(near).toBeGreaterThan(0)
+    expect(far).toBeCloseTo(near, 5)
+  })
+
+  it("zooms with Shift+'+' (and Shift+'-') on a focused mark", () => {
+    render(<Timeline events={events} arcs={arcs} width={800} />)
+    act(() => mark('event:mid').focus())
+
+    fireEvent.keyDown(mark('event:mid'), { key: '+', shiftKey: true })
+    expect(zoomK()).toBeCloseTo(1.25)
+    fireEvent.keyDown(mark('event:mid'), { key: '_', shiftKey: true })
+    expect(zoomK()).toBeCloseTo(1)
+    expect(document.activeElement).toBe(mark('event:mid'))
+  })
+})
