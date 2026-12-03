@@ -4,6 +4,7 @@ import {
   AxisDate,
   MAX_AXIS_MS,
   MIN_AXIS_MS,
+  addInstantMs,
   addMs,
   axisOf,
   axisTimeOf,
@@ -11,6 +12,7 @@ import {
   clampedInstantOfMs,
   civilOfAxisTime,
   compareAxisTime,
+  copyInstant,
   dateOfAxisTime,
   formatHistoricalDate,
   formatHistoricalTimestamp,
@@ -110,6 +112,29 @@ describe('the axis time (docs/specs/deep-time.md, Req 1-6)', () => {
     expect(addMs(MIN_AXIS_MS, -1)).toBeNull()
   })
 
+  it('adds any number without throwing: NaN and the infinities name no time (#118)', () => {
+    fc.assert(
+      fc.property(arb.axisTime, fc.double(), (time, ms) => {
+        const sum = addMs(time, ms)
+        const date = addInstantMs(instantOfAxisTime(time)!, ms)
+        if (!Number.isFinite(ms)) {
+          expect(sum).toBeNull()
+          expect(Number.isNaN(date.getTime())).toBe(true)
+          return
+        }
+        const exact = time + BigInt(Math.trunc(ms))
+        const inRange = exact >= MIN_AXIS_MS && exact <= MAX_AXIS_MS
+        expect(sum).toBe(inRange ? exact : null)
+        expect(axisOf(date)).toBe(inRange ? exact : null)
+      }),
+      arb.runs(2000)
+    )
+    for (const ms of [NaN, Infinity, -Infinity]) {
+      expect(addMs(0n, ms)).toBeNull()
+      expect(Number.isNaN(addInstantMs(new Date(0), ms).getTime())).toBe(true)
+    }
+  })
+
   it('refuses only what is past the bound (Req 5)', () => {
     expect(axisTimeOf(MAX_AXIS_MS)).toBe(MAX_AXIS_MS)
     expect(axisTimeOf(MAX_AXIS_MS + 1n)).toBeNull()
@@ -178,6 +203,27 @@ describe('a Date for an instant beyond a Date (Req 7)', () => {
       }),
       arb.runs(2000)
     )
+  })
+
+  it('is copied with copyInstant, never new Date(d) or structuredClone, which lose a deep one (#118)', () => {
+    fc.assert(
+      fc.property(arb.axisTime, (time) => {
+        const date = instantOfAxisTime(time)!
+        const copy = copyInstant(date)
+        expect(copy).not.toBe(date)
+        expect(axisOf(copy)).toBe(time)
+        expect(copy.toISOString()).toBe(date.toISOString())
+        // What the docs warn of (docs/specs/deep-time.md, Req 7): a copy that reads the time value.
+        const deep = date instanceof AxisDate
+        expect(Number.isNaN(new Date(date).getTime())).toBe(deep)
+        expect(Number.isNaN(structuredClone(date).getTime())).toBe(deep)
+      }),
+      arb.runs(500)
+    )
+    // An invalid Date copies as one, and what names no axis time names no instant (not 1970).
+    expect(Number.isNaN(copyInstant(new Date(NaN)).getTime())).toBe(true)
+    expect(instantOfAxisTime(axisOf(new Date(NaN)) as bigint)).toBeNull()
+    expect(instantOfAxisTime(undefined as unknown as bigint)).toBeNull()
   })
 
   it('has the weekday a Date has, wherever a Date has one', () => {

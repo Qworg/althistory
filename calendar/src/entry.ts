@@ -17,7 +17,7 @@
 import { type DateBoundEdge, formatBoundAt, readHistoricalText } from './bounds'
 import type { DatePrecision } from './describe'
 import { toAxisTime, toInstant } from './instant'
-import { type AxisTime, instantOfAxisTime, isoOfAxisTime } from './time'
+import { type AxisTime, civilOfAxisTime, instantOfAxisTime, isoOfAxisTime } from './time'
 import { formatHistoricalDate, formatHistoricalTimestamp } from './locale'
 import type { WorldCalendarSet } from './world/definition'
 import { calendarIn, dateAt } from './world/engine'
@@ -66,9 +66,12 @@ export function readDateEntry(text: string, calendar: WorldCalendarSet | null, e
  * A date as a form shows it, at the precision it is known to, the inverse of
  * {@link readDateEntry}: in a world, in the calendar shown (the set's
  * primary). At day precision a time is written when the date is not at the
- * start of its day as the time is shown (to the minute, or the second when
- * the notation has seconds); as an end, unless it is the day's last moment,
- * since an end without a time names the whole day. '' when there is no date.
+ * start of its day as the time is shown; as an end, unless it is the day's
+ * last moment, since an end without a time names the whole day. Without a
+ * world the time is UTC, to the minute, with the seconds and milliseconds
+ * when there are any ("1843-11-20 14:30:05.250"), so it reads back as the
+ * same instant; in a world, as the notation writes a time (to the minute, or
+ * the second when it has seconds). '' when there is no date.
  */
 export function formatDateEntry(
   value: string | Date | null | undefined,
@@ -100,9 +103,13 @@ export function formatDateEntry(
   if (!date) return ''
   const day = formatBoundAt(date, precision)
   if (endsDay || precision !== 'day') return day
-  const hours = date.getUTCHours()
-  const minutes = date.getUTCMinutes()
-  return hours || minutes || edge === 'end' ? `${day} ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}` : day
+  const { hour, minute, second, millisecond } = civilOfAxisTime(position)
+  if (!(hour || minute || second || millisecond || edge === 'end')) return day
+  // To the minute, and the second and millisecond when there are any: what
+  // is written reads back as the same instant.
+  const pad = (value: number, width = 2) => String(value).padStart(width, '0')
+  const seconds = second || millisecond ? `:${pad(second)}${millisecond ? `.${pad(millisecond, 3)}` : ''}` : ''
+  return `${day} ${pad(hour)}:${pad(minute)}${seconds}`
 }
 
 function isDayStart(position: AxisTime, calendar: WorldCalendarSet | null): boolean {
