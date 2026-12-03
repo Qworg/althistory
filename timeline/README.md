@@ -230,24 +230,34 @@ data/
 - **Packing.** Every 100 versions, the versions older than the last 100 that
   are not yet packed are written to one new pack, in the background (the write
   that set it off is not held up, and other writes carry on), and their loose
-  files are removed. A version that cannot be read stops the pack: its range
-  stays loose. A pack is never rewritten. Older releases packed from version 0
-  every time, each pack holding the one before it; when the next pack is
-  written, every such pack that another covers is removed, keeping the widest.
-  A garbage collection (`POST /api/graphs/:id/gc`) removes the loose copies
-  of objects a pack holds that the head does not name, and temporary files a
-  crash left behind.
+  files are removed. A version that cannot be read is left loose and logged,
+  and the runs of readable versions on either side of it are packed. A pack is
+  never rewritten, and versions a pack already holds are never packed again:
+  their own files, left by a crash before they were removed, are removed by
+  the next pack. Older releases packed from version 0 every time, each pack
+  holding the one before it; when the next pack is written, every such pack
+  that another covers is removed, keeping the widest. The version history
+  lists packed versions as well as loose ones. A garbage collection
+  (`POST /api/graphs/:id/gc`) removes the loose copies of objects a pack holds
+  that the head does not name, and temporary files a crash left behind.
 - **One lock per data directory.** Every part of the app that writes versions
   (entity writes, rollback, merge, import, GC) takes the same per-graph commit
   lock, so a collection can never run between a commit's object writes and its
   version record, and two commits never take one version number.
-- **A version that cannot be read** (a file torn by a crash before writes were
-  atomic, or damaged on disk) stops the graph recording versions: each write
-  still lands in the live store, and the log says which file it is. To
-  recover, stop the app and move `graphs/<graphId>/versions/<n>.json` out of
-  the data directory; the history then ends at the version before it, and the
-  next write records version `n` again. The version store is never read as
-  empty instead, which would let a commit drop every entity of the graph.
+- **A version that cannot be read** is never taken for "not there", which
+  could let a commit number itself over it or a collection delete what it
+  names. The error and the log say which file it is and why:
+  - **Damaged** (torn by a crash before writes were atomic, or corrupted on
+    disk). If it is the newest version, the graph records no new version
+    (each write still lands in the live store); stop the app and move
+    `graphs/<graphId>/versions/<n>.json` out of the data directory, and the
+    next write records version `n` again. If it is an older one, versions are
+    still recorded and packing leaves it loose, but garbage collection
+    refuses to run; moving it out leaves a gap at `n` in the history
+    (checking `n` out fails) and lets collection run again.
+  - **Not readable** (`EACCES`, `EMFILE`, `EIO`): the file may be intact, so
+    do not move it; fix the permissions, the open-file limit or the disk, and
+    carry on.
 - **Ids are never overwritten.** Creating an event or arc whose id is already
   taken in the graph, by an event or an arc, is refused with a `400`.
 - **A failed atomic transaction** (`POST /api/batch/transaction` with

@@ -333,18 +333,109 @@ describe('VersionRepository durability', () => {
       expect((await addEvent('y')).version).toBe(3);
     });
 
-    it('packs nothing, and deletes no version file, when a version of the range cannot be read', async () => {
+    it('leaves a version that cannot be read loose, and packs the readable runs on either side of it (review 2)', async () => {
       repository = new VersionRepository({ dataDir: dir, packThreshold: 10 });
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       for (let i = 0; i < 20; i++) await addEvent(`e${i}`);
       transientOnce('readFile', `${path.sep}versions${path.sep}5.json`);
-      await addEvent('e20'); // version 20: packs 0..10
+      await addEvent('e20'); // version 20: packs 1..10
       await repository.waitForPacking('g1');
       vi.restoreAllMocks();
       expect(await new VersionRepository({ dataDir: dir }).getVersionRef('g1', 5)).not.toBeNull();
-      // Version 10 packed version 0; the pack of 1..10 was not written, and its versions stay loose.
-      expect((await fs.promises.readdir(path.join(graphDir, 'packs'))).map((file) => file.split('_')[1])).toEqual(['v0-0']);
-      for (let v = 1; v <= 10; v++) expect(fs.existsSync(path.join(graphDir, 'versions', `${v}.json`))).toBe(true);
+      // Version 10 packed version 0; then 1..4 and 6..10 were packed, and 5 stays loose.
+      expect((await fs.promises.readdir(path.join(graphDir, 'packs'))).map((file) => file.split('_')[1]).sort()).toEqual(['v0-0', 'v1-4', 'v6-10']);
+      for (let v = 1; v <= 10; v++) expect(fs.existsSync(path.join(graphDir, 'versions', `${v}.json`))).toBe(v === 5);
+      for (let v = 0; v <= 20; v++) expect((await repository.getVersionRef('g1', v))?.version).toBe(v);
+    });
+
+    it('keeps packing past a damaged version, and says how to recover from it (review 2)', async () => {
+      repository = new VersionRepository({ dataDir: dir, packThreshold: 5 });
+      const errors: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((message: unknown) => {
+        errors.push(String(message));
+      });
+      for (let i = 0; i < 3; i++) await addEvent(`e${i}`);
+      fs.writeFileSync(path.join(graphDir, 'versions', '1.json'), '{"torn');
+      for (let i = 3; i < 40; i++) {
+        await addEvent(`e${i}`);
+        await repository.waitForPacking('g1');
+      }
+      vi.restoreAllMocks();
+      // Only the damaged version and those not yet due stay loose.
+      const loose = (await fs.promises.readdir(path.join(graphDir, 'versions'))).map((file) => parseInt(file, 10)).sort((x, y) => x - y);
+      expect(loose).toEqual([1, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+      expect(errors.some((message) => message.includes('versions/1.json out of the data directory') && message.includes('lacks version 1'))).toBe(true);
+      const gc = await repository.gc('g1').then(() => null, (error: unknown) => error);
+      expect(gc).toBeInstanceOf(UnreadableVersionError);
+      expect((gc as UnreadableVersionError).damaged).toBe(true);
+      // Following the advice: the gap is skipped, commits and GC go on, history keeps the rest.
+      fs.renameSync(path.join(graphDir, 'versions', '1.json'), path.join(dir, 'moved-1.json'));
+      expect((await addEvent('e40')).version).toBe(40);
+      await repository.gc('g1');
+      const history = await repository.getVersionHistory('g1', 100);
+      expect(history.total).toBe(40);
+      expect(history.versions.map((v) => v.version)).not.toContain(1);
+    });
+
+    it('does not advise moving a version out when reading it failed for another reason (review 2)', async () => {
+      for (let i = 0; i < 3; i++) await addEvent(`e${i}`);
+      const denied = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      const realRead = fs.promises.readFile;
+      vi.spyOn(fs.promises, 'readFile').mockImplementation(((file: fs.PathLike, ...rest: unknown[]) =>
+        String(file).endsWith(`${path.sep}versions${path.sep}2.json`)
+          ? Promise.reject(denied)
+          : (realRead as (...args: unknown[]) => Promise<unknown>)(file, ...rest)) as typeof fs.promises.readFile);
+      const error = await addEvent('x').then(() => null, (failure: unknown) => failure);
+      vi.restoreAllMocks();
+      expect(error).toBeInstanceOf(UnreadableVersionError);
+      expect((error as UnreadableVersionError).damaged).toBe(false);
+      expect((error as Error).message).toContain('EACCES');
+      expect((error as Error).message).toContain('do not move it');
+      expect((error as Error).message).not.toContain('out of the data directory');
+    });
+
+    it('removes the own files of versions a pack holds instead of packing them again (review 2)', async () => {
+      repository = new VersionRepository({ dataDir: dir, packThreshold: 5 });
+      for (let i = 0; i < 11; i++) {
+        await addEvent(`e${i}`);
+        await repository.waitForPacking('g1');
+      }
+      // What a crash part-way through removing a pack's sources leaves: some of them still there.
+      const packed = (await fs.promises.readdir(path.join(graphDir, 'packs'))).find((file) => file.startsWith('pack_v1-5_'))!;
+      const pack = JSON.parse(fs.readFileSync(path.join(graphDir, 'packs', packed), 'utf-8')) as { versions: Array<{ version: number }> };
+      for (const version of pack.versions.filter((v) => v.version >= 3)) {
+        fs.writeFileSync(path.join(graphDir, 'versions', `${version.version}.json`), JSON.stringify(version));
+      }
+      for (let i = 11; i < 16; i++) {
+        await addEvent(`e${i}`);
+        await repository.waitForPacking('g1');
+      }
+      const packs = (await fs.promises.readdir(path.join(graphDir, 'packs'))).map((file) => file.split('_')[1]).sort();
+      expect(packs).toEqual(['v0-0', 'v1-5', 'v6-10']);
+      for (const v of [3, 4, 5]) expect(fs.existsSync(path.join(graphDir, 'versions', `${v}.json`))).toBe(false);
+      const history = await repository.getVersionHistory('g1', 100);
+      expect(history.total).toBe(16);
+      expect(history.versions.map((v) => v.version)).toEqual(Array.from({ length: 16 }, (_, i) => 15 - i));
+    });
+
+    it('shares one lock between repositories built before and after their data directory is made under a symlink (review 2)', async () => {
+      const target = path.join(dir, 'target');
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, path.join(dir, 'link'));
+      const dataDir = path.join(dir, 'link', 'data');
+      const before = new VersionRepository({ dataDir });
+      fs.mkdirSync(dataDir);
+      const after = new VersionRepository({ dataDir: path.join(target, 'data') });
+      await before.initializeGraph('g');
+      const versions = await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          (i % 2 ? before : after)
+            .commit('g', { added: [{ type: 'event', id: `e${i}`, data: { i } }], modified: [], deleted: [] }, 'create')
+            .then((ref) => ref.version)
+        )
+      );
+      expect(versions.sort((x, y) => x - y)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect((await before.getHeadIds('g', 'event')).length).toBe(10);
     });
 
     it('reads the head from the latest version when current.json lags it', async () => {
