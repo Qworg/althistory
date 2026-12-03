@@ -1059,38 +1059,45 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           closeTool()
         }
         break
+      // The chain's arrow keys and Space are not here: see handleChainKeyDown.
+    }
+  }, [isInitialized, readOnly, isCreatingLink, activeTool, navigationState.isNavigating, toggleLinkCreationMode, cancelLinkCreation, closeTool])
+
+  // While a chain is explored, the arrow keys step along it and Space starts
+  // or stops auto-advance -- with the focus on the graph: its canvas, its
+  // chain panel or its tools, not anywhere on the page. Taken at the document
+  // they scrolled nothing and, on the canvas, acted twice (the canvas moved
+  // the selection too); and Space on a focused button toggled auto-advance
+  // instead of pressing the button.
+  const handleChainKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!navigationState.isNavigating || event.defaultPrevented) return
+    if (shouldIgnoreAppShortcut(event.nativeEvent)) return
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    switch (event.key) {
       case 'ArrowRight':
-        if (navigationState.isNavigating) {
-          event.preventDefault()
-          nextStep()
-        }
+        event.preventDefault()
+        nextStep()
         break
       case 'ArrowLeft':
-        if (navigationState.isNavigating) {
-          event.preventDefault()
-          previousStep()
-        }
+        event.preventDefault()
+        previousStep()
         break
       case 'ArrowUp':
-        if (navigationState.isNavigating) {
-          event.preventDefault()
-          previousPath()
-        }
+        event.preventDefault()
+        previousPath()
         break
       case 'ArrowDown':
-        if (navigationState.isNavigating) {
-          event.preventDefault()
-          nextPath()
-        }
+        event.preventDefault()
+        nextPath()
         break
       case ' ':
-        if (navigationState.isNavigating) {
-          event.preventDefault()
-          toggleAutoAdvance()
-        }
+        // A focused control keeps its own Space.
+        if (isKeyboardControl(event.target)) return
+        event.preventDefault()
+        toggleAutoAdvance()
         break
     }
-  }, [isInitialized, readOnly, isCreatingLink, activeTool, navigationState.isNavigating, toggleLinkCreationMode, cancelLinkCreation, closeTool, nextStep, previousStep, nextPath, previousPath, toggleAutoAdvance])
+  }, [navigationState.isNavigating, nextStep, previousStep, nextPath, previousPath, toggleAutoAdvance])
 
   // Keep keyboard handler ref in sync (fixes stale closure in event listener)
   useEffect(() => {
@@ -1337,6 +1344,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   // Keyboard navigation and selection for causal graph nodes
   const handleGraphKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (events.length === 0) return
+    // While a chain is explored the arrow keys step along it (handleChainKeyDown)
+    if (navigationState.isNavigating && event.key.startsWith('Arrow')) return
 
     const currentIndex = selectedEvents.length > 0
       ? events.findIndex(e => e.id === selectedEvents[0])
@@ -1369,7 +1378,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         onNodeClick?.(activeEvent)
       }
     }
-  }, [events, selectedEvents, setSelectedEvents, onNodeClick])
+  }, [events, selectedEvents, setSelectedEvents, onNodeClick, navigationState.isNavigating])
 
   // The canvas's size, for placing the hover readout (see hoverReadoutPlacement).
   const canvasSize = () => ({
@@ -1378,7 +1387,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   })
 
   return (
-    <div className={`causal-graph-container relative flex flex-col ${className}`}>
+    <div className={`causal-graph-container relative flex flex-col ${className}`} onKeyDown={handleChainKeyDown}>
       {/* The layout and overview controls open over the canvas from this
           button at every width. As a column of their own they took ~270px,
           and beside the inspector left the graph about 40% of the window. The
@@ -1823,6 +1832,16 @@ function stretchToCanvas(cy: Core) {
 function relationshipOf(edge: EdgeSingular): CausalRelationship | null {
   const data = edge.data() as Partial<CausalEdgeData> | undefined
   return data?.relationship ?? null
+}
+
+/** Whether an element has a Space of its own (a button, link or the like). */
+function isKeyboardControl(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest(
+      'button, a[href], summary, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="tab"], [role="option"], [role="radio"]'
+    ) !== null
+  )
 }
 
 /** Stable empty list, so the overlay is not re-run by a fresh `[]` each render. */

@@ -86,7 +86,14 @@ vi.mock('@/stores/globalStore', () => {
 const hookSpies = vi.hoisted(() => ({
   startExploration: vi.fn(),
   stopExploration: vi.fn(),
-  loadSuggestions: vi.fn()
+  loadSuggestions: vi.fn(),
+  nextStep: vi.fn(),
+  previousStep: vi.fn(),
+  nextPath: vi.fn(),
+  previousPath: vi.fn(),
+  toggleAutoAdvance: vi.fn(),
+  // Whether a chain is being explored (the Explore Paths navigation)
+  chain: { isNavigating: false }
 }))
 
 // Mock hooks
@@ -94,17 +101,17 @@ vi.mock('@/hooks/useCausalPathExploration', () => ({
   default: () => ({
     availablePaths: [],
     currentHighlight: null,
-    navigationState: { isNavigating: false, currentPathIndex: 0, currentStepIndex: 0, autoAdvance: false, autoAdvanceInterval: 2000 },
+    navigationState: { isNavigating: hookSpies.chain.isNavigating, currentPathIndex: 0, currentStepIndex: 0, autoAdvance: false, autoAdvanceInterval: 2000 },
     isLoading: false,
     startExploration: hookSpies.startExploration,
     stopExploration: hookSpies.stopExploration,
     navigateToPath: vi.fn(),
     navigateToStep: vi.fn(),
-    nextStep: vi.fn(),
-    previousStep: vi.fn(),
-    nextPath: vi.fn(),
-    previousPath: vi.fn(),
-    toggleAutoAdvance: vi.fn(),
+    nextStep: hookSpies.nextStep,
+    previousStep: hookSpies.previousStep,
+    nextPath: hookSpies.nextPath,
+    previousPath: hookSpies.previousPath,
+    toggleAutoAdvance: hookSpies.toggleAutoAdvance,
     setAutoAdvanceInterval: vi.fn()
   })
 }))
@@ -938,6 +945,59 @@ describe('CausalGraphComponent', () => {
       expect(screen.queryByRole('button', { name: 'Explore Paths' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Suggest Links' })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Draw Link' })).toBeInTheDocument()
+    })
+  })
+
+  describe('keys while a causal chain is explored', () => {
+    beforeEach(() => {
+      hookSpies.chain.isNavigating = true
+    })
+    afterEach(() => {
+      hookSpies.chain.isNavigating = false
+    })
+
+    it('steps along the chain once on the canvas, without also moving the selection', async () => {
+      const onNodeClick = vi.fn()
+      render(<CausalGraphComponent onNodeClick={onNodeClick} />)
+      await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+      const canvas = screen.getByRole('application')
+      canvas.focus()
+
+      fireEvent.keyDown(canvas, { key: 'ArrowRight' })
+      fireEvent.keyDown(canvas, { key: 'ArrowDown' })
+
+      expect(hookSpies.nextStep).toHaveBeenCalledTimes(1)
+      expect(hookSpies.nextPath).toHaveBeenCalledTimes(1)
+      expect(onNodeClick).not.toHaveBeenCalled()
+      expect(getMockStoreState().selectedEvents).toEqual([])
+    })
+
+    it('leaves the arrow keys and Space to the page when the focus is elsewhere', async () => {
+      render(<CausalGraphComponent />)
+      await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+
+      for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' ']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        document.body.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+      }
+      expect(hookSpies.nextStep).not.toHaveBeenCalled()
+      expect(hookSpies.previousStep).not.toHaveBeenCalled()
+      expect(hookSpies.toggleAutoAdvance).not.toHaveBeenCalled()
+    })
+
+    it('lets Space press a focused button, and toggles auto-advance from the canvas', async () => {
+      render(<CausalGraphComponent />)
+      await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+
+      const button = screen.getByRole('button', { name: 'Draw Link' })
+      button.focus()
+      expect(fireEvent.keyDown(button, { key: ' ' })).toBe(true) // not prevented
+      expect(hookSpies.toggleAutoAdvance).not.toHaveBeenCalled()
+
+      const canvas = screen.getByRole('application')
+      expect(fireEvent.keyDown(canvas, { key: ' ' })).toBe(false) // handled
+      expect(hookSpies.toggleAutoAdvance).toHaveBeenCalledTimes(1)
     })
   })
 
