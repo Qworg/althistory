@@ -1193,6 +1193,44 @@ describe('Graph routes (request-level)', () => {
       const active = await container.graphService.getActiveGraph();
       expect(active?.id).toBe(target.id);
     });
+
+    it('refuses a key limited to some graphs, even for a graph it may write (#75)', async () => {
+      // The active graph is what every header-less request, from every
+      // client, is scoped to: a key limited to one graph must not set it.
+      const before = await container.graphService.getActiveGraph();
+      const own = await container.graphService.createGraph({ name: 'Route Test Scoped Activate' });
+      const scoped = await container.authService.createApiKey({
+        name: 'Graph Routes Scoped Write Key',
+        permissions: ['read:graphs', 'write:graphs'],
+        allowedGraphs: [own.id],
+      });
+
+      const refused = await request(app)
+        .post(`/api/graphs/${own.id}/activate`)
+        .set('X-API-Key', scoped.key)
+        .expect(403);
+      expect(refused.body.error.message).toMatch(/every client/);
+      expect((await container.graphService.getActiveGraph())?.id).toBe(before?.id);
+
+      // The same key may still write the graph itself.
+      await request(app)
+        .put(`/api/graphs/${own.id}`)
+        .set('X-API-Key', scoped.key)
+        .send({ description: 'Still writable' })
+        .expect(200);
+    });
+
+    it('lets an admin key limited to some graphs activate one of them', async () => {
+      const own = await container.graphService.createGraph({ name: 'Route Test Admin Activate' });
+      const admin = await container.authService.createApiKey({
+        name: 'Graph Routes Scoped Admin Key',
+        permissions: ['admin'],
+        allowedGraphs: [own.id],
+      });
+
+      await request(app).post(`/api/graphs/${own.id}/activate`).set('X-API-Key', admin.key).expect(200);
+      expect((await container.graphService.getActiveGraph())?.id).toBe(own.id);
+    });
   });
 
   describe('export authentication', () => {

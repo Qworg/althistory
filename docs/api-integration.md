@@ -163,6 +163,12 @@ one it must match the header or the request is rejected. With no header the
 request uses the *active* graph; if there is no active graph the request fails
 rather than silently operating on the wrong one.
 
+The active graph is one per server, shared by every client, so changing it
+(`POST /api/graphs/:id/activate`) needs `write:graphs` **and** a key that may
+access every graph (`allowedGraphs: "*"`) or `admin`. A key limited to some
+graphs gets `403` even for one of its own: it would redirect every other
+client's header-less requests. Send `X-Graph-Id` instead.
+
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
 that is omitted. A key restricted to some graphs gets `403` for a
@@ -424,6 +430,12 @@ Every key carries its own limits:
 | Batch size | 1 000 entities |
 | Concurrent streams | 5 |
 
+The batch size is the most items one `POST /api/batch/events`, `/arcs` or
+`/relationships` may carry, and the most operations one
+`POST /api/batch/transaction` may hold; a larger request is a `400` and writes
+nothing. A key's own `batchSizeLimit` may be lower than the server's 1 000,
+never higher.
+
 Responses carry the state:
 
 ```http
@@ -491,6 +503,11 @@ a tight loop will be turned away before a large export finishes.
 
 Cancel a job you no longer want; an abandoned job keeps working and keeps its
 file.
+
+An export job belongs to the key that started it: no other key can list,
+read, download, cancel or delete it (`404`, as for a job that does not exist),
+even one that may read the same graph -- the same rule as import and
+generation jobs.
 
 A graph copy is always a job:
 

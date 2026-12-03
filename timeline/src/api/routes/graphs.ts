@@ -532,9 +532,34 @@ graphRoutes.delete('/:id', ...writeGraphAuth, async (req: RequestWithContainer, 
 });
 
 /**
+ * Refuse a key limited to some graphs a change that applies to every client.
+ *
+ * The active graph is process-wide: every request without `X-Graph-Id`, from
+ * any client, is scoped to it. A key limited to graph X could activate X and so
+ * redirect everyone's header-less requests (#75). Only a key that may access
+ * every graph (`allowedGraphs: '*'`), or an admin key (which can give itself
+ * that anyway), may change it.
+ */
+function requireServerWideGraphAccess(req: RequestWithContainer, res: Response, next: NextFunction): void {
+  const apiKey = (req as AuthenticatedRequest).apiKey;
+  if (apiKey && (apiKey.allowedGraphs === '*' || apiKey.hasPermission('admin'))) {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: {
+      message: 'Changing the active graph affects every client, so it needs a key that may access all graphs',
+      timestamp: new Date().toISOString(),
+      path: req.path,
+      requestId: req.requestId || 'unknown',
+    },
+  });
+}
+
+/**
  * POST /graphs/:id/activate - Set a graph as the active graph
  */
-graphRoutes.post('/:id/activate', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+graphRoutes.post('/:id/activate', ...writeGraphAuth, requireServerWideGraphAccess, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
     const service = req.container.graphService;
 

@@ -162,10 +162,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/graphs/:id/activate': {
-    summary: 'Make a graph the active one.',
+    summary:
+      'Make a graph the active one: the graph every request without `X-Graph-Id`, from every client, reads. ' +
+      'Needs `write:graphs` and a key that may access every graph (`allowedGraphs: "*"`) or `admin`.',
     response: 'GenericObject',
     auth: 'required',
-    responses: { 400: 'The graph does not exist.' },
+    responses: {
+      400: 'The graph does not exist.',
+      403: 'The key lacks `write:graphs`, or is limited to some graphs.',
+    },
   },
   'GET /api/graphs/:id/versions': {
     summary: 'The version history of a graph.',
@@ -703,7 +708,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'GET /api/export/jobs': {
-    summary: 'The export jobs.',
+    summary: 'The export jobs this key started (and those that record no owner, on graphs it may read).',
     response: 'Job',
     responseIsList: true,
     auth: 'required',
@@ -718,7 +723,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'DELETE /api/export/jobs/:jobId': {
-    summary: 'Cancel a running export job, or delete a finished one.',
+    summary: 'Cancel a running export job, or delete a finished one. Only the key that started it may.',
     response: 'GenericObject',
     auth: 'required',
   },
