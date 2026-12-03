@@ -187,8 +187,14 @@ data/
 
 - **Writes are saved before they are answered.** A graph's live store is
   written to disk after every change (writes that arrive together share one
-  save; a batch saves once at its end, before its answer). Saves to one file
-  never overlap, so an older snapshot can never land after a newer one.
+  save). A command that writes many entities saves once at its end, before it
+  answers or reports done: a batch, an import, a generation job, a simulation
+  (once per step, before the step is reported), an ingest, a validator's
+  auto-repair, an arc move or delete. Saves to one file never overlap, so an
+  older snapshot can never land after a newer one. A save that fails (a full
+  disk) fails the write with a `500`, but the change stays in memory, where
+  reads see it and the next successful save writes it; to drop it, restart
+  the app before another write.
 - **Every file is replaced atomically**: written whole to a temporary file,
   flushed to the disk (`fsync`), then renamed over the old one. A crash
   mid-save leaves the previous complete file, never a torn one. The version
@@ -196,17 +202,31 @@ data/
   written the same way. `STORAGE_FSYNC=false` skips the `fsync` (faster, but a
   power cut may then lose the last writes); the test suite sets it.
 - **Startup repair.** Each live-store file records the version-store head it
-  holds. At startup a live store that is behind its head (the process was
-  killed between a write's two saves, or mid-rebuild after a rollback, branch
-  or merge) is rebuilt from the head. A file from an older release, which has
-  no record, is rebuilt if it was last saved before the head's latest version
-  and otherwise kept.
+  holds (the number is in the file; after a commit that needed no save of its
+  own it is in a small sidecar, `<graphId>.json.synced`, that names the
+  snapshot it is for). At startup a live store that is behind its head (the
+  process was killed between a write's two saves, or mid-rebuild after a
+  rollback, branch or merge) is first copied to
+  `backups/<graphId>_before-repair_<time>.json` (never pruned) and then rebuilt
+  from the head. A file from an older release, which has no record, may hold
+  what no version does: every event, arc and link in it that the head lacks
+  is committed as a new version first (the head wins where both hold an id;
+  something deleted in a version but still in the file comes back, and the
+  log lists the ids). It is then rebuilt if it was last saved before the
+  head's latest version, and otherwise kept. A graph with no version at all
+  has its live store committed as its first version. Rebuilding skips an
+  event or arc whose id the other kind already took (the log names it), and
+  reports, rather than drops silently, an object the version store cannot
+  read. The CLI's direct engine with `ALTHISTORY_ALLOW_DIRECT=1` does not run
+  the repair: the app beside it does.
 - **Backups** are taken from a fresh save of the live store, are named after
   the graph (`<graphId>_backup_<time>.json`), and are not repeated for a graph
-  that has not changed; the last 10 of each graph are kept. To restore one, stop
-  the app and copy it over `data/graphs-live/<graphId>.json`; startup repair then
-  rebuilds it from the version head if the head is newer, so to go back in time
-  use a rollback instead.
+  that has not changed; the last 10 of each graph are kept (found by their names
+  in `backups/`, so one a crash left unlisted is pruned too). To restore one,
+  stop the app and copy it over `data/graphs-live/<graphId>.json`. Startup
+  repair then treats it by its record: a backup that records an older version than the head is rebuilt
+  from the head, which undoes the restore. To go back in time use a rollback
+  instead; a backup is for a live store lost or damaged.
 - **Packing.** Every 100 versions, the versions older than the last 100 that
   are not yet packed are written to one new pack, in the background (the write
   that set it off is not held up, and other writes carry on), and their loose
@@ -230,6 +250,11 @@ data/
   empty instead, which would let a commit drop every entity of the graph.
 - **Ids are never overwritten.** Creating an event or arc whose id is already
   taken in the graph, by an event or an arc, is refused with a `400`.
+- **A failed atomic transaction** (`POST /api/batch/transaction` with
+  `atomic: true`) undoes its steps newest first: what it created is deleted
+  before what it deleted is put back, so an id it reused is free again. A step
+  it could not undo is listed in `rollbackFailures`, and `rollbackPerformed` is
+  then `false`.
 
 ## ☁️ Cloud Execution Mode (Production)
 

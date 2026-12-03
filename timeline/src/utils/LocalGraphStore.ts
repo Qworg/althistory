@@ -1365,6 +1365,8 @@ export class LocalGraphStore {
   private backedUpGeneration = -1;
   /** See `SyncedVersion`. A store with no file yet holds a graph with no versions. */
   private syncedVersion: SyncedVersion = null;
+  /** The id of the snapshot the file holds (written with it), for the synced-version sidecar. */
+  private lastSaveId: string | undefined;
   /**
    * The in-flight `shutdown`, if one is running. Two owners can ask for the same
    * instance's shutdown at once — a retirement whose shutdown overlaps a revival,
@@ -1744,9 +1746,11 @@ export class LocalGraphStore {
       // from now on needs a save of its own.
       if (this.pendingSave === own) this.pendingSave = undefined;
       const generation = this.generation;
-      const content = JSON.stringify(this.toSerializable(), null, 2);
+      const saveId = newSaveId();
+      const content = JSON.stringify(this.toSerializable(saveId), null, 2);
       this.writingSave = { generation, done: own };
       await writeFileAtomically(this.dataFile, content);
+      this.lastSaveId = saveId;
       if (generation > this.savedGeneration) this.savedGeneration = generation;
     } catch (error) {
       console.error('Failed to save graph data:', error);
@@ -1757,10 +1761,14 @@ export class LocalGraphStore {
     }
   }
 
-  /** The store as its file holds it. `syncedVersion` comes first, so `readSyncedVersion` reads only the head of the file. */
-  private toSerializable(): Record<string, unknown> {
+  /**
+   * The store as its file holds it. `syncedVersion` and `saveId` come first,
+   * so `readSyncedVersion` reads only the head of the file.
+   */
+  private toSerializable(saveId?: string): Record<string, unknown> {
     return {
       ...(this.syncedVersion !== undefined ? { syncedVersion: this.syncedVersion } : {}),
+      ...(saveId !== undefined ? { saveId } : {}),
       nodes: Object.fromEntries(this.graphData.nodes),
       relationships: Object.fromEntries(this.graphData.relationships),
       nodesByLabel: Object.fromEntries(
@@ -1794,10 +1802,58 @@ export class LocalGraphStore {
    * otherwise what it holds stays unknown to it, and the startup check rebuilds
    * it from the version store. Saved with the next save: a crash before then
    * leaves the older number, which only costs a rebuild that changes nothing.
+   * Whether it advanced.
    */
-  advanceSyncedVersion(parentVersion: number | null, version: number): void {
-    if (this.syncedVersion === undefined || this.syncedVersion !== parentVersion) return;
+  advanceSyncedVersion(parentVersion: number | null, version: number): boolean {
+    // Unknown (a file from before the record that startup did not settle) is
+    // taken as current: the write this version records is in the store.
+    if (this.syncedVersion !== undefined && this.syncedVersion !== parentVersion) return false;
     this.setSyncedVersion(version);
+    return true;
+  }
+
+  /**
+   * A write this store holds was committed as `version` on top of
+   * `parentVersion`: record that the store holds it (see `advanceSyncedVersion`),
+   * without a second save of the whole store for it (#56, review 1).
+   *
+   * - Inside a `deferLiveStoreSaves` scope, the scope's save carries it.
+   * - With changes not yet on disk (a save is pending or due), that save does.
+   * - Otherwise the file already holds every change, the write included, and
+   *   only a small sidecar is written: "the snapshot `saveId` holds `version`".
+   *   A later save writes the number into the file itself, with a new
+   *   `saveId`, so the sidecar no longer applies.
+   *
+   * A crash before the sidecar lands (or a power cut that loses it; it is not
+   * flushed to disk) leaves the older number, which costs a rebuild from the
+   * version store that changes nothing.
+   */
+  async recordCommitted(parentVersion: number | null, version: number): Promise<void> {
+    const before = this.generation;
+    if (!this.advanceSyncedVersion(parentVersion, version)) return;
+    const scope = deferredSaves.getStore();
+    if (scope && !scope.closed) {
+      scope.stores.add(this);
+      return;
+    }
+    const holdsAll = this.savedGeneration >= before && !this.pendingSave && !this.writingSave && this.lastSaveId !== undefined;
+    if (!holdsAll) {
+      await this.flush();
+      return;
+    }
+    // The number is in memory and in the sidecar; the file need not be saved for it.
+    this.generation = before;
+    const saveId = this.lastSaveId!;
+    const sidecar: Promise<void> = this.saveChain
+      .catch(() => undefined)
+      .then(() =>
+        // Not flushed to disk: lost to a power cut, it only costs that rebuild.
+        // It is written after the snapshot it names and the version it records
+        // are both on disk, so it never claims more than they hold.
+        writeFileAtomically(syncedSidecarPath(this.dataFile), JSON.stringify({ saveId, syncedVersion: version }), { durable: false })
+      );
+    this.saveChain = sidecar;
+    await sidecar;
   }
 
   /**
@@ -1821,6 +1877,11 @@ export class LocalGraphStore {
       this.graphData.backups = parsed.backups || [];
       // A file from before stores recorded it holds a version nobody knows.
       this.syncedVersion = parseSyncedVersion(parsed.syncedVersion);
+      this.lastSaveId = typeof parsed.saveId === 'string' ? parsed.saveId : undefined;
+      const sidecar = await readSidecar(this.dataFile);
+      if (sidecar && this.lastSaveId !== undefined && sidecar.saveId === this.lastSaveId) {
+        this.syncedVersion = sidecar.syncedVersion;
+      }
     } catch (error) {
       if (!isFileNotFoundError(error)) {
         console.error('Failed to load graph data:', error);
@@ -1885,20 +1946,17 @@ export class LocalGraphStore {
       };
 
       this.graphData.backups.push(backup);
+      if (this.graphData.backups.length > MAX_BACKUPS) this.graphData.backups.splice(0, this.graphData.backups.length - MAX_BACKUPS);
 
-      // Keep only the last 10 backups
-      if (this.graphData.backups.length > 10) {
-        const oldBackup = this.graphData.backups.shift();
-        if (oldBackup) {
-          const oldBackupPath = path.join(backupDirectory, oldBackup.filename);
-          await fs.unlink(oldBackupPath).catch(() => {}); // Ignore errors
-        }
+      // Keep only the last 10 backups of this store, found by their names on
+      // disk (the times in them sort), not by a list a kill could lose.
+      const ours = (await fs.readdir(backupDirectory))
+        .filter((name) => name.startsWith(`${stem}_backup_`) && name.endsWith('.json'))
+        .sort();
+      for (const old of ours.slice(0, Math.max(0, ours.length - MAX_BACKUPS))) {
+        await fs.unlink(path.join(backupDirectory, old)).catch(() => {}); // Ignore errors
       }
-      // The list of backups is part of the store, and saved now: a list lost
-      // to a kill would leave its oldest backups on disk for ever.
-      this.generation += 1;
       this.backedUpGeneration = this.generation;
-      await this.flush();
     } catch (error) {
       console.error('Failed to create backup:', error);
     }
@@ -1999,10 +2057,35 @@ function parseSyncedVersion(value: unknown): SyncedVersion {
   return typeof value === 'number' && Number.isInteger(value) && value >= -1 ? value : undefined;
 }
 
+/** How many backups of one store are kept. */
+const MAX_BACKUPS = 10;
+
+function newSaveId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** The sidecar that records which version the live-store file's snapshot holds (see `recordCommitted`). */
+export function syncedSidecarPath(dataFile: string): string {
+  return `${dataFile}.synced`;
+}
+
+async function readSidecar(dataFile: string): Promise<{ saveId: string; syncedVersion: SyncedVersion } | null> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(syncedSidecarPath(dataFile), 'utf8')) as { saveId?: unknown; syncedVersion?: unknown };
+    if (typeof parsed.saveId !== 'string') return null;
+    const syncedVersion = parseSyncedVersion(parsed.syncedVersion);
+    return syncedVersion === undefined ? null : { saveId: parsed.saveId, syncedVersion };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The `syncedVersion` a live-store file records, and when the file was last
- * written, read without loading the store: the field is the first of the file
- * (see `toSerializable`). `exists: false` when there is no file.
+ * The `syncedVersion` a live-store file holds, and when the file was last
+ * written, read without loading the store: the number and the snapshot's
+ * `saveId` are the first fields of the file (see `toSerializable`), and the
+ * sidecar's number wins when it names that snapshot. `exists: false` when
+ * there is no file.
  */
 export async function readSyncedVersion(dataFile: string): Promise<{ exists: boolean; syncedVersion: SyncedVersion; mtimeMs: number }> {
   let handle: fs.FileHandle;
@@ -2012,15 +2095,23 @@ export async function readSyncedVersion(dataFile: string): Promise<{ exists: boo
     if (isFileNotFoundError(error)) return { exists: false, syncedVersion: undefined, mtimeMs: 0 };
     throw error;
   }
+  let syncedVersion: SyncedVersion;
+  let saveId: string | undefined;
+  let mtimeMs: number;
   try {
-    const { mtimeMs } = await handle.stat();
-    const head = Buffer.alloc(128);
+    ({ mtimeMs } = await handle.stat());
+    const head = Buffer.alloc(256);
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
-    const match = /^\{\s*"syncedVersion":\s*(null|-?\d+)\s*[,}]/.exec(head.subarray(0, bytesRead).toString('utf8'));
-    return { exists: true, syncedVersion: match ? parseSyncedVersion(JSON.parse(match[1])) : undefined, mtimeMs };
+    const text = head.subarray(0, bytesRead).toString('utf8');
+    const match = /^\{\s*(?:"syncedVersion":\s*(null|-?\d+)\s*(?:,|(?=\})))?\s*(?:"saveId":\s*"([^"\\]*)")?/.exec(text);
+    syncedVersion = match?.[1] !== undefined ? parseSyncedVersion(JSON.parse(match[1])) : undefined;
+    saveId = match?.[2];
   } finally {
     await handle.close();
   }
+  const sidecar = await readSidecar(dataFile);
+  if (sidecar && saveId !== undefined && sidecar.saveId === saveId) syncedVersion = sidecar.syncedVersion;
+  return { exists: true, syncedVersion, mtimeMs };
 }
 
 /**

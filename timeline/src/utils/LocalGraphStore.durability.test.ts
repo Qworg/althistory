@@ -8,6 +8,7 @@ import {
   deferLiveStoreSaves,
   flushDeferredLiveStoreSaves,
   readSyncedVersion,
+  syncedSidecarPath,
 } from './LocalGraphStore';
 
 /**
@@ -188,15 +189,49 @@ describe('LocalGraphStore durability', () => {
       expect(store.getSyncedVersion()).toBe(0);
     });
 
-    it('is unknown for a file written before it was recorded, and never advances from unknown', async () => {
+    it('is unknown for a file written before it was recorded, and the next commit is taken as current', async () => {
       fs.writeFileSync(dataFile, JSON.stringify({ nodes: {}, relationships: {}, nodesByLabel: {}, relationshipsByType: {}, backups: [] }));
       const legacy = new LocalGraphStore({ dataFile });
       await legacy.load();
       expect(legacy.getSyncedVersion()).toBeUndefined();
-      legacy.advanceSyncedVersion(null, 0);
-      expect(legacy.getSyncedVersion()).toBeUndefined();
       expect((await readSyncedVersion(dataFile)).syncedVersion).toBeUndefined();
+      // The write that version 0 records is in the store (review 1: never left unknown, which
+      // let the next start rebuild the store from that version alone).
+      await legacy.recordCommitted(null, 0);
+      expect(legacy.getSyncedVersion()).toBe(0);
+      expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(0);
       await legacy.shutdown();
+    });
+
+    it('is recorded after a commit without saving the whole store again (review 1)', async () => {
+      await createEvent('e1');
+      const writes = vi.spyOn(fs.promises, 'writeFile');
+      await store.recordCommitted(null, 0);
+      const targets = writes.mock.calls.map(([file]) => String(file));
+      expect(targets.filter((file) => file.startsWith(`${dataFile}.`) && !file.startsWith(syncedSidecarPath(dataFile)))).toEqual([]);
+      expect(targets.filter((file) => file.startsWith(syncedSidecarPath(dataFile)))).toHaveLength(1);
+      expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(0);
+      const restarted = new LocalGraphStore({ dataFile });
+      await restarted.load();
+      expect(restarted.getSyncedVersion()).toBe(0);
+      await restarted.shutdown();
+    });
+
+    it('rides along with a save that is due, and the sidecar of an older snapshot no longer applies', async () => {
+      await createEvent('e1');
+      await store.recordCommitted(null, 0);
+      // A later write saves the number in the file, under a new snapshot id.
+      await createEvent('e2');
+      fs.writeFileSync(syncedSidecarPath(dataFile), JSON.stringify({ saveId: 'another-snapshot', syncedVersion: 9 }));
+      expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(0);
+      // Inside a deferral scope the scope's one save carries it.
+      const writes = vi.spyOn(fs.promises, 'writeFile');
+      await deferLiveStoreSaves(async () => {
+        await createEvent('e3');
+        await store.recordCommitted(0, 1);
+      });
+      expect(writes.mock.calls.filter(([file]) => String(file).startsWith(`${dataFile}.`))).toHaveLength(1);
+      expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(1);
     });
 
     it('is -1 (none for certain) once the store is cleared to be rebuilt', async () => {
@@ -242,8 +277,24 @@ describe('LocalGraphStore durability', () => {
       expect(backups[0]).toMatch(/^graph-1_backup_.*\.json$/);
       const backedUp = JSON.parse(fs.readFileSync(path.join(dir, 'backups', backups[0]), 'utf8'));
       expect(Object.keys(backedUp.nodes).sort()).toEqual(['e1', 'e2']);
-      // The list that retention prunes from is on disk too.
-      expect((onDisk() as unknown as { backups: Array<{ filename: string }> }).backups.map((backup) => backup.filename)).toEqual(backups);
+    });
+
+    it('keep the last ten of the store by their names on disk, a backup no list names included (review 1)', async () => {
+      fs.mkdirSync(path.join(dir, 'backups'));
+      // A backup a kill left out of the list, and another graph's, which is not this store's to prune.
+      const orphan = path.join(dir, 'backups', 'graph-1_backup_2000-01-01T00-00-00-000Z.json');
+      const foreign = path.join(dir, 'backups', 'graph-9_backup_2000-01-01T00-00-00-000Z.json');
+      fs.writeFileSync(orphan, '{}');
+      fs.writeFileSync(foreign, '{}');
+      for (let i = 0; i < 10; i++) {
+        await createEvent(`e${i}`);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        await store.createBackup();
+      }
+      const ours = fs.readdirSync(path.join(dir, 'backups')).filter((name) => name.startsWith('graph-1_backup_'));
+      expect(ours).toHaveLength(10);
+      expect(fs.existsSync(orphan)).toBe(false);
+      expect(fs.existsSync(foreign)).toBe(true);
     });
 
     it('are not taken again of a store that has not changed', async () => {

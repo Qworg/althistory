@@ -40,30 +40,90 @@ describe('repairLiveStores', () => {
     await fs.promises.rm(dir, { recursive: true, force: true });
   });
 
-  it('rebuilds the stale, adopts a current file from before the record, and carries on past a failure', async () => {
-    const write = (name: string, synced?: number) =>
-      fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ ...(synced === undefined ? {} : { syncedVersion: synced }), nodes: {} }, null, 2));
+  const write = (name: string, synced?: number, mtime?: Date) => {
+    const file = path.join(dir, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify({ ...(synced === undefined ? {} : { syncedVersion: synced }), nodes: { [`${name}-node`]: {} } }, null, 2));
+    if (mtime) fs.utimesSync(file, mtime, mtime);
+  };
+  const deps = (overrides: Partial<Parameters<typeof repairLiveStores>[0]> & { graphIds: () => Promise<string[]> }) => {
+    const store = { setSyncedVersion: vi.fn(), flush: vi.fn(async () => undefined) };
+    const calls: string[] = [];
+    return {
+      store,
+      calls,
+      deps: {
+        latestVersion: async () => ({ ...head } as VersionRef),
+        liveStoreFile: (graphId: string) => path.join(dir, `${graphId}.json`),
+        backupDirectory: path.join(dir, 'backups'),
+        versionLiveOnly: vi.fn(async (graphId: string) => {
+          calls.push(`version ${graphId}`);
+          return [] as string[];
+        }),
+        materialize: vi.fn(async (graphId: string) => {
+          calls.push(`rebuild ${graphId}`);
+          if (graphId === 'broken') throw new Error('the version store is unreadable');
+        }),
+        withStore: async <T>(_graphId: string, use: (store: LocalGraphStore) => Promise<T> | T) => use(store as unknown as LocalGraphStore),
+        logger,
+        ...overrides,
+      },
+    };
+  };
+  const backups = () => (fs.existsSync(path.join(dir, 'backups')) ? fs.readdirSync(path.join(dir, 'backups')) : []);
+
+  it('rebuilds the stale (each copied aside first), leaves the current, and carries on past a failure', async () => {
     write('behind', 1);
     write('current', 3);
-    write('legacy');
     write('broken', 0);
-    const materialize = vi.fn(async (graphId: string) => {
-      if (graphId === 'broken') throw new Error('the version store is unreadable');
-    });
-    const store = { setSyncedVersion: vi.fn(), flush: vi.fn(async () => undefined) };
+    const { deps: d, calls } = deps({ graphIds: async () => ['behind', 'current', 'missing', 'broken'] });
 
-    const result = await repairLiveStores({
-      graphIds: async () => ['behind', 'current', 'legacy', 'missing', 'unversioned', 'broken'],
-      latestVersion: async (graphId) => (graphId === 'unversioned' ? null : ({ ...head } as VersionRef)),
-      liveStoreFile: (graphId) => path.join(dir, `${graphId}.json`),
-      materialize,
-      withStore: async (_graphId, use) => use(store as unknown as LocalGraphStore),
-      logger,
+    const result = await repairLiveStores(d);
+
+    expect(result).toEqual({ rebuilt: ['behind', 'missing'], adopted: [], versioned: {}, failed: ['broken'] });
+    expect(calls).toEqual(['rebuild behind', 'rebuild missing', 'rebuild broken']);
+    // A store that had a file is copied aside before its rebuild; one with no file has nothing to copy.
+    expect(backups().map((name) => name.split('_before-repair_')[0]).sort()).toEqual(['behind', 'broken']);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', backups().find((name) => name.startsWith('behind'))!), 'utf8')).nodes).toHaveProperty('behind-node');
+  });
+
+  it('versions what only the live store holds before anything else, for a file from before the record (review 1)', async () => {
+    write('legacy-current', undefined, new Date(headMs + 60_000));
+    write('legacy-behind', undefined, new Date(headMs - 60_000));
+    const { deps: d, calls, store } = deps({
+      graphIds: async () => ['legacy-current', 'legacy-behind'],
+      versionLiveOnly: vi.fn(async (graphId: string) => {
+        calls.push(`version ${graphId}`);
+        return [`${graphId}-node`];
+      }),
+      latestVersion: vi.fn(async () => ({ ...head } as VersionRef)),
     });
 
-    expect(result).toEqual({ rebuilt: ['behind', 'missing'], adopted: ['legacy'], failed: ['broken'] });
-    expect(materialize.mock.calls.map(([graphId]) => graphId)).toEqual(['behind', 'missing', 'broken']);
+    const result = await repairLiveStores(d);
+
+    // Kept: versioned, then recorded as holding the head. Behind: copied aside, versioned, then rebuilt.
+    expect(calls).toEqual(['version legacy-current', 'version legacy-behind', 'rebuild legacy-behind']);
+    expect(result.versioned).toEqual({ 'legacy-current': ['legacy-current-node'], 'legacy-behind': ['legacy-behind-node'] });
+    expect(result.adopted).toEqual(['legacy-current']);
+    expect(result.rebuilt).toEqual(['legacy-behind']);
     expect(store.setSyncedVersion).toHaveBeenCalledWith(3);
-    expect(store.flush).toHaveBeenCalledTimes(1);
+    expect(backups().map((name) => name.split('_before-repair_')[0])).toEqual(['legacy-behind']);
+  });
+
+  it('makes a live store with no version its first version, never rebuilds it (review 1)', async () => {
+    write('no-head');
+    const { deps: d, calls } = deps({
+      graphIds: async () => ['no-head', 'no-file'],
+      latestVersion: async () => null,
+      versionLiveOnly: vi.fn(async (graphId: string) => {
+        calls.push(`version ${graphId}`);
+        return [`${graphId}-node`];
+      }),
+    });
+
+    const result = await repairLiveStores(d);
+
+    expect(calls).toEqual(['version no-head']);
+    expect(result).toEqual({ rebuilt: [], adopted: ['no-head'], versioned: { 'no-head': ['no-head-node'] }, failed: [] });
+    expect(backups()).toEqual([]);
   });
 });

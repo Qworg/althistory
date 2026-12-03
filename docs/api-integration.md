@@ -288,8 +288,14 @@ update, or another id.
 The same holds for every create, in cloud and local mode alike: an event or an
 arc (`POST /api/events`, `POST /api/arcs`, a batch create) whose id an event
 **or an arc** in the graph already has is refused with a `400`
-(`VALIDATION_ERROR`) that names the id and what holds it. An event and an arc
-never share an id, so an export always imports again.
+(`VALIDATION_ERROR`) that names the id and what holds it. In local mode the
+check and the create are one step, so an event and an arc never share an id. In
+cloud mode the database enforces uniqueness only within each kind; the other
+kind is checked just before the create, so two requests that create an event
+and an arc with one new id at the same moment can still both land. A graph that
+already holds an event and an arc with one id (written before this check) keeps
+both in its version history; a rebuild of its live store (a rollback, branch or
+merge) keeps the first it reads, and logs the id of the one it leaves out.
 
 **A step that does not apply is a failed step**, whatever its type: an `update_*`
 or `delete_*` of an id that is not there fails with the reason ("Not found: …"),
@@ -302,7 +308,11 @@ as a step that throws does.
   `update_event`, `delete_event` or link change made before the failing step; those
   stay in the graph (and are versioned), except that an `update_event` that put an
   event in an arc the failure undid loses that arc reference (with a `warning` on
-  its step). It is not a database transaction.
+  its step). It is not a database transaction. If the rollback itself cannot
+  undo something (an arc another request has since made again with the id it
+  deleted, say), `rollbackPerformed` is `false` and `result.rollbackFailures`
+  lists each entity (`type`, `id`, `error`); what was not undone stays in the
+  graph and is versioned.
 - Without it, the other steps carry on, and a transaction with any failed step
   answers `207` with `success: false` (before, a step that did not apply left it a
   `200`).

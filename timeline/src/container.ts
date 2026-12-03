@@ -1,4 +1,5 @@
 import * as path from 'path';
+import type { StoredCausalRelationship } from './services/CausalService';
 import { DatabaseManager, LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { GraphContextStore, GRAPHS_LIVE_DIRECTORY } from '@/utils/GraphContextStore';
@@ -558,7 +559,7 @@ export class Container implements ServiceContainer {
   get liveStoreSyncService(): LiveStoreSyncService {
     if (!this._liveStoreSyncService) {
       this._liveStoreSyncService = new LiveStoreSyncService({
-        checkout: (graphId) => this.graphRepository.checkout(graphId),
+        checkout: (graphId, options) => this.graphRepository.checkout(graphId, undefined, options?.missing ? { missing: options.missing as never } : {}),
         scopedRepositories: (graphId) => this.graphScopedRepositories(graphId),
         clearLiveStore: (graphId) => this.clearLiveStore(graphId),
         // The rebuilt store records the version it holds, so a restart can
@@ -643,14 +644,12 @@ export class Container implements ServiceContainer {
         graphRepository: this.graphRepository,
         changeFeed: this.changeFeedService,
         // The live store holds the write each version records: it now holds
-        // that version too, if it held the one before (#56). Saved now, so a
-        // restart finds it current and does not rebuild it. Local mode only.
+        // that version too, if it held the one before (#56). Recorded now
+        // (without a second save of the whole store), so a restart finds it
+        // current and does not rebuild it. Local mode only.
         onCommitted: async (graphId, version) => {
           if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
-          await this.graphContextStore.withStore(graphId, async (store) => {
-            store.advanceSyncedVersion(version.parentVersion, version.version);
-            await store.flush();
-          });
+          await this.graphContextStore.withStore(graphId, (store) => store.recordCommitted(version.parentVersion, version.version));
         },
       });
     }
@@ -742,7 +741,12 @@ export class Container implements ServiceContainer {
   /**
    * Initialize all services and perform health checks
    */
-  async initialize(): Promise<void> {
+  /**
+   * `repairLiveStores: false` skips the startup repair of the live stores: for
+   * a second process on the same files (the CLI's direct engine beside an app),
+   * which must not rebuild a store the app holds.
+   */
+  async initialize({ repairLiveStores = true }: { repairLiveStores?: boolean } = {}): Promise<void> {
     console.log('🔧 Initializing service container...');
 
     try {
@@ -794,7 +798,7 @@ export class Container implements ServiceContainer {
       // A live store a killed process left behind its version head is rebuilt
       // from the head before anything reads or writes it (#56). After the copy
       // sweep, so a copy it removed is not rebuilt; before the jobs start.
-      if (this.config.localExecution.enabled) {
+      if (this.config.localExecution.enabled && repairLiveStores) {
         await this.repairLiveStores();
       }
       await this.jobService.initialize();
@@ -857,17 +861,64 @@ export class Container implements ServiceContainer {
   /** See `repairLiveStores` (`@/services/liveStoreRepair`). */
   private async repairLiveStores(): Promise<void> {
     const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
-    const { rebuilt, adopted, failed } = await repairLiveStores({
+    const { rebuilt, adopted, versioned, failed } = await repairLiveStores({
       // Soft-deleted graphs keep their files but are never read again.
       graphIds: async () => graphs.filter((graph) => graph.status !== 'deleted').map((graph) => graph.id),
       latestVersion: (graphId) => this.graphRepository.getLatestVersion(graphId),
       liveStoreFile: (graphId) => this.graphContextStore.getFilePath(graphId),
+      backupDirectory: path.join(this.config.localExecution.dataDirectory, 'backups'),
+      versionLiveOnly: (graphId) => this.versionLiveOnly(graphId),
       materialize: (graphId) => this.liveStoreSyncService.materialize(graphId, 'sync'),
       withStore: (graphId, use) => this.graphContextStore.withStore(graphId, use),
     });
-    if (rebuilt.length > 0) console.warn(`Rebuilt ${rebuilt.length} live store(s) that were behind their version head: ${rebuilt.join(', ')}`);
+    const versionedGraphs = Object.keys(versioned);
+    if (versionedGraphs.length > 0) console.warn(`Versioned what only the live store held in ${versionedGraphs.length} graph(s): ${versionedGraphs.join(', ')}`);
+    if (rebuilt.length > 0) console.warn(`Rebuilt ${rebuilt.length} live store(s) that were behind their version head (each copied to backups/ first): ${rebuilt.join(', ')}`);
     if (adopted.length > 0) console.log(`Recorded the version head of ${adopted.length} live store(s) saved before it was recorded`);
     if (failed.length > 0) console.error(`Could not check ${failed.length} live store(s) against their version head: ${failed.join(', ')}`);
+  }
+
+  /**
+   * Commit, as one version, every event, arc and link of a graph's live store
+   * that its version head does not hold (startup repair, #56); the ids.
+   */
+  private async versionLiveOnly(graphId: string): Promise<string[]> {
+    const { eventRepository, arcRepository, causalService } = await this.graphScopedRepositories(graphId);
+    const [events, arcs, links, headEvents, headArcs, headLinks] = await Promise.all([
+      eventRepository.findAll(),
+      arcRepository.findAll(),
+      causalService.getAllRelationships(),
+      this.graphRepository.getHeadIds(graphId, 'event'),
+      this.graphRepository.getHeadIds(graphId, 'arc'),
+      this.graphRepository.getHeadIds(graphId, 'relationship'),
+    ]);
+    const inHead = { events: new Set(headEvents), arcs: new Set(headArcs), links: new Set(headLinks) };
+    const newEvents = events.filter((event) => !inHead.events.has(event.id));
+    const newArcs = arcs.filter((arc) => !inHead.arcs.has(arc.id));
+    const newLinks = (links as StoredCausalRelationship[]).filter((link) => !inHead.links.has(link.id));
+    if (newEvents.length + newArcs.length + newLinks.length === 0) return [];
+
+    const pairs = new Map<string, { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }>();
+    for (const link of newLinks) {
+      const key = `${link.cause_event_id}\u0000${link.effect_event_id}`;
+      const pair = pairs.get(key) ?? { cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id, live: [] };
+      pair.live.push(link);
+      pairs.set(key, pair);
+    }
+    const parentOf = (arc: { metadata?: Record<string, unknown> }): string | null =>
+      typeof arc.metadata?.parentArcId === 'string' ? arc.metadata.parentArcId : null;
+    await this.graphWriteVersioningService.recordBatch(
+      graphId,
+      {
+        events: new Map(newEvents.map((event) => [event.id, event])),
+        arcs: new Map(newArcs.map((arc) => [arc.id, arc])),
+        links: [...pairs.values()],
+        parents: new Map(newArcs.map((arc) => [arc.id, parentOf(arc)] as const)),
+      },
+      [],
+      { announceIfNotVersioned: false, summary: 'Kept what the live store held at startup' }
+    );
+    return [...newEvents.map((event) => event.id), ...newArcs.map((arc) => arc.id), ...newLinks.map((link) => link.id)];
   }
 
   /**

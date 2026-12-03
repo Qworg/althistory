@@ -18,6 +18,12 @@ export interface AtomicWriteOptions {
    * false and call `syncDirectory` once after the last.
    */
   syncDirectory?: boolean;
+  /**
+   * Flush anything to disk at all. Default true (unless `STORAGE_FSYNC=false`).
+   * Only for a file whose loss or staleness after a power cut is harmless: the
+   * rename still makes it whole or absent against a killed process.
+   */
+  durable?: boolean;
 }
 
 /**
@@ -30,13 +36,13 @@ export interface AtomicWriteOptions {
 export async function writeFileAtomically(
   target: string,
   content: string,
-  { syncDirectory: syncTheDirectory = true }: AtomicWriteOptions = {}
+  { syncDirectory: syncTheDirectory = true, durable = true }: AtomicWriteOptions = {}
 ): Promise<void> {
   const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
     // `flush` fsyncs the temporary file before it is closed, so the rename
     // below can never publish a name whose data is still only in memory.
-    await fs.promises.writeFile(temporary, content, { encoding: 'utf-8', flush: fsyncEnabled() });
+    await fs.promises.writeFile(temporary, content, { encoding: 'utf-8', flush: durable && fsyncEnabled() });
     // On Windows a rename onto a file that a scanner or indexer has open
     // fails for a moment (EPERM, EBUSY, EACCES); it is retried briefly.
     for (let attempt = 0; ; attempt++) {
@@ -53,7 +59,7 @@ export async function writeFileAtomically(
     await fs.promises.unlink(temporary).catch(() => undefined);
     throw error;
   }
-  if (syncTheDirectory) await syncDirectory(path.dirname(target));
+  if (syncTheDirectory && durable) await syncDirectory(path.dirname(target));
 }
 
 /**

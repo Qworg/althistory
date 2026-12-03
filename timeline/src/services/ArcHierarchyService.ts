@@ -47,6 +47,7 @@ import type { EventRepository } from '@/repositories/EventRepository';
 import { ValidationError } from '@/utils/errors';
 import { createLogger } from '@/utils/logger';
 import type { ArcEdit, GraphWriteVersioningService } from './GraphWriteVersioningService';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 const logger = createLogger('ArcHierarchy');
 
@@ -473,6 +474,8 @@ export class ArcHierarchySession {
   private readonly current = new Map<string, Arc>();
   private readonly arcWrites = new Map<string, LiveWrite>();
   private readonly deletedIds = new Set<string>();
+  /** Ids this session deleted and then created again itself (a caller past the preflight). */
+  private readonly recreatedIds = new Set<string>();
   private readonly namedIds = new Set<string>();
   private readonly liftedIds = new Set<string>();
   private readonly eventWrites = new Map<string, { before: Event; after: Event }>();
@@ -595,6 +598,7 @@ export class ArcHierarchySession {
     // An id the session already wrote (deleted, say) keeps its before-image: the create is
     // refused for such an id by the preflight, and must never overwrite what undo restores.
     if (!this.arcWrites.has(created.id)) this.arcWrites.set(created.id, { before: null });
+    else if (this.deletedIds.has(created.id)) this.recreatedIds.add(created.id);
     return created;
   }
 
@@ -691,11 +695,14 @@ export class ArcHierarchySession {
       await arcRepository.delete(id);
       this.current.delete(id);
     } else if (this.deletedIds.has(id)) {
-      // A caller past the preflight may have made the id again after deleting
-      // it. A create never takes the place of an arc that is there (#58), so
-      // that one goes first and the arc that was there before comes back.
-      if (await arcRepository.findById(id)) await arcRepository.delete(id);
+      // A create never takes the place of an arc that is there (#58). The arc
+      // this session made again with the id (a caller past the preflight)
+      // goes, so the one it deleted comes back; an arc another request made
+      // with the id meanwhile is that request's, and stays: this restore then
+      // fails, and says so.
+      if (this.recreatedIds.has(id) && (await arcRepository.findById(id))) await arcRepository.delete(id);
       await arcRepository.create(toCreateRequest(write.before), { validated: true });
+      this.recreatedIds.delete(id);
       this.deletedIds.delete(id);
       this.current.set(id, write.before);
     } else {
@@ -767,15 +774,17 @@ export class ArcHierarchySession {
     return [...this.clearedEvents];
   }
 
-  /** Put back everything the session wrote: arcs, deleted arcs, events. */
-  async undo(): Promise<void> {
+  /** Put back everything the session wrote: arcs, deleted arcs, events. Returns the arcs it could not put back (each also logged). */
+  async undo(): Promise<Array<{ id: string; error: string }>> {
     const ids = [...this.arcWrites.keys()];
+    const failures: Array<{ id: string; error: string }> = [];
     // Arcs that were there first (deleted ones back), then the arcs the session created.
     for (const id of ids.filter((key) => this.arcWrites.get(key)!.before !== null)) {
       try {
         await this.restoreOne(id);
       } catch (error) {
         logger.error('Could not restore an arc', error, { id });
+        failures.push({ id, error: error instanceof Error ? error.message : String(error) });
       }
     }
     for (const id of ids.filter((key) => this.arcWrites.get(key)!.before === null).reverse()) {
@@ -783,12 +792,15 @@ export class ArcHierarchySession {
         await this.restoreOne(id);
       } catch (error) {
         logger.error('Could not remove a created arc', error, { id });
+        failures.push({ id, error: error instanceof Error ? error.message : String(error) });
       }
     }
     await this.restoreEvents();
     this.arcWrites.clear();
     this.deletedIds.clear();
+    this.recreatedIds.clear();
     this.eventWrites.clear();
+    return failures;
   }
 
   /** Containment problems of one arc against its parent and its children, for `validate-hierarchy`. */
@@ -877,6 +889,11 @@ export class ArcHierarchyService {
    * impossible hierarchy (a 400) before writing anything.
    */
   async updateArc(graphId: string, repositories: ArcHierarchyRepositories, id: string, updates: UpdateArcRequest & ArcParentRequest): Promise<Arc | null> {
+    // A move writes its whole subtree: saved once, when it is done (#56).
+    return deferLiveStoreSaves(() => this.updateArcNow(graphId, repositories, id, updates));
+  }
+
+  private async updateArcNow(graphId: string, repositories: ArcHierarchyRepositories, id: string, updates: UpdateArcRequest & ArcParentRequest): Promise<Arc | null> {
     const session = this.open(graphId, repositories);
     await session.preflight([{ kind: 'update', id, data: updates }]);
     let updated: Arc | null;
@@ -902,6 +919,11 @@ export class ArcHierarchyService {
    * delete (a 400).
    */
   async deleteArc(graphId: string, repositories: ArcHierarchyRepositories, id: string): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
+    // A delete lifts children and lets go of events: saved once, when it is done (#56).
+    return deferLiveStoreSaves(() => this.deleteArcNow(graphId, repositories, id));
+  }
+
+  private async deleteArcNow(graphId: string, repositories: ArcHierarchyRepositories, id: string): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
     const session = this.open(graphId, repositories);
     const name = (await session.peek(id))?.name ?? '';
     await session.preflight([{ kind: 'delete', id }]);

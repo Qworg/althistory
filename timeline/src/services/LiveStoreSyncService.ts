@@ -33,7 +33,8 @@ import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
-  checkout(graphId: string): Promise<ResolvedGraphData>;
+  /** The head. `missing` collects the entries whose object cannot be read (they are left out). */
+  checkout(graphId: string, options?: { missing?: Array<{ type: string; id: string }> }): Promise<ResolvedGraphData>;
   /** Repositories bound to one graph's live store. */
   scopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
   /** Remove every live entity of one graph (and nothing of any other graph). */
@@ -170,11 +171,18 @@ export class LiveStoreSyncService {
   }
 
   private async rebuild(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
-    const tree = await this.config.checkout(graphId);
+    const missing: Array<{ type: string; id: string }> = [];
+    const tree = await this.config.checkout(graphId, { missing });
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
     await this.config.clearLiveStore(graphId);
 
     const result: MaterializeResult = { events: 0, arcs: 0, relationships: 0, skipped: [], warnings: [] };
+    // An entity the head names whose stored object cannot be read is reported, never dropped in silence.
+    for (const { type, id } of missing) {
+      if (type === 'event' || type === 'arc' || type === 'relationship') {
+        result.skipped.push({ type, id, reason: 'its object in the version store cannot be read' });
+      }
+    }
     const spans = new Map<string, { name: string; start: Date; end: Date; parent: string | null }>();
 
     for (const [id, data] of Object.entries(tree.arcs)) {

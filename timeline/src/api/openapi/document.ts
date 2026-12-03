@@ -1125,7 +1125,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       success: { type: 'boolean' },
       results: { type: 'array', items: { type: 'object' } },
-      rollbackPerformed: { type: 'boolean' },
+      rollbackPerformed: { type: 'boolean', description: 'Whether an atomic rollback undid everything the transaction created.' },
+      rollbackFailures: {
+        type: 'array',
+        description: 'What an atomic rollback could not undo; it stays in the graph and is versioned.',
+        items: { type: 'object', properties: { type: { type: 'string' }, id: { type: 'string' }, error: { type: 'string' } } },
+      },
     },
     required: ['success'],
   },
