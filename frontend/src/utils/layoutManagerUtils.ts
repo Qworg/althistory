@@ -367,6 +367,23 @@ export const LAYOUT_TIMEOUT_MS = 30000
 export const PREVIEW_TIMEOUT_MS = 2000
 
 /**
+ * The layouts run only to preview a choice (hovering it in the layout panel).
+ * The canvas neither saves nor refits the positions such a layout leaves:
+ * the preview ends by putting the graph back as it was.
+ */
+const previewLayouts = new WeakSet<object>()
+
+/** Mark a running layout as a preview (see isPreviewLayout). */
+export function markPreviewLayout(layout: object): void {
+  previewLayouts.add(layout)
+}
+
+/** Whether a layout was run only to preview a choice. */
+export function isPreviewLayout(layout: unknown): boolean {
+  return typeof layout === 'object' && layout !== null && previewLayouts.has(layout)
+}
+
+/**
  * Default zoom level
  */
 export const DEFAULT_ZOOM = 1

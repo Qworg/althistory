@@ -11,7 +11,7 @@ import {
   setupCytoscapeTestEnvironment,
   getEventHandlers
 } from '@/test/helpers/cytoscapeTestHelpers'
-import { FIT_PADDING, getDefaultLayoutOptions } from '@/utils/layoutManagerUtils'
+import { FIT_PADDING, getDefaultLayoutOptions, markPreviewLayout } from '@/utils/layoutManagerUtils'
 import { GRAPH_PALETTES } from './causalGraphPresentation'
 import { resetLiveChangesStore, useLiveChangesStore } from '@/stores/liveChangesStore'
 
@@ -410,6 +410,23 @@ describe('CausalGraphComponent', () => {
       expect(mockCy.fit).toHaveBeenCalledWith(undefined, FIT_PADDING)
     })
 
+    it('neither saves nor frames what a layout preview leaves (the preview is undone)', async () => {
+      render(<CausalGraphComponent />)
+      await waitFor(() => {
+        expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
+      })
+      mockCy.fit.mockClear()
+      const state = getMockStoreState()
+      state.updateSessionData.mockClear()
+
+      const preview = { options: { name: 'dagre' } }
+      markPreviewLayout(preview)
+      getEventHandlers(mockCy, 'layoutstop')[0]!({ layout: preview })
+
+      expect(state.updateSessionData).not.toHaveBeenCalled()
+      expect(mockCy.fit).not.toHaveBeenCalled()
+    })
+
     it('resizes and refits the canvas when its container changes size', async () => {
       let notify: ResizeObserverCallback | null = null
       const observed: Element[] = []
@@ -731,7 +748,7 @@ describe('CausalGraphComponent', () => {
 
         // Not at the origin: beside event 2, the event that caused it, and
         // kept for the next visit.
-        const saved = state.updateSessionData.mock.calls.at(-1)![0].viewportState.causalGraph.nodePositions
+        const saved = state.updateSessionData.mock.calls[state.updateSessionData.mock.calls.length - 1]![0].viewportState.causalGraph.nodePositions
         expect(saved['3'].x).toBeGreaterThan(400)
         expect(saved['3'].y).toBe(0)
       })

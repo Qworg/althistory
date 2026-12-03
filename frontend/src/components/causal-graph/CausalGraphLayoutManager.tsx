@@ -19,7 +19,8 @@ import {
   DEFAULT_ZOOM,
   LayoutConfig,
   LayoutOptions,
-  toCytoscapeLayoutOptions
+  toCytoscapeLayoutOptions,
+  markPreviewLayout
 } from '@/utils/layoutManagerUtils'
 
 export type { LayoutConfig }
@@ -122,23 +123,51 @@ export function CausalGraphLayoutManager({
   const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const currentLayoutRef = useRef<Layouts | null>(null)
   const previewLayoutRef = useRef<Layouts | null>(null)
+  // The graph as it was before the first preview of a hover: its node
+  // positions and viewport, put back when the pointer leaves without choosing.
+  const previewSnapshotRef = useRef<{
+    positions: Map<string, { x: number; y: number }>
+    zoom: number
+    pan: { x: number; y: number }
+  } | null>(null)
 
   const currentLayout = sessionData.viewportState.causalGraph.layout || 'cose'
 
-  // Cleanup preview timeout on unmount
+  // Stop the preview layout (if one runs) and put the graph back as it was
+  // before the preview, if one was shown. Returns whether it restored.
+  const endPreview = useCallback((restore: boolean): boolean => {
+    if (previewTimeoutRef.current) {
+      clearTimeout(previewTimeoutRef.current)
+      previewTimeoutRef.current = null
+    }
+    if (previewLayoutRef.current?.stop) {
+      previewLayoutRef.current.stop()
+    }
+    previewLayoutRef.current = null
+    const snapshot = previewSnapshotRef.current
+    previewSnapshotRef.current = null
+    if (!restore || !snapshot || !cytoscapeInstance || cytoscapeInstance.destroyed?.()) return false
+    cytoscapeInstance.batch(() => {
+      cytoscapeInstance.nodes().forEach(node => {
+        const position = snapshot.positions.get(node.id())
+        if (position) node.position({ ...position })
+      })
+    })
+    cytoscapeInstance.zoom(snapshot.zoom)
+    cytoscapeInstance.pan({ ...snapshot.pan })
+    return true
+  }, [cytoscapeInstance])
+
+  // On unmount: stop any layout, and take back a preview still showing.
+  const endPreviewRef = useRef(endPreview)
+  endPreviewRef.current = endPreview
   useEffect(() => {
     return () => {
-      if (previewTimeoutRef.current) {
-        clearTimeout(previewTimeoutRef.current)
-      }
       // Stop any running layout on unmount
       if (currentLayoutRef.current?.stop) {
         currentLayoutRef.current.stop()
       }
-      // Stop any running preview layout on unmount
-      if (previewLayoutRef.current?.stop) {
-        previewLayoutRef.current.stop()
-      }
+      endPreviewRef.current(true)
     }
   }, [])
 
@@ -150,6 +179,11 @@ export function CausalGraphLayoutManager({
     // Set both ref and state to prevent race conditions
     isTransitioningRef.current = true
     setIsTransitioning(true)
+
+    // A layout chosen while it was being previewed replaces the preview:
+    // nothing is put back when the pointer then leaves.
+    endPreview(false)
+    setPreviewLayout(null)
 
     // Stop any currently running layout
     if (currentLayoutRef.current?.stop) {
@@ -217,55 +251,57 @@ export function CausalGraphLayoutManager({
       isTransitioningRef.current = false
       setIsTransitioning(false)
     }
-  }, [cytoscapeInstance, sessionData, updateSessionData, onLayoutChange])
+  }, [cytoscapeInstance, sessionData, updateSessionData, onLayoutChange, endPreview])
 
-  // Preview layout (without applying)
+  // Preview a layout while its option is hovered, without applying it. The
+  // graph as it was is kept (once per hover, across moves from option to
+  // option) and put back exactly when the pointer leaves: re-running the
+  // saved layout instead gave a force layout a new shape, and once the
+  // preview's highlight had timed out nothing was put back at all, leaving
+  // the previewed layout drawn and its positions saved.
   const previewLayoutChange = useCallback((layoutName: string) => {
     if (!showLayoutPreview || !cytoscapeInstance || isTransitioningRef.current) return
 
-    // Clear any existing preview timeout
     if (previewTimeoutRef.current) {
       clearTimeout(previewTimeoutRef.current)
       previewTimeoutRef.current = null
     }
-
-    // Stop any existing preview layout
     if (previewLayoutRef.current?.stop) {
       previewLayoutRef.current.stop()
       previewLayoutRef.current = null
     }
 
+    if (!previewSnapshotRef.current) {
+      const positions = new Map<string, { x: number; y: number }>()
+      cytoscapeInstance.nodes().forEach(node => {
+        positions.set(node.id(), { ...node.position() })
+      })
+      previewSnapshotRef.current = { positions, zoom: cytoscapeInstance.zoom(), pan: { ...cytoscapeInstance.pan() } }
+    }
+
     setPreviewLayout(layoutName)
 
-    // Create a temporary preview with reduced animation
+    // A temporary preview with reduced animation, marked so the canvas does
+    // not save or refit what it leaves
     const previewOptions = getPreviewLayoutOptions(layoutName)
     const layout = cytoscapeInstance.layout(toCytoscapeLayoutOptions(previewOptions))
+    markPreviewLayout(layout)
     previewLayoutRef.current = layout
     layout.run()
 
-    // Clear preview after a delay - store ref for cleanup
+    // The option's "previewing" tint fades after a while; the graph stays
+    // previewed until the pointer leaves.
     previewTimeoutRef.current = setTimeout(() => {
       setPreviewLayout(null)
       previewTimeoutRef.current = null
-      previewLayoutRef.current = null
     }, PREVIEW_TIMEOUT_MS)
   }, [showLayoutPreview, cytoscapeInstance])
 
-  // Cancel preview and restore original layout
+  // The pointer left without choosing: put the graph back as it was.
   const cancelPreview = useCallback(() => {
-    if (!previewLayout || !cytoscapeInstance) return
-
-    // Clear the preview timeout
-    if (previewTimeoutRef.current) {
-      clearTimeout(previewTimeoutRef.current)
-      previewTimeoutRef.current = null
-    }
-
     setPreviewLayout(null)
-
-    // Restore original layout
-    applyLayout(currentLayout)
-  }, [previewLayout, cytoscapeInstance, currentLayout, applyLayout])
+    endPreview(true)
+  }, [endPreview])
 
   // "More layouts" starts open when the saved layout is one of them, so the
   // active choice is visible; after that it is the user's to open and close.

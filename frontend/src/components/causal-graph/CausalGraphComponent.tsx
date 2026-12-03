@@ -11,7 +11,8 @@ import {
   canvasStretch,
   CANVAS_STRETCH_LAYOUTS,
   DEFAULT_CAUSAL_LAYOUT,
-  FIT_PADDING
+  FIT_PADDING,
+  isPreviewLayout
 } from '@/utils/layoutManagerUtils'
 import { isCausalOrderValid, isTemporalInversion } from '@/utils/causalOrder'
 import CausalPathHighlighter from './CausalPathHighlighter'
@@ -594,6 +595,13 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     // its start (the container may have been resized meanwhile), so the graph
     // is refitted once it has settled.
     cy.on('layoutstop', (event?: EventObject) => {
+      // A layout run only to preview a choice (hovering it in the layout
+      // panel) is undone when the pointer leaves: its positions are neither
+      // saved nor framed. Saved, they outlived the preview.
+      if (isPreviewLayout(event?.layout)) {
+        scheduleLabelSizing()
+        return
+      }
       // A force layout settles into a round cloud; spread it to the canvas's
       // aspect first, so the fit below fills the canvas rather than its middle.
       const layoutName = (event?.layout as { options?: { name?: string } } | undefined)?.options?.name

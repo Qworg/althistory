@@ -12,7 +12,9 @@ import {
   FIT_PADDING,
   DEFAULT_ZOOM,
   DEFAULT_LAYOUT_OPTIONS,
-  LAYOUT_SHORTCUTS
+  LAYOUT_SHORTCUTS,
+  PREVIEW_TIMEOUT_MS,
+  isPreviewLayout
 } from '@/utils/layoutManagerUtils'
 
 // Mock the global store
@@ -299,18 +301,103 @@ describe('CausalGraphLayoutManager', () => {
     )
   })
 
-  it('cancels preview on mouse leave', () => {
-    renderLayoutManager({ showLayoutPreview: true })
+  describe('the hover preview', () => {
+    const before = { a: { x: 10, y: 20 }, b: { x: 300, y: 40 } }
 
-    const hierarchicalButton = screen.getByRole('button', { name: /^cause to effect/i })
+    beforeEach(() => {
+      mockCytoscapeInstance._mockData.nodes = [
+        { data: { id: 'a' }, position: { ...before.a } },
+        { data: { id: 'b' }, position: { ...before.b } }
+      ]
+      mockCytoscapeInstance.zoom(0.8)
+      mockCytoscapeInstance.pan({ x: 12, y: 34 })
+    })
 
-    fireEvent.mouseEnter(hierarchicalButton)
-    fireEvent.mouseLeave(hierarchicalButton)
+    /** What a preview layout does: move the nodes and the view. */
+    const previewMovesTheGraph = () => {
+      for (const node of mockCytoscapeInstance._mockData.nodes) node.position = { x: 999, y: 999 }
+      mockCytoscapeInstance.zoom(2)
+      mockCytoscapeInstance.pan({ x: -500, y: -500 })
+    }
 
-    // Should restore original layout
-    expect(mockCytoscapeInstance.layout).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'cose' })
-    )
+    const expectGraphAsBefore = () => {
+      const [a, b] = mockCytoscapeInstance._mockData.nodes
+      expect(a!.position).toEqual(before.a)
+      expect(b!.position).toEqual(before.b)
+      expect(mockCytoscapeInstance.zoom()).toBe(0.8)
+      expect(mockCytoscapeInstance.pan()).toEqual({ x: 12, y: 34 })
+    }
+
+    it('puts the graph back exactly as it was when the pointer leaves, re-running no layout and saving nothing', () => {
+      renderLayoutManager({ showLayoutPreview: true })
+      const option = screen.getByRole('button', { name: /^cause to effect/i })
+
+      fireEvent.mouseEnter(option)
+      previewMovesTheGraph()
+      fireEvent.mouseLeave(option)
+
+      expectGraphAsBefore()
+      // The preview's layout only: the saved one is not run again (a force
+      // layout would come out in a new shape)
+      expect(mockCytoscapeInstance.layout).toHaveBeenCalledTimes(1)
+      expect(mockStore.updateSessionData).not.toHaveBeenCalled()
+    })
+
+    it('puts it back even when the pointer leaves after the preview highlight has faded', () => {
+      vi.useFakeTimers()
+      try {
+        renderLayoutManager({ showLayoutPreview: true })
+        const option = screen.getByRole('button', { name: /^cause to effect/i })
+
+        fireEvent.mouseEnter(option)
+        previewMovesTheGraph()
+        act(() => {
+          vi.advanceTimersByTime(PREVIEW_TIMEOUT_MS + 100)
+        })
+        fireEvent.mouseLeave(option)
+
+        expectGraphAsBefore()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps the graph from before the first preview while moving from option to option', () => {
+      renderLayoutManager({ showLayoutPreview: true })
+      const first = screen.getByRole('button', { name: /^cause to effect/i })
+      const second = screen.getByRole('button', { name: /^time order/i })
+
+      fireEvent.mouseEnter(first)
+      previewMovesTheGraph()
+      fireEvent.mouseLeave(first)
+      fireEvent.mouseEnter(second)
+      previewMovesTheGraph()
+      fireEvent.mouseLeave(second)
+
+      expectGraphAsBefore()
+    })
+
+    it('marks the preview layout so the canvas neither saves nor refits what it leaves', () => {
+      renderLayoutManager({ showLayoutPreview: true })
+      fireEvent.mouseEnter(screen.getByRole('button', { name: /^cause to effect/i }))
+      const layout = mockCytoscapeInstance.layout.mock.results[0]!.value
+      expect(isPreviewLayout(layout)).toBe(true)
+    })
+
+    it('applies a layout clicked while previewing, and leaving then puts nothing back', async () => {
+      renderLayoutManager({ showLayoutPreview: true })
+      const option = screen.getByRole('button', { name: /^cause to effect/i })
+
+      fireEvent.mouseEnter(option)
+      previewMovesTheGraph()
+      fireEvent.click(option)
+      await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
+      fireEvent.mouseLeave(option)
+
+      expect(mockCytoscapeInstance._mockData.nodes[0]!.position).toEqual({ x: 999, y: 999 })
+      const applied = mockCytoscapeInstance.layout.mock.results[1]!.value
+      expect(isPreviewLayout(applied)).toBe(false)
+    })
   })
 
   it('does not apply layout when cytoscape instance is null', () => {
