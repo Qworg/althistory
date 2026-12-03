@@ -39,6 +39,7 @@ import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { parseExportDocument } from '../export/exportDocument';
 import { readDocumentArgument, resolveUserPath } from '../utils/userPath';
 import { importRefusal } from '../export/importRefusal';
+import { DEFAULT_STALE_JOB_THRESHOLD_MS } from '@/services/ImportService';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
@@ -1702,19 +1703,50 @@ export class RemoteEngine implements IEngine {
    * Wait for an import job and return the result it recorded.
    *
    * Polled every two seconds (the status route is behind the rate limiter, as
-   * the export job's is), for up to ten minutes. A job that does not finish in
-   * that time is left running, and the error names it, so the caller can look
-   * it up rather than start a second import.
+   * the export job's is), for up to ten minutes. A read that fails (a 429, a
+   * 5xx, a dropped connection) is tried again -- after the `Retry-After` the
+   * daemon asked for, when it gave one -- and only five failures in a row give
+   * up the wait. However the wait ends without an outcome, the error names the
+   * job, says it may still be running and how to look it up, so the caller does
+   * not start a second import of the same document.
    */
   private async awaitImportJob(answer: unknown): Promise<unknown> {
     const jobId = isRecord(answer) ? answer.jobId ?? (isRecord(answer.data) ? answer.data.jobId : undefined) : undefined;
     if (typeof jobId !== 'string' || jobId.length === 0) {
       throw new CLIError('The daemon started an asynchronous import but did not name the job', ExitCode.GENERAL_ERROR);
     }
+    const jobUrl = `/api/import/jobs/${encodeURIComponent(jobId)}`;
+    const unfinished = (why: string): CLIError =>
+      new CLIError(
+        `${why}. The import job ${jobId} may still be running, and may yet write its graph: GET ${jobUrl} on the daemon reports its outcome. ` +
+          'Check it (or list the graphs) before importing the document again, or it is imported twice.',
+        ExitCode.GENERAL_ERROR,
+        'IMPORT_JOB_UNFINISHED'
+      );
 
     let lastStatus = 'pending';
+    let failures = 0;
     for (let attempt = 0; attempt < IMPORT_JOB_MAX_POLLS; attempt++) {
-      const res = await this.client.get(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+      let res: { data: unknown };
+      try {
+        res = await this.client.get(jobUrl);
+        failures = 0;
+      } catch (err) {
+        if (axios.isAxiosError(err) && err.response?.status === 404) {
+          throw new CLIError(
+            `The daemon no longer knows the import job ${jobId}: it may have restarted, and the import may or may not have been written. ` +
+              'List the graphs before importing the document again.',
+            ExitCode.GENERAL_ERROR,
+            'IMPORT_JOB_LOST'
+          );
+        }
+        failures += 1;
+        if (failures >= POLL_MAX_FAILURES) {
+          throw unfinished(`Reading the import job failed ${failures} times in a row (${describeRequestFailure(err)})`);
+        }
+        await this.sleep(retryAfterMs(err) ?? IMPORT_JOB_POLL_MS);
+        continue;
+      }
       const job = isRecord(res.data) && isRecord(res.data.data) && typeof res.data.data.status === 'string' ? res.data.data : res.data;
       const status = isRecord(job) && typeof job.status === 'string' ? job.status : undefined;
       if (status) lastStatus = status;
@@ -1728,15 +1760,44 @@ export class RemoteEngine implements IEngine {
         throw new CLIError(`The daemon's import job ${jobId} ended as "${status}"${reason}`, ExitCode.GENERAL_ERROR);
       }
 
+      // A job the daemon's records still show as running long after it began
+      // was most likely lost when the daemon restarted: its own clean-up only
+      // ends the jobs of the process that started them.
+      const startedAt = isRecord(job) && typeof job.startedAt === 'string' ? Date.parse(job.startedAt) : NaN;
+      if (!Number.isNaN(startedAt) && Date.now() - startedAt > DEFAULT_STALE_JOB_THRESHOLD_MS) {
+        throw unfinished(
+          `The import job has been "${lastStatus}" since ${new Date(startedAt).toISOString()}, longer than the daemon's ` +
+            `${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)}-minute threshold for a stale job; it was probably lost when the daemon restarted`
+        );
+      }
+
       await this.sleep(IMPORT_JOB_POLL_MS);
     }
 
-    throw new CLIError(
-      `The daemon's import job ${jobId} did not finish within ${Math.round((IMPORT_JOB_MAX_POLLS * IMPORT_JOB_POLL_MS) / 60000)} minutes ` +
-        `(last status: ${lastStatus}). It is still running: GET /api/import/jobs/${jobId} reports its outcome.`,
-      ExitCode.GENERAL_ERROR
+    throw unfinished(
+      `The import did not finish within ${Math.round((IMPORT_JOB_MAX_POLLS * IMPORT_JOB_POLL_MS) / 60000)} minutes (last status: ${lastStatus}; ` +
+        `a job still "${lastStatus}" ${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)} minutes after it began was probably lost with a daemon restart)`
     );
   }
+}
+
+/** How long a 429 or 503 asked the client to wait (`Retry-After`, in seconds or as a date), capped at a minute. */
+function retryAfterMs(err: unknown): number | undefined {
+  if (!axios.isAxiosError(err)) return undefined;
+  const header = err.response?.headers?.['retry-after'];
+  if (typeof header !== 'string' && typeof header !== 'number') return undefined;
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(String(header)) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 60_000) : undefined;
+}
+
+/** A failed request, said briefly: its status, or what went wrong on the way. */
+function describeRequestFailure(err: unknown): string {
+  if (axios.isAxiosError(err)) {
+    if (err.response) return `the daemon answered ${err.response.status}`;
+    return err.code ? `${err.code}: ${err.message}` : err.message;
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** How long the import request itself may take: the daemon validates the whole document before it answers. */
@@ -1786,7 +1847,8 @@ function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename')
     },
     skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks },
     // The daemon's result counts what it skipped, not what it overwrote or
-    // renamed, so this is the skipped entities (under `skip`, every conflict).
+    // renamed: under `skip` this is every conflict, as in direct mode; under
+    // `overwrite` and `rename` it is 0 (ImportResultDto.conflicts says so).
     conflicts: skippedEvents + skippedArcs + skippedLinks,
     strategy,
     // What the server warned of (a document's calendars the graph does not keep), as in direct mode.

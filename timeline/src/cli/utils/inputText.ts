@@ -8,8 +8,7 @@
  * nothing else.
  */
 
-import * as fs from 'fs';
-import { NotFoundErrorCLI } from './exitCodes';
+import { readUserFile } from './userPath';
 
 /** Where the text may come from. */
 export interface InputTextOptions {
@@ -32,13 +31,8 @@ export interface InputTextOptions {
  */
 export async function readInputText(options: InputTextOptions): Promise<string> {
   if (options.file) {
-    try {
-      return fs.readFileSync(options.file, 'utf-8');
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') throw new NotFoundErrorCLI(`File not found: ${options.file}`);
-      throw error;
-    }
+    // Read against the caller's directory: "File not found", or "Not a file" for a directory.
+    return readUserFile(options.file);
   }
 
   if (options.inlineText) {

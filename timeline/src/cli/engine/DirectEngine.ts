@@ -100,6 +100,17 @@ function toGeneratorHooks(hooks: GenerationRunHooks | undefined): GenerationHook
   };
 }
 
+/** What a result says when a provider was asked for by name and its key is not set. */
+function missingKey(provider: 'openai' | 'anthropic', instead: string): string {
+  return `--provider ${provider} was asked for, but ${provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'} is not set: ${instead}`;
+}
+
+/** A generation result that says so when the provider asked for had no key, and the template wrote the events. */
+function withMissingKey(result: GenerationResultDto, llmClient: unknown, provider: 'openai' | 'anthropic' | undefined): GenerationResultDto {
+  if (llmClient || !provider || result.modelError) return result;
+  return { ...result, modelError: missingKey(provider, 'the template wrote the events') };
+}
+
 export class DirectEngine implements IEngine {
   readonly mode = 'direct' as const;
   private containerPromise?: Promise<Container>;
@@ -1016,7 +1027,7 @@ export class DirectEngine implements IEngine {
     // A provider asked for by name whose key is not set: the patterns read
     // the text alone, and the result says so rather than nothing.
     if (!llmClient && options.provider && options.mode !== 'pattern' && !extractionResult.llmError) {
-      extractionResult.llmError = `--provider ${options.provider} was asked for, but ${options.provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'} is not set: the text was read by pattern only`;
+      extractionResult.llmError = missingKey(options.provider, 'the text was read by pattern only');
     }
     return this.persistExtractedEntities(targetGraphId, extractionResult, options);
   }
@@ -1043,6 +1054,10 @@ export class DirectEngine implements IEngine {
           httpClient: this.httpClient ?? new PublicWebHttpClient(),
           llmClient,
         }).extract({ url });
+    // (A Wikipedia page is read without a model, so a provider is not missed there.)
+    if (!llmClient && options.provider && !isWikipediaUrl(url) && !extractionResult.llmError) {
+      extractionResult.llmError = missingKey(options.provider, 'the page was read by pattern only');
+    }
     return this.persistExtractedEntities(targetGraphId, extractionResult, options);
   }
 
@@ -1075,7 +1090,7 @@ export class DirectEngine implements IEngine {
       temperature: options.temperature,
     });
     const generator = new TimelineGenerator({ llmClient });
-    return generator.generateTimeline(options, container, toGeneratorHooks(hooks));
+    return withMissingKey(await generator.generateTimeline(options, container, toGeneratorHooks(hooks)), llmClient, options.provider);
   }
 
   async generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
@@ -1085,7 +1100,7 @@ export class DirectEngine implements IEngine {
       model: options.model,
     });
     const generator = new TimelineGenerator({ llmClient });
-    return generator.generateBranch(options, container, toGeneratorHooks(hooks));
+    return withMissingKey(await generator.generateBranch(options, container, toGeneratorHooks(hooks)), llmClient, options.provider);
   }
 
   async generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
@@ -1095,7 +1110,7 @@ export class DirectEngine implements IEngine {
       model: options.model,
     });
     const generator = new TimelineGenerator({ llmClient });
-    return generator.generateExpand(options, container, toGeneratorHooks(hooks));
+    return withMissingKey(await generator.generateExpand(options, container, toGeneratorHooks(hooks)), llmClient, options.provider);
   }
 
   async generateSimulate(options: GenerateSimulateOptions): Promise<GenerationResultDto> {

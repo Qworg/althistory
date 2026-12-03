@@ -44,7 +44,12 @@ request fails, and says so: the result carries `llmError`, the reason the
 model was not used. A failure to suggest links keeps the model's events and
 sets `llmError` too. `llmError` is absent when the model answered, and when no
 model is configured at all; `--provider` naming a provider whose key is not set
-is reported in it.
+is reported in it, for `ingest text` and `ingest url` alike (a generation says
+the same in its result's `modelError`). The reason names the provider, the
+model and the status, and a refusal its category when the API gives one; a
+refused key is reported only as refused, and the provider's own text, which
+can quote part of the key, goes to the server's log rather than to the
+result.
 
 ### Prose about an invented world
 
@@ -99,7 +104,9 @@ extractor runs without a model client. `pattern` costs nothing.
 
 Each call may write up to 32,000 output tokens on Anthropic (the request
 streams, and Claude Haiku 5.5 thinks before it answers, which counts toward
-that) and 16,000 on OpenAI, enough for an extraction of well over a hundred events.
+that) and 16,000 on OpenAI's `gpt-4o-mini` (4,096 for another model named
+with `--model`, the most every chat model accepts), enough for an extraction
+of well over a hundred events with the defaults.
 An answer that reaches the limit is reported as cut off (`stopped at
 max_tokens`), not as unreadable JSON: give the text in smaller parts.
 

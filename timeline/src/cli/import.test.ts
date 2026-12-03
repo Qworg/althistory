@@ -8,6 +8,7 @@ import { DirectEngine } from './engine/DirectEngine';
 import { ExitCode } from './utils/exitCodes';
 import { CausalService } from '@/services/CausalService';
 import { GraphWriteVersioningService } from '@/services/GraphWriteVersioningService';
+import { GraphService } from '@/services/GraphService';
 
 type ExportDocument = {
   version: string;
@@ -81,6 +82,103 @@ describe('althistory import (direct)', () => {
       await expect(engine.importGraph(orphan)).rejects.toThrow(/ORPHAN_REFERENCE/);
     });
 
+    it('refuses a cause after its effect, as the server does, and writes nothing', async () => {
+      const { document } = await source();
+      const before = await graphIds();
+      const paradox = edited(document, (d) => {
+        d.data.events[0]!.timestamp = '1950-01-01T00:00:00.000Z';
+      });
+      await expect(engine.importGraph(paradox)).rejects.toThrow(/CAUSAL_PARADOX/);
+      expect(await graphIds()).toEqual(before);
+    });
+
+    it('refuses a link into the -g graph whose cause there comes after its effect', async () => {
+      const { graphId, causeId } = await source();
+      const late = { data: { events: [{ id: 'early', description: 'Before it', timestamp: '1800-01-01T00:00:00.000Z', actor: 'A', target: 'B' }], arcs: [], causalRelationships: [{ cause_event_id: causeId, effect_event_id: 'early', weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' }] } };
+      await expect(engine.importGraph(JSON.stringify(late), { graphId })).rejects.toThrow(/CAUSAL_PARADOX/);
+      expect((await engine.listEvents(graphId)).map((event) => event.id)).not.toContain('early');
+    });
+
+    it('fails the whole import, rather than skipping the link, when the service refuses a new link', async () => {
+      const { document } = await source();
+      const before = await graphIds();
+      vi.spyOn(CausalService.prototype, 'createCausalLink').mockRejectedValueOnce(new Error('Causal cycle detected'));
+      await expect(engine.importGraph(JSON.stringify(document))).rejects.toThrow(/cannot be written: Causal cycle detected/);
+      expect(await graphIds()).toEqual(before);
+    });
+
+    it("checks a link's raw fields, as the server does, instead of filling them in", async () => {
+      const { document } = await source();
+      const loose = edited(document, (d) => {
+        const link = d.data.causalRelationships[0]!;
+        link.weight = '0.5';
+        link.relationship_type = 'bogus';
+        delete link.confidence;
+      });
+      const refusal = engine.importGraph(loose);
+      await expect(refusal).rejects.toThrow(/causalRelationships\[0\]\.weight.*INVALID_VALUE/);
+      await expect(engine.importGraph(loose)).rejects.toThrow(/relationship_type/);
+      await expect(engine.importGraph(loose)).rejects.toThrow(/confidence/);
+    });
+
+    // (A link id listed twice is not refused by the server either: it gives the
+    // later link a fresh id, for exports from before links had their own.)
+    it('refuses an event without an id, rather than dropping it', async () => {
+      const { document } = await source();
+      const anonymous = edited(document, (d) => {
+        delete d.data.events[1]!.id;
+      });
+      await expect(engine.importGraph(anonymous)).rejects.toThrow(/Event id is required/);
+    });
+
+    it("refuses an arc's bad fields before making a graph", async () => {
+      const { document } = await source();
+      const before = await graphIds();
+      const arc = { id: 'arc-1', name: '', description: 'x', start_time: '1950-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0, parent_arc_id: null, metadata: {} };
+      await expect(engine.importGraph(edited(document, (d) => d.data.arcs.push(arc)))).rejects.toMatchObject({
+        exitCode: ExitCode.VALIDATION_FAILED,
+        message: expect.stringMatching(/arcs\[0\]\.name/),
+      });
+      expect(await graphIds()).toEqual(before);
+    });
+
+    it('refuses a checksum without a data section, or one that is not a string, with exit 2', async () => {
+      const { document } = await source();
+      const noData = { version: document.version, metadata: { ...document.metadata, checksum: 'a'.repeat(64) } };
+      await expect(engine.importGraph(JSON.stringify(noData))).rejects.toMatchObject({ exitCode: ExitCode.VALIDATION_FAILED, message: expect.stringMatching(/\$\.data/) });
+      const numeric = { ...document, metadata: { ...document.metadata, checksum: 42 } };
+      await expect(engine.importGraph(JSON.stringify(numeric))).rejects.toMatchObject({ exitCode: ExitCode.VALIDATION_FAILED, message: expect.stringMatching(/checksum must be a string/) });
+    });
+
+    it('takes a link to an event of another graph past the reference check, and says it was not imported', async () => {
+      const { document } = await source();
+      const other = await engine.createGraph('Other graph');
+      made.push(other.id);
+      const remote = await engine.createEvent(other.id, { description: 'Elsewhere', timestamp: '1890-01-01T00:00:00.000Z', actor: 'A', target: 'B' });
+      const crossing = edited(document, (d) => {
+        d.data.causalRelationships.push({ ...d.data.causalRelationships[0]!, id: 'cross-1', cause_event_id: remote.id, causeGraphId: other.id });
+      });
+      const result = await engine.importGraph(crossing);
+      made.push(result.graphId);
+      expect(result.imported.relationships).toBe(1);
+      expect(result.warnings).toContainEqual(expect.stringMatching(/names an event of another graph and was not imported/));
+      // A graph that does not exist is refused, by the server's check.
+      const missing = edited(document, (d) => {
+        d.data.causalRelationships.push({ ...d.data.causalRelationships[0]!, id: 'cross-2', cause_event_id: 'x', causeGraphId: 'no-such-graph' });
+      });
+      await expect(engine.importGraph(missing)).rejects.toThrow(/non-existent graph: no-such-graph/);
+    });
+
+    it('says the pressures in a document were not imported', async () => {
+      const { document } = await source();
+      const withPressure = edited(document, (d) => {
+        (d.data as Record<string, unknown>).inferredPressures = [{ id: 'p1' }];
+      });
+      const result = await engine.importGraph(withPressure);
+      made.push(result.graphId);
+      expect(result.warnings).toContainEqual(expect.stringMatching(/1 inferred pressure was not imported/));
+    });
+
     it('refuses an event without a description before writing any entity, and leaves no graph behind', async () => {
       const { document } = await source();
       const before = await graphIds();
@@ -114,25 +212,52 @@ describe('althistory import (direct)', () => {
       const heavy = edited(document, (d) => {
         d.data.causalRelationships[0]!.weight = 5;
       });
-      await expect(engine.importGraph(heavy, { graphId, strategy: 'overwrite' })).rejects.toThrow(/Weight must be a number between 0\.0 and 1\.0/);
+      await expect(engine.importGraph(heavy, { graphId, strategy: 'overwrite' })).rejects.toThrow(/weight must be a number between 0 and 1 \(INVALID_VALUE\)/);
       const links = await engine.listCausalLinks(graphId);
       expect(links).toHaveLength(1);
       expect(links[0]!.weight).toBe(0.5);
     });
 
-    it('puts the old link back, as it was, when the service refuses its replacement', async () => {
-      const { graphId, document } = await source();
+    it('fails the import, and puts the old link back as it was, when the service refuses its replacement', async () => {
+      const { graphId, causeId, document } = await source();
       const [old] = await engine.listCausalLinks(graphId);
       vi.spyOn(CausalService.prototype, 'createCausalLink').mockRejectedValueOnce(new Error('the service said no'));
-      const result = await engine.importGraph(edited(document, (d) => (d.data.causalRelationships[0]!.weight = 0.9)), { graphId, strategy: 'overwrite' });
-      expect(result.skipped.relationships).toBe(1);
-      expect(result.warnings).toContainEqual(expect.stringMatching(/was not imported: the service said no/));
-      const links = await engine.listCausalLinks(graphId);
-      expect(links).toEqual([expect.objectContaining({ id: old!.id, weight: 0.5 })]);
+      const changed = edited(document, (d) => {
+        d.data.events[0]!.description = 'Overwritten';
+        d.data.causalRelationships[0]!.weight = 0.9;
+      });
+      await expect(engine.importGraph(changed, { graphId, strategy: 'overwrite' })).rejects.toMatchObject({
+        exitCode: ExitCode.VALIDATION_FAILED,
+        message: expect.stringMatching(/cannot be written: the service said no/),
+      });
+      expect(await engine.listCausalLinks(graphId)).toEqual([expect.objectContaining({ id: old!.id, weight: 0.5 })]);
+      // The event the import overwrote before the link is put back too.
+      expect((await engine.listEvents(graphId)).find((event) => event.id === causeId)?.description).toBe('The cause');
+    });
+
+    it('names a deleted link it could not put back, rather than losing it without a word', async () => {
+      const { graphId, document } = await source();
+      vi.spyOn(CausalService.prototype, 'createCausalLink').mockRejectedValueOnce(new Error('the service said no'));
+      vi.spyOn(CausalService.prototype, 'restoreCausalLink').mockRejectedValueOnce(new Error('store offline'));
+      await expect(
+        engine.importGraph(edited(document, (d) => (d.data.causalRelationships[0]!.weight = 0.9)), { graphId, strategy: 'overwrite' })
+      ).rejects.toThrow(/The import was undone except for: the link .* was deleted and could not be put back: store offline/);
     });
   });
 
   describe('a failed import is undone', () => {
+    it('names an undo step that failed, and a graph it could not remove', async () => {
+      const { document } = await source();
+      vi.spyOn(GraphWriteVersioningService.prototype, 'recordBatch').mockRejectedValueOnce(new Error('disk full'));
+      vi.spyOn(CausalService.prototype, 'deleteCausalLinkById').mockRejectedValueOnce(new Error('link store offline'));
+      const removeGraph = vi.spyOn(GraphService.prototype, 'removeGraph').mockRejectedValueOnce(new Error('graph store offline'));
+      const failure = await engine.importGraph(JSON.stringify(document)).catch((error: Error) => error);
+      expect(String((failure as Error).message)).toMatch(/disk full\. The import was undone except for: the link .* \(to delete\): link store offline; the graph \S+ this import made was left behind: graph store offline/);
+      const leftOver = (removeGraph.mock.calls[0] as [string])[0];
+      removeGraph.mockRestore();
+      made.push(leftOver);
+    });
+
     it('removes the graph it made when a write fails', async () => {
       const { document } = await source();
       const before = await graphIds();

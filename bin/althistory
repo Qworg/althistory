@@ -14,8 +14,15 @@ fi
 DIR="$(cd "$(dirname "$REAL_SOURCE")/.." && pwd)"
 # The CLI runs from timeline/ (its TypeScript paths and the app's .env.local
 # are found from there); the directory the caller typed relative paths in is
-# passed on, and every path argument is read against it.
-export ALTHISTORY_CWD="${ALTHISTORY_CWD:-$PWD}"
+# passed on, and every path argument is read against it. It is set on every
+# run (a value left exported by an earlier shell would be stale); under
+# `npm run cli` npm has already changed into the package's directory, and the
+# caller's is INIT_CWD.
+if [ -n "${npm_lifecycle_event:-}" ] && [ -n "${INIT_CWD:-}" ]; then
+  export ALTHISTORY_CWD="$INIT_CWD"
+else
+  export ALTHISTORY_CWD="$PWD"
+fi
 cd "$DIR/timeline"
 
 exec npx ts-node -r tsconfig-paths/register src/cli/index.ts "$@"

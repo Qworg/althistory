@@ -163,6 +163,12 @@ export interface ImportResultDto {
     arcs: number;
     relationships: number;
   };
+  /**
+   * Entities whose id the target graph already held. In direct mode every one
+   * is counted, whatever the strategy. In remote mode the daemon reports only
+   * what it skipped, so this is exact under `skip` and 0 under `overwrite` and
+   * `rename`, whose collisions the daemon does not count.
+   */
   conflicts: number;
   strategy: 'skip' | 'overwrite' | 'rename';
   /** What the import did that the caller may not expect (a document's calendars the graph does not keep). */

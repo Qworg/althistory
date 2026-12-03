@@ -13,6 +13,7 @@ import {
   LLMOutputTruncatedError,
   LLMRefusalError,
   LLMRequestError,
+  requestFailure,
   coerceJsonPayload,
   parseDescriptionPayload,
   parseExtractedEvents,
@@ -81,7 +82,7 @@ export class AnthropicClient implements LLMClient {
         })
         .finalMessage();
     } catch (error) {
-      throw new LLMRequestError(`Anthropic request to ${this.model} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw requestFailure('Anthropic', this.model, error);
     }
 
     // A cut-off answer is half a JSON document: said as what it is, not as the parse error it would become.
@@ -91,7 +92,9 @@ export class AnthropicClient implements LLMClient {
       );
     }
     if (response.stop_reason === 'refusal') {
-      throw new LLMRefusalError(`Anthropic ${this.model} declined the request (stop reason "refusal")`);
+      // The category (cyber, bio, ...) says what the classifier saw, when it says.
+      const category = response.stop_details?.type === 'refusal' ? response.stop_details.category : null;
+      throw new LLMRefusalError(`Anthropic ${this.model} declined the request (stop reason "refusal"${category ? `, category "${category}"` : ''})`);
     }
 
     // Read by type: the answer can begin with thinking blocks.

@@ -975,7 +975,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       style: { type: 'string', enum: ['academic', 'narrative', 'concise'] },
       provider: { type: 'string', enum: ['openai', 'anthropic'] },
       model: { type: 'string' },
-      temperature: { type: 'number' },
+      temperature: {
+        type: 'number',
+        description: "The model's sampling temperature. Left out, it is 0 for OpenAI and the API's own default for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
+      },
       graphName: { type: 'string' },
       dryRun: { type: 'boolean', description: 'Draft a preview and write nothing. The model is still called.' },
     },

@@ -237,17 +237,20 @@ Only `json` is this format. The others are renderings of the same data.
    to review them), and attaches cross-graph references to their entities.
 
 `althistory import` checks a document before it writes anything. In remote
-mode the daemon does, exactly as above. In direct mode the CLI uses the server
-importer's own code: a `version` it states must be `"1.0"` or `"1.1"`, a
-`checksum` it carries must match (an edited document must drop it), every
-event and link must have the fields a write needs, a link's events must be in
-the document or in the graph `-g` names (a link to neither is refused, not
-skipped), and the temporal and cross-graph checks above apply. Direct mode
-still accepts a partial document -- a `data` section merged into a graph with
-`-g`, without the rest of `metadata` -- which the API refuses. Without `-g` the
-CLI imports into a new graph, as `POST /api/import` does by default. A CLI
-import is all or nothing: a write that fails undoes the others, and removes a
-graph the import made.
+mode the daemon does, exactly as above. In direct mode the CLI runs the same
+checks, by the server importer's own code, with three allowances for a
+document without a `version` -- a fragment, such as a `data` section merged
+into a graph with `-g`: it need not state a version, carry the rest of
+`metadata`, or give its links ids (the CLI gives each link a fresh one). For
+any document, a link's event or an arc's parent may be in the `-g` graph
+rather than in the document (one in neither is refused, not skipped), and a
+link with an end in the graph is checked for a cause after its effect against
+the stored event's time. Without `-g` the CLI imports into a new graph, as
+`POST /api/import` does by default. A CLI import is all or nothing: a write
+that fails, or a link the causal service refuses, undoes the others and
+removes a graph the import made, and anything that could not be undone is
+named in the error. The CLI does not write inferred pressures or links to an
+event of another graph; it says so in a warning for each.
 
 Import is **not** a merge: see
 [`docs/branch-merge-resolver.md`](./branch-merge-resolver.md) for combining

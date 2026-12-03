@@ -658,7 +658,8 @@ describe('invented worlds', () => {
       expect(mixed.code).toBe(ExitCode.VALIDATION_FAILED);
       expect(JSON.stringify(mixed.body)).toContain('not both');
       const broken = await cli(['graph', 'create', 'Broken', '--calendar-file', file.replace('.json', '-missing.json')]);
-      expect(broken.code).toBe(ExitCode.VALIDATION_FAILED);
+      // A file that is not there is "file not found", as for every path the CLI reads.
+      expect(broken.code).toBe(ExitCode.NOT_FOUND);
     });
 
     it("names its dates as the world does when it refuses a later cause, and when it validates", async () => {

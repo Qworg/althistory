@@ -13,6 +13,7 @@ import {
   LLMOutputTruncatedError,
   LLMRefusalError,
   LLMRequestError,
+  requestFailure,
   coerceJsonPayload,
   parseDescriptionPayload,
   parseExtractedEvents,
@@ -31,6 +32,8 @@ export interface OpenAIClientConfig {
 }
 
 const DEFAULT_MODEL = 'gpt-4o-mini';
+const DEFAULT_MODEL_MAX_TOKENS = 16000;
+const OTHER_MODEL_MAX_TOKENS = 4096;
 
 export class OpenAIClient implements LLMClient {
   readonly provider = 'openai';
@@ -49,8 +52,11 @@ export class OpenAIClient implements LLMClient {
       timeout: config.timeoutMs ?? 60000,
     });
     this.model = config.model ?? DEFAULT_MODEL;
-    // gpt-4o-mini's whole output budget: an extraction of a few dozen events is several thousand tokens of JSON.
-    this.maxTokens = config.maxTokens ?? 16000;
+    // gpt-4o-mini's output budget (its cap is 16,384): an extraction of a few
+    // dozen events is several thousand tokens of JSON. Another model named
+    // with --model gets 4096, which every chat model accepts (gpt-4-turbo and
+    // gpt-3.5-turbo refuse more).
+    this.maxTokens = config.maxTokens ?? (this.model === DEFAULT_MODEL ? DEFAULT_MODEL_MAX_TOKENS : OTHER_MODEL_MAX_TOKENS);
     this.temperature = config.temperature ?? 0;
     this.now = config.now ?? (() => new Date());
   }
@@ -69,7 +75,7 @@ export class OpenAIClient implements LLMClient {
         ],
       });
     } catch (error) {
-      throw new LLMRequestError(`OpenAI request to ${this.model} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw requestFailure('OpenAI', this.model, error);
     }
 
     const choice = completion.choices[0];

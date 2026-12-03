@@ -41,7 +41,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
 import { OpenAIClient } from './OpenAIClient';
 import { AnthropicClient, DEFAULT_ANTHROPIC_MODEL } from './AnthropicClient';
 import { createLLMClient, resolveLLMConfig } from './index';
-import { LLMOutputTruncatedError, LLMRefusalError, LLMRequestError } from './LLMClient';
+import { LLMOutputTruncatedError, LLMRefusalError, LLMRequestError, describeLLMError } from './LLMClient';
 
 /**
  * Model ids Anthropic has retired: a request naming one is refused. The
@@ -78,6 +78,22 @@ describe('OpenAIClient', () => {
     await expect(client.extractEvents('text')).rejects.toBeInstanceOf(LLMOutputTruncatedError);
     expect(mocks.openAiConstructor.mock.calls[0]![0]).not.toHaveProperty('maxRetries', 0);
     expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ max_tokens: 16000 });
+  });
+
+  it('asks another model named with --model for no more output than every chat model accepts', async () => {
+    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }] });
+    await new OpenAIClient({ apiKey: 'k', model: 'gpt-4-turbo' }).extractEvents('text');
+    // gpt-4-turbo and gpt-3.5-turbo refuse more than 4096 output tokens.
+    expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ model: 'gpt-4-turbo', max_tokens: 4096 });
+  });
+
+  it('keeps the key out of a refused request, saying only that the key was refused', async () => {
+    const refused = Object.assign(new Error('401 Incorrect API key provided: sk-proj-****WXYZ. You can find your API key at https://platform.openai.com/account/api-keys.'), { status: 401 });
+    mocks.openAiCreate.mockRejectedValue(refused);
+    const failure = new OpenAIClient({ apiKey: 'k' }).extractEvents('text');
+    await expect(failure).rejects.toThrow('OpenAI request to gpt-4o-mini failed: 401: the provider refused the API key');
+    // And a key quoted in any other error's text is taken out.
+    expect(describeLLMError(new Error('upstream said: bad key sk-ant-api03-abcdefgh used'))).toBe('upstream said: bad key [key] used');
   });
 
   it('reports a request that failed with the model it was for', async () => {
@@ -207,9 +223,11 @@ describe('AnthropicClient', () => {
     await expect(failure).rejects.toThrow(/stopped at max_tokens \(500\)/);
   });
 
-  it('reports a refusal as one', async () => {
+  it('reports a refusal as one, with its category when the API gives one', async () => {
     mocks.anthropicCreate.mockResolvedValue({ content: [], stop_reason: 'refusal' });
     await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).rejects.toBeInstanceOf(LLMRefusalError);
+    mocks.anthropicCreate.mockResolvedValue({ content: [], stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: null } });
+    await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).rejects.toThrow(/stop reason "refusal", category "cyber"/);
   });
 
   it('names the model when the request fails, so the caller can say why the model was not used', async () => {

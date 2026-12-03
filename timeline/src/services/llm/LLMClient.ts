@@ -11,6 +11,7 @@
  * `../ingestion/index.ts`).
  */
 
+import { createLogger } from '@/utils/logger';
 import { type WorldCalendarSet, readWorldTimestamp } from '@althistory/calendar';
 import { ExtractedEvent, ExtractedRelationship, ExtractionContext, ExtractionSource } from '../ingestion/types';
 import { JsonValue, parseJsonBody } from '../ingestion/http';
@@ -55,6 +56,35 @@ export class LLMRequestError extends Error {
   }
 }
 
+const llmLogger = createLogger('LLMClient');
+
+/**
+ * A provider's failed request, said safely: the provider, the model, the
+ * status and a short reason, with anything that looks like a key taken out.
+ * The provider's own text (an OpenAI 401 quotes the key's last characters)
+ * goes to the server's log, not to a result an API client reads.
+ */
+export function requestFailure(provider: string, model: string, error: unknown): LLMRequestError {
+  llmLogger.warn('Language model request failed', { provider, model, error: error instanceof Error ? error.message : String(error) });
+  const status = typeof (error as { status?: unknown } | null)?.status === 'number' ? (error as { status: number }).status : undefined;
+  const reason =
+    status === 401 || status === 403
+      ? `${status}: the provider refused the API key`
+      : safeErrorText(error instanceof Error ? error.message : String(error));
+  return new LLMRequestError(`${provider} request to ${model} failed: ${reason}`, { cause: error });
+}
+
+/** Error text with key-like strings taken out, on one line, at most 240 characters. */
+export function safeErrorText(text: string): string {
+  const redacted = text
+    .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_*.-]{4,}/g, '[key]')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [key]')
+    .replace(/\b(?:api[_-]?key|x-api-key|authorization)["']?\s*[:=]\s*["']?[^\s"',}]+/gi, 'api key: [key]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return redacted.length > 240 ? `${redacted.slice(0, 239)}…` : redacted;
+}
+
 /**
  * The model ran out of output tokens before it finished its answer. Reported
  * as itself rather than as the parse error a cut-off JSON document would raise.
@@ -66,7 +96,7 @@ export class LLMOutputTruncatedError extends Error {
   }
 }
 
-/** The model declined the request (Anthropic's `refusal` stop reason, OpenAI's content filter). */
+/** The model declined the request (Anthropic's `refusal` stop reason, with its category when given; OpenAI's content filter). */
 export class LLMRefusalError extends Error {
   constructor(message: string) {
     super(message);
@@ -74,10 +104,14 @@ export class LLMRefusalError extends Error {
   }
 }
 
-/** Why a model call failed, as one line for a result's `llmError` or a CLI message. */
+/**
+ * Why a model call failed, as one line for a result's `llmError` or a CLI
+ * message. The clients' own errors are already safe to show; any other
+ * error's text has key-like strings taken out and is shortened.
+ */
 export function describeLLMError(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  if (error instanceof LLMRequestError || error instanceof LLMOutputTruncatedError || error instanceof LLMRefusalError) return error.message;
+  return safeErrorText(error instanceof Error ? error.message : String(error));
 }
 
 function isJsonObject(value: JsonValue): value is { [key: string]: JsonValue } {

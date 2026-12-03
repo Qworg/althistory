@@ -299,14 +299,21 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
   });
   app.get('/api/import/jobs/:jobId', (req, res) => {
     const job = state.importJob;
-    if (!job || req.params.jobId !== 'import-job-1') {
+    if (!job || req.params.jobId !== 'import-job-1' || job.lost) {
       res.status(404).json({ error: 'Not found' });
       return;
     }
+    const failure = job.failReads?.shift();
+    if (failure !== undefined) {
+      if (failure === 429) res.setHeader('Retry-After', '7');
+      res.status(failure).json({ error: 'Not now' });
+      return;
+    }
     job.polls += 1;
-    const done = job.polls >= 2;
+    const done = !job.stuckSince && job.polls >= 2;
     res.json({
       id: 'import-job-1',
+      ...(job.stuckSince ? { startedAt: job.stuckSince } : {}),
       status: done ? job.outcome : 'processing',
       progress: done ? 100 : 50,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -445,7 +452,16 @@ interface DaemonState {
   /** The world calendars the export document carries in its metadata. */
   calendar?: WorldCalendarSet;
   /** Whether `POST /api/import` answers 202 with a job, and how the job ends (on its second poll). */
-  importJob?: { outcome: 'completed' | 'failed'; polls: number };
+  importJob?: {
+    outcome: 'completed' | 'failed';
+    polls: number;
+    /** Statuses the next reads of the job fail with, in order (a 429 carries Retry-After: 7). */
+    failReads?: number[];
+    /** The job is gone (a daemon restart). */
+    lost?: boolean;
+    /** The job stays "processing", having started then. */
+    stuckSince?: string;
+  };
   /** An error `POST /api/import` refuses the document with (a 400 carrying the result). */
   importRefusal?: { path: string; code: string; message: string };
   /** Whether `GET /export` answers 202 with a job instead of the document. */
@@ -1014,6 +1030,40 @@ describe('RemoteEngine against a stand-in daemon', () => {
     expect(result.imported.events).toBe(120);
     expect(daemon.state.importJob.polls).toBe(2);
     expect(daemon.requests.find((request) => request.path === '/api/import')?.body).toMatchObject({ mode: 'create-new' });
+  });
+
+  it('rides out failed reads of the job, waiting as long as Retry-After asks', async () => {
+    const waits: number[] = [];
+    const patient = new RemoteEngine(baseUrl, undefined, { sleep: async (ms: number) => void waits.push(ms) });
+    daemon.state.importJob = { outcome: 'completed', polls: 0, failReads: [429, 503, 502] };
+    const result = await patient.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }));
+    expect(result.graphId).toBe('big-graph');
+    expect(waits.slice(0, 3)).toEqual([7000, 2000, 2000]);
+  });
+
+  it('names the job, and says it may still be running, when the reads keep failing', async () => {
+    daemon.state.importJob = { outcome: 'completed', polls: 0, failReads: [500, 500, 500, 500, 500] };
+    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toMatchObject({
+      code: 'IMPORT_JOB_UNFINISHED',
+      message: expect.stringMatching(/failed 5 times in a row \(the daemon answered 500\)\. The import job import-job-1 may still be running.*GET \/api\/import\/jobs\/import-job-1/),
+    });
+  });
+
+  it('says the daemon lost the job, rather than a bare 404', async () => {
+    daemon.state.importJob = { outcome: 'completed', polls: 0, lost: true };
+    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toMatchObject({
+      code: 'IMPORT_JOB_LOST',
+      message: expect.stringMatching(/no longer knows the import job import-job-1: it may have restarted/),
+    });
+  });
+
+  it('stops waiting for a job left "processing" past the stale-job threshold, and says it was probably lost', async () => {
+    daemon.state.importJob = { outcome: 'completed', polls: 0, stuckSince: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() };
+    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toMatchObject({
+      code: 'IMPORT_JOB_UNFINISHED',
+      message: expect.stringMatching(/30-minute threshold for a stale job; it was probably lost when the daemon restarted\. The import job import-job-1 may still be running/),
+    });
+    expect(daemon.state.importJob.polls).toBe(1);
   });
 
   it('fails when the import job fails, with the reasons the job recorded', async () => {
