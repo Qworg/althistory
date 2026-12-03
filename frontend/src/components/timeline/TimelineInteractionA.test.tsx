@@ -160,7 +160,7 @@ describe('Timeline mark interaction behaviour', () => {
       expect(mark).toBeInTheDocument()
 
       fireEvent.mouseDown(mark!, { button: 0, clientX: 56 })
-      fireEvent.mouseMove(window, { clientX: 420 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 420 })
       fireEvent.mouseUp(window, { clientX: 420 })
 
       expect(onEventDrag).toHaveBeenCalledTimes(1)
@@ -178,7 +178,7 @@ describe('Timeline mark interaction behaviour', () => {
       // e1 sits at clientX 56 (x = 0 + margin.left). Grab 44px to its right and
       // travel 200px: the event advances by 200px, not to the pointer's 300px.
       fireEvent.mouseDown(mark!, { button: 0, clientX: 100 })
-      fireEvent.mouseMove(window, { clientX: 300 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 300 })
       fireEvent.mouseUp(window, { clientX: 300 })
 
       expect(onEventDrag).toHaveBeenCalledTimes(1)
@@ -193,13 +193,44 @@ describe('Timeline mark interaction behaviour', () => {
 
       const mark = document.querySelector('[data-event-id="e1"]') as SVGElement
       fireEvent.mouseDown(mark, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 260 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 260 })
 
       expect(mark.style.filter).toContain('drop-shadow')
 
       fireEvent.mouseUp(window, { clientX: 260 })
       expect(mark.style.filter).toBe('')
       expect(onEventDrag).toHaveBeenCalledTimes(1)
+    })
+
+    // #97: a mouseup lost outside the window (or to Alt+Tab) left the drag
+    // armed, and the next unrelated click anywhere committed it.
+    it('cancels a drag whose mouseup was lost, so a later click does not commit it', () => {
+      const onEventDrag = vi.fn()
+      render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
+
+      const mark = document.querySelector('[data-event-id="e1"]') as SVGElement
+      fireEvent.mouseDown(mark, { button: 0, clientX: 56 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 420 })
+      // Back over the page with no button held: it was released elsewhere.
+      fireEvent.mouseMove(window, { buttons: 0, clientX: 300 })
+      expect(mark.style.filter).toBe('')
+      fireEvent.mouseUp(window, { clientX: 300 })
+
+      expect(onEventDrag).not.toHaveBeenCalled()
+    })
+
+    it('cancels a drag when the window loses focus mid-gesture', () => {
+      const onEventDrag = vi.fn()
+      render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
+
+      const mark = document.querySelector('[data-event-id="e1"]') as SVGElement
+      fireEvent.mouseDown(mark, { button: 0, clientX: 56 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 420 })
+      fireEvent.blur(window)
+      fireEvent.mouseUp(window, { clientX: 420 })
+
+      expect(onEventDrag).not.toHaveBeenCalled()
+      expect(mark.style.filter).toBe('')
     })
 
     it('does NOT invoke onEventDrag for a plain click (no pointer travel)', () => {
@@ -214,7 +245,7 @@ describe('Timeline mark interaction behaviour', () => {
 
       // ...but the same mark with real pointer travel still drags.
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 260 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 260 })
       fireEvent.mouseUp(window, { clientX: 260 })
       expect(onEventDrag).toHaveBeenCalledTimes(1)
     })
@@ -226,12 +257,12 @@ describe('Timeline mark interaction behaviour', () => {
       const mark = document.querySelector('[data-event-id="e1"]')
 
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 202 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 202 })
       fireEvent.mouseUp(window, { clientX: 202 })
       expect(onEventDrag).not.toHaveBeenCalled()
 
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 203 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 203 })
       fireEvent.mouseUp(window, { clientX: 203 })
       expect(onEventDrag).toHaveBeenCalledTimes(1)
     })
@@ -243,14 +274,14 @@ describe('Timeline mark interaction behaviour', () => {
       const mark = document.querySelector('[data-event-id="e1"]')
 
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 400 })
-      fireEvent.mouseMove(window, { clientX: 200 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 400 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 200 })
       fireEvent.mouseUp(window, { clientX: 200 })
       expect(onEventDrag).not.toHaveBeenCalled()
 
       // The same gesture ending away from the origin does write.
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 400 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 400 })
       fireEvent.mouseUp(window, { clientX: 400 })
       expect(onEventDrag).toHaveBeenCalledTimes(1)
     })
@@ -266,7 +297,7 @@ describe('Timeline mark interaction behaviour', () => {
       // A re-render must not break the gesture plumbing either.
       const mark = document.querySelector('[data-event-id="e1"]')
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
-      fireEvent.mouseMove(window, { clientX: 260 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 260 })
       fireEvent.mouseUp(window, { clientX: 260 })
       expect(onEventDrag).toHaveBeenCalledTimes(1)
       expect(onEventDrag.mock.calls[0]?.[0]).toMatchObject({ id: 'e1' })
@@ -371,7 +402,7 @@ describe('Timeline mark interaction behaviour', () => {
       expect(handle).not.toHaveAttribute('tabindex')
 
       fireEvent.mouseDown(handle!, { button: 0, clientX: 56 })
-      fireEvent.mouseMove(window, { clientX: 420 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 420 })
       fireEvent.mouseUp(window, { clientX: 420 })
 
       expect(onArcResize).toHaveBeenCalledTimes(1)
@@ -387,7 +418,7 @@ describe('Timeline mark interaction behaviour', () => {
 
       const handle = document.querySelector('[data-arc-id="parent"] [data-resize-edge="start"]')
       fireEvent.mouseDown(handle!, { button: 0, clientX: 56 })
-      fireEvent.mouseMove(window, { clientX: 2000 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 2000 })
       fireEvent.mouseUp(window, { clientX: 2000 })
 
       const [, bounds] = onArcResize.mock.calls[0] as [Arc, { start: Date; end: Date }]
@@ -451,7 +482,7 @@ describe('Timeline mark interaction behaviour', () => {
 
       // A real edge drag on the same handle does resize.
       fireEvent.mouseDown(handle!, { button: 0, clientX: 56 })
-      fireEvent.mouseMove(window, { clientX: 120 })
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 120 })
       fireEvent.mouseUp(window, { clientX: 120 })
       expect(onArcResize).toHaveBeenCalledTimes(1)
     })

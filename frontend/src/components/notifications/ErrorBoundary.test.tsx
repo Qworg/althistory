@@ -2,6 +2,7 @@ import { ReactElement } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ErrorBoundary } from './ErrorBoundary'
+import { useFeedbackStore } from '@/components/feedback/feedbackStore'
 
 let shouldThrow = true
 
@@ -90,5 +91,27 @@ describe('ErrorBoundary', () => {
 
     expect(screen.getByText('Custom failure')).toBeInTheDocument()
     expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument()
+  })
+
+  // A view's fallback offers Feedback only where the button is there to use.
+  it('mentions Feedback in a view fallback only when feedback is available', () => {
+    useFeedbackStore.setState({ available: false })
+    const { unmount } = render(
+      <ErrorBoundary scope="view">
+        <Boom />
+      </ErrorBoundary>,
+    )
+    expect(screen.getByRole('heading', { name: 'This view could not be shown' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/Feedback/)
+    unmount()
+
+    useFeedbackStore.setState({ available: true })
+    render(
+      <ErrorBoundary scope="view">
+        <Boom />
+      </ErrorBoundary>,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('or report this with Feedback')
+    useFeedbackStore.setState({ available: false })
   })
 })

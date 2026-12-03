@@ -16,6 +16,8 @@ function App() {
 
   return (
     <Router>
+      {/* The last resort: a view that throws is caught inside MainLayout,
+          which keeps the shell (header, graph switcher, Feedback) usable. */}
       <ErrorBoundary>
         <MainLayout>
           <AppRoutes />
