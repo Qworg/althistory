@@ -758,8 +758,10 @@ opens the session. Send `{"type":"event" | "arc" | "relationship","requestId","d
 (the same fields as the HTTP routes, dates read by the same rule) and each is
 answered with an `ack` carrying the new id, or `success: false` and a `code`. Each
 message is charged to the key's request rate limit, at most 4 are in flight, and
-the key is re-checked on every message. The same socket carries the live change
-feed below.
+the key and the graph are re-checked on every message: once the graph is deleted
+(or is being filled by a copy), the next write is refused with `GRAPH_NOT_FOUND`,
+an `error` frame with that code follows, and the socket is closed. The same
+socket carries the live change feed below.
 
 ## Watching a graph live
 

@@ -1054,6 +1054,29 @@ export class StreamHandler {
         return;
       }
       apiKey = resolved.apiKey;
+      // The graph too, for THIS message (#78): a write session outlives a
+      // `DELETE /api/graphs/:id`, and the scoped repositories have no status
+      // guard, so without this the socket kept writing into the deleted
+      // graph's store for the rest of its lifetime. The HTTP routes answer 404
+      // for that graph; the session ends instead.
+      if (this.deps.graphExists && !(await this.deps.graphExists(context.graphId))) {
+        const message = `Graph '${context.graphId}' not found`;
+        this.logger.warn('Stream write refused: graph is gone', {
+          sessionId: context.session.id,
+          graphId: context.graphId,
+        });
+        this.send(ws, {
+          type: 'ack',
+          requestId,
+          entityType,
+          entityId: null,
+          success: false,
+          code: 'GRAPH_NOT_FOUND',
+          error: message,
+        });
+        this.sendThenClose(ws, { type: 'error', code: 'GRAPH_NOT_FOUND', message }, 'graph_not_found');
+        return;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown key resolution error';
       this.logger.warn('Stream key re-resolution failed', {

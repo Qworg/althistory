@@ -1644,6 +1644,47 @@ describe('WebSocket streaming (requirement 16)', () => {
       }
     });
 
+    it('refuses writes after the graph is deleted mid-session, and ends the session (#78)', async () => {
+      const doomed = await container.graphRepository.create({ name: 'Stream Doomed Graph' });
+      // The same predicate production wires in (`index.ts`): deleted and copying are gone.
+      const local = await startLocalHandler({
+        deps: {
+          graphExists: async (id) => {
+            const graph = await container.graphRepository.findById(id);
+            return Boolean(graph) && graph?.status !== 'deleted' && graph?.status !== 'copying';
+          },
+        },
+      });
+      try {
+        const record = local.store.issue({ apiKeyId: writerKeyId, graphId: doomed.id, permissions: ['write:events'] });
+        const harness = await openHarness(local.url(record.token));
+        expect((await harness.next()).success).toBe(true);
+
+        // Writes while the graph is live are accepted.
+        sendJson(harness, { type: 'event', requestId: 'before-delete', data: eventData('Before the graph went') });
+        expect((await harness.next()).success).toBe(true);
+
+        await container.graphService.deleteGraph(doomed.id);
+
+        sendJson(harness, { type: 'event', requestId: 'after-delete', data: eventData('After the graph went') });
+        const ack = await harness.next();
+        expect(ack.type).toBe('ack');
+        expect(ack.success).toBe(false);
+        expect(ack.code).toBe('GRAPH_NOT_FOUND');
+        const errorFrame = await harness.next();
+        expect(errorFrame.type).toBe('error');
+        expect(errorFrame.code).toBe('GRAPH_NOT_FOUND');
+
+        // Nothing landed in the deleted graph's store.
+        const scoped = await container.graphScopedRepositories(doomed.id);
+        const written = (await scoped.eventRepository.findAll()).map((event) => event.description);
+        expect(written).toEqual(['Before the graph went']);
+        await harness.close();
+      } finally {
+        await local.stop();
+      }
+    });
+
     it('enforces a permission removed mid-session on the next message', async () => {
       const key = await container.authService.createApiKey({
         name: 'Stream Permission Downgraded Mid Session',
