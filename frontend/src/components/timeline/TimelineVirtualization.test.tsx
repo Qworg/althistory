@@ -329,7 +329,7 @@ describe('timeline virtualisation: visible marks stay interactive', () => {
     expect(renderedEventCount()).toBe(1)
 
     fireEvent.mouseDown(mark, { button: 0, clientX: 420 })
-    fireEvent.mouseMove(window, { clientX: 480 })
+    fireEvent.mouseMove(window, { buttons: 1, clientX: 480 })
     fireEvent.mouseUp(window, { clientX: 480 })
 
     expect(onEventDrag).toHaveBeenCalledTimes(1)
@@ -356,7 +356,7 @@ describe('timeline virtualisation: visible marks stay interactive', () => {
     if (!handle) throw new Error('arc resize handle was not rendered')
 
     fireEvent.mouseDown(handle, { button: 0, clientX: 420 })
-    fireEvent.mouseMove(window, { clientX: 480 })
+    fireEvent.mouseMove(window, { buttons: 1, clientX: 480 })
     fireEvent.mouseUp(window, { clientX: 480 })
 
     expect(onArcResize).toHaveBeenCalledTimes(1)
