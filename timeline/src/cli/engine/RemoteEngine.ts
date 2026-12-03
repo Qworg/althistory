@@ -38,6 +38,7 @@ import { GraphExporter } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { parseExportDocument } from '../export/exportDocument';
 import { readDocumentArgument, resolveUserPath } from '../utils/userPath';
+import { importRefusal } from '../export/importRefusal';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
@@ -1742,20 +1743,15 @@ function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename')
     throw new CLIError('The daemon answered the import without a result', ExitCode.GENERAL_ERROR);
   }
   const errors = Array.isArray(body.errors) ? body.errors : [];
-  const messageOf = (entry: unknown): string => {
-    if (!isRecord(entry)) return String(entry);
-    const message = readString(entry.message);
-    const where = readString(entry.path);
-    const code = readString(entry.code);
-    return `${where && where !== '$' ? `${where}: ` : ''}${message || code || 'refused'}${code && message ? ` (${code})` : ''}`;
-  };
   if (body.success === false || errors.length > 0) {
-    const reasons = errors.map(messageOf);
-    throw new ValidationErrorCLI(
-      reasons.length > 0
-        ? `Import refused: ${reasons.slice(0, 5).join('; ')}${reasons.length > 5 ? `; and ${reasons.length - 5} more` : ''}`
-        : 'Import refused by the daemon',
-      body
+    if (errors.length === 0) throw new ValidationErrorCLI('Import refused by the daemon', body);
+    // Worded as the direct engine words the same refusal.
+    throw importRefusal(
+      errors.map((entry) =>
+        isRecord(entry)
+          ? { path: readString(entry.path), message: readString(entry.message), code: readString(entry.code) }
+          : { path: '', message: String(entry) }
+      )
     );
   }
   const graphId = readString(body.graphId);

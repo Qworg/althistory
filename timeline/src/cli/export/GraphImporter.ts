@@ -3,13 +3,16 @@ import { type ImportedTime, importedMetadata, readImportedTime } from '@/utils/i
 import { ServiceContainer } from '@/container';
 import { CausalRelationshipType } from '@/models/relationships';
 import { ImportResultDto } from '../types';
-import { ValidationErrorCLI } from '../utils/exitCodes';
+import { NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
 import { readDocumentArgument } from '../utils/userPath';
 import { importedEvidence, NO_EVIDENCE_PLACEHOLDER } from '@/utils/linkEvidence';
 import { ArcHierarchyService, type PlanStep } from '@/services/ArcHierarchyService';
 import { ValidationError } from '@/utils/errors';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
+import { ImportService } from '@/services/ImportService';
+import { importRefusal } from './importRefusal';
+import type { AlthistoryExport } from '@/services/ExportService';
 
 /**
  * The calendar an export carries. A field that does not check out is dropped
@@ -36,6 +39,9 @@ export class GraphImporter {
     } catch {
       throw new ValidationErrorCLI('Import content must be valid JSON');
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new ValidationErrorCLI('Import content must be an export document (a JSON object with version, metadata and data)');
+    }
 
     const strategy = options?.strategy || 'skip';
 
@@ -52,7 +58,14 @@ export class GraphImporter {
     // them before anything is written.
     const findGraph = (id: unknown) =>
       typeof id === 'string' && id ? container.graphRepository.findById(id).catch(() => null) : Promise.resolve(null);
-    const existingTarget = options?.graphId ? await findGraph(options.graphId) : await findGraph(metadataObj?.graphId);
+    // The graph named with -g, and no other: without it the import makes a
+    // new graph, as the remote engine (and the API's default mode) does, even
+    // when the document names a graph that exists -- re-importing an export
+    // used to write back into the graph it came from.
+    const existingTarget = options?.graphId ? await findGraph(options.graphId) : null;
+    if (options?.graphId && !existingTarget) {
+      throw new NotFoundErrorCLI(`Graph not found: ${options.graphId}`);
+    }
     const calendar = existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? undefined) : importedCalendar(metadataObj);
     const warnings: string[] = [];
     const own = importedCalendar(metadataObj);
@@ -115,32 +128,72 @@ export class GraphImporter {
       throw new ValidationErrorCLI(`Import refused: ${repeated.slice(0, 5).join('; ')}${repeated.length > 5 ? `; and ${repeated.length - 5} more` : ''}. Each id may be listed once.`);
     }
 
-    // Resolve target graph
-    let targetGraphId = options?.graphId;
-    if (!targetGraphId) {
-      if (metadataObj?.graphId && typeof metadataObj.graphId === 'string') {
-        const existing = await container.graphRepository.findById(metadataObj.graphId);
-        if (existing) {
-          targetGraphId = existing.id;
-        } else {
-          // Create graph by name
-          const created = await container.graphRepository.create({
-            name: (metadataObj.graphName as string) || 'Imported Timeline',
-            description: (metadataObj.description as string) || 'Imported from file',
-            calendar: importedCalendar(metadataObj),
-          });
-          targetGraphId = created.id;
+    // The checks the server's importer makes, by the server's own code, before
+    // a graph or an entity is written: the version and the checksum, every
+    // entity's fields (an event's description, a link's weight), references
+    // that resolve within the document (a link whose events are missing is
+    // refused, not skipped), causal order, the arcs' spans, and references to
+    // other graphs.
+    const service = new ImportService({ dataDir: container.config.localExecution.dataDirectory });
+    const validation = await service.validateFormat(parsed, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
+    if (!validation.valid) throw importRefusal(validation.errors);
+    const { data: readDocument } = await service.readDates(parsed as unknown as AlthistoryExport, {
+      graphId: existingTarget?.id,
+      mode: existingTarget ? 'merge' : 'create-new',
+    });
+    const documentErrors = [...service.validateTemporalConstraints(readDocument), ...(await service.validateCrossGraphReferences(readDocument))];
+    if (documentErrors.length > 0) throw importRefusal(documentErrors);
+
+    // Everything below is undone if any of it fails (Req 6.5: an import is
+    // all or nothing), and a graph this import made is removed.
+    const undo: Array<() => Promise<void>> = [];
+    let createdGraphId: string | undefined;
+    const rollBack = async (): Promise<void> => {
+      for (const step of undo.reverse()) {
+        try {
+          await step();
+        } catch {
+          // Put back what can be put back; the import's own error is reported.
         }
-      } else {
-        const created = await container.graphRepository.create({
-          name: (metadataObj?.graphName as string) || 'Imported Timeline',
-          description: (metadataObj?.description as string) || 'Imported from file',
-          calendar: importedCalendar(metadataObj),
-        });
-        targetGraphId = created.id;
       }
+      if (createdGraphId) await container.graphService.removeGraph(createdGraphId).catch(() => undefined);
+    };
+
+    let targetGraphId = existingTarget?.id;
+    if (!targetGraphId) {
+      const created = await container.graphRepository.create({
+        name: (metadataObj?.graphName as string) || 'Imported Timeline',
+        description: (metadataObj?.description as string) || 'Imported from file',
+        calendar: importedCalendar(metadataObj),
+      });
+      targetGraphId = created.id;
+      createdGraphId = created.id;
     }
 
+    try {
+      return await this.write(targetGraphId, container, strategy, { arcs, events, rels, arcTimes, eventTimes, warnings }, undo);
+    } catch (error) {
+      await rollBack();
+      throw error;
+    }
+  }
+
+  /** Write the document's entities into the graph, recording how to undo each write in `undo`. */
+  private async write(
+    targetGraphId: string,
+    container: ServiceContainer,
+    strategy: 'skip' | 'overwrite' | 'rename',
+    document: {
+      arcs: Array<Record<string, unknown>>;
+      events: Array<Record<string, unknown>>;
+      rels: Array<Record<string, unknown>>;
+      arcTimes: ReadonlyMap<Record<string, unknown>, { start: ImportedTime; end: ImportedTime }>;
+      eventTimes: ReadonlyMap<Record<string, unknown>, ImportedTime>;
+      warnings: string[];
+    },
+    undo: Array<() => Promise<void>>
+  ): Promise<ImportResultDto> {
+    const { arcs, events, rels, arcTimes, eventTimes, warnings } = document;
     const scoped = await container.graphScopedRepositories(targetGraphId);
 
     // The same refusal for an id the target graph already uses for the other kind.
@@ -246,18 +299,15 @@ export class GraphImporter {
       if (error instanceof ValidationError) throw new ValidationErrorCLI(`Import refused: ${error.message}`);
       throw error;
     }
-    try {
-      for (const op of arcOps) {
-        if (op.kind === 'create') await hierarchy.create({ id: op.id, ...op.request });
-        else await hierarchy.update(op.id, op.request);
-        wrote('arc', op.id, op.kind);
-        imported.arcs++;
-      }
-      await hierarchy.finish();
-    } catch (error) {
-      await hierarchy.undo().catch(() => undefined);
-      throw error;
+    // The session remembers every arc it wrote (and moved), and puts them back.
+    undo.push(() => hierarchy.undo());
+    for (const op of arcOps) {
+      if (op.kind === 'create') await hierarchy.create({ id: op.id, ...op.request });
+      else await hierarchy.update(op.id, op.request);
+      wrote('arc', op.id, op.kind);
+      imported.arcs++;
     }
+    await hierarchy.finish();
     for (const id of hierarchy.moved()) wrote('arc', id, 'update');
 
     // 2. Process Events
@@ -279,6 +329,16 @@ export class GraphImporter {
           skipped.events++;
           continue;
         } else if (strategy === 'overwrite') {
+          const before = existing;
+          undo.push(async () => {
+            await scoped.eventRepository.update(origId, {
+              description: before.description,
+              timestamp: before.timestamp,
+              actor: before.actor,
+              target: before.target,
+              metadata: before.metadata,
+            });
+          });
           await scoped.eventRepository.update(origId, {
             description: String(evtData.description || ''),
             timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
@@ -292,6 +352,9 @@ export class GraphImporter {
         } else if (strategy === 'rename') {
           const newId = `evt_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
           idMap.set(origId, newId);
+          undo.push(async () => {
+            await scoped.eventRepository.delete(newId);
+          });
           await scoped.eventRepository.create({
             id: newId,
             description: String(evtData.description || ''),
@@ -305,6 +368,9 @@ export class GraphImporter {
           continue;
         }
       } else {
+        undo.push(async () => {
+          await scoped.eventRepository.delete(origId);
+        });
         await scoped.eventRepository.create({
           id: origId,
           description: String(evtData.description || ''),
@@ -334,7 +400,11 @@ export class GraphImporter {
       const effectExists = await scoped.eventRepository.findById(effectId);
 
       if (!causeExists || !effectExists) {
+        // The document's checks refuse a link whose events are not in it, so
+        // this is an event that was skipped (or is missing from the graph):
+        // the link cannot be made, and the import says so.
         skipped.relationships++;
+        warnings.push(`The link ${causeId} -> ${effectId} was not imported: its ${!causeExists ? 'cause' : 'effect'} event is not in the graph`);
         continue;
       }
 
@@ -348,48 +418,65 @@ export class GraphImporter {
           ? relData.relationship_type
           : 'direct';
 
+      const replacement = {
+        weight: typeof relData.weight === 'number' ? relData.weight : 0.8,
+        confidence: typeof relData.confidence === 'number' ? relData.confidence : 0.8,
+        evidence: linkEvidence.evidence,
+        relationship_type: relType,
+      };
+      // A link the service refuses (a cycle among events at one moment, say)
+      // is skipped, and the import says which one and why.
+      const refused = (error: unknown): void => {
+        skipped.relationships++;
+        warnings.push(`The link ${causeId} -> ${effectId} was not imported: ${error instanceof Error ? error.message : String(error)}`);
+      };
+
       if (existingRel) {
         conflicts++;
         if (strategy === 'skip') {
           skipped.relationships++;
           continue;
         } else if (strategy === 'overwrite') {
+          // The old link goes only once its replacement is in: when the
+          // replacement is refused, the old link is put back as it was (its
+          // id too), so an overwrite never loses a link it could not replace.
+          const old = existingRel as StoredCausalRelationship;
+          await scoped.causalService.deleteCausalLinkById(old);
+          let created: StoredCausalRelationship;
           try {
-            await scoped.causalService.deleteCausalLink(causeId, effectId);
-            deletedLinks = true;
-            wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
-            await scoped.causalService.createCausalLink(causeExists, effectExists, {
-              weight: typeof relData.weight === 'number' ? relData.weight : 0.8,
-              confidence: typeof relData.confidence === 'number' ? relData.confidence : 0.8,
-              evidence: linkEvidence.evidence,
-              relationship_type: relType,
-            });
-            steps.push({ operation: 'update', type: 'relationship', id: `${causeId}_${effectId}` });
-            imported.relationships++;
-            if (linkEvidence.placeholder) linksWithoutEvidence++;
-          } catch {
-            skipped.relationships++;
+            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement);
+          } catch (error) {
+            await scoped.causalService.restoreCausalLink(old);
+            refused(error);
+            continue;
           }
+          undo.push(async () => {
+            await scoped.causalService.deleteCausalLinkById(created);
+            await scoped.causalService.restoreCausalLink(old);
+          });
+          deletedLinks = true;
+          wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
+          steps.push({ operation: 'update', type: 'relationship', id: `${causeId}_${effectId}` });
+          imported.relationships++;
+          if (linkEvidence.placeholder) linksWithoutEvidence++;
         } else if (strategy === 'rename') {
           // Already mapped; skip duplicate
           skipped.relationships++;
         }
       } else {
+        let created: StoredCausalRelationship;
         try {
-          await scoped.causalService.createCausalLink(causeExists, effectExists, {
-            weight: typeof relData.weight === 'number' ? relData.weight : 0.8,
-            confidence: typeof relData.confidence === 'number' ? relData.confidence : 0.8,
-            evidence: linkEvidence.evidence,
-            relationship_type: relType,
-          });
-          wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
-          steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
-          imported.relationships++;
-          if (linkEvidence.placeholder) linksWithoutEvidence++;
-        } catch {
+          created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement);
+        } catch (error) {
           conflicts++;
-          skipped.relationships++;
+          refused(error);
+          continue;
         }
+        undo.push(() => scoped.causalService.deleteCausalLinkById(created));
+        wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
+        steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
+        imported.relationships++;
+        if (linkEvidence.placeholder) linksWithoutEvidence++;
       }
     }
 
