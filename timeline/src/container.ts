@@ -33,6 +33,7 @@ import { ChangeFeedService, replacedSummary } from '@/services/ChangeFeedService
 import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
+import { repairLiveStores } from '@/services/liveStoreRepair';
 
 /**
  * Minimal shape for a component that may expose an async `initialize()`.
@@ -355,12 +356,12 @@ export class Container implements ServiceContainer {
    * replaced rather than left pointing at a shut-down store.
    *
    * The cached store is held under a `GraphContextStore` LEASE, not a borrowed
-   * reference. Repositories write in memory and never call `save()`, so without
-   * the lease a sibling eviction could flush and shut the store down while a
-   * cached wrapper (and any caller it was handed to) still had pending writes;
-   * the lease keeps the entry resident for exactly the window in which this
-   * cache can hand the repositories out again, and releasing it on cache eviction
-   * is what flushes those writes.
+   * reference. Every write saves the store itself (#56), but without the lease
+   * a sibling eviction could shut the store down and a later request load a
+   * second instance of the same graph while a cached wrapper (and any caller it
+   * was handed to) still wrote to the first; the lease keeps the entry resident
+   * for exactly the window in which this cache can hand the repositories out
+   * again.
    */
   async graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories> {
     if (!(this.databaseManager instanceof LocalDatabaseManager)) {
@@ -560,6 +561,13 @@ export class Container implements ServiceContainer {
         checkout: (graphId) => this.graphRepository.checkout(graphId),
         scopedRepositories: (graphId) => this.graphScopedRepositories(graphId),
         clearLiveStore: (graphId) => this.clearLiveStore(graphId),
+        // The rebuilt store records the version it holds, so a restart can
+        // tell a store that fell behind its head (#56). Local mode only.
+        headVersion: async (graphId) => (await this.graphRepository.getLatestVersion(graphId))?.version ?? null,
+        markSynced: async (graphId, version) => {
+          if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
+          await this.graphContextStore.withStore(graphId, (store) => store.setSyncedVersion(version));
+        },
         invalidateCaches: async () => {
           await this.cacheInvalidationService.invalidateCausalCache();
           await this.cacheInvalidationService.invalidateTemporalCache();
@@ -634,6 +642,16 @@ export class Container implements ServiceContainer {
       this._graphWriteVersioningService = new GraphWriteVersioningService({
         graphRepository: this.graphRepository,
         changeFeed: this.changeFeedService,
+        // The live store holds the write each version records: it now holds
+        // that version too, if it held the one before (#56). Saved now, so a
+        // restart finds it current and does not rebuild it. Local mode only.
+        onCommitted: async (graphId, version) => {
+          if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
+          await this.graphContextStore.withStore(graphId, async (store) => {
+            store.advanceSyncedVersion(version.parentVersion, version.version);
+            await store.flush();
+          });
+        },
       });
     }
     return this._graphWriteVersioningService;
@@ -773,6 +791,12 @@ export class Container implements ServiceContainer {
       resumeCopies();
       const removedCopies = await recoverInterruptedCopies(this);
       if (removedCopies > 0) console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
+      // A live store a killed process left behind its version head is rebuilt
+      // from the head before anything reads or writes it (#56). After the copy
+      // sweep, so a copy it removed is not rebuilt; before the jobs start.
+      if (this.config.localExecution.enabled) {
+        await this.repairLiveStores();
+      }
       await this.jobService.initialize();
       this.jobService.start();
 
@@ -828,6 +852,22 @@ export class Container implements ServiceContainer {
       graphContextStore: this.graphContextStore,
       graphRepository: this.graphRepository,
     });
+  }
+
+  /** See `repairLiveStores` (`@/services/liveStoreRepair`). */
+  private async repairLiveStores(): Promise<void> {
+    const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
+    const { rebuilt, adopted, failed } = await repairLiveStores({
+      // Soft-deleted graphs keep their files but are never read again.
+      graphIds: async () => graphs.filter((graph) => graph.status !== 'deleted').map((graph) => graph.id),
+      latestVersion: (graphId) => this.graphRepository.getLatestVersion(graphId),
+      liveStoreFile: (graphId) => this.graphContextStore.getFilePath(graphId),
+      materialize: (graphId) => this.liveStoreSyncService.materialize(graphId, 'sync'),
+      withStore: (graphId, use) => this.graphContextStore.withStore(graphId, use),
+    });
+    if (rebuilt.length > 0) console.warn(`Rebuilt ${rebuilt.length} live store(s) that were behind their version head: ${rebuilt.join(', ')}`);
+    if (adopted.length > 0) console.log(`Recorded the version head of ${adopted.length} live store(s) saved before it was recorded`);
+    if (failed.length > 0) console.error(`Could not check ${failed.length} live store(s) against their version head: ${failed.join(', ')}`);
   }
 
   /**

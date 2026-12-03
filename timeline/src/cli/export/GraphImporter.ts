@@ -10,6 +10,7 @@ import { ArcHierarchyService, type PlanStep } from '@/services/ArcHierarchyServi
 import { ValidationError } from '@/utils/errors';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 /**
  * The calendar an export carries. A field that does not check out is dropped
@@ -23,6 +24,15 @@ function importedCalendar(metadata: Record<string, unknown> | undefined): WorldC
 
 export class GraphImporter {
   async import(
+    contentOrPath: string,
+    container: ServiceContainer,
+    options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
+  ): Promise<ImportResultDto> {
+    // The live store is saved once, when the import's writes are done, not after each entity (#56).
+    return deferLiveStoreSaves(() => this.importNow(contentOrPath, container, options));
+  }
+
+  private async importNow(
     contentOrPath: string,
     container: ServiceContainer,
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }

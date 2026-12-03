@@ -135,24 +135,23 @@ export interface GetGraphStoreOptions {
  *    therefore always flushed; a store that is not reachable has no callers left
  *    to write to it.
  *
- * Repositories never call `save()` (only `CausalService`, `BackupRecoveryService`
- * and a store's own shutdown do), so a store's writes live in memory until one of
- * those flushes runs. `getStore()` borrows an instance and returns: the reference
- * it hands back is NOT counted, because the class cannot observe when the caller
- * stops using it. Such an instance may therefore be flushed, retired and shut
- * down before the caller writes through it. `lease()`/`withStore()` extend the
- * reference over the caller's usage and are the contract for any caller that
- * writes; while a lease is outstanding the entry cannot be evicted at all.
+ * A store saves itself: every write to a `LocalGraphStore` is on disk before
+ * the write returns (or, inside `deferLiveStoreSaves`, before that scope ends),
+ * so a killed process loses no acknowledged write (#56). The saves this class
+ * makes on eviction and shutdown are therefore a backstop, not the only path
+ * to disk. `getStore()` borrows an instance and returns: the reference it hands
+ * back is NOT counted, because the class cannot observe when the caller stops
+ * using it. Such an instance may therefore be retired and shut down before the
+ * caller writes through it. `lease()`/`withStore()` extend the reference over
+ * the caller's usage and are the contract for any caller that writes; while a
+ * lease is outstanding the entry cannot be evicted at all.
  *
  * Residual window, stated rather than implied: a write made through a borrowed
- * (`getStore`) reference *after* that instance was retired, and then dropped
- * without any later `getStore`/`lease`/`evictAll()` for the same graph, is lost —
- * the instance becomes unreachable, so the shutdown drain cannot deref it and
- * nothing else flushes it. Writes made after `evictAll()` or `evict()` have run
- * are outside the class entirely. Closing that window needs write-through saving
- * in the repository layer or the same lease discipline at every call site; the
- * earlier claim that "at most one live store" closes the data-loss race was
- * wrong to imply otherwise.
+ * (`getStore`) reference *after* that instance was retired is saved by the
+ * instance itself; but once `evict()` has dropped an instance and a fresh one
+ * is loaded for the same graph, a caller still holding the old one has a stale
+ * writer: the two save the same file and the later save wins. Writes made
+ * after `evictAll()` or `evict()` have run are outside the class entirely.
  */
 export class GraphContextStore {
   private readonly baseDirectory: string;
@@ -235,8 +234,9 @@ export class GraphContextStore {
    * This is the acquisition to use for any caller that may write: while the
    * lease is outstanding the entry can neither be evicted nor handed to a second
    * caller, so the instance the caller holds keeps its data until `release()`
-   * runs. Because repositories write in memory (they never call `save()`), that
-   * pin is what keeps those writes from being dropped by an eviction.
+   * runs. A write saves the store as it is made, so the pin is not what keeps
+   * it on disk; it is what keeps a second instance of the graph from being
+   * loaded beside the one the caller writes to.
    *
    * `release()` is idempotent and safe to call from a `finally`. It returns once
    * the eviction pass that follows the release has finished, so a store that is

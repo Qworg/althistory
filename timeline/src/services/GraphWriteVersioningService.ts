@@ -30,6 +30,7 @@
 import { toAxisTime } from '@althistory/calendar';
 import { GraphRepository } from '@/repositories/GraphRepository';
 import { EntityChanges, TreeSelection } from '@/repositories/VersionRepository';
+import type { VersionRef } from '@/models/Graph';
 import { EntityType } from '@/models/Graph';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
@@ -50,6 +51,13 @@ export interface GraphWriteVersioningConfig {
    * record it, so the announcement means "refetch and you will see it".
    */
   changeFeed?: { publish(graphId: string, body: ChangeBody): ChangeRecord };
+  /**
+   * Told each version this service commits. The live store already holds the
+   * write the version records, so the store can note that it holds the
+   * version too (`LocalGraphStore.advanceSyncedVersion`). A failure here is
+   * logged; the version stands.
+   */
+  onCommitted?(graphId: string, version: VersionRef): Promise<void> | void;
 }
 
 /**
@@ -414,10 +422,12 @@ export class GraphWriteVersioningService {
   private readonly graphRepository: GraphRepository;
   private readonly logger: ILogger;
   private readonly changeFeed?: GraphWriteVersioningConfig['changeFeed'];
+  private readonly onCommitted?: GraphWriteVersioningConfig['onCommitted'];
 
   constructor(config: GraphWriteVersioningConfig) {
     this.graphRepository = config.graphRepository;
     this.changeFeed = config.changeFeed;
+    this.onCommitted = config.onCommitted;
     this.logger = config.logger ?? createLogger('GraphWriteVersioningService');
   }
 
@@ -743,7 +753,7 @@ export class GraphWriteVersioningService {
           : 'update';
 
     const empty = changes.added.length + changes.modified.length + changes.deleted.length === 0;
-    if (!empty) await this.graphRepository.commitChanges(graphId, changes, operation, summary, userId);
+    if (!empty) await this.committed(graphId, await this.graphRepository.commitChanges(graphId, changes, operation, summary, userId));
   }
 
   /**
@@ -914,7 +924,7 @@ export class GraphWriteVersioningService {
     options: WriteOptions = {}
   ): Promise<void> {
     try {
-      await this.graphRepository.commitChanges(graphId, changes, operation, description);
+      await this.committed(graphId, await this.graphRepository.commitChanges(graphId, changes, operation, description));
     } catch (error) {
       this.logger.error(`Failed to commit ${description} to graph ${graphId}`, error);
       // The live store changed before this was asked, and it is what the app
@@ -924,6 +934,19 @@ export class GraphWriteVersioningService {
       throw error;
     }
     this.announce(graphId, changes, operation, description);
+  }
+
+  /** Pass a committed version to `onCommitted`. Never fails the write: the version is recorded. */
+  private async committed(graphId: string, version: VersionRef | undefined): Promise<void> {
+    if (!this.onCommitted || !version) return;
+    try {
+      await this.onCommitted(graphId, version);
+    } catch (error) {
+      this.logger.warn('Could not note a committed version in the live store', {
+        graphId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Tell the live change feed which entities a write touched. */

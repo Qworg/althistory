@@ -45,6 +45,7 @@ import * as crypto from 'crypto';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import type { VersionRef } from '../models/Graph';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
+import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 
 // ============================================================================
 // Constants
@@ -2542,14 +2543,18 @@ export class ImportService {
 
       // Apply import with conflict resolutions and rollback support (50-90% progress)
       await this.updateJobProgress(jobId, 50, 'Applying import...');
-      const result = await this.applyImportWithRollback(
-        targetGraphId,
-        importData,
-        options.mode,
-        resolutions,
-        conflicts,
-        options,
-        jobId
+      // The live store is saved once, when the import's writes are done, not
+      // after each entity (#56): before the job is answered either way.
+      const result = await deferLiveStoreSaves(() =>
+        this.applyImportWithRollback(
+          targetGraphId,
+          importData,
+          options.mode,
+          resolutions,
+          conflicts,
+          options,
+          jobId
+        )
       );
 
       this.logger.info('Import completed successfully', {

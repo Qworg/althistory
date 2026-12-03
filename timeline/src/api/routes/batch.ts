@@ -25,6 +25,7 @@ import type { ArcRepository } from '@/repositories/ArcRepository';
 import { CausalService, StoredCausalRelationship } from '@/services/CausalService';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
 import { createLogger } from '@/utils/logger';
+import { deferLiveStoreSaves, flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { ArcHierarchyService, type ArcHierarchySession, type PlanStep } from '@/services/ArcHierarchyService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 
@@ -86,6 +87,11 @@ async function versionBatch(
 ): Promise<void> {
   const graphId = requireGraphId(req);
   const versioning = req.container.graphWriteVersioningService;
+  // A batch saves its live store once rather than after every step (each
+  // handler runs in `deferLiveStoreSaves`): here, before its version is
+  // recorded and it is answered, so the answer never names a write the disk
+  // does not hold.
+  await flushDeferredLiveStoreSaves();
   let state: BatchLiveState;
   try {
     state = await readBack(live, touched);
@@ -153,6 +159,7 @@ async function undoUnversioned<T>(
       left.push({ operation: 'create', type, id });
     }
   }
+  await flushDeferredLiveStoreSaves();
   req.container.graphWriteVersioningService.announceBatch(requireGraphId(req), left.reverse(), { notVersioned: true });
 }
 
@@ -401,7 +408,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => deferLiveStoreSaves(async () => {
     const request = req.body as BatchEventRequest;
 
     // Validate request
@@ -488,7 +495,7 @@ batchRoutes.post(
 
     await versionCreated(req, 'events', result.created, eventRepository);
     res.status(result.success ? 201 : 207).json(result);
-  })
+  }))
 );
 
 /**
@@ -503,7 +510,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => deferLiveStoreSaves(async () => {
     const request = req.body as BatchArcRequest;
 
     // Validate request
@@ -625,7 +632,7 @@ batchRoutes.post(
 
     await versionCreated(req, 'arcs', result.created, arcRepository);
     res.status(result.success ? 201 : 207).json(result);
-  })
+  }))
 );
 
 /**
@@ -640,7 +647,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => deferLiveStoreSaves(async () => {
     const request = req.body as BatchRelationshipRequest;
 
     // Validate request
@@ -776,7 +783,7 @@ batchRoutes.post(
       throw versionError;
     }
     res.status(result.success ? 201 : 207).json(result);
-  })
+  }))
 );
 
 /**
@@ -821,7 +828,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => deferLiveStoreSaves(async () => {
     const request = req.body as BatchTransactionRequest;
     const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(
       requireGraphId(req)
@@ -1156,7 +1163,7 @@ batchRoutes.post(
     // the feed says the change is not versioned, as for a single update.
     await versionBatch(req, { eventRepository, arcRepository, causalService }, touched, absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds)));
     res.status(result.success ? 200 : 207).json(result);
-  })
+  }))
 );
 
 // Validation helpers

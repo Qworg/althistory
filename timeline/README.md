@@ -145,7 +145,6 @@ Perfect for development, testing, or when you don't have access to Neo4j/Redis i
    # Optional: Backup settings
    LOCAL_BACKUP_ENABLED=true
    LOCAL_BACKUP_INTERVAL=300000
-   LOCAL_PERSISTENCE_INTERVAL=30000
    
    # Application settings
    PORT=3000
@@ -163,18 +162,57 @@ Perfect for development, testing, or when you don't have access to Neo4j/Redis i
 - **File-based Storage**: All data stored in JSON files in `LOCAL_DATA_DIR`
 - **Automatic Backups**: Configurable backup creation with retention
 - **Memory Management**: LRU eviction when memory limits are reached
-- **Persistence**: Data automatically saved at regular intervals
+- **Persistence**: Every write is on disk before it is answered, so a crash or
+  `kill -9` loses nothing that was acknowledged (see below)
 - **Offline Capable**: Works completely without internet connection
 
 ### Local Data Structure
 ```
 data/
-├── graph.json          # Main graph database file
-├── cache.json          # Cached query results
-└── backups/           # Automatic backups
-    ├── graph_backup_2024-01-01T10-00-00.json
+├── graphs/
+│   ├── index.json                    # Graph metadata
+│   └── <graphId>/                    # A graph's metadata and version store
+│       ├── current.json              # The head tree
+│       ├── versions/<n>.json         # Recent versions
+│       ├── objects/                  # Content-addressed entities and trees
+│       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed
+├── graphs-live/
+│   └── <graphId>.json                # A graph's live store
+└── backups/                          # Automatic backups, one series per graph
+    ├── <graphId>_backup_2024-01-01T10-00-00-000Z.json
     └── ...
 ```
+
+### Durability in local mode
+
+- **Writes are saved before they are answered.** A graph's live store is
+  written to disk after every change (writes that arrive together share one
+  save; a batch saves once at its end, before its answer). Saves to one file
+  never overlap, so an older snapshot can never land after a newer one.
+- **Every file is replaced atomically**: written whole to a temporary file,
+  flushed to the disk (`fsync`), then renamed over the old one. A crash
+  mid-save leaves the previous complete file, never a torn one. The version
+  store's files (`current.json`, version records, objects, trees, packs) are
+  written the same way. `STORAGE_FSYNC=false` skips the `fsync` (faster, but a
+  power cut may then lose the last writes); the test suite sets it.
+- **Startup repair.** Each live-store file records the version-store head it
+  holds. At startup a live store that is behind its head (the process was
+  killed between a write's two saves, or mid-rebuild after a rollback, branch
+  or merge) is rebuilt from the head. A file from an older release, which has
+  no record, is rebuilt if it was last saved before the head's latest version
+  and otherwise kept.
+- **Backups** are taken from a fresh save of the live store, are named after
+  the graph (`<graphId>_backup_<time>.json`), and are not repeated for a graph
+  that has not changed; the last 10 of each graph are kept. To restore one, stop
+  the app and copy it over `data/graphs-live/<graphId>.json`; startup repair then
+  rebuilds it from the version head if the head is newer, so to go back in time
+  use a rollback instead.
+- **Packing.** Every 100 versions, the versions older than the last 100 that
+  are not yet packed are written to one new pack (outside the commit lock, so
+  writes carry on), and their loose files are removed. A pack is never rewritten,
+  and packs from older releases that a new pack covers are removed.
+- **Ids are never overwritten.** Creating an event or arc whose id is already
+  taken in the graph, by an event or an arc, is refused with a `400`.
 
 ## ☁️ Cloud Execution Mode (Production)
 
@@ -280,7 +318,7 @@ npm run format
 | `LOCAL_CACHE_SIZE` | `1000` | Maximum cache entries |
 | `LOCAL_BACKUP_ENABLED` | `true` | Enable automatic backups |
 | `LOCAL_BACKUP_INTERVAL` | `300000` | Backup interval in milliseconds |
-| `LOCAL_PERSISTENCE_INTERVAL` | `30000` | Data save interval in milliseconds |
+| `STORAGE_FSYNC` | `true` | `false` skips flushing each saved file to the disk (faster; a power cut may lose the last writes) |
 
 #### Cloud Infrastructure Settings
 | Variable | Required | Description |
@@ -446,8 +484,6 @@ df -h ./data
 # Verify backup directory permissions
 ls -la ./data/backups/
 
-# Manually trigger backup for testing
-curl -X POST http://localhost:3000/api/admin/backup
 ```
 
 **Data Corruption Recovery**
@@ -455,9 +491,9 @@ curl -X POST http://localhost:3000/api/admin/backup
 # List available backups
 ls -la ./data/backups/
 
-# Restore from latest backup
+# Restore a graph's live store from its latest backup
 # Stop the application first, then:
-cp ./data/backups/graph_backup_[latest].json ./data/graph.json
+cp ./data/backups/<graphId>_backup_[latest].json ./data/graphs-live/<graphId>.json
 
 # Clear corrupted cache
 rm -f ./data/cache.json

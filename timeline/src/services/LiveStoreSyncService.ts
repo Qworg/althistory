@@ -29,6 +29,7 @@ import type { GraphScopedRepositories } from '@/container';
 import type { StoredCausalRelationship } from './CausalService';
 import type { ReplacedReason } from './ChangeFeedService';
 import { createLogger, ILogger } from '@/utils/logger';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
@@ -37,6 +38,14 @@ export interface LiveStoreSyncConfig {
   scopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
   /** Remove every live entity of one graph (and nothing of any other graph). */
   clearLiveStore(graphId: string): Promise<void>;
+  /**
+   * The number of the graph's head version (null: none yet). Read before the
+   * head is, so the number recorded can only be older than what was written,
+   * never newer.
+   */
+  headVersion?(graphId: string): Promise<number | null>;
+  /** Record in the live store that it now holds that version (see `LocalGraphStore.setSyncedVersion`). */
+  markSynced?(graphId: string, version: number | null): Promise<void>;
   /** Drop cached reads that could still describe the replaced entities. */
   invalidateCaches?(): Promise<void>;
   /**
@@ -145,7 +154,22 @@ export class LiveStoreSyncService {
     }
   }
 
+  /**
+   * Rebuild the live store from the head, saving it once at the end rather
+   * than after each of its entities (a write saves the store whole), and
+   * record which version it then holds, so a restart can tell whether it
+   * still matches the head (#56).
+   */
   private async replace(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
+    return deferLiveStoreSaves(async () => {
+      const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
+      const result = await this.rebuild(graphId, reason);
+      if (version !== undefined) await this.config.markSynced?.(graphId, version);
+      return result;
+    });
+  }
+
+  private async rebuild(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
     const tree = await this.config.checkout(graphId);
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
     await this.config.clearLiveStore(graphId);

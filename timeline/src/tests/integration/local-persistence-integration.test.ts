@@ -6,7 +6,6 @@ import { initializeCache, shutdownCache } from '@/utils/cache';
 import { LocalDatabaseManager } from '@/utils/database';
 import type { DatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
-import { BackupRecoveryService } from '@/services/BackupRecoveryService';
 
 /**
  * These tests run in local-execution mode, where the database manager is a
@@ -526,39 +525,25 @@ describe('Local Persistence Integration Tests', () => {
       // The data being backed up is live in the store
       expect(await eventRepository.findById(event.id)).not.toBeNull();
 
-      // Shutting the container down persists the graph file the backup copies.
+      // The store backs itself up from a fresh save, under its own file's name.
+      const store = (dbManager as unknown as LocalDatabaseManager).getGraphStore();
+      await store.createBackup();
+      const backupFiles = (await fs.readdir(backupDir)).filter((name) => name.startsWith('persistence-test-graph_backup_'));
+      expect(backupFiles).toHaveLength(1);
+      const backedUp = JSON.parse(await fs.readFile(path.join(backupDir, backupFiles[0]), 'utf8'));
+      expect(Object.keys(backedUp.nodes)).toContain(event.id);
+
       await cleanupContainer();
-
-      // A fresh store, as a second process would see it, takes the backup.
-      const backupStore = new LocalGraphStore();
-      await backupStore.load();
-
-      const backupService = new BackupRecoveryService(backupStore);
-      const backupMetadata = await backupService.createBackup('manual', 'persistence test backup');
-      expect(backupMetadata.components.graph).toBe(true);
-
-      // Check that backup files exist
-      const backupFiles = await fs.readdir(backupDir);
-      expect(backupFiles).toContain(`${backupMetadata.id}.backup`);
-      expect((await backupService.listBackups()).map(backup => backup.id)).toContain(
-        backupMetadata.id
-      );
 
       // Lose the persisted graph and restore it from the backup.
       await fs.rm(path.join(testDataDir, graphFile), { force: true });
-      await backupService.restoreFromBackup(backupMetadata.id);
-
-      const restoredGraphData = JSON.parse(
-        await fs.readFile(path.join(testDataDir, graphFile), 'utf8')
-      );
-      expect(Object.keys(restoredGraphData.nodes)).toContain(event.id);
-
-      const restoredEvent = restoredGraphData.nodes[event.id];
-      expect(restoredEvent.labels).toContain('Event');
-      expect(restoredEvent.properties.description).toBe('Backup Test Event');
-
-      backupService.stopAutomaticBackups();
-      await backupStore.shutdown();
+      await fs.copyFile(path.join(backupDir, backupFiles[0]), path.join(testDataDir, graphFile));
+      const restoredStore = new LocalGraphStore();
+      await restoredStore.load();
+      const restoredEvent = await restoredStore.getNode(event.id);
+      expect(restoredEvent?.labels).toContain('Event');
+      expect(restoredEvent?.properties.description).toBe('Backup Test Event');
+      await restoredStore.shutdown();
     });
 
     it('should handle graceful shutdown and emergency saves', async () => {
