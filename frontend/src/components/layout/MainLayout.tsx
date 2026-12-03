@@ -1,4 +1,5 @@
 import { ReactNode, useState, useEffect, useCallback, type MouseEvent } from 'react'
+import { useLocation } from 'react-router'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'
 import { MobileBottomBar } from './MobileBottomBar'
@@ -13,7 +14,8 @@ import { HelpDialog } from '@/components/help/HelpDialog'
 import { FeedbackHost } from '@/components/feedback/FeedbackHost'
 import { FEEDBACK_BUILT_IN } from '@/components/feedback/buildFlag'
 import { useHelpShortcut } from '@/components/help/useHelpShortcut'
-import { useActiveGraphReconciler } from '@/hooks/useGraphs'
+import { useActiveGraphId, useActiveGraphReconciler } from '@/hooks/useGraphs'
+import { ErrorBoundary } from '@/components/notifications/ErrorBoundary'
 import { NoActiveGraph } from '@/components/graphs/NoActiveGraph'
 import { ApiKeyRequired } from '@/components/graphs/ApiKeyRequired'
 import { useWorldCalendarSync } from '@/hooks/useWorldCalendar'
@@ -42,6 +44,14 @@ export function MainLayout({ children }: MainLayoutProps) {
 
   // The header's active graph follows the server's, which scopes the data
   const { noActiveGraph, accessProblem } = useActiveGraphReconciler()
+
+  // A view that throws is caught here, inside the shell, so the header, the
+  // graph switcher, the navigation and Feedback stay usable. The boundary is
+  // keyed on the route and the graph: opening another view or graph starts
+  // it afresh, which is how a user leaves a graph whose data breaks a view.
+  const { pathname } = useLocation()
+  const activeGraphId = useActiveGraphId()
+  const viewBoundaryKey = `${pathname}|${activeGraphId ?? ''}`
 
   // Dates are shown in the open graph's world calendar, when it has one
   useWorldCalendarSync()
@@ -192,7 +202,9 @@ export function MainLayout({ children }: MainLayoutProps) {
                 // the views is shown in the new one (WorldCalendarBoundary).
                 <WorldCalendarBoundary>
                   <ActiveFiltersBar className="mb-4" />
-                  {children}
+                  <ErrorBoundary key={viewBoundaryKey} scope="view">
+                    {children}
+                  </ErrorBoundary>
                 </WorldCalendarBoundary>
               )}
             </div>

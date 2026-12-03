@@ -14,6 +14,13 @@ export interface ErrorBoundaryProps {
    * where jsdom does not allow `window.location.reload` to be replaced.
    */
   onReload?: () => void
+  /**
+   * What the boundary guards. `app` (the default) is the last resort around
+   * the whole shell, and its fallback fills the screen. `view` guards one
+   * view inside the shell: its fallback sits where the view was, so the
+   * header, the graph switcher, the navigation and Feedback stay usable.
+   */
+  scope?: 'app' | 'view'
 }
 
 interface ErrorBoundaryState {
@@ -23,9 +30,11 @@ interface ErrorBoundaryState {
 
 /**
  * Catches render/lifecycle errors in the subtree below it so a single broken
- * view cannot blank the whole application. The default fallback is a real
- * screen with a "Reload page" affordance (and a "Try again" reset that retries
- * rendering without a full navigation).
+ * view cannot blank the whole application. The layout puts a `view` boundary
+ * around the routed view (keyed on the route and the graph, so moving to
+ * either starts it afresh) and App keeps an `app` one around everything as
+ * the last resort. The default fallback has a "Reload page" affordance and a
+ * "Try again" reset that retries rendering without a full navigation.
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { hasError: false, error: null }
@@ -57,7 +66,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   render(): ReactNode {
     const { hasError, error } = this.state
-    const { children, fallback } = this.props
+    const { children, fallback, scope = 'app' } = this.props
+    const isView = scope === 'view'
 
     if (!hasError) {
       return children
@@ -70,7 +80,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return (
       <div
         role="alert"
-        className="min-h-screen flex items-center justify-center bg-canvas px-4 py-12"
+        className={
+          isView
+            ? 'flex items-start justify-center px-4 py-12'
+            : 'min-h-screen flex items-center justify-center bg-canvas px-4 py-12'
+        }
       >
         <div className="max-w-md w-full bg-card border border-red-200 rounded-lg shadow-sm p-6">
           <div className="flex items-start gap-3">
@@ -89,10 +103,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               />
             </svg>
             <div>
-              <h1 className="font-display text-xl font-semibold text-ink">Something went wrong</h1>
-              <p className="mt-1 text-sm text-ink-secondary">
-                An unexpected error stopped this part of the interface from rendering.
-              </p>
+              {isView ? (
+                <>
+                  <h2 className="font-display text-xl font-semibold text-ink">This view could not be shown</h2>
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    An unexpected error stopped it from rendering. The rest of the app still works: open
+                    another view or graph from the navigation, or report this with Feedback.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h1 className="font-display text-xl font-semibold text-ink">Something went wrong</h1>
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    An unexpected error stopped this part of the interface from rendering.
+                  </p>
+                </>
+              )}
               {error?.message && (
                 <pre className="font-mono-code mt-3 overflow-x-auto rounded bg-subtle p-2 text-xs text-ink-secondary">
                   {error.message}
