@@ -285,6 +285,12 @@ delete and a create of one id included), is refused with a `400` that names the
 id, before any step runs: a create never takes the place of another arc. Use an
 update, or another id.
 
+The same holds for every create, in cloud and local mode alike: an event or an
+arc (`POST /api/events`, `POST /api/arcs`, a batch create) whose id an event
+**or an arc** in the graph already has is refused with a `400`
+(`VALIDATION_ERROR`) that names the id and what holds it. An event and an arc
+never share an id, so an export always imports again.
+
 **A step that does not apply is a failed step**, whatever its type: an `update_*`
 or `delete_*` of an id that is not there fails with the reason ("Not found: …"),
 as a step that throws does.

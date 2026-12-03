@@ -109,6 +109,26 @@ export interface LocalQueryResult {
 }
 
 /**
+ * A create that names an id another node of the store already has (#58).
+ *
+ * Every label shares one node map here, so an arc cannot take an event's id
+ * either. It carries the code Neo4j gives a uniqueness violation, so the
+ * repositories refuse it as they refuse Neo4j's, and the label of the node
+ * that holds the id, so the refusal can say which kind of thing that is.
+ */
+export class DuplicateNodeIdError extends Error {
+  readonly code = 'Neo.ClientError.Schema.ConstraintValidationFailed';
+  constructor(
+    public readonly id: string,
+    /** The label of the node that already has the id. */
+    public readonly existingLabel: string | undefined
+  ) {
+    super(`A node with the id "${id}" already exists${existingLabel ? ` (${existingLabel})` : ''}`);
+    this.name = 'DuplicateNodeIdError';
+  }
+}
+
+/**
  * Basic Cypher query parser for local execution
  */
 /** An ISO 8601 timestamp as the stores hold one: a four-digit year, or an expanded signed one. */
@@ -188,9 +208,14 @@ export class CypherQueryParser {
         labels: [label],
         properties: props
       };
-      
+
+      // A create never takes the place of a node that is there (#58): that
+      // replaced it silently, links and all, under any label.
+      const existing = graphData.nodes.get(node.id);
+      if (existing) throw new DuplicateNodeIdError(node.id, existing.labels[0]);
+
       graphData.nodes.set(node.id, node);
-      
+
       if (!graphData.nodesByLabel.has(label)) {
         graphData.nodesByLabel.set(label, new Set());
       }
@@ -1291,6 +1316,8 @@ export class LocalGraphStore {
     // Only a string id can address a node; anything else falls back to a
     // generated id, as a non-string id could never be looked up again.
     const id = typeof properties.id === 'string' ? properties.id : this.generateId();
+    const existing = this.graphData.nodes.get(id);
+    if (existing) throw new DuplicateNodeIdError(id, existing.labels[0]);
     const node: GraphNode = {
       id,
       labels,
@@ -1451,6 +1478,8 @@ export class LocalGraphStore {
       const read = readEpochMillis(query, parameters);
       return CypherQueryParser.execute(read.query, read.parameters, this.graphData);
     } catch (error) {
+      // A refused id passes through as itself: the repositories turn it into a 400.
+      if (error instanceof DuplicateNodeIdError) throw error;
       throw new Error(`Query execution failed: ${error}`);
     }
   }

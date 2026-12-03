@@ -691,6 +691,10 @@ export class ArcHierarchySession {
       await arcRepository.delete(id);
       this.current.delete(id);
     } else if (this.deletedIds.has(id)) {
+      // A caller past the preflight may have made the id again after deleting
+      // it. A create never takes the place of an arc that is there (#58), so
+      // that one goes first and the arc that was there before comes back.
+      if (await arcRepository.findById(id)) await arcRepository.delete(id);
       await arcRepository.create(toCreateRequest(write.before), { validated: true });
       this.deletedIds.delete(id);
       this.current.set(id, write.before);
