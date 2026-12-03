@@ -78,6 +78,9 @@ function refuseActiveGraph(req: RequestWithContainer, res: Response): void {
   res.status(403).json({
     error: {
       message: 'The active graph is not one this API key may access',
+      // Distinct from a missing permission: the key is fine, and a client can
+      // list the graphs it may access and send X-Graph-Id for one of them.
+      code: 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE',
       timestamp: new Date().toISOString(),
       path: req.path,
       requestId: req.requestId || 'unknown',

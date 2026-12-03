@@ -142,10 +142,20 @@ describe('CORS', () => {
       expect(untrusted('POST', { 'Sec-Fetch-Site': 'same-site', Origin: 'http://localhost:5173' }, undefined, 'production')).toBe(true);
     });
 
+    it('never trusts Origin: null, even when CORS_ORIGIN lists it', () => {
+      expect(corsOrigins('null, https://agent.example', 'production')).toEqual(['https://agent.example']);
+      expect(corsOrigins('NULL', 'production')).toEqual([]);
+      expect(untrusted('POST', { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }, 'null')).toBe(true);
+    });
+
     it('without Fetch Metadata, refuses a write whose Origin is not the request\'s own host', () => {
       expect(untrusted('POST', { Origin: 'http://evil.example', Host: '192.168.1.5:3000' })).toBe(true);
       expect(untrusted('POST', { Origin: 'null', Host: '192.168.1.5:3000' })).toBe(true);
       expect(untrusted('POST', { Origin: 'http://192.168.1.5:3000', Host: '192.168.1.5:3000' })).toBe(false);
+      // The same host however it is spelt: case, and the scheme's default port.
+      expect(untrusted('POST', { Origin: 'http://LanHost', Host: 'lanhost:80' })).toBe(false);
+      expect(untrusted('POST', { Origin: 'https://lanhost', Host: 'lanhost:443' })).toBe(false);
+      expect(untrusted('POST', { Origin: 'https://lanhost', Host: 'lanhost:80' })).toBe(true);
       // A read is left to CORS: the page cannot see the answer.
       expect(untrusted('GET', { Origin: 'http://evil.example', Host: '192.168.1.5:3000' })).toBe(false);
     });

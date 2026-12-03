@@ -144,6 +144,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary: 'The graph that requests without a graph header are about.',
     response: 'Graph',
     auth: 'required',
+    responses: {
+      403:
+        'The key lacks `read:graphs`; or (code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`) the active graph is not one ' +
+        'the key may access -- list the graphs it may and send `X-Graph-Id`.',
+    },
   },
   'GET /api/graphs/:id': {
     summary: 'Read one graph.',
@@ -169,7 +174,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
     responses: {
       400: 'The graph does not exist.',
-      403: 'The key lacks `write:graphs`, or is limited to some graphs.',
+      403: 'The key lacks `write:graphs`, or (code `ACTIVATION_NEEDS_ALL_GRAPHS`) is limited to some graphs.',
     },
   },
   'GET /api/graphs/:id/versions': {

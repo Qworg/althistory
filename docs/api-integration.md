@@ -68,16 +68,29 @@ the other headers the routes read. Credentials (cookies) are never allowed;
 keys travel in headers.
 
 CORS hides answers; it does not stop a page sending a "simple" request (a POST
-with no body, `mode: 'no-cors'`). So a request **without a key** is refused
-(`403`, code `UNTRUSTED_ORIGIN`) when a browser says it came from elsewhere:
-`Sec-Fetch-Site` `cross-site` or `same-site` (another port on the same host),
-or -- for a browser that does not send `Sec-Fetch-Site`, as on a plain-http LAN
-or tailnet address -- a state-changing request whose `Origin` is not the
-request's own host (`Host`, or the `X-Forwarded-Host` a proxy such as the Vite
-dev proxy sets). An origin `CORS_ORIGIN` allows is trusted. Clients that send
-no `Origin` (curl, the CLI, agents) are not affected. `LOCAL_DEV_AUTH_BYPASS`
-does not stand the admin key in for such a request either. Not covered: DNS
-rebinding (a hostile name that resolves to this machine).
+with no body, `mode: 'no-cors'`). So a request **without a key the server
+accepts** is refused (`403`, code `UNTRUSTED_ORIGIN`) when a browser says it
+came from elsewhere: `Sec-Fetch-Site` `cross-site` or `same-site` (another port
+on the same host), or -- for a browser that does not send `Sec-Fetch-Site`, as
+on a plain-http LAN or tailnet address -- a state-changing request whose
+`Origin` is not the request's own host. Clients that send no `Origin` (curl,
+the CLI, agents) are not affected. `LOCAL_DEV_AUTH_BYPASS` does not stand the
+admin key in for such a request either. What that means in practice:
+
+- **An origin `CORS_ORIGIN` lists is trusted**, and so is every page on it.
+  `CORS_ORIGIN=*` trusts every page on every site, which turns this check off
+  for keyless requests; do not set it where keys are optional. `null` (the
+  origin of sandboxed frames and `file:` pages, which any page can produce) is
+  never trusted, even when listed. In development, any page on the Vite dev
+  server's origin (`http://localhost:5173`) is trusted.
+- **The host comparison is exact**, port included (only case and the scheme's
+  default port are ignored): `Origin` must name `Host` or one of the hosts in
+  `X-Forwarded-Host`. The Vite dev proxy sends
+  `X-Forwarded-Host`, and Caddy (the compose web image) keeps `Host`. A proxy
+  that rewrites `Host` -- nginx with `proxy_set_header Host $host` drops the
+  port -- must also send `X-Forwarded-Host` with the host the browser used.
+- **Not covered:** DNS rebinding (a hostile name that resolves to this
+  machine).
 
 Where a key is required, send it either way:
 
@@ -89,8 +102,9 @@ Authorization: Bearer ak_live_...
 ```
 
 The scheme is read without regard to case (`bearer`, `ApiKey` and `Token` work
-too). `Basic`, `Digest` and `Negotiate` carry no key and count as none; any
-other `Authorization` value counts as a key, and is refused if it is not one.
+too). `Basic`, `Digest`, `Negotiate` and `NTLM` carry no key and count as none,
+as does a scheme with nothing after it (`Bearer` alone); any other
+`Authorization` value counts as a key, and is refused if it is not one.
 
 Keys are created by an `admin` key:
 
@@ -112,13 +126,15 @@ field (`requestsPerMinute`, `requestsPerHour`, `requestsPerDay`,
 update) is `true` or `false`.
 
 Earlier versions stored some of these malformed. On start the server reads
-them back as they were meant: a single graph id as a list of one, a missing or
-empty `allowedGraphs` as `"*"`, a bad or missing `rateLimit` field as its
-default (a number below 1 as 1), a single permission as a list; unknown
-permissions and limits are dropped. A stored key that still is not well formed
-(an empty `allowedGraphs` list, no known permission) is listed with a
-`loadError` saying why, authenticates nothing, and can be deleted, or repaired
-by an update.
+them back as those versions read them, or more strictly, never more loosely: a
+single graph id as a list of one, a missing or empty `allowedGraphs` as `"*"`,
+a numeric string limit as its number, a single permission as a list. A stored
+key that still is not well formed -- an empty `allowedGraphs` list, no known
+permission, a request limit of `0` or `null` (which refused every request) --
+is listed with a `loadError` saying why, authenticates nothing, and is written
+back unchanged; it can be deleted, or repaired by an update. Fields,
+permissions and limits this version does not know (a newer version's) are
+kept in the file, not dropped.
 
 `GET /api/keys/me` returns what the current key is and may do.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent.
@@ -208,12 +224,21 @@ graphs gets `403` (code `ACTIVATION_NEEDS_ALL_GRAPHS`) even for one of its
 own: it would redirect every other client's header-less requests. Send
 `X-Graph-Id` instead.
 
+Reading the active graph (`GET /api/graphs/active`, or `POST /api/graphs/copy`
+without a source) with a key limited to some graphs, when the active graph is
+not one of them, answers `403` with code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`, and
+does not name the graph. The key is not at fault: list the graphs it may access
+(`GET /api/graphs`) and send `X-Graph-Id` for one. A `403` without a code here
+means the key lacks `read:graphs`.
+
 Other writes can still move the active graph as a side effect, for a key
-limited to some graphs as for any other with `write:graphs`: deleting or
-archiving the active graph (one of its own) makes the first other active graph
-the active one (the key cannot choose which), and creating a graph when none is
-active makes the new one active. Clients that must not depend on the active
-graph should always send `X-Graph-Id`.
+limited to some graphs as for any other with `write:graphs`: deleting the
+active graph (one of its own) makes the first other active graph the active one
+(the key cannot choose which), and creating a graph when none is active makes
+the new one active. Archiving the active graph does not move it: it stays the
+active graph, and requests without `X-Graph-Id` go on reading and writing it.
+Clients that must not depend on the active graph should always send
+`X-Graph-Id`.
 
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
@@ -502,12 +527,15 @@ any further key it has not used successfully recently, until the minute is
 up; a request with no key is not an attempt. An attempt counts when the server
 has rejected the key, so a burst of good keys (the first requests after a
 restart, say) is never turned away; a few checks per address run at once and
-the rest wait their turn. IPv6 addresses are counted by their `/64`. Behind a
-reverse proxy set `TRUST_PROXY`, or every client shares the proxy's address. A
-key the server
-verified in the last few minutes is recognised without the slow hash check
-(revoking, deleting or changing it still takes effect at once), and a key's
-`lastUsedAt` is saved at most once a minute.
+the rest wait their turn. IPv6 addresses are counted by their `/64`. Every
+client behind one address shares its count: a NAT, and any proxy the server
+does not trust -- set `TRUST_PROXY` behind a reverse proxy, or every client
+shares the proxy's address. (The Vite dev proxy is one: through it, every
+browser on the dev server is the one loopback address.) A key the server
+verified in the last few minutes is recognised without the slow hash check, and
+is not held back by its address's count (revoking, deleting or changing it
+still takes effect at once); a key's `lastUsedAt` is saved at most once a
+minute.
 
 **The app's own key is exempt.** The key configured as `ADMIN_API_KEY` (the one
 `start-local.sh` puts in the browser bundle) is not rate limited on any route,

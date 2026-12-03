@@ -180,6 +180,31 @@ export class ApiKeyRepository {
   }
 
   /**
+   * Index a loaded key by its prefix, unless the prefix already names a key
+   * that is usable as stored while this one is not: a key the file could not
+   * read must never take the lookup from a working key with the same prefix.
+   */
+  private indexPrefix(apiKey: ApiKey): void {
+    const current = this.keys.get(this.prefixIndex.get(apiKey.keyPrefix) ?? '');
+    if (current && current !== apiKey && current.loadError === undefined && apiKey.loadError !== undefined) return;
+    this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
+  }
+
+  /**
+   * Drop a key from the prefix index -- only if the index names this key --
+   * and let another key with the same prefix take its place, a usable one
+   * first. Two records can share a prefix: a key the file could not read and
+   * the key {@link ensureAdminKey} registered beside it, say.
+   */
+  private unindexPrefix(apiKey: ApiKey): void {
+    if (this.prefixIndex.get(apiKey.keyPrefix) !== apiKey.id) return;
+    this.prefixIndex.delete(apiKey.keyPrefix);
+    const sharing = Array.from(this.keys.values()).filter((key) => key !== apiKey && key.keyPrefix === apiKey.keyPrefix);
+    const next = sharing.find((key) => key.loadError === undefined) ?? sharing[0];
+    if (next) this.prefixIndex.set(next.keyPrefix, next.id);
+  }
+
+  /**
    * Find a key by prefix (for key lookup during validation)
    */
   async findByPrefix(prefix: string): Promise<ApiKey | null> {
@@ -373,7 +398,9 @@ export class ApiKeyRepository {
     if (updates.isActive !== undefined) {
       apiKey.isActive = updates.isActive;
     }
-    // A key loaded malformed becomes usable once the update has repaired it.
+    // A key loaded malformed becomes usable once the update has repaired it;
+    // either way it is now written as it is shown, not as it was stored.
+    apiKey.storedRaw = undefined;
     apiKey.recheckLoadError();
 
     return this.update(apiKey);
@@ -402,7 +429,7 @@ export class ApiKeyRepository {
     if (!apiKey) return false;
 
     this.keys.delete(id);
-    this.prefixIndex.delete(apiKey.keyPrefix);
+    this.unindexPrefix(apiKey);
     this.forgetVerified(id);
     this.lastUsedWrittenAt.delete(id);
     await this.persistKeys();
@@ -471,6 +498,10 @@ export class ApiKeyRepository {
     if (envAdminKey && (await this.hasAdminKey())) {
       const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
       const existing = await this.findByPrefix(prefix);
+      if (existing && existing.loadError !== undefined && (await bcrypt.compare(envAdminKey, existing.keyHash))) {
+        await this.repairEnvAdminKey(existing);
+        return;
+      }
       if (existing) {
         // Already registered (possibly revoked - a revoked key stays revoked),
         // or a different key shares its prefix; never clobber either.
@@ -493,6 +524,12 @@ export class ApiKeyRepository {
     if (hasAdmin) return;
 
     if (envAdminKey) {
+      const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
+      const existing = await this.findByPrefix(prefix);
+      if (existing && existing.loadError !== undefined && (await bcrypt.compare(envAdminKey, existing.keyHash))) {
+        await this.repairEnvAdminKey(existing);
+        return;
+      }
       // Create admin key with provided key
       await this.createWithRawKey(envAdminKey, {
         name: 'Admin Key (from env)',
@@ -529,6 +566,26 @@ export class ApiKeyRepository {
       console.log(`   To set a custom admin key, add ${this.adminKeyEnvVar}=your_key to .env.local`);
       console.log('');
     }
+  }
+
+  /**
+   * The stored record of `ADMIN_API_KEY` could not be read as a key: give it
+   * back the admin key's fields rather than registering a second record with
+   * the same prefix beside it. Its id, dates and active flag are kept (a
+   * revoked key stays revoked).
+   */
+  private async repairEnvAdminKey(apiKey: ApiKey): Promise<void> {
+    apiKey.permissions = [...PERMISSION_GROUPS.admin];
+    apiKey.allowedGraphs = '*';
+    apiKey.rateLimit = { ...DEFAULT_RATE_LIMITS };
+    apiKey.storedRaw = undefined;
+    if (!apiKey.recheckLoadError()) {
+      console.warn(`⚠️  ${this.adminKeyEnvVar} is stored malformed and could not be repaired: ${apiKey.loadError}`);
+      return;
+    }
+    this.indexPrefix(apiKey);
+    await this.persistKeys();
+    console.log(`🔑 Repaired the stored record of ${this.adminKeyEnvVar}, which could not be read as a key`);
   }
 
   /**
@@ -577,7 +634,7 @@ export class ApiKeyRepository {
             );
           }
           this.keys.set(apiKey.id, apiKey);
-          this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
+          this.indexPrefix(apiKey);
         } catch (err) {
           console.error(`Failed to load API key ${keyData.id}; it is kept in the file but cannot be used:`, err);
           this.unloadableRecords.push(keyData);

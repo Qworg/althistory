@@ -508,11 +508,11 @@ export function validateJsonRequest(req: RequestWithContainer, res: Response, ne
 
 /**
  * `Authorization` schemes that carry something other than an API key (a
- * password, a Kerberos ticket) -- typically added by an authenticating proxy in
- * front of the app. A request with one of these, and no `X-API-Key`, presents
- * no key.
+ * password, a Kerberos or NTLM token) -- typically added by an authenticating
+ * proxy in front of the app, or by the browser itself. A request with one of
+ * these, and no `X-API-Key`, presents no key.
  */
-const NON_KEY_AUTHORIZATION_SCHEMES = new Set(['basic', 'digest', 'negotiate']);
+const NON_KEY_AUTHORIZATION_SCHEMES = new Set(['basic', 'digest', 'negotiate', 'ntlm']);
 
 /** `Authorization` schemes whose credentials are an API key. */
 const KEY_AUTHORIZATION_SCHEMES = new Set(['bearer', 'apikey', 'token']);
@@ -522,7 +522,8 @@ const KEY_AUTHORIZATION_SCHEMES = new Set(['bearer', 'apikey', 'token']);
  *
  * The scheme is matched case-insensitively and separated by any whitespace
  * (RFC 9110): `bearer`, `BEARER`, `ApiKey`, `Token` and a tab all work. A known
- * non-key scheme (Basic, Digest, Negotiate) is no key. Anything else that is
+ * non-key scheme (Basic, Digest, Negotiate, NTLM) is no key, and so is a known
+ * scheme with no credentials after it (`Bearer` alone). Anything else that is
  * not empty -- a bare token, or an unknown scheme -- is returned as presented,
  * so it is checked and refused if it is not a key, rather than read as "no key"
  * (#71: a spelling the parser did not know used to make a request anonymous).
@@ -538,14 +539,17 @@ export function extractApiKeyFromRequest(req: Request): string | undefined {
 
   const match = /^(\S+)\s+([\s\S]*)$/.exec(authorization);
   if (!match) {
-    // One word: a bare token.
+    // One word: a scheme with nothing after it carries no key; anything else
+    // is a bare token.
+    const word = authorization.toLowerCase();
+    if (NON_KEY_AUTHORIZATION_SCHEMES.has(word) || KEY_AUTHORIZATION_SCHEMES.has(word)) return undefined;
     return authorization;
   }
 
   const scheme = match[1].toLowerCase();
   const credentials = match[2].trim();
   if (NON_KEY_AUTHORIZATION_SCHEMES.has(scheme)) return undefined;
-  if (KEY_AUTHORIZATION_SCHEMES.has(scheme) && credentials.length > 0) return credentials;
+  if (KEY_AUTHORIZATION_SCHEMES.has(scheme)) return credentials.length > 0 ? credentials : undefined;
   // An unknown scheme: presented, and refused as a key it cannot be.
   return authorization;
 }
@@ -658,17 +662,19 @@ function clientAddressOf(req: Request): string {
 }
 
 /**
- * Refuse a keyless request that changes state when it may come from a page on
- * an untrusted origin ({@link isUntrustedBrowserRequest}). Mounted for the whole
- * application, after `authenticate`: a request with a key is the key's to
- * answer for. Reads are left alone here (a page cannot read the answer without
- * CORS); the entity routes, where keys may be optional, refuse those too.
+ * Refuse a request that changes state, without a key the server accepted, when
+ * it may come from a page on an untrusted origin
+ * ({@link isUntrustedBrowserRequest}). Mounted for the whole application, after
+ * `authenticate`: a request with a verified key is the key's to answer for.
+ * Whatever else it carries in `Authorization` -- a proxy's credentials, a
+ * header the browser attached, a key that failed -- does not exempt it. Reads
+ * are left alone here (a page cannot read the answer without CORS); the entity
+ * routes, where keys may be optional, refuse those too.
  */
 export function refuseUntrustedKeylessWrites(req: Request, res: Response, next: NextFunction): void {
   if (
     UNSAFE_METHODS.has(req.method.toUpperCase()) &&
     !req.apiKey &&
-    extractApiKeyFromRequest(req) === undefined &&
     isUntrustedBrowserRequest(req)
   ) {
     refuseUntrustedOrigin(req, res);

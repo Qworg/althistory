@@ -57,7 +57,9 @@ export function corsOrigins(corsOrigin: string | undefined, nodeEnv: string | un
   const configured = (corsOrigin ?? '')
     .split(',')
     .map((origin) => origin.trim())
-    .filter((origin) => origin.length > 0);
+    // `null` is the origin of sandboxed frames, `data:` and `file:` pages --
+    // any page can be one -- so listing it would trust every page.
+    .filter((origin) => origin.length > 0 && origin.toLowerCase() !== 'null');
 
   if (configured.includes('*')) return '*';
   if (configured.length > 0) return configured;
@@ -88,10 +90,23 @@ export function createCorsMiddleware(
 /** Methods that change state, and so are what a page on another site would forge. */
 export const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-/** The `host[:port]` of an origin, or undefined for one that is not a URL (`null`). */
-function hostOfOrigin(origin: string): string | undefined {
+/** An origin as a URL, or undefined for one that is not a URL (`null`). */
+function urlOfOrigin(origin: string): URL | undefined {
   try {
-    return new URL(origin).host.toLowerCase();
+    return new URL(origin);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A `Host` value as an origin with `protocol` would spell it: lower case, and
+ * without the scheme's default port (`Host: example.com:80` is the host of
+ * `http://example.com`).
+ */
+function hostAs(protocol: string, host: string): string | undefined {
+  try {
+    return new URL(`${protocol}//${host}`).host;
   } catch {
     return undefined;
   }
@@ -143,12 +158,13 @@ export function isUntrustedBrowserRequest(
 
   if (!origin || !UNSAFE_METHODS.has(req.method.toUpperCase())) return false;
 
-  const originHost = hostOfOrigin(origin);
-  if (originHost === undefined) return true;
+  const originUrl = urlOfOrigin(origin);
+  if (originUrl === undefined) return true;
   const ownHosts = [req.get('Host'), ...(req.get('X-Forwarded-Host') ?? '').split(',')]
-    .map((host) => host?.trim().toLowerCase())
-    .filter((host): host is string => Boolean(host));
-  return !ownHosts.includes(originHost);
+    .map((host) => host?.trim())
+    .filter((host): host is string => Boolean(host))
+    .map((host) => hostAs(originUrl.protocol, host));
+  return !ownHosts.includes(originUrl.host);
 }
 
 /** The 403 for a keyless request from an untrusted page. */

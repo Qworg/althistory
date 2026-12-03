@@ -140,6 +140,36 @@ describe('ApiKeyRepository', () => {
       consoleSpy.mockRestore();
     });
 
+    it.each([
+      ['the only admin key', false],
+      ['beside another admin key', true],
+    ])('repairs a malformed stored record of the env admin key, as %s, rather than adding a second', async (_label, otherAdmin) => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const envKey = 'ak_brokenenv_admin_key_abcdef';
+      process.env.TEST_ADMIN_API_KEY = envKey;
+      await repository.initialize();
+      if (otherAdmin) await repository.create({ name: 'other admin', permissions: ['admin'] });
+
+      // Break the env key's stored record the way an old version could.
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
+      envRecord.allowedGraphs = [];
+      await fs.promises.writeFile(keysFile, JSON.stringify(stored));
+
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+
+      const validated = await next.validateKey(envKey);
+      expect(validated?.id).toBe(envRecord.id);
+      expect(validated?.hasPermission('admin')).toBe(true);
+      expect((await next.findAll()).filter((key) => key.keyPrefix === envRecord.keyPrefix)).toHaveLength(1);
+
+      consoleSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
     it('should not re-initialize if already initialized', async () => {
       await repository.initialize();
       const keys1 = await repository.findAll();
@@ -458,7 +488,9 @@ describe('ApiKeyRepository', () => {
         record('nullGraphs', 'ak_AAAAAAA2', { allowedGraphs: null }),
         record('emptyGraphs', 'ak_AAAAAAA3', { allowedGraphs: '' }),
         record('zeroStreams', 'ak_AAAAAAA4', { rateLimit: { ...DEFAULT_RATE_LIMITS, concurrentStreams: 0 } }),
-        record('nullLimit', 'ak_AAAAAAA5', { rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerDay: null, requestsPerMinute: 'lots' } }),
+        record('oddLimits', 'ak_AAAAAAA5', {
+          rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerMinute: 'lots', requestsPerHour: '10', requestsPerDay: 10.5, batchSizeLimit: 0 },
+        }),
         record('stringPermission', 'ak_AAAAAAA6', { permissions: 'read:events' }),
       ]);
 
@@ -468,10 +500,13 @@ describe('ApiKeyRepository', () => {
       expect((await byId('nullGraphs')).allowedGraphs).toBe('*');
       expect((await byId('emptyGraphs')).allowedGraphs).toBe('*');
       expect((await byId('zeroStreams')).rateLimit.concurrentStreams).toBe(1);
-      expect((await byId('nullLimit')).rateLimit.requestsPerDay).toBe(DEFAULT_RATE_LIMITS.requestsPerDay);
-      expect((await byId('nullLimit')).rateLimit.requestsPerMinute).toBe(DEFAULT_RATE_LIMITS.requestsPerMinute);
+      // Read as the old `count >= limit` read them: "10" as 10, 10.5 as 11.
+      expect((await byId('oddLimits')).rateLimit.requestsPerHour).toBe(10);
+      expect((await byId('oddLimits')).rateLimit.requestsPerDay).toBe(11);
+      expect((await byId('oddLimits')).rateLimit.requestsPerMinute).toBe(DEFAULT_RATE_LIMITS.requestsPerMinute);
+      expect((await byId('oddLimits')).rateLimit.batchSizeLimit).toBe(DEFAULT_RATE_LIMITS.batchSizeLimit);
       expect((await byId('stringPermission')).permissions).toEqual(['read:events']);
-      for (const id of ['stringGraph', 'nullGraphs', 'zeroStreams', 'nullLimit', 'stringPermission']) {
+      for (const id of ['stringGraph', 'nullGraphs', 'zeroStreams', 'oddLimits', 'stringPermission']) {
         expect((await byId(id)).loadError).toBeUndefined();
       }
       vi.restoreAllMocks();
@@ -505,6 +540,91 @@ describe('ApiKeyRepository', () => {
       const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<{ id: string; loadError?: string }>;
       expect(after.map((key) => key.id)).not.toContain('key_no_permissions');
       expect(after.every((key) => key.loadError === undefined)).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('keeps a key that refused every request unusable, and writes it back as it was (#76)', async () => {
+      const base = await storedBase();
+      const zero = { ...base, id: 'key_zero', name: 'Zero', keyPrefix: 'ak_DDDDDDD1', rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerMinute: 0 } };
+      const nulled = { ...base, id: 'key_null', name: 'Null', keyPrefix: 'ak_DDDDDDD2', rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerDay: null } };
+      const reloaded = await reload([zero, nulled]);
+
+      for (const id of ['key_zero', 'key_null']) {
+        const key = (await reloaded.findById(id))!;
+        expect(key.loadError).toMatch(/refused every request/);
+        expect(key.isValid()).toBe(false);
+      }
+
+      // Another write leaves both records as they were stored.
+      await reloaded.create({ name: 'Written after', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      expect(after.find((key) => key.id === 'key_zero')).toEqual(zero);
+      expect(after.find((key) => key.id === 'key_null')).toEqual(nulled);
+      vi.restoreAllMocks();
+    });
+
+    it('keeps what a newer version stored that this one does not know (#76)', async () => {
+      const base = await storedBase();
+      const newer = {
+        ...base,
+        id: 'key_newer',
+        name: 'Newer',
+        keyPrefix: 'ak_EEEEEEE1',
+        permissions: ['read:events', 'read:futures'],
+        rateLimit: { ...DEFAULT_RATE_LIMITS, tokensPerDay: 5 },
+        owner: 'team-a',
+      };
+      const reloaded = await reload([newer]);
+      const key = (await reloaded.findById('key_newer'))!;
+      expect(key.loadError).toBeUndefined();
+      expect(key.permissions).toEqual(['read:events']);
+
+      await reloaded.updateById('key_newer', { name: 'Renamed' });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const written = after.find((record) => record.id === 'key_newer')!;
+      expect(written.name).toBe('Renamed');
+      expect(written.owner).toBe('team-a');
+      expect(written.permissions).toEqual(['read:events', 'read:futures']);
+      expect((written.rateLimit as Record<string, unknown>).tokensPerDay).toBe(5);
+      vi.restoreAllMocks();
+    });
+
+    it('does not lose a working key from the prefix index when a malformed record with its prefix is deleted', async () => {
+      const live = await repository.create({ name: 'Live', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const liveRecord = stored.find((key) => key.id === live.id)!;
+      // A malformed record with the same prefix, stored after the working one.
+      const stale = { ...liveRecord, id: 'key_stale', name: 'Stale', allowedGraphs: [] };
+      const reloaded = await reload([...stored, stale]);
+
+      expect((await reloaded.validateKey(live.key))?.id).toBe(live.id);
+      expect(await reloaded.delete('key_stale')).toBe(true);
+      // A fresh store, so the answer comes from the prefix index, not memory.
+      const fresh = new ApiKeyRepository(config);
+      await fresh.initialize();
+      expect((await fresh.validateKey(live.key))?.id).toBe(live.id);
+      expect((await reloaded.findByPrefix(live.keyPrefix))?.id).toBe(live.id);
+
+      // Deleting the stale record second, in the other order, keeps it too.
+      const again = await reload([stale, liveRecord]);
+      expect(await again.delete('key_stale')).toBe(true);
+      expect((await again.findByPrefix(live.keyPrefix))?.id).toBe(live.id);
+      vi.restoreAllMocks();
+    });
+
+    it('lets the next key with a prefix take the index when the indexed one is deleted', async () => {
+      const live = await repository.create({ name: 'Live', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const liveRecord = stored.find((key) => key.id === live.id)!;
+      const twin = { ...liveRecord, id: 'key_twin', name: 'Twin' };
+      const reloaded = await reload([liveRecord, twin]);
+      const indexed = (await reloaded.findByPrefix(live.keyPrefix))!.id;
+      await reloaded.delete(indexed);
+      expect((await reloaded.findByPrefix(live.keyPrefix))?.id).toBe(indexed === live.id ? 'key_twin' : live.id);
       vi.restoreAllMocks();
     });
 

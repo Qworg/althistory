@@ -207,6 +207,17 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
         .expect(201);
     });
 
+    it('is not let through by an Authorization header the browser or a proxy attached, nor a key that failed', async () => {
+      for (const authorization of ['NTLM TlRMTVNTUAABAAAA', 'Negotiate YIIBhgYGKwYBBQUC', 'Basic', 'Bearer ak_not_a_real_key_x']) {
+        await request(app)
+          .post('/api/feedback')
+          .set('Origin', 'https://evil.example')
+          .set('Sec-Fetch-Site', 'cross-site')
+          .set('Authorization', authorization)
+          .expect(403);
+      }
+    });
+
     it('refuses a keyless cross-site write outside the entity routes too', async () => {
       const response = await request(app)
         .post('/api/feedback')

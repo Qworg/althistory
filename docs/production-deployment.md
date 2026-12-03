@@ -104,7 +104,12 @@ full list. The values that matter most:
   API from another origin (`*` for any). Leave it blank: the bundled UI is
   same-origin through Caddy and needs no CORS, and blank sends no CORS headers,
   so no other site's page can read the API's answers. Non-browser clients
-  (agents, the CLI, curl) ignore CORS entirely.
+  (agents, the CLI, curl) ignore CORS entirely. A listed origin is also
+  trusted to send requests without a key, so `*` lets any page on any site do
+  that where keys are optional; `null` is ignored. See
+  [the API guide](api-integration.md#authenticating) for which requests from a
+  browser are refused, and why a proxy that rewrites `Host` must send
+  `X-Forwarded-Host`.
 - `API_AUTH_REQUIRED` — whether `/api/events`, `/api/arcs`, `/api/causal`,
   `/api/temporal` and `/api/inference` require an API key. Defaults to `true`;
   the compose file sets it explicitly. Do not turn it off on a reachable host.

@@ -164,6 +164,9 @@ describe('Graph routes (request-level)', () => {
       const response = await request(app).get('/api/graphs/active').set('X-API-Key', scopedKey).expect(403);
 
       expect(JSON.stringify(response.body)).not.toContain(hidden.id);
+      // Told apart from a key without read:graphs, so a client can offer the
+      // key's own graphs rather than ask for another key.
+      expect(response.body.error.code).toBe('ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE');
     });
 
     it('refuses to copy the active graph when the key may not access it', async () => {

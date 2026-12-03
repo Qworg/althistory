@@ -252,6 +252,19 @@ export class ApiKey implements IApiKey {
    * well formed. Derived at load, never stored.
    */
   public loadError?: string;
+  /**
+   * What the stored record held that this version does not know -- fields,
+   * permissions, `rateLimit` fields a newer version wrote -- written back with
+   * the key so that running this version does not erase them.
+   */
+  public storedExtras?: StoredKeyExtras;
+  /**
+   * The record as stored, for a key loaded with {@link loadError}: written
+   * back as it was (with only `isActive` taken from the key), so that reading
+   * a record this version cannot use does not rewrite it more loosely. An
+   * update clears it, and the key is then written as it is shown.
+   */
+  public storedRaw?: Record<string, unknown>;
 
   constructor(data: CreateApiKeyData) {
     const validation = ApiKey.validate(data);
@@ -373,7 +386,7 @@ export class ApiKey implements IApiKey {
    */
   recheckLoadError(): boolean {
     if (this.loadError === undefined) return true;
-    if (ApiKey.validate(this.toStorage()).isValid) this.loadError = undefined;
+    if (ApiKey.validate(this.knownFields()).isValid) this.loadError = undefined;
     return this.loadError === undefined;
   }
 
@@ -419,10 +432,8 @@ export class ApiKey implements IApiKey {
     };
   }
 
-  /**
-   * Convert to full object (for storage)
-   */
-  toStorage(): IApiKey {
+  /** The fields this version knows, as stored. */
+  private knownFields(): IApiKey {
     const { loadError: _derived, ...stored } = this.toJSON() as Omit<IApiKey, 'keyHash'> & { loadError?: string };
     return {
       ...stored,
@@ -431,12 +442,35 @@ export class ApiKey implements IApiKey {
   }
 
   /**
+   * Convert to full object (for storage): the known fields, with whatever a
+   * newer version stored beside them ({@link storedExtras}) kept.
+   */
+  toStorage(): IApiKey {
+    if (this.loadError !== undefined && this.storedRaw) {
+      return { ...this.storedRaw, isActive: this.isActive } as unknown as IApiKey;
+    }
+    const known = this.knownFields();
+    const extras = this.storedExtras;
+    if (!extras) return known;
+    return {
+      ...extras.fields,
+      ...known,
+      permissions: [...known.permissions, ...(extras.permissions as Permission[])],
+      rateLimit: { ...extras.rateLimit, ...known.rateLimit },
+    } as IApiKey;
+  }
+
+  /**
    * Create from storage object
    */
   static fromStorage(data: IApiKey): ApiKey {
-    const normalized = normalizeStoredKey(data);
+    const { fields: normalized, extras, problems } = normalizeStoredKey(data);
     const validation = ApiKey.validate(normalized);
-    if (validation.isValid) return new ApiKey(normalized);
+    if (validation.isValid && problems.length === 0) {
+      const key = new ApiKey(normalized);
+      if (hasExtras(extras)) key.storedExtras = extras;
+      return key;
+    }
 
     // Still not a well-formed key. Without an id, hash and prefix it is not a
     // key at all, and the repository keeps the record untouched in the file.
@@ -454,7 +488,9 @@ export class ApiKey implements IApiKey {
       createdAt: normalized.createdAt ?? new Date(0).toISOString(),
       isActive: normalized.isActive ?? true,
       rateLimitExempt: false,
-      loadError: validation.errors.join('; '),
+      loadError: [...problems, ...validation.errors].join('; '),
+      storedRaw: { ...(data as unknown as Record<string, unknown>) },
+      ...(hasExtras(extras) ? { storedExtras: extras } : {}),
     });
     return key;
   }
@@ -466,23 +502,88 @@ export class ApiKey implements IApiKey {
   }
 }
 
+/** What a stored key record holds that this version does not know. */
+export interface StoredKeyExtras {
+  fields: Record<string, unknown>;
+  permissions: unknown[];
+  rateLimit: Record<string, unknown>;
+}
+
+/** The top-level fields of a stored key this version reads. */
+const STORED_KEY_FIELDS: ReadonlySet<string> = new Set([
+  'id',
+  'name',
+  'keyHash',
+  'keyPrefix',
+  'permissions',
+  'rateLimit',
+  'allowedGraphs',
+  'createdAt',
+  'lastUsedAt',
+  'expiresAt',
+  'isActive',
+  'metadata',
+]);
+
+/** The limits on requests per window, which earlier versions compared as `count >= limit`. */
+const REQUEST_WINDOW_FIELDS: ReadonlySet<string> = new Set(['requestsPerMinute', 'requestsPerHour', 'requestsPerDay']);
+
+function hasExtras(extras: StoredKeyExtras): boolean {
+  return (
+    Object.keys(extras.fields).length > 0 || extras.permissions.length > 0 || Object.keys(extras.rateLimit).length > 0
+  );
+}
+
+/** A stored number, or a stored numeric string read as one; undefined otherwise. */
+function storedNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string' && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(value)) return Number(value);
+  return undefined;
+}
+
 /**
  * Read a stored key record as the fields a key is made of, repairing what an
  * earlier version let through (#76) the way that version read it, or more
- * strictly: a string `allowedGraphs` (then matched by substring) becomes that
- * one graph; a missing, null or empty one is every graph (`|| '*'`); a
- * `rateLimit` field that is not a positive integer takes its default, or 1 for
- * a number below 1 (the stream limit already treated 0 as 1); unknown
- * `rateLimit` fields and unknown permissions are dropped; a string permission
- * becomes a list. What still does not validate is loaded with `loadError`.
+ * strictly -- never more loosely:
+ *
+ * - a string `allowedGraphs` (then matched by substring) becomes that one
+ *   graph; a missing, null or empty one is every graph (`|| '*'`, as before);
+ * - a request-window limit (`requestsPer*`) is read as a number, numeric
+ *   strings included, and rounded up (`count >= 10.5` let 11 through). One
+ *   that refused every request -- 0, a negative number, null -- is reported in
+ *   `problems`, and the key is loaded with `loadError`: it still serves
+ *   nothing. Anything else that is not a number takes the default;
+ * - `concurrentStreams` below 1 is 1 (the stream limit always clamped so);
+ *   `batchSizeLimit` below 1 or not a number takes the default (it was not
+ *   enforced);
+ * - a string permission becomes a list.
+ *
+ * Fields, permissions and `rateLimit` fields this version does not know (a
+ * newer version's) are returned in `extras`, to be written back.
  */
-export function normalizeStoredKey(data: IApiKey): CreateApiKeyData {
+export function normalizeStoredKey(data: IApiKey): {
+  fields: CreateApiKeyData;
+  extras: StoredKeyExtras;
+  problems: string[];
+} {
   const raw = data as unknown as Record<string, unknown>;
+  const extras: StoredKeyExtras = { fields: {}, permissions: [], rateLimit: {} };
+  const problems: string[] = [];
+
+  for (const [field, value] of Object.entries(raw)) {
+    if (!STORED_KEY_FIELDS.has(field) && field !== 'loadError') extras.fields[field] = value;
+  }
 
   const name = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : '(unnamed key)';
 
   const storedPermissions = typeof raw.permissions === 'string' ? [raw.permissions] : raw.permissions;
-  const permissions = Array.isArray(storedPermissions) ? storedPermissions.filter(isPermission) : [];
+  const permissions: Permission[] = [];
+  if (Array.isArray(storedPermissions)) {
+    for (const permission of storedPermissions) {
+      if (isPermission(permission)) permissions.push(permission);
+      else extras.permissions.push(permission);
+    }
+  }
 
   let allowedGraphs: string[] | '*';
   const storedGraphs = raw.allowedGraphs;
@@ -491,7 +592,9 @@ export function normalizeStoredKey(data: IApiKey): CreateApiKeyData {
   } else if (typeof storedGraphs === 'string') {
     allowedGraphs = [storedGraphs];
   } else if (Array.isArray(storedGraphs)) {
-    allowedGraphs = storedGraphs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id !== '*');
+    allowedGraphs = storedGraphs.filter(
+      (id): id is string => typeof id === 'string' && id.trim().length > 0 && id !== '*'
+    );
   } else {
     allowedGraphs = [];
   }
@@ -499,26 +602,44 @@ export function normalizeStoredKey(data: IApiKey): CreateApiKeyData {
   const rateLimit: Partial<RateLimitConfig> = {};
   const storedLimits = raw.rateLimit;
   if (typeof storedLimits === 'object' && storedLimits !== null && !Array.isArray(storedLimits)) {
-    for (const field of RATE_LIMIT_FIELDS) {
-      const value = (storedLimits as Record<string, unknown>)[field];
-      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-      rateLimit[field] = Math.max(1, Math.floor(value));
+    for (const [field, value] of Object.entries(storedLimits as Record<string, unknown>)) {
+      if (!(RATE_LIMIT_FIELDS as readonly string[]).includes(field)) {
+        extras.rateLimit[field] = value;
+        continue;
+      }
+      const limitField = field as keyof RateLimitConfig;
+      const number = storedNumber(value);
+      if (REQUEST_WINDOW_FIELDS.has(field)) {
+        if (value === null || (number !== undefined && number <= 0)) {
+          problems.push(`rateLimit.${field} is ${JSON.stringify(value)}, which refused every request`);
+        } else if (number !== undefined) {
+          rateLimit[limitField] = Math.ceil(number);
+        }
+      } else if (field === 'concurrentStreams') {
+        if (value === null || number !== undefined) rateLimit[limitField] = Math.max(1, Math.floor(number ?? 0));
+      } else if (number !== undefined && number >= 1) {
+        rateLimit[limitField] = Math.floor(number);
+      }
     }
   }
 
   return {
-    id: typeof raw.id === 'string' ? raw.id : undefined,
-    name,
-    keyHash: data.keyHash,
-    keyPrefix: data.keyPrefix,
-    permissions,
-    rateLimit,
-    allowedGraphs,
-    createdAt: data.createdAt,
-    lastUsedAt: data.lastUsedAt,
-    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
-    isActive: typeof data.isActive === 'boolean' ? data.isActive : undefined,
-    metadata: data.metadata,
+    fields: {
+      id: typeof raw.id === 'string' ? raw.id : undefined,
+      name,
+      keyHash: data.keyHash,
+      keyPrefix: data.keyPrefix,
+      permissions,
+      rateLimit,
+      allowedGraphs,
+      createdAt: data.createdAt,
+      lastUsedAt: data.lastUsedAt,
+      expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
+      isActive: typeof data.isActive === 'boolean' ? data.isActive : undefined,
+      metadata: data.metadata,
+    },
+    extras,
+    problems,
   };
 }
 

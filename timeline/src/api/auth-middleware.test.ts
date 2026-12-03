@@ -66,7 +66,7 @@ describe('Authentication Middleware', () => {
       expect(extractApiKeyFromRequest(req)).toBe(expected);
     });
 
-    it.each(['Basic dXNlcjpwYXNz', 'digest username="x"', 'Negotiate abc'])(
+    it.each(['Basic dXNlcjpwYXNz', 'digest username="x"', 'Negotiate abc', 'NTLM TlRMTVNTUAAB', 'Basic', 'Bearer', 'bearer   ', 'ntlm'])(
       'reads no key from a scheme that does not carry one: %s',
       (authorization) => {
         const req = { get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)) } as unknown as Request;
