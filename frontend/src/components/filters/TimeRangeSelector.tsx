@@ -1,10 +1,11 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react'
-import { Event, TimeRange } from '@/types'
+import { TimeRange } from '@/types'
+import type { EventSpan } from '@/services/api'
 import { formatHistoricalTimestamp } from '@/utils/historicalTime'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
-import { addInstantMs, compareInstants, instantOfAxisTime, toAxisTime, toInstant } from '@althistory/calendar'
+import { compareInstants, instantOfAxisTime, toAxisTime, toInstant, yearBefore } from '@althistory/calendar'
 
 /** The moment halfway between two, in exact milliseconds (a double's midpoint of deep moments is off by more than one). */
 function midpointOf(a: Date, b: Date): Date {
@@ -13,30 +14,25 @@ function midpointOf(a: Date, b: Date): Date {
   return (from !== null && to !== null ? instantOfAxisTime(from + (to - from) / 2n) : null) ?? a
 }
 
-/** A day, and a year of them, in milliseconds. */
-const DAY_MS = 24 * 60 * 60 * 1000
-const YEAR_MS = 365 * DAY_MS
-
 interface TimeRangeSelectorProps {
   value: TimeRange | null
   /**
-   * The graph's events (the caller's query data): the presets and the
-   * "available data" line are drawn from them. Without them there are no
-   * presets. (They used to come from the global store, which nothing fills
-   * from the server, so the picker always saw an empty graph: #95.)
+   * The graph's first and last events and how many it holds (`useEventSpan`):
+   * the presets and the "available data" line are drawn from them. Without
+   * it there are no presets. Not the event list, which stops at a thousand,
+   * so "All events" would have stopped at the thousandth. (They used to come
+   * from the global store, which nothing fills from the server: #95.)
    */
-  events?: readonly Event[]
+  span?: EventSpan | null
   onChange: (range: TimeRange | null) => void
   className?: string
   disabled?: boolean
   showPresets?: boolean
 }
 
-const NO_EVENTS: readonly Event[] = []
-
 export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
   value,
-  events = NO_EVENTS,
+  span = null,
   onChange,
   className = '',
   disabled = false,
@@ -70,18 +66,16 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
     }
   }, [value, worldCalendar])
 
-  // Calculate date range from events
+  // The span of the graph's events, from its first and last.
   const eventDateRange = React.useMemo(() => {
-    if (events.length === 0) return null
-    
+    if (!span?.first || !span.last) return null
     // Compared exactly: past 2^53 ms a double cannot hold an odd millisecond, so
     // a min/max through getTime() could round the range inward and drop an event.
-    const dates = events.map(e => toInstant(e.timestamp))
-    const minDate = dates.reduce((least, d) => (compareInstants(d, least) < 0 ? d : least))
-    const maxDate = dates.reduce((most, d) => (compareInstants(d, most) > 0 ? d : most))
-    
-    return { min: minDate, max: maxDate }
-  }, [events])
+    const a = toInstant(span.first.timestamp)
+    const b = toInstant(span.last.timestamp)
+    return compareInstants(a, b) <= 0 ? { min: a, max: b } : { min: b, max: a }
+  }, [span])
+  const eventTotal = span?.total ?? 0
 
   // Sent when the user changes a field, never when the fields are filled
   // from `value` (which would send it straight back).
@@ -125,12 +119,14 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
     switch (preset) {
       case 'last_year': {
         // The last year OF THE GRAPH, up to its last event: the year before
-        // today is empty for a history (#95). Never before its first event.
+        // today is empty for a history (#95). A year of the world's own
+        // calendar when it has one (its days and years are not Gregorian).
+        // Never before the first event.
         end = eventDateRange.max
-        const yearBefore = addInstantMs(end, -YEAR_MS)
-        start = Number.isNaN(yearBefore.getTime()) || compareInstants(yearBefore, eventDateRange.min) < 0
+        const back = yearBefore(end, worldCalendar)
+        start = Number.isNaN(back.getTime()) || compareInstants(back, eventDateRange.min) < 0
           ? eventDateRange.min
-          : yearBefore
+          : back
         break
       }
       case 'all_events':
@@ -154,7 +150,7 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
     }
 
     onChange({ start, end })
-  }, [eventDateRange, onChange])
+  }, [eventDateRange, onChange, worldCalendar])
 
   const handleClear = useCallback(() => {
     setStartDate('')
@@ -270,7 +266,7 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
               onClick={() => handlePresetSelect('last_year')}
               className="px-3 py-2 text-sm bg-subtle text-ink-secondary hover:text-ink hover:bg-line rounded-md transition-colors"
               disabled={disabled}
-              title="The 365 days up to the graph's last event"
+              title="The year up to the graph's last event, in its own calendar"
             >
               Last Year
             </button>
@@ -284,7 +280,7 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
           <strong>Available Data Range:</strong><br />
           {formatDateForDisplay(eventDateRange.min)} → {formatDateForDisplay(eventDateRange.max)}
           <br />
-          <span className="text-ink-muted">({events.length} events total)</span>
+          <span className="text-ink-muted">({eventTotal} {eventTotal === 1 ? 'event' : 'events'} total)</span>
         </div>
       )}
     </div>

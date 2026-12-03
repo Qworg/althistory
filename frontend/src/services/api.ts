@@ -3,7 +3,8 @@ import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
-import { getTabGraphId, isGraphScopedPath, setTabGraphId } from './activeGraph'
+import { getTabGraphId, isGraphScopedPath } from './activeGraph'
+import { compareInstants, toInstant } from '@althistory/calendar'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 
 /** One entity a version added, changed or deleted, by kind and id. */
@@ -190,6 +191,21 @@ export function arcFromServer(arc: Arc): Arc {
 /** The most items a list route sends in one page (its `limit` cap). */
 const LIST_PAGE_LIMIT = 1000
 
+/** Pages `everyPage` reads at most: a million items, far past any graph's arcs or anyone's graphs. */
+const MAX_LIST_PAGES = 1000
+
+/** An item's id, when it has one, to tell one page from the next. */
+function idOf(item: unknown): unknown {
+    return typeof item === 'object' && item !== null ? (item as { id?: unknown }).id : undefined
+}
+
+/** A graph's first and last events by time, and how many it holds (`events.getSpan`). */
+export interface EventSpan {
+    first: Event | null
+    last: Event | null
+    total: number
+}
+
 /** One page of a list route, as it answers. */
 interface ListPage<T> {
     data: T[]
@@ -203,17 +219,30 @@ interface ListPage<T> {
  * for none silently showed the first fifty arcs or graphs of a larger set.
  * Pages of the route's maximum are fetched until the server says there are no
  * more. A page shorter than asked for also ends it, since one route's
- * `hasMore` is computed from an approximate total.
+ * `hasMore` is computed from an approximate total. A page that starts with
+ * the item the previous one started with (a server ignoring `offset`) ends it
+ * too, and so does a bound on the number of pages, so it cannot loop forever.
  */
 async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promise<ListPage<T>>): Promise<{ items: T[]; total: number }> {
     const items: T[] = []
     let total: number | undefined
-    for (let offset = 0; ; offset += LIST_PAGE_LIMIT) {
-        const page = await fetchPage(LIST_PAGE_LIMIT, offset)
+    let previousFirst: unknown
+    for (let pageIndex = 0; ; pageIndex++) {
+        const page = await fetchPage(LIST_PAGE_LIMIT, pageIndex * LIST_PAGE_LIMIT)
+        const first = idOf(page.data[0])
+        if (pageIndex > 0 && first !== undefined && first === previousFirst) {
+            console.error('A list route sent the same page twice (offset ignored?); stopped paging.')
+            break
+        }
+        previousFirst = first
         items.push(...page.data)
         total = page.pagination?.total
         const more = page.pagination?.hasMore ?? false
         if (!more || page.data.length < LIST_PAGE_LIMIT) break
+        if (pageIndex + 1 >= MAX_LIST_PAGES) {
+            console.error(`A list route still had more after ${MAX_LIST_PAGES} pages; stopped paging.`)
+            break
+        }
     }
     return { items, total: Math.max(total ?? 0, items.length) }
 }
@@ -459,6 +488,35 @@ class APIClient {
         delete: async (id: string): Promise<void> => {
             try {
                 await this.client.delete(`/events/${id}`)
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /**
+         * The graph's first and last events by time, and how many it holds.
+         * The list route sends events oldest first, so these are two one-item
+         * pages: the first and the `total - 1`th. The two are ordered here
+         * as well, so a server that sent them the other way round cannot
+         * swap the span. For a span over every event, where the list itself
+         * stops at a thousand.
+         */
+        getSpan: async (options?: GraphScope): Promise<EventSpan> => {
+            try {
+                const page = async (offset: number): Promise<ListPage<Event>> => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Event>> = await this.client.get('/events', {
+                        params: { limit: 1, offset },
+                        ...scopedTo(options),
+                    })
+                    return response.data
+                }
+                const head = await page(0)
+                const first = head.data[0]
+                if (!first) return { first: null, last: null, total: 0 }
+                const total = Math.max(head.pagination?.total ?? 1, 1)
+                const last = total > 1 ? ((await page(total - 1)).data[0] ?? first) : first
+                const reversed = compareInstants(toInstant(last.timestamp), toInstant(first.timestamp)) < 0
+                return reversed ? { first: last, last: first, total } : { first, last, total }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1063,9 +1121,8 @@ class APIClient {
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
-            // Only after the server accepts the activation: open it in this tab
-            // (which remembers it and tells the components).
-            setTabGraphId(id)
+            // The caller opens it in this tab once the server has accepted it
+            // (useSwitchGraph), together with the active-graph cache.
         },
     }
 

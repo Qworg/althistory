@@ -5,7 +5,7 @@ import {
   UseQueryOptions,
   UseMutationOptions
 } from '@tanstack/react-query'
-import { apiClient, APIError } from '@/services/api'
+import { apiClient, APIError, type EventSpan } from '@/services/api'
 import { useActiveGraphId, graphKeys } from './useGraphs'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -56,6 +56,7 @@ export const queryKeys = {
     list: (graphId: GraphKey, filters?: EventFilters) => [...queryKeys.events.lists(), graphPart(graphId), filters] as const,
     details: () => [...queryKeys.events.all, 'detail'] as const,
     detail: (graphId: GraphKey, id: string) => [...queryKeys.events.details(), graphPart(graphId), id] as const,
+    span: (graphId: GraphKey) => [...queryKeys.events.all, 'span', graphPart(graphId)] as const,
     searches: () => [...queryKeys.events.all, 'search'] as const,
     search: (graphId: GraphKey, query: string, filters?: EventFilters) => [...queryKeys.events.searches(), graphPart(graphId), query, filters] as const,
   },
@@ -93,6 +94,20 @@ export function useEvents(filters?: EventFilters, options?: Omit<UseQueryOptions
     queryKey: queryKeys.events.list(graphId, filters),
     queryFn: () => apiClient.events.getAll(filters, { graphId }),
     staleTime: 5 * 60 * 1000, // 5 minutes
+    ...options
+  })
+}
+
+/**
+ * The open graph's first and last events, and how many it holds: the span the
+ * time-range presets cover. Not the event list, which stops at a thousand.
+ */
+export function useEventSpan(options?: Omit<UseQueryOptions<EventSpan, APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
+  return useQuery({
+    queryKey: queryKeys.events.span(graphId),
+    queryFn: () => apiClient.events.getSpan({ graphId }),
+    staleTime: 5 * 60 * 1000,
     ...options
   })
 }

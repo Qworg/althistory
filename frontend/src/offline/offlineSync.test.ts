@@ -15,6 +15,7 @@ import {
   type MutationSender,
 } from './offlineSync'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
+import { setTabGraphId } from '@/services/activeGraph'
 
 vi.mock('./connectivity', () => ({
   isOnline: vi.fn(() => true),
@@ -432,6 +433,19 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     await replayQueuedMutations()
     const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>
     expect(headers['X-Graph-Id']).toBeUndefined()
+  })
+
+  it('queues a write that loses the connection mid-request for the graph it was sent to, not the one open by then', async () => {
+    setTabGraphId('graph-a')
+    const send = vi.fn(async () => {
+      // While it is in flight, this tab opens graph B and the connection drops.
+      setTabGraphId('graph-b')
+      mockedIsOnline.mockReturnValue(false)
+      throw new Error('Network Error')
+    })
+    const outcome = await submitMutation({ method: 'POST', url: '/events', body: {} }, { send, notify: false })
+    expect(outcome.delivery).toBe('queued')
+    expect(readMutationQueue()[0]?.graphId).toBe('graph-a')
   })
 
   it('says who is writing, as the API client does, so the live feed knows its own replayed edits (#62)', async () => {

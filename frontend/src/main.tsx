@@ -26,8 +26,10 @@ import './index.css'
 // Mirror connectivity into the store, replay queued writes on reconnect, and
 // register the app-shell service worker. See src/offline/README.md for the
 // scope and limits of the offline subsystem. The query client is refreshed
-// after a pass that sent something, so replayed writes show at once.
-startOfflineSync({ queryClient })
+// after a pass that sent something, so replayed writes show at once. Not in
+// the demo: its API answers in the browser whatever the connection, so there
+// is nothing to queue, and a replay would only reach GitHub Pages.
+if (!DEMO_MODE) startOfflineSync({ queryClient })
 // The demo is served from a sub-path of GitHub Pages; a worker registered at
 // the site root would be out of scope, and there is no app shell to cache.
 if (!DEMO_MODE) registerServiceWorker()

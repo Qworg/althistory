@@ -376,11 +376,20 @@ export function useSwitchGraph(options?: { quiet?: boolean }) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: (id: string) => apiClient.graphs.switch(id, { quiet: options?.quiet }),
-    onSuccess: (_, id) => {
-      // The server's active graph is now `id`; record that, so the reconciler
-      // (useActiveGraphReconciler) does not read the old answer as a mismatch.
+    mutationFn: async (id: string) => {
+      await apiClient.graphs.switch(id, { quiet: options?.quiet })
+      // The server's active graph is now `id`. In one synchronous step, with
+      // nothing in between: drop any answer to the active-graph query still in
+      // flight (asked before the switch, it names the old graph), record the
+      // new answer, and open the graph in this tab. Otherwise the reconciler
+      // (useActiveGraphReconciler) could see that old answer against the new
+      // tab graph and "follow" it back, with a false "changed outside this
+      // browser" notice.
+      void queryClient.cancelQueries({ queryKey: graphKeys.active() })
       queryClient.setQueryData(graphKeys.active(), queryClient.getQueryData(graphKeys.detail(id)) ?? { id })
+      setTabGraphId(id)
+    },
+    onSuccess: (_, id) => {
       openGraphInTab(queryClient, id)
     },
   })

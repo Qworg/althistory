@@ -47,6 +47,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
 import { getTabGraphId } from '@/services/activeGraph'
+import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
 import {
   enqueueMutation,
@@ -228,15 +229,18 @@ export async function submitMutation<T>(
   input: MutationRequest,
   options: SubmitMutationOptions<T>,
 ): Promise<OfflineWriteOutcome<T>> {
-  const checkOnline = options.isOnline ?? isOnline
+  // The demo's API answers in the browser (`demo/server.ts`), connection or
+  // not, and its replay could only reach GitHub Pages: never queue there.
+  const checkOnline = options.isOnline ?? (DEMO_MODE ? () => true : isOnline)
+  // The graph the write is for, taken now: a write that fails on the
+  // connection mid-request is queued after the fact, by which time this tab
+  // may have opened another graph, and replay would send it there.
+  const graphId = input.graphId === undefined ? currentGraphId() : input.graphId
 
   const queueWrite = (): OfflineWriteOutcome<T> => {
     // Throws QueueStorageError when the write is not durable; the caller must
     // surface that instead of reporting a queued write.
-    const mutation = enqueueMutation({
-      ...input,
-      graphId: input.graphId === undefined ? currentGraphId() : input.graphId,
-    })
+    const mutation = enqueueMutation({ ...input, graphId })
     options.onQueued?.(mutation)
     const online = checkOnline()
     if (options.notify !== false) {

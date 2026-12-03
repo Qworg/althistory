@@ -12,6 +12,7 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { DEMO_MODE } from '@/demo/flag'
+import { getTabGraphId } from '@/services/activeGraph'
 import type { ViewMode } from '@/types'
 import { recentDiagnostics, type Diagnostic } from './diagnostics'
 
@@ -90,13 +91,8 @@ export function summarizeFilters(filters: ReturnType<typeof useGlobalStore.getSt
 export function captureContext(extras: ContextExtras = {}): FeedbackContext {
   const store = useGlobalStore.getState()
   const calendar = useWorldCalendarStore.getState()
-  const graphId = (() => {
-    try {
-      return localStorage.getItem('active_graph_id')
-    } catch {
-      return null
-    }
-  })()
+  // The graph this tab shows (another tab may have opened another since).
+  const graphId = getTabGraphId()
   const selectedEvents = store.selectedEvents
   const selectedArcs = store.selectedArcs
   const truncated = selectedEvents.length > MAX_IDS || selectedArcs.length > MAX_IDS

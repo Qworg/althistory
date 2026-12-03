@@ -36,6 +36,11 @@ narrower than "all user changes are cached". What backs it:
 - Failures are classified: network errors, 5xx, 401, 408 and 429 stay queued and
   are retried; other 4xx are permanent rejections that are removed and surfaced.
 
+In the GitHub Pages demo (`DEMO_MODE`) none of this runs: the demo's API is
+answered in the browser whatever the connection, so `submitMutation` sends every
+write to it and `main.tsx` does not start the sync (a replay could only reach
+GitHub Pages, which would refuse and drop the write).
+
 ## Pieces
 
 | File | Purpose |

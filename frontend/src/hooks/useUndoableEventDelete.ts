@@ -73,7 +73,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       event: Event,
       relationships: CausalRelationship[],
       /** The graph's events (the caller's query data), to name a link's other end. */
-      graphEvents: readonly Event[] = []
+      graphEvents: readonly Event[]
     ): Promise<void> => {
       const links = relationships.filter(
         (link) => link.cause_event_id === event.id || link.effect_event_id === event.id

@@ -7,7 +7,7 @@ import { GraphCopyModal } from './GraphCopyModal'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
-import { useEvents, useArcs } from '@/hooks/useAPI'
+import { useEvents, useArcs, useEventSpan } from '@/hooks/useAPI'
 import { Event, Arc, Graph } from '@/types'
 
 // Mock the hooks
@@ -139,6 +139,10 @@ describe('GraphCopyModal', () => {
       selector ? selector(asStore(mockUseGlobalStore)) : asStore(mockUseGlobalStore)) as unknown as typeof useGlobalStore)
     vi.mocked(useEvents).mockReturnValue({ data: mockEvents } as unknown as ReturnType<typeof useEvents>)
     vi.mocked(useArcs).mockReturnValue({ data: mockArcs } as unknown as ReturnType<typeof useArcs>)
+    // The whole graph's span: more events than the list (a thousand at most) holds.
+    vi.mocked(useEventSpan).mockReturnValue({
+      data: { first: mockEvents[0], last: mockEvents[mockEvents.length - 1], total: 2500 },
+    } as unknown as ReturnType<typeof useEventSpan>)
     vi.mocked(useGraphCopy).mockReturnValue(mockUseGraphCopy)
     branchMutateAsync.mockResolvedValue({ ...activeGraph, id: 'graph-branch', name: 'Clerks Prevail', parentGraphId: 'graph-main' })
     vi.mocked(useActiveGraph).mockReturnValue({ data: activeGraph } as unknown as ReturnType<typeof useActiveGraph>)
@@ -298,7 +302,8 @@ describe('GraphCopyModal', () => {
     const user = userEvent.setup()
     render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
     await user.click(screen.getByLabelText(/Time-range copy/))
-    expect(screen.getByText(`(${mockEvents.length} events total)`)).toBeInTheDocument()
+    // The whole graph's count, not the length of the event list.
+    expect(screen.getByText('(2500 events total)')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /all events/i })).toBeInTheDocument()
   })
 

@@ -2,14 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { useActiveGraphReconciler, useActiveGraphId, useRollbackGraph } from './useGraphs'
+import { useActiveGraphReconciler, useActiveGraphId, useRollbackGraph, useSwitchGraph, graphKeys } from './useGraphs'
 import { apiClient } from '@/services/api'
 import { getTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 
 vi.mock('@/services/api', () => ({
-  apiClient: { graphs: { getActive: vi.fn(), rollback: vi.fn() } },
+  apiClient: { graphs: { getActive: vi.fn(), rollback: vi.fn(), switch: vi.fn() } },
   apiAccessProblem: () => null,
 }))
 
@@ -104,5 +104,31 @@ describe('useActiveGraphReconciler', () => {
     await act(() => result.current.mutateAsync({ id: 'g1', version: 3 }))
     const roots = invalidate.mock.calls.map(([filters]) => (filters?.queryKey as unknown[] | undefined)?.[0])
     expect(roots).toEqual(expect.arrayContaining(['events', 'arcs', 'causal', 'inference']))
+  })
+
+  it('does not follow an answer asked before this tab\'s own switch back to the old graph', async () => {
+    localStorage.setItem('active_graph_id', 'g1')
+    getActive.mockResolvedValue(graph('g1'))
+    useGlobalStore.setState({ errors: [] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const own = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result } = renderHook(() => ({ ...useBoth(), switchGraph: useSwitchGraph() }), { wrapper: own })
+    await waitFor(() => expect(getActive).toHaveBeenCalledTimes(1))
+
+    // A refetch of the server's active graph is in flight, asked before the switch.
+    let answerLate: (value: Graph) => void = () => {}
+    getActive.mockImplementationOnce(() => new Promise<Graph>((resolve) => (answerLate = resolve)))
+    void client.refetchQueries({ queryKey: graphKeys.active() })
+    await waitFor(() => expect(getActive).toHaveBeenCalledTimes(2))
+
+    vi.mocked(apiClient.graphs.switch).mockResolvedValue(undefined)
+    await act(() => result.current.switchGraph.mutateAsync('g2'))
+    expect(result.current.activeGraphId).toBe('g2')
+
+    // The old answer arrives after the switch: it names g1.
+    await act(async () => answerLate(graph('g1')))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(result.current.activeGraphId).toBe('g2')
+    expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).not.toContain('changed outside this browser')
   })
 })

@@ -158,6 +158,31 @@ describe('APIClient', () => {
     })
   })
 
+  describe('the span of a graph\'s events', () => {
+    const at = (id: string, timestamp: string) => ({ id, description: id, actor: 'a', target: 'b', timestamp, created_at: timestamp, updated_at: timestamp })
+
+    it('reads the first and the last event, oldest first, and the whole count, in two one-item pages', async () => {
+      const events = Array.from({ length: 2500 }, (_, i) => at(`e${i}`, `${1000 + i}-01-01T00:00:00.000Z`))
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { limit: number; offset: number } }) => {
+        const { limit, offset } = config.params
+        return { data: { success: true, data: events.slice(offset, offset + limit), pagination: { limit, offset, total: events.length, hasMore: offset + limit < events.length } } }
+      })
+
+      const span = await apiClient.events.getSpan({ graphId: 'g1' })
+
+      expect(span.total).toBe(2500)
+      expect(span.first?.id).toBe('e0')
+      expect(span.last?.id).toBe('e2499')
+      expect(mockAxiosInstance.get).toHaveBeenNthCalledWith(1, '/events', { params: { limit: 1, offset: 0 }, headers: { 'X-Graph-Id': 'g1' } })
+      expect(mockAxiosInstance.get).toHaveBeenNthCalledWith(2, '/events', { params: { limit: 1, offset: 2499 }, headers: { 'X-Graph-Id': 'g1' } })
+    })
+
+    it('is empty for a graph without events', async () => {
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: [], pagination: { total: 0, hasMore: false } } })
+      expect(await apiClient.events.getSpan()).toEqual({ first: null, last: null, total: 0 })
+    })
+  })
+
   describe('Arc Operations', () => {
     const mockArc: Arc = {
       id: '1',
@@ -193,6 +218,15 @@ describe('APIClient', () => {
       expect(result).toHaveLength(1001)
       expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2)
       expect(mockAxiosInstance.get).toHaveBeenLastCalledWith('/arcs', { params: { limit: 1000, offset: 1000 }, headers: { 'X-Graph-Id': 'g1' } })
+    })
+
+    it('stops when a server ignores the offset and sends the same page again', async () => {
+      const page = Array.from({ length: 1000 }, (_, i) => ({ ...mockArc, id: `a${i}` }))
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: page, pagination: { total: 5000, hasMore: true } } })
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      expect(await apiClient.arcs.getAll()).toHaveLength(1000)
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2)
+      expect(error).toHaveBeenCalled()
     })
 
     it('stops at a short page even if the server says there is more', async () => {
