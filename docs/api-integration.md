@@ -455,7 +455,15 @@ Most routes answer in an envelope:
 
 A list route adds `pagination`; a filtered list also echoes `filters` so you
 can confirm what was applied. Follow `pagination.hasMore` — do not assume the
-first page is the whole result.
+first page is the whole result. `total` is the number of entries the filters
+match, so `hasMore` turns false on the last page.
+
+`GET /api/events` (and `GET /api/events/stats/count`) applies every filter it
+is given, together: `actor` and `target` both have to match, and `startTime`
+and `endTime` are inclusive bounds either of which may be given alone
+(`filters.timeRange` echoes the missing one as `null`). A bound that is not
+ISO 8601, a `startTime` not before `endTime`, or a filter given twice
+(`?actor=a&actor=b`) is a `400`.
 
 **Exports are the exception**: `GET /api/export` returns the export document
 itself, with no envelope. That is deliberate, so a file written from the

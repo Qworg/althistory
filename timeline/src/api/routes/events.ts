@@ -1,7 +1,8 @@
 import { readRequestTime, queryInstant } from '../worldDates';
-import { Router, Response, NextFunction } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { compareInstants } from '@althistory/calendar';
-import { CreateEventRequest, UpdateEventRequest, TimeRange } from '@/models/Event';
+import { CreateEventRequest, UpdateEventRequest } from '@/models/Event';
+import type { EventFilter } from '@/repositories/EventRepository';
 import { ValidationError, NotFoundError, DatabaseError } from '@/utils/errors';
 import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
@@ -27,6 +28,59 @@ eventRoutes.use(resolveGraphContext());
 // The per-key graph restriction, which these groups did not apply: a key
 // issued for one graph could name any graph in `X-Graph-Id`.
 mountEntityGraphAccess(eventRoutes);
+
+/** A query parameter given once, as text; `undefined` when absent or empty. */
+function queryText(query: Request['query'], name: string): string | undefined {
+  const value = query[name];
+  if (value === undefined || value === '') return undefined;
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${name} must be given once, as text`, name, value);
+  }
+  return value;
+}
+
+/** A time bound of the query (`startTime`, `endTime`): an ISO 8601 instant, or a 400. */
+function queryBound(query: Request['query'], name: 'startTime' | 'endTime'): Date | undefined {
+  const text = queryText(query, name);
+  if (text === undefined) return undefined;
+  const at = queryInstant(text);
+  if (isNaN(at.getTime())) {
+    throw new ValidationError(`Invalid date format for ${name}: give an ISO 8601 date or date and time, such as 1843-11-20 or 1843-11-20T14:30:00Z`, name, text);
+  }
+  return at;
+}
+
+/**
+ * The filters of `GET /events` and `GET /events/stats/count`. Every one given
+ * applies, together: actor and target narrow each other, and either time bound
+ * may be given alone.
+ */
+function readEventFilter(query: Request['query']): EventFilter {
+  const actor = queryText(query, 'actor');
+  const target = queryText(query, 'target');
+  const start = queryBound(query, 'startTime');
+  const end = queryBound(query, 'endTime');
+  if (start && end && compareInstants(start, end) >= 0) {
+    throw new ValidationError('startTime must be before endTime', 'timeRange', { startTime: query.startTime, endTime: query.endTime });
+  }
+  return {
+    ...(actor !== undefined ? { actor } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+  };
+}
+
+/** The filters a list echoes back, as the request gave them (`null` where it gave none). */
+function echoFilters(query: Request['query']) {
+  const startTime = queryText(query, 'startTime') ?? null;
+  const endTime = queryText(query, 'endTime') ?? null;
+  return {
+    actor: queryText(query, 'actor') ?? null,
+    target: queryText(query, 'target') ?? null,
+    timeRange: startTime !== null || endTime !== null ? { startTime, endTime } : null,
+  };
+}
 
 /**
  * POST /events - Create a new event
@@ -102,14 +156,7 @@ eventRoutes.get('/', ...entityPermission('read:events'), async (req: RequestWith
     const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
     
     // Parse query parameters
-    const {
-      actor,
-      target,
-      startTime,
-      endTime,
-      limit = '50',
-      offset = '0'
-    } = req.query;
+    const { limit = '50', offset = '0' } = req.query;
 
     const parsedLimit = parseInt(limit as string, 10);
     const parsedOffset = parseInt(offset as string, 10);
@@ -123,48 +170,9 @@ eventRoutes.get('/', ...entityPermission('read:events'), async (req: RequestWith
       throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
     }
 
-    let events;
-    let totalCount;
-
-    // Handle different query scenarios
-    if (startTime && endTime) {
-      // Time range query
-      const timeRange: TimeRange = {
-        start: queryInstant(startTime as string),
-        end: queryInstant(endTime as string)
-      };
-
-      // Validate time range
-      if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', { startTime, endTime });
-      }
-
-      if (compareInstants(timeRange.start, timeRange.end) >= 0) {
-        throw new ValidationError('startTime must be before endTime', 'timeRange', { startTime, endTime });
-      }
-
-      if (actor) {
-        // Actor + time range query
-        events = await repository.findByActorAndTimeRange(actor as string, timeRange, parsedLimit, parsedOffset);
-        totalCount = await repository.countByTimeRange(timeRange); // Approximate count
-      } else {
-        // Time range only
-        events = await repository.findByTimeRange(timeRange, parsedLimit, parsedOffset);
-        totalCount = await repository.countByTimeRange(timeRange);
-      }
-    } else if (actor) {
-      // Actor query
-      events = await repository.findByActor(actor as string, parsedLimit, parsedOffset);
-      totalCount = await repository.countByActor(actor as string);
-    } else if (target) {
-      // Target query
-      events = await repository.findByTarget(target as string, parsedLimit, parsedOffset);
-      totalCount = await repository.count(); // Approximate count
-    } else {
-      // Get all events
-      events = await repository.findAll(parsedLimit, parsedOffset);
-      totalCount = await repository.count();
-    }
+    const filter = readEventFilter(req.query);
+    const events = await repository.findMatching(filter, parsedLimit, parsedOffset);
+    const totalCount = await repository.countMatching(filter);
 
     res.json({
       success: true,
@@ -175,11 +183,7 @@ eventRoutes.get('/', ...entityPermission('read:events'), async (req: RequestWith
         total: totalCount,
         hasMore: parsedOffset + parsedLimit < totalCount
       },
-      filters: {
-        actor: actor || null,
-        target: target || null,
-        timeRange: startTime && endTime ? { startTime, endTime } : null
-      },
+      filters: echoFilters(req.query),
       requestId: req.requestId
     });
   } catch (error) {
@@ -193,34 +197,12 @@ eventRoutes.get('/', ...entityPermission('read:events'), async (req: RequestWith
 eventRoutes.get('/stats/count', ...entityPermission('read:events'), async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
     const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    const { actor, startTime, endTime } = req.query;
-
-    let count;
-    
-    if (startTime && endTime) {
-      const timeRange: TimeRange = {
-        start: queryInstant(startTime as string),
-        end: queryInstant(endTime as string)
-      };
-
-      if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', { startTime, endTime });
-      }
-
-      count = await repository.countByTimeRange(timeRange);
-    } else if (actor) {
-      count = await repository.countByActor(actor as string);
-    } else {
-      count = await repository.count();
-    }
+    const count = await repository.countMatching(readEventFilter(req.query));
 
     res.json({
       success: true,
       data: { count },
-      filters: {
-        actor: actor || null,
-        timeRange: startTime && endTime ? { startTime, endTime } : null
-      },
+      filters: echoFilters(req.query),
       requestId: req.requestId
     });
   } catch (error) {

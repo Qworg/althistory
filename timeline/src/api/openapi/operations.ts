@@ -90,6 +90,17 @@ const TIME_RANGE = [
   { name: 'endTime', type: 'string', required: true, description: 'The end of the range, as an ISO date.' },
 ]
 
+/**
+ * The filters of `GET /api/events` and its count: every one given applies,
+ * together, and either bound may be given alone.
+ */
+const EVENT_FILTERS = [
+  { name: 'actor', type: 'string', description: 'Only the events of this actor.' },
+  { name: 'target', type: 'string', description: 'Only the events with this target (with `actor`, both must match).' },
+  { name: 'startTime', type: 'string', description: 'Only the events at or after this instant (ISO 8601). May be given without `endTime`.' },
+  { name: 'endTime', type: 'string', description: 'Only the events at or before this instant (ISO 8601). May be given without `startTime`.' },
+]
+
 export const OPERATIONS: Record<string, OperationSpec> = {
   // --- service -------------------------------------------------------------
   'GET /api': {
@@ -276,12 +287,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
-      { name: 'actor', type: 'string', description: 'Only the events of this actor.' },
-      { name: 'target', type: 'string', description: 'Only the events with this target.' },
-      { name: 'startTime', type: 'string', description: 'Only the events from this instant.' },
-      { name: 'endTime', type: 'string', description: 'Only the events up to this instant.' },
+      ...EVENT_FILTERS,
       ...LIMIT_OFFSET,
     ],
+    responses: {
+      '400': 'A bound that is not ISO 8601, `startTime` not before `endTime`, a filter given twice, or a bad `limit`/`offset`.',
+    },
   },
   'POST /api/events': {
     summary: 'Create an event.',
@@ -316,6 +327,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
+    query: EVENT_FILTERS,
   },
 
   // --- arcs ----------------------------------------------------------------
