@@ -387,9 +387,17 @@ const Timeline = memo(function Timeline({
     end: xDomain[1]
   }), [xDomain])
 
-  // Reset visible range when original extent changes
+  // Reset visible range when original extent changes (it is keyed on the
+  // extent's values, so a refetch or an edit inside it does not). d3 keeps its
+  // own transform on the SVG; reset that too, silently (a fresh behaviour has
+  // no listeners; its fixed extent spares d3 measuring the SVG), or the next
+  // wheel tick would jump back to the old zoom.
   useEffect(() => {
     setVisibleTimeRange(originalExtent)
+    if (svgRef.current) {
+      const reset = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
+      d3.select(svgRef.current).call(reset.transform, d3.zoomIdentity)
+    }
   }, [originalExtent])
 
   // Respond to external fit-to-view trigger (from toolbar button)

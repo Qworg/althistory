@@ -420,3 +420,53 @@ describe('Timeline ghosted baseline (branch view)', () => {
     expect(document.querySelector('[data-branch-own]')).toBeNull()
   })
 })
+
+/** The zoom factor d3 holds on the canvas. */
+const zoomK = (): number => {
+  const host = canvas() as SVGSVGElement & { __zoom?: { k: number } }
+  return host.__zoom?.k ?? 1
+}
+const translateX = (el: Element): number => {
+  const match = /translate\(([-\d.]+),\s*([-\d.]+)\)/.exec(el.getAttribute('transform') ?? '')
+  if (!match) throw new Error('no transform')
+  return Number(match[1])
+}
+
+// #69: the extent was memoised on the identity of the arrays, so any refetch,
+// edit or live update reset the view to the whole history, while d3 kept its
+// zoom and the next wheel tick snapped back to it.
+describe('Timeline viewport across data changes', () => {
+  it('keeps the zoom when the data changes inside its extent', () => {
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} />)
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    const k = zoomK()
+    expect(k).toBeGreaterThan(1.9)
+    const x = translateX(mark('event:mid'))
+
+    // A rename and a move inside the extent, as a refetch delivers them: new arrays.
+    const edited = events.map((ev) =>
+      ev.id === 'mid' ? { ...ev, description: 'Renamed', timestamp: '2024-06-02T00:00:00Z' } : { ...ev }
+    )
+    rerender(<Timeline events={edited} arcs={arcs.map((arc) => ({ ...arc }))} width={800} />)
+
+    expect(zoomK()).toBe(k)
+    // Still zoomed: a day's move at about 2x is a couple of pixels, not a jump to the fitted view.
+    expect(Math.abs(translateX(mark('event:mid')) - x)).toBeLessThan(10)
+  })
+
+  it("resets d3's zoom along with the view when the extent changes", () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBeGreaterThan(1.9)
+
+    const later = events.map((ev) => (ev.id === 'last' ? { ...ev, timestamp: '2025-06-01T00:00:00Z' } : ev))
+    rerender(<Timeline events={later} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    expect(zoomK()).toBe(1)
+
+    // The next zoom starts from the fitted view, not the old transform.
+    fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBeCloseTo(1.25)
+  })
+})
+
