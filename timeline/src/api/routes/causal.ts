@@ -413,8 +413,11 @@ causalRoutes.get('/relationships', ...entityPermission('read:relationships'), as
 
 /**
  * GET /causal/relationships/:eventId - Get all causal relationships for an event
+ *
+ * Needs `read:events` as well as `read:relationships`, like `/chain/:eventId`:
+ * the answer carries the event itself (#74).
  */
-causalRoutes.get('/relationships/:eventId', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
+causalRoutes.get('/relationships/:eventId', ...entityPermission('read:relationships', 'read:events'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { eventId } = req.params;
     const { direction = 'both' } = req.query; // 'cause', 'effect', or 'both'

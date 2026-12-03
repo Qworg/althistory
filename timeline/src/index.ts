@@ -1,5 +1,4 @@
 import express from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import { createServer } from 'http';
 import type { Server } from 'http';
@@ -18,9 +17,10 @@ import {
   validateJsonRequest,
   injectContainer,
   authenticate,
-  rateLimit,
   asRequestHandler,
+  refuseUntrustedKeylessWrites,
 } from '@/api/middleware';
+import { createCorsMiddleware } from '@/api/cors';
 
 // Re-exported for callers that imported the adapter from the entrypoint.
 export { asRequestHandler };
@@ -237,13 +237,9 @@ class Application {
       },
     }));
     
-    this.app.use(cors({
-      origin: process.env.CORS_ORIGIN || '*',
-      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID', 'X-API-Key', 'X-Althistory-Client', 'X-Client-Id'],
-      exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'],
-      credentials: true
-    }));
+    // No CORS headers unless CORS_ORIGIN names origins (or, in development,
+    // the Vite dev server's): see `api/cors.ts`.
+    this.app.use(createCorsMiddleware(process.env.CORS_ORIGIN, this.config.nodeEnv));
 
     // Request processing middleware
     this.app.use(createJsonBodyParser());
@@ -261,17 +257,20 @@ class Application {
     );
     this.app.use(validateJsonRequest);
     
-    // Rate limiting (can be enabled per environment)
-    // Note: this middleware derives its limits from the API key's
-    // RateLimitConfig (requestsPerMinute/Hour/Day); it has no window-based
-    // configuration, so nothing is passed here.
-    if (this.config.nodeEnv === 'production') {
-      this.app.use(asRequestHandler(rateLimit()));
-    }
-    
     // Global authentication middleware - validates API keys on all routes
-    // Note: Individual routes use requireAuth to enforce authentication
+    // Note: Individual routes use requireAuth to enforce authentication.
+    //
+    // There is no global `rateLimit()`: each authenticated group mounts its
+    // own after its `authenticate`, and a second one here would charge every
+    // request twice. (One used to be mounted *before* this line, where no key
+    // was known yet, so it never limited anything.) Failed key attempts are
+    // throttled per client by `authenticate` itself.
     this.app.use(asRequestHandler(authenticate));
+
+    // A keyless write that may come from a page on an untrusted origin is
+    // refused, whatever the route: CORS hides answers, it does not stop a
+    // simple POST being sent (#70). See `api/cors.ts`.
+    this.app.use(refuseUntrustedKeylessWrites);
   }
 
   /**

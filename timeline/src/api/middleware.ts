@@ -11,6 +11,7 @@ import { getContainer } from '@/container';
 import type { RequestContainer } from '@/container';
 import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
+import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 
 /**
  * The container-injection and request-timing middleware run before every route,
@@ -70,6 +71,12 @@ export type RequestWithContainer = Request;
 export interface AuthenticatedRequest extends RequestWithContainer {
   apiKey?: ApiKey;
   isAuthenticated: boolean;
+  /**
+   * Set once `authenticate` has checked the request, whatever it found, so a
+   * second mount (the global one, then a router's) does not check it again --
+   * in particular does not run bcrypt twice on a key that failed.
+   */
+  authChecked?: boolean;
 }
 
 /**
@@ -500,8 +507,26 @@ export function validateJsonRequest(req: RequestWithContainer, res: Response, ne
 }
 
 /**
- * Extract an API key from either the X-API-Key header or an Authorization header
- * (supporting Bearer, ApiKey, or raw token formats).
+ * `Authorization` schemes that carry something other than an API key (a
+ * password, a Kerberos or NTLM token) -- typically added by an authenticating
+ * proxy in front of the app, or by the browser itself. A request with one of
+ * these, and no `X-API-Key`, presents no key.
+ */
+const NON_KEY_AUTHORIZATION_SCHEMES = new Set(['basic', 'digest', 'negotiate', 'ntlm']);
+
+/** `Authorization` schemes whose credentials are an API key. */
+const KEY_AUTHORIZATION_SCHEMES = new Set(['bearer', 'apikey', 'token']);
+
+/**
+ * Extract an API key from either the X-API-Key header or an Authorization header.
+ *
+ * The scheme is matched case-insensitively and separated by any whitespace
+ * (RFC 9110): `bearer`, `BEARER`, `ApiKey`, `Token` and a tab all work. A known
+ * non-key scheme (Basic, Digest, Negotiate, NTLM) is no key, and so is a known
+ * scheme with no credentials after it (`Bearer` alone). Anything else that is
+ * not empty -- a bare token, or an unknown scheme -- is returned as presented,
+ * so it is checked and refused if it is not a key, rather than read as "no key"
+ * (#71: a spelling the parser did not know used to make a request anonymous).
  */
 export function extractApiKeyFromRequest(req: Request): string | undefined {
   const apiKeyHeader = req.get('X-API-Key');
@@ -509,21 +534,24 @@ export function extractApiKeyFromRequest(req: Request): string | undefined {
     return apiKeyHeader.trim();
   }
 
-  const authHeader = req.get('Authorization');
-  if (authHeader) {
-    const trimmed = authHeader.trim();
-    if (trimmed.startsWith('Bearer ')) {
-      const token = trimmed.slice(7).trim();
-      if (token.length > 0) return token;
-    } else if (trimmed.startsWith('ApiKey ')) {
-      const token = trimmed.slice(7).trim();
-      if (token.length > 0) return token;
-    } else if (trimmed.length > 0) {
-      return trimmed;
-    }
+  const authorization = req.get('Authorization')?.trim();
+  if (!authorization) return undefined;
+
+  const match = /^(\S+)\s+([\s\S]*)$/.exec(authorization);
+  if (!match) {
+    // One word: a scheme with nothing after it carries no key; anything else
+    // is a bare token.
+    const word = authorization.toLowerCase();
+    if (NON_KEY_AUTHORIZATION_SCHEMES.has(word) || KEY_AUTHORIZATION_SCHEMES.has(word)) return undefined;
+    return authorization;
   }
 
-  return undefined;
+  const scheme = match[1].toLowerCase();
+  const credentials = match[2].trim();
+  if (NON_KEY_AUTHORIZATION_SCHEMES.has(scheme)) return undefined;
+  if (KEY_AUTHORIZATION_SCHEMES.has(scheme)) return credentials.length > 0 ? credentials : undefined;
+  // An unknown scheme: presented, and refused as a key it cannot be.
+  return authorization;
 }
 
 /**
@@ -534,11 +562,11 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
   // The application mounts this globally (`index.ts`) and a router-level guard
   // may mount it again (`api/entityAuth.ts`). Verifying twice would hash the
-  // presented key twice for no benefit, so a request that is already
-  // authenticated is left alone: at this point in the chain, the only reason
-  // `authenticate` runs again is a nested mount, and re-checking cannot
-  // produce a different answer.
-  if (req.isAuthenticated && req.apiKey) {
+  // presented key twice for no benefit, so a request that has already been
+  // checked is left alone -- one that failed as much as one that passed: at
+  // this point in the chain, the only reason `authenticate` runs again is a
+  // nested mount, and re-checking cannot produce a different answer.
+  if (req.authChecked || (req.isAuthenticated && req.apiKey)) {
     next();
     return;
   }
@@ -564,14 +592,20 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
   let apiKey = extractApiKeyFromRequest(req);
 
-  // In local development mode with auth bypass enabled, fall back to admin API key if configured
+  // In local development mode with auth bypass enabled, fall back to admin API key if configured.
+  // Never for a request that may come from a page on an untrusted origin: the
+  // bypass would let any page the developer has open act as admin on this
+  // server (#70) -- CORS hides the answer from it, but does not stop a
+  // bodiless POST being sent.
   const isTest = process.env.NODE_ENV === 'test';
-  if (!apiKey && !isTest && process.env.LOCAL_DEV_AUTH_BYPASS === 'true') {
+  if (!apiKey && !isTest && process.env.LOCAL_DEV_AUTH_BYPASS === 'true' && !isUntrustedBrowserRequest(req)) {
     const adminKey = process.env.ADMIN_API_KEY;
     if (adminKey && adminKey.trim().length > 0) {
       apiKey = adminKey.trim();
     }
   }
+
+  req.authChecked = true;
 
   if (!apiKey) {
     // No API key provided - continue without authentication
@@ -580,9 +614,10 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
     return;
   }
 
-  // Validate the API key
+  // Validate the API key. Failed attempts are counted per client address, and
+  // a client that fails too often is answered 429 before its key is checked.
   authService
-    .authenticate(apiKey)
+    .authenticate(apiKey, { client: clientAddressOf(req) })
     .then((result) => {
       if (result.authenticated && result.apiKey) {
         req.isAuthenticated = true;
@@ -590,6 +625,19 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
         // Log successful authentication
         console.log(`[Auth] Key ${result.apiKey.keyPrefix}... authenticated for ${req.method} ${req.path}`);
+      } else if (result.retryAfterSeconds !== undefined) {
+        console.warn(`[Auth] Too many failed API key attempts from ${clientAddressOf(req)} for ${req.method} ${req.path}`);
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        res.status(429).json({
+          error: {
+            message: 'Too many failed API key attempts',
+            retryAfter: result.retryAfterSeconds,
+            timestamp: new Date().toISOString(),
+            path: req.path,
+            requestId
+          }
+        });
+        return;
       } else {
         console.warn(`[Auth] Invalid API key attempted for ${req.method} ${req.path}: ${result.error}`);
       }
@@ -606,6 +654,33 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
         }
       });
     });
+}
+
+/** The address failed key attempts are counted against (`req.ip` follows `trust proxy`). */
+function clientAddressOf(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+/**
+ * Refuse a request that changes state, without a key the server accepted, when
+ * it may come from a page on an untrusted origin
+ * ({@link isUntrustedBrowserRequest}). Mounted for the whole application, after
+ * `authenticate`: a request with a verified key is the key's to answer for.
+ * Whatever else it carries in `Authorization` -- a proxy's credentials, a
+ * header the browser attached, a key that failed -- does not exempt it. Reads
+ * are left alone here (a page cannot read the answer without CORS); the entity
+ * routes, where keys may be optional, refuse those too.
+ */
+export function refuseUntrustedKeylessWrites(req: Request, res: Response, next: NextFunction): void {
+  if (
+    UNSAFE_METHODS.has(req.method.toUpperCase()) &&
+    !req.apiKey &&
+    isUntrustedBrowserRequest(req)
+  ) {
+    refuseUntrustedOrigin(req, res);
+    return;
+  }
+  next();
 }
 
 /**

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { setTabGraphId } from '@/services/activeGraph'
 import { renderHook, act } from '@testing-library/react'
 import type { EditHistoryEntry } from './useEditHistory'
 import type { CausalRelationship, Event } from '@/types'
@@ -56,7 +57,7 @@ describe('useUndoableEventDelete', () => {
     const { result } = renderHook(() => useUndoableEventDelete(record))
     const links = [link('l1', 'e0', 'e1'), link('l2', 'e1', 'e2'), link('l3', 'e8', 'e9')]
 
-    await act(() => result.current(event, links))
+    await act(() => result.current(event, links, []))
     expect(deleteEvent).toHaveBeenCalledWith('e1')
     const entry = record.mock.calls[0]![0]
     expect(entry.description).toBe('deleted "Babbage completes the Engine" and its 2 causal links')
@@ -75,7 +76,7 @@ describe('useUndoableEventDelete', () => {
     deleteEvent.mockResolvedValue({ delivery: 'queued', mutation: {} })
     const record = vi.fn()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, []))
+    await act(() => result.current(event, [], []))
     expect(record).not.toHaveBeenCalled()
   })
 
@@ -83,7 +84,7 @@ describe('useUndoableEventDelete', () => {
     createLink.mockRejectedValueOnce(new Error('not found'))
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e0', 'e1')]))
+    await act(() => result.current(event, [link('l1', 'e0', 'e1')], []))
     await expect(record.mock.calls[0]![0].undo()).resolves.toBe(true)
     expect(messages().some((m) => /1 of its causal links/.test(m))).toBe(true)
   })
@@ -95,16 +96,15 @@ describe('useUndoableEventDelete', () => {
     })
 
   it('stops at the first refusal, completes, and names every missing link by both ends and direction', async () => {
-    useGlobalStore.setState({
-      events: [
-        { ...event, id: 'e2', description: 'Lovelace publishes her notes' },
-        { ...event, id: 'e0', description: 'Bank of England opens' },
-      ],
-    })
+    // The graph's events, as the view's query holds them (#95: the store's copy is never filled).
+    const graphEvents = [
+      { ...event, id: 'e2', description: 'Lovelace publishes her notes' },
+      { ...event, id: 'e0', description: 'Bank of England opens' },
+    ]
     createLink.mockRejectedValue(busy())
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l3', 'e0', 'e1')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l3', 'e0', 'e1')], graphEvents))
     // One step: the entry is done even though the links were refused.
     await expect(record.mock.calls[0]![0].undo()).resolves.toBe(true)
     expect(createLink).toHaveBeenCalledTimes(1)
@@ -122,7 +122,7 @@ describe('useUndoableEventDelete', () => {
     createLink.mockRejectedValue(busy())
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e9')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e9')], []))
     await record.mock.calls[0]![0].undo()
     expect(messages()[0]).toContain('1 of its causal links wasn\'t restored because the server was busy: "Babbage completes the Engine" \u2192 e9.')
     expect(messages()[0]).toContain('Draw it again with Draw Link in the Causal Graph view')
@@ -132,7 +132,7 @@ describe('useUndoableEventDelete', () => {
     createLink.mockRejectedValue(busy())
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l2', 'e1', 'e3')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l2', 'e1', 'e3')], []))
     const entry = record.mock.calls[0]![0]
     await entry.undo()
     await entry.redo()
@@ -148,7 +148,7 @@ describe('useUndoableEventDelete', () => {
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
     const many = Array.from({ length: 12 }, (_, i) => link(`l${i}`, 'e1', `x${i}`))
-    await act(() => result.current(event, many))
+    await act(() => result.current(event, many, []))
     await record.mock.calls[0]![0].undo()
     const message = messages()[0]!
     expect(message).toContain('12 of its causal links weren\'t restored')
@@ -161,7 +161,7 @@ describe('useUndoableEventDelete', () => {
     createLink.mockRejectedValueOnce(busy())
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
     const entry = record.mock.calls[0]![0]
     await entry.undo()
     expect(messages()).toHaveLength(1)
@@ -184,7 +184,7 @@ describe('useUndoableEventDelete', () => {
     createLink.mockRejectedValue(busy())
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
     await record.mock.calls[0]![0].undo()
     expect(messages()).toHaveLength(1)
     act(() => {
@@ -196,7 +196,7 @@ describe('useUndoableEventDelete', () => {
   it('after redo, the next undo re-creates the event and links all of the snapshot to the new id', async () => {
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l2', 'e0', 'e1')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l2', 'e0', 'e1')], []))
     const entry = record.mock.calls[0]![0]
     await entry.undo()
     await entry.redo()
@@ -216,7 +216,7 @@ describe('useUndoableEventDelete', () => {
     createEvent.mockRejectedValue(new Error('Internal error'))
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, []))
+    await act(() => result.current(event, [], []))
     const entry = record.mock.calls[0]![0]
     await entry.undo()
     const first = useGlobalStore.getState().errors[0]!.id
@@ -235,8 +235,8 @@ describe('useUndoableEventDelete', () => {
     )
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, []))
-    await act(() => result.current({ ...event, id: 'e2', description: 'Second event' }, []))
+    await act(() => result.current(event, [], []))
+    await act(() => result.current({ ...event, id: 'e2', description: 'Second event' }, [], []))
     await record.mock.calls[0]![0].undo()
     await record.mock.calls[1]![0].undo()
     const all = messages()
@@ -253,7 +253,7 @@ describe('useUndoableEventDelete', () => {
     createEvent.mockRejectedValue(new Error('disk full.'))
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, []))
+    await act(() => result.current(event, [], []))
     await record.mock.calls[0]![0].undo()
     const message = messages()[0]!
     expect(message).toContain('could not be restored: disk full. It is still')
@@ -267,8 +267,8 @@ describe('useUndoableEventDelete', () => {
       createLink.mockRejectedValue(busy())
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
-      await act(() => result.current({ ...event, id: 'e5' }, [link('l5', 'e5', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
+      await act(() => result.current({ ...event, id: 'e5' }, [link('l5', 'e5', 'e2')], []))
       const [first, second] = [record.mock.calls[0]![0], record.mock.calls[1]![0]]
       await first.undo()
       await second.undo()
@@ -284,7 +284,7 @@ describe('useUndoableEventDelete', () => {
       createEvent.mockRejectedValueOnce(new Error('Internal error'))
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
       const entry = record.mock.calls[0]![0]
       await entry.undo()
       expect(messages()[0]).toContain('could not be restored: Internal error')
@@ -301,14 +301,11 @@ describe('useUndoableEventDelete', () => {
       createLink.mockRejectedValue(busy())
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result, unmount } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
       await record.mock.calls[0]![0].undo()
       expect(messages()).toHaveLength(1)
       unmount()
-      localStorage.setItem('active_graph_id', 'g2')
-      act(() => {
-        window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: 'g2' } }))
-      })
+      act(() => setTabGraphId('g2'))
       expect(messages()).toHaveLength(0)
     })
 
@@ -316,7 +313,7 @@ describe('useUndoableEventDelete', () => {
       createLink.mockRejectedValue(busy())
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l2', 'e1', 'e3')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l2', 'e1', 'e3')], []))
       const entry = record.mock.calls[0]![0]
       await entry.undo()
       const stateNotice = messages()[0]!
@@ -335,7 +332,7 @@ describe('useUndoableEventDelete', () => {
       createLink.mockRejectedValue(busy())
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
       await record.mock.calls[0]![0].undo()
       expect(messages()).toHaveLength(1)
       // The event says the graph it belongs to is the one now open: nothing to remove.
@@ -349,7 +346,7 @@ describe('useUndoableEventDelete', () => {
       createLink.mockRejectedValue(busy())
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
       const entry = record.mock.calls[0]![0]
       await entry.undo()
       expect(messages()[0]).toContain('is back')
@@ -362,11 +359,11 @@ describe('useUndoableEventDelete', () => {
       createLink.mockRejectedValue(busy())
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
       await record.mock.calls[0]![0].undo()
       expect(messages()).toHaveLength(1)
       // The person deletes the restored copy directly (a new history entry).
-      await act(() => result.current({ ...event, id: 'e1-restored' }, []))
+      await act(() => result.current({ ...event, id: 'e1-restored' }, [], []))
       expect(messages()).toHaveLength(0)
     })
 
@@ -376,10 +373,10 @@ describe('useUndoableEventDelete', () => {
       const record = vi.fn<(entry: EditHistoryEntry) => void>()
       const { result } = renderHook(() => useUndoableEventDelete(record))
       // A link the server refuses: without the guard this would post a notice.
-      await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
+      await act(() => result.current(event, [link('l1', 'e1', 'e2')], []))
       createLink.mockRejectedValue(busy())
       const pending = record.mock.calls[0]![0].undo()
-      localStorage.setItem('active_graph_id', 'g2')
+      setTabGraphId('g2')
       release({ delivery: 'sent', value: { ...event, id: 'e1-restored' } })
       await pending
       expect(messages()).toHaveLength(0)

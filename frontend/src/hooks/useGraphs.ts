@@ -4,9 +4,17 @@
  * React Query hooks for managing multiple graphs, versions, and branching.
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useState } from 'react'
-import { apiClient, apiAccessProblem, type ApiAccessProblem } from '@/services/api'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  apiClient,
+  apiAccessProblem,
+  isRefusal,
+  ACTIVATION_NEEDS_ALL_GRAPHS,
+  ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE,
+  type ApiAccessProblem,
+} from '@/services/api'
+import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
@@ -31,45 +39,60 @@ export const graphKeys = {
 }
 
 /**
- * Hook to get current active graph ID
+ * The graph this tab has open (`services/activeGraph.ts`). Every component
+ * reads the one in-memory id, so they cannot disagree, and a switch in another
+ * tab does not change it behind this tab's back.
  */
 export function useActiveGraphId() {
-  const [activeGraphId, setActiveGraphId] = useState<string | null>(() => {
-    return localStorage.getItem('active_graph_id')
-  })
-
-  useEffect(() => {
-    const handleGraphSwitch = (event: CustomEvent<{ graphId: string | null }>) => {
-      setActiveGraphId(event.detail.graphId)
-      useGlobalStore.getState().clearSelection()
-    }
-
-    window.addEventListener('graph-switched', handleGraphSwitch as EventListener)
-    return () => {
-      window.removeEventListener('graph-switched', handleGraphSwitch as EventListener)
-    }
-  }, [])
-
-  return activeGraphId
+  return useSyncExternalStore(subscribeTabGraph, getTabGraphId, getTabGraphId)
 }
 
-/** Adopts `graphId` as the active graph locally and tells every reader. */
-function adoptActiveGraph(graphId: string | null) {
-  if (graphId) localStorage.setItem('active_graph_id', graphId)
-  else localStorage.removeItem('active_graph_id')
-  window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId } }))
+/** The query roots that hold a graph's contents, and what is inferred from them. */
+const GRAPH_CONTENT_ROOTS = [['events'], ['arcs'], ['causal'], ['inference']] as const
+
+/**
+ * Refresh everything read from a graph's contents: its events, arcs, links and
+ * the pressures inferred from them. For a change to the open graph's contents
+ * made without a mutation hook (a rollback, a merge, an outside switch).
+ */
+export function refreshGraphContent(queryClient: QueryClient): void {
+  for (const queryKey of GRAPH_CONTENT_ROOTS) void queryClient.invalidateQueries({ queryKey: [...queryKey] })
 }
 
 /**
- * Keeps the locally remembered active graph in step with the server's.
+ * The one "graph changed" routine (#64): this tab now shows `graphId`, whoever
+ * changed it (this tab's graph menu, or the reconciler adopting a switch made
+ * in another tab, the CLI or an agent). Opens it in the tab, drops the state
+ * that belonged to the previous graph, and refreshes the graph's data.
+ */
+export function openGraphInTab(queryClient: QueryClient, graphId: string | null): void {
+  setTabGraphId(graphId)
+  // Clear selections and store caches to avoid ghost state across graphs
+  const store = useGlobalStore.getState()
+  store.clearSelection()
+  store.setEvents([])
+  store.setArcs([])
+  store.setCausalRelationships([])
+  // The exploration state belongs to the graph that was open: a pressure
+  // selected in the previous graph would otherwise still be selected.
+  usePressureStore.getState().resetForGraphSwitch()
+  refreshGraphContent(queryClient)
+}
+
+/**
+ * Keeps this tab's graph in step with the server's active graph.
  *
- * The entity requests (events, arcs, links, pressures) send no `X-Graph-Id`,
- * so the server scopes them to ITS active graph. The header reads the id kept
- * in localStorage. When the two disagree (a graph deleted from the CLI, a
- * fresh data directory, a stale browser profile), the header said "Select a
- * graph" over a canvas that was showing, and accepting edits to, a graph the
- * user never chose. The server's answer wins, because it is the one the data
- * on screen came from; when it has no active graph, neither does the client.
+ * The active graph lives on the server, so a switch made in another tab, the
+ * CLI or an agent is followed here, with a notice, through `openGraphInTab`.
+ * The same holds when the tab's graph is gone (deleted from the CLI, a fresh
+ * data directory, a stale browser profile): the server's answer wins, and when
+ * it has no active graph, neither does the tab. Until it is followed, this
+ * tab's requests still name its own graph (`X-Graph-Id`), so nothing it reads
+ * or writes lands in a graph it is not showing.
+ *
+ * Except for a graph the tab opened for itself because its key may not
+ * activate one (`isTabOwnChoice`, see useSwitchGraph): the server's active
+ * graph is not this tab's by design, so it is neither followed nor announced.
  *
  * Mount once, at the layout.
  */
@@ -79,7 +102,8 @@ function useServerActiveGraph() {
     queryKey: graphKeys.active(),
     queryFn: () => apiClient.graphs.getActive(),
     staleTime: 30000,
-    retry: (failureCount, error) => apiAccessProblem(error) === null && failureCount < 3,
+    retry: (failureCount, error) =>
+      apiAccessProblem(error) === null && !isRefusal(error, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE) && failureCount < 3,
   })
 }
 
@@ -95,36 +119,127 @@ export function useApiAccess(): ApiAccessProblem | null {
 export function useActiveGraphReconciler() {
   const queryClient = useQueryClient()
   const { data: serverActive, isSuccess, dataUpdatedAt, error } = useServerActiveGraph()
+  const tabGraphId = useActiveGraphId()
+  const ownTabGraph = useSyncExternalStore(subscribeTabGraph, isTabOwnChoice, isTabOwnChoice)
+  // The server has an active graph, but not one this key may read (a key
+  // limited to some graphs): nothing to follow, and not a key problem.
+  const activeOutsideScope = !isSuccess && isRefusal(error, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE)
+
+  // When the server's answer cannot vouch for the tab's graph (the tab chose
+  // it, or the server's graph is hidden from this key), ask after the graph
+  // itself: gone (404) or no longer readable (403), the tab lets it go.
+  // Only an answer given after the tab chose its graph counts: a refusal
+  // cached from an earlier visit (before access came back, under another key)
+  // says nothing about the graph now. Opening a graph also forgets one lost.
+  const tabGraph = useGraph(ownTabGraph || activeOutsideScope ? tabGraphId : null)
+  const [lostGraphId, setLostGraphId] = useState<string | null>(null)
+  const choiceAt = useRef(Date.now())
+  useEffect(() => {
+    choiceAt.current = Date.now()
+  }, [tabGraphId, ownTabGraph])
+  useEffect(() => {
+    setLostGraphId(null)
+  }, [tabGraphId])
+  useEffect(() => {
+    const status = (tabGraph.error as { status?: unknown } | null)?.status
+    if (!tabGraphId || (status !== 404 && status !== 403)) return
+    if (tabGraph.isFetching || tabGraph.errorUpdatedAt < choiceAt.current) return
+    setLostGraphId(tabGraphId)
+    clearTabOwnChoice()
+  }, [tabGraph.error, tabGraph.errorUpdatedAt, tabGraph.isFetching, tabGraphId])
+  const wasOwnTabGraph = useRef(ownTabGraph)
+  // Set when the own choice ends, and kept until the server's answer is used:
+  // after a new key the active query starts over, and the answer comes later.
+  const ownEndedPending = useRef(false)
+
+  // Another tab of this browser switched graph: it remembers its choice in
+  // localStorage, which fires `storage` here. Ask the server again, so the
+  // comparison below sees the switch now rather than when the answer goes stale.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      // `key` is null when the storage was cleared.
+      if (event.key !== null && event.key !== 'active_graph_id') return
+      if (event.newValue === getTabGraphId()) return
+      void queryClient.invalidateQueries({ queryKey: graphKeys.active() })
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [queryClient])
 
   // Keyed on the server's answer arriving, not on the local id: a switch made
   // in this tab updates both sides itself (see useSwitchGraph), and reacting
-  // to the local change would race the switch and undo it.
+  // to the local change would race the switch and undo it. The answer itself
+  // is in the key as well as its time: an answer landing in the same
+  // millisecond as the switch's own record of it has the same `dataUpdatedAt`.
+  // (Structural sharing keeps the object when the answer is unchanged.)
   useEffect(() => {
-    if (!isSuccess) return
+    // The tab's own choice just ended (its graph went, or the key changed).
+    if (wasOwnTabGraph.current && !ownTabGraph) ownEndedPending.current = true
+    wasOwnTabGraph.current = ownTabGraph
+    // The tab opened its graph for itself, because its key may not move the
+    // server's active graph (useSwitchGraph). Keep it, and say nothing: the
+    // server's graph differs by design, and every request this tab makes names
+    // its own graph (X-Graph-Id), so the server's active graph decides nothing
+    // here. That holds for a later switch outside this browser too, even to a
+    // graph this key may not read: it moves the graph of header-less clients,
+    // not this tab's, so it is neither followed nor announced. Opening a graph
+    // the server activates ends this, and so do the graph going and a new key.
+    if (isTabOwnChoice()) {
+      ownEndedPending.current = false
+      return
+    }
+    // This tab's graph, held in memory. Not localStorage: the tab that made a
+    // switch has already written it there, so comparing with it never saw an
+    // outside change, and this tab kept showing one graph while the server
+    // answered its requests from another.
+    const localId = getTabGraphId()
+    const lost = localId !== null && localId === lostGraphId
+    if (!isSuccess) {
+      // The server's active graph is hidden from this key: there is nothing
+      // to follow. A tab keeps a graph it can read; one whose graph is gone
+      // closes it, and the graph menu offers the key's own graphs.
+      if (activeOutsideScope && lost) {
+        openGraphInTab(queryClient, null)
+        useGlobalStore.getState().addError({
+          type: 'info',
+          message: 'The graph this tab had open is no longer available. Choose a graph from the graph menu to continue.',
+        })
+      }
+      return
+    }
+    const ownEnded = ownEndedPending.current
+    ownEndedPending.current = false
     const serverId = serverActive?.id ?? null
-    const localId = localStorage.getItem('active_graph_id')
     if (serverId === localId) return
     if (serverActive) queryClient.setQueryData(graphKeys.detail(serverActive.id), serverActive)
-    adoptActiveGraph(serverId)
+    openGraphInTab(queryClient, serverId)
     // Say so when this replaces a graph the user had open: silently showing
     // a different history invites edits to the wrong one.
     if (localId) {
+      const name = serverActive?.name ?? 'the active graph'
       useGlobalStore.getState().addError({
         type: 'info',
         // The active graph lives on the server, so a switch made in another
         // tab, the CLI or an agent changes it here too: say that, not only
         // that the graph changed.
-        message: serverActive
-          ? `Now showing ${serverActive.name ?? 'the active graph'}: the active graph was changed outside this browser (another tab, the CLI or an agent). The graph menu switches back.`
-          : 'The graph this browser last had open is no longer available. Choose a graph from the graph menu to continue.',
+        message: !serverActive
+          ? 'The graph this browser last had open is no longer available. Choose a graph from the graph menu to continue.'
+          : lost
+            ? `The graph this tab had open is no longer available. Now showing ${name}, the server's active graph.`
+            : ownEnded
+              ? `Now showing ${name}, the server's active graph. The graph menu switches back.`
+              : `Now showing ${name}: the active graph was changed outside this browser (another tab, the CLI or an agent). The graph menu switches back.`,
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dataUpdatedAt])
+  }, [dataUpdatedAt, serverActive, ownTabGraph, activeOutsideScope, lostGraphId])
 
   return {
-    /** True once the server has answered and no graph is active on either side. */
-    noActiveGraph: isSuccess && !serverActive?.id,
+    /**
+     * True once the server has answered and no graph is active on either side,
+     * or the server's is one this key may not read and the tab has none.
+     */
+    noActiveGraph: (isSuccess && !serverActive?.id && !ownTabGraph) || (activeOutsideScope && !tabGraphId),
     /** Set when the server refuses this browser; the view needs a key, not a graph. */
     accessProblem: error ? apiAccessProblem(error) : null,
   }
@@ -308,9 +423,7 @@ export function useInvalidateGraphData() {
   return useCallback((graphId: string) => {
     queryClient.invalidateQueries({ queryKey: graphKeys.detail(graphId) })
     queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
-    queryClient.invalidateQueries({ queryKey: ['events'] })
-    queryClient.invalidateQueries({ queryKey: ['arcs'] })
-    queryClient.invalidateQueries({ queryKey: ['causal'] })
+    refreshGraphContent(queryClient)
   }, [queryClient])
 }
 
@@ -335,12 +448,15 @@ export function useRollbackGraph() {
     onSuccess: (updatedGraph, { id }) => {
       queryClient.setQueryData(graphKeys.detail(id), updatedGraph)
       queryClient.invalidateQueries({ queryKey: graphKeys.versions(id) })
-      // Invalidate all data queries as the graph data has changed
-      queryClient.invalidateQueries({ queryKey: ['events'] })
-      queryClient.invalidateQueries({ queryKey: ['arcs'] })
-      queryClient.invalidateQueries({ queryKey: ['causal'] })
+      // The graph's contents changed, and so did the pressures inferred from them.
+      refreshGraphContent(queryClient)
     },
   })
+}
+
+/** The server refused to activate a graph because the key is limited to some graphs. */
+function activationNeedsAllGraphs(error: unknown): boolean {
+  return isRefusal(error, ACTIVATION_NEEDS_ALL_GRAPHS)
 }
 
 /**
@@ -350,29 +466,32 @@ export function useSwitchGraph(options?: { quiet?: boolean }) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: (id: string) => apiClient.graphs.switch(id, { quiet: options?.quiet }),
-    onSuccess: (_, id) => {
-      // The server's active graph is now `id`; record that, so the reconciler
-      // (useActiveGraphReconciler) does not read the old answer as a mismatch.
+    mutationFn: async (id: string) => {
+      try {
+        await apiClient.graphs.switch(id, { quiet: options?.quiet })
+      } catch (error) {
+        if (!activationNeedsAllGraphs(error)) throw error
+        // The key is limited to some graphs, so it may not move the server's
+        // active graph (that would redirect every other client). It may still
+        // read and write its own: open the graph in this tab alone, whose
+        // requests name it in X-Graph-Id. Not an error. The server's active
+        // graph stays as it was, and the reconciler keeps this tab's choice.
+        setTabGraphId(id, { ownChoice: true })
+        return
+      }
+      // The server's active graph is now `id`. In one synchronous step, with
+      // nothing in between: drop any answer to the active-graph query still in
+      // flight (asked before the switch, it names the old graph), record the
+      // new answer, and open the graph in this tab. Otherwise the reconciler
+      // (useActiveGraphReconciler) could see that old answer against the new
+      // tab graph and "follow" it back, with a false "changed outside this
+      // browser" notice.
+      void queryClient.cancelQueries({ queryKey: graphKeys.active() })
       queryClient.setQueryData(graphKeys.active(), queryClient.getQueryData(graphKeys.detail(id)) ?? { id })
-      // Clear selections and store caches to avoid ghost state across graphs
-      useGlobalStore.getState().clearSelection()
-      useGlobalStore.getState().setEvents([])
-      useGlobalStore.getState().setArcs([])
-      useGlobalStore.getState().setCausalRelationships([])
-
-      // Invalidate all data queries to refresh with new graph's data
-      queryClient.invalidateQueries({ queryKey: ['events'] })
-      queryClient.invalidateQueries({ queryKey: ['arcs'] })
-      queryClient.invalidateQueries({ queryKey: ['causal'] })
-      // The pressures are keyed under 'inference' (see `queryKeys` in
-      // `useAPI.ts`), so invalidating 'pressures' never matched them and the
-      // previous graph's pressures stayed on screen.
-      queryClient.invalidateQueries({ queryKey: ['inference'] })
-
-      // The exploration state belongs to the graph that was open: a pressure
-      // selected in the previous graph would otherwise still be selected.
-      usePressureStore.getState().resetForGraphSwitch()
+      setTabGraphId(id, { ownChoice: false })
+    },
+    onSuccess: (_, id) => {
+      openGraphInTab(queryClient, id)
     },
   })
 }

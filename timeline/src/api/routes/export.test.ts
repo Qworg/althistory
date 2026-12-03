@@ -813,6 +813,61 @@ describe('Export routes (request-level)', () => {
         .expect(200);
     });
 
+    it('keeps a job to the key that started it, even from a key that may read the graph (#75)', async () => {
+      // Fresh keys, so these requests do not spend the shared keys' rate limits.
+      const owner = await container.authService.createApiKey({
+        name: 'Export Routes Job Owner',
+        permissions: ['read:graphs', 'export'],
+      });
+      const bystander = await container.authService.createApiKey({
+        name: 'Export Routes Bystander',
+        permissions: ['read:graphs', 'export'],
+      });
+
+      const theirs = await container.jobService.createExportJob({
+        graphId: smallGraph.id,
+        scope: 'full',
+        requestedBy: owner.id,
+      });
+
+      // The bystander may read every graph, but did not start this job.
+      const list = await request(app).get('/api/export/jobs').set('X-API-Key', bystander.key).expect(200);
+      expect(list.body.data.map((entry: { id: string }) => entry.id)).not.toContain(theirs.jobId);
+      await request(app).get(`/api/export/jobs/${theirs.jobId}`).set('X-API-Key', bystander.key).expect(404);
+      await request(app).delete(`/api/export/jobs/${theirs.jobId}`).set('X-API-Key', bystander.key).expect(404);
+      await request(app).get(`/api/export/jobs/${theirs.jobId}/download`).set('X-API-Key', bystander.key).expect(404);
+      expect((await container.jobService.getJob(theirs.jobId))?.status).not.toBe('cancelled');
+
+      // Its owner sees it, and may cancel it.
+      await request(app).get(`/api/export/jobs/${theirs.jobId}`).set('X-API-Key', owner.key).expect(200);
+      await request(app).delete(`/api/export/jobs/${theirs.jobId}`).set('X-API-Key', owner.key).expect(200);
+    });
+
+    it('records the key that creates a job through the API as its owner', async () => {
+      const owner = await container.authService.createApiKey({
+        name: 'Export Routes API Job Owner',
+        permissions: ['read:graphs', 'export'],
+      });
+      const bystander = await container.authService.createApiKey({
+        name: 'Export Routes API Bystander',
+        permissions: ['read:graphs', 'export'],
+        allowedGraphs: [smallGraph.id],
+      });
+
+      const created = await request(app)
+        .post('/api/export/jobs')
+        .set('X-API-Key', owner.key)
+        .set('X-Graph-Id', smallGraph.id)
+        .send({ scope: 'full' })
+        .expect(202);
+      const jobId = created.body.data.jobId as string;
+
+      await request(app).get(`/api/export/jobs/${jobId}`).set('X-API-Key', owner.key).expect(200);
+      // The bystander may read smallGraph, but the job is not its own.
+      await request(app).get(`/api/export/jobs/${jobId}`).set('X-API-Key', bystander.key).expect(404);
+      await request(app).delete(`/api/export/jobs/${jobId}`).set('X-API-Key', bystander.key).expect(404);
+    });
+
     it('does not expose a non-export job through the export routes', async () => {
       // Import rows share the store; this router must not answer for them.
       const importJob = await container.jobRepository.create({

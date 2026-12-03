@@ -31,6 +31,20 @@ deployment that deliberately wants anonymous entity access (a test rig, a
 single-user box behind a firewall). A value that is not a boolean is a startup
 error rather than a guess.
 
+**A key that is sent is always checked.** Where keys are optional, a request
+with no key is served anonymously, but a request that presents one is held to
+it exactly as where keys are required: an unknown, revoked or expired key is a
+`401` (not a quiet fall-back to anonymous access), and a valid key gets only
+its own permissions and `allowedGraphs` (`403` otherwise) and is charged to its
+own rate limit. So a key narrowed for an agent or a script stays narrow on a
+development server too -- which guards against mistakes, not against its
+holder: where keys are optional, anyone who can reach the server can drop the
+key and be served anonymously. A keyless request that a page on another origin
+may have made through a browser is refused, though (`403`, code
+`UNTRUSTED_ORIGIN`): a state-changing one on any route, and any one on the
+entity routes. See [CORS](#authenticating) below for which origins count as
+trusted.
+
 The exception covers **only the five entity groups**. Every other authenticated
 group -- `/api/graphs`, `/api/keys`, `/api/export`, `/api/import`, `/api/batch`,
 `/api/ingest`, `/api/stream` -- requires a key in every mode. So a local
@@ -43,6 +57,41 @@ in — the entity operations carry `security` when a key is required and an empt
 `security` when it is not — so `GET /api/openapi.json` is how you check a
 deployment rather than assuming.
 
+**From a browser on another origin**, the server answers CORS only for the
+origins `CORS_ORIGIN` lists (comma-separated, or `*` for any). Unset, it sends
+no CORS headers at all -- except in development, where the Vite dev server
+(`http://localhost:5173`) is allowed -- so a page on another site cannot read
+its answers. The bundled UI does not need CORS: it is served from the API's
+own origin, or reaches it through the Vite proxy at `/api`. An allowed origin
+may send `X-API-Key`, `Authorization`, `X-Graph-Id`, `Idempotency-Key` and
+the other headers the routes read. Credentials (cookies) are never allowed;
+keys travel in headers.
+
+CORS hides answers; it does not stop a page sending a "simple" request (a POST
+with no body, `mode: 'no-cors'`). So a request **without a key the server
+accepts** is refused (`403`, code `UNTRUSTED_ORIGIN`) when a browser says it
+came from elsewhere: `Sec-Fetch-Site` `cross-site` or `same-site` (another port
+on the same host), or -- for a browser that does not send `Sec-Fetch-Site`, as
+on a plain-http LAN or tailnet address -- a state-changing request whose
+`Origin` is not the request's own host. Clients that send no `Origin` (curl,
+the CLI, agents) are not affected. `LOCAL_DEV_AUTH_BYPASS` does not stand the
+admin key in for such a request either. What that means in practice:
+
+- **An origin `CORS_ORIGIN` lists is trusted**, and so is every page on it.
+  `CORS_ORIGIN=*` trusts every page on every site, which turns this check off
+  for keyless requests; do not set it where keys are optional. `null` (the
+  origin of sandboxed frames and `file:` pages, which any page can produce) is
+  never trusted, even when listed. In development, any page on the Vite dev
+  server's origin (`http://localhost:5173`) is trusted.
+- **The host comparison is exact**, port included (only case and the scheme's
+  default port are ignored): `Origin` must name `Host` or one of the hosts in
+  `X-Forwarded-Host`. The Vite dev proxy sends
+  `X-Forwarded-Host`, and Caddy (the compose web image) keeps `Host`. A proxy
+  that rewrites `Host` -- nginx with `proxy_set_header Host $host` drops the
+  port -- must also send `X-Forwarded-Host` with the host the browser used.
+- **Not covered:** DNS rebinding (a hostile name that resolves to this
+  machine).
+
 Where a key is required, send it either way:
 
 ```http
@@ -51,6 +100,11 @@ X-API-Key: ak_live_...
 ```http
 Authorization: Bearer ak_live_...
 ```
+
+The scheme is read without regard to case (`bearer`, `ApiKey` and `Token` work
+too). `Basic`, `Digest`, `Negotiate` and `NTLM` carry no key and count as none,
+as does a scheme with nothing after it (`Bearer` alone); any other
+`Authorization` value counts as a key, and is refused if it is not one.
 
 Keys are created by an `admin` key:
 
@@ -63,6 +117,32 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
+The fields are checked before anything is stored, on create and on
+`PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
+non-empty list of the permissions below; `allowedGraphs` is `"*"` (the
+default) or a non-empty list of graph ids, matched exactly; each `rateLimit`
+field (`requestsPerMinute`, `requestsPerHour`, `requestsPerDay`,
+`batchSizeLimit`, `concurrentStreams`) is a positive integer; `isActive` (on
+update) is `true` or `false`.
+
+Earlier versions did not check these, so a stored key may hold other values.
+The server reads a stored key with the meaning it had then, never more
+loosely; the checks above apply when a key is created or changed. So `isActive`
+`0` or `""` is inactive; an `expiresAt` in epoch milliseconds expires when it
+did, and one that is not a date never expires; a request limit of `0`, `null`,
+`""` or below is kept and still refuses every request, and `".5"` or `"1e1"`
+lets through what it did (1, 10). A limit that is not a number at all, which
+used to limit nothing, takes the default. A string `allowedGraphs` is that one
+graph, where it used to match graph ids by substring. A key that would not have
+loaded then -- no name, permissions that are not a list of real ones, an empty
+`allowedGraphs` list -- still does not: it is not listed, authenticates nothing
+and counts for nothing, and is kept in the file value for value (the file is
+rewritten as JSON, so an integer beyond 2^53 does not survive exactly). The
+server logs its id and why at start; `DELETE /api/keys/:id` removes it. One with
+no id is logged by its position in the file, to be removed by hand. Fields and limits this
+version does not know (a newer version's) are kept in the file, until an update
+sets `rateLimit`.
+
 `GET /api/keys/me` returns what the current key is and may do.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent.
 
@@ -70,8 +150,8 @@ stored; there is no way to read it again.
 
 The SPA sends a key when it has one. It reads `localStorage` (`api_key` or
 `auth_token`) and otherwise `VITE_API_KEY`, which Vite bakes into the bundle at
-build time (`frontend/src/services/api.ts`). There is no key-entry screen, so a
-deployment that requires a key has to supply it one of those two ways:
+build time (`frontend/src/services/api.ts`). A deployment that requires a key
+can supply it one of these ways:
 
 - **Bake it in at build time.** Set `VITE_API_KEY` for the web build; the
   compose stack passes it as a build argument (`VITE_API_KEY=... docker compose
@@ -86,17 +166,16 @@ deployment that requires a key has to supply it one of those two ways:
   on the next request. `./start-local.sh` uses the other half of the same
   mechanism: it writes `VITE_API_KEY` into `frontend/.env.local`, which Vite
   bakes into the dev bundle.
-
-With neither, the UI talks to the API without a key: every entity request
-answers `401`, the client's response interceptor drops any stored key and logs
-the failure, and the views show their usual error/empty state. Nothing prompts
-for a key, because there is no login flow.
+- **Paste it when asked.** When the graph list is refused (`401` with no key or
+  a rejected one, `403` for a key without `read:graphs`) the app shows a
+  key-entry panel in place of the view (`ApiKeyRequired`); the key is stored in
+  `localStorage` as above.
 
 ## Permissions
 
 | Permission | Grants |
 | --- | --- |
-| `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, the temporal views, and the inference analyses. |
+| `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, `GET /api/causal/relationships/:eventId`, the temporal views, and the inference analyses. |
 | `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), and run `POST /api/inference/simulate`, which persists the events it infers. |
 | `read:arcs` | Read arcs: `GET /api/arcs*`, and the temporal views. |
 | `write:arcs` | Create, update and delete arcs. |
@@ -113,7 +192,8 @@ A route that reads two kinds of entity asks for both permissions: the temporal
 timeline, overlap, gap, density, constraint and `validate-event` routes need
 `read:events` **and** `read:arcs`; `GET /api/causal/chain/:eventId` needs
 `read:relationships` **and** `read:events` (it answers the starting event as
-well as the links); `POST /api/causal/validate` needs `read:events` **and**
+well as the links), and so does `GET /api/causal/relationships/:eventId` (it
+answers the event); `POST /api/causal/validate` needs `read:events` **and**
 `read:relationships`; `GET /api/arcs/:id/events` needs `read:arcs` **and**
 `read:events`, because it answers events. `authorize` requires all of the
 permissions a route lists, so one read permission never stands in for another.
@@ -143,6 +223,29 @@ id in a body or a query string is not read as the scope; when a body carries
 one it must match the header or the request is rejected. With no header the
 request uses the *active* graph; if there is no active graph the request fails
 rather than silently operating on the wrong one.
+
+The active graph is one per server, shared by every client, so changing it
+(`POST /api/graphs/:id/activate`) needs `write:graphs` **and** a key that may
+access every graph (`allowedGraphs: "*"`) or `admin`. A key limited to some
+graphs gets `403` (code `ACTIVATION_NEEDS_ALL_GRAPHS`) even for one of its
+own: it would redirect every other client's header-less requests. Send
+`X-Graph-Id` instead.
+
+Reading the active graph (`GET /api/graphs/active`, or `POST /api/graphs/copy`
+without a source) with a key limited to some graphs, when the active graph is
+not one of them, answers `403` with code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`, and
+does not name the graph. The key is not at fault: list the graphs it may access
+(`GET /api/graphs`) and send `X-Graph-Id` for one. A `403` without a code here
+means the key lacks `read:graphs`.
+
+Other writes can still move the active graph as a side effect, for a key
+limited to some graphs as for any other with `write:graphs`: deleting the
+active graph (one of its own) makes the first other active graph the active one
+(the key cannot choose which), and creating a graph when none is active makes
+the new one active. Archiving the active graph does not move it: it stays the
+active graph, and requests without `X-Graph-Id` go on reading and writing it.
+Clients that must not depend on the active graph should always send
+`X-Graph-Id`.
 
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
@@ -407,7 +510,7 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
-| `429` | Rate limited. Honour `Retry-After`. |
+| `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
 
 ### A `408` means nothing was saved
@@ -440,6 +543,12 @@ Every key carries its own limits:
 | Batch size | 1 000 entities |
 | Concurrent streams | 5 |
 
+The batch size is the most items one `POST /api/batch/events`, `/arcs` or
+`/relationships` may carry, and the most operations one
+`POST /api/batch/transaction` may hold; a larger request is a `400` and writes
+nothing. A key's own `batchSizeLimit` may be lower than the server's 1 000,
+never higher.
+
 Responses carry the state:
 
 ```http
@@ -453,6 +562,22 @@ A window that has already reset reads as unused; the reset timestamps are
 per-window, so the minute and the hour can be in different states.
 
 Limits are per key, not per endpoint, and reads and writes count the same.
+
+**Failed key attempts are limited per address.** A client address that sends
+20 keys the server rejects within a minute gets `429` with `Retry-After` for
+any further key it has not used successfully recently, until the minute is
+up; a request with no key is not an attempt. An attempt counts when the server
+has rejected the key, so a burst of good keys (the first requests after a
+restart, say) is never turned away; a few checks per address run at once and
+the rest wait their turn. IPv6 addresses are counted by their `/64`. Every
+client behind one address shares its count: a NAT, and any proxy the server
+does not trust -- set `TRUST_PROXY` behind a reverse proxy, or every client
+shares the proxy's address. (The Vite dev proxy is one: through it, every
+browser on the dev server is the one loopback address.) A key the server
+verified in the last few minutes is recognised without the slow hash check, and
+is not held back by its address's count (revoking, deleting or changing it
+still takes effect at once); a key's `lastUsedAt` is saved at most once a
+minute.
 
 **The app's own key is exempt.** The key configured as `ADMIN_API_KEY` (the one
 `start-local.sh` puts in the browser bundle) is not rate limited on any route,
@@ -498,6 +623,14 @@ a tight loop will be turned away before a large export finishes.
 
 Cancel a job you no longer want; an abandoned job keeps working and keeps its
 file.
+
+An export job belongs to the key that started it: no other key can list,
+read, download, cancel or delete it (`404`, as for a job that does not exist),
+even one that may read the same graph, and not an `admin` key either -- the
+same rule as import and generation jobs. A job that records no owner (one
+started in-process rather than through the API, or before jobs recorded one)
+is visible to every key that may read its graph, unless it embeds referenced
+entities, in which case only an `admin` key sees it.
 
 A graph copy is always a job:
 

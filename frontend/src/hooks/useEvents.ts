@@ -11,6 +11,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { EventFilters } from '@/types'
+import { queryKeys } from './useAPI'
+import { useActiveGraphId } from './useGraphs'
 
 /**
  * How many events a view asks for: the API's maximum. Without an explicit
@@ -19,17 +21,23 @@ import { EventFilters } from '@/types'
  */
 export const VIEW_EVENT_LIMIT = 1000
 
+/**
+ * The open graph's events. The key is `useAPI`'s (with the graph in it), so
+ * every view asking for the same events shares one cache entry and one request.
+ */
 export function useEvents(filters?: EventFilters) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: ['events', filters],
-    queryFn: () => apiClient.events.getAll(filters),
+    queryKey: queryKeys.events.list(graphId, filters),
+    queryFn: () => apiClient.events.getAll(filters, { graphId }),
   })
 }
 
 export function useEvent(id: string) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: ['events', id],
-    queryFn: () => apiClient.events.getById(id),
+    queryKey: queryKeys.events.detail(graphId, id),
+    queryFn: () => apiClient.events.getById(id, { graphId }),
     enabled: !!id,
   })
 }

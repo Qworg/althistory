@@ -69,7 +69,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.events.getById('1')
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/events/1')
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/events/1', {})
       expect(result).toEqual(mockEvent)
     })
 
@@ -158,6 +158,51 @@ describe('APIClient', () => {
     })
   })
 
+  describe('the span of a graph\'s events', () => {
+    const at = (id: string, timestamp: string) => ({ id, description: id, actor: 'a', target: 'b', timestamp, created_at: timestamp, updated_at: timestamp })
+
+    it('reads the first and the last event, oldest first, and the whole count, in two one-item pages', async () => {
+      const events = Array.from({ length: 2500 }, (_, i) => at(`e${i}`, `${1000 + i}-01-01T00:00:00.000Z`))
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { limit: number; offset: number } }) => {
+        const { limit, offset } = config.params
+        return { data: { success: true, data: events.slice(offset, offset + limit), pagination: { limit, offset, total: events.length, hasMore: offset + limit < events.length } } }
+      })
+
+      const span = await apiClient.events.getSpan({ graphId: 'g1' })
+
+      expect(span.total).toBe(2500)
+      expect(span.first?.id).toBe('e0')
+      expect(span.last?.id).toBe('e2499')
+      expect(mockAxiosInstance.get).toHaveBeenNthCalledWith(1, '/events', { params: { limit: 1, offset: 0 }, headers: { 'X-Graph-Id': 'g1' } })
+      expect(mockAxiosInstance.get).toHaveBeenNthCalledWith(2, '/events', { params: { limit: 1, offset: 2499 }, headers: { 'X-Graph-Id': 'g1' } })
+    })
+
+    it('asks again when events were deleted between its two requests', async () => {
+      const answers = [
+        { data: [at('e0', '1000-01-01T00:00:00.000Z')], pagination: { total: 3 } },
+        { data: [], pagination: { total: 2 } },
+        { data: [at('e0', '1000-01-01T00:00:00.000Z')], pagination: { total: 2 } },
+        { data: [at('e1', '1001-01-01T00:00:00.000Z')], pagination: { total: 2 } },
+      ]
+      mockAxiosInstance.get.mockImplementation(async () => ({ data: { success: true, ...answers.shift()! } }))
+      const span = await apiClient.events.getSpan()
+      expect([span.first?.id, span.last?.id, span.total]).toEqual(['e0', 'e1', 2])
+    })
+
+    it('says it could not read the span, rather than give a wrong one, when the events keep changing', async () => {
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { offset: number } }) => ({
+        data: { success: true, data: config.params.offset === 0 ? [at('e0', '1000-01-01T00:00:00.000Z')] : [], pagination: { total: 3 } },
+      }))
+      await expect(apiClient.events.getSpan()).rejects.toMatchObject({ code: 'INCONSISTENT_SPAN' })
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(4)
+    })
+
+    it('is empty for a graph without events', async () => {
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: [], pagination: { total: 0, hasMore: false } } })
+      expect(await apiClient.events.getSpan()).toEqual({ first: null, last: null, total: 0 })
+    })
+  })
+
   describe('Arc Operations', () => {
     const mockArc: Arc = {
       id: '1',
@@ -177,8 +222,51 @@ describe('APIClient', () => {
 
       const result = await apiClient.arcs.getAll()
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs', { params: undefined })
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs', { params: { limit: 1000, offset: 0 } })
       expect(result).toEqual(mockArcs)
+    })
+
+    it('pages through every arc instead of stopping at the first page (#94)', async () => {
+      const arcs = Array.from({ length: 1001 }, (_, i) => ({ ...mockArc, id: `a${i}` }))
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { limit: number; offset: number } }) => {
+        const { limit, offset } = config.params
+        return { data: { success: true, data: arcs.slice(offset, offset + limit), pagination: { limit, offset, total: arcs.length, hasMore: offset + limit < arcs.length } } }
+      })
+
+      const result = await apiClient.arcs.getAll(undefined, { graphId: 'g1' })
+
+      expect(result).toHaveLength(1001)
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2)
+      expect(mockAxiosInstance.get).toHaveBeenLastCalledWith('/arcs', { params: { limit: 1000, offset: 1000 }, headers: { 'X-Graph-Id': 'g1' } })
+    })
+
+    it('fails, rather than return part of the list, when a server ignores the offset (#94)', async () => {
+      const page = Array.from({ length: 1000 }, (_, i) => ({ ...mockArc, id: `a${i}` }))
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: page, pagination: { total: 5000, hasMore: true } } })
+      await expect(apiClient.arcs.getAll()).rejects.toMatchObject({ code: 'INCOMPLETE_LIST' })
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops at a short page even if the server says there is more', async () => {
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: [mockArc], pagination: { total: 5000, hasMore: true } } })
+      expect(await apiClient.arcs.getAll()).toHaveLength(1)
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1)
+    })
+
+    it('lists every graph, page by page, unless a page is asked for (#94)', async () => {
+      const graphs = Array.from({ length: 1050 }, (_, i) => ({ id: `g${i}` }))
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { limit: number; offset: number } }) => {
+        const { limit, offset } = config.params
+        return { data: { success: true, data: graphs.slice(offset, offset + limit), pagination: { limit, offset, total: graphs.length, hasMore: offset + limit < graphs.length } } }
+      })
+
+      const all = await apiClient.graphs.getAll()
+      expect(all.graphs).toHaveLength(1050)
+      expect(all.total).toBe(1050)
+
+      const page = await apiClient.graphs.getAll({ limit: 10, offset: 20 })
+      expect(page.graphs.map((graph) => graph.id)).toEqual(graphs.slice(20, 30).map((graph) => graph.id))
+      expect(page.total).toBe(1050)
     })
 
     it('should fetch arc by id', async () => {
@@ -186,7 +274,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.arcs.getById('1')
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/1')
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/1', {})
       expect(result).toEqual(mockArc)
     })
 
@@ -212,7 +300,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.arcs.getHierarchy()
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/hierarchy')
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/hierarchy', {})
       expect(result).toEqual(mockHierarchy)
     })
   })
@@ -403,6 +491,21 @@ describe('APIClient', () => {
       await apiClient.graph.copyByFilter({ actors: ['A'], targets: [], event_types: [] }, 'Test Copy')
 
       expect(mockAxiosInstance.post).toHaveBeenCalledWith('/graphs/copy', expect.objectContaining({ copyType: 'filtered' }))
+    })
+
+    // The copy dialog describes the graph this tab shows; the copy is made
+    // from that graph, not from whichever the server has active.
+    it('names the tab\'s graph as the source of every kind of copy', async () => {
+      const { setTabGraphId } = await import('@/services/activeGraph')
+      setTabGraphId('graph-shown')
+      mockAxiosInstance.post.mockResolvedValue({ data: { success: true, data: mockCopyResult } })
+
+      await apiClient.graph.copyFull('A')
+      await apiClient.graph.copyByTimeRange({ start: new Date('2024-01-01'), end: new Date('2024-01-02') }, 'B')
+      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [], event_types: [] }, 'C')
+
+      const bodies = mockAxiosInstance.post.mock.calls.map(([, body]) => body as { sourceGraphId?: string })
+      expect(bodies.map((body) => body.sourceGraphId)).toEqual(['graph-shown', 'graph-shown', 'graph-shown'])
     })
 
     it('should get copy status', async () => {

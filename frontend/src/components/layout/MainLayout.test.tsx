@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { renderWithProviders } from '../../test/utils'
 import { MainLayout } from './MainLayout'
 import { useGlobalStore } from '@/stores/globalStore'
+import { setTabGraphId } from '@/services/activeGraph'
 
 // Mock window.innerWidth for responsive tests
 const mockInnerWidth = (width: number) => {
@@ -454,8 +455,9 @@ describe('MainLayout', () => {
       expect(within(screen.getByRole('main')).getByRole('alert')).toBeInTheDocument()
 
       broken = false
+      // How a graph is opened in this tab (useSwitchGraph does this).
       act(() => {
-        window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: 'another-graph' } }))
+        setTabGraphId('another-graph')
       })
       expect(await screen.findByText('The other graph')).toBeInTheDocument()
       localStorage.removeItem('active_graph_id')

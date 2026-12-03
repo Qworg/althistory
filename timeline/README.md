@@ -410,7 +410,7 @@ npm run format
 | `QUERY_TIMEOUT_MS` | `30000` | Database query timeout |
 | `MAX_QUERY_RESULTS` | `10000` | Maximum query result size |
 | `CACHE_EXPIRATION_MS` | `300000` | Cache expiration time |
-| `CORS_ORIGIN` | `*` | CORS allowed origins |
+| `CORS_ORIGIN` | _(none)_ | Browser origins allowed to call the API cross-origin, comma-separated, or `*`. Unset: no CORS headers (in development, `http://localhost:5173` only) |
 
 ## 📚 API Documentation
 

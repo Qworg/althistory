@@ -384,6 +384,18 @@ function batchHandler(handler: (req: AuthenticatedRequest, res: Response) => Pro
 }
 
 /**
+ * The most items one batch may carry for this request's key: its own
+ * `rateLimit.batchSizeLimit`, never more than the server's `MAX_BATCH_SIZE`.
+ * The key's limit was stored and documented but not applied (#75).
+ */
+function batchSizeLimitOf(req: AuthenticatedRequest): number {
+  const keyLimit = req.apiKey?.rateLimit?.batchSizeLimit;
+  return typeof keyLimit === 'number' && Number.isInteger(keyLimit) && keyLimit > 0
+    ? Math.min(MAX_BATCH_SIZE, keyLimit)
+    : MAX_BATCH_SIZE;
+}
+
+/**
  * Standard error response format for batch operations
  */
 interface BatchErrorResponse {
@@ -436,7 +448,7 @@ batchRoutes.post(
     const request = req.body as BatchEventRequest;
 
     // Validate request
-    const validationError = validateBatchRequest(request, 'events');
+    const validationError = validateBatchRequest(request, 'events', batchSizeLimitOf(req));
     if (validationError) {
       return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
     }
@@ -538,7 +550,7 @@ batchRoutes.post(
     const request = req.body as BatchArcRequest;
 
     // Validate request
-    const validationError = validateBatchRequest(request, 'arcs');
+    const validationError = validateBatchRequest(request, 'arcs', batchSizeLimitOf(req));
     if (validationError) {
       return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
     }
@@ -675,7 +687,7 @@ batchRoutes.post(
     const request = req.body as BatchRelationshipRequest;
 
     // Validate request
-    const validationError = validateBatchRequest(request, 'relationships');
+    const validationError = validateBatchRequest(request, 'relationships', batchSizeLimitOf(req));
     if (validationError) {
       return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
     }
@@ -885,10 +897,11 @@ batchRoutes.post(
       return res.status(400).json(createBatchError('VALIDATION_ERROR', 'operations array is required'));
     }
 
-    if (request.operations.length > MAX_BATCH_SIZE) {
+    const maxOperations = batchSizeLimitOf(req);
+    if (request.operations.length > maxOperations) {
       return res.status(400).json(createBatchError(
         'VALIDATION_ERROR',
-        `Maximum ${MAX_BATCH_SIZE} operations per transaction`
+        `Maximum ${maxOperations} operations per transaction`
       ));
     }
 
@@ -1212,7 +1225,8 @@ batchRoutes.post(
 
 function validateBatchRequest(
   request: BatchEventRequest | BatchArcRequest | BatchRelationshipRequest,
-  type: 'events' | 'arcs' | 'relationships'
+  type: 'events' | 'arcs' | 'relationships',
+  maxItems: number
 ): string | null {
   if (!request.graphId) {
     return 'graphId is required';
@@ -1227,8 +1241,8 @@ function validateBatchRequest(
     return `${type} array cannot be empty`;
   }
 
-  if (items.length > MAX_BATCH_SIZE) {
-    return `Maximum ${MAX_BATCH_SIZE} ${type} per batch`;
+  if (items.length > maxItems) {
+    return `Maximum ${maxItems} ${type} per batch`;
   }
 
   return null;

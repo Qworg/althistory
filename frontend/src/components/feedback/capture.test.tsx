@@ -10,6 +10,7 @@ import { useFeedbackStore } from './feedbackStore'
 import { useFeedbackShortcut } from './useFeedbackShortcut'
 import { clearDiagnostics, recordApiFailure } from './diagnostics'
 import { useGlobalStore } from '@/stores/globalStore'
+import { setTabGraphId } from '@/services/activeGraph'
 
 // A capture left running by one test would hold up the next (captures run one
 // at a time): closing cancels it, as Escape does in the app.
@@ -48,6 +49,13 @@ describe('captureContext', () => {
     expect(context.state.selectedTotal).toEqual({ events: 30, arcs: 0 })
     expect(context.graph.name).toBe('The Engine Age')
     useGlobalStore.setState({ selectedEvents: [] })
+  })
+
+  it('names the graph this tab shows, not the one another tab opened last', () => {
+    setTabGraphId('graph_mine')
+    // Another tab switches: it writes the remembered graph, which this tab shares.
+    localStorage.setItem('active_graph_id', 'graph_other_tab')
+    expect(captureContext().graph.id).toBe('graph_mine')
   })
 
   it('carries the recent failures and never a stored key', () => {
