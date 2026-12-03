@@ -27,7 +27,7 @@ backend and no external network are required. The stub is stateful, so a write
 followed by a refetch observes the write.
 
 - `GET /api/events` (list), `POST /api/events` (create),
-  `GET|PUT|DELETE /api/events/:id`, `GET /api/events/search`
+  `GET|PUT|DELETE /api/events/:id`
 - `GET /api/arcs`, `POST /api/arcs`, `PUT|DELETE /api/arcs/:id`
 - `GET /api/graphs` (the header's graph selector fetches this on every page),
   `GET /api/graphs/active` (the app reconciles its active graph with the
