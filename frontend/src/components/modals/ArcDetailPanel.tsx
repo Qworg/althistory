@@ -19,6 +19,13 @@ export interface ArcDetailPanelProps {
   containedEvents?: Event[]
   childArcs?: Arc[]
   parentArc?: Arc | null
+  /**
+   * Why the arc cannot take a changed time range, or null. When given it is
+   * the panel's only containment rule, so the panel refuses exactly what a
+   * drag on the timeline refuses; without it the panel checks
+   * `containedEvents` itself.
+   */
+  validateTimeRange?: (bounds: { start: Date; end: Date }) => string | null
   className?: string
 }
 
@@ -32,10 +39,14 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   containedEvents = [],
   childArcs = [],
   parentArc = null,
+  validateTimeRange,
   className = ''
 }) => {
   const isCreateMode = !arc
   const [formData, setFormData] = useState<UpdateArcRequest>({})
+  // The form as it was filled from the arc: a save sends only what differs
+  // from it, so it cannot write stale values over a change made meanwhile.
+  const initialForm = useRef<UpdateArcRequest>({})
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   // The dates' fields: a UTC picker, or the world's notation (see useDateFieldText).
@@ -60,19 +71,29 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     const start_time = rewrite(dateTexts.current.start, 'start', switched.from)
     const end_time = rewrite(dateTexts.current.end, 'end', switched.from)
     dateTexts.current = { start: start_time, end: end_time }
+    // The first-filled dates are rewritten the same way, so an untouched date
+    // still reads as unchanged.
+    const initial = initialForm.current
+    initialForm.current = {
+      ...initial,
+      start_time: rewrite(initial.start_time || '', 'start', switched.from),
+      end_time: rewrite(initial.end_time || '', 'end', switched.from),
+    }
     setFormData((current) => ({ ...current, start_time, end_time }))
   }, [takeSwitch, rewrite])
 
   // Update form data when arc changes or reset for create mode
   useEffect(() => {
     if (arc) {
-      setFormData({
+      const filled: UpdateArcRequest = {
         name: arc.name,
         description: arc.description,
         start_time: toField(arc.start_time, 'start'),
         end_time: toField(arc.end_time, 'end'),
         parent_arc_id: arc.parent_arc_id
-      })
+      }
+      initialForm.current = filled
+      setFormData(filled)
     } else {
       // Reset form for create mode
       setFormData({
@@ -107,6 +128,13 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
   }
 
+  // Which dates were changed in the form. An unchanged one keeps the arc's own
+  // time (the field's text can be coarser than it): it is judged as stored, and not sent.
+  const datesChanged = () => ({
+    start: isCreateMode || formData.start_time !== initialForm.current.start_time,
+    end: isCreateMode || formData.end_time !== initialForm.current.end_time,
+  })
+
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {}
 
@@ -133,22 +161,27 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       if (read && !read.ok) newErrors[`${edge}_time`] = read.error
     }
 
-    if (formData.start_time && formData.end_time) {
-      const startTime = toInstant(toIso(formData.start_time, 'start'))
-      const endTime = toInstant(toIso(formData.end_time, 'end'))
-      
+    const changed = datesChanged()
+    const readable = !newErrors.start_time && !newErrors.end_time
+    if (formData.start_time && formData.end_time && readable) {
+      const startTime = changed.start || !arc ? toInstant(toIso(formData.start_time, 'start')) : toInstant(arc.start_time)
+      const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant(arc.end_time)
+
       if (compareInstants(startTime, endTime) >= 0) {
         newErrors.end_time = 'End time must be after start time'
-      }
+      } else if (validateTimeRange) {
+        const reason = validateTimeRange({ start: startTime, end: endTime })
+        if (reason) newErrors.time_range = `This range cannot be saved: ${reason}.`
+      } else {
+        // Check if any contained events would be outside the new time range
+        const eventsOutsideRange = containedEvents.filter(event => {
+          const eventTime = toInstant(event.timestamp)
+          return compareInstants(eventTime, startTime) < 0 || compareInstants(eventTime, endTime) > 0
+        })
 
-      // Check if any contained events would be outside the new time range
-      const eventsOutsideRange = containedEvents.filter(event => {
-        const eventTime = toInstant(event.timestamp)
-        return compareInstants(eventTime, startTime) < 0 || compareInstants(eventTime, endTime) > 0
-      })
-
-      if (eventsOutsideRange.length > 0) {
-        newErrors.time_range = `${eventsOutsideRange.length} contained events would be outside the new time range`
+        if (eventsOutsideRange.length > 0) {
+          newErrors.time_range = `${eventsOutsideRange.length} contained events would be outside the new time range`
+        }
       }
     }
 
@@ -179,11 +212,17 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         }
         await onCreate(createData)
       } else {
-        await onSave({
-          ...formData,
-          start_time,
-          end_time
-        })
+        // Only what was changed: the rest may have moved on since the panel
+        // opened (a drag, another writer), and sending it would undo that.
+        const initial = initialForm.current
+        const changed = datesChanged()
+        const updates: UpdateArcRequest = {}
+        if (formData.name !== initial.name) updates.name = formData.name
+        if (formData.description !== initial.description) updates.description = formData.description
+        if (changed.start) updates.start_time = start_time
+        if (changed.end) updates.end_time = end_time
+        if (formData.parent_arc_id !== initial.parent_arc_id) updates.parent_arc_id = formData.parent_arc_id
+        if (Object.keys(updates).length > 0) await onSave(updates)
       }
       onClose()
     } catch {
