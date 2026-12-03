@@ -36,7 +36,7 @@ export function DateField({ value, onChange, kind, edge = 'start', className, on
     return (
       <>
         <input
-          // Fine enough for the seconds or milliseconds the value holds, or the picker calls it invalid.
+          // Fine enough for the seconds or milliseconds the value holds: keeps them editable, and valid where a browser enforces the step.
           step={kind === 'datetime' ? nativeStep(value) : undefined}
           {...rest}
           type={kind === 'date' ? 'date' : 'datetime-local'}

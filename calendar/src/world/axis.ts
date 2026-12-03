@@ -195,8 +195,12 @@ function ticksOf(calendar: CompiledCalendar, unit: Unit, step: number, lo: AxisT
         const toMs = axisDay === to.axisDay ? to.msInDay : calendar.dayMs - 1
         for (let second = firstSecond; second <= lastSecond; second++) {
           const start = secondStart(calendar, second)
-          const end = Math.min(secondStart(calendar, second + 1) - 1, toMs)
+          const length = secondStart(calendar, second + 1) - start
+          const end = Math.min(start + length - 1, toMs)
           for (let ms = Math.max(0, Math.ceil((fromMs - start) / step) * step); start + ms <= end; ms += step) {
+            // Not one closer than a step to the next second's start, where it would crowd that tick
+            // (in a 1,250 ms second stepped by 500: 0 and 500, not 1,000).
+            if (ms > 0 && ms + step > length) break
             if (!push(joinPosition(calendar, axisDay, start + ms))) return null
           }
         }
@@ -288,27 +292,52 @@ function labelled(calendar: CompiledCalendar, unit: Unit, ticks: AxisTime[]): st
   let labels = dates.map((date) => formatWorldFields(calendar, date, precision))
   // A time to the unit: the notation's for hours and minutes; with the
   // seconds for seconds; and for milliseconds, those into the second after
-  // it: as a decimal fraction where a second is 1,000 ms ("14:30:05.250"),
-  // and otherwise as milliseconds said so ("14:30:05 +250 ms", the second's
-  // start "14:30:05"), since ".250" of a 1,250 ms second is not a quarter of it.
+  // it: as a decimal fraction where a second is 1,000 ms ("14:30:05.250").
+  // Where it is not, ".250" of a 1,250 ms second would read as a quarter of
+  // it, so the milliseconds are said: the second's start by its time
+  // ("14:30:05"), the ticks after it in the same second by the milliseconds
+  // alone ("+250ms", short enough for the room a tick has), and a first tick
+  // that falls inside its second by both ("14:30:05+250ms").
   const earthSecond = secondMs(calendar) === 1000
-  const timeOf = (date: WorldDate, position: AxisTime) => {
+  const secondOf = (position: AxisTime) => {
+    const { axisDay, msInDay } = splitPosition(calendar, position)
+    const index = secondIndexAt(calendar, msInDay)
+    return { key: `${axisDay}:${index}`, intoSecond: msInDay - secondStart(calendar, index) }
+  }
+  const timeOf = (date: WorldDate, position: AxisTime, previous?: AxisTime) => {
     if (unit !== 'second' && unit !== 'millisecond') return formatWorldTime(calendar, date)
     const time = formatWorldTime(calendar, date, true)
     if (unit === 'second') return time
-    const { msInDay } = splitPosition(calendar, position)
-    const intoSecond = msInDay - secondStart(calendar, secondIndexAt(calendar, msInDay))
+    const { key, intoSecond } = secondOf(position)
     if (earthSecond) return `${time}.${String(intoSecond).padStart(3, '0')}`
-    return intoSecond === 0 ? time : `${time} +${intoSecond} ms`
+    if (intoSecond === 0) return time
+    return previous !== undefined && secondOf(previous).key === key ? `+${intoSecond}ms` : `${time}+${intoSecond}ms`
   }
   if (unit !== 'year' && unit !== 'month' && unit !== 'day') {
     // As a d3 axis reads: a day's first moment by its date, the rest by their time.
-    labels = dates.map((date, index) => (splitPosition(calendar, ticks[index]!).msInDay === 0 ? labels[index]! : timeOf(date, ticks[index]!)))
+    labels = dates.map((date, index) => (splitPosition(calendar, ticks[index]!).msInDay === 0 ? labels[index]! : timeOf(date, ticks[index]!, ticks[index - 1])))
   }
-  if (new Set(labels).size !== labels.length) {
+  if (!worldLabelsDistinct(labels)) {
     labels = dates.map((date, index) => `${formatWorldFields(calendar, date, 'day')}, ${timeOf(date, ticks[index]!)}`)
   }
   return labels
+}
+
+/**
+ * Whether world tick labels tell their ticks apart: every label differs,
+ * except that a time into a second ("+250ms") belongs to the labelled tick
+ * before it, and may repeat in another second.
+ */
+export function worldLabelsDistinct(labels: readonly string[]): boolean {
+  const seen = new Set<string>()
+  let owner = ''
+  for (const label of labels) {
+    if (!label.startsWith('+')) owner = label
+    const key = label.startsWith('+') ? `${owner} ${label}` : label
+    if (seen.has(key)) return false
+    seen.add(key)
+  }
+  return true
 }
 
 /**

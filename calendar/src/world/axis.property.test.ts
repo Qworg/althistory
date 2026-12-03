@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
 import * as warb from '../test/worldArbitraries'
-import { calendarIn, compileCalendar, dateAt, formatWorldFields, gregorianDefinition, gregorianTicks, positionOf, worldBound, worldBoundExamples, worldTicks } from './index'
+import { calendarIn, compileCalendar, dateAt, formatWorldFields, gregorianDefinition, gregorianTicks, positionOf, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
 
 /** A domain as a timeline shows one: milliseconds to tens of thousands of years wide. */
 const domain = fc
@@ -34,7 +34,8 @@ describe('a timeline in any world calendar (Req 17)', () => {
           if (hi - lo >= (maxTicks + 1) * minute) expect(date.second).toBe(0)
           if (hi - lo >= (maxTicks + 1) * second) expect(positionOf(calendar, date)).toBe(BigInt(tick.position))
         }
-        expect(new Set(ticks.map((tick) => tick.label)).size).toBe(ticks.length)
+        // Each labelled differently ("+250ms" belongs to the time before it, and may repeat in another second).
+        expect(worldLabelsDistinct(ticks.map((tick) => tick.label)), JSON.stringify(ticks.map((tick) => tick.label))).toBe(true)
         // Every domain has a tick, however narrow (#118: below two minutes there were none, or the year's).
         expect(ticks.length).toBeGreaterThanOrEqual(1)
       }),
@@ -138,8 +139,27 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     const calendar = calendarIn(set)
     const day = BigInt(calendar.dayMs) * 3n
     const label = (from: bigint, to: bigint, max: number) => worldTicks(calendar, [day + from, day + to], max).map((tick) => tick.label)
-    expect(label(6_250n, 7_400n, 5)).toEqual(['00:00:05', '00:00:05 +500 ms', '00:00:05 +1000 ms'])
-    expect(label(6_250n, 6_300n, 6)).toEqual(['00:00:05', '00:00:05 +10 ms', '00:00:05 +20 ms', '00:00:05 +30 ms', '00:00:05 +40 ms', '00:00:05 +50 ms'])
+    // The second's start by its time, the ticks after it by their milliseconds alone, short enough for a tick's room.
+    expect(label(6_250n, 6_300n, 6)).toEqual(['00:00:05', '+10ms', '+20ms', '+30ms', '+40ms', '+50ms'])
+    expect(label(6_250n, 9_000n, 10)).toEqual(['00:00:05', '+500ms', '00:00:06', '+500ms', '00:00:07'])
+    // A first tick inside its second says both.
+    expect(label(6_400n, 9_000n, 10)).toEqual(['00:00:05+500ms', '00:00:06', '+500ms', '00:00:07'])
+    // Never closer than a step to the next second's start (1,000 ms into a 1,250 ms second stepped by 500).
+    const positions = worldTicks(calendar, [day + 6_250n, day + 9_000n], 10).map((tick) => tick.position - day)
+    expect(positions).toEqual([6_250n, 6_750n, 7_500n, 8_000n, 8_750n])
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 1e6 }), fc.integer({ min: 1, max: 20_000 }), fc.integer({ min: 2, max: 12 }), (from, width, max) => {
+        const ticks = worldTicks(calendar, [day + BigInt(from), day + BigInt(from + width)], max)
+        const labels = ticks.map((tick) => tick.label)
+        expect(worldLabelsDistinct(labels), JSON.stringify(labels)).toBe(true)
+        // Short: a tick after its second's start is the milliseconds alone; only a first tick inside its second is longer.
+        for (const [index, text] of labels.entries()) expect(text.length, text).toBeLessThanOrEqual(index === 0 ? 15 : 8)
+        // A tick crowds no other: no gap is under half the set's widest, which a restart at each second would make.
+        const gaps = ticks.slice(1).map((tick, index) => Number(tick.position - ticks[index]!.position))
+        if (gaps.length > 1) expect(Math.min(...gaps) * 2, JSON.stringify(gaps)).toBeGreaterThanOrEqual(Math.max(...gaps))
+      }),
+      arb.runs(300)
+    )
   })
 
   it('puts every tick inside a domain whose ends are not whole milliseconds (#118)', () => {
@@ -175,6 +195,6 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     const ticks = worldTicks(calendar, [middle, middle + 10n], 6)
     expect(performance.now() - started).toBeLessThan(100)
     expect(ticks.map((tick) => tick.position - middle)).toEqual([0n, 2n, 4n, 6n, 8n, 10n])
-    expect(new Set(ticks.map((tick) => tick.label)).size).toBe(ticks.length)
+    expect(worldLabelsDistinct(ticks.map((tick) => tick.label))).toBe(true)
   })
 })

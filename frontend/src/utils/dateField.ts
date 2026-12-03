@@ -40,16 +40,18 @@ export function dateFieldValue(
   if (kind === 'date') return iso.slice(0, 10)
   // To the minute, and the second and millisecond when there are any, so an
   // untouched field reads back as the instant it was given (an end at
-  // 23:59:59.999 stays that, not 23:59:00). The input's step lets the picker
-  // hold them (see nativeStep).
+  // 23:59:59.999 stays that, not 23:59:00). The input's step keeps them
+  // editable (see nativeStep).
   return iso.endsWith(':00.000Z') ? iso.slice(0, 16) : iso.endsWith('.000Z') ? iso.slice(0, 19) : iso.slice(0, 23)
 }
 
 /**
- * The `step` a native `datetime-local` picker needs to hold a value: none
- * (the default, a minute) for one to the minute, 1 second for one with
- * seconds, 1 millisecond for one with milliseconds. A picker whose step is
- * coarser than its value marks it invalid and blocks the form.
+ * The `step` a native `datetime-local` picker is given for a value: none (the
+ * default, a minute) for one to the minute, 1 second for one with seconds, 1
+ * millisecond for one with milliseconds. Chromium shows and keeps a finer
+ * value whatever the step, but with a minute's step it offers no seconds to
+ * edit; the step keeps them editable, and satisfies a browser that enforces
+ * it in a form's validation (a value off its step is a step mismatch).
  */
 export function nativeStep(value: string): string | undefined {
   const match = /T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/.exec(value)

@@ -14,6 +14,7 @@ import {
   type WorldDateFields,
   MAX_AXIS_MS,
   MIN_AXIS_MS,
+  worldLabelsDistinct,
   axisTimeOfCivil,
   calendarIn,
   compileCalendar,
@@ -210,7 +211,8 @@ describe('a timeline beyond a Date (Req 12)', () => {
           expect(tick.position).toBeLessThanOrEqual(hi)
           if (index > 0) expect(tick.position).toBeGreaterThan(ticks[index - 1]!.position)
         }
-        expect(new Set(ticks.map((tick) => tick.label)).size).toBe(ticks.length)
+        // Each labelled differently ("+250ms" belongs to the time before it).
+        expect(worldLabelsDistinct(ticks.map((tick) => tick.label))).toBe(true)
       }),
       arb.runs(1500)
     )
