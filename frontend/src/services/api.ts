@@ -187,6 +187,37 @@ export function arcFromServer(arc: Arc): Arc {
     return { ...arc, parent_arc_id: field ?? fromMetadata }
 }
 
+/** The most items a list route sends in one page (its `limit` cap). */
+const LIST_PAGE_LIMIT = 1000
+
+/** One page of a list route, as it answers. */
+interface ListPage<T> {
+    data: T[]
+    pagination?: { total?: number; hasMore?: boolean }
+}
+
+/**
+ * Every item of a paged list, fetched page by page (#94).
+ *
+ * A list route sends fifty items unless asked for more, so a caller that asked
+ * for none silently showed the first fifty arcs or graphs of a larger set.
+ * Pages of the route's maximum are fetched until the server says there are no
+ * more. A page shorter than asked for also ends it, since one route's
+ * `hasMore` is computed from an approximate total.
+ */
+async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promise<ListPage<T>>): Promise<{ items: T[]; total: number }> {
+    const items: T[] = []
+    let total: number | undefined
+    for (let offset = 0; ; offset += LIST_PAGE_LIMIT) {
+        const page = await fetchPage(LIST_PAGE_LIMIT, offset)
+        items.push(...page.data)
+        total = page.pagination?.total
+        const more = page.pagination?.hasMore ?? false
+        if (!more || page.data.length < LIST_PAGE_LIMIT) break
+    }
+    return { items, total: Math.max(total ?? 0, items.length) }
+}
+
 /** Set when the server refused a key this browser sent; cleared by `storeApiKey`. */
 let keyWasRejected = false
 
@@ -448,14 +479,18 @@ class APIClient {
 
     // Arc operations
     arcs = {
+        /** Every arc of the graph that matches, page by page (the route sends fifty unless asked). */
         getAll: async (filters?: ArcFilters, options?: GraphScope): Promise<Arc[]> => {
             try {
-                const config: { params?: ArcFilters; headers?: Record<string, string> } = { params: filters }
-                if (options?.graphId) {
-                    config.headers = { 'X-Graph-Id': options.graphId }
-                }
-                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs', config)
-                return response.data.data.map(arcFromServer)
+                const headers = options?.graphId ? { 'X-Graph-Id': options.graphId } : undefined
+                const { items } = await everyPage<Arc>(async (limit, offset) => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Arc>> = await this.client.get('/arcs', {
+                        params: { ...filters, limit, offset },
+                        ...(headers ? { headers } : {}),
+                    })
+                    return response.data
+                })
+                return items.map(arcFromServer)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -820,11 +855,23 @@ class APIClient {
 
     // Graph Management operations
     graphs = {
+        /**
+         * The graphs this key can see. Without a `limit`, every one of them,
+         * page by page (the route sends fifty unless asked); with one, that page.
+         */
         getAll: async (options?: { status?: GraphStatus; limit?: number; offset?: number }): Promise<{ graphs: Graph[]; total: number }> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Graph[]; pagination: { total: number } }> = 
-                    await this.client.get('/graphs', { params: options })
-                return { graphs: response.data.data, total: response.data.pagination?.total || response.data.data.length }
+                if (options?.limit !== undefined) {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Graph>> =
+                        await this.client.get('/graphs', { params: options })
+                    return { graphs: response.data.data, total: response.data.pagination?.total || response.data.data.length }
+                }
+                const { items, total } = await everyPage<Graph>(async (limit, offset) => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Graph>> =
+                        await this.client.get('/graphs', { params: { ...options, limit, offset } })
+                    return response.data
+                })
+                return { graphs: items, total }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

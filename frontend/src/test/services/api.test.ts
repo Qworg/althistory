@@ -177,8 +177,44 @@ describe('APIClient', () => {
 
       const result = await apiClient.arcs.getAll()
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs', { params: undefined })
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs', { params: { limit: 1000, offset: 0 } })
       expect(result).toEqual(mockArcs)
+    })
+
+    it('pages through every arc instead of stopping at the first page (#94)', async () => {
+      const arcs = Array.from({ length: 1001 }, (_, i) => ({ ...mockArc, id: `a${i}` }))
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { limit: number; offset: number } }) => {
+        const { limit, offset } = config.params
+        return { data: { success: true, data: arcs.slice(offset, offset + limit), pagination: { limit, offset, total: arcs.length, hasMore: offset + limit < arcs.length } } }
+      })
+
+      const result = await apiClient.arcs.getAll(undefined, { graphId: 'g1' })
+
+      expect(result).toHaveLength(1001)
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2)
+      expect(mockAxiosInstance.get).toHaveBeenLastCalledWith('/arcs', { params: { limit: 1000, offset: 1000 }, headers: { 'X-Graph-Id': 'g1' } })
+    })
+
+    it('stops at a short page even if the server says there is more', async () => {
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: [mockArc], pagination: { total: 5000, hasMore: true } } })
+      expect(await apiClient.arcs.getAll()).toHaveLength(1)
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1)
+    })
+
+    it('lists every graph, page by page, unless a page is asked for (#94)', async () => {
+      const graphs = Array.from({ length: 1050 }, (_, i) => ({ id: `g${i}` }))
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { limit: number; offset: number } }) => {
+        const { limit, offset } = config.params
+        return { data: { success: true, data: graphs.slice(offset, offset + limit), pagination: { limit, offset, total: graphs.length, hasMore: offset + limit < graphs.length } } }
+      })
+
+      const all = await apiClient.graphs.getAll()
+      expect(all.graphs).toHaveLength(1050)
+      expect(all.total).toBe(1050)
+
+      const page = await apiClient.graphs.getAll({ limit: 10, offset: 20 })
+      expect(page.graphs.map((graph) => graph.id)).toEqual(graphs.slice(20, 30).map((graph) => graph.id))
+      expect(page.total).toBe(1050)
     })
 
     it('should fetch arc by id', async () => {
