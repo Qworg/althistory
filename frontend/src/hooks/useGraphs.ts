@@ -128,15 +128,29 @@ export function useActiveGraphReconciler() {
   // When the server's answer cannot vouch for the tab's graph (the tab chose
   // it, or the server's graph is hidden from this key), ask after the graph
   // itself: gone (404) or no longer readable (403), the tab lets it go.
+  // Only an answer given after the tab chose its graph counts: a refusal
+  // cached from an earlier visit (before access came back, under another key)
+  // says nothing about the graph now. Opening a graph also forgets one lost.
   const tabGraph = useGraph(ownTabGraph || activeOutsideScope ? tabGraphId : null)
   const [lostGraphId, setLostGraphId] = useState<string | null>(null)
+  const choiceAt = useRef(Date.now())
+  useEffect(() => {
+    choiceAt.current = Date.now()
+  }, [tabGraphId, ownTabGraph])
+  useEffect(() => {
+    setLostGraphId(null)
+  }, [tabGraphId])
   useEffect(() => {
     const status = (tabGraph.error as { status?: unknown } | null)?.status
     if (!tabGraphId || (status !== 404 && status !== 403)) return
+    if (tabGraph.isFetching || tabGraph.errorUpdatedAt < choiceAt.current) return
     setLostGraphId(tabGraphId)
     clearTabOwnChoice()
-  }, [tabGraph.error, tabGraphId])
+  }, [tabGraph.error, tabGraph.errorUpdatedAt, tabGraph.isFetching, tabGraphId])
   const wasOwnTabGraph = useRef(ownTabGraph)
+  // Set when the own choice ends, and kept until the server's answer is used:
+  // after a new key the active query starts over, and the answer comes later.
+  const ownEndedPending = useRef(false)
 
   // Another tab of this browser switched graph: it remembers its choice in
   // localStorage, which fires `storage` here. Ask the server again, so the
@@ -160,7 +174,7 @@ export function useActiveGraphReconciler() {
   // (Structural sharing keeps the object when the answer is unchanged.)
   useEffect(() => {
     // The tab's own choice just ended (its graph went, or the key changed).
-    const ownEnded = wasOwnTabGraph.current && !ownTabGraph
+    if (wasOwnTabGraph.current && !ownTabGraph) ownEndedPending.current = true
     wasOwnTabGraph.current = ownTabGraph
     // The tab opened its graph for itself, because its key may not move the
     // server's active graph (useSwitchGraph). Keep it, and say nothing: the
@@ -170,7 +184,10 @@ export function useActiveGraphReconciler() {
     // graph this key may not read: it moves the graph of header-less clients,
     // not this tab's, so it is neither followed nor announced. Opening a graph
     // the server activates ends this, and so do the graph going and a new key.
-    if (isTabOwnChoice()) return
+    if (isTabOwnChoice()) {
+      ownEndedPending.current = false
+      return
+    }
     // This tab's graph, held in memory. Not localStorage: the tab that made a
     // switch has already written it there, so comparing with it never saw an
     // outside change, and this tab kept showing one graph while the server
@@ -190,6 +207,8 @@ export function useActiveGraphReconciler() {
       }
       return
     }
+    const ownEnded = ownEndedPending.current
+    ownEndedPending.current = false
     const serverId = serverActive?.id ?? null
     if (serverId === localId) return
     if (serverActive) queryClient.setQueryData(graphKeys.detail(serverActive.id), serverActive)

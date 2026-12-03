@@ -493,6 +493,21 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.post).toHaveBeenCalledWith('/graphs/copy', expect.objectContaining({ copyType: 'filtered' }))
     })
 
+    // The copy dialog describes the graph this tab shows; the copy is made
+    // from that graph, not from whichever the server has active.
+    it('names the tab\'s graph as the source of every kind of copy', async () => {
+      const { setTabGraphId } = await import('@/services/activeGraph')
+      setTabGraphId('graph-shown')
+      mockAxiosInstance.post.mockResolvedValue({ data: { success: true, data: mockCopyResult } })
+
+      await apiClient.graph.copyFull('A')
+      await apiClient.graph.copyByTimeRange({ start: new Date('2024-01-01'), end: new Date('2024-01-02') }, 'B')
+      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [], event_types: [] }, 'C')
+
+      const bodies = mockAxiosInstance.post.mock.calls.map(([, body]) => body as { sourceGraphId?: string })
+      expect(bodies.map((body) => body.sourceGraphId)).toEqual(['graph-shown', 'graph-shown', 'graph-shown'])
+    })
+
     it('should get copy status', async () => {
       mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: mockCopyResult } })
 

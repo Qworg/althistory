@@ -261,8 +261,11 @@ export type ApiAccessProblem = 'missing' | 'rejected' | 'forbidden'
  * Refusals a key limited to some graphs meets in normal use, which say what it
  * may not do rather than that it is the wrong key: activating a graph (the
  * active graph is server-wide), and reading a server's active graph that is
- * not one of its own. The app works around both, so they are not logged or
- * kept for a feedback report as failures.
+ * not one of its own. They are expected, not failures, so they are not logged
+ * or kept for a feedback report. The app does not depend on either answer: a
+ * switch opens the graph in the tab alone (useSwitchGraph), the reconciler
+ * reads a hidden active graph as nothing to follow, and every graph request,
+ * a copy included, names the tab's graph.
  */
 export const ACTIVATION_NEEDS_ALL_GRAPHS = 'ACTIVATION_NEEDS_ALL_GRAPHS'
 export const ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE = 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE'
@@ -364,6 +367,12 @@ function handleAPIError(error: AxiosError): never {
     // Other error
     throw new APIError(error.message, 0, 'UNKNOWN_ERROR')
   }
+}
+
+/** The graph a copy is made from: this tab's, or (with none open) the server's active graph. */
+function copySource(): { sourceGraphId?: string } {
+  const graphId = getTabGraphId()
+  return graphId ? { sourceGraphId: graphId } : {}
 }
 
 class APIClient {
@@ -885,11 +894,15 @@ class APIClient {
         },
     }
 
-    // Graph operations
+    // Graph operations. A copy names its source, the graph this tab shows (the
+    // one the copy dialog describes). Left out, the server copied ITS active
+    // graph, which another tab, the CLI or an agent may have changed, and which
+    // a key limited to some graphs may not even read.
     graph = {
         copyFull: async (targetName: string): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
+                    ...copySource(),
                     targetName,
                     copyType: 'full'
                 })
@@ -902,6 +915,7 @@ class APIClient {
         copyByTimeRange: async (timeRange: TimeRange, targetName: string): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
+                    ...copySource(),
                     targetName,
                     copyType: 'time_range',
                     timeRange: {
@@ -918,6 +932,7 @@ class APIClient {
         copyByFilter: async (filter: EntityFilter, targetName: string): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
+                    ...copySource(),
                     targetName,
                     copyType: 'filtered',
                     // The copy service names the field `eventTypes`; the UI type

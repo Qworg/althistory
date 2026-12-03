@@ -302,5 +302,59 @@ describe('useActiveGraphReconciler', () => {
       expect(notices()).not.toContain('changed outside this browser')
       localStorage.removeItem('api_key')
     })
+
+    it('says the new key, not an outside switch, moved the tab, though the server answers after the reset', async () => {
+      const { client, result } = await openOnA()
+      getById.mockResolvedValue(graph('gB'))
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+
+      act(() => {
+        storeApiKey('ak_admin')
+        void client.resetQueries()
+      })
+      await waitFor(() => expect(result.current.activeGraphId).toBe('gA'))
+      expect(notices()).toContain('Now showing gA, the server\'s active graph')
+      expect(notices()).not.toContain('changed outside this browser')
+      localStorage.removeItem('api_key')
+    })
+
+    it('keeps a graph reopened after access came back, whatever refusal was cached for it', async () => {
+      const { client, result } = await openOnA()
+      getById.mockResolvedValue(graph('gB'))
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+
+      // gB is taken from the key's graphs for a while: the tab lets it go.
+      getById.mockRejectedValue(new APIError('Forbidden', 403))
+      await act(async () => {
+        await client.refetchQueries({ queryKey: graphKeys.detail('gB') })
+      })
+      await waitFor(() => expect(result.current.activeGraphId).toBe('gA'))
+
+      // Access comes back, and the user opens gB again; the refusal is still cached.
+      getById.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return graph('gB')
+      })
+      useGlobalStore.setState({ errors: [] })
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(isTabOwnChoice()).toBe(true)
+      expect(notices()).toBe('')
+
+      // Nor does that old loss close it later, when a new key sees no active graph it may read.
+      getActive.mockRejectedValue(activeOutsideScope())
+      act(() => {
+        storeApiKey('ak_other')
+        void client.resetQueries({ queryKey: graphKeys.active() })
+      })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(result.current.reconcile.noActiveGraph).toBe(false)
+      localStorage.removeItem('api_key')
+    })
   })
 })

@@ -82,6 +82,28 @@ describe('the time range picker past what a double holds', () => {
 })
 
 describe('the time range picker over the graph it is given (#95)', () => {
+  it('keeps a range whose bounds carry seconds and milliseconds inside its own min and max', () => {
+    const first = '1851-03-01T10:15:30.250Z'
+    const last = '1871-03-18T23:59:59.999Z'
+    render(
+      <TimeRangeSelector
+        value={{ start: toInstant(first), end: toInstant(last) }}
+        span={spanOf(first, last, 2)}
+        onChange={vi.fn()}
+      />
+    )
+    const start = screen.getByLabelText(/start date/i) as HTMLInputElement
+    const end = screen.getByLabelText(/end date/i) as HTMLInputElement
+    expect(end.value).toBe('1871-03-18T23:59:59.999')
+    expect(end.max).toBe('1871-03-18T23:59:59.999')
+    expect(end.validity.rangeOverflow).toBe(false)
+    expect(start.value).toBe('1851-03-01T10:15:30.250')
+    expect(start.min).toBe('1851-03-01T10:15:30.250')
+    expect(start.validity.rangeUnderflow).toBe(false)
+    expect(end.validity.valid).toBe(true)
+    expect(start.validity.valid).toBe(true)
+  })
+
   it('says how many events the whole graph holds, past the thousand the list stops at', () => {
     render(<TimeRangeSelector value={null} span={spanOf('1851-03-01T00:00:00Z', '1871-03-18T00:00:00Z', 2500)} onChange={vi.fn()} />)
     expect(screen.getByText('(2500 events total)')).toBeInTheDocument()

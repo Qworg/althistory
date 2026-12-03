@@ -4,7 +4,7 @@ import type { EventSpan } from '@/services/api'
 import { formatHistoricalTimestamp } from '@/utils/historicalTime'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
-import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
+import { dateFieldIso, dateFieldValue, nativeBound } from '@/utils/dateField'
 import { compareInstants, instantOfAxisTime, toAxisTime, toInstant, yearBefore } from '@althistory/calendar'
 
 /** The moment halfway between two, in exact milliseconds (a double's midpoint of deep moments is off by more than one). */
@@ -185,8 +185,8 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
             aria-describedby={rangeError ? 'timeRangeError' : undefined}
             className="w-full px-3 py-2 border border-line bg-card text-ink rounded-md focus:outline-none focus:ring-2 focus:ring-selected focus:border-transparent"
             disabled={disabled}
-            min={eventDateRange?.min.toISOString().slice(0, 16)}
-            max={eventDateRange?.max.toISOString().slice(0, 16)}
+            min={eventDateRange ? nativeBound(eventDateRange.min, 'min', startDate) : undefined}
+            max={eventDateRange ? nativeBound(eventDateRange.max, 'max', startDate) : undefined}
           />
         </div>
         <div>
@@ -206,8 +206,8 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
             aria-describedby={rangeError ? 'timeRangeError' : undefined}
             className="w-full px-3 py-2 border border-line bg-card text-ink rounded-md focus:outline-none focus:ring-2 focus:ring-selected focus:border-transparent"
             disabled={disabled}
-            min={eventDateRange?.min.toISOString().slice(0, 16)}
-            max={eventDateRange?.max.toISOString().slice(0, 16)}
+            min={eventDateRange ? nativeBound(eventDateRange.min, 'min', endDate) : undefined}
+            max={eventDateRange ? nativeBound(eventDateRange.max, 'max', endDate) : undefined}
           />
         </div>
       </div>
