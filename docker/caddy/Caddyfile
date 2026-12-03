@@ -10,9 +10,17 @@
 # /index.html` would rewrite /api/* to the SPA before the proxy ever matched.
 # Mutually-exclusive handles evaluate in source order and avoid that entirely.
 #
-# {$CADDY_SITE_ADDRESS} defaults to :80. Set it to a hostname (e.g.
-# "althistory.example.ts.net") to have Caddy obtain TLS automatically, or to
-# ":443" when TLS is terminated upstream.
+# {$CADDY_SITE_ADDRESS} defaults to :80, which serves plain HTTP. Keep :80 when
+# TLS is terminated upstream (a load balancer, `tailscale serve`, another
+# proxy): the upstream forwards plain HTTP to this port. (":443" would make
+# Caddy listen on 443 alone, expecting to do TLS itself.)
+#
+# Set it to a hostname (e.g. "althistory.example.com", or
+# "machine.tailnet.ts.net") to have Caddy obtain a certificate itself. It then
+# listens on 80 and 443, so compose must publish both on the standard ports
+# (WEB_PORT=80, WEB_TLS_PORT=443) and keep /data and /config on volumes; a
+# *.ts.net name also needs the host's tailscaled socket
+# (docker-compose.tailscale.yml). See docs/production-deployment.md §3.
 
 {$CADDY_SITE_ADDRESS::80} {
 	encode zstd gzip

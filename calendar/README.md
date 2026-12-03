@@ -67,9 +67,9 @@ There is nothing to publish or install. Both apps read the package by path:
   `tsconfig.runtime.json` maps the import to `dist/index.js`. The API image
   copies `calendar/dist` for that reason.
 
-The package is not an npm workspace, so the root lockfile does not cover it.
-Like `timeline/` and `frontend/`, it has its own `package-lock.json` for its
-dev tools.
+The package is not an npm workspace, so the root lockfile (which covers
+`timeline/` and `frontend/`) does not cover it. It has its own
+`package-lock.json` for its dev tools.
 
 ## Tests
 

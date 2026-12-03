@@ -367,10 +367,11 @@ When running the Althistory daemon across a Tailnet:
    # or
    npm run dev:tailscale
    ```
-2. The server binds to `0.0.0.0` and prints the Tailscale access coordinates (e.g. `http://100.x.y.z:3000`, where `100.x.y.z` is the machine's Tailscale IP).
-   Local mode does not require an API key by default (`API_AUTH_REQUIRED` is `false`), so every device on the tailnet can read and change the events, arcs and relationships in your graphs. Set `API_AUTH_REQUIRED=true` in `timeline/.env.local` if that is not what you want.
-3. Remote agents connect via CLI:
+2. The UI listens on the machine's Tailscale IP only (e.g. `http://100.x.y.z:5173`) and the script prints it; it refuses to start when Tailscale has no address. The backend stays on `127.0.0.1`: the tailnet reaches the API through the UI's proxy, which forwards `/api` and `/health`.
+   In this mode every request needs a key (`API_AUTH_REQUIRED` defaults to `true`, and `LOCAL_DEV_AUTH_BYPASS` is forced off), and the UI carries none: each browser pastes one. Give remote agents a key created for them with the admin key, with only the permissions they need.
+3. Remote agents connect via CLI, through the UI's address:
    ```bash
-   althistory --url http://100.x.y.z:3000 --api-key <your-key> graph list
+   althistory --url http://100.x.y.z:5173 --api-key <their-key> graph list
    ```
-4. Remote web browsers on your Tailnet access the interactive D3/Cytoscape visualizer at `http://100.x.y.z:5173`.
+4. Remote web browsers on your Tailnet access the interactive D3/Cytoscape visualizer at `http://100.x.y.z:5173` (or its MagicDNS name).
+5. This is Vite's development server: run it only on a tailnet whose devices you trust, and keep Vite current (`npm audit`), since a dev-server file-read flaw reaches every device that can reach the port. Its "open in editor" link answers only loopback clients, and in this mode Vite listens only on the Tailscale address, so every browser, the developer's own included, connects from a non-loopback address: the link works for no one. To serve agents or people you do not fully trust, deploy the built app instead (`docs/production-deployment.md`, with its Tailscale overlay).

@@ -27,7 +27,7 @@ A React-based web application for visualizing and manipulating hierarchical temp
 
 ### Prerequisites
 
-- Node.js 18+ 
+- Node.js 24+ 
 - npm or yarn
 
 ### Installation
