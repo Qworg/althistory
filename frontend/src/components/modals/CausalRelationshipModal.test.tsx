@@ -44,13 +44,12 @@ const mockRelationship: CausalRelationship = {
 }
 
 /**
- * The modal only reads `events` and calls the three relationship/error actions,
- * so the store double is partial. The seam with the automocked
+ * The modal only calls the three relationship/error actions (its events come
+ * from `eventPool`), so the store double is partial. The seam with the automocked
  * `useGlobalStore` (typed against the full real store) is bridged once, below,
  * with the reason rather than via an unchecked assertion at the call site.
  */
 const mockGlobalStore = {
-  events: mockEvents,
   updateCausalRelationship: vi.fn(),
   deleteCausalRelationship: vi.fn(),
   addError: vi.fn()
@@ -82,6 +81,7 @@ describe('CausalRelationshipModal', () => {
   it('should not render when isOpen is false', () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={false}
         onClose={mockOnClose}
@@ -94,6 +94,7 @@ describe('CausalRelationshipModal', () => {
   it('should not render when relationship is null', () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={null}
         isOpen={true}
         onClose={mockOnClose}
@@ -106,6 +107,7 @@ describe('CausalRelationshipModal', () => {
   it('should render modal with relationship data when open', () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -119,8 +121,8 @@ describe('CausalRelationshipModal', () => {
     expect(screen.getByRole('combobox', { name: /relationship type/i })).toHaveValue('direct')
   })
 
-  it('resolves create-mode events from eventPool before the global store', () => {
-    // A counterfactual branch's events are not in the global store
+  it('resolves create-mode events from the eventPool it is given', () => {
+    // A counterfactual branch's events, not the open graph's
     const branchEvents: Event[] = [
       {
         id: 'branch-cause', description: 'Clerks strike', actor: 'Clerks', target: 'Offices',
@@ -151,6 +153,7 @@ describe('CausalRelationshipModal', () => {
   it('should display weight and confidence sliders with correct values', () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -169,6 +172,7 @@ describe('CausalRelationshipModal', () => {
   it('should update weight value when slider is moved', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -184,6 +188,7 @@ describe('CausalRelationshipModal', () => {
   it('should update confidence value when slider is moved', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -199,6 +204,7 @@ describe('CausalRelationshipModal', () => {
   it('should update relationship type when dropdown is changed', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -214,6 +220,7 @@ describe('CausalRelationshipModal', () => {
   it('should update evidence when textarea is changed', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -230,6 +237,7 @@ describe('CausalRelationshipModal', () => {
   it('should call onClose when close button is clicked', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -245,6 +253,7 @@ describe('CausalRelationshipModal', () => {
   it('should call onClose when cancel button is clicked', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -260,6 +269,7 @@ describe('CausalRelationshipModal', () => {
   it('should save changes when save button is clicked', async () => {
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -299,6 +309,7 @@ describe('CausalRelationshipModal', () => {
     const createMode = (onCreate = vi.fn().mockResolvedValue(undefined)) => {
       render(
         <CausalRelationshipModal
+          eventPool={mockEvents}
           relationship={null}
           isOpen={true}
           onClose={mockOnClose}
@@ -358,7 +369,7 @@ describe('CausalRelationshipModal', () => {
     })
 
     it('does not save an edit that blanks the evidence of an existing link', async () => {
-      render(<CausalRelationshipModal relationship={mockRelationship} isOpen={true} onClose={mockOnClose} onSave={mockOnSave} />)
+      render(<CausalRelationshipModal eventPool={mockEvents} relationship={mockRelationship} isOpen={true} onClose={mockOnClose} onSave={mockOnSave} />)
       fireEvent.change(screen.getByDisplayValue('Strong evidence for this relationship'), { target: { value: '  ' } })
 
       await user.click(screen.getByText('Save Changes'))
@@ -374,6 +385,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationshipWithInvalidWeight}
         isOpen={true}
         onClose={mockOnClose}
@@ -397,6 +409,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationshipWithInvalidConfidence}
         isOpen={true}
         onClose={mockOnClose}
@@ -419,6 +432,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -443,6 +457,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -472,6 +487,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -499,6 +515,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -527,6 +544,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -552,6 +570,7 @@ describe('CausalRelationshipModal', () => {
     
     render(
       <CausalRelationshipModal
+        eventPool={mockEvents}
         relationship={mockRelationship}
         isOpen={true}
         onClose={mockOnClose}
@@ -589,6 +608,7 @@ describe('CausalRelationshipModal', () => {
 
       render(
         <CausalRelationshipModal
+          eventPool={mockEvents}
           relationship={mockRelationship}
           isOpen={true}
           onClose={mockOnClose}
@@ -633,6 +653,7 @@ describe('CausalRelationshipModal', () => {
 
       render(
         <CausalRelationshipModal
+          eventPool={mockEvents}
           relationship={crossGraphRel}
           isOpen={true}
           onClose={mockOnClose}
@@ -684,6 +705,7 @@ describe('CausalRelationshipModal', () => {
         <CausalRelationshipModal
           {...createProps}
           onCreate={vi.fn()}
+          eventPool={mockEvents}
           cannotCreateReason="Causal relationship already exists between these events"
         />
       )
@@ -699,7 +721,7 @@ describe('CausalRelationshipModal', () => {
       const onCreate = vi.fn().mockRejectedValue(
         Object.assign(new Error('Causal relationship already exists between these events'), { reported: true })
       )
-      render(<CausalRelationshipModal {...createProps} onCreate={onCreate} />)
+      render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
       await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
 
       await user.click(screen.getByRole('button', { name: 'Create Relationship' }))

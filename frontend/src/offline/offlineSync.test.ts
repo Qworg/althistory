@@ -14,6 +14,8 @@ import {
   submitMutation,
   type MutationSender,
 } from './offlineSync'
+import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
+import { setTabGraphId } from '@/services/activeGraph'
 
 vi.mock('./connectivity', () => ({
   isOnline: vi.fn(() => true),
@@ -431,6 +433,49 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     await replayQueuedMutations()
     const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>
     expect(headers['X-Graph-Id']).toBeUndefined()
+  })
+
+  it('queues a write that loses the connection mid-request for the graph it was sent to, not the one open by then', async () => {
+    setTabGraphId('graph-a')
+    const send = vi.fn(async () => {
+      // While it is in flight, this tab opens graph B and the connection drops.
+      setTabGraphId('graph-b')
+      mockedIsOnline.mockReturnValue(false)
+      throw new Error('Network Error')
+    })
+    const outcome = await submitMutation({ method: 'POST', url: '/events', body: {} }, { send, notify: false })
+    expect(outcome.delivery).toBe('queued')
+    expect(readMutationQueue()[0]?.graphId).toBe('graph-a')
+  })
+
+  it('says who is writing, as the API client does, so the live feed knows its own replayed edits (#62)', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    const fetchMock = okFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    await replayQueuedMutations()
+    const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>
+    expect(headers[CLIENT_KIND_HEADER]).toBe('web')
+    expect(headers[CLIENT_ID_HEADER]).toBe(CLIENT_ID)
+  })
+
+  it('refreshes the entity and graph queries after a pass that sent something (#62)', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    vi.stubGlobal('fetch', okFetch())
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    await replayQueuedMutations({ queryClient: { invalidateQueries } })
+    await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalled())
+    const roots = invalidateQueries.mock.calls.map(([filters]) => (filters as { queryKey: string[] }).queryKey[0])
+    expect(roots).toEqual(expect.arrayContaining(['events', 'arcs', 'graphs']))
+  })
+
+  it('refreshes nothing after a pass that sent nothing', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 503 })))
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const result = await replayQueuedMutations({ queryClient: { invalidateQueries } })
+    expect(result.remaining).toBe(1)
+    await Promise.resolve()
+    expect(invalidateQueries).not.toHaveBeenCalled()
   })
 
   it('tells the person about a 401 and keeps the write queued', async () => {

@@ -54,6 +54,24 @@ describe('a typed date without a world', () => {
     )
   })
 
+  it('writes a day with its time to the millisecond, so it reads back as the same instant (#118)', () => {
+    fc.assert(
+      fc.property(arb.axisTime, edge, (time, side) => {
+        const text = formatDateEntry(isoOfAxisTime(time), 'day', null, side)
+        const read = readDateEntry(text, null, side)
+        expect(read.ok, text).toBe(true)
+        if (read.ok) expect(read.time, text).toBe(time)
+      }),
+      arb.runs(2000)
+    )
+    expect(formatDateEntry('2023-01-01T00:00:30Z', 'day', null)).toBe('2023-01-01 00:00:30')
+    expect(formatDateEntry('2023-01-01T14:30:45Z', 'day', null, 'end')).toBe('2023-01-01 14:30:45')
+    expect(formatDateEntry('2023-01-01T14:30:45.250Z', 'day', null)).toBe('2023-01-01 14:30:45.250')
+    expect(formatDateEntry('2023-01-01T14:30:00.007Z', 'day', null)).toBe('2023-01-01 14:30:00.007')
+    expect(formatDateEntry('2023-01-01T14:30:00Z', 'day', null)).toBe('2023-01-01 14:30')
+    expect(readDateEntry('2023-01-01 14:30:45', null, 'end')).toMatchObject({ ok: true, iso: '2023-01-01T14:30:45.000Z' })
+  })
+
   it('reads an end at a day, month or year as its last moment', () => {
     expect(readDateEntry('1843', null, 'end')).toMatchObject({ ok: true, iso: '1843-12-31T23:59:59.999Z', precision: 'year' })
     expect(readDateEntry('1843-02', null, 'end')).toMatchObject({ ok: true, iso: '1843-02-28T23:59:59.999Z', precision: 'month' })

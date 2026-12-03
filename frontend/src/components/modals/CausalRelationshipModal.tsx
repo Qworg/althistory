@@ -16,11 +16,13 @@ export interface CausalRelationshipModalProps {
   causeEventId?: string
   effectEventId?: string
   /**
-   * Events to resolve cause/effect ids against before falling back to the
-   * global store. A graph fed events by props (e.g. a counterfactual branch in
-   * the comparison view) passes them here, or both ends read "Unknown Event".
+   * The events to resolve the cause and effect ids against: the caller's graph
+   * data (the view's query, or a counterfactual branch's events in the
+   * comparison view). Required: the global store's `events` it used to fall
+   * back on is never filled from the server, so both ends read "Unknown
+   * Event" (#95).
    */
-  eventPool?: Event[]
+  eventPool: readonly Event[]
   availableGraphs?: Array<{ id: string; name: string }>
   /**
    * Create mode: why the pair cannot be linked now (say, someone linked it
@@ -61,15 +63,14 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   const [effectEvent, setEffectEvent] = useState<Event | null>(null)
 
   const {
-    events,
     updateCausalRelationship,
     deleteCausalRelationship,
     addError
   } = useGlobalStore()
 
   const findEvent = React.useCallback(
-    (id: string) => eventPool?.find(e => e.id === id) ?? events.find(e => e.id === id),
-    [eventPool, events]
+    (id: string) => eventPool.find(e => e.id === id),
+    [eventPool]
   )
 
   // Load available graphs for cross-graph reference selection

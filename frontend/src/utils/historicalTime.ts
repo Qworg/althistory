@@ -63,7 +63,7 @@ export function formatHistoricalDateAt(
 
 /** An arc's end: the day alone when it ends with that day ("Thaw 30, 312 AR", "Mar 31, 1871"). */
 export function formatHistoricalEnd(value: DateInput, locale?: string, calendar?: CalendarArg): string {
-  return calendarLib.formatHistoricalEnd(typeof value === 'number' ? new Date(value) : value, locale, resolveCalendar(calendar))
+  return calendarLib.formatHistoricalEnd(typeof value === 'number' ? calendarLib.instantOfMs(value) : value, locale, resolveCalendar(calendar))
 }
 
 /** An event's date, at the precision its source gave. */

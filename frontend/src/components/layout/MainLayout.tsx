@@ -42,7 +42,8 @@ export function MainLayout({ children }: MainLayoutProps) {
   // `?` opens the help and reference dialog (mounted once, below)
   useHelpShortcut()
 
-  // The header's active graph follows the server's, which scopes the data
+  // This tab's graph follows the server's active graph, unless the tab opened
+  // its own (a key limited to some graphs); see useActiveGraphReconciler
   const { noActiveGraph, accessProblem } = useActiveGraphReconciler()
 
   // A view that throws is caught here, inside the shell, so the header, the

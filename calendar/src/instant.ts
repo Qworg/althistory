@@ -20,7 +20,10 @@ import { type AxisTime, axisOf, axisTimeOfCivil, inAxisRange, instantOfAxisTime,
  * time, "Z", "z", "UTC" or "GMT", an offset with or without its colon
  * ("+05:45", "+0545", "+05"), set off by a space or followed by "UTC" (Go's
  * "+0000 UTC"), and a fraction after a full stop or a comma. Every one is
- * read the same way on every machine: no zone is UTC.
+ * read the same way on every machine: no zone is UTC. A year is four digits,
+ * or a sign and six to nine (ISO 8601's expanded year); five or six digits
+ * without the sign are read only before a month ("12000-01-01"), since alone
+ * ("202301") they could as well be a year and a month run together.
  */
 const ISO_INSTANT =
   /^([+-]\d{6,9}|\d{4,6})(?:-(\d{1,2})(?:-(\d{1,2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?)?(?: ?(?:([Zz])|(UTC|GMT)|([+-])(\d{2})(?::?(\d{2}))?(?: (?:UTC|GMT))?))?)?)?$/
@@ -45,11 +48,18 @@ export interface ParsedInstant {
  * - a date-time without a zone ("1843-11-20T14:30") is that UTC wall-clock
  *   time, as every historical date is read;
  * - one with a zone ("…Z", "…+05:45") is that instant;
- * - a year may be written with four to six digits, or expanded with a sign
- *   and six to nine digits ("-000043" is 44 BCE, as `toISOString` writes it;
- *   "+300000" is the year 300,000, which no Date holds).
+ * - a year is written with four digits, or expanded with a sign and six to
+ *   nine digits ("-000043" is 44 BCE, as `toISOString` writes it; "+300000"
+ *   is the year 300,000, which no Date holds), as ISO 8601 writes a year past
+ *   9999; five or six digits without the sign are read before a month
+ *   ("12000-01-01"), but not alone ("202301" is no ISO year: it could be
+ *   January 2023 run together). "-000000" is no year (ISO 8601 has no
+ *   negative zero).
  * A month, day, hour, minute, second or offset that does not exist, and an
- * instant beyond the axis's bound (`MAX_AXIS_MS`), are null.
+ * instant beyond the axis's bound (`MAX_AXIS_MS`), are null. So is an offset
+ * on a date without a time ("2023-01-01+05:00"): an offset belongs to a time
+ * of day, and would move a day's start off its boundary. "Z" or "UTC" there
+ * says only what every date is read as, and is allowed.
  */
 export function parseIsoInstant(text: string): ParsedInstant | null {
   const scanned = scanIsoInstant(text)
@@ -67,6 +77,11 @@ function scanIsoInstant(text: string): ParsedInstant | 'beyond' | null {
   // Groups 8 and 9 are "Z" and "UTC"/"GMT": an offset of 0, as no offset is.
   const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction, , , sign, zoneHours, zoneMinutes] = match
   if (yearText === '-000000') return null // ISO 8601 has no negative zero year
+  // An unsigned year past four digits only before a month: "202301" alone could be 2023-01.
+  if (/^\d{5,}$/.test(yearText!) && monthText === undefined) return null
+  // An offset belongs to a time of day: on a date alone it would make the
+  // day's "first moment" some other hour.
+  if (sign && hourText === undefined) return null
   const year = Number(yearText)
   const month = Number(monthText ?? 1)
   const day = Number(dayText ?? 1)
@@ -118,8 +133,13 @@ export function toInstant(value: unknown): Date {
   return new Date(text)
 }
 
-/** Text that starts as an ISO date does: a year of four or more digits (or signed six), a hyphen and a digit. */
-const STARTS_LIKE_ISO = /^[+-]?\d{4,6}-\d/
+/**
+ * Text that starts as an ISO date does, a year of four or more digits (or
+ * signed six) and a hyphen and a digit, or that is digits alone: "202301" is
+ * no ISO year (see {@link parseIsoInstant}), and V8 would read it as one in
+ * the host's zone.
+ */
+const STARTS_LIKE_ISO = /^[+-]?\d{4,}(?:-\d|$)/
 
 /**
  * A stored or sent timestamp as the axis time it names (time.ts), read the

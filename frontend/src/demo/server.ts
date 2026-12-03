@@ -442,12 +442,29 @@ function misplaced(graph: GraphState, arc: Json, id: string | undefined): string
   return null
 }
 
-/** The arc as the server shows it: its parent in `parent_arc_id`, whichever way it was named. */
-function canonical(arc: DemoArc): DemoArc {
-  const parent = parentOf(arc) ?? null
+/**
+ * Record `parent` (or none) on `arc` where the server records it: in
+ * `metadata.parentArcId`. The server's arc has no parent field, so one named
+ * as `parent_arc_id` in a request is not kept as that field.
+ */
+function setParent(arc: DemoArc, parent: string | null | undefined): void {
+  delete (arc as Json).parent_arc_id
   const metadata = { ...((arc.metadata as Json | undefined) ?? {}) }
-  delete metadata.parentArcId
-  return { ...arc, parent_arc_id: parent, metadata }
+  if (parent) metadata.parentArcId = parent
+  else delete metadata.parentArcId
+  arc.metadata = metadata
+}
+
+/**
+ * The arc as the server shows it (`Arc.toJSON`): its parent in
+ * `metadata.parentArcId`, whichever way it was named, and no `parent_arc_id`.
+ * The client reads the parent from there (`arcFromServer`), so the demo must
+ * not tidy it into the field: that hid the client reading the wrong one (#63).
+ */
+function canonical(arc: DemoArc): DemoArc {
+  const shown = { ...arc }
+  setParent(shown, parentOf(arc))
+  return shown
 }
 
 /**
@@ -459,14 +476,14 @@ function normalizeArcs(graph: GraphState): void {
   graph.arcs = graph.arcs.map(canonical)
   for (const arc of graph.arcs) {
     const parent = parentOf(arc)
-    if (parent && (parent === arc.id || !graph.arcs.some((candidate) => candidate.id === parent))) arc.parent_arc_id = null
+    if (parent && (parent === arc.id || !graph.arcs.some((candidate) => candidate.id === parent))) setParent(arc, null)
   }
   for (const arc of graph.arcs) {
     const seen = new Set<string>([arc.id])
     // Only an arc that is itself on a cycle is cut loose; one that merely leads into a cycle keeps its parent.
     for (let up = parentOf(arc); up; up = parentOf(graph.arcs.find((candidate) => candidate.id === up) ?? {})) {
       if (up === arc.id) {
-        arc.parent_arc_id = null
+        setParent(arc, null)
         break
       }
       if (seen.has(up)) break
@@ -514,7 +531,8 @@ function arcs(method: string, path: string, params: URLSearchParams, body: Json,
     // Level 0 promotes (the same edit naming a new parent is a contradiction the check below refuses).
     let newParent = names ? named : oldParent
     if (requested === 0 && !(named && named !== oldParent)) newParent = undefined
-    const updated = canonical({ ...merged, parent_arc_id: newParent ?? null, metadata: { ...((merged.metadata as Json | undefined) ?? {}), parentArcId: newParent } } as DemoArc)
+    const updated = { ...merged }
+    setParent(updated, newParent)
     // An edit that moves an arc without a level puts it one below its new parent (the top, with none).
     if (requested === undefined && newParent !== oldParent) {
       const target = newParent ? graph.arcs.find((candidate) => candidate.id === newParent) : undefined
@@ -551,7 +569,7 @@ function arcs(method: string, path: string, params: URLSearchParams, body: Json,
     const above = grandparent ? graph.arcs.find((arc) => arc.id === grandparent) : undefined
     for (const arc of graph.arcs) {
       if (parentOf(arc) !== id) continue
-      arc.parent_arc_id = above ? above.id : null
+      setParent(arc, above ? above.id : null)
       arc.level = above ? above.level + 1 : 0
       relevel(graph, arc.id)
     }

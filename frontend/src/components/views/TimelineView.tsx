@@ -723,7 +723,7 @@ export function TimelineView() {
 
     try {
       if (deleteConfirm.type === 'event') {
-        await deleteEventUndoably(deleteConfirm.item as Event, relationships)
+        await deleteEventUndoably(deleteConfirm.item as Event, relationships, fetchedEvents)
       } else {
         await deleteArcMutation.mutateAsync(deleteConfirm.item.id)
       }
@@ -737,7 +737,7 @@ export function TimelineView() {
     } catch (error) {
       reportApiError(`Failed to delete ${deleteConfirm.type}`, error)
     }
-  }, [deleteConfirm, deleteEventUndoably, relationships, deleteArcMutation, selectedEvent, selectedArc, setSelectedEvent, setSelectedArc])
+  }, [deleteConfirm, deleteEventUndoably, relationships, fetchedEvents, deleteArcMutation, selectedEvent, selectedArc, setSelectedEvent, setSelectedArc])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
@@ -764,7 +764,7 @@ export function TimelineView() {
   const handleEventDelete = useCallback(async () => {
     if (editModal?.type === 'event') {
       try {
-        await deleteEventUndoably(editModal.item as Event, relationships)
+        await deleteEventUndoably(editModal.item as Event, relationships, fetchedEvents)
         setEditModal(null)
         if (selectedEvent?.id === editModal.item.id) {
           setSelectedEvent(null)
@@ -774,7 +774,7 @@ export function TimelineView() {
         throw error
       }
     }
-  }, [editModal, deleteEventUndoably, relationships, selectedEvent, setSelectedEvent])
+  }, [editModal, deleteEventUndoably, relationships, fetchedEvents, selectedEvent, setSelectedEvent])
 
   /**
    * Why the arc being edited in the panel cannot take the edges changed in

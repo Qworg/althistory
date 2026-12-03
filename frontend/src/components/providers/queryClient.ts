@@ -33,6 +33,11 @@ export const queryClient = new QueryClient({
     mutations: {
       // Global defaults for mutations
       retry: false, // Don't retry mutations by default
+      // Run a mutation whatever the connection. The default ('online') pauses
+      // it before `mutationFn` runs once the browser reports `offline`, so the
+      // event and arc writes never reached the offline queue (`submitMutation`)
+      // and every other write hung instead of failing (see src/offline/README.md).
+      networkMode: 'always',
     },
   },
 })

@@ -3,9 +3,11 @@
  * file in the frontend compares a cause with an effect on its own.
  *
  * The backend keeps the same rule in `timeline/src/utils/causalOrder.ts` and
- * checks its own tree the same way. The two packages cannot import each
- * other, so the rule is written down twice -- and each package checks that
- * it is the only place in it that compares a cause with its effect.
+ * checks its own tree the same way. The apps do not import each other's code
+ * (only a test may reach across, as `services/arcContract.test.ts` does with
+ * the server's arc model), so the rule is written down twice -- and each
+ * package checks that it is the only place in it that compares a cause with
+ * its effect.
  */
 
 import { describe, it, expect } from 'vitest'

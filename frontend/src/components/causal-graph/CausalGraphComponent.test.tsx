@@ -6,6 +6,7 @@ import { CausalGraphComponent } from './CausalGraphComponent'
 import { useGlobalStore } from '@/stores/globalStore'
 import { Event, CausalRelationship, type CausalGraphSavedLayout } from '@/types'
 import { NO_GRAPH_KEY } from './causalGraphSavedLayouts'
+import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
 import {
   MockCytoscape
 } from '@/test/__mocks__/cytoscape'
@@ -1338,14 +1339,18 @@ describe('CausalGraphComponent', () => {
     })
     afterEach(() => {
       getMockStoreState().sessionData.viewportState = original
-      localStorage.removeItem('active_graph_id')
+      act(() => setTabGraphId(null))
+      resetTabGraphForTests()
     })
 
     const recordOf = (graphId: string) => getMockStoreState().sessionData.viewportState.causalGraph.causalLayouts?.[graphId]
 
-    /** Opens a graph's canvas (the view remounts on a switch), as its first visit lays it out. */
+    /**
+     * Opens a graph's canvas as the app does: the tab switches graph, and the
+     * view remounts (MainLayout keys it on the graph) with that graph's data.
+     */
     const open = async (graphId: string, events: Event[], { settle = true } = {}) => {
-      localStorage.setItem('active_graph_id', graphId)
+      act(() => setTabGraphId(graphId || null))
       // A fresh canvas: the last one was destroyed with its listeners
       mockCy._mockData.nodes = []
       mockCy._mockData.edges = []
@@ -1394,6 +1399,46 @@ describe('CausalGraphComponent', () => {
       view.rerender(<CausalGraphComponent />)
       await act(async () => {})
 
+      expect(mockCy.layout).not.toHaveBeenCalled()
+      expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 5000, y: 5000 })
+    })
+
+    it('keeps graph A’s hand arrangement through A, B and A again, each drawn from its own (graph-scoped) data', async () => {
+      // As the view passes them: each graph's events and links, by graph
+      const data: Record<string, { events: Event[]; causalRelationships: CausalRelationship[] }> = {
+        'graph-a': { events: graphA, causalRelationships: [] },
+        'graph-b': { events: graphB, causalRelationships: [] }
+      }
+      const show = async (graphId: string) => {
+        act(() => setTabGraphId(graphId))
+        mockCy._mockData.nodes = []
+        mockCy._mockData.edges = []
+        mockCy._mockData.eventHandlers.clear()
+        mockCy.layout.mockClear()
+        const view = render(<CausalGraphComponent key={graphId} {...data[graphId]!} />)
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+        await act(async () => {})
+        if (mockCy.layout.mock.calls.length > 0) {
+          act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler()))
+        }
+        return view
+      }
+
+      let view = await show('graph-a')
+      await drag([{ id: 'a0', x: 5000, y: 5000 }])
+      view.unmount()
+      view = await show('graph-b')
+      view.unmount()
+      view = await show('graph-a')
+
+      expect(mockCy.layout).not.toHaveBeenCalled()
+      expect(recordOf('graph-a')).toMatchObject({ userArranged: true, positions: { a0: { x: 5000, y: 5000 } } })
+      expect(recordOf('graph-b')?.userArranged).toBe(false)
+
+      // An import into A is placed among the arrangement
+      data['graph-a']!.events = [...graphA, ...imported('ai', 6)]
+      view.rerender(<CausalGraphComponent key="graph-a" {...data['graph-a']!} />)
+      await act(async () => {})
       expect(mockCy.layout).not.toHaveBeenCalled()
       expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 5000, y: 5000 })
     })
