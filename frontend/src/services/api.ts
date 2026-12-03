@@ -3,7 +3,7 @@ import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
-import { getTabGraphId, isGraphScopedPath } from './activeGraph'
+import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { compareInstants, toInstant } from '@althistory/calendar'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 
@@ -257,9 +257,43 @@ let keyWasRejected = false
  */
 export type ApiAccessProblem = 'missing' | 'rejected' | 'forbidden'
 
+/**
+ * Refusals a key limited to some graphs meets in normal use, which say what it
+ * may not do rather than that it is the wrong key: activating a graph (the
+ * active graph is server-wide), and reading a server's active graph that is
+ * not one of its own. The app works around both, so they are not logged or
+ * kept for a feedback report as failures.
+ */
+export const ACTIVATION_NEEDS_ALL_GRAPHS = 'ACTIVATION_NEEDS_ALL_GRAPHS'
+export const ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE = 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE'
+const SCOPED_KEY_REFUSALS: ReadonlySet<string> = new Set([ACTIVATION_NEEDS_ALL_GRAPHS, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE])
+
+function refusal(error: unknown): { status?: number; code?: string } {
+  if (error instanceof APIError) return { status: error.status, code: error.code }
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data as { error?: { code?: unknown }; code?: unknown } | undefined
+    const code = data?.error?.code ?? data?.code
+    return { status: error.response?.status, code: typeof code === 'string' ? code : undefined }
+  }
+  // An error in APIError's shape (a test's, or one rebuilt by a caller).
+  if (typeof error === 'object' && error !== null) {
+    const { status, code } = error as { status?: unknown; code?: unknown }
+    return { status: typeof status === 'number' ? status : undefined, code: typeof code === 'string' ? code : undefined }
+  }
+  return {}
+}
+
+/** A 403 with `code`: one of the scoped-key refusals above. */
+export function isRefusal(error: unknown, code: string): boolean {
+  const { status, code: actual } = refusal(error)
+  return status === 403 && actual === code
+}
+
 export function apiAccessProblem(error: unknown): ApiAccessProblem | null {
-  const status =
-    error instanceof APIError ? error.status : axios.isAxiosError(error) ? error.response?.status : undefined
+  const { status, code } = refusal(error)
+  // The server's active graph is not one this key may read: the key works,
+  // and its own graphs can still be opened (in this tab, by X-Graph-Id).
+  if (status === 403 && code === ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE) return null
   if (status === 403) return 'forbidden'
   if (status === 401) return keyWasRejected ? 'rejected' : 'missing'
   return null
@@ -268,6 +302,9 @@ export function apiAccessProblem(error: unknown): ApiAccessProblem | null {
 /** Store a key for this browser; the next request sends it. */
 export function storeApiKey(key: string): void {
   keyWasRejected = false
+  // A graph this tab opened for itself was one the old key could read; with
+  // another key the tab follows the server again until it chooses anew.
+  clearTabOwnChoice()
   localStorage.setItem('api_key', key)
 }
 
@@ -392,6 +429,11 @@ class APIClient {
                 const failure = error.response?.data as { error?: { code?: unknown; requestId?: unknown }; requestId?: unknown } | undefined
                 const requestId = failure?.error?.requestId ?? failure?.requestId
                 const code = failure?.error?.code
+                // An expected refusal for a key limited to some graphs, which
+                // the app works around: not a failure to log or report.
+                if (error.response?.status === 403 && typeof code === 'string' && SCOPED_KEY_REFUSALS.has(code)) {
+                    return Promise.reject(error)
+                }
                 recordApiFailure({
                     method: error.config?.method,
                     url: error.config?.url,

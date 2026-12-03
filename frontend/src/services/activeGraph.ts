@@ -69,8 +69,14 @@ function rememberOwnChoice(id: string | null): void {
 
 /** The graph this tab has open, or null when none is. */
 export function getTabGraphId(): string | null {
-  if (current === undefined) current = remembered()
+  // A graph this tab opened for itself is kept in this tab's sessionStorage;
+  // localStorage is shared by every tab, and another may have written it since.
+  if (current === undefined) current = rememberedOwnChoice() ?? remembered()
   return current
+}
+
+function notify(): void {
+  for (const listener of listeners) listener()
 }
 
 /**
@@ -85,14 +91,18 @@ export function setTabGraphId(id: string | null, options?: { ownChoice?: boolean
   const changed = getTabGraphId() !== id
   if (ownChoice === undefined) ownChoice = rememberedOwnChoice()
   const nextOwn = options?.ownChoice === true ? id : options?.ownChoice === false || id !== ownChoice ? null : ownChoice
-  if (nextOwn !== ownChoice) {
+  const ownChanged = nextOwn !== ownChoice
+  if (ownChanged) {
     ownChoice = nextOwn
     rememberOwnChoice(nextOwn)
   }
   current = id
   remember(id)
-  if (!changed) return
-  for (const listener of listeners) listener()
+  if (!changed) {
+    if (ownChanged) notify()
+    return
+  }
+  notify()
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: id } }))
   }
@@ -109,7 +119,20 @@ export function isTabOwnChoice(): boolean {
   return id !== null && ownChoice === id
 }
 
-/** Called whenever this tab's graph changes. Returns the unsubscribe. */
+/**
+ * End the record that the tab opened its graph for itself (the graph is gone,
+ * or the key changed), so the tab follows the server's active graph again. The
+ * tab keeps showing the graph until the reconciler moves it.
+ */
+export function clearTabOwnChoice(): void {
+  if (ownChoice === undefined) ownChoice = rememberedOwnChoice()
+  if (ownChoice === null) return
+  ownChoice = null
+  rememberOwnChoice(null)
+  notify()
+}
+
+/** Called whenever this tab's graph, or whether it is the tab's own choice, changes. Returns the unsubscribe. */
 export function subscribeTabGraph(listener: () => void): () => void {
   listeners.add(listener)
   return () => {

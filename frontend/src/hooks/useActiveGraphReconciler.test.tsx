@@ -3,14 +3,15 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useActiveGraphReconciler, useActiveGraphId, useRollbackGraph, useSwitchGraph, graphKeys } from './useGraphs'
-import { apiClient } from '@/services/api'
+import { APIError, apiClient, storeApiKey } from '@/services/api'
 import { getTabGraphId, isTabOwnChoice } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 
-vi.mock('@/services/api', () => ({
-  apiClient: { graphs: { getActive: vi.fn(), rollback: vi.fn(), switch: vi.fn() } },
-  apiAccessProblem: () => null,
+// The real error reading (apiAccessProblem, isRefusal); only the calls are faked.
+vi.mock('@/services/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/api')>()),
+  apiClient: { graphs: { getActive: vi.fn(), getById: vi.fn(), rollback: vi.fn(), switch: vi.fn() } },
 }))
 
 const getActive = vi.mocked(apiClient.graphs.getActive)
@@ -133,11 +134,10 @@ describe('useActiveGraphReconciler', () => {
   })
 
   describe('with a key limited to some graphs, which may not activate one', () => {
-    const refusal = () =>
-      Object.assign(new Error('Changing the active graph affects every client'), {
-        status: 403,
-        code: 'ACTIVATION_NEEDS_ALL_GRAPHS',
-      })
+    const refusal = () => new APIError('Changing the active graph affects every client', 403, 'ACTIVATION_NEEDS_ALL_GRAPHS')
+    const activeOutsideScope = () =>
+      new APIError('The active graph is not one this API key may access', 403, 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE')
+    const getById = vi.mocked(apiClient.graphs.getById)
 
     async function openOnA() {
       localStorage.setItem('active_graph_id', 'gA')
@@ -213,7 +213,7 @@ describe('useActiveGraphReconciler', () => {
 
     it('fails as before for any other refusal', async () => {
       const { result } = await openOnA()
-      const other = Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' })
+      const other = new APIError('Forbidden', 403, 'FORBIDDEN')
       vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(other)
 
       await act(async () => {
@@ -221,6 +221,86 @@ describe('useActiveGraphReconciler', () => {
       })
       expect(result.current.activeGraphId).toBe('gA')
       expect(isTabOwnChoice()).toBe(false)
+    })
+
+    it('keeps its own graph, with no key problem, when the server activates one the key may not read', async () => {
+      const { client, result } = await openOnA()
+      getById.mockResolvedValue(graph('gB'))
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+
+      // The CLI activates gZ, outside this key's graphs.
+      getActive.mockRejectedValue(activeOutsideScope())
+      await act(async () => {
+        await client.refetchQueries({ queryKey: graphKeys.active() })
+      })
+      await waitFor(() => expect(client.getQueryState(graphKeys.active())?.status).toBe('error'))
+      expect(getActive).toHaveBeenCalledTimes(2) // refused once, not retried
+      expect(result.current.reconcile.accessProblem).toBeNull()
+      expect(result.current.reconcile.noActiveGraph).toBe(false)
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(notices()).toBe('')
+    })
+
+    it('offers the graph menu, not the key panel, when the tab has nothing open and the server’s graph is hidden from the key', async () => {
+      getActive.mockRejectedValue(activeOutsideScope())
+      const { result } = renderHook(useBoth, { wrapper })
+      await waitFor(() => expect(result.current.reconcile.noActiveGraph).toBe(true))
+      expect(result.current.reconcile.accessProblem).toBeNull()
+
+      // A 403 without the code is still a key without permission.
+      getActive.mockRejectedValue(new APIError('Forbidden', 403))
+      const other = renderHook(useBoth, { wrapper })
+      await waitFor(() => expect(other.result.current.reconcile.accessProblem).toBe('forbidden'))
+    })
+
+    it('lets go of its own graph when that graph is deleted, and follows the server again', async () => {
+      const { client, result } = await openOnA()
+      getById.mockResolvedValue(graph('gB'))
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+      await waitFor(() => expect(getById).toHaveBeenCalledWith('gB'))
+
+      getById.mockRejectedValue(new APIError('Graph not found', 404, 'NOT_FOUND'))
+      await act(async () => {
+        await client.refetchQueries({ queryKey: graphKeys.detail('gB') })
+      })
+      await waitFor(() => expect(result.current.activeGraphId).toBe('gA'))
+      expect(isTabOwnChoice()).toBe(false)
+      expect(notices()).toContain('The graph this tab had open is no longer available')
+    })
+
+    it('closes its own graph when it is deleted and the server’s graph is hidden from the key', async () => {
+      const { client, result } = await openOnA()
+      getById.mockResolvedValue(graph('gB'))
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+      getActive.mockRejectedValue(activeOutsideScope())
+      await act(async () => {
+        await client.refetchQueries({ queryKey: graphKeys.active() })
+      })
+
+      getById.mockRejectedValue(new APIError('Forbidden', 403))
+      await act(async () => {
+        await client.refetchQueries({ queryKey: graphKeys.detail('gB') })
+      })
+      await waitFor(() => expect(result.current.activeGraphId).toBeNull())
+      expect(result.current.reconcile.noActiveGraph).toBe(true)
+      expect(result.current.reconcile.accessProblem).toBeNull()
+      expect(notices()).toContain('no longer available')
+    })
+
+    it('follows the server again after a new key is stored', async () => {
+      const { result } = await openOnA()
+      getById.mockResolvedValue(graph('gB'))
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+      expect(result.current.activeGraphId).toBe('gB')
+
+      act(() => storeApiKey('ak_admin'))
+      await waitFor(() => expect(result.current.activeGraphId).toBe('gA'))
+      expect(notices()).not.toContain('changed outside this browser')
+      localStorage.removeItem('api_key')
     })
   })
 })

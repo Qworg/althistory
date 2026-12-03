@@ -131,4 +131,17 @@ describe('a graph the tab opened for itself (a key limited to some graphs)', () 
     expect(after.isTabOwnChoice()).toBe(false)
     after.resetTabGraphForTests()
   })
+
+  it('survives a reload after another tab of this browser opened another graph', async () => {
+    const tabOne = await import('./activeGraph')
+    tabOne.setTabGraphId('gB', { ownChoice: true })
+    // Another tab opens gD: localStorage is shared, sessionStorage is not.
+    localStorage.setItem('active_graph_id', 'gD')
+
+    vi.resetModules()
+    const reloaded = await import('./activeGraph')
+    expect(reloaded.getTabGraphId()).toBe('gB')
+    expect(reloaded.isTabOwnChoice()).toBe(true)
+    reloaded.resetTabGraphForTests()
+  })
 })

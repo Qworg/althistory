@@ -5,9 +5,16 @@
  */
 
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
-import { apiClient, apiAccessProblem, type ApiAccessProblem } from '@/services/api'
-import { getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  apiClient,
+  apiAccessProblem,
+  isRefusal,
+  ACTIVATION_NEEDS_ALL_GRAPHS,
+  ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE,
+  type ApiAccessProblem,
+} from '@/services/api'
+import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
@@ -95,7 +102,8 @@ function useServerActiveGraph() {
     queryKey: graphKeys.active(),
     queryFn: () => apiClient.graphs.getActive(),
     staleTime: 30000,
-    retry: (failureCount, error) => apiAccessProblem(error) === null && failureCount < 3,
+    retry: (failureCount, error) =>
+      apiAccessProblem(error) === null && !isRefusal(error, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE) && failureCount < 3,
   })
 }
 
@@ -111,9 +119,24 @@ export function useApiAccess(): ApiAccessProblem | null {
 export function useActiveGraphReconciler() {
   const queryClient = useQueryClient()
   const { data: serverActive, isSuccess, dataUpdatedAt, error } = useServerActiveGraph()
-  // Read on every render: the tab's graph changing re-renders through it.
   const tabGraphId = useActiveGraphId()
-  const ownTabGraph = tabGraphId !== null && isTabOwnChoice()
+  const ownTabGraph = useSyncExternalStore(subscribeTabGraph, isTabOwnChoice, isTabOwnChoice)
+  // The server has an active graph, but not one this key may read (a key
+  // limited to some graphs): nothing to follow, and not a key problem.
+  const activeOutsideScope = !isSuccess && isRefusal(error, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE)
+
+  // When the server's answer cannot vouch for the tab's graph (the tab chose
+  // it, or the server's graph is hidden from this key), ask after the graph
+  // itself: gone (404) or no longer readable (403), the tab lets it go.
+  const tabGraph = useGraph(ownTabGraph || activeOutsideScope ? tabGraphId : null)
+  const [lostGraphId, setLostGraphId] = useState<string | null>(null)
+  useEffect(() => {
+    const status = (tabGraph.error as { status?: unknown } | null)?.status
+    if (!tabGraphId || (status !== 404 && status !== 403)) return
+    setLostGraphId(tabGraphId)
+    clearTabOwnChoice()
+  }, [tabGraph.error, tabGraphId])
+  const wasOwnTabGraph = useRef(ownTabGraph)
 
   // Another tab of this browser switched graph: it remembers its choice in
   // localStorage, which fires `storage` here. Ask the server again, so the
@@ -136,43 +159,68 @@ export function useActiveGraphReconciler() {
   // millisecond as the switch's own record of it has the same `dataUpdatedAt`.
   // (Structural sharing keeps the object when the answer is unchanged.)
   useEffect(() => {
-    if (!isSuccess) return
-    const serverId = serverActive?.id ?? null
+    // The tab's own choice just ended (its graph went, or the key changed).
+    const ownEnded = wasOwnTabGraph.current && !ownTabGraph
+    wasOwnTabGraph.current = ownTabGraph
+    // The tab opened its graph for itself, because its key may not move the
+    // server's active graph (useSwitchGraph). Keep it, and say nothing: the
+    // server's graph differs by design, and every request this tab makes names
+    // its own graph (X-Graph-Id), so the server's active graph decides nothing
+    // here. That holds for a later switch outside this browser too, even to a
+    // graph this key may not read: it moves the graph of header-less clients,
+    // not this tab's, so it is neither followed nor announced. Opening a graph
+    // the server activates ends this, and so do the graph going and a new key.
+    if (isTabOwnChoice()) return
     // This tab's graph, held in memory. Not localStorage: the tab that made a
     // switch has already written it there, so comparing with it never saw an
     // outside change, and this tab kept showing one graph while the server
     // answered its requests from another.
     const localId = getTabGraphId()
+    const lost = localId !== null && localId === lostGraphId
+    if (!isSuccess) {
+      // The server's active graph is hidden from this key: there is nothing
+      // to follow. A tab keeps a graph it can read; one whose graph is gone
+      // closes it, and the graph menu offers the key's own graphs.
+      if (activeOutsideScope && lost) {
+        openGraphInTab(queryClient, null)
+        useGlobalStore.getState().addError({
+          type: 'info',
+          message: 'The graph this tab had open is no longer available. Choose a graph from the graph menu to continue.',
+        })
+      }
+      return
+    }
+    const serverId = serverActive?.id ?? null
     if (serverId === localId) return
-    // The tab opened its graph for itself, because its key may not move the
-    // server's active graph (useSwitchGraph). Keep it, and say nothing: the
-    // server's graph differs by design, and every request this tab makes names
-    // its own graph (X-Graph-Id), so the server's active graph decides nothing
-    // here. That holds for a later switch outside this browser too: it moves
-    // the graph of header-less clients, not this tab's, so it is neither
-    // followed nor announced. Opening a graph from the graph menu ends this.
-    if (isTabOwnChoice()) return
     if (serverActive) queryClient.setQueryData(graphKeys.detail(serverActive.id), serverActive)
     openGraphInTab(queryClient, serverId)
     // Say so when this replaces a graph the user had open: silently showing
     // a different history invites edits to the wrong one.
     if (localId) {
+      const name = serverActive?.name ?? 'the active graph'
       useGlobalStore.getState().addError({
         type: 'info',
         // The active graph lives on the server, so a switch made in another
         // tab, the CLI or an agent changes it here too: say that, not only
         // that the graph changed.
-        message: serverActive
-          ? `Now showing ${serverActive.name ?? 'the active graph'}: the active graph was changed outside this browser (another tab, the CLI or an agent). The graph menu switches back.`
-          : 'The graph this browser last had open is no longer available. Choose a graph from the graph menu to continue.',
+        message: !serverActive
+          ? 'The graph this browser last had open is no longer available. Choose a graph from the graph menu to continue.'
+          : lost
+            ? `The graph this tab had open is no longer available. Now showing ${name}, the server's active graph.`
+            : ownEnded
+              ? `Now showing ${name}, the server's active graph. The graph menu switches back.`
+              : `Now showing ${name}: the active graph was changed outside this browser (another tab, the CLI or an agent). The graph menu switches back.`,
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dataUpdatedAt, serverActive])
+  }, [dataUpdatedAt, serverActive, ownTabGraph, activeOutsideScope, lostGraphId])
 
   return {
-    /** True once the server has answered and no graph is active on either side. */
-    noActiveGraph: isSuccess && !serverActive?.id && !ownTabGraph,
+    /**
+     * True once the server has answered and no graph is active on either side,
+     * or the server's is one this key may not read and the tab has none.
+     */
+    noActiveGraph: (isSuccess && !serverActive?.id && !ownTabGraph) || (activeOutsideScope && !tabGraphId),
     /** Set when the server refuses this browser; the view needs a key, not a graph. */
     accessProblem: error ? apiAccessProblem(error) : null,
   }
@@ -389,11 +437,7 @@ export function useRollbackGraph() {
 
 /** The server refused to activate a graph because the key is limited to some graphs. */
 function activationNeedsAllGraphs(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error as { status?: unknown }).status === 403 &&
-    (error as { code?: unknown }).code === 'ACTIVATION_NEEDS_ALL_GRAPHS'
-  )
+  return isRefusal(error, ACTIVATION_NEEDS_ALL_GRAPHS)
 }
 
 /**
