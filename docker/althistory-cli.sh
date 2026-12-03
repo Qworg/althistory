@@ -22,8 +22,8 @@ if [ -z "${ADMIN_API_KEY:-}" ]; then
 fi
 
 # ALTHISTORY_CWD is the directory the caller ran the command in, before the
-# `cd` below; the CLI reads path arguments against it once its support for the
-# variable lands. It is set on every run, since a value already in the
+# `cd` below; the CLI reads relative path arguments against it, as it does
+# under bin/althistory. It is set on every run, since a value already in the
 # environment (docker compose exec -e, an image ENV) would be stale.
 ALTHISTORY_CWD="$PWD"
 export ALTHISTORY_CWD
