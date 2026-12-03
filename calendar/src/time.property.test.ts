@@ -204,6 +204,22 @@ describe('a Date for an instant beyond a Date (Req 7)', () => {
     )
   })
 
+  it('is copied with instantOfAxisTime(axisOf(d)), never new Date(d) or structuredClone, which lose a deep one (#118)', () => {
+    fc.assert(
+      fc.property(arb.axisTime, (time) => {
+        const date = instantOfAxisTime(time)!
+        const copy = instantOfAxisTime(axisOf(date)!)!
+        expect(axisOf(copy)).toBe(time)
+        expect(copy.toISOString()).toBe(date.toISOString())
+        // What the docs warn of (docs/specs/deep-time.md, Req 7): a copy that reads the time value.
+        const deep = date instanceof AxisDate
+        expect(Number.isNaN(new Date(date).getTime())).toBe(deep)
+        expect(Number.isNaN(structuredClone(date).getTime())).toBe(deep)
+      }),
+      arb.runs(500)
+    )
+  })
+
   it('has the weekday a Date has, wherever a Date has one', () => {
     fc.assert(
       fc.property(arb.instant, (date) => {
