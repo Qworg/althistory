@@ -171,7 +171,10 @@ function readHistoricalFields(input: string, edge: DateBoundEdge): { ok: true; t
  * The canonical spelling of an instant as a bound, the inverse of
  * {@link parseHistoricalDate}: a start on 1 January reads as the year, on the
  * 1st of a month as the month; an end on the last moment of a year or month
- * likewise. Anything else is the full date. Invalid -> ''.
+ * likewise. Anything else is the full date. On the axis's first and last
+ * days, whose date names a moment past the bound (the first day's start, the
+ * last day's end), the instant is written as ISO 8601 instead, which
+ * {@link readDateBound} reads back as itself. Invalid -> ''.
  */
 export function formatHistoricalDateBound(value: Date | string | null | undefined, edge: DateBoundEdge): string {
   if (value === null || value === undefined || value === '') return ''
@@ -185,7 +188,14 @@ export function formatHistoricalDateBound(value: Date | string | null | undefine
     if (isSignedShortYear(value)) return ''
   }
   const date = toInstant(value)
-  if (Number.isNaN(date.getTime())) return ''
+  const time = axisOf(date)
+  if (time === null) return ''
+  const text = boundTextOf(date, edge)
+  return parseHistoricalDate(text, edge).ok ? text : isoOfAxisTime(time)
+}
+
+/** {@link formatHistoricalDateBound}'s spelling of a valid instant, which may name a moment past the axis's bound. */
+function boundTextOf(date: Date, edge: DateBoundEdge): string {
   if (edge === 'end') {
     const next = instantOfAxisTime((axisOf(date) ?? 0n) + 1n) ?? date
     const isMidnight = (d: Date) =>
@@ -278,7 +288,9 @@ export function boundPrecision(text: string): DatePrecision {
  * bound, an ISO 8601 date and time, is the instant it names. Year-first text
  * ("312", "1843-11") is no date of the world's, and is refused. Without a world, {@link parseHistoricalDate}. The text returned is
  * the canonical spelling (in a world, in the calendar shown): what the field
- * shows once it is left.
+ * shows once it is left, and it reads back as the same bound. (An ISO date
+ * whose UTC day is no day of the world's, as where days are 30 hours, keeps
+ * its ISO spelling; so does an instant on the axis's first or last day.)
  */
 export function readDateBound(input: string, edge: DateBoundEdge, calendar: WorldCalendarSet | null): HistoricalDateParse {
   if (!calendar) {
@@ -311,7 +323,16 @@ export function readDateBound(input: string, edge: DateBoundEdge, calendar: Worl
   if (instant) {
     const at = instant.dateOnly && edge === 'end' ? instant.time + 86_400_000n - 1n : instant.time
     const date = instantOfAxisTime(at)
-    if (date) return { ok: true, date, time: at, text: formatWorldBound(calendar, at, edge) }
+    if (date) {
+      // Spelled as the world's day, month or year when that reads back as
+      // this same bound. An ISO date names a UTC day, which in a world of
+      // 30-hour days is no day of the world's: it keeps its ISO spelling,
+      // or the field would show a world day that reads back as another end.
+      const shown = formatWorldBound(calendar, at, edge)
+      const back = instant.dateOnly ? worldBound(calendar, shown, edge) : null
+      const isoDay = isoOfAxisTime(instant.time).split('T')[0]!
+      return { ok: true, date, time: at, text: back && !(back.ok && back.position === at) ? isoDay : shown }
+    }
   }
   return world
 }

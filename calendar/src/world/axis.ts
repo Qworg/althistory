@@ -4,7 +4,7 @@
  * world's notation (Req 15).
  */
 
-import { type AxisTime, MAX_AXIS_MS, MIN_AXIS_MS, inAxisRange } from '../time'
+import { type AxisTime, MAX_AXIS_MS, MIN_AXIS_MS, inAxisRange, isoOfAxisTime } from '../time'
 import type { WorldCalendarSet } from './definition'
 import { type CompiledCalendar, calendarIn, dateAt, joinPosition, positionOf, splitPosition } from './engine'
 import { formatWorldFields, formatWorldTime, parseWorldDate, parseWorldText, type WorldPrecision, worldPeriod } from './notation'
@@ -266,8 +266,12 @@ export function worldBound(
  * A position as a filter bound in the calendar shown, the inverse of
  * {@link worldBound}: a start on the first moment of a year reads as the
  * year, of a month as the month, and anything else as its day; an end on the
- * last moment of a year or month likewise. '' for a position that is not a
- * finite number.
+ * last moment of a year or month likewise. A period the axis holds only part
+ * of (the first or last day, month or year of the axis) names no bound, so
+ * there the next finer one that it holds whole is written, and on the axis's
+ * first and last days, which it holds only in part, the instant itself in ISO
+ * 8601, which {@link readDateBound} reads back as itself. '' for a position
+ * that is not a finite number.
  */
 export function formatWorldBound(set: WorldCalendarSet, position: AxisTime | number, edge: 'start' | 'end'): string {
   if (typeof position === 'number' && !Number.isFinite(position)) return ''
@@ -280,11 +284,13 @@ export function formatWorldBound(set: WorldCalendarSet, position: AxisTime | num
   const next = dateAt(calendar, boundary > MAX_AXIS_MS ? MAX_AXIS_MS : boundary)
   const startsAt = (fields: { year: number; part: number }) =>
     positionOf(calendar, { year: fields.year, part: fields.part, day: 1, hour: 0, minute: 0, second: 0 }) === boundary
+  // A bound names a period the axis holds whole (worldBound refuses any other).
+  const whole = (precision: WorldPrecision) => worldPeriod(calendar, date, precision) !== null
   if (boundary <= MAX_AXIS_MS) {
-    if (startsAt({ year: next.year, part: 0 })) return formatWorldFields(calendar, date, 'year')
-    if (startsAt(next)) return formatWorldFields(calendar, date, 'month')
+    if (startsAt({ year: next.year, part: 0 }) && whole('year')) return formatWorldFields(calendar, date, 'year')
+    if (startsAt(next) && whole('month')) return formatWorldFields(calendar, date, 'month')
   }
-  return formatWorldFields(calendar, date, 'day')
+  return whole('day') ? formatWorldFields(calendar, date, 'day') : isoOfAxisTime(at)
 }
 
 /**

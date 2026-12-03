@@ -2,6 +2,8 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   type DateBoundEdge,
+  MAX_AXIS_MS,
+  MIN_AXIS_MS,
   axisOf,
   boundPrecision,
   calendarIn,
@@ -12,6 +14,7 @@ import {
   formatHistoricalDateBound,
   formatWorldBound,
   formatWorldFields,
+  gregorianDefinition,
   instantOfAxisTime,
   isSignedShortYear,
   parseHistoricalDate,
@@ -407,6 +410,73 @@ describe('a bound for a graph', () => {
         expect(readDateBound(text, side, set).ok).toBe(false)
       })
     )
+  })
+
+  /** Positions on the axis, weighted to its first and last days, where a period can start or end past the bound. */
+  const nearEdge = fc.oneof(
+    arb.axisTime,
+    fc.bigInt({ min: 0n, max: 10n ** 15n }).map((offset) => MIN_AXIS_MS + offset),
+    fc.bigInt({ min: 0n, max: 10n ** 15n }).map((offset) => MAX_AXIS_MS - offset),
+    fc.constantFrom(MIN_AXIS_MS, MAX_AXIS_MS, MIN_AXIS_MS + 1n, MAX_AXIS_MS - 1n)
+  )
+
+  /** A bound written for a position reads back on the right side of it, and as itself: what the field shows once left. */
+  function readsBackAround(text: string, position: bigint, side: DateBoundEdge, set: Parameters<typeof readDateBound>[2]) {
+    const read = readDateBound(text, side, set)
+    expect(read.ok, text).toBe(true)
+    if (!read.ok) return
+    if (side === 'start') expect(read.time <= position, text).toBe(true)
+    else expect(read.time >= position, text).toBe(true)
+    const again = readDateBound(read.text, side, set)
+    expect(again.ok && again.time, read.text).toBe(read.time)
+    expect(again.ok && again.text, read.text).toBe(read.text)
+  }
+
+  it('without a world, reads back every bound it writes, on the axis\'s first and last days too (#118)', () => {
+    fc.assert(
+      fc.property(nearEdge, edge, (position, side) => {
+        readsBackAround(formatHistoricalDateBound(instantOfAxisTime(position), side), position, side, null)
+      }),
+      arb.runs(2000)
+    )
+    // The axis's first day starts before the bound: its first moment is written as itself.
+    const first = formatHistoricalDateBound(instantOfAxisTime(MIN_AXIS_MS), 'start')
+    expect(readDateBound(first, 'start', null)).toMatchObject({ ok: true, time: MIN_AXIS_MS })
+    const last = formatHistoricalDateBound(instantOfAxisTime(MAX_AXIS_MS), 'end')
+    expect(readDateBound(last, 'end', null)).toMatchObject({ ok: true, time: MAX_AXIS_MS })
+  })
+
+  it('in a world, reads back every bound it writes, on the axis\'s first and last days too (#118)', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, nearEdge, edge, (set, position, side) => {
+        readsBackAround(formatDateBound(instantOfAxisTime(position), side, set), position, side, set)
+      }),
+      arb.runs(1000)
+    )
+  })
+
+  it('in a world, spells an ISO date as a bound that reads back as the same moment, even where its days are not 24 hours (#118)', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: -1e13, max: 1e13 }), edge, (set, position, side) => {
+        const isoDay = new Date(position).toISOString().split('T')[0]!
+        const read = readDateBound(isoDay, side, set)
+        expect(read.ok, isoDay).toBe(true)
+        if (!read.ok) return
+        // A UTC day, as at every door: from its first moment, or as an end to its last.
+        expect(read.time).toBe(BigInt(Date.parse(`${isoDay}T00:00:00Z`)) + (side === 'end' ? 86_400_000n - 1n : 0n))
+        const again = readDateBound(read.text, side, set)
+        expect(again.ok && again.time, read.text).toBe(read.time)
+      }),
+      arb.runs(1000)
+    )
+    // Days of 30 hours: no day of the world's ends at the end of a UTC day.
+    const thirty = { version: 2 as const, dayLength: 108_000, primary: 'g', calendars: [gregorianDefinition({ id: 'g', name: 'G', eraLabel: 'AR' })] }
+    for (const side of ['start', 'end'] as const) {
+      const read = readDateBound('2023-01-01', side, thirty)
+      expect(read.ok && read.text).toBe('2023-01-01')
+      const again = readDateBound(read.ok ? read.text : '', side, thirty)
+      expect(again.ok && read.ok && again.time === read.time).toBe(true)
+    }
   })
 
   it('in a world, refuses a time of day: a bound names a period', () => {
