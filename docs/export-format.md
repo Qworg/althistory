@@ -40,8 +40,11 @@ Three versions are in play and they mean different things:
   them: `0000` is 1 BCE, so `-499999` is 500,000 BCE. See
   [docs/specs/deep-time.md](specs/deep-time.md), which also says how far the
   timeline reaches (±9 × 10¹⁸ ms, about ±285 million years).
-- `metadata.graphVersion` — the graph's own committed version number, or `0`
-  when the graph has no committed version (the head).
+- `metadata.graphVersion` — the number of the graph's committed version the
+  data was read from: the latest, unless `version` pinned another. Versions
+  count from `0`, so a graph's first commit (an import's, say) is `0`; a graph
+  with no committed version at all also reads `0`, so `0` alone does not say
+  which.
 - `metadata.sourceVersion` — the version of the Althistory build that wrote
   the file (`"1.0.0"` unless configured otherwise).
 
@@ -54,8 +57,8 @@ Three versions are in play and they mean different things:
 | `description` | string? | Its description, omitted when empty. |
 | `exportedAt` | string (ISO 8601) | When the export ran. |
 | `sourceVersion` | string | The exporting build, as above. |
-| `graphVersion` | number | The committed version exported, or `0` for the head. |
-| `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. |
+| `graphVersion` | number | The committed version exported (the latest unless `version` pinned one). Versions count from `0`; a graph with no committed version also reads `0`. |
+| `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. Import verifies it when present; a document without one is imported with a `MISSING_CHECKSUM` warning, since nothing could be verified. |
 | `filters` | object? | Present **only** when `scope=filtered`; records the filters that were applied, so a reader can tell a partial export from a full one. |
 | `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning (the CLI, in `warnings`). |
 
@@ -232,9 +235,15 @@ Only `json` is this format. The others are renderings of the same data.
    every reference (`parent_arc_id`, `cause_event_id`, `effect_event_id`,
    `evidence_event_ids`, `affected_arc_ids`) must resolve within the document
    unless it names another graph; causal order must hold.
-2. Checks whether the document's entities collide with the target graph.
+2. Checks whether the document's entities collide with the target graph:
+   an event, arc, link or pressure whose id the graph already holds is a
+   conflict.
 3. Applies the conflict strategy (`skip`, `overwrite`, `rename`, or `manual`
-   to review them), and attaches cross-graph references to their entities.
+   to review them) to every kind alike, and attaches cross-graph references to
+   their entities. Under `rename` the arcs' new ids are settled first, and
+   every reference to a renamed entity follows it: an arc's parent, an event's
+   arc (`metadata.arcId` and `metadata.arc_ids`), a link's events and a
+   pressure's events and arcs.
 
 `althistory import` checks a document before it writes anything. In remote
 mode the daemon does, exactly as above. In direct mode the CLI runs the same

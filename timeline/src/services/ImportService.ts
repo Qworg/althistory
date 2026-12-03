@@ -106,7 +106,8 @@ export type ImportWarningCode =
   | 'DEPRECATED_FIELD'
   | 'EMPTY_COLLECTION'
   | 'INVALID_VALUE'
-  | 'CALENDAR_MISMATCH';
+  | 'CALENDAR_MISMATCH'
+  | 'MISSING_CHECKSUM';
 
 export interface ImportSummary {
   eventCount: number;
@@ -598,6 +599,14 @@ export class ImportService {
       if (checksumError) {
         errors.push(checksumError);
       }
+    } else {
+      // Nothing to verify the data against: imported as it reads, and said so,
+      // so a document edited or truncated on its way here is not taken as checked.
+      warnings.push({
+        path: '$.metadata.checksum',
+        message: 'The document carries no checksum, so its data could not be verified against the export it came from',
+        code: 'MISSING_CHECKSUM',
+      });
     }
 
     // Validate events. An invented world's timeline has no "now": its dates
@@ -1863,6 +1872,28 @@ export class ImportService {
         }
       });
 
+      // Check for duplicate pressure IDs: without a conflict, a pressure the
+      // graph already holds was replaced under every resolution, `skip` too.
+      const existingPressureIds = new Set(graphData.pressures.map((p) => p.id));
+      (exportData.inferredPressures || []).forEach((pressure) => {
+        if (existingPressureIds.has(pressure.id)) {
+          const existing = graphData.pressures.find((p) => p.id === pressure.id);
+          addConflict({
+            id: `conflict-pressure-${pressure.id}`,
+            type: 'duplicate-id',
+            severity: mode === 'replace' ? 'warning' : 'error',
+            entityType: 'pressure',
+            entityId: pressure.id,
+            existingEntity: existing,
+            // SAFETY: ExportedPressure has no index signature, but every field
+            // is JSON-serialisable and this payload is only serialised for the client.
+            incomingEntity: pressure as unknown as Record<string, unknown>,
+            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            message: `Pressure with ID "${pressure.id}" already exists`,
+          });
+        }
+      });
+
       // Check for causal paradoxes with existing data
       const allEvents = new Map<string, Date>();
       graphData.events.forEach((e) => {
@@ -2756,19 +2787,36 @@ export class ImportService {
       }));
     };
 
-    // Process events first to build ID remap
+    // A renamed arc's new id is settled before any event is read, so an event
+    // in it follows it to the copy: left naming the old id, the copy of an
+    // event sat in the *original* arc.
+    const arcIds = new Map<string, string>();
+    (exportData.arcs || []).forEach((arc) => {
+      if (!shouldSkip('arc', arc.id)) arcIds.set(arc.id, getEntityId('arc', arc.id));
+    });
+    // The arc an event's metadata names (`arcId`, and the older `arc_ids`), remapped.
+    const remappedArcMembership = (metadata: Record<string, unknown>): Record<string, unknown> => {
+      const remapped: Record<string, unknown> = {};
+      if (typeof metadata.arcId === 'string') remapped.arcId = getRemappedId('arc', metadata.arcId);
+      if (Array.isArray(metadata.arc_ids)) {
+        remapped.arc_ids = metadata.arc_ids.map((id) => (typeof id === 'string' ? getRemappedId('arc', id) : id));
+      }
+      return remapped;
+    };
+
+    // Process events
     (exportData.events || []).forEach((event) => {
       if (shouldSkip('event', event.id)) {
         skipped.events++;
       } else {
         const newId = getEntityId('event', event.id);
         const sanitizedEvent = this.sanitizeObject(event);
-        
+
         // FIX B#26, B#29: Preserve original metadata and created_at
         const originalMetadata = sanitizedEvent.metadata || {};
         const originalCreatedAt = (originalMetadata as Record<string, unknown>).created_at;
         const storedCrossRefs = storedCrossRefsFor('event', event.id);
-        
+
         eventsToImport.push({
           id: newId,
           data: {
@@ -2776,6 +2824,7 @@ export class ImportService {
             id: newId,
             metadata: {
               ...originalMetadata,
+              ...remappedArcMembership(originalMetadata as Record<string, unknown>),
               ...provenanceData,
               originalId: event.id !== newId ? event.id : undefined,
               // FIX B#29: Preserve original created_at if it exists
@@ -2793,7 +2842,7 @@ export class ImportService {
       if (shouldSkip('arc', arc.id)) {
         skipped.arcs++;
       } else {
-        const newId = getEntityId('arc', arc.id);
+        const newId = arcIds.get(arc.id) ?? arc.id;
         const sanitizedArc = this.sanitizeObject(arc);
         const parentId = arc.parent_arc_id ? getRemappedId('arc', arc.parent_arc_id) : null;
         
