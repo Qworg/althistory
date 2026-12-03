@@ -136,6 +136,62 @@ describe('Authentication Middleware', () => {
       expect(req.apiKey).toBe(mockKey);
     });
 
+    it('does not verify a key again after it has failed once (#72)', async () => {
+      // A forged key used to reach bcrypt twice: once in the global mount and
+      // again in the router's, because only a success was remembered.
+      mockAuthService.authenticate.mockResolvedValue({
+        authenticated: false,
+        error: 'Invalid or expired API key',
+      });
+      const req = {
+        get: vi.fn((header: string) => (header === 'X-API-Key' ? 'ak_forged_key' : undefined)),
+        container: { authService: mockAuthService },
+        path: '/api/events',
+        method: 'GET',
+        ip: '203.0.113.1',
+      } as unknown as AuthenticatedRequest;
+
+      const first = vi.fn();
+      authenticate(req, {} as Response, first);
+      await vi.waitFor(() => expect(first).toHaveBeenCalled());
+
+      const second = vi.fn();
+      authenticate(req, {} as Response, second);
+      expect(second).toHaveBeenCalled();
+
+      expect(mockAuthService.authenticate).toHaveBeenCalledTimes(1);
+      expect(mockAuthService.authenticate).toHaveBeenCalledWith('ak_forged_key', { client: '203.0.113.1' });
+      expect(req.isAuthenticated).toBe(false);
+    });
+
+    it('answers 429 with Retry-After when the client has failed too often (#72)', async () => {
+      mockAuthService.authenticate.mockResolvedValue({
+        authenticated: false,
+        error: 'Too many failed API key attempts',
+        retryAfterSeconds: 42,
+      });
+      const req = {
+        get: vi.fn((header: string) => (header === 'X-API-Key' ? 'ak_forged_key' : undefined)),
+        container: { authService: mockAuthService },
+        path: '/api/events',
+        method: 'GET',
+        ip: '203.0.113.2',
+      } as unknown as AuthenticatedRequest;
+      const res = {
+        setHeader: vi.fn(),
+        status: vi.fn().mockReturnThis(),
+        json: vi.fn(),
+      } as unknown as Response;
+      const next = vi.fn();
+
+      authenticate(req, res, next);
+      await vi.waitFor(() => expect(res.json).toHaveBeenCalled());
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(429);
+      expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '42');
+    });
+
     describe('LOCAL_DEV_AUTH_BYPASS (#70)', () => {
       const saved = { env: process.env.NODE_ENV, bypass: process.env.LOCAL_DEV_AUTH_BYPASS, admin: process.env.ADMIN_API_KEY };
 

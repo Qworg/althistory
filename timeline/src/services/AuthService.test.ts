@@ -93,6 +93,66 @@ describe('AuthService', () => {
     });
   });
 
+  describe('failed key attempts (#72)', () => {
+    async function throttledService(max: number): Promise<AuthService> {
+      const service = new AuthService({ ...config, maxFailedAttempts: max, failedAttemptWindowMs: 60_000 });
+      await service.initialize();
+      return service;
+    }
+
+    it('turns a client away once it has failed too often, without checking its key', async () => {
+      const service = await throttledService(3);
+      const validate = vi.spyOn(service.getRepository(), 'validateKey');
+
+      for (let i = 0; i < 3; i++) {
+        const result = await service.authenticate(`ak_forged_${i}_xxxxxxxx`, { client: '203.0.113.7' });
+        expect(result.authenticated).toBe(false);
+        expect(result.retryAfterSeconds).toBeUndefined();
+      }
+      expect(validate).toHaveBeenCalledTimes(3);
+
+      const throttled = await service.authenticate('ak_forged_4_xxxxxxxx', { client: '203.0.113.7' });
+      expect(throttled.authenticated).toBe(false);
+      expect(throttled.retryAfterSeconds).toBeGreaterThan(0);
+      expect(validate).toHaveBeenCalledTimes(3);
+    });
+
+    it('throttles a valid key from that client too, unless it was verified recently', async () => {
+      const service = await throttledService(1);
+      const known = await service.createApiKey({ name: 'Known', permissions: ['read:events'] });
+      const unknown = await service.createApiKey({ name: 'Not yet used', permissions: ['read:events'] });
+
+      expect((await service.authenticate(known.key, { client: '203.0.113.8' })).authenticated).toBe(true);
+      await service.authenticate('ak_forged_xxxxxxxxxx', { client: '203.0.113.8' });
+
+      // Recognised without bcrypt, so the throttle does not stand in its way.
+      expect((await service.authenticate(known.key, { client: '203.0.113.8' })).authenticated).toBe(true);
+      // Would need bcrypt: refused until the window ends.
+      expect((await service.authenticate(unknown.key, { client: '203.0.113.8' })).retryAfterSeconds).toBeGreaterThan(0);
+    });
+
+    it('counts each client separately, and forgives a client when its window ends', async () => {
+      const service = await throttledService(1);
+      const key = await service.createApiKey({ name: 'Other client', permissions: ['read:events'] });
+
+      await service.authenticate('ak_forged_xxxxxxxxxx', { client: '203.0.113.9' });
+      expect((await service.authenticate('ak_forged_yyyyyyyyyy', { client: '203.0.113.9' })).retryAfterSeconds).toBeDefined();
+
+      expect((await service.authenticate(key.key, { client: '198.51.100.1' })).authenticated).toBe(true);
+
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_001);
+      expect((await service.authenticate(key.key, { client: '203.0.113.9' })).authenticated).toBe(true);
+    });
+
+    it('does not throttle a caller that names no client', async () => {
+      const service = await throttledService(1);
+      for (let i = 0; i < 3; i++) {
+        const result = await service.authenticate(`ak_forged_${i}_xxxxxxxx`);
+        expect(result.retryAfterSeconds).toBeUndefined();
+      }
+    });
+  });
+
   describe('checkPermission', () => {
     let testKey: ApiKey;
 

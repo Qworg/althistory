@@ -70,6 +70,12 @@ export type RequestWithContainer = Request;
 export interface AuthenticatedRequest extends RequestWithContainer {
   apiKey?: ApiKey;
   isAuthenticated: boolean;
+  /**
+   * Set once `authenticate` has checked the request, whatever it found, so a
+   * second mount (the global one, then a router's) does not check it again --
+   * in particular does not run bcrypt twice on a key that failed.
+   */
+  authChecked?: boolean;
 }
 
 /**
@@ -545,11 +551,11 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
   // The application mounts this globally (`index.ts`) and a router-level guard
   // may mount it again (`api/entityAuth.ts`). Verifying twice would hash the
-  // presented key twice for no benefit, so a request that is already
-  // authenticated is left alone: at this point in the chain, the only reason
-  // `authenticate` runs again is a nested mount, and re-checking cannot
-  // produce a different answer.
-  if (req.isAuthenticated && req.apiKey) {
+  // presented key twice for no benefit, so a request that has already been
+  // checked is left alone -- one that failed as much as one that passed: at
+  // this point in the chain, the only reason `authenticate` runs again is a
+  // nested mount, and re-checking cannot produce a different answer.
+  if (req.authChecked || (req.isAuthenticated && req.apiKey)) {
     next();
     return;
   }
@@ -587,6 +593,8 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
     }
   }
 
+  req.authChecked = true;
+
   if (!apiKey) {
     // No API key provided - continue without authentication
     // Protected routes should use requireAuth middleware
@@ -594,9 +602,10 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
     return;
   }
 
-  // Validate the API key
+  // Validate the API key. Failed attempts are counted per client address, and
+  // a client that fails too often is answered 429 before its key is checked.
   authService
-    .authenticate(apiKey)
+    .authenticate(apiKey, { client: clientAddressOf(req) })
     .then((result) => {
       if (result.authenticated && result.apiKey) {
         req.isAuthenticated = true;
@@ -604,6 +613,19 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
         // Log successful authentication
         console.log(`[Auth] Key ${result.apiKey.keyPrefix}... authenticated for ${req.method} ${req.path}`);
+      } else if (result.retryAfterSeconds !== undefined) {
+        console.warn(`[Auth] Too many failed API key attempts from ${clientAddressOf(req)} for ${req.method} ${req.path}`);
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        res.status(429).json({
+          error: {
+            message: 'Too many failed API key attempts',
+            retryAfter: result.retryAfterSeconds,
+            timestamp: new Date().toISOString(),
+            path: req.path,
+            requestId
+          }
+        });
+        return;
       } else {
         console.warn(`[Auth] Invalid API key attempted for ${req.method} ${req.path}: ${result.error}`);
       }
@@ -620,6 +642,11 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
         }
       });
     });
+}
+
+/** The address failed key attempts are counted against (`req.ip` follows `trust proxy`). */
+function clientAddressOf(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 /**

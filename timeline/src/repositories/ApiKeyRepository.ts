@@ -36,6 +36,31 @@ const KEY_PREFIX_LENGTH = 8;
 const KEY_RANDOM_BYTES = 32;
 
 /**
+ * How long a key that passed bcrypt is recognised without running it again.
+ *
+ * bcrypt at cost 12 takes ~150 ms of a libuv thread, and every request the UI
+ * makes carries its key, so verifying each one capped the whole API at a few
+ * authenticated requests a second (#72). A verified key is remembered by a
+ * SHA-256 of the raw key: keys are 32 random bytes, so a fast hash is as good
+ * as a slow one for recognising a value already proven. Revoking, deleting or
+ * changing a key forgets it at once, and every hit re-checks that the key is
+ * still active and unexpired, so the TTL only bounds how long a raw key lives
+ * as a hash in memory.
+ */
+export const VERIFIED_KEY_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * How often a key's `lastUsedAt` is written to disk. It is updated in memory
+ * on every use; the keys file used to be rewritten on every request as well.
+ */
+export const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
+
+/** The in-memory name of a raw key: never stored, never logged. */
+function fingerprintOf(rawKey: string): string {
+  return crypto.createHash('sha256').update(rawKey).digest('hex');
+}
+
+/**
  * Repository for persisting and managing API keys
  */
 export class ApiKeyRepository {
@@ -49,6 +74,10 @@ export class ApiKeyRepository {
   private initialized = false;
   /** The last queued write of the keys file; see {@link persistKeys}. */
   private persistQueue: Promise<void> = Promise.resolve();
+  /** Keys that passed bcrypt recently: fingerprint of the raw key -> key id and expiry. */
+  private verifiedKeys: Map<string, { id: string; expiresAt: number }> = new Map();
+  /** When each key's `lastUsedAt` was last written to disk. */
+  private lastUsedWrittenAt: Map<string, number> = new Map();
 
   constructor(config: ApiKeyRepositoryConfig) {
     this.dataDir = config.dataDir;
@@ -151,9 +180,33 @@ export class ApiKeyRepository {
   }
 
   /**
+   * The key a raw key was recently verified as, without running bcrypt, or
+   * null when it was not (or the key has since been revoked, deleted or has
+   * expired). Cheap, so it can answer before any throttling of failed attempts.
+   */
+  findRecentlyVerified(rawKey: string): ApiKey | null {
+    const fingerprint = fingerprintOf(rawKey);
+    const entry = this.verifiedKeys.get(fingerprint);
+    if (!entry) return null;
+
+    const apiKey = this.keys.get(entry.id);
+    if (entry.expiresAt <= Date.now() || !apiKey || !apiKey.isValid()) {
+      this.verifiedKeys.delete(fingerprint);
+      return null;
+    }
+    return apiKey;
+  }
+
+  /**
    * Validate a raw API key and return the associated ApiKey if valid
    */
   async validateKey(rawKey: string): Promise<ApiKey | null> {
+    const recent = this.findRecentlyVerified(rawKey);
+    if (recent) {
+      await this.recordUse(recent);
+      return recent;
+    }
+
     // Extract prefix from raw key
     if (!rawKey.startsWith('ak_') || rawKey.length < KEY_PREFIX_LENGTH + 3) {
       return null;
@@ -177,11 +230,45 @@ export class ApiKeyRepository {
       return null;
     }
 
-    // Update last used timestamp
-    apiKey.touch();
-    await this.update(apiKey);
+    // Revoked or deleted while bcrypt ran: not remembered, not accepted.
+    if (this.keys.get(apiKey.id) !== apiKey || !apiKey.isValid()) {
+      return null;
+    }
+
+    this.verifiedKeys.set(fingerprintOf(rawKey), { id: apiKey.id, expiresAt: Date.now() + VERIFIED_KEY_TTL_MS });
+    await this.recordUse(apiKey);
 
     return apiKey;
+  }
+
+  /**
+   * Record that a key was used: `lastUsedAt` in memory every time, on disk at
+   * most once per {@link LAST_USED_WRITE_INTERVAL_MS} per key. (Any other write
+   * of the file carries the in-memory value too.) A failed write is logged,
+   * not raised: the key is valid whether or not its last use could be saved.
+   */
+  private async recordUse(apiKey: ApiKey): Promise<void> {
+    apiKey.touch();
+
+    const now = Date.now();
+    const lastWritten = this.lastUsedWrittenAt.get(apiKey.id);
+    if (lastWritten !== undefined && now - lastWritten < LAST_USED_WRITE_INTERVAL_MS) {
+      return;
+    }
+    this.lastUsedWrittenAt.set(apiKey.id, now);
+
+    try {
+      await this.persistKeys();
+    } catch (error) {
+      console.warn(`[Auth] Could not record the last use of key ${apiKey.keyPrefix}...:`, error);
+    }
+  }
+
+  /** Forget that a key was verified, so its next use runs bcrypt and every check again. */
+  private forgetVerified(id: string): void {
+    for (const [fingerprint, entry] of this.verifiedKeys) {
+      if (entry.id === id) this.verifiedKeys.delete(fingerprint);
+    }
   }
 
   /**
@@ -233,6 +320,7 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = await this.findById(id);
     if (!apiKey) return null;
+    this.forgetVerified(id);
 
     if (updates.name !== undefined) {
       (apiKey as { name: string }).name = updates.name;
@@ -262,6 +350,7 @@ export class ApiKeyRepository {
     if (!apiKey) return false;
 
     apiKey.revoke();
+    this.forgetVerified(id);
     await this.update(apiKey);
     return true;
   }
@@ -276,6 +365,8 @@ export class ApiKeyRepository {
 
     this.keys.delete(id);
     this.prefixIndex.delete(apiKey.keyPrefix);
+    this.forgetVerified(id);
+    this.lastUsedWrittenAt.delete(id);
     await this.persistKeys();
 
     return true;
@@ -459,8 +550,8 @@ export class ApiKeyRepository {
   /**
    * Write the keys file.
    *
-   * Every authenticated request records `lastUsedAt`, so this runs on every
-   * request, often concurrently. Writes are queued so two never overlap, and
+   * Authenticated requests record `lastUsedAt` (at most once a minute per key,
+   * see {@link recordUse}), so this can run often, and concurrently. Writes are queued so two never overlap, and
    * each one goes to a temporary file that is renamed over the keys file, so a
    * crash mid-write leaves the previous file rather than a truncated one that
    * would stop the server from starting. Each write serialises the keys as

@@ -17,7 +17,6 @@ import {
   validateJsonRequest,
   injectContainer,
   authenticate,
-  rateLimit,
   asRequestHandler,
 } from '@/api/middleware';
 import { createCorsMiddleware } from '@/api/cors';
@@ -257,16 +256,14 @@ class Application {
     );
     this.app.use(validateJsonRequest);
     
-    // Rate limiting (can be enabled per environment)
-    // Note: this middleware derives its limits from the API key's
-    // RateLimitConfig (requestsPerMinute/Hour/Day); it has no window-based
-    // configuration, so nothing is passed here.
-    if (this.config.nodeEnv === 'production') {
-      this.app.use(asRequestHandler(rateLimit()));
-    }
-    
     // Global authentication middleware - validates API keys on all routes
-    // Note: Individual routes use requireAuth to enforce authentication
+    // Note: Individual routes use requireAuth to enforce authentication.
+    //
+    // There is no global `rateLimit()`: each authenticated group mounts its
+    // own after its `authenticate`, and a second one here would charge every
+    // request twice. (One used to be mounted *before* this line, where no key
+    // was known yet, so it never limited anything.) Failed key attempts are
+    // throttled per client by `authenticate` itself.
     this.app.use(asRequestHandler(authenticate));
   }
 

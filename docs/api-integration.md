@@ -382,7 +382,7 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
-| `429` | Rate limited. Honour `Retry-After`. |
+| `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
 
 ### A `408` means nothing was saved
@@ -428,6 +428,15 @@ A window that has already reset reads as unused; the reset timestamps are
 per-window, so the minute and the hour can be in different states.
 
 Limits are per key, not per endpoint, and reads and writes count the same.
+
+**Failed key attempts are limited per address.** A client address that sends
+20 keys the server rejects within a minute gets `429` with `Retry-After` for
+any further key it has not used successfully recently, until the minute is
+up; a request with no key is not an attempt. Behind a reverse proxy set
+`TRUST_PROXY`, or every client shares the proxy's address. A key the server
+verified in the last few minutes is recognised without the slow hash check
+(revoking, deleting or changing it still takes effect at once), and a key's
+`lastUsedAt` is saved at most once a minute.
 
 **The app's own key is exempt.** The key configured as `ADMIN_API_KEY` (the one
 `start-local.sh` puts in the browser bundle) is not rate limited on any route,

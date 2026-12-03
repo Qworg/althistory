@@ -6,7 +6,19 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { ApiKeyRepository, ApiKeyRepositoryConfig } from './ApiKeyRepository';
+import * as bcrypt from 'bcrypt';
+import {
+  ApiKeyRepository,
+  ApiKeyRepositoryConfig,
+  LAST_USED_WRITE_INTERVAL_MS,
+  VERIFIED_KEY_TTL_MS,
+} from './ApiKeyRepository';
+
+// bcrypt's exports cannot be spied on directly; a pass-through mock can be counted.
+vi.mock('bcrypt', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('bcrypt')>();
+  return { ...actual, compare: vi.fn(actual.compare) };
+});
 
 describe('ApiKeyRepository', () => {
   let repository: ApiKeyRepository;
@@ -397,6 +409,109 @@ describe('ApiKeyRepository', () => {
 
       const keyAfter = await repository.findById(response.id);
       expect(keyAfter?.lastUsedAt).not.toBe(lastUsedBefore);
+    });
+  });
+
+  describe('verified keys and their last use (#72)', () => {
+    beforeEach(async () => {
+      await repository.initialize();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('runs bcrypt once for a key used again and again', async () => {
+      const response = await repository.create({ name: 'Cached', permissions: ['read:events'] });
+      const compare = vi.mocked(bcrypt.compare);
+      compare.mockClear();
+
+      for (let i = 0; i < 5; i++) {
+        expect((await repository.validateKey(response.key))?.id).toBe(response.id);
+      }
+
+      expect(compare).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not remember a key that failed, nor accept a near miss of one that passed', async () => {
+      const response = await repository.create({ name: 'Near miss', permissions: ['read:events'] });
+      await repository.validateKey(response.key);
+
+      const forged = response.key.slice(0, -1) + (response.key.endsWith('A') ? 'B' : 'A');
+      expect(await repository.validateKey(forged)).toBeNull();
+      expect(repository.findRecentlyVerified(forged)).toBeNull();
+    });
+
+    it('forgets a verified key the moment it is revoked', async () => {
+      const response = await repository.create({ name: 'Revoked after use', permissions: ['read:events'] });
+      expect(await repository.validateKey(response.key)).not.toBeNull();
+
+      await repository.revoke(response.id);
+
+      expect(repository.findRecentlyVerified(response.key)).toBeNull();
+      expect(await repository.validateKey(response.key)).toBeNull();
+    });
+
+    it('forgets a verified key the moment it is deleted', async () => {
+      const response = await repository.create({ name: 'Deleted after use', permissions: ['read:events'] });
+      expect(await repository.validateKey(response.key)).not.toBeNull();
+
+      await repository.delete(response.id);
+
+      expect(await repository.validateKey(response.key)).toBeNull();
+    });
+
+    it('stops accepting a verified key once it expires', async () => {
+      const response = await repository.create({
+        name: 'Expires after use',
+        permissions: ['read:events'],
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(await repository.validateKey(response.key)).not.toBeNull();
+
+      const key = await repository.findById(response.id);
+      key!.expiresAt = new Date(Date.now() - 1000).toISOString();
+
+      expect(await repository.validateKey(response.key)).toBeNull();
+    });
+
+    it('checks the key again with bcrypt once the memory of it lapses', async () => {
+      const response = await repository.create({ name: 'Lapses', permissions: ['read:events'] });
+      await repository.validateKey(response.key);
+      const compare = vi.mocked(bcrypt.compare);
+      compare.mockClear();
+
+      const later = Date.now() + VERIFIED_KEY_TTL_MS + 1;
+      vi.spyOn(Date, 'now').mockReturnValue(later);
+
+      expect(await repository.validateKey(response.key)).not.toBeNull();
+      expect(compare).toHaveBeenCalledTimes(1);
+    });
+
+    it('writes the keys file for a key\'s last use at most once a minute, but keeps it current in memory', async () => {
+      const response = await repository.create({ name: 'Busy', permissions: ['read:events'] });
+      const rename = vi.spyOn(fs.promises, 'rename');
+
+      for (let i = 0; i < 10; i++) {
+        await repository.validateKey(response.key);
+      }
+      expect(rename).toHaveBeenCalledTimes(1);
+
+      const now = Date.now() + LAST_USED_WRITE_INTERVAL_MS + 1;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      await repository.validateKey(response.key);
+      expect(rename).toHaveBeenCalledTimes(2);
+
+      const key = await repository.findById(response.id);
+      expect(key?.lastUsedAt).toBeDefined();
+    });
+
+    it('accepts the key even when its last use cannot be written', async () => {
+      const response = await repository.create({ name: 'Disk full', permissions: ['read:events'] });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('disk full'));
+
+      expect((await repository.validateKey(response.key))?.id).toBe(response.id);
     });
   });
 
