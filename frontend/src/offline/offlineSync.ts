@@ -50,6 +50,7 @@ import { getTabGraphId } from '@/services/activeGraph'
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
 import {
+  clearMutationQueue,
   enqueueMutation,
   getQueueSize,
   getQueuedMutations,
@@ -259,8 +260,9 @@ export async function submitMutation<T>(
   if (!checkOnline()) return queueWrite()
 
   // Ordering: never send over the top of queued work, and never send while a
-  // replay pass is walking the queue.
-  if (getQueueSize() > 0 || replayInFlight !== null) return queueWrite()
+  // replay pass is walking the queue. Not in the demo, which never replays: a
+  // queue an earlier version left there would hold every write behind it.
+  if (!DEMO_MODE && (getQueueSize() > 0 || replayInFlight !== null)) return queueWrite()
 
   try {
     return { delivery: 'sent', value: await options.send(input) }
@@ -364,6 +366,18 @@ export function sendUnscopedToGraph(graphId: string): number {
   syncQueueCounts()
   if (stamped > 0) void replayQueuedMutations(activeSyncOptions ?? {})
   return stamped
+}
+
+/**
+ * The demo never queues or replays (see `submitMutation`): drop any queue an
+ * earlier version of it left in this browser, which nothing would ever send.
+ */
+export function discardDemoQueue(): void {
+  try {
+    clearMutationQueue()
+  } catch {
+    // No storage: there is no queue to drop.
+  }
 }
 
 /** The person chose to discard those writes. One summary notice says how many. */

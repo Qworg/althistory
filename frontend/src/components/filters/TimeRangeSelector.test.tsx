@@ -114,6 +114,12 @@ describe('the time range picker over the graph it is given (#95)', () => {
     expect((sent.mock.lastCall![0] as TimeRange).start.toISOString()).toBe('1871-01-01T00:00:00.000Z')
   })
 
+  it('says so when the span could not be read, rather than offer presets', () => {
+    render(<TimeRangeSelector value={null} spanError={new Error('its events changed while it was read.')} onChange={vi.fn()} />)
+    expect(screen.getByRole('status')).toHaveTextContent('could not be read (its events changed while it was read)')
+    expect(screen.queryByRole('button', { name: /all events/i })).toBeNull()
+  })
+
   it('offers no presets without events', () => {
     render(<TimeRangeSelector value={null} onChange={vi.fn()} />)
     expect(screen.queryByRole('button', { name: /all events/i })).toBeNull()

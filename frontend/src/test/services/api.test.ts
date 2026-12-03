@@ -177,6 +177,26 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.get).toHaveBeenNthCalledWith(2, '/events', { params: { limit: 1, offset: 2499 }, headers: { 'X-Graph-Id': 'g1' } })
     })
 
+    it('asks again when events were deleted between its two requests', async () => {
+      const answers = [
+        { data: [at('e0', '1000-01-01T00:00:00.000Z')], pagination: { total: 3 } },
+        { data: [], pagination: { total: 2 } },
+        { data: [at('e0', '1000-01-01T00:00:00.000Z')], pagination: { total: 2 } },
+        { data: [at('e1', '1001-01-01T00:00:00.000Z')], pagination: { total: 2 } },
+      ]
+      mockAxiosInstance.get.mockImplementation(async () => ({ data: { success: true, ...answers.shift()! } }))
+      const span = await apiClient.events.getSpan()
+      expect([span.first?.id, span.last?.id, span.total]).toEqual(['e0', 'e1', 2])
+    })
+
+    it('says it could not read the span, rather than give a wrong one, when the events keep changing', async () => {
+      mockAxiosInstance.get.mockImplementation(async (_url: string, config: { params: { offset: number } }) => ({
+        data: { success: true, data: config.params.offset === 0 ? [at('e0', '1000-01-01T00:00:00.000Z')] : [], pagination: { total: 3 } },
+      }))
+      await expect(apiClient.events.getSpan()).rejects.toMatchObject({ code: 'INCONSISTENT_SPAN' })
+      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(4)
+    })
+
     it('is empty for a graph without events', async () => {
       mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: [], pagination: { total: 0, hasMore: false } } })
       expect(await apiClient.events.getSpan()).toEqual({ first: null, last: null, total: 0 })
@@ -220,13 +240,11 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.get).toHaveBeenLastCalledWith('/arcs', { params: { limit: 1000, offset: 1000 }, headers: { 'X-Graph-Id': 'g1' } })
     })
 
-    it('stops when a server ignores the offset and sends the same page again', async () => {
+    it('fails, rather than return part of the list, when a server ignores the offset (#94)', async () => {
       const page = Array.from({ length: 1000 }, (_, i) => ({ ...mockArc, id: `a${i}` }))
       mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: page, pagination: { total: 5000, hasMore: true } } })
-      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-      expect(await apiClient.arcs.getAll()).toHaveLength(1000)
+      await expect(apiClient.arcs.getAll()).rejects.toMatchObject({ code: 'INCOMPLETE_LIST' })
       expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2)
-      expect(error).toHaveBeenCalled()
     })
 
     it('stops at a short page even if the server says there is more', async () => {

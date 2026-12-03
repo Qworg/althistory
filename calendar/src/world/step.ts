@@ -14,14 +14,14 @@ import { gregorianDefinition } from './legacy'
  * The position one year of `calendar` before `position`: the same month, day
  * and time of day, in the year before. A day the month does not have that
  * year (the 29th of a February that year has 28) is cut to the month's last
- * day; a month with no days that year (a festival kept only in some years)
- * gives the first day after where it would be. Null past the axis's bound.
+ * day (every part of a valid calendar has at least one day in every year).
+ * Null past the axis's bound.
  */
 export function yearBeforeIn(calendar: CompiledCalendar, position: AxisTime): AxisTime | null {
   const date = dateAt(calendar, position)
   const year = date.year - 1
   const length = partLengths(calendar, year)[date.part]!
-  const day = length === 0 ? 1 : Math.min(date.day, length)
+  const day = Math.min(date.day, length)
   const axisDay = axisDayOf(calendar, { year, part: date.part, day })
   if (!Number.isSafeInteger(axisDay)) return null
   const back = joinPosition(calendar, axisDay, splitPosition(calendar, position).msInDay)

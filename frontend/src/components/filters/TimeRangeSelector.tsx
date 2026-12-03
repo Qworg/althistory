@@ -24,6 +24,8 @@ interface TimeRangeSelectorProps {
    * from the global store, which nothing fills from the server: #95.)
    */
   span?: EventSpan | null
+  /** Set when the span could not be read: said, so no presets look like the whole graph. */
+  spanError?: Error | null
   onChange: (range: TimeRange | null) => void
   className?: string
   disabled?: boolean
@@ -33,6 +35,7 @@ interface TimeRangeSelectorProps {
 export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
   value,
   span = null,
+  spanError = null,
   onChange,
   className = '',
   disabled = false,
@@ -272,6 +275,12 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {spanError && !eventDateRange && (
+        <p role="status" className="text-xs text-ink-muted p-2 bg-subtle rounded">
+          The span of this graph&apos;s events could not be read ({spanError.message.replace(/[.\s]+$/, '')}), so there are no presets. Type the range instead.
+        </p>
       )}
 
       {/* Data Range Info */}

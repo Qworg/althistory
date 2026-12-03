@@ -38,8 +38,10 @@ narrower than "all user changes are cached". What backs it:
 
 In the GitHub Pages demo (`DEMO_MODE`) none of this runs: the demo's API is
 answered in the browser whatever the connection, so `submitMutation` sends every
-write to it and `main.tsx` does not start the sync (a replay could only reach
-GitHub Pages, which would refuse and drop the write).
+write to it, whatever is queued, and `main.tsx` does not start the sync (a
+replay could only reach GitHub Pages, which would refuse and drop the write).
+Instead it drops any queue an earlier version of the demo left
+(`discardDemoQueue`), which nothing would ever send.
 
 ## Pieces
 

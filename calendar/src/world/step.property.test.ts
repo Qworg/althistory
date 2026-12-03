@@ -49,10 +49,8 @@ describe('a year before, in any world calendar', () => {
         expect([now.hour, now.minute, now.second]).toEqual([was.hour, was.minute, was.second])
         expect(back! < position).toBe(true)
         const length = partLengths(calendar, was.year - 1)[was.part]!
-        if (length > 0) {
-          expect(now.part).toBe(was.part)
-          expect(now.day).toBe(Math.min(was.day, length))
-        }
+        expect(now.part).toBe(was.part)
+        expect(now.day).toBe(Math.min(was.day, length))
       }),
       arb.runs(500)
     )

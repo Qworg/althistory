@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryProvider } from './components/providers/QueryProvider'
 import { queryClient } from './components/providers/queryClient'
 import App from './App.tsx'
-import { startOfflineSync } from './offline/offlineSync'
+import { discardDemoQueue, startOfflineSync } from './offline/offlineSync'
 import { registerServiceWorker } from './offline/registerServiceWorker'
 import { DEMO_MODE } from './demo/flag'
 import { DemoBanner } from './demo/DemoBanner'
@@ -29,7 +29,8 @@ import './index.css'
 // after a pass that sent something, so replayed writes show at once. Not in
 // the demo: its API answers in the browser whatever the connection, so there
 // is nothing to queue, and a replay would only reach GitHub Pages.
-if (!DEMO_MODE) startOfflineSync({ queryClient })
+if (DEMO_MODE) discardDemoQueue()
+else startOfflineSync({ queryClient })
 // The demo is served from a sub-path of GitHub Pages; a worker registered at
 // the site root would be out of scope, and there is no app shell to cache.
 if (!DEMO_MODE) registerServiceWorker()

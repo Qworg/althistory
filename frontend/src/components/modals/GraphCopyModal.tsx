@@ -46,7 +46,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { data: events = [] } = useEvents({ limit: 1000 })
   // The time range's presets need the whole graph's span, which the list
   // (a thousand events at most) does not reach in a larger graph.
-  const { data: eventSpan = null } = useEventSpan()
+  const { data: eventSpan = null, error: eventSpanError } = useEventSpan()
   const { data: arcs = [] } = useArcs()
   const {
     copyState,
@@ -319,6 +319,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <TimeRangeSelector
                 value={copyState.selectedTimeRange}
                 span={eventSpan}
+                spanError={eventSpanError}
                 onChange={setSelectedTimeRange}
                 disabled={isBusy}
                 showPresets={true}

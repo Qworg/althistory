@@ -220,8 +220,9 @@ interface ListPage<T> {
  * Pages of the route's maximum are fetched until the server says there are no
  * more. A page shorter than asked for also ends it, since one route's
  * `hasMore` is computed from an approximate total. A page that starts with
- * the item the previous one started with (a server ignoring `offset`) ends it
- * too, and so does a bound on the number of pages, so it cannot loop forever.
+ * the item the previous one started with (a server ignoring `offset`), or a
+ * list still going after a bound on the number of pages, is an error rather
+ * than a list cut short without saying so, and it cannot loop forever.
  */
 async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promise<ListPage<T>>): Promise<{ items: T[]; total: number }> {
     const items: T[] = []
@@ -231,8 +232,8 @@ async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promis
         const page = await fetchPage(LIST_PAGE_LIMIT, pageIndex * LIST_PAGE_LIMIT)
         const first = idOf(page.data[0])
         if (pageIndex > 0 && first !== undefined && first === previousFirst) {
-            console.error('A list route sent the same page twice (offset ignored?); stopped paging.')
-            break
+            // Never a silently partial list (#94): say it could not be read whole.
+            throw new APIError('The list could not be read whole: the server sent the same page twice.', 0, 'INCOMPLETE_LIST')
         }
         previousFirst = first
         items.push(...page.data)
@@ -240,8 +241,7 @@ async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promis
         const more = page.pagination?.hasMore ?? false
         if (!more || page.data.length < LIST_PAGE_LIMIT) break
         if (pageIndex + 1 >= MAX_LIST_PAGES) {
-            console.error(`A list route still had more after ${MAX_LIST_PAGES} pages; stopped paging.`)
-            break
+            throw new APIError(`The list could not be read whole: it still had more after ${MAX_LIST_PAGES} pages.`, 0, 'INCOMPLETE_LIST')
         }
     }
     return { items, total: Math.max(total ?? 0, items.length) }
@@ -292,6 +292,8 @@ export class APIError extends Error {
 
 // Error handler utility
 function handleAPIError(error: AxiosError): never {
+  // Already said in the API's terms (a list that could not be read whole).
+  if (error instanceof APIError) throw error
   if (error.response) {
     // Server responded with error status
     const { status, data } = error.response
@@ -510,13 +512,20 @@ class APIClient {
                     })
                     return response.data
                 }
-                const head = await page(0)
-                const first = head.data[0]
-                if (!first) return { first: null, last: null, total: 0 }
-                const total = Math.max(head.pagination?.total ?? 1, 1)
-                const last = total > 1 ? ((await page(total - 1)).data[0] ?? first) : first
-                const reversed = compareInstants(toInstant(last.timestamp), toInstant(first.timestamp)) < 0
-                return reversed ? { first: last, last: first, total } : { first, last, total }
+                // Events deleted between the two requests leave the last page
+                // empty: ask again with a fresh total, once, and then say the
+                // span could not be read rather than give a wrong one.
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const head = await page(0)
+                    const first = head.data[0]
+                    if (!first) return { first: null, last: null, total: 0 }
+                    const total = Math.max(head.pagination?.total ?? 1, 1)
+                    const last = total > 1 ? (await page(total - 1)).data[0] : first
+                    if (!last) continue
+                    const reversed = compareInstants(toInstant(last.timestamp), toInstant(first.timestamp)) < 0
+                    return reversed ? { first: last, last: first, total } : { first, last, total }
+                }
+                throw new APIError('The span of the graph\'s events could not be read: its events changed while it was read.', 0, 'INCONSISTENT_SPAN')
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
