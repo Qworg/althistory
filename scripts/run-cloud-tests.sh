@@ -55,8 +55,17 @@ cleanup() {
     compose down -v --remove-orphans
   fi
   # scripts/run-cloud-tests-fast.sh runs from a stock Node image, so even a
-  # kept stack has no use for this one.
-  docker image rm "$CLOUD_TESTS_IMAGE" >/dev/null 2>&1 || true
+  # kept stack has no use for this one. A run interrupted mid-suite can leave
+  # its `compose run` container behind (--keep does not take it down), and the
+  # image cannot be removed while it exists: remove that first.
+  docker ps -aq \
+    --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=cloud-tests" |
+    xargs -r docker rm -f >/dev/null 2>&1 || true
+  if ! docker image rm "$CLOUD_TESTS_IMAGE" >/dev/null 2>&1 &&
+    docker image inspect "$CLOUD_TESTS_IMAGE" >/dev/null 2>&1; then
+    echo "Could not remove the runner image; remove it with: docker image rm $CLOUD_TESTS_IMAGE" >&2
+  fi
   exit "$status"
 }
 trap cleanup EXIT

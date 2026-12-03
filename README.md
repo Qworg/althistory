@@ -84,8 +84,10 @@ This is still Vite's **development** server, so use it on a tailnet whose
 devices you trust. It compiles and serves source on request and keeps a
 WebSocket open for hot reload; it has had file-read advisories of its own
 (this repository pins a Vite release with every known one fixed, so keep it
-current with `npm audit`). Its "open in editor" link answers only this machine,
-so it does nothing from another device. To share the app beyond your own
+current with `npm audit`). Its "open in editor" link answers only loopback
+clients, and in this mode Vite listens only on the Tailscale address, so every
+browser (yours on this machine included) arrives from a non-loopback address:
+the link works for no one. To share the app beyond your own
 devices, deploy the built bundle behind Caddy instead
 ([`docs/production-deployment.md`](docs/production-deployment.md); its
 Tailscale overlay serves it on the tailnet with HTTPS).
