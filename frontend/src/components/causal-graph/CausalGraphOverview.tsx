@@ -56,6 +56,19 @@ function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
   ]
 }
 
+/**
+ * The pan that puts model point `point` at the centre of a viewport of
+ * `size` pixels at `zoom`. (Cytoscape maps a model point p to the screen
+ * point p * zoom + pan.)
+ */
+export function panToCentre(
+  point: { x: number; y: number },
+  zoom: number,
+  size: { width: number; height: number }
+): { x: number; y: number } {
+  return { x: size.width / 2 - point.x * zoom, y: size.height / 2 - point.y * zoom }
+}
+
 export interface CausalGraphOverviewProps {
   mainCytoscapeInstance: Core | null
   events: Event[]
@@ -124,27 +137,21 @@ export function CausalGraphOverview({
 
     // Handle navigation clicks
     if (enableNavigation) {
+      // A click on the map centres the main view there. The map draws the
+      // main graph's nodes at their own positions, so the point clicked is
+      // already a point of the main graph; the pan that centres it is in
+      // screen pixels. (Passing the model point as the pan moved the view
+      // the opposite way.)
       overviewCy.on('tap', (event) => {
-        if (event.target === overviewCy && mainCytoscapeInstance) {
-          const position = event.position
-          
-          // Convert overview position to main graph position
-          const overviewExtent = overviewCy.extent()
-          const mainExtent = mainCytoscapeInstance.extent()
-          
-          const scaleX = (mainExtent.x2 - mainExtent.x1) / (overviewExtent.x2 - overviewExtent.x1)
-          const scaleY = (mainExtent.y2 - mainExtent.y1) / (overviewExtent.y2 - overviewExtent.y1)
-          
-          const mainX = mainExtent.x1 + (position.x - overviewExtent.x1) * scaleX
-          const mainY = mainExtent.y1 + (position.y - overviewExtent.y1) * scaleY
-          
-          // Pan main graph to clicked position
-          mainCytoscapeInstance.animate({
-            pan: { x: mainX, y: mainY }
-          }, {
-            duration: 300
+        if (!mainCytoscapeInstance) return
+        mainCytoscapeInstance.animate({
+          pan: panToCentre(event.position, mainCytoscapeInstance.zoom(), {
+            width: mainCytoscapeInstance.width(),
+            height: mainCytoscapeInstance.height()
           })
-        }
+        }, {
+          duration: 300
+        })
       })
 
       // Handle viewport dragging
