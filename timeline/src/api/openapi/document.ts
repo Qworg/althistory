@@ -622,12 +622,6 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       allowedGraphs: { type: 'array', items: { type: 'string' } },
       isActive: { type: 'boolean' },
       expiresAt: { type: 'string', format: 'date-time' },
-      loadError: {
-        type: 'string',
-        description:
-          'Present only for a stored key the server could not read as a key (from a version that ' +
-          'accepted malformed fields): it authenticates nothing until an update repairs it, and can be deleted.',
-      },
     },
   },
   ApiKeyUsage: {

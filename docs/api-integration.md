@@ -135,10 +135,11 @@ lets through what it did (1, 10). A limit that is not a number at all, which
 used to limit nothing, takes the default. A string `allowedGraphs` is that one
 graph, where it used to match graph ids by substring. A key that would not have
 loaded then -- no name, permissions that are not a list of real ones, an empty
-`allowedGraphs` list -- is listed with a `loadError` saying why, authenticates
-nothing, and keeps its fields as stored until an update repairs them; it can be
-deleted. Fields and limits this version does not know (a newer version's) are
-kept in the file, until an update sets `rateLimit`.
+`allowedGraphs` list -- still does not: it is not listed, authenticates nothing
+and counts for nothing, and is kept in the file unchanged. The server logs its
+id and why at start; `DELETE /api/keys/:id` removes it. Fields and limits this
+version does not know (a newer version's) are kept in the file, until an update
+sets `rateLimit`.
 
 `GET /api/keys/me` returns what the current key is and may do.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent.

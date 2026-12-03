@@ -58,11 +58,10 @@ export const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
 
 /**
  * How fit a key is to answer for its prefix when records share one: a usable
- * key first, then one that loaded but is revoked or expired, then one that
- * could not load.
+ * key first, then a revoked or expired one. (A record that could not load is
+ * never a key here at all.)
  */
 function prefixRank(apiKey: ApiKey): number {
-  if (apiKey.loadError !== undefined) return 0;
   return apiKey.isValid() ? 2 : 1;
 }
 
@@ -92,9 +91,11 @@ export class ApiKeyRepository {
   /** When each key's `lastUsedAt` was last written to disk. */
   private lastUsedWrittenAt: Map<string, number> = new Map();
   /**
-   * Stored records that could not be loaded as keys (a malformed field). They
-   * authenticate nothing, but are written back as they were, so tightening
-   * what a key may hold never silently deletes a record from the file.
+   * Stored records that could not be loaded as keys -- that would not have
+   * loaded before #76 either ({@link ApiKey.fromStorage}). They are inert: no
+   * lookup sees them (validation, listing, the admin-key check, the prefix
+   * index, usage, rate limits); they are only written back as they were, so
+   * reading the file never deletes a record from it, and deleted by id.
    */
   private unloadableRecords: unknown[] = [];
 
@@ -421,9 +422,6 @@ export class ApiKeyRepository {
     if (updates.isActive !== undefined) {
       apiKey.isActive = updates.isActive;
     }
-    // A key that could not load becomes usable once the update has repaired
-    // what kept it from loading.
-    apiKey.recheckLoadError();
 
     return this.update(apiKey);
   }
@@ -448,7 +446,7 @@ export class ApiKeyRepository {
   async delete(id: string): Promise<boolean> {
     beginCommit();
     const apiKey = this.keys.get(id);
-    if (!apiKey) return false;
+    if (!apiKey) return this.deleteUnloadable(id);
 
     this.keys.delete(id);
     this.unindexPrefix(apiKey);
@@ -456,6 +454,20 @@ export class ApiKeyRepository {
     this.lastUsedWrittenAt.delete(id);
     await this.persistKeys();
 
+    return true;
+  }
+
+  /**
+   * Delete a stored record that could not be loaded as a key, by its id: the
+   * one thing that can be done with one besides editing the file.
+   */
+  private async deleteUnloadable(id: string): Promise<boolean> {
+    const index = this.unloadableRecords.findIndex(
+      (record) => typeof record === 'object' && record !== null && (record as { id?: unknown }).id === id
+    );
+    if (index === -1) return false;
+    this.unloadableRecords.splice(index, 1);
+    await this.persistKeys();
     return true;
   }
 
@@ -517,26 +529,11 @@ export class ApiKeyRepository {
     // over from an earlier run (with its own auto-generated key) silently
     // ignores the key the operator - or start-local.sh - configured, and
     // every client sending it gets 401.
-    if (envAdminKey) {
-      const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
-      const existing = await this.findByPrefix(prefix);
-      if (existing) {
-        if (!(await bcrypt.compare(envAdminKey, existing.keyHash))) {
-          // A different key has its prefix: never clobber it.
-          console.warn(`⚠️  ${this.adminKeyEnvVar} shares its prefix with a different stored key; not registering it`);
-          return;
-        }
-        await this.restoreEnvAdminKey(existing);
-        return;
-      }
-      await this.createWithRawKey(envAdminKey, {
-        name: 'Admin Key (from env)',
-        permissions: PERMISSION_GROUPS.admin,
-      });
-      console.log(`🔑 Admin API key loaded from ${this.adminKeyEnvVar} environment variable`);
-      return;
-    }
+    if (envAdminKey) await this.registerEnvAdminKey(envAdminKey);
 
+    // Whatever happened to the env key, the server is not left without an
+    // admin key: one is generated, as when none is configured. (So too when
+    // the env key's own record was narrowed below admin: the narrowing stands.)
     const hasAdmin = await this.hasAdminKey();
     if (hasAdmin) return;
 
@@ -571,35 +568,51 @@ export class ApiKeyRepository {
   }
 
   /**
-   * `ADMIN_API_KEY` is stored already. If its record could not load (a name,
-   * permissions or graph list an old version let through), give it back the
-   * admin key's name, permissions and graphs rather than registering a second
-   * record with the same prefix beside it. And if it is revoked or expired
-   * while no other admin key works, make it usable again, as registering it
-   * afresh used to: the server is never left without an admin key. While
-   * another admin key works, a revoked one stays revoked.
+   * Register `ADMIN_API_KEY` unless the store holds it already (and then
+   * {@link restoreEnvAdminKey}). A different stored key with the same prefix
+   * is never clobbered while it works, or while another admin key does; but a
+   * revoked, expired one -- an earlier env key with the same first characters,
+   * say, after a rotation -- does not keep the configured key out when no admin
+   * key works: the env key takes the prefix, and the old record stays in the
+   * file.
+   */
+  private async registerEnvAdminKey(envAdminKey: string): Promise<void> {
+    const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
+    const existing = await this.findByPrefix(prefix);
+    let takePrefix = false;
+    if (existing) {
+      if (await bcrypt.compare(envAdminKey, existing.keyHash)) {
+        await this.restoreEnvAdminKey(existing);
+        return;
+      }
+      if (existing.isValid() || (await this.hasAdminKey())) {
+        console.warn(`⚠️  ${this.adminKeyEnvVar} shares its prefix with a different stored key; not registering it`);
+        return;
+      }
+      takePrefix = true;
+    }
+    await this.createWithRawKey(
+      envAdminKey,
+      { name: 'Admin Key (from env)', permissions: PERMISSION_GROUPS.admin },
+      { takePrefix }
+    );
+    console.log(`🔑 Admin API key loaded from ${this.adminKeyEnvVar} environment variable`);
+  }
+
+  /**
+   * `ADMIN_API_KEY` is stored already. If it is revoked or expired while no
+   * other admin key works, make it usable again, as registering it afresh used
+   * to. While another admin key works, a revoked one stays revoked. (A record
+   * of it that could not load is not a key here: the env key is registered
+   * beside it, as it used to be.)
    */
   private async restoreEnvAdminKey(apiKey: ApiKey): Promise<void> {
-    let changed = false;
-    if (apiKey.loadError !== undefined) {
-      if (typeof apiKey.name !== 'string' || apiKey.name.trim().length === 0) {
-        (apiKey as { name: string }).name = 'Admin Key (from env)';
-      }
-      apiKey.permissions = [...PERMISSION_GROUPS.admin];
-      apiKey.allowedGraphs = '*';
-      apiKey.recheckLoadError();
-      changed = true;
-      console.log(`🔑 Repaired the stored record of ${this.adminKeyEnvVar}, which could not load`);
-    }
-    if (!apiKey.isValid() && apiKey.loadError === undefined && !(await this.hasAdminKey())) {
-      apiKey.isActive = true;
-      apiKey.expiresAt = undefined;
-      changed = true;
-      console.log(`🔑 Re-enabled ${this.adminKeyEnvVar}: it was revoked or expired, and no other admin key works`);
-    }
-    if (!changed) return;
+    if (apiKey.isValid() || (await this.hasAdminKey())) return;
+    apiKey.isActive = true;
+    apiKey.expiresAt = undefined;
     this.indexPrefix(apiKey);
     await this.persistKeys();
+    console.log(`🔑 Re-enabled ${this.adminKeyEnvVar}: it was revoked or expired, and no other admin key works`);
   }
 
   /**
@@ -611,10 +624,11 @@ export class ApiKeyRepository {
       rateLimit?: CreateApiKeyRequest['rateLimit'];
       allowedGraphs?: CreateApiKeyRequest['allowedGraphs'];
       expiresAt?: CreateApiKeyRequest['expiresAt'];
-    }
+    },
+    options: { takePrefix?: boolean } = {}
   ): Promise<ApiKey> {
     const keyPrefix = rawKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
-    if (this.prefixIndex.has(keyPrefix)) {
+    if (this.prefixIndex.has(keyPrefix) && !options.takePrefix) {
       throw new Error(`A stored key already has the prefix of ${request.name}; not registering it`);
     }
     const keyHash = await bcrypt.hash(rawKey, this.bcryptRounds);
@@ -645,15 +659,14 @@ export class ApiKeyRepository {
       for (const keyData of data) {
         try {
           const apiKey = ApiKey.fromStorage(keyData);
-          if (apiKey.loadError !== undefined) {
-            console.error(
-              `API key ${apiKey.id} is malformed (${apiKey.loadError}); it is listed but cannot be used until it is updated`
-            );
-          }
           this.keys.set(apiKey.id, apiKey);
           this.indexPrefix(apiKey);
         } catch (err) {
-          console.error(`Failed to load API key ${keyData.id}; it is kept in the file but cannot be used:`, err);
+          const id = typeof keyData === 'object' && keyData !== null ? String((keyData as { id?: unknown }).id) : '?';
+          console.error(
+            `API key ${id} could not be loaded (${(err as Error).message}); it is kept in the file unused. ` +
+              `Delete it with DELETE /api/keys/${id}, or correct the file.`
+          );
           this.unloadableRecords.push(keyData);
         }
       }

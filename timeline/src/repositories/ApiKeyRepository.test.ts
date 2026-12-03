@@ -144,7 +144,7 @@ describe('ApiKeyRepository', () => {
     it.each([
       ['the only admin key', false],
       ['beside another admin key', true],
-    ])('repairs a malformed stored record of the env admin key, as %s, rather than adding a second', async (_label, otherAdmin) => {
+    ])('registers the env admin key beside a stored record of it that cannot load, as %s', async (_label, otherAdmin) => {
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const envKey = 'ak_brokenenv_admin_key_abcdef';
@@ -162,21 +162,21 @@ describe('ApiKeyRepository', () => {
       const next = new ApiKeyRepository(config);
       await next.initialize();
 
+      // As it used to be: the broken record is not a key, and the env key is
+      // registered afresh; the broken record stays in the file, unchanged.
       const validated = await next.validateKey(envKey);
-      expect(validated?.id).toBe(envRecord.id);
       expect(validated?.hasPermission('admin')).toBe(true);
-      expect((await next.findAll()).filter((key) => key.keyPrefix === envRecord.keyPrefix)).toHaveLength(1);
+      expect(validated?.id).not.toBe(envRecord.id);
+      expect(await next.findById(envRecord.id as string)).toBeNull();
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      expect(after.find((key) => key.id === envRecord.id)).toEqual(envRecord);
 
       consoleSpy.mockRestore();
       errorSpy.mockRestore();
     });
 
-    it.each([
-      ['well formed', {}],
-      ['stored malformed', { allowedGraphs: [] }],
-    ])('re-enables a revoked env admin key, %s, when no other admin key works, without a second record', async (_label, broken) => {
+    it('re-enables a revoked env admin key when no other admin key works, without a second record', async () => {
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const envKey = 'ak_revokedonly_admin_key_abcdef';
       process.env.TEST_ADMIN_API_KEY = envKey;
       await repository.initialize();
@@ -184,8 +184,7 @@ describe('ApiKeyRepository', () => {
       const keysFile = path.join(testDir, 'keys', 'keys.json');
       const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
       const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
-      Object.assign(envRecord, { isActive: false }, broken);
-      await fs.promises.writeFile(keysFile, JSON.stringify([envRecord]));
+      await fs.promises.writeFile(keysFile, JSON.stringify([{ ...envRecord, isActive: false }]));
 
       const next = new ApiKeyRepository(config);
       await next.initialize();
@@ -195,7 +194,78 @@ describe('ApiKeyRepository', () => {
       expect(await next.findAll()).toHaveLength(1);
 
       consoleSpy.mockRestore();
-      errorSpy.mockRestore();
+    });
+
+    it('registers a rotated env admin key whose prefix a revoked earlier one still holds, when no admin key works', async () => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      process.env.TEST_ADMIN_API_KEY = 'ak_ENVADMINKEY_old_abcdef';
+      await repository.initialize();
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const oldRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
+      await fs.promises.writeFile(keysFile, JSON.stringify([{ ...oldRecord, isActive: false }]));
+
+      // The same first 11 characters, a different key.
+      process.env.TEST_ADMIN_API_KEY = 'ak_ENVADMINKEY_new_abcdef';
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+
+      expect((await next.validateKey('ak_ENVADMINKEY_new_abcdef'))?.hasPermission('admin')).toBe(true);
+      expect(await next.validateKey('ak_ENVADMINKEY_old_abcdef')).toBeNull();
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      expect(after.map((key) => key.id)).toContain(oldRecord.id);
+
+      consoleSpy.mockRestore();
+      warnSpy.mockRestore();
+    });
+
+    it('generates an admin key when the env key cannot be registered and no admin key works', async () => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // A working key that is not an admin key holds the env key's prefix.
+      const holder = await repository.generateKey();
+      const envKey = `${holder.keyPrefix}_different_env_key`;
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      await fs.promises.mkdir(path.dirname(keysFile), { recursive: true });
+      await fs.promises.writeFile(
+        keysFile,
+        JSON.stringify([
+          {
+            id: 'key_holder', name: 'Holder', keyHash: holder.keyHash, keyPrefix: holder.keyPrefix,
+            permissions: ['read:events'], rateLimit: { ...DEFAULT_RATE_LIMITS }, allowedGraphs: '*',
+            createdAt: new Date().toISOString(), isActive: true,
+          },
+        ])
+      );
+      process.env.TEST_ADMIN_API_KEY = envKey;
+
+      await repository.initialize();
+
+      expect(await repository.validateKey(envKey)).toBeNull();
+      expect((await repository.validateKey(holder.rawKey))?.id).toBe('key_holder');
+      expect(await repository.hasAdminKey()).toBe(true);
+      expect((await repository.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual(['Auto-generated Admin Key']);
+
+      consoleSpy.mockRestore();
+      warnSpy.mockRestore();
+    });
+
+    it('keeps an env admin key narrowed below admin narrowed, and generates an admin key beside it', async () => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const envKey = 'ak_narrowedenv_admin_key_abcdef';
+      process.env.TEST_ADMIN_API_KEY = envKey;
+      await repository.initialize();
+      const envId = (await repository.validateKey(envKey))!.id;
+      await repository.updateById(envId, { permissions: ['read:events'] });
+
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+
+      expect((await next.validateKey(envKey))?.permissions).toEqual(['read:events']);
+      expect((await next.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual(['Auto-generated Admin Key']);
+
+      consoleSpy.mockRestore();
     });
 
     it('should not re-initialize if already initialized', async () => {
@@ -622,29 +692,6 @@ describe('ApiKeyRepository', () => {
       vi.restoreAllMocks();
     });
 
-    it('keeps a record that could not load as stored, through an update that does not repair it', async () => {
-      const { record } = await storedKey();
-      // Its stored limit of 0 is not what kept it from loading, and does not
-      // keep it from being repaired.
-      const reloaded = await reload([
-        { ...record, permissions: ['read:events', 'read:futures'], rateLimit: { ...(record.rateLimit as object), requestsPerMinute: 0 } },
-      ]);
-      await reloaded.updateById(record.id as string, { name: 'Renamed' });
-      const key = (await reloaded.findById(record.id as string))!;
-      expect(key.loadError).toMatch(/read:futures/);
-      expect(key.permissions).toEqual(['read:events', 'read:futures']);
-
-      // An update that sets the permissions repairs it, and the unknown one is gone.
-      await reloaded.updateById(record.id as string, { permissions: ['read:events'] });
-      expect((await reloaded.findById(record.id as string))!.loadError).toBeUndefined();
-      const keysFile = path.join(testDir, 'keys', 'keys.json');
-      const written = (JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>).find(
-        (stored) => stored.id === record.id
-      )!;
-      expect(written.permissions).toEqual(['read:events']);
-      vi.restoreAllMocks();
-    });
-
     it('keeps the fields and limits a newer version stored, until an update sets the limits (#76)', async () => {
       const { record } = await storedKey();
       const reloaded = await reload([
@@ -678,35 +725,74 @@ describe('ApiKeyRepository', () => {
       generate.mockRestore();
     });
 
-    it('lists a record it still cannot read as a key, usable by nobody, and lets it be repaired or deleted', async () => {
-      const base = await storedBase();
-      const reloaded = await reload([
-        { ...base, id: 'key_empty_graphs', name: 'Empty graphs', keyPrefix: 'ak_BBBBBBB1', allowedGraphs: [] },
-        { ...base, id: 'key_no_permissions', name: 'No permissions', keyPrefix: 'ak_BBBBBBB2', permissions: ['bogus'] },
-      ]);
+    const UNLOADABLE: Array<[string, Record<string, unknown>]> = [
+      ['permissions missing', { permissions: undefined }],
+      ['permissions null', { permissions: null }],
+      ['permissions a number', { permissions: 5 }],
+      ['permissions an object', { permissions: { admin: true } }],
+      ['permissions the string "admin"', { permissions: 'admin' }],
+      ['a permission that does not exist', { permissions: ['admin', 'read:futures'] }],
+      ['allowedGraphs []', { allowedGraphs: [] }],
+      ['name ""', { name: '' }],
+    ];
 
-      // (Neither counts as an admin key, so the store also made itself one.)
-      const listed = (await reloaded.findAll()).map((key) => key.id);
-      expect(listed).toEqual(expect.arrayContaining(['key_empty_graphs', 'key_no_permissions']));
-      const broken = (await reloaded.findById('key_empty_graphs'))!;
-      expect(broken.loadError).toMatch(/allowedGraphs/);
-      expect(broken.isValid()).toBe(false);
-      expect(broken.canAccessGraph('anything')).toBe(false);
-      expect((broken.toJSON() as { loadError?: string }).loadError).toBeDefined();
+    it.each(UNLOADABLE)(
+      'starts with a stored key whose %s, which never authenticates, never counts as admin, and is written back unchanged',
+      async (_label, fields) => {
+        const { record, raw } = await storedKey();
+        const broken: Record<string, unknown> = { ...record, permissions: ['admin'], ...fields };
+        if ('permissions' in fields && fields.permissions === undefined) delete broken.permissions;
+        const keysFile = path.join(testDir, 'keys', 'keys.json');
+        await fs.promises.writeFile(keysFile, JSON.stringify([broken]));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      // Repaired by an update: usable again, as it was stored (active).
-      const repaired = await reloaded.updateById('key_empty_graphs', { allowedGraphs: ['g1'] });
-      expect(repaired?.loadError).toBeUndefined();
-      expect(repaired?.isValid()).toBe(true);
-      expect((repaired!.toStorage() as unknown as { loadError?: string }).loadError).toBeUndefined();
+        // With no env admin key the store makes one (it found none that works).
+        const reloaded = new ApiKeyRepository(config);
+        await expect(reloaded.initialize()).resolves.toBeUndefined();
 
-      // Deleted: gone from the file too.
-      expect(await reloaded.delete('key_no_permissions')).toBe(true);
+        expect(await reloaded.validateKey(raw)).toBeNull();
+        expect(await reloaded.findById(record.id as string)).toBeNull();
+        expect(await reloaded.findByPrefix(record.keyPrefix as string)).toBeNull();
+        expect((await reloaded.findAll()).map((key) => key.id)).not.toContain(record.id);
+        expect((await reloaded.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual(['Auto-generated Admin Key']);
+        const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+        expect(after.find((key) => key.id === record.id)).toEqual(broken);
+
+        // The one thing it can be: deleted, by id.
+        expect(await reloaded.delete(record.id as string)).toBe(true);
+        const deleted = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+        expect(deleted.map((key) => key.id)).not.toContain(record.id);
+        logSpy.mockRestore();
+        vi.restoreAllMocks();
+      }
+    );
+
+    it('starts with such a record when ADMIN_API_KEY is set, and when it is set but revoked', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const envKey = 'ak_envwithbroken_admin_key_abcdef';
+      process.env.TEST_ADMIN_API_KEY = envKey;
+      await repository.initialize();
       const keysFile = path.join(testDir, 'keys', 'keys.json');
-      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<{ id: string; loadError?: string }>;
-      expect(after.map((key) => key.id)).not.toContain('key_no_permissions');
-      expect(after.every((key) => key.loadError === undefined)).toBe(true);
-      vi.restoreAllMocks();
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
+      const broken = { ...envRecord, id: 'key_broken', keyPrefix: 'ak_BROKEN01', permissions: null };
+
+      for (const records of [[envRecord, broken], [{ ...envRecord, isActive: false }, broken]]) {
+        await fs.promises.writeFile(keysFile, JSON.stringify(records));
+        const next = new ApiKeyRepository(config);
+        await expect(next.initialize()).resolves.toBeUndefined();
+        expect((await next.validateKey(envKey))?.hasPermission('admin')).toBe(true);
+      }
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    });
+
+    it('fails closed on a permission list that is not a list', () => {
+      const key = Object.assign(Object.create(ApiKey.prototype) as ApiKey, { permissions: 'admin' });
+      expect(key.hasPermission('admin')).toBe(false);
+      expect(key.hasPermission('read:events')).toBe(false);
     });
 
     it('does not lose a working key from the prefix index when a malformed record with its prefix is deleted', async () => {

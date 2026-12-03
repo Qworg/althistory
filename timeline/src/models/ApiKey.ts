@@ -246,14 +246,6 @@ export class ApiKey implements IApiKey {
    */
   public rateLimitExempt = false;
   /**
-   * Set when the stored record would not have loaded before #76 either
-   * ({@link storedKeyErrors}): the key is listed (with this reason) and can be
-   * updated or deleted, but authenticates nothing until an update repairs it.
-   * The offending fields are kept as stored, so writing the key back does not
-   * repair it by accident. Derived at load, never stored.
-   */
-  public loadError?: string;
-  /**
    * What the stored record held that this version does not know -- fields and
    * `rateLimit` fields a newer version wrote -- written back with the key so
    * that running this version does not erase them. An update that sets
@@ -332,6 +324,9 @@ export class ApiKey implements IApiKey {
    * Check if key has a specific permission
    */
   hasPermission(permission: Permission): boolean {
+    // Fails closed on a permission list that is not a list: `includes` on a
+    // string would match a substring, and on anything else would throw.
+    if (!Array.isArray(this.permissions)) return false;
     return this.permissions.includes(permission) || this.permissions.includes('admin');
   }
 
@@ -372,18 +367,7 @@ export class ApiKey implements IApiKey {
    * Check if key is valid for use
    */
   isValid(): boolean {
-    return this.loadError === undefined && this.isActive && !this.isExpired();
-  }
-
-  /**
-   * Clear {@link loadError} once an update has repaired what kept the key
-   * from loading. Returns whether the key is now usable as stored.
-   */
-  recheckLoadError(): boolean {
-    if (this.loadError === undefined) return true;
-    const errors = storedKeyErrors(this);
-    this.loadError = errors.length === 0 ? undefined : errors.join('; ');
-    return this.loadError === undefined;
+    return Boolean(this.isActive) && !this.isExpired();
   }
 
   /**
@@ -424,15 +408,13 @@ export class ApiKey implements IApiKey {
       expiresAt: this.expiresAt,
       isActive: this.isActive,
       metadata: this.metadata,
-      ...(this.loadError !== undefined ? { loadError: this.loadError } : {}),
     };
   }
 
   /** The fields this version knows, as stored. */
   private knownFields(): IApiKey {
-    const { loadError: _derived, ...stored } = this.toJSON() as Omit<IApiKey, 'keyHash'> & { loadError?: string };
     return {
-      ...stored,
+      ...this.toJSON(),
       keyHash: this.keyHash,
     } as IApiKey;
   }
@@ -456,13 +438,17 @@ export class ApiKey implements IApiKey {
    * Create from storage object, with the meaning the record had before #76
    * ({@link readStoredKey}). Not through the constructor: its checks are for
    * keys being created, and a stored record is not refused for what it was
-   * allowed to hold. Only a record without a key hash or prefix -- not a key
-   * at all -- is refused here; the repository keeps it untouched in the file.
+   * allowed to hold. A record that would not have loaded before either -- no
+   * key hash or prefix, or one of {@link storedKeyErrors} -- is refused here,
+   * and the repository keeps it in the file untouched and out of every lookup.
    */
   static fromStorage(data: IApiKey): ApiKey {
     const { fields, extras, errors } = readStoredKey(data);
     if (typeof fields.keyHash !== 'string' || !fields.keyHash || typeof fields.keyPrefix !== 'string' || fields.keyPrefix.length < 8) {
-      throw new Error('ApiKey validation failed: a stored key needs its key hash and prefix');
+      errors.unshift('a stored key needs its key hash and prefix');
+    }
+    if (errors.length > 0) {
+      throw new Error(`ApiKey validation failed: ${errors.join('; ')}`);
     }
 
     const key = Object.create(ApiKey.prototype) as ApiKey;
@@ -472,7 +458,6 @@ export class ApiKey implements IApiKey {
       createdAt: fields.createdAt ?? new Date().toISOString(),
       isActive: fields.isActive ?? true,
       rateLimitExempt: false,
-      ...(errors.length > 0 ? { loadError: errors.join('; ') } : {}),
       ...(hasExtras(extras) ? { storedExtras: extras } : {}),
     });
     return key;
@@ -542,9 +527,9 @@ function storedLimit(field: keyof RateLimitConfig, value: unknown): number {
 /**
  * Why a stored key would not have loaded before #76 -- what the constructor
  * refused then, and still refuses: no name, no permissions or one that does
- * not exist, an empty `allowedGraphs` list. Such a key served nothing then; it
- * is listed now, with these reasons as its `loadError`, and serves nothing
- * until an update repairs it.
+ * not exist, an empty `allowedGraphs` list. Such a key served nothing then and
+ * serves nothing now: its record is kept in the file as it is, and nothing
+ * else ({@link ApiKey.fromStorage}).
  */
 export function storedKeyErrors(fields: { name: unknown; permissions: unknown; allowedGraphs: unknown }): string[] {
   const errors: string[] = [];
@@ -582,8 +567,7 @@ export function storedKeyErrors(fields: { name: unknown; permissions: unknown; a
  *   and matches only the ids it lists exactly (a number or object: none);
  * - each limit is read by {@link storedLimit}, so one that refused every
  *   request still does;
- * - name, permissions and an empty `allowedGraphs` list are kept as stored,
- *   and {@link storedKeyErrors} says whether the key could load at all.
+ * - {@link storedKeyErrors} says whether the key could load at all.
  *
  * Fields and `rateLimit` fields this version does not know (a newer
  * version's) are returned in `extras`, to be written back.
@@ -597,7 +581,7 @@ export function readStoredKey(data: IApiKey): {
   const extras: StoredKeyExtras = { fields: {}, rateLimit: {} };
 
   for (const [field, value] of Object.entries(raw)) {
-    if (!STORED_KEY_FIELDS.has(field) && field !== 'loadError') extras.fields[field] = value;
+    if (!STORED_KEY_FIELDS.has(field)) extras.fields[field] = value;
   }
 
   let allowedGraphs: unknown = raw.allowedGraphs;
