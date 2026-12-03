@@ -13,7 +13,7 @@
 # ---------------------------------------------------------------------------
 
 # --- All dependencies, needed to compile both packages ---------------------
-FROM node:20-bookworm-slim AS deps
+FROM node:24-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY timeline/package.json timeline/
@@ -44,7 +44,7 @@ RUN npm run build
 # `tsconfig-paths` is a runtime dependency (see timeline/package.json): tsc does
 # not rewrite the `@/` aliases, so the compiled output needs them resolved at
 # startup.
-FROM node:20-bookworm-slim AS prod-deps
+FROM node:24-bookworm-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY timeline/package.json timeline/
@@ -52,7 +52,7 @@ COPY frontend/package.json frontend/
 RUN npm ci --omit=dev
 
 # --- API runtime -----------------------------------------------------------
-FROM node:20-bookworm-slim AS api
+FROM node:24-bookworm-slim AS api
 ENV NODE_ENV=production \
     PORT=3000 \
     LOCAL_EXECUTION_ENABLED=false \
