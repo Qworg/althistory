@@ -45,7 +45,20 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
       separator: fc.constantFrom('T', 't', ' '),
       zone: fc.option(fc.integer({ min: -24 * 60 - 1, max: 24 * 60 + 1 }), { nil: undefined }),
       zoneSpelling: fc.constantFrom('Z', 'z', 'colon', 'basic', 'hours'),
+      zoneOnDate: fc.boolean(),
     })
+    /** A zone as text: "Z" only for an offset of 0, else the spelling asked for. */
+    const zoneText = (zone: number, zoneSpelling: string) => {
+      const spelling = zone === 0 && (zoneSpelling === 'Z' || zoneSpelling === 'z') ? zoneSpelling : zoneSpelling === 'Z' || zoneSpelling === 'z' ? 'colon' : zoneSpelling
+      const hours = Math.floor(Math.abs(zone) / 60)
+      const minutes = Math.abs(zone) % 60
+      const sign = zone < 0 ? '-' : '+'
+      if (spelling === 'Z' || spelling === 'z') return { text: spelling, numeric: false, hours }
+      if (spelling === 'colon') return { text: `${sign}${pad(hours)}:${pad(minutes)}`, numeric: true, hours }
+      if (spelling === 'basic') return { text: `${sign}${pad(hours)}${pad(minutes)}`, numeric: true, hours }
+      // "+05" alone when there are no minutes, "+0545" when there are.
+      return { text: `${sign}${pad(hours)}${minutes === 0 ? '' : pad(minutes)}`, numeric: true, hours }
+    }
     fc.assert(
       fc.property(fields, (f) => {
         const { year, precision } = f
@@ -56,10 +69,19 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
 
         let text = yearText
         let exists = yearText !== '-000000'
+        // ISO 8601 signs a year past 9999: "12000" or "202301" names no year (#118).
+        if (/^\d{5,}$/.test(yearText)) exists = false
         const month = precision === 'year' ? 1 : f.month
         const day = precision === 'year' || precision === 'month' ? 1 : f.day
         if (precision !== 'year') text += `-${pad(f.month)}`
         if (precision === 'day' || precision === 'time') text += `-${pad(f.day)}`
+        if (precision === 'day' && f.zoneOnDate && f.zone !== undefined) {
+          // A zone on a date alone: "Z" says only what every date is read as;
+          // an offset belongs to a time of day, and is refused (#118).
+          const zone = zoneText(f.zone, f.zoneSpelling)
+          text += zone.text
+          exists &&= !zone.numeric
+        }
         exists &&= month >= 1 && month <= 12 && day >= 1 && day <= daysIn(year, month)
         let ms = BigInt(daysFromCivil(year, month, day)) * BigInt(DAY)
         if (precision === 'time') {
@@ -72,17 +94,10 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
             if (f.fraction !== undefined) text += `${f.fractionMark}${f.fraction}`
           }
           if (f.zone !== undefined) {
-            const spelling = f.zone === 0 && (f.zoneSpelling === 'Z' || f.zoneSpelling === 'z') ? f.zoneSpelling : f.zoneSpelling === 'Z' || f.zoneSpelling === 'z' ? 'colon' : f.zoneSpelling
-            const hours = Math.floor(Math.abs(f.zone) / 60)
-            const minutes = Math.abs(f.zone) % 60
-            const sign = f.zone < 0 ? '-' : '+'
-            if (spelling === 'Z' || spelling === 'z') text += spelling
-            else if (spelling === 'colon') text += `${sign}${pad(hours)}:${pad(minutes)}`
-            else if (spelling === 'basic') text += `${sign}${pad(hours)}${pad(minutes)}`
-            // "+05" alone when there are no minutes, "+0545" when there are.
-            else text += `${sign}${pad(hours)}${minutes === 0 ? '' : pad(minutes)}`
+            const zone = zoneText(f.zone, f.zoneSpelling)
+            text += zone.text
             offset = f.zone
-            exists &&= hours <= 23
+            exists &&= zone.hours <= 23
           }
           const fractionMs = f.second !== undefined && f.fraction !== undefined ? Number(f.fraction.slice(0, 3).padEnd(3, '0')) : 0
           ms += BigInt(((f.hour * 60 + f.minute - offset) * 60 + (f.second ?? 0)) * 1000 + fractionMs)
@@ -118,9 +133,26 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
       ['18431120', null],
       ['1843-1-20', '1843-01-20T00:00:00.000Z'],
       ['Feb 14 1870', null],
+      // An offset belongs to a time; "Z" on a date says only that it is UTC (#118).
+      ['2023-01-01+05:00', null],
+      ['2023-01-01 -0800', null],
+      ['2023-01-01+00:00', null],
+      ['2023-01-01Z', '2023-01-01T00:00:00.000Z'],
+      ['2023-01-01 UTC', '2023-01-01T00:00:00.000Z'],
+      // A year past 9999 has its sign, as ISO 8601 writes it (#118).
+      ['202301', null],
+      ['12000-01-01', null],
+      ['+012000-01-01', '+012000-01-01T00:00:00.000Z'],
     ]
     for (const [text, expected] of cases) {
       expect(parseIsoInstant(text)?.date.toISOString() ?? null, text).toBe(expected)
+    }
+    expect(readTimestamp('2023-01-01+05:00')).toBeNull()
+    expect(readTimestamp('202301')).toBeNull()
+    expect(readTimestamp('2023-01')).toMatchObject({ iso: '2023-01-01T00:00:00.000Z', precision: 'month' })
+    // Never read in the host's zone instead, as V8 would ("202301" as local midnight of the year 202,301).
+    for (const text of ['202301', '12000', '12000-01-01', '2023-01-01+05:00']) {
+      expect(Number.isNaN(toInstant(text).getTime()), text).toBe(true)
     }
     // A date field holds a whole date: a year or a month alone is part-way through typing.
     expect(readDateField('1066')).toBeNull()

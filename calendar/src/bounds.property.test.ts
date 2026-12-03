@@ -113,6 +113,22 @@ describe("a bound in ISO 8601's own spelling of a year outside 1-9999", () => {
     const zero = parseHistoricalDate('0000', 'start')
     expect(zero.ok && zero.text).toBe('1 BCE')
   })
+
+  it('has no negative zero: "-000000" is refused at every door, as parseIsoInstant refuses it (#118)', () => {
+    fc.assert(
+      fc.property(fc.option(fc.integer({ min: 1, max: 12 }), { nil: undefined }), fc.integer({ min: 1, max: 28 }), edge, (month, day, side) => {
+        const text = month === undefined ? '-000000' : `-000000-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+        expect(parseHistoricalDate(text, side).ok, text).toBe(false)
+        expect(readDateBound(text, side, null).ok, text).toBe(false)
+        expect(readDateEntry(text, null, side).ok, text).toBe(false)
+        expect(readTimestamp(text), text).toBeNull()
+        // The same year spelled as ISO 8601 spells it is 1 BCE.
+        const plus = parseHistoricalDate(text.replace('-', '+'), side)
+        expect(plus.ok && plus.text.endsWith(' BCE'), text).toBe(true)
+      }),
+      arb.runs(200)
+    )
+  })
 })
 
 describe('a minus sign before a year of fewer than six digits', () => {

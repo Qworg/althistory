@@ -185,7 +185,12 @@ of the graph it goes into: `POST /api/import/validate` does too when given
 `?targetGraphId=…&mode=merge` (or `replace`), and otherwise reads them as a
 new graph would, with the document's own.
 
-A date that does not exist (`2019-02-31`, `1870-13-01`) is refused. In a graph
+A date that does not exist (`2019-02-31`, `1870-13-01`) is refused, and so
+are a zone offset on a date without a time (`2023-01-01+05:00`, whose "day"
+would start at 19:00 the day before; `Z` there is allowed, since every date
+is UTC) and the year `-000000`. As ISO 8601, a year past 9999 has its sign
+(`+012000-01-01`); where year-first text is also read, `12000-01-01` is that
+text, the year 12,000, and `202301` the year 202,301, never January 2023. In a graph
 without world calendars, year-first text is read as the app's forms and the
 CLI read it (`312`, `44 BCE`, `1843-11-20 9:30`, in UTC), at the precision it
 states. Other text is refused with the reason, whether it starts with a digit

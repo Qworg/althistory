@@ -115,6 +115,8 @@ function readHistoricalFields(input: string, edge: DateBoundEdge): { ok: true; t
   let monthText: string | undefined
   let dayText: string | undefined
   if (iso) {
+    // ISO 8601 has no negative zero: 1 BCE is "0000" or "+000000".
+    if (iso[1] === '-000000') return { ok: false, error: 'ISO 8601 has no year -000000: 1 BCE is 0000 (or +000000), or write "1 BCE".' }
     astronomicalYear = Number(iso[1] ?? 0)
     monthText = iso[3]
     dayText = iso[4]
