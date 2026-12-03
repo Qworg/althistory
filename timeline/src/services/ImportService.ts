@@ -2135,7 +2135,7 @@ export class ImportService {
     }
 
     // Gather warnings (a document's calendars the target does not keep among them)
-    const validation = await this.validateFormat(importData, targetCalendar);
+    const validation = await this.validateFormat(withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId), targetCalendar);
 
     return {
       toCreate,
@@ -2399,7 +2399,7 @@ export class ImportService {
     await this.updateJobProgress(jobId, 5, 'Validating format...');
     // Dates are read with the calendars of the graph they go into.
     const calendar = await this.targetCalendar(importData, options);
-    const validation = await this.validateFormat(importData, calendar ?? null);
+    const validation = await this.validateFormat(withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId), calendar ?? null);
     if (!validation.valid) {
       return {
         ...emptyResult(),
@@ -3117,6 +3117,29 @@ function readableCalendar(value: unknown) {
  * any name the document already uses), so validation and the import read the
  * same document and an old export still imports. The rename is deterministic.
  */
+/**
+ * The document as it is checked when it goes into `graphId`: a link that names
+ * that graph for an end names the graph it lands in, so it is checked exactly
+ * as a link that names none (its events must be in the document, and its
+ * cause must not come after its effect). What is written is not changed.
+ */
+export function withoutOwnGraphIds<T>(document: T, graphId: string | undefined): T {
+  const data = (document as { data?: unknown } | null)?.data as { causalRelationships?: unknown } | undefined;
+  const links = data?.causalRelationships;
+  if (!graphId || !Array.isArray(links)) return document;
+  const own = (link: unknown): boolean =>
+    !!link && typeof link === 'object' && ((link as ExportedRelationship).causeGraphId === graphId || (link as ExportedRelationship).effectGraphId === graphId);
+  if (!links.some(own)) return document;
+  const local = links.map((link) => {
+    if (!own(link)) return link;
+    const copy = { ...(link as ExportedRelationship) };
+    if (copy.causeGraphId === graphId) delete copy.causeGraphId;
+    if (copy.effectGraphId === graphId) delete copy.effectGraphId;
+    return copy;
+  });
+  return { ...(document as object), data: { ...data, causalRelationships: local } } as T;
+}
+
 export function splitDuplicateLinkIds(data: ExportData): {
   data: ExportData;
   renamed: Array<{ index: number; from: string; to: string }>;

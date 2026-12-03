@@ -9,7 +9,7 @@ import { ExitCode } from './utils/exitCodes';
 import { CausalService } from '@/services/CausalService';
 import { GraphWriteVersioningService } from '@/services/GraphWriteVersioningService';
 import { GraphService } from '@/services/GraphService';
-import { ImportService } from '@/services/ImportService';
+import { ImportService, withoutOwnGraphIds } from '@/services/ImportService';
 import * as os from 'os';
 
 type ExportDocument = {
@@ -194,6 +194,32 @@ describe('althistory import (direct)', () => {
       const orphan = { ...link, cause_event_id: 'nowhere', effect_event_id: causeId };
       await expect(engine.importGraph(JSON.stringify({ data: { events: [], arcs: [], causalRelationships: [orphan] } }), { graphId })).rejects.toThrow(/ORPHAN_REFERENCE/);
       expect((await engine.listEvents(graphId)).map((event) => event.id)).not.toContain('early');
+    });
+
+    it("has the server's importer check a link that names its target graph as a local link too (remote mode)", async () => {
+      const { graphId, document } = await source();
+      const container = await engine.getContainer();
+      const service = new ImportService({ dataDir: container.config.localExecution.dataDirectory });
+      try {
+        const options = { graphId, mode: 'merge' as const, conflictResolution: 'skip' as const };
+        const naming = (edit: (link: Record<string, unknown>) => void): typeof document => {
+          const copy = JSON.parse(edited(document, (d) => edit(d.data.causalRelationships[0]!))) as typeof document;
+          copy.data.causalRelationships[0]!.causeGraphId = graphId;
+          return copy;
+        };
+        // An end in neither the document nor anywhere else: an orphan, as for a link that names no graph.
+        const orphan = await service.executeImport(naming((link) => (link.cause_event_id = 'nowhere')) as never, options);
+        expect(orphan.errors.map((error) => error.code)).toContain('ORPHAN_REFERENCE');
+        // A cause after its effect: a paradox.
+        const paradox = naming(() => undefined);
+        paradox.data.events[0]!.timestamp = '1950-01-01T00:00:00.000Z';
+        const refused = await service.executeImport(paradox as never, options);
+        expect(refused.errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
+        // The route's dry check agrees.
+        expect((await service.validateFormat(withoutOwnGraphIds(paradox, graphId))).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
+      } finally {
+        await service.destroy();
+      }
     });
 
     it("judges a link under skip by the time of the event the graph keeps, not the document's", async () => {

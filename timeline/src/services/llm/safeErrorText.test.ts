@@ -80,6 +80,19 @@ describe('safeErrorText', () => {
     for (const [text, secret] of cases) expect(safeErrorText(text), text).not.toContain(secret);
   });
 
+  it('takes out what the fourth review found: a number under a credential name, a token list, a short bearer, URL userinfo', () => {
+    const cases: Array<[string, string]> = [
+      ['password=12345678 pin: 987654', '12345678'],
+      ['api_key=98765432101234', '98765432101234'],
+      ['refresh_tokens=ya29.a0AfH6SM abc', 'ya29'],
+      ['{"auth_tokens":"abcDEF123456"}', 'abcDEF123456'],
+      ['Authorization Bearer abc123', 'abc123'],
+      ['https://user:hunter2@example.com/v1', 'hunter2'],
+    ];
+    for (const [text, secret] of cases) expect(safeErrorText(text), text).not.toContain(secret);
+    expect(safeErrorText('https://user:hunter2@example.com/v1')).toBe('https://[redacted]@example.com/v1');
+  });
+
   it('keeps the numbers a token limit is about, and a model named with a slash', () => {
     const kept = [
       '400 invalid_request_error: max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for claude-haiku-5-5',

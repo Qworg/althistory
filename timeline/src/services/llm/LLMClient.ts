@@ -88,10 +88,11 @@ const COUNTS_TOKENS = /tokens$/i;
  * whatever follows `Authorization:` or `Proxy-Authorization:` up to the end
  * of the line or the quote, credential query parameters, `name=value` and
  * `"name": "value"` pairs (escaped JSON too) whose name holds key, secret,
- * token, password or credential anywhere in it, and any long run of letters
- * and digits (32 characters or more). Kept: the numbers a token limit is
- * about (`max_tokens: 64000`, `prompt_tokens=1234`; a number is not a
- * secret) and a `model` field's name (`anthropic/claude-3-5-sonnet-20241022`).
+ * token, password or credential anywhere in it, a URL's userinfo, and any
+ * long run of letters and digits (32 characters or more). Kept: the number a
+ * token count holds (`max_tokens: 64000`, `prompt_tokens=1234`; any other
+ * value of such a name, and a number under any other credential name, is
+ * taken out) and a `model` field's name (`anthropic/claude-3-5-sonnet-20241022`).
  *
  * Only the first 4 KB is read, so the work is bounded whatever a provider
  * sends back; every pattern's own repetition is bounded too.
@@ -99,16 +100,19 @@ const COUNTS_TOKENS = /tokens$/i;
 export function safeErrorText(text: string): string {
   const capped = text.length > SAFE_TEXT_INPUT_LIMIT ? `${text.slice(0, SAFE_TEXT_INPUT_LIMIT)}…` : text;
   const redacted = capped
+    // A URL's userinfo (https://user:password@host).
+    .replace(/\b([a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/@"'\\]{1,200}@/gi, '$1[redacted]@')
     // Authorization headers: the scheme and the credential, to the end of the line or the quote.
     .replace(/\b((?:proxy-)?authorization)(\\?["']?[ \t]*[:=][ \t]*\\?["']?)[^"'\\\r\n]+/gi, '$1$2[redacted]')
-    .replace(/\b(bearer|basic)[ \t]+[A-Za-z0-9+/_.~=*-]{8,}/gi, '$1 [redacted]')
+    .replace(/\b(bearer|basic)[ \t]+[A-Za-z0-9+/_.~=*-]{1,500}/gi, '$1 [redacted]')
     // Query parameters that carry a credential.
     .replace(/([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|sig|signature|secret|password)=)[^&\s"'#\\]+/gi, '$1[redacted]')
     // name=value and "name": "value" pairs whose name says what they hold, anywhere in it.
     .replace(
       /\b([A-Za-z0-9_-]{0,40}?(?:api[_-]?key|apikey|secret|token|password|passwd|credential)[A-Za-z0-9_-]{0,40})(\\?["']?[ \t]*[:=][ \t]*\\?["']?)([^\s"'\\,}&]+)/gi,
       (whole: string, name: string, separator: string, value: string) =>
-        COUNTS_TOKENS.test(name) || /^\d+(?:\.\d+)?$/.test(value) ? whole : `${name}${separator}[redacted]`
+        // Only a count of tokens (`max_tokens: 64000`) is kept, and only when it is a number.
+        COUNTS_TOKENS.test(name) && /^\d+(?:\.\d+)?$/.test(value) ? whole : `${name}${separator}[redacted]`
     )
     // Keys and tokens by their prefixes.
     .replace(/\b(?:sk|pk|rk|tok)[-_][A-Za-z0-9_*.-]{4,200}/g, '[redacted]')
