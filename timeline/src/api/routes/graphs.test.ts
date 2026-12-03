@@ -773,6 +773,9 @@ describe('Graph routes (request-level)', () => {
       // Not removed yet: the graph is still there, still marked as filling, and its job says so.
       expect((await container.graphRepository.findById(id))?.status).toBe('copying');
       expect((await findCopyJob(container, id))?.result?.summary).toMatchObject({ removed: false });
+      // The job reads `failed` before its run has left the running set (that
+      // happens in the run's `finally`), and recovery skips a running copy.
+      await Promise.all(runningCopies());
 
       expect(await recoverInterruptedCopies(container)).toBe(1);
       await expect(container.graphService.getGraph(id)).rejects.toThrow();
