@@ -58,6 +58,26 @@ export function nativeStep(value: string): string | undefined {
   return match?.[2] ? '0.001' : match?.[1] ? '1' : undefined
 }
 
+/**
+ * A native `datetime-local` picker's `min` or `max` for a range bound, at the
+ * precision its `value` has (see `nativeStep`): rounded outward, `min` down
+ * and `max` up, to that step. Cut to the minute, an end at 23:59:59.999 lay
+ * past its own `max` (a range overflow); and `min` is where the browser
+ * counts the step from, so it must sit on it. Undefined for a bound the
+ * picker cannot hold (outside 0001-9999).
+ */
+export function nativeBound(bound: Date, edge: 'min' | 'max', value: string): string | undefined {
+  const time = toAxisTime(bound)
+  if (time === null) return undefined
+  const step = nativeStep(value)
+  const unit = step === '0.001' ? 1n : step === '1' ? 1000n : 60_000n
+  const below = ((time % unit) + unit) % unit
+  const rounded = below === 0n ? time : edge === 'min' ? time - below : time - below + unit
+  const iso = isoOfAxisTime(rounded)
+  if (!NATIVE_YEAR.test(iso)) return undefined
+  return iso.slice(0, step === '0.001' ? 23 : step === '1' ? 19 : 16)
+}
+
 /** An ISO date in the years a native date picker holds (0001-9999). */
 const NATIVE_YEAR = /^(?!0000)\d{4}-/
 
