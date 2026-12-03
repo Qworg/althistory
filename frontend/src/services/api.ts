@@ -3,6 +3,7 @@ import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
+import { getTabGraphId, isGraphScopedPath, setTabGraphId } from './activeGraph'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 
 /** One entity a version added, changed or deleted, by kind and id. */
@@ -154,6 +155,21 @@ export interface IncrementalValidationResponse {
   errors?: ImportError[]
 }
 
+/**
+ * The graph a read is for. A query keyed on a graph passes it, so the request
+ * names that graph even if the tab has opened another by the time it is sent
+ * (the interceptor would otherwise send the tab's graph, and the answer would
+ * be cached under the wrong one).
+ */
+export interface GraphScope {
+    graphId?: string | null
+}
+
+/** Request config naming `scope`'s graph, or nothing (the tab's graph is sent). */
+function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, string> } {
+    return scope?.graphId ? { headers: { 'X-Graph-Id': scope.graphId } } : {}
+}
+
 /** Set when the server refused a key this browser sent; cleared by `storeApiKey`. */
 let keyWasRejected = false
 
@@ -262,6 +278,14 @@ class APIClient {
                 // other writers' changes from this tab's own.
                 config.headers[CLIENT_KIND_HEADER] = 'web'
                 config.headers[CLIENT_ID_HEADER] = CLIENT_ID
+                // Scope a graph's data to the graph this tab shows. Without the
+                // header the server answers for ITS active graph, which another
+                // tab, the CLI or an agent may have changed: this tab's edits
+                // then went to that graph. A caller that names a graph keeps it.
+                if (isGraphScopedPath(config.url) && !config.headers['X-Graph-Id']) {
+                    const graphId = getTabGraphId()
+                    if (graphId) config.headers['X-Graph-Id'] = graphId
+                }
                 return config
             },
             (error) => Promise.reject(error)
@@ -344,7 +368,7 @@ class APIClient {
 
     // Event operations
     events = {
-        getAll: async (filters?: EventFilters, options?: { graphId?: string }): Promise<Event[]> => {
+        getAll: async (filters?: EventFilters, options?: GraphScope): Promise<Event[]> => {
             try {
                 const config: { params?: EventFilters; headers?: Record<string, string> } = { params: filters }
                 if (options?.graphId) {
@@ -357,9 +381,9 @@ class APIClient {
             }
         },
 
-        getById: async (id: string): Promise<Event> => {
+        getById: async (id: string, options?: GraphScope): Promise<Event> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.get(`/events/${id}`)
+                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.get(`/events/${id}`, scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -392,10 +416,11 @@ class APIClient {
             }
         },
 
-        search: async (query: string, filters?: EventFilters): Promise<Event[]> => {
+        search: async (query: string, filters?: EventFilters, options?: GraphScope): Promise<Event[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Event[] }> = await this.client.get('/events/search', {
-                    params: { q: query, ...filters }
+                    params: { q: query, ...filters },
+                    ...scopedTo(options)
                 })
                 return response.data.data
             } catch (error) {
@@ -406,7 +431,7 @@ class APIClient {
 
     // Arc operations
     arcs = {
-        getAll: async (filters?: ArcFilters, options?: { graphId?: string }): Promise<Arc[]> => {
+        getAll: async (filters?: ArcFilters, options?: GraphScope): Promise<Arc[]> => {
             try {
                 const config: { params?: ArcFilters; headers?: Record<string, string> } = { params: filters }
                 if (options?.graphId) {
@@ -419,9 +444,9 @@ class APIClient {
             }
         },
 
-        getById: async (id: string): Promise<Arc> => {
+        getById: async (id: string, options?: GraphScope): Promise<Arc> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.get(`/arcs/${id}`)
+                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.get(`/arcs/${id}`, scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -454,9 +479,9 @@ class APIClient {
             }
         },
 
-        getHierarchy: async (): Promise<Arc[]> => {
+        getHierarchy: async (options?: GraphScope): Promise<Arc[]> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy')
+                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy', scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -466,7 +491,7 @@ class APIClient {
 
     // Causal operations
     causal = {
-        getRelationships: async (eventId?: string, options?: { graphId?: string }): Promise<CausalRelationship[]> => {
+        getRelationships: async (eventId?: string, options?: GraphScope): Promise<CausalRelationship[]> => {
             try {
                 const config: { params?: { event_id: string }; headers?: Record<string, string> } = {
                     params: eventId ? { event_id: eventId } : undefined
@@ -561,7 +586,7 @@ class APIClient {
             }
         },
 
-        findChain: async (startEventId: string, maxDepth: number = 3, signal?: AbortSignal): Promise<CausalPath[]> => {
+        findChain: async (startEventId: string, maxDepth: number = 3, signal?: AbortSignal, options?: GraphScope): Promise<CausalPath[]> => {
             // The route reads `maxDepth` (capped at 10); it used to be sent
             // as `max_depth`, which was silently ignored, so every
             // exploration ran at the default depth whatever was asked for.
@@ -573,7 +598,8 @@ class APIClient {
             try {
                 response = await this.client.get(`/causal/chain/${startEventId}`, {
                     params: { maxDepth },
-                    signal
+                    signal,
+                    ...scopedTo(options)
                 })
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -594,11 +620,12 @@ class APIClient {
             return paths
         },
 
-        getSuggestions: async (eventId: string, signal?: AbortSignal): Promise<CausalSuggestion[]> => {
+        getSuggestions: async (eventId: string, signal?: AbortSignal, options?: GraphScope): Promise<CausalSuggestion[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CausalSuggestion[] }> = await this.client.get('/causal/suggestions', {
                     params: { event_id: eventId },
-                    signal
+                    signal,
+                    ...scopedTo(options)
                 })
                 return response.data.data
             } catch (error) {
@@ -622,10 +649,11 @@ class APIClient {
             minConfidence?: number
             limit?: number
             offset?: number
-        }): Promise<InferredPressure[]> => {
+        }, scope?: GraphScope): Promise<InferredPressure[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: InferredPressure[] }> = await this.client.get('/inference/pressures', {
-                    params: options
+                    params: options,
+                    ...scopedTo(scope)
                 })
                 return response.data.data
             } catch (error) {
@@ -971,10 +999,9 @@ class APIClient {
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
-            // Only after the server accepts the activation: mirror it locally and
-            // notify components so they refetch against the new graph.
-            localStorage.setItem('active_graph_id', id)
-            window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: id } }))
+            // Only after the server accepts the activation: open it in this tab
+            // (which remembers it and tells the components).
+            setTabGraphId(id)
         },
     }
 

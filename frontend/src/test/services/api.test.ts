@@ -69,7 +69,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.events.getById('1')
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/events/1')
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/events/1', {})
       expect(result).toEqual(mockEvent)
     })
 
@@ -186,7 +186,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.arcs.getById('1')
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/1')
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/1', {})
       expect(result).toEqual(mockArc)
     })
 
@@ -212,7 +212,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.arcs.getHierarchy()
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/hierarchy')
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/hierarchy', {})
       expect(result).toEqual(mockHierarchy)
     })
   })

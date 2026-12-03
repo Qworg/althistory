@@ -229,20 +229,21 @@ describe('GraphSelector when a switch is refused with 429', () => {
 
   it('hides the alert once the graph it could not open is the open one', async () => {
     await refuseASwitch()
+    // The module instance the picker loaded (the modules are reset per test).
+    const { setTabGraphId } = await import('@/services/activeGraph')
     // A switch made elsewhere (the Graph Manager, another tab) lands on g2.
     act(() => {
-      localStorage.setItem('active_graph_id', 'g2')
-      window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: 'g2' } }))
+      setTabGraphId('g2')
     })
     await waitFor(() => expect(screen.queryByTestId('graph-switch-error')).not.toBeInTheDocument())
   })
 
   it('does not bring a stale alert back after the person returns to the original graph', async () => {
     await refuseASwitch()
+    const { setTabGraphId } = await import('@/services/activeGraph')
     const go = (id: string) =>
       act(() => {
-        localStorage.setItem('active_graph_id', id)
-        window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: id } }))
+        setTabGraphId(id)
       })
     go('g2')
     await waitFor(() => expect(screen.queryByTestId('graph-switch-error')).not.toBeInTheDocument())

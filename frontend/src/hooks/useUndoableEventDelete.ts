@@ -4,6 +4,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import type { EditHistoryEntry } from '@/hooks/useEditHistory'
 import type { CausalRelationship, Event } from '@/types'
 import { isRefusal } from '@/services/rateLimitNotice'
+import { getTabGraphId } from '@/services/activeGraph'
 
 /** An error's message as the end of a sentence: no stop of its own, so the caller's does not double it. */
 function sentence(error: unknown): string {
@@ -11,13 +12,9 @@ function sentence(error: unknown): string {
   return text.replace(/[.\s]+$/, '')
 }
 
-/** The graph that is open now, as the rest of the app reads it. */
+/** The graph this tab has open now, as the rest of the app reads it. */
 function openGraphId(): string | null {
-  try {
-    return localStorage.getItem('active_graph_id')
-  } catch {
-    return null
-  }
+  return getTabGraphId()
 }
 
 /**

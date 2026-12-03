@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { setTabGraphId } from '@/services/activeGraph'
 import { renderHook, act } from '@testing-library/react'
 import type { EditHistoryEntry } from './useEditHistory'
 import type { CausalRelationship, Event } from '@/types'
@@ -305,10 +306,7 @@ describe('useUndoableEventDelete', () => {
       await record.mock.calls[0]![0].undo()
       expect(messages()).toHaveLength(1)
       unmount()
-      localStorage.setItem('active_graph_id', 'g2')
-      act(() => {
-        window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: 'g2' } }))
-      })
+      act(() => setTabGraphId('g2'))
       expect(messages()).toHaveLength(0)
     })
 
@@ -379,7 +377,7 @@ describe('useUndoableEventDelete', () => {
       await act(() => result.current(event, [link('l1', 'e1', 'e2')]))
       createLink.mockRejectedValue(busy())
       const pending = record.mock.calls[0]![0].undo()
-      localStorage.setItem('active_graph_id', 'g2')
+      setTabGraphId('g2')
       release({ delivery: 'sent', value: { ...event, id: 'e1-restored' } })
       await pending
       expect(messages()).toHaveLength(0)

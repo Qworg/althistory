@@ -109,7 +109,7 @@ describe('useAPI hooks', () => {
       })
 
       expect(result.current.data).toEqual(mockEvents)
-      expect(apiClient.events.getAll).toHaveBeenCalledWith(undefined)
+      expect(apiClient.events.getAll).toHaveBeenCalledWith(undefined, { graphId: null })
     })
 
     it('should fetch events with filters', async () => {
@@ -124,7 +124,7 @@ describe('useAPI hooks', () => {
         expect(result.current.isSuccess).toBe(true)
       })
 
-      expect(apiClient.events.getAll).toHaveBeenCalledWith(filters)
+      expect(apiClient.events.getAll).toHaveBeenCalledWith(filters, { graphId: null })
     })
 
     it('should handle fetch errors', async () => {

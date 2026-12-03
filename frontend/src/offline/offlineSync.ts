@@ -46,6 +46,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
+import { getTabGraphId } from '@/services/activeGraph'
 import { isOnline, subscribeConnectivity } from './connectivity'
 import {
   enqueueMutation,
@@ -94,13 +95,9 @@ async function graphIsDeleted(response: Response): Promise<boolean> {
 /** Marks a 404 whose cause is that the write's graph no longer exists. */
 const GRAPH_GONE_PREFIX = 'graph-gone:'
 
-/** The graph that is open now, to record with a write when it is queued. */
+/** The graph this tab has open now, to record with a write when it is queued. */
 function currentGraphId(): string | null {
-  try {
-    return localStorage.getItem('active_graph_id')
-  } catch {
-    return null
-  }
+  return getTabGraphId()
 }
 
 /** How long the server last asked a replay to wait (`Retry-After` on a 429). */

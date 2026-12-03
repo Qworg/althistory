@@ -40,31 +40,38 @@ import { CAUSAL_QUERY_KEY } from './causalQueryKey'
  */
 const WRITE_NETWORK_MODE = 'always' as const
 
-// Query keys for React Query
+/** A graph as a query key part: the id, or '' for "no graph open". */
+type GraphKey = string | null | undefined
+const graphPart = (graphId: GraphKey) => graphId ?? ''
+
+// Query keys for React Query.
+//
+// Every key for a graph's contents carries the graph (#64): the request names
+// the same graph (`X-Graph-Id`), so two graphs never share a cache entry, and a
+// switch shows the new graph loading rather than the old graph's data.
 export const queryKeys = {
   events: {
     all: ['events'] as const,
     lists: () => [...queryKeys.events.all, 'list'] as const,
-    list: (filters?: EventFilters) => [...queryKeys.events.lists(), filters] as const,
+    list: (graphId: GraphKey, filters?: EventFilters) => [...queryKeys.events.lists(), graphPart(graphId), filters] as const,
     details: () => [...queryKeys.events.all, 'detail'] as const,
-    detail: (id: string) => [...queryKeys.events.details(), id] as const,
+    detail: (graphId: GraphKey, id: string) => [...queryKeys.events.details(), graphPart(graphId), id] as const,
     searches: () => [...queryKeys.events.all, 'search'] as const,
-    search: (query: string, filters?: EventFilters) => [...queryKeys.events.searches(), query, filters] as const,
+    search: (graphId: GraphKey, query: string, filters?: EventFilters) => [...queryKeys.events.searches(), graphPart(graphId), query, filters] as const,
   },
   arcs: {
     all: ['arcs'] as const,
     lists: () => [...queryKeys.arcs.all, 'list'] as const,
-    list: (filters?: ArcFilters) => [...queryKeys.arcs.lists(), filters] as const,
+    list: (graphId: GraphKey, filters?: ArcFilters) => [...queryKeys.arcs.lists(), graphPart(graphId), filters] as const,
     details: () => [...queryKeys.arcs.all, 'detail'] as const,
-    detail: (id: string) => [...queryKeys.arcs.details(), id] as const,
-    hierarchy: () => [...queryKeys.arcs.all, 'hierarchy'] as const,
-    childArcs: (parentId: string) => [...queryKeys.arcs.all, 'childArcs', parentId] as const,
+    detail: (graphId: GraphKey, id: string) => [...queryKeys.arcs.details(), graphPart(graphId), id] as const,
+    hierarchy: (graphId: GraphKey) => [...queryKeys.arcs.all, 'hierarchy', graphPart(graphId)] as const,
   },
   causal: {
     all: CAUSAL_QUERY_KEY,
-    relationships: (eventId?: string) => [...queryKeys.causal.all, 'relationships', eventId] as const,
-    chains: (startEventId: string, maxDepth?: number) => [...queryKeys.causal.all, 'chains', startEventId, maxDepth] as const,
-    suggestions: (eventId: string) => [...queryKeys.causal.all, 'suggestions', eventId] as const,
+    relationships: (graphId: GraphKey, eventId?: string) => [...queryKeys.causal.all, 'relationships', graphPart(graphId), eventId] as const,
+    chains: (graphId: GraphKey, startEventId: string, maxDepth?: number) => [...queryKeys.causal.all, 'chains', graphPart(graphId), startEventId, maxDepth] as const,
+    suggestions: (graphId: GraphKey, eventId: string) => [...queryKeys.causal.all, 'suggestions', graphPart(graphId), eventId] as const,
   },
   inference: {
     all: ['inference'] as const,
@@ -81,27 +88,30 @@ export const queryKeys = {
 
 // Event hooks
 export function useEvents(filters?: EventFilters, options?: Omit<UseQueryOptions<Event[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.events.list(filters),
-    queryFn: () => apiClient.events.getAll(filters),
+    queryKey: queryKeys.events.list(graphId, filters),
+    queryFn: () => apiClient.events.getAll(filters, { graphId }),
     staleTime: 5 * 60 * 1000, // 5 minutes
     ...options
   })
 }
 
 export function useEvent(id: string, options?: Omit<UseQueryOptions<Event, APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.events.detail(id),
-    queryFn: () => apiClient.events.getById(id),
+    queryKey: queryKeys.events.detail(graphId, id),
+    queryFn: () => apiClient.events.getById(id, { graphId }),
     enabled: !!id,
     ...options
   })
 }
 
 export function useSearchEvents(query: string, filters?: EventFilters, options?: Omit<UseQueryOptions<Event[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.events.search(query, filters),
-    queryFn: () => apiClient.events.search(query, filters),
+    queryKey: queryKeys.events.search(graphId, query, filters),
+    queryFn: () => apiClient.events.search(query, filters, { graphId }),
     enabled: query.length > 0,
     ...options
   })
@@ -196,27 +206,30 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
 
 // Arc hooks
 export function useArcs(filters?: ArcFilters, options?: Omit<UseQueryOptions<Arc[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.arcs.list(filters),
-    queryFn: () => apiClient.arcs.getAll(filters),
+    queryKey: queryKeys.arcs.list(graphId, filters),
+    queryFn: () => apiClient.arcs.getAll(filters, { graphId }),
     staleTime: 5 * 60 * 1000, // 5 minutes
     ...options
   })
 }
 
 export function useArc(id: string, options?: Omit<UseQueryOptions<Arc, APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.arcs.detail(id),
-    queryFn: () => apiClient.arcs.getById(id),
+    queryKey: queryKeys.arcs.detail(graphId, id),
+    queryFn: () => apiClient.arcs.getById(id, { graphId }),
     enabled: !!id,
     ...options
   })
 }
 
 export function useArcHierarchy(options?: Omit<UseQueryOptions<Arc[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.arcs.hierarchy(),
-    queryFn: () => apiClient.arcs.getHierarchy(),
+    queryKey: queryKeys.arcs.hierarchy(graphId),
+    queryFn: () => apiClient.arcs.getHierarchy({ graphId }),
     staleTime: 5 * 60 * 1000, // 5 minutes
     ...options
   })
@@ -312,27 +325,30 @@ export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<vo
 // offline call fails and is surfaced by the caller instead. It is NOT reported
 // as saved. See src/offline/README.md.
 export function useCausalRelationships(eventId?: string, options?: Omit<UseQueryOptions<CausalRelationship[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.causal.relationships(eventId),
-    queryFn: () => apiClient.causal.getRelationships(eventId),
+    queryKey: queryKeys.causal.relationships(graphId, eventId),
+    queryFn: () => apiClient.causal.getRelationships(eventId, { graphId }),
     staleTime: 5 * 60 * 1000, // 5 minutes
     ...options
   })
 }
 
 export function useCausalChain(startEventId: string, maxDepth: number = 3, options?: Omit<UseQueryOptions<CausalPath[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.causal.chains(startEventId, maxDepth),
-    queryFn: () => apiClient.causal.findChain(startEventId, maxDepth),
+    queryKey: queryKeys.causal.chains(graphId, startEventId, maxDepth),
+    queryFn: () => apiClient.causal.findChain(startEventId, maxDepth, undefined, { graphId }),
     enabled: !!startEventId,
     ...options
   })
 }
 
 export function useCausalSuggestions(eventId: string, options?: Omit<UseQueryOptions<CausalSuggestion[], APIError>, 'queryKey' | 'queryFn'>) {
+  const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.causal.suggestions(eventId),
-    queryFn: () => apiClient.causal.getSuggestions(eventId),
+    queryKey: queryKeys.causal.suggestions(graphId, eventId),
+    queryFn: () => apiClient.causal.getSuggestions(eventId, undefined, { graphId }),
     enabled: !!eventId,
     ...options
   })
@@ -423,7 +439,7 @@ export function useInferredPressures(
   const graphId = useActiveGraphId()
   return useQuery({
     queryKey: queryKeys.inference.pressures(graphId, filters),
-    queryFn: () => apiClient.inference.getPressures(filters),
+    queryFn: () => apiClient.inference.getPressures(filters, { graphId }),
     staleTime: 10 * 60 * 1000, // 10 minutes - inference data changes less frequently
     ...options
   })
