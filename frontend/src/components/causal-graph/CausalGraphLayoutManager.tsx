@@ -37,7 +37,7 @@ const layoutConfigs: LayoutConfig[] = [
   {
     name: 'time',
     label: 'Time order',
-    description: 'Events left to right by date, as on the timeline: every cause left of its effects',
+    description: 'Events left to right by date, as on the timeline: every cause left of its effects, and events with no link in rows below',
     category: 'hierarchical',
     options: { ...DEFAULT_LAYOUT_OPTIONS['time'] }
   },

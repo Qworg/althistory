@@ -7,6 +7,11 @@
  * x follows time. Events too close in x to share a row (their labels would
  * overprint) stack into further rows, alternating above and below the axis so
  * the picture stays centred on it.
+ *
+ * Events with no causal link are laid out apart, in a band of rows below the
+ * linked ones, filled top to bottom so a crowded column reads down in time
+ * order. Stacked among the linked events they sat where the links ran, and a
+ * column of them crossed by edges read as one long chain that did not exist.
  */
 import type { Core, NodeSingular } from 'cytoscape'
 import { type AxisTime, toAxisTime } from '@althistory/calendar'
@@ -19,6 +24,12 @@ export interface TimedNode {
    * double, and a cause a second before its effect would be ordered by id.
    */
   time: AxisTime | number
+  /**
+   * Whether the node has a causal link. Left out (or every node the same),
+   * all share one set of rows; when some are and some are not, the unlinked
+   * go in a band below the linked.
+   */
+  linked?: boolean
 }
 
 /** The exact time of a node, or null when it has none. */
@@ -59,19 +70,35 @@ export function timeOrderPositions(
   // The distance from the first, exactly; only the ratio is a double.
   const scale = (t: AxisTime) => (t1 === t0 ? span / 2 : (Number(t - t0) / Number(t1 - t0)) * span)
 
-  // Rows in the order 0, -1, +1, -2, +2 …, each remembering its last x.
-  const rowEnds: number[] = []
-  const rowY = (index: number) => (index === 0 ? 0 : (index % 2 === 1 ? -1 : 1) * Math.ceil(index / 2) * rowPitch)
-  for (const node of timed) {
-    const x = scale(node.time)
-    let row = rowEnds.findIndex((end) => x - end >= minGap)
-    if (row === -1) {
-      row = rowEnds.length
-      rowEnds.push(x)
-    } else {
-      rowEnds[row] = x
+  // Each row remembers the x it last reached; a node takes the first row it
+  // fits in, or opens the next.
+  const fill = (group: typeof timed, rowY: (index: number) => number) => {
+    const rowEnds: number[] = []
+    for (const node of group) {
+      const x = scale(node.time)
+      let row = rowEnds.findIndex((end) => x - end >= minGap)
+      if (row === -1) {
+        row = rowEnds.length
+        rowEnds.push(x)
+      } else {
+        rowEnds[row] = x
+      }
+      positions.set(node.id, { x, y: rowY(row) })
     }
-    positions.set(node.id, { x, y: rowY(row) })
+  }
+  // Rows in the order 0, -1, +1, -2, +2 …, centred on the axis.
+  const centred = (index: number) => (index === 0 ? 0 : (index % 2 === 1 ? -1 : 1) * Math.ceil(index / 2) * rowPitch)
+
+  const unlinkedIds = new Set(nodes.filter((n) => n.linked === false).map((n) => n.id))
+  const separate = unlinkedIds.size > 0 && nodes.some((n) => n.linked === true)
+  if (!separate) {
+    fill(timed, centred)
+  } else {
+    fill(timed.filter((n) => !unlinkedIds.has(n.id)), centred)
+    // The band starts a row and a half below the lowest linked row.
+    const lowest = Math.max(0, ...[...positions.values()].map((p) => p.y))
+    const top = lowest + rowPitch * 1.5
+    fill(timed.filter((n) => unlinkedIds.has(n.id)), (index) => top + index * rowPitch)
   }
   untimed.forEach((node, i) => positions.set(node.id, { x: span + minGap * (i + 1), y: 0 }))
   return positions
@@ -121,6 +148,11 @@ export function timeOrderPositionsForViewport(
 /** One computation per layout run, shared by the per-node `positions` calls. */
 const cache = new WeakMap<Core, { signature: string; positions: Map<string, { x: number; y: number }> }>()
 
+/** Whether a node has a causal link (a suggested link drawn over the graph is not one). */
+function nodeLinked(node: NodeSingular): boolean {
+  return node.connectedEdges().some((edge) => !edge.data('isSuggestion'))
+}
+
 function nodeTime(node: NodeSingular): AxisTime | number {
   const event = node.data('event') as { timestamp?: string } | undefined
   return (event?.timestamp ? toAxisTime(event.timestamp) : null) ?? Number.NaN
@@ -130,9 +162,9 @@ function nodeTime(node: NodeSingular): AxisTime | number {
 export function timeOrderNodePosition(node: NodeSingular): { x: number; y: number } {
   const cy = node.cy()
   const nodes = cy.nodes()
-  const timedNodes = nodes.map((n) => ({ id: n.id(), time: nodeTime(n) }))
+  const timedNodes = nodes.map((n) => ({ id: n.id(), time: nodeTime(n), linked: nodeLinked(n) }))
   const viewport = { width: Math.round(cy.width()), height: Math.round(cy.height()) }
-  const signature = `${viewport.width}x${viewport.height}:` + timedNodes.map((n) => `${n.id}@${n.time}`).join('|')
+  const signature = `${viewport.width}x${viewport.height}:` + timedNodes.map((n) => `${n.id}@${n.time}${n.linked ? '+' : ''}`).join('|')
   let entry = cache.get(cy)
   if (!entry || entry.signature !== signature) {
     entry = { signature, positions: timeOrderPositionsForViewport(timedNodes, viewport) }
