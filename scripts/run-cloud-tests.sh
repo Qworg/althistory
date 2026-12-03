@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 #
-# Run the cloud integration suites against real Neo4j and Redis.
+# Run the cloud integration suites against a real, THROWAWAY Neo4j and Redis.
 #
-# The default test run excludes the suites that need those services; this script
-# brings them up with docker compose, waits for their healthchecks, runs the
-# excluded suites inside the same toolchain image the production build uses, and
-# tears the services down again.
+# The default test run excludes the suites that need those services. This
+# script starts a Neo4j and a Redis of their own (docker-compose.test.yml, in
+# the separate compose project `althistory-test`), waits for their
+# healthchecks, runs the excluded suites inside the same toolchain image the
+# production build uses, and removes that project again.
+#
+# It never touches the production stack in docker-compose.yml: it needs no
+# `.env`, shares no container, network or volume with it, and its cleanup stops
+# only the test project. The suites delete data, so they also refuse to start on
+# a database that holds nodes they did not create (see
+# timeline/src/test/cloud-database-guard.ts).
 #
 # Usage:
-#   ./scripts/run-cloud-tests.sh           # start deps, run suites, stop deps
-#   ./scripts/run-cloud-tests.sh --keep    # leave Neo4j/Redis running afterwards
+#   ./scripts/run-cloud-tests.sh           # start the test stack, run, remove it
+#   ./scripts/run-cloud-tests.sh --keep    # leave the test Neo4j/Redis running
+#                                          # (for scripts/run-cloud-tests-fast.sh)
 
 set -euo pipefail
 
@@ -20,11 +28,13 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ ! -f .env ]; then
-  echo "error: no .env found. Run:" >&2
-  echo "  cp .env.production.example .env   # then set NEO4J_PASSWORD" >&2
-  exit 1
-fi
+# The project name is passed explicitly: a COMPOSE_PROJECT_NAME in the
+# production `.env` would otherwise beat the file's own `name:`. The empty env
+# file keeps that `.env` out of this project altogether.
+PROJECT=althistory-test
+compose() {
+  docker compose --project-name "$PROJECT" --file docker-compose.test.yml --env-file /dev/null "$@"
+}
 
 keep=0
 if [ "${1:-}" = "--keep" ]; then
@@ -32,18 +42,21 @@ if [ "${1:-}" = "--keep" ]; then
 fi
 
 cleanup() {
+  status=$?
   if [ "$keep" -eq 1 ]; then
-    echo "Leaving Neo4j and Redis running (--keep)."
+    echo "Leaving the test Neo4j and Redis running (--keep). Remove them with:"
+    echo "  docker compose -p $PROJECT -f docker-compose.test.yml down -v"
   else
-    docker compose down
+    compose down -v --remove-orphans
   fi
+  exit "$status"
 }
 trap cleanup EXIT
 
-echo "Starting Neo4j and Redis..."
-docker compose up -d --wait neo4j redis
+echo "Starting the throwaway Neo4j and Redis (project $PROJECT)..."
+compose up -d --wait neo4j-test redis-test
 
 echo "Running cloud integration suites..."
-docker compose --profile test run --rm cloud-tests
+compose run --rm --build cloud-tests
 
 echo "Cloud integration suites passed."

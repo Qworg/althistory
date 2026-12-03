@@ -341,20 +341,35 @@ again at the next start.
 
 ## 6. Cloud integration tests
 
+> **These suites delete data.** They `DETACH DELETE` every `:Event` and `:Arc`
+> node and drop the schema of the database they are pointed at. Never point
+> them at a deployment's Neo4j. The script below gives them a throwaway one.
+
 The default test run excludes the suites that need a real Neo4j and Redis, so
 the fast gate needs no services. `npm run test:cloud` runs **only** those
-suites, against a real stack:
+suites, against a throwaway stack:
 
 ```bash
-./scripts/run-cloud-tests.sh          # starts deps, runs the suites, tears down
-./scripts/run-cloud-tests.sh --keep   # leave Neo4j/Redis running afterwards
+./scripts/run-cloud-tests.sh          # start the test stack, run the suites, remove it
+./scripts/run-cloud-tests.sh --keep   # leave the test Neo4j/Redis running afterwards
+./scripts/run-cloud-tests-fast.sh     # rerun against the kept stack, from a stock node image
 ```
 
-It brings up `neo4j` and `redis` with their healthchecks, then runs
+The script starts `neo4j-test` and `redis-test` from `docker-compose.test.yml`
+in a compose project of their own (`althistory-test`): no container, network or
+volume is shared with the production stack, nothing is published to the host,
+it needs no `.env`, and its cleanup (`down -v`) removes only that project. It is
+safe to run on the deploy host, beside the live stack. It then runs
 `vitest --run --config vitest.cloud.config.ts` inside the same toolchain image
 the production build uses. `vitest.cloud.config.ts` lists the suites and runs
 them one file at a time (`fileParallelism: false`) because they share one
 database.
+
+As a second line of defence, the suites refuse to start against a database
+that holds nodes they did not create
+(`timeline/src/test/cloud-database-guard.ts`): an empty database is claimed with
+a marker node, a claimed one is reused, and anything else stops the run before
+any test touches it.
 
 ### Current status — green regression gate
 
