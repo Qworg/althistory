@@ -541,8 +541,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   React.useEffect(() => {
     const handleKeyPress = (event: KeyboardEvent) => {
       // Not while typing, composing, or with a modal dialog open; nor for a
-      // key something else has handled (Escape that closed a context menu
-      // must not also clear the selection).
+      // key already marked handled when it reaches this listener. That is
+      // guaranteed for a handler in the capture phase (the context menu's
+      // Escape, which must not also clear the selection); a bubble-phase
+      // document handler that marks a key is seen only if it was registered
+      // before this one, which re-registers whenever the actions change.
       if (event.defaultPrevented || shouldIgnoreAppShortcut(event)) {
         return
       }

@@ -403,8 +403,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
               </div>
 
               {errors.time_range && (
-                <div className="bg-yellow-50 border border-yellow-200 rounded-md p-3" role="alert">
-                  <p className="text-sm text-yellow-600">{errors.time_range}</p>
+                <div className="bg-warning/10 border border-warning/30 rounded-md p-3" role="alert">
+                  <p className="text-sm text-warning">{errors.time_range}</p>
                 </div>
               )}
 
