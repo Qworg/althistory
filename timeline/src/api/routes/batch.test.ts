@@ -32,14 +32,20 @@ vi.mock('@/api/middleware', async () => {
   return {
     ...actual,
     authenticate: (req: any, res: any, next: any) => {
-      req.isAuthenticated = req.get('X-API-Key') === 'valid-write-key';
+      const key = req.get('X-API-Key');
+      req.isAuthenticated = key === 'valid-write-key' || key === 'small-batch-key';
       if (req.isAuthenticated) {
         req.apiKey = {
           id: 'test-key-id',
           hasPermission: () => true,
           hasAnyPermission: () => true,
           canAccessGraph: () => true,
-          rateLimit: { requestsPerMinute: 60, requestsPerHour: 1000, requestsPerDay: 10000 },
+          rateLimit: {
+            requestsPerMinute: 60,
+            requestsPerHour: 1000,
+            requestsPerDay: 10000,
+            batchSizeLimit: key === 'small-batch-key' ? 2 : 1000,
+          },
         };
       }
       next();
@@ -319,6 +325,69 @@ describe('Batch Routes', () => {
       expect(collectRes.body.created).toHaveLength(1);
       expect(collectRes.body.failed).toHaveLength(1);
       expect(collectRes.body.failed[0].index).toBe(1);
+    });
+  });
+
+  describe("the key's batch size limit (#75)", () => {
+    const event = (n: number) => ({
+      description: `Event ${n}`,
+      actor: 'A',
+      target: 'B',
+      timestamp: '1914-06-28T00:00:00.000Z',
+    });
+
+    it('refuses a batch larger than the key allows, writing nothing', async () => {
+      const response = await request(app)
+        .post('/api/batch/events')
+        .set('X-API-Key', 'small-batch-key')
+        .set('X-Graph-Id', 'test-graph')
+        .send({ graphId: 'test-graph', events: [1, 2, 3, 4, 5].map(event) })
+        .expect(400);
+
+      expect(response.body.error.message).toBe('Maximum 2 events per batch');
+      expect(mockEventRepository.create).not.toHaveBeenCalled();
+    });
+
+    it('accepts a batch within the key limit', async () => {
+      await request(app)
+        .post('/api/batch/events')
+        .set('X-API-Key', 'small-batch-key')
+        .set('X-Graph-Id', 'test-graph')
+        .send({ graphId: 'test-graph', events: [1, 2].map(event) })
+        .expect(201);
+    });
+
+    it('applies the limit to arcs and relationships too', async () => {
+      const arcs = await request(app)
+        .post('/api/batch/arcs')
+        .set('X-API-Key', 'small-batch-key')
+        .set('X-Graph-Id', 'test-graph')
+        .send({ graphId: 'test-graph', arcs: [{}, {}, {}] })
+        .expect(400);
+      expect(arcs.body.error.message).toBe('Maximum 2 arcs per batch');
+
+      const links = await request(app)
+        .post('/api/batch/relationships')
+        .set('X-API-Key', 'small-batch-key')
+        .set('X-Graph-Id', 'test-graph')
+        .send({ graphId: 'test-graph', relationships: [{}, {}, {}] })
+        .expect(400);
+      expect(links.body.error.message).toBe('Maximum 2 relationships per batch');
+    });
+
+    it('applies the limit to the operations of a transaction', async () => {
+      const response = await request(app)
+        .post('/api/batch/transaction')
+        .set('X-API-Key', 'small-batch-key')
+        .set('X-Graph-Id', 'test-graph')
+        .send({
+          graphId: 'test-graph',
+          operations: [1, 2, 3].map((n) => ({ type: 'create_event', data: event(n) })),
+        })
+        .expect(400);
+
+      expect(response.body.error.message).toBe('Maximum 2 operations per transaction');
+      expect(mockEventRepository.create).not.toHaveBeenCalled();
     });
   });
 

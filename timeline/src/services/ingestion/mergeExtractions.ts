@@ -290,5 +290,7 @@ export function mergeExtractionResults(
     relationships,
     sources: [...llmResult.sources, ...patternResult.sources],
     overallConfidence: events.length === 0 ? 0 : totalConfidence / events.length,
+    // What went wrong with the model's part (its links, say) is still said.
+    ...(llmResult.llmError ? { llmError: llmResult.llmError } : {}),
   };
 }

@@ -13,16 +13,12 @@ import { MCP_PROMPTS, renderPrompt } from './mcp/prompts';
 import { buildCommandJsonSchema } from './schema/commandSchema';
 import { readInputText } from './utils/inputText';
 import { calendarFrom, partialCalendarFrom } from './utils/calendarOptions';
-import * as fsSync from 'fs';
+import { readUserFileSync } from './utils/userPath';
 
-/** The flags with --calendar-file read: its text is the whole calendar set. */
+/** The flags with --calendar-file read: its text is the whole calendar set ("File not found", exit 4, for a path that names none). */
 function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T & { calendar?: string } {
   if (typeof cmdOpts.calendarFile !== 'string') return cmdOpts;
-  try {
-    return { ...cmdOpts, calendar: fsSync.readFileSync(cmdOpts.calendarFile, 'utf8') };
-  } catch {
-    throw new ValidationErrorCLI(`Cannot read the calendar file "${cmdOpts.calendarFile}"`);
-  }
+  return { ...cmdOpts, calendar: readUserFileSync(cmdOpts.calendarFile) };
 }
 import { formatSuccessJson } from './formatters/jsonFormatter';
 import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar';
@@ -693,7 +689,7 @@ export function createProgram(): Command {
     .option('-m, --mode <mode>', 'Extraction mode: pattern, llm, or hybrid', 'hybrid')
     .option('--provider <provider>', 'LLM provider: openai or anthropic')
     .option('--model <model>', 'LLM model name')
-    .option('--temperature <val>', 'LLM sampling temperature')
+    .option('--temperature <val>', 'LLM sampling temperature (left out: 0 for OpenAI\'s chat models; the API\'s own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)')
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
     .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
@@ -705,7 +701,7 @@ export function createProgram(): Command {
       try {
         const text = await readInputText({
           inlineText,
-          file: cmdOpts?.file as string | undefined,
+          file: typeof cmdOpts?.file === 'string' ? cmdOpts.file : undefined,
           stdin: process.stdin,
           stdinIsTerminal: Boolean(process.stdin.isTTY),
         });
@@ -759,7 +755,7 @@ export function createProgram(): Command {
     .option('--filter <filter>', 'Regex filter for followed URLs')
     .option('--provider <provider>', 'LLM provider: openai or anthropic')
     .option('--model <model>', 'LLM model name')
-    .option('--temperature <val>', 'LLM sampling temperature')
+    .option('--temperature <val>', 'LLM sampling temperature (left out: 0 for OpenAI\'s chat models; the API\'s own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)')
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
     .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
@@ -863,7 +859,7 @@ export function createProgram(): Command {
     .option('--style <style>', 'Narrative style: academic, narrative, or concise', 'academic')
     .option('--provider <provider>', 'LLM provider: openai or anthropic')
     .option('--model <model>', 'LLM model name')
-    .option('--temperature <val>', 'LLM sampling temperature')
+    .option('--temperature <val>', 'LLM sampling temperature (left out: 0 for OpenAI\'s chat models; the API\'s own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)')
     .option('--graph-name <name>', 'Name for generated graph')
     .option('--dry-run', 'Preview generated timeline without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {

@@ -1,5 +1,6 @@
 import type { RouteEntry } from './routeInventory'
 import { OPERATIONS, OperationSpec } from './operations'
+import { ALL_PERMISSIONS } from '@/models/ApiKey'
 
 /**
  * The OpenAPI 3.0 description of the HTTP API.
@@ -690,13 +691,41 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   ApiKeyRequest: {
     type: 'object',
+    description: 'A malformed field is a 400, and nothing is stored.',
     properties: {
-      name: { type: 'string' },
-      permissions: { type: 'array', items: { type: 'string' } },
-      allowedGraphs: { type: 'array', items: { type: 'string' } },
+      name: { type: 'string', minLength: 1 },
+      permissions: { $ref: '#/components/schemas/ApiKeyPermissions' },
+      allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
+      rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimitRequest' },
       expiresAt: { type: 'string', format: 'date-time' },
     },
     required: ['name', 'permissions'],
+  },
+  ApiKeyPermissions: {
+    type: 'array',
+    minItems: 1,
+    items: { type: 'string', enum: [...ALL_PERMISSIONS] },
+  },
+  ApiKeyAllowedGraphs: {
+    description:
+      'Every graph (`"*"`, the default), or a non-empty list of graph ids, matched exactly. ' +
+      'A list may not contain an empty or whitespace-only id, nor `"*"` (send `"*"` itself for every graph).',
+    oneOf: [
+      { type: 'string', enum: ['*'] },
+      { type: 'array', minItems: 1, items: { type: 'string', minLength: 1, pattern: '\\S' } },
+    ],
+  },
+  ApiKeyRateLimitRequest: {
+    type: 'object',
+    description: 'Any of the limits, each a positive integer; the ones left out keep their defaults (or, on update, their values).',
+    additionalProperties: false,
+    properties: {
+      requestsPerMinute: { type: 'integer', minimum: 1 },
+      requestsPerHour: { type: 'integer', minimum: 1 },
+      requestsPerDay: { type: 'integer', minimum: 1 },
+      batchSizeLimit: { type: 'integer', minimum: 1, description: 'Never more than the server\'s 1000.' },
+      concurrentStreams: { type: 'integer', minimum: 1 },
+    },
   },
   Job: {
     type: 'object',
@@ -734,6 +763,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           overallConfidence: { type: 'number' },
           skippedSentences: { type: 'integer', description: 'Text extraction: sentences with no recognised date.' },
           skippedSentenceTexts: { type: 'array', items: { type: 'string' } },
+          llmError: {
+            type: 'string',
+            description:
+              "Why the configured language model's answer was not used, or not all of it (a refused request, an answer cut off at the token limit, a refusal): the extraction kept the pattern reading, or the model's events without its links. Absent when the model answered or none is configured.",
+          },
           droppedRows: {
             type: 'object',
             description:
@@ -970,7 +1004,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       style: { type: 'string', enum: ['academic', 'narrative', 'concise'] },
       provider: { type: 'string', enum: ['openai', 'anthropic'] },
       model: { type: 'string' },
-      temperature: { type: 'number' },
+      temperature: {
+        type: 'number',
+        description: "The model's sampling temperature. Left out, it is 0 for OpenAI's chat models and the API's own default for its reasoning models (o1, o3, o4, gpt-5) and for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
+      },
       graphName: { type: 'string' },
       dryRun: { type: 'boolean', description: 'Draft a preview and write nothing. The model is still called.' },
     },
@@ -1029,7 +1066,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       updatedAt: { type: 'string' },
       completedAt: { type: 'string' },
       error: { type: 'string' },
-      result: { type: 'object', description: 'The generated graph, arcs, events and links; present when the job completed.' },
+      result: {
+        type: 'object',
+        description:
+          "The generated graph, arcs, events and links; present when the job completed. Its `source` says who wrote the events, and `modelError`, when a model was configured but the template was used, says why.",
+      },
     },
     required: ['id', 'kind', 'status', 'progress'],
   },
@@ -1131,11 +1172,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   ApiKeyUpdate: {
     type: 'object',
-    description: 'Every field is optional: only the ones that are given are changed.',
+    description:
+      'Every field is optional: only the ones that are given are changed. A malformed field is a 400, and nothing is changed.',
     properties: {
-      name: { type: 'string' },
-      permissions: { type: 'array', items: { type: 'string' } },
-      allowedGraphs: { type: 'array', items: { type: 'string' } },
+      name: { type: 'string', minLength: 1 },
+      permissions: { $ref: '#/components/schemas/ApiKeyPermissions' },
+      allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
+      rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimitRequest' },
+      isActive: { type: 'boolean' },
     },
   },
   ServiceInfo: {
