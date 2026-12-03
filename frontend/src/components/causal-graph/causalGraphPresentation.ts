@@ -517,3 +517,16 @@ export function hoverReadoutPlacement(
   }
   return { ...horizontal, top: onLeft ? READOUT_TOOLBAR_CLEARANCE : READOUT_INSET }
 }
+
+/**
+ * The pan that puts model point `point` at the centre of a viewport of
+ * `size` pixels at `zoom`. (Cytoscape maps a model point p to the screen
+ * point p * zoom + pan.)
+ */
+export function panToCentre(
+  point: { x: number; y: number },
+  zoom: number,
+  size: { width: number; height: number }
+): { x: number; y: number } {
+  return { x: size.width / 2 - point.x * zoom, y: size.height / 2 - point.y * zoom }
+}

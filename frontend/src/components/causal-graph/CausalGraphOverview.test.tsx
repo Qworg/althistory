@@ -6,7 +6,8 @@ import { createMockCytoscape } from '@/test/__mocks__/cytoscape'
 import type { Event } from '@/types'
 
 vi.mock('cytoscape', () => import('@/test/__mocks__/cytoscape'))
-import { CausalGraphOverview, panToCentre } from './CausalGraphOverview'
+import { CausalGraphOverview } from './CausalGraphOverview'
+import { panToCentre } from './causalGraphPresentation'
 
 describe('CausalGraphOverview', () => {
   it('is a headed section on the surface it sits on, not a nested card', () => {

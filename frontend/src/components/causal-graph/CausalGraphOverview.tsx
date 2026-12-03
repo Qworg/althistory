@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState, useCallback, useId } from 'react'
 import cytoscape, { Core, BoundingBox, type StylesheetStyle } from 'cytoscape'
 import { Event, CausalRelationship } from '@/types'
-import { readGraphCanvasTheme, type GraphCanvasTheme } from './causalGraphPresentation'
+import { readGraphCanvasTheme, panToCentre, type GraphCanvasTheme } from './causalGraphPresentation'
 
 /** The minimap's stylesheet: the main graph's palette, simplified. */
 function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
@@ -54,19 +54,6 @@ function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
       }
     }
   ]
-}
-
-/**
- * The pan that puts model point `point` at the centre of a viewport of
- * `size` pixels at `zoom`. (Cytoscape maps a model point p to the screen
- * point p * zoom + pan.)
- */
-export function panToCentre(
-  point: { x: number; y: number },
-  zoom: number,
-  size: { width: number; height: number }
-): { x: number; y: number } {
-  return { x: size.width / 2 - point.x * zoom, y: size.height / 2 - point.y * zoom }
 }
 
 export interface CausalGraphOverviewProps {
