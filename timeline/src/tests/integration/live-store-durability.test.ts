@@ -19,6 +19,8 @@ import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
 import { REPAIR_LOCK_FILE, RepairLockHeldError } from '@/services/liveStoreRepair';
+import { ImportService } from '@/services/ImportService';
+import { GraphRepairFailedError } from '@/utils/errors';
 
 describe('live store durability', () => {
   let app: Express;
@@ -55,7 +57,7 @@ describe('live store durability', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Durability',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
+        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs', 'export'],
         rateLimit: { requestsPerMinute: 100000, requestsPerHour: 1000000, requestsPerDay: 10000000, batchSizeLimit: 1000 },
       })
     ).key;
@@ -254,6 +256,18 @@ describe('live store durability', () => {
       expect(refused.body.error.details).toMatchObject({ code: 'GRAPH_REPAIR_FAILED', graphId });
       const revive = await asKey(request(app).put(`/api/events/${graphId}-b`), graphId).send({ description: 'B, deleted in the head' });
       expect(revive.status).toBe(503);
+      // A rollback commits a version before it rebuilds the live store: refused before it records one (review 4).
+      const versions = (await container.graphRepository.getVersionHistory(graphId, 1000, 0)).total;
+      const rollback = await asKey(request(app).post(`/api/graphs/${graphId}/rollback/1`), graphId).send({});
+      expect(rollback.status).toBe(503);
+      expect(rollback.body.error.details).toMatchObject({ code: 'GRAPH_REPAIR_FAILED', graphId });
+      expect((await container.graphRepository.getVersionHistory(graphId, 1000, 0)).total).toBe(versions);
+      // So does an import into it, which would otherwise report the refusal as a bad format (400).
+      // (Through the service: the import route keeps the data directory it was loaded with.)
+      const exported = await asKey(request(app).get('/api/export'), graphId).expect(200);
+      const importer = new ImportService({ dataDir: testDataDir });
+      await expect(importer.executeImport(exported.body, { graphId, mode: 'merge', conflictResolution: 'skip' })).rejects.toBeInstanceOf(GraphRepairFailedError);
+      expect((await container.graphRepository.getVersionHistory(graphId, 1000, 0)).total).toBe(versions);
       expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
       await asKey(request(app).get('/api/events'), graphId).expect(200);
       kill();

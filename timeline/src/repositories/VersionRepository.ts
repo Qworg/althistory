@@ -129,6 +129,8 @@ const MAX_KEPT_TREES = 8;
 interface SharedVersionState {
   commitMutex: GraphMutex;
   packing: Map<string, Promise<void>>;
+  /** Graphs no commit may write to, with the error a commit is refused with (see `refuseVersionWrites`). */
+  refused: Map<string, Error>;
 }
 
 const sharedStates = new Map<string, SharedVersionState>();
@@ -160,10 +162,26 @@ export function dataDirectoryKey(dataDir: string): { key: string; exists: boolea
 function sharedStateFor(key: string): SharedVersionState {
   let state = sharedStates.get(key);
   if (!state) {
-    state = { commitMutex: new GraphMutex(), packing: new Map() };
+    state = { commitMutex: new GraphMutex(), packing: new Map(), refused: new Map() };
     sharedStates.set(key, state);
   }
   return state;
+}
+
+/**
+ * Refuse every commit to a graph of a data directory, through any repository
+ * on it, for the rest of this process, with `error`: a graph whose live store
+ * could not be repaired at startup (#56). Its version history is refused as
+ * well as its live store, so a rollback, merge or import, which commits first
+ * and then rebuilds the live store, is refused before it records anything.
+ */
+export function refuseVersionWrites(dataDir: string, graphId: string, error: Error): void {
+  sharedStateFor(dataDirectoryKey(dataDir).key).refused.set(graphId, error);
+}
+
+/** Lift every refusal of `refuseVersionWrites` on a data directory: a repair starting over decides afresh. */
+export function clearVersionWriteRefusals(dataDir: string): void {
+  sharedStateFor(dataDirectoryKey(dataDir).key).refused.clear();
 }
 
 /** Only a directory that is not there means "nothing in it"; any other failure to list it is an error. */
@@ -392,6 +410,8 @@ export class VersionRepository {
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null
   ): Promise<VersionRef> {
+    const refused = this.shared.refused.get(graphId);
+    if (refused) throw refused;
     // Acquire mutex to prevent concurrent commits to the same graph
     const release = await this.commitMutex.acquire(graphId);
     let versionRef: VersionRef;

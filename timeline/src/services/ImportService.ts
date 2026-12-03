@@ -30,6 +30,7 @@ import { importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { READABLE_EXPORT_VERSIONS } from '@/utils/exportVersion';
 import { JobRepository } from '../repositories/JobRepository';
 import { ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
+import { rethrowPassThrough } from '../utils/requestBudget';
 import {
   AlthistoryExport,
   ExportData,
@@ -2579,6 +2580,8 @@ export class ImportService {
       };
     } catch (error) {
       await cleanupNewGraph();
+      // A graph that refuses writes (its repair failed) answers 503, not a bad-format report.
+      rethrowPassThrough(error);
       this.logger.error('Import failed', error);
       return {
         ...emptyResult(),

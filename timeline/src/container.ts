@@ -27,6 +27,8 @@ import {
   ArcRepository,
   GraphRepository,
   VersionRepository,
+  refuseVersionWrites,
+  clearVersionWriteRefusals,
   JobRepository,
   ApiKeyRepository
 } from '@/repositories';
@@ -869,6 +871,7 @@ export class Container implements ServiceContainer {
 
   /** See `repairLiveStores` (`@/services/liveStoreRepair`). */
   private async repairLiveStores(heartbeat?: () => Promise<void>): Promise<void> {
+    clearVersionWriteRefusals(this.config.localExecution.dataDirectory);
     const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
     const { rebuilt, adopted, versioned, failed } = await repairLiveStores({
       // Soft-deleted graphs keep their files but are never read again.
@@ -884,7 +887,12 @@ export class Container implements ServiceContainer {
     // A store that could not be repaired may be stale: this process serves
     // its reads but refuses writes to it, which would build on what the head
     // no longer holds; the next start repairs it again.
-    for (const graphId of failed) await this.graphContextStore.refuseWrites(graphId, new GraphRepairFailedError(graphId));
+    for (const graphId of failed) {
+      const refusal = new GraphRepairFailedError(graphId);
+      await this.graphContextStore.refuseWrites(graphId, refusal);
+      // A rollback, merge or import commits a version before it rebuilds the live store: refused there first.
+      refuseVersionWrites(this.config.localExecution.dataDirectory, graphId, refusal);
+    }
     const versionedGraphs = Object.keys(versioned);
     if (versionedGraphs.length > 0) console.warn(`Versioned what only the live store held in ${versionedGraphs.length} graph(s): ${versionedGraphs.join(', ')}`);
     if (rebuilt.length > 0) console.warn(`Rebuilt ${rebuilt.length} live store(s) that were behind their version head (each copied to backups/ first): ${rebuilt.join(', ')}`);
@@ -924,7 +932,8 @@ export class Container implements ServiceContainer {
     // A link is committed only if both its events will be in the head.
     const endpoints = new Set([...headEvents, ...newEvents.map((event) => event.id)]);
     const newLinks = unversionedLinks.filter((link) => endpoints.has(link.cause_event_id) && endpoints.has(link.effect_event_id));
-    const leftOut = unversionedLinks.filter((link) => !newLinks.includes(link)).map((link) => link.id);
+    const committed = new Set(newLinks);
+    const leftOut = unversionedLinks.filter((link) => !committed.has(link)).map((link) => link.id);
     const deletedInHistory = [
       ...events.filter((event) => ever.event.has(event.id) && !inHead.event.has(event.id)).map((event) => event.id),
       ...arcs.filter((arc) => ever.arc.has(arc.id) && !inHead.arc.has(arc.id)).map((arc) => arc.id),

@@ -107,6 +107,20 @@ export interface LiveStoreRepairResult {
  */
 export const MTIME_TOLERANCE_MS = 50;
 
+/** How many ids a log line names; the before-repair note has them all. */
+const LOGGED_IDS = 20;
+
+/** A list of ids for a log line: how many, and the first few. */
+function idsForLog(ids: string[]): { count: number; ids: string[] } {
+  return { count: ids.length, ids: ids.slice(0, LOGGED_IDS) };
+}
+
+/** The ids of `plan.unversioned` that its commit keeps (all but `leftOut`). */
+function keptOf(plan: LiveOnlyPlan): string[] {
+  const leftOut = new Set(plan.leftOut);
+  return plan.unversioned.filter((id) => !leftOut.has(id));
+}
+
 /** How many before-repair copies of one graph are kept. */
 const KEPT_REPAIR_COPIES = 3;
 
@@ -160,12 +174,12 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
       await store.flush();
     });
   const commitUnversioned = async (graphId: string, plan: LiveOnlyPlan): Promise<void> => {
-    if (plan.leftOut.length > 0) logger.warn('Left out links of the live store whose event no version holds', { graphId, ids: plan.leftOut });
-    const kept = plan.unversioned.filter((id) => !plan.leftOut.includes(id));
+    if (plan.leftOut.length > 0) logger.warn('Left out links of the live store whose event no version holds', { graphId, ...idsForLog(plan.leftOut) });
+    const kept = keptOf(plan);
     if (kept.length === 0) return;
     await plan.commit();
     result.versioned[graphId] = kept;
-    logger.warn('Versioned entities only the live store held', { graphId, ids: kept });
+    logger.warn('Versioned entities only the live store held', { graphId, ...idsForLog(kept) });
   };
 
   for (const graphId of await deps.graphIds()) {
@@ -201,7 +215,7 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
           ...(plan
             ? {
                 legacy: true,
-                versioned: plan.unversioned.filter((id) => !plan.leftOut.includes(id)),
+                versioned: keptOf(plan),
                 leftOut: plan.leftOut,
                 notBroughtBack: plan.deletedInHistory,
                 missingFromStore: plan.missingFromStore,
@@ -212,10 +226,10 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
         logger.warn('Copied a live store aside before rebuilding it', { graphId, copy });
       }
       if (plan && plan.deletedInHistory.length > 0) {
-        logger.warn('Not bringing back entities a version deleted', { graphId, ids: plan.deletedInHistory, copy });
+        logger.warn('Not bringing back entities a version deleted', { graphId, ...idsForLog(plan.deletedInHistory), copy });
       }
       if (plan && reason && plan.differsFromHead.length > 0) {
-        logger.warn('Dropping content of the live store that differs from the head; the copy keeps it', { graphId, ids: plan.differsFromHead, copy });
+        logger.warn('Dropping content of the live store that differs from the head; the copy keeps it', { graphId, ...idsForLog(plan.differsFromHead), copy });
       }
       if (plan) {
         // What only the live store holds is versioned before anything is

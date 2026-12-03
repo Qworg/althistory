@@ -244,8 +244,10 @@ data/
   the version store cannot read.
 - **A graph whose repair failed** (the log says why, under "Could not check or
   rebuild a live store at startup") may hold a stale live store. The process
-  serves its reads but refuses writes to it with a `503`
-  (`details.code: GRAPH_REPAIR_FAILED`) until a restart repairs it.
+  serves its reads but refuses every write to it with a `503`
+  (`details.code: GRAPH_REPAIR_FAILED`) until a restart repairs it: an entity
+  write, and also a rollback, merge, import or approved ingestion, which is
+  refused before it records a version.
 - **One repair at a time.** The app (at startup, before it listens) and the
   CLI's direct engine take `<data>/.live-store-repair.lock` for the repair;
   its holder touches it every five seconds, and one nobody touched for 30
@@ -255,7 +257,15 @@ data/
   lock covers the repair only: running the direct engine beside a running
   app stays unsupported (the CLI refuses `--direct` when it finds the app),
   and a CLI that started first goes on writing while the app repairs after
-  it.
+  it. Two limits:
+  - A lock's age is the lock file's time against the reading host's clock,
+    so a data directory on a volume shared by several hosts needs their
+    clocks in step (NTP): with more than 30 seconds between them, one host
+    can take a lock another still holds, or wait on one nobody holds.
+  - When three or more processes take over one stale lock at once, the
+    race can leave behind a lock file that nobody holds; a process starting
+    after it waits until that file is 30 seconds old. A start can be delayed
+    by up to 30 seconds this way.
 - **Backups** are taken from a fresh save of the live store, are named after
   the graph (`<graphId>_backup_<time>.json`), and are not repeated for a graph
   that has not changed; the last 10 of each graph are kept (found by their names

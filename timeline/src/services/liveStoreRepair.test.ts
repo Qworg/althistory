@@ -204,6 +204,20 @@ describe('repairLiveStores', () => {
     });
   });
 
+  it('logs how many ids and the first few, and keeps them all in the copy (review 4)', async () => {
+    write('many', undefined, new Date(headMs + 60_000));
+    const differing = Array.from({ length: 50 }, (_, i) => `e${i}`);
+    const { deps: d } = deps({ graphIds: async () => ['many'], planLiveOnly: vi.fn(async () => plan([], [], undefined, { differsFromHead: differing })) });
+
+    await repairLiveStores(d);
+
+    const logged = vi.mocked(logger.warn).mock.calls.filter(([message]) => String(message).startsWith('Dropping content')).at(-1)![1] as { count: number; ids: string[] };
+    expect(logged.count).toBe(50);
+    expect(logged.ids).toEqual(differing.slice(0, 20));
+    const [copy] = backups();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', copy), 'utf8')).repair.differsFromHead).toEqual(differing);
+  });
+
   it('takes no second copy of a store already marked as rebuilding, so the first copy stays (review 3)', async () => {
     write('again', -1);
     const { deps: d, calls } = deps({ graphIds: async () => ['again'] });
