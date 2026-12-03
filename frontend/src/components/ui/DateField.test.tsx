@@ -26,6 +26,17 @@ afterEach(() => {
 })
 
 describe('a date field in a graph without a world calendar', () => {
+  it('gives the date and time picker a step that holds the seconds and milliseconds of its value (#118)', () => {
+    const { rerender } = render(<DateField aria-label="When" kind="datetime" value="2023-01-01T23:59:59.999" onChange={() => {}} />)
+    const input = screen.getByLabelText('When') as HTMLInputElement
+    expect(input.type).toBe('datetime-local')
+    expect(input.getAttribute('step')).toBe('0.001')
+    rerender(<DateField aria-label="When" kind="datetime" value="2023-01-01T14:30:45" onChange={() => {}} />)
+    expect(input.getAttribute('step')).toBe('1')
+    rerender(<DateField aria-label="When" kind="datetime" value="2023-01-01T14:30" onChange={() => {}} />)
+    expect(input.hasAttribute('step')).toBe(false)
+  })
+
   it('is the native picker for a date the picker holds', () => {
     render(<Form initial="1843-11-20" />)
     expect(screen.getByLabelText('Date')).toHaveAttribute('type', 'date')

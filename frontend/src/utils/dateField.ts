@@ -37,15 +37,33 @@ export function dateFieldValue(
   // (before 1 CE, after 9999 CE, as far as the timeline goes) is shown as the
   // year-first text the field reads (`44 BCE`, `300000-06-15`), and the field is text.
   if (!NATIVE_YEAR.test(iso)) return formatDateEntry(date, options.precision ?? 'day', null, options.edge ?? 'start')
-  return kind === 'date' ? iso.slice(0, 10) : iso.slice(0, 16)
+  if (kind === 'date') return iso.slice(0, 10)
+  // To the minute, and the second and millisecond when there are any, so an
+  // untouched field reads back as the instant it was given (an end at
+  // 23:59:59.999 stays that, not 23:59:00). The input's step keeps them
+  // editable (see nativeStep).
+  return iso.endsWith(':00.000Z') ? iso.slice(0, 16) : iso.endsWith('.000Z') ? iso.slice(0, 19) : iso.slice(0, 23)
+}
+
+/**
+ * The `step` a native `datetime-local` picker is given for a value: none (the
+ * default, a minute) for one to the minute, 1 second for one with seconds, 1
+ * millisecond for one with milliseconds. Chromium shows and keeps a finer
+ * value whatever the step, but with a minute's step it offers no seconds to
+ * edit; the step keeps them editable, and satisfies a browser that enforces
+ * it in a form's validation (a value off its step is a step mismatch).
+ */
+export function nativeStep(value: string): string | undefined {
+  const match = /T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/.exec(value)
+  return match?.[2] ? '0.001' : match?.[1] ? '1' : undefined
 }
 
 /** An ISO date in the years a native date picker holds (0001-9999). */
 const NATIVE_YEAR = /^(?!0000)\d{4}-/
 
-/** What a native picker's value looks like: a whole date, or a date and a time. */
+/** What a native picker's value looks like: a whole date, or a date and a time (to the minute, second or millisecond). */
 export function isNativeDateValue(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?$/.test(value)
+  return /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)?$/.test(value)
 }
 
 /**
