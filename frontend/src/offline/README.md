@@ -16,11 +16,16 @@ narrower than "all user changes are cached". What backs it:
 
 - The write paths exist and are wired: `submitMutation` in `offlineSync.ts` is
   called by `@/hooks/useAPI.ts` (`useCreateEvent`, `useUpdateEvent`,
-  `useDeleteEvent`, `useCreateArc`, `useUpdateArc`, `useDeleteArc`) and by the
-  equivalent hooks in `@/hooks/useEvents.ts` and `@/hooks/useArcs.ts`. These are
+  `useDeleteEvent`, `useCreateArc`, `useUpdateArc`, `useDeleteArc`). These are
   the hooks the timeline UI edits through. `offlineWriteWiring.test.tsx` renders
-  the real hooks with the device offline and asserts the write lands in the
-  queue instead of the API client.
+  the real hooks, takes the device offline as the browser does (the flag and
+  the `offline` event), and asserts the write lands in the queue instead of the
+  API client.
+- The mutations run whatever React Query thinks of the connection
+  (`networkMode: 'always'`, on those hooks and in the app client's defaults).
+  Under React Query's default, a mutation started after the `offline` event was
+  paused before its `mutationFn` ran, so it never reached the queue, and the
+  writes that are not queued hung instead of failing.
 - The queue is durable: `mutationQueue.ts` writes each mutation under its own
   `localStorage` key and **throws `QueueStorageError` when it cannot persist**.
   A write that was not stored is never reported as queued; the caller surfaces
@@ -55,6 +60,10 @@ narrower than "all user changes are cached". What backs it:
 Each queued write records the graph that was open when it was made (`graphId`)
 and replay sends it as `X-Graph-Id`, with the same `X-API-Key` the API client
 uses, so a write lands in its own graph even if another is open at replay time.
+Replay also sends the API client's `X-Althistory-Client` and `X-Client-Id`, so
+the live feed knows a replayed edit as this tab's own, and after a pass that
+sent something it refreshes the event, arc, link, inference and graph queries
+(`startOfflineSync({ queryClient })`), so the replayed writes show at once.
 A write queued before this was recorded has no known graph: it is never sent
 (it could land in the wrong graph); it is removed and reported once, and the
 change has to be made again. A 401 is announced once and the write stays

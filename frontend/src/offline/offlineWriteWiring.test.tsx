@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import React from 'react'
 import { renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
 import {
@@ -10,7 +10,8 @@ import {
   MUTATION_QUEUE_ENTRY_PREFIX,
 } from './mutationQueue'
 import type { OfflineWriteOutcome } from './offlineSync'
-import { useCreateEvent, useUpdateEvent } from '@/hooks/useAPI'
+import { useCreateCausalLink, useCreateEvent, useUpdateEvent } from '@/hooks/useAPI'
+import { queryClient as appQueryClient } from '@/components/providers/queryClient'
 
 /**
  * These tests are the evidence that the production write path is wired to the
@@ -32,6 +33,9 @@ vi.mock('@/services/api', () => ({
       update: vi.fn(),
       delete: vi.fn(),
     },
+    causal: {
+      createLink: vi.fn(),
+    },
   },
   APIError: class APIError extends Error {
     constructor(
@@ -43,8 +47,21 @@ vi.mock('@/services/api', () => ({
   },
 }))
 
+/**
+ * Go offline (or back online) as the browser does: `navigator.onLine` changes
+ * AND the window event fires. React Query's `onlineManager` listens for the
+ * event; setting only the flag let these tests pass while the real app paused
+ * every offline write before it reached the queue (#62).
+ */
 function setNavigatorOnline(value: boolean): void {
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => value })
+  window.dispatchEvent(new globalThis.Event(value ? 'online' : 'offline'))
+}
+
+/** Offline, once the hook's query client is mounted (its `onlineManager` listens from then on). */
+function goOffline(): void {
+  setNavigatorOnline(false)
+  expect(onlineManager.isOnline()).toBe(false)
 }
 
 const createData = {
@@ -71,6 +88,7 @@ describe('offline write wiring through the mutation hooks', () => {
   afterEach(() => {
     queryClient.clear()
     setNavigatorOnline(true)
+    onlineManager.setOnline(true)
     vi.restoreAllMocks()
   })
 
@@ -79,8 +97,8 @@ describe('offline write wiring through the mutation hooks', () => {
   )
 
   it('queues an event create made offline instead of losing it', async () => {
-    setNavigatorOnline(false)
     const { result } = renderHook(() => useCreateEvent(), { wrapper })
+    goOffline()
 
     const outcome = await result.current.mutateAsync(createData)
 
@@ -119,8 +137,8 @@ describe('offline write wiring through the mutation hooks', () => {
   })
 
   it('queues an event update against the same entity key it will be replayed with', async () => {
-    setNavigatorOnline(false)
     const { result } = renderHook(() => useUpdateEvent(), { wrapper })
+    goOffline()
 
     const outcome: OfflineWriteOutcome<unknown> = await result.current.mutateAsync({
       id: 'e1',
@@ -143,5 +161,24 @@ describe('offline write wiring through the mutation hooks', () => {
 
     await expect(result.current.mutateAsync(createData)).rejects.toThrow('server exploded')
     expect(readMutationQueue()).toHaveLength(0)
+  })
+
+  it('fails a causal-link write made offline instead of leaving it paused (#62)', async () => {
+    vi.mocked(apiClient.causal.createLink).mockRejectedValue(new Error('Network error'))
+    const { result } = renderHook(() => useCreateCausalLink(), { wrapper })
+    goOffline()
+
+    await expect(
+      result.current.mutateAsync({
+        causeId: 'e1',
+        effectId: 'e2',
+        relationship: { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' },
+      }),
+    ).rejects.toThrow('Network error')
+    expect(readMutationQueue()).toHaveLength(0)
+  })
+
+  it('runs every mutation of the app client whatever the connection', () => {
+    expect(appQueryClient.getDefaultOptions().mutations?.networkMode).toBe('always')
   })
 })

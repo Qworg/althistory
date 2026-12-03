@@ -30,6 +30,16 @@ import {
 
 import { CAUSAL_QUERY_KEY } from './causalQueryKey'
 
+/**
+ * The entity writes run whatever React Query thinks of the connection. Under
+ * its default (`'online'`) a mutation started after the browser fired
+ * `offline` was paused before `mutationFn` ran, so an event or arc write never
+ * reached `submitMutation` (and the offline queue), and a causal-link write
+ * hung instead of failing. Set here as well as in the app's client defaults,
+ * so the hooks behave the same under any `QueryClient`.
+ */
+const WRITE_NETWORK_MODE = 'always' as const
+
 // Query keys for React Query
 export const queryKeys = {
   events: {
@@ -123,6 +133,7 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -150,6 +161,7 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -177,6 +189,7 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -231,6 +244,7 @@ export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -256,6 +270,7 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -283,6 +298,7 @@ export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<vo
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -338,6 +354,7 @@ export function useCreateCausalLink(options?: UseMutationOptions<CausalRelations
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -359,6 +376,7 @@ export function useUpdateCausalLink(options?: UseMutationOptions<CausalRelations
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }
@@ -380,6 +398,7 @@ export function useDeleteCausalLink(options?: UseMutationOptions<void, APIError,
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    networkMode: WRITE_NETWORK_MODE,
     ...options
   })
 }

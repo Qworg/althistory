@@ -42,8 +42,10 @@
  * not lost, but they can be applied twice).
  */
 
+import type { QueryClient } from '@tanstack/react-query'
 import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
+import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
 import { isOnline, subscribeConnectivity } from './connectivity'
 import {
   enqueueMutation,
@@ -125,7 +127,14 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       throw new Error(`${mutation.method} ${mutation.url} has no recorded graph`)
     }
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      // Who is writing, as the API client says it (see `services/api.ts`):
+      // without it the live feed announced this tab's own replayed edits, and
+      // highlighted them, as another writer's.
+      [CLIENT_KIND_HEADER]: 'web',
+      [CLIENT_ID_HEADER]: CLIENT_ID,
+    }
     // The same credential the API client sends (see `services/api.ts`).
     let token: string | null | undefined
     try {
@@ -387,6 +396,12 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 60000
 
 export interface OfflineSyncOptions {
   send?: MutationSender
+  /**
+   * The app's query client. After a pass that sent something, the entity and
+   * graph queries are refreshed, so replayed writes show without waiting for
+   * the data to go stale.
+   */
+  queryClient?: Pick<QueryClient, 'invalidateQueries'>
   /** First retry delay after a retryable failure. Doubles up to the maximum. */
   retryBaseDelayMs?: number
   /** Ceiling for the retry delay. */
@@ -439,6 +454,14 @@ function requestReplayWhenOnline(): void {
   scheduleReplay(0)
 }
 
+/** The queries a replayed write can change: its entities, what is inferred from them, and the graph's counts and version. */
+const REPLAYED_QUERY_ROOTS = [['events'], ['arcs'], ['causal'], ['inference'], ['graphs']] as const
+
+function refreshAfterReplay(queryClient: Pick<QueryClient, 'invalidateQueries'> | undefined): void {
+  if (!queryClient) return
+  for (const queryKey of REPLAYED_QUERY_ROOTS) void queryClient.invalidateQueries({ queryKey: [...queryKey] })
+}
+
 /**
  * Replay the durable queue once and mirror the resulting count into the store.
  * Rejections are surfaced through `addError`; retryable failures are left queued
@@ -481,6 +504,7 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
 
   replayInFlight = pass
   void pass.then((result) => {
+    if (result.replayed.length > 0) refreshAfterReplay(options.queryClient ?? activeSyncOptions?.queryClient)
     if (activeSyncOptions === null) return
     // Held writes wait for a decision; a pass or a retry would change nothing.
     if (result.held) return
