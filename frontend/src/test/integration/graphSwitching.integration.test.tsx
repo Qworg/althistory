@@ -15,9 +15,12 @@ import { TimelineView } from '@/components/views/TimelineView'
  * graph the server currently considers active (mirroring backend
  * `resolveGraphContext`, which falls back to the active graph when no
  * X-Graph-Id header is sent), and `POST /graphs/:id/activate` changes that
- * active graph. Everything above the HTTP boundary is real: `GraphSelector` ->
- * `useGraphManagement` -> `apiClient.graphs.switch` (which persists and emits
- * `graph-switched`) -> React Query invalidation -> `useEvents` refetch ->
+ * active graph. (The axios instance is faked whole, interceptors included, so
+ * no X-Graph-Id is sent and the fake's active graph decides.) Everything above
+ * the HTTP boundary is real: `GraphSelector` -> `useGraphManagement` ->
+ * `useSwitchGraph` (`apiClient.graphs.switch` activates on the server; the hook
+ * then opens the graph in this tab with `setTabGraphId`, which persists it and
+ * emits `graph-switched`) -> React Query invalidation -> `useEvents` refetch ->
  * `TimelineView` render.
  */
 const fake = vi.hoisted(() => {

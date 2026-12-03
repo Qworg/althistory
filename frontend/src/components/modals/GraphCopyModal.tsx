@@ -2,7 +2,7 @@ import React, { useState, useCallback, useId } from 'react'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
 import { useGlobalStore } from '@/stores/globalStore'
-import { useEvents, useArcs } from '@/hooks/useAPI'
+import { useEvents, useArcs, useEventSpan } from '@/hooks/useAPI'
 import { TimeRangeSelector } from '@/components/filters/TimeRangeSelector'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { EntityFilter, Graph } from '@/types'
@@ -44,6 +44,9 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   // arcs". Same query and key as the Timeline view, so it is usually cached.
   const activeFilters = useGlobalStore((state) => state.activeFilters)
   const { data: events = [] } = useEvents({ limit: 1000 })
+  // The time range's presets need the whole graph's span, which the list
+  // (a thousand events at most) does not reach in a larger graph.
+  const { data: eventSpan = null, error: eventSpanError } = useEventSpan()
   const { data: arcs = [] } = useArcs()
   const {
     copyState,
@@ -315,6 +318,8 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <legend className="px-1 text-sm font-semibold text-ink">Time range</legend>
               <TimeRangeSelector
                 value={copyState.selectedTimeRange}
+                span={eventSpan}
+                spanError={eventSpanError}
                 onChange={setSelectedTimeRange}
                 disabled={isBusy}
                 showPresets={true}

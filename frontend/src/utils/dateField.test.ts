@@ -1,5 +1,6 @@
+import { toInstant } from '@althistory/calendar'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { dateFieldIso, dateFieldValue, isNativeDateValue, nativeStep, readDateFieldValue } from './dateField'
+import { dateFieldIso, dateFieldValue, isNativeDateValue, nativeBound, nativeStep, readDateFieldValue } from './dateField'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
@@ -105,5 +106,29 @@ describe('a date field without a world', () => {
     expect(dateFieldIso('1871-03-31', { calendar: null, edge: 'start' })).toBe('1871-03-31T00:00:00.000Z')
     // A time names that moment, as an end too.
     expect(dateFieldIso('1871-03-31T10:00', { calendar: null, edge: 'end' })).toBe('1871-03-31T10:00:00.000Z')
+  })
+})
+
+describe('a native picker\'s min and max', () => {
+  const at = (iso: string) => toInstant(iso)
+
+  it('are written at the precision of the field\'s value, rounded outward to its step', () => {
+    const min = at('1851-03-01T10:15:30.250Z')
+    const max = at('1871-03-18T23:59:59.999Z')
+    // A value to the minute: the minute's step, min down and max up.
+    expect(nativeBound(min, 'min', '1860-01-01T00:00')).toBe('1851-03-01T10:15')
+    expect(nativeBound(max, 'max', '1860-01-01T00:00')).toBe('1871-03-19T00:00')
+    // To the second.
+    expect(nativeBound(min, 'min', '1860-01-01T00:00:05')).toBe('1851-03-01T10:15:30')
+    expect(nativeBound(max, 'max', '1860-01-01T00:00:05')).toBe('1871-03-19T00:00:00')
+    // To the millisecond: exact.
+    expect(nativeBound(min, 'min', '1860-01-01T00:00:05.5')).toBe('1851-03-01T10:15:30.250')
+    expect(nativeBound(max, 'max', '1871-03-18T23:59:59.999')).toBe('1871-03-18T23:59:59.999')
+    // A bound already on the step is unchanged.
+    expect(nativeBound(at('1851-03-01T10:15:00Z'), 'max', '')).toBe('1851-03-01T10:15')
+  })
+
+  it('are left out for a bound the picker cannot hold', () => {
+    expect(nativeBound(at('+012000-01-01T00:00:00Z'), 'max', '')).toBeUndefined()
   })
 })
