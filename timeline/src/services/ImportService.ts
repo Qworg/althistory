@@ -570,6 +570,18 @@ export class ImportService {
       return this.createValidationResult(false, errors, warnings);
     }
 
+    // A section that is there but is not a list is refused here, as one
+    // reason: every check below walks the sections as lists.
+    const sections = importData.data as Record<string, unknown>;
+    for (const section of ['events', 'arcs', 'causalRelationships', 'inferredPressures'] as const) {
+      if (sections[section] !== undefined && sections[section] !== null && !Array.isArray(sections[section])) {
+        errors.push({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' });
+      }
+    }
+    if (errors.some((error) => error.code === 'INVALID_TYPE' && error.path.startsWith('$.data.'))) {
+      return this.createValidationResult(false, errors, warnings);
+    }
+
     const checkedData = importData.data as ExportData;
     const exportData = splitDuplicateLinkIds(checkedData).data;
 

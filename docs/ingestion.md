@@ -104,9 +104,15 @@ extractor runs without a model client. `pattern` costs nothing.
 
 Each call may write up to 32,000 output tokens on Anthropic (the request
 streams, and Claude Haiku 5.5 thinks before it answers, which counts toward
-that) and 16,000 on OpenAI's `gpt-4o-mini` (4,096 for another model named
-with `--model`, the most every chat model accepts), enough for an extraction
-of well over a hundred events with the defaults.
+that), enough for an extraction of well over a hundred events. On OpenAI a
+known model is asked for its own output limit (`gpt-4o-mini` and `gpt-4o`
+16,384, `gpt-4.1` 32,768, `gpt-4-turbo` and `gpt-3.5-turbo` 4,096, dated
+variants such as `gpt-4o-mini-2024-07-18` included); for a model named with
+`--model` that the client does not know, no limit is sent, and OpenAI applies
+the model's own maximum. The reasoning models (`o1`, `o3`, `o4`, `gpt-5` and
+their variants) are sent neither `max_tokens`, which they refuse, nor a
+temperature unless `--temperature` is given; their reasoning counts toward
+their output limit.
 An answer that reaches the limit is reported as cut off (`stopped at
 max_tokens`), not as unreadable JSON: give the text in smaller parts.
 

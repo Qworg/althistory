@@ -66,7 +66,8 @@ const llmLogger = createLogger('LLMClient');
  */
 export function requestFailure(provider: string, model: string, error: unknown): LLMRequestError {
   llmLogger.warn('Language model request failed', { provider, model, error: error instanceof Error ? error.message : String(error) });
-  const status = typeof (error as { status?: unknown } | null)?.status === 'number' ? (error as { status: number }).status : undefined;
+  const rawStatus = (error as { status?: unknown } | null)?.status;
+  const status = typeof rawStatus === 'number' ? rawStatus : typeof rawStatus === 'string' && /^\d{3}$/.test(rawStatus) ? Number(rawStatus) : undefined;
   const reason =
     status === 401 || status === 403
       ? `${status}: the provider refused the API key`
@@ -74,12 +75,31 @@ export function requestFailure(provider: string, model: string, error: unknown):
   return new LLMRequestError(`${provider} request to ${model} failed: ${reason}`, { cause: error });
 }
 
-/** Error text with key-like strings taken out, on one line, at most 240 characters. */
+/**
+ * Error text with anything that looks like a credential taken out, on one
+ * line, at most 240 characters: provider keys and tokens by their prefixes
+ * (`sk-`, `sk_live_`, `ghp_`, `github_pat_`, `AIza`, `AKIA`, `xoxb-`, ...),
+ * `Authorization` and `Proxy-Authorization` values of any scheme, query
+ * parameters and `name=value` / `"name": "value"` pairs whose name says key,
+ * token, secret or password, and any long hex or base64-like run (32
+ * characters or more).
+ */
 export function safeErrorText(text: string): string {
   const redacted = text
-    .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_*.-]{4,}/g, '[key]')
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [key]')
-    .replace(/\b(?:api[_-]?key|x-api-key|authorization)["']?\s*[:=]\s*["']?[^\s"',}]+/gi, 'api key: [key]')
+    // Authorization headers, whatever the scheme (Basic, Bearer, Token, ...).
+    .replace(/\b((?:proxy-)?authorization)(["']?\s*[:=]\s*["']?)(?:(?:basic|bearer|token|digest|negotiate)\s+)?[^\s"',}]+/gi, '$1$2[redacted]')
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9+/_.~=*-]+/gi, '$1 [redacted]')
+    // Query parameters that carry a credential.
+    .replace(/([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|sig|signature|secret|password)=)[^&\s"'#]+/gi, '$1[redacted]')
+    // name=value and "name": "value" pairs whose name says what they hold.
+    .replace(/\b([\w-]*(?:api[_-]?key|apikey|secret|token|password|passwd|credential)s?)(["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi, '$1$2[redacted]')
+    // Keys and tokens by their prefixes.
+    .replace(/\b(?:sk|pk|rk|tok)[-_][A-Za-z0-9_*.-]{4,}/g, '[redacted]')
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted]')
+    // Any long run of hex, or of base64-like characters.
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]')
     .replace(/\s+/g, ' ')
     .trim();
   return redacted.length > 240 ? `${redacted.slice(0, 239)}…` : redacted;

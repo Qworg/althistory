@@ -72,8 +72,7 @@ describe("paths read against the caller's directory", () => {
     await expect(readDocumentArgument('[1, 2]', env())).resolves.toBe('[1, 2]');
   });
 
-  it("takes npm's INIT_CWD as the caller's directory under `npm run`, after ALTHISTORY_CWD", () => {
-    expect(resolveUserPath('x.json', { INIT_CWD: dir })).toBe(path.join(dir, 'x.json'));
-    expect(resolveUserPath('x.json', { ALTHISTORY_CWD: '/caller', INIT_CWD: dir })).toBe(path.resolve('/caller', 'x.json'));
+  it("ignores npm's INIT_CWD: an npm script's paths are its own directory's, as for any command it runs", () => {
+    expect(resolveUserPath('x.json', { INIT_CWD: dir })).toBe(path.resolve(process.cwd(), 'x.json'));
   });
 });

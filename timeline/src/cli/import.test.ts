@@ -9,6 +9,8 @@ import { ExitCode } from './utils/exitCodes';
 import { CausalService } from '@/services/CausalService';
 import { GraphWriteVersioningService } from '@/services/GraphWriteVersioningService';
 import { GraphService } from '@/services/GraphService';
+import { ImportService } from '@/services/ImportService';
+import * as os from 'os';
 
 type ExportDocument = {
   version: string;
@@ -161,12 +163,63 @@ describe('althistory import (direct)', () => {
       const result = await engine.importGraph(crossing);
       made.push(result.graphId);
       expect(result.imported.relationships).toBe(1);
-      expect(result.warnings).toContainEqual(expect.stringMatching(/names an event of another graph and was not imported/));
+      expect(result.warnings).toContainEqual(expect.stringMatching(/names an event of another graph \(.+\) and was not imported/));
       // A graph that does not exist is refused, by the server's check.
       const missing = edited(document, (d) => {
         d.data.causalRelationships.push({ ...d.data.causalRelationships[0]!, id: 'cross-2', cause_event_id: 'x', causeGraphId: 'no-such-graph' });
       });
       await expect(engine.importGraph(missing)).rejects.toThrow(/non-existent graph: no-such-graph/);
+    });
+
+    it('does not write a link that names another graph as a local one, even when this graph holds events with its ids', async () => {
+      const { graphId, causeId, effectId } = await source();
+      const other = await engine.createGraph('Other graph');
+      made.push(other.id);
+      // The graph's own link between the two is taken away, so any link after the import is the import's.
+      await engine.deleteCausalLink(graphId, causeId, effectId);
+      const crossing = { data: { events: [], arcs: [], causalRelationships: [{ cause_event_id: causeId, effect_event_id: effectId, causeGraphId: other.id, weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' }] } };
+      const result = await engine.importGraph(JSON.stringify(crossing), { graphId });
+      expect(result.imported.relationships).toBe(0);
+      expect(result.warnings).toContainEqual(expect.stringMatching(new RegExp(`names an event of another graph \\(${other.id}\\)`)));
+      expect(await engine.listCausalLinks(graphId)).toEqual([]);
+    });
+
+    it("judges a link under skip by the time of the event the graph keeps, not the document's", async () => {
+      const { graphId, causeId } = await source();
+      const link = (cause: string, effect: string) => ({ cause_event_id: cause, effect_event_id: effect, weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' });
+      const at = (id: string, timestamp: string) => ({ id, description: id, timestamp, actor: 'A', target: 'B' });
+      // The graph's cause is at 1900; the document says 1950, which skip leaves alone: 1900 -> 1920 is in order.
+      const fine = { data: { events: [at(causeId, '1950-01-01T00:00:00.000Z'), at('later', '1920-01-01T00:00:00.000Z')], arcs: [], causalRelationships: [link(causeId, 'later')] } };
+      const written = await engine.importGraph(JSON.stringify(fine), { graphId, strategy: 'skip' });
+      expect(written.imported).toMatchObject({ events: 1, relationships: 1 });
+      // The document says 1800, but the graph keeps 1900, after 1850: a paradox, refused before anything is written.
+      const paradox = { data: { events: [at(causeId, '1800-01-01T00:00:00.000Z'), at('earlier', '1850-01-01T00:00:00.000Z')], arcs: [], causalRelationships: [link(causeId, 'earlier')] } };
+      await expect(engine.importGraph(JSON.stringify(paradox), { graphId, strategy: 'skip' })).rejects.toThrow(/CAUSAL_PARADOX/);
+      expect((await engine.listEvents(graphId)).map((event) => event.id)).not.toContain('earlier');
+    });
+
+    it('refuses a metadata field a fragment gives with the wrong type, with exit 2', async () => {
+      const fragment = { metadata: { graphName: { not: 'a string' } }, data: { events: [{ id: 'e1', description: 'x', timestamp: '1900-01-01T00:00:00.000Z', actor: 'A', target: 'B' }], arcs: [], causalRelationships: [] } };
+      const before = await graphIds();
+      await expect(engine.importGraph(JSON.stringify(fragment))).rejects.toMatchObject({ exitCode: ExitCode.VALIDATION_FAILED, message: expect.stringMatching(/\$\.metadata\.graphName/) });
+      expect(await graphIds()).toEqual(before);
+    });
+
+    it('refuses a section that is not a list with exit 2, as the server does, rather than crashing', async () => {
+      for (const section of ['events', 'arcs', 'causalRelationships', 'inferredPressures']) {
+        const document = { version: '1.1', metadata: { graphId: 'g', graphName: 'n', exportedAt: '2026-01-01T00:00:00Z', graphVersion: 1 }, data: { events: [], arcs: [], causalRelationships: [], [section]: { not: 'a list' } } };
+        await expect(engine.importGraph(JSON.stringify(document))).rejects.toMatchObject({
+          exitCode: ExitCode.VALIDATION_FAILED,
+          message: expect.stringContaining(`$.data.${section}: ${section} must be an array (INVALID_TYPE)`),
+        });
+        const service = new ImportService({ dataDir: os.tmpdir() });
+        try {
+          const server = await service.validateFormat(document);
+          expect(server.errors).toContainEqual({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' });
+        } finally {
+          await service.destroy();
+        }
+      }
     });
 
     it('says the pressures in a document were not imported', async () => {

@@ -1703,10 +1703,11 @@ export class RemoteEngine implements IEngine {
    * Wait for an import job and return the result it recorded.
    *
    * Polled every two seconds (the status route is behind the rate limiter, as
-   * the export job's is), for up to ten minutes. A read that fails (a 429, a
-   * 5xx, a dropped connection) is tried again -- after the `Retry-After` the
-   * daemon asked for, when it gave one -- and only five failures in a row give
-   * up the wait. However the wait ends without an outcome, the error names the
+   * the export job's is), for at most ten minutes in all, by the clock -- a
+   * slow daemon or a long `Retry-After` does not stretch it. A read that fails
+   * (a 429, a 5xx, a dropped connection) is tried again, after the
+   * `Retry-After` the daemon asked for when it gave one, and only five
+   * failures in a row give up the wait. However the wait ends without an outcome, the error names the
    * job, says it may still be running and how to look it up, so the caller does
    * not start a second import of the same document.
    */
@@ -1726,8 +1727,18 @@ export class RemoteEngine implements IEngine {
 
     let lastStatus = 'pending';
     let failures = 0;
-    for (let attempt = 0; attempt < IMPORT_JOB_MAX_POLLS; attempt++) {
-      let res: { data: unknown };
+    // Time spent: the clock's, or the waits asked for when they are longer
+    // (an injected sleep, in tests, takes no time).
+    const started = Date.now();
+    let slept = 0;
+    const waited = (): number => Math.max(Date.now() - started, slept);
+    const pause = async (ms: number): Promise<void> => {
+      const wait = Math.max(0, Math.min(ms, IMPORT_JOB_WAIT_MS - waited()));
+      slept += wait;
+      await this.sleep(wait);
+    };
+    while (waited() < IMPORT_JOB_WAIT_MS) {
+      let res: { data: unknown; headers?: unknown };
       try {
         res = await this.client.get(jobUrl);
         failures = 0;
@@ -1744,7 +1755,7 @@ export class RemoteEngine implements IEngine {
         if (failures >= POLL_MAX_FAILURES) {
           throw unfinished(`Reading the import job failed ${failures} times in a row (${describeRequestFailure(err)})`);
         }
-        await this.sleep(retryAfterMs(err) ?? IMPORT_JOB_POLL_MS);
+        await pause(retryAfterMs(err) ?? IMPORT_JOB_POLL_MS);
         continue;
       }
       const job = isRecord(res.data) && isRecord(res.data.data) && typeof res.data.data.status === 'string' ? res.data.data : res.data;
@@ -1762,20 +1773,23 @@ export class RemoteEngine implements IEngine {
 
       // A job the daemon's records still show as running long after it began
       // was most likely lost when the daemon restarted: its own clean-up only
-      // ends the jobs of the process that started them.
+      // ends the jobs of the process that started them. Its age is measured
+      // on the daemon's clock (the answer's Date header), never against this
+      // machine's, which may be set differently.
       const startedAt = isRecord(job) && typeof job.startedAt === 'string' ? Date.parse(job.startedAt) : NaN;
-      if (!Number.isNaN(startedAt) && Date.now() - startedAt > DEFAULT_STALE_JOB_THRESHOLD_MS) {
+      const daemonNow = Date.parse(String(isRecord(res.headers) ? res.headers.date ?? '' : ''));
+      if (!Number.isNaN(startedAt) && !Number.isNaN(daemonNow) && daemonNow - startedAt > DEFAULT_STALE_JOB_THRESHOLD_MS) {
         throw unfinished(
           `The import job has been "${lastStatus}" since ${new Date(startedAt).toISOString()}, longer than the daemon's ` +
             `${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)}-minute threshold for a stale job; it was probably lost when the daemon restarted`
         );
       }
 
-      await this.sleep(IMPORT_JOB_POLL_MS);
+      await pause(IMPORT_JOB_POLL_MS);
     }
 
     throw unfinished(
-      `The import did not finish within ${Math.round((IMPORT_JOB_MAX_POLLS * IMPORT_JOB_POLL_MS) / 60000)} minutes (last status: ${lastStatus}; ` +
+      `The import did not finish within ${Math.round(IMPORT_JOB_WAIT_MS / 60000)} minutes (last status: ${lastStatus}; ` +
         `a job still "${lastStatus}" ${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)} minutes after it began was probably lost with a daemon restart)`
     );
   }
@@ -1802,9 +1816,9 @@ function describeRequestFailure(err: unknown): string {
 
 /** How long the import request itself may take: the daemon validates the whole document before it answers. */
 const IMPORT_REQUEST_TIMEOUT_MS = 120_000;
-/** How often an import job is polled, and how many times (ten minutes in all). */
+/** How often an import job is polled, and for how long in all. */
 const IMPORT_JOB_POLL_MS = 2000;
-const IMPORT_JOB_MAX_POLLS = 300;
+const IMPORT_JOB_WAIT_MS = 10 * 60 * 1000;
 
 /**
  * The daemon's import result as the CLI reports it, or the refusal it was.

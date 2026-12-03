@@ -1,14 +1,6 @@
 import type { ReactElement } from 'react'
 
 /**
- * The extraction's `llmError` (the server's `ExtractionResult.llmError`): why
- * the configured language model's reading is missing from the review, or only
- * part of it is there -- a refused key, a retired model, an answer cut off at
- * its token limit. Absent when the model answered, or when none is configured.
- */
-export type ModelErrorField = { llmError?: string }
-
-/**
  * Says the language model was not used, and why, above the review. Without it
  * a pattern-only reading looked the same as the model's.
  */

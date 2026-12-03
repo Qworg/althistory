@@ -6,9 +6,8 @@
  * process's own working directory is not the one the caller typed a relative
  * path in. The wrapper passes the caller's directory as `ALTHISTORY_CWD`, and
  * every path argument (`import <file>`, `export -o`, `ingest text --file`,
- * `--calendar-file`) is resolved against it. Run without the wrapper, under
- * `npm run`, npm's INIT_CWD is the caller's directory (npm changes into the
- * package first); otherwise the process's directory is the caller's.
+ * `--calendar-file`) is resolved against it. Run without the wrapper, the
+ * process's directory is the caller's, and that is used.
  */
 
 import * as fs from 'fs';
@@ -17,7 +16,7 @@ import { NotFoundErrorCLI } from './exitCodes';
 
 /** The directory the caller ran the command in. */
 export function callerDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  return env.ALTHISTORY_CWD || env.INIT_CWD || process.cwd();
+  return env.ALTHISTORY_CWD || process.cwd();
 }
 
 /**

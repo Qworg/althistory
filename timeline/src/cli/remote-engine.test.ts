@@ -304,11 +304,12 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
       return;
     }
     const failure = job.failReads?.shift();
-    if (failure !== undefined) {
-      if (failure === 429) res.setHeader('Retry-After', '7');
+    if (failure !== undefined && failure !== 0) {
+      if (failure === 429) res.setHeader('Retry-After', job.retryAfter ?? '7');
       res.status(failure).json({ error: 'Not now' });
       return;
     }
+    if (job.daemonNow) res.setHeader('Date', new Date(job.daemonNow).toUTCString());
     job.polls += 1;
     const done = !job.stuckSince && job.polls >= 2;
     res.json({
@@ -455,8 +456,12 @@ interface DaemonState {
   importJob?: {
     outcome: 'completed' | 'failed';
     polls: number;
-    /** Statuses the next reads of the job fail with, in order (a 429 carries Retry-After: 7). */
+    /** Statuses the next reads of the job fail with, in order (0: that read succeeds; a 429 carries Retry-After). */
     failReads?: number[];
+    /** The Retry-After a 429 carries (default 7 seconds). */
+    retryAfter?: string;
+    /** The daemon's clock, as its answers' Date header gives it. */
+    daemonNow?: string;
     /** The job is gone (a daemon restart). */
     lost?: boolean;
     /** The job stays "processing", having started then. */
@@ -1047,6 +1052,23 @@ describe('RemoteEngine against a stand-in daemon', () => {
       code: 'IMPORT_JOB_UNFINISHED',
       message: expect.stringMatching(/failed 5 times in a row \(the daemon answered 500\)\. The import job import-job-1 may still be running.*GET \/api\/import\/jobs\/import-job-1/),
     });
+  });
+
+  it('waits ten minutes in all, however long the daemon asks it to wait between reads', async () => {
+    const waits: number[] = [];
+    const patient = new RemoteEngine(baseUrl, undefined, { sleep: async (ms: number) => void waits.push(ms) });
+    // Four refusals asking for a minute each, then one read, over and over: the
+    // budget of reads alone would let this run for hours.
+    daemon.state.importJob = { outcome: 'completed', polls: 0, stuckSince: new Date().toISOString(), retryAfter: '60', failReads: Array.from({ length: 400 }, () => [429, 429, 429, 429, 0]).flat() };
+    await expect(patient.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toThrow(/did not finish within 10 minutes/);
+    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(10 * 60 * 1000);
+  });
+
+  it("judges a job stale by the daemon's clock, not this machine's", async () => {
+    // Started five minutes before the daemon's now, which is two hours behind this machine's clock: a healthy job.
+    const daemonNow = Date.now() - 2 * 60 * 60 * 1000;
+    daemon.state.importJob = { outcome: 'completed', polls: 0, stuckSince: new Date(daemonNow - 5 * 60 * 1000).toISOString(), daemonNow: new Date(daemonNow).toISOString() };
+    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toThrow(/did not finish within 10 minutes/);
   });
 
   it('says the daemon lost the job, rather than a bare 404', async () => {

@@ -977,7 +977,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       model: { type: 'string' },
       temperature: {
         type: 'number',
-        description: "The model's sampling temperature. Left out, it is 0 for OpenAI and the API's own default for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
+        description: "The model's sampling temperature. Left out, it is 0 for OpenAI's chat models and the API's own default for its reasoning models (o1, o3, o4, gpt-5) and for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
       },
       graphName: { type: 'string' },
       dryRun: { type: 'boolean', description: 'Draft a preview and write nothing. The model is still called.' },

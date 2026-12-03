@@ -77,14 +77,38 @@ describe('OpenAIClient', () => {
     const client = new OpenAIClient({ apiKey: 'k' });
     await expect(client.extractEvents('text')).rejects.toBeInstanceOf(LLMOutputTruncatedError);
     expect(mocks.openAiConstructor.mock.calls[0]![0]).not.toHaveProperty('maxRetries', 0);
-    expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ max_tokens: 16000 });
+    expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ max_tokens: 16384 });
   });
 
-  it('asks another model named with --model for no more output than every chat model accepts', async () => {
+  it("asks a known model for its own output limit, and sends none for a model it does not know", async () => {
     mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }] });
-    await new OpenAIClient({ apiKey: 'k', model: 'gpt-4-turbo' }).extractEvents('text');
-    // gpt-4-turbo and gpt-3.5-turbo refuse more than 4096 output tokens.
-    expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ model: 'gpt-4-turbo', max_tokens: 4096 });
+    const sent = async (model: string): Promise<Record<string, unknown>> => {
+      mocks.openAiCreate.mockClear();
+      await new OpenAIClient({ apiKey: 'k', model }).extractEvents('text');
+      return mocks.openAiCreate.mock.calls[0]![0] as Record<string, unknown>;
+    };
+    expect(await sent('gpt-4-turbo')).toMatchObject({ max_tokens: 4096 });
+    // A stronger model is not held to a weaker one's limit.
+    expect(await sent('gpt-4o')).toMatchObject({ max_tokens: 16384 });
+    expect(await sent('gpt-4.1-mini')).toMatchObject({ max_tokens: 32768 });
+    // A dated variant is its model, and the narrower name wins.
+    expect(await sent('gpt-4o-mini-2024-07-18')).toMatchObject({ max_tokens: 16384 });
+    expect(await sent('gpt-4o-2024-05-13')).toMatchObject({ max_tokens: 4096 });
+    // Unknown: the provider applies the model's own maximum.
+    expect(await sent('some-new-model')).not.toHaveProperty('max_tokens');
+  });
+
+  it('sends a reasoning model no max_tokens and no temperature, and an asked-for limit as max_completion_tokens', async () => {
+    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }] });
+    await new OpenAIClient({ apiKey: 'k', model: 'o3-mini' }).extractEvents('text');
+    const plain = mocks.openAiCreate.mock.calls[0]![0] as Record<string, unknown>;
+    expect(plain).not.toHaveProperty('max_tokens');
+    expect(plain).not.toHaveProperty('max_completion_tokens');
+    expect(plain).not.toHaveProperty('temperature');
+    await new OpenAIClient({ apiKey: 'k', model: 'gpt-5', maxTokens: 50000 }).extractEvents('text');
+    const limited = mocks.openAiCreate.mock.calls[1]![0] as Record<string, unknown>;
+    expect(limited).toMatchObject({ max_completion_tokens: 50000 });
+    expect(limited).not.toHaveProperty('max_tokens');
   });
 
   it('keeps the key out of a refused request, saying only that the key was refused', async () => {
@@ -93,7 +117,7 @@ describe('OpenAIClient', () => {
     const failure = new OpenAIClient({ apiKey: 'k' }).extractEvents('text');
     await expect(failure).rejects.toThrow('OpenAI request to gpt-4o-mini failed: 401: the provider refused the API key');
     // And a key quoted in any other error's text is taken out.
-    expect(describeLLMError(new Error('upstream said: bad key sk-ant-api03-abcdefgh used'))).toBe('upstream said: bad key [key] used');
+    expect(describeLLMError(new Error('upstream said: bad key sk-ant-api03-abcdefgh used'))).toBe('upstream said: bad key [redacted] used');
   });
 
   it('reports a request that failed with the model it was for', async () => {

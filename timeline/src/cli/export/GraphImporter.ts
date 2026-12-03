@@ -78,6 +78,21 @@ export class GraphImporter {
     const dataObj = (parsed.data as Record<string, unknown> | undefined) || parsed;
     const metadataObj = parsed.metadata as Record<string, unknown> | undefined;
 
+    // A section that is there but is not a list is refused (exit 2), as the
+    // server's importer refuses it, before anything walks it.
+    if (!dataObj || typeof dataObj !== 'object' || Array.isArray(dataObj)) {
+      throw importRefusal([{ path: '$.data', message: 'Data section must be an object', code: 'INVALID_TYPE' }]);
+    }
+    const notLists = (['events', 'arcs', 'causalRelationships', 'inferredPressures'] as const).filter(
+      (section) => dataObj[section] !== undefined && dataObj[section] !== null && !Array.isArray(dataObj[section])
+    );
+    if (notLists.length > 0) {
+      throw importRefusal(notLists.map((section) => ({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' })));
+    }
+    if (metadataObj !== undefined && metadataObj !== null && (typeof metadataObj !== 'object' || Array.isArray(metadataObj))) {
+      throw importRefusal([{ path: '$.metadata', message: 'Metadata section must be an object', code: 'INVALID_TYPE' }]);
+    }
+
     const events = (dataObj.events as Array<Record<string, unknown>> | undefined) || [];
     const arcs = (dataObj.arcs as Array<Record<string, unknown>> | undefined) || [];
     const rels = (dataObj.causalRelationships as Array<Record<string, unknown>> | undefined) || [];
@@ -207,9 +222,27 @@ export class GraphImporter {
       targetScope !== undefined && (await (kind === 'event' ? targetScope.eventRepository : targetScope.arcRepository).findById(id)) !== null;
     const validation = await service.validateFormat(asRead, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
     const fragment = parsed.version === undefined;
+    // Under `skip`, an event the graph already holds keeps its own time: a
+    // link to it is checked against that, not the document's.
+    const skippedEvents = new Set<string>();
+    if (targetScope && strategy === 'skip') {
+      for (const id of documentEventIds) if (await inTarget('event', id)) skippedEvents.add(id);
+    }
+    const linkAt = (path: string): Record<string, unknown> | undefined => {
+      const index = /^\$\.data\.causalRelationships\[(\d+)\]/.exec(path);
+      return index ? rels[Number(index[1])] : undefined;
+    };
+    // A fragment may leave a metadata field out; one it gives must be right.
+    const metadataField = (path: string): unknown =>
+      path === '$.metadata' ? metadataObj : (metadataObj as Record<string, unknown> | undefined)?.[path.slice('$.metadata.'.length)];
     for (const error of validation.errors) {
       if (fragment && error.path === '$.version') continue;
-      if (fragment && error.path.startsWith('$.metadata') && error.code === 'MISSING_FIELD') continue;
+      if (fragment && error.path.startsWith('$.metadata') && error.code === 'MISSING_FIELD' && (metadataField(error.path) === undefined || metadataField(error.path) === null)) continue;
+      if (error.code === 'CAUSAL_PARADOX') {
+        const link = linkAt(error.path);
+        // Judged below with the stored time of the end that is skipped.
+        if (link && (skippedEvents.has(String(link.cause_event_id)) || skippedEvents.has(String(link.effect_event_id)))) continue;
+      }
       // The CLI keys a link by its events and gives it a fresh id, so a fragment's link may leave its id out.
       if (fragment && error.code === 'MISSING_FIELD' && /^\$\.data\.causalRelationships\[\d+\]\.id$/.test(error.path)) continue;
       if (error.code === 'ORPHAN_REFERENCE') {
@@ -220,19 +253,21 @@ export class GraphImporter {
       }
       refusals.push(error);
     }
-    // A cause after its effect, for a link with an end in the -g graph (the
-    // format check sees only the document's events).
+    // A cause after its effect, for a link with an end in the -g graph, or an
+    // end the graph already holds and `skip` leaves as it is (the format check
+    // sees only the document's events and times).
     if (targetScope) {
       const timeOf = async (id: string): Promise<CausalTime | undefined> => {
         const listed = events.find((event) => event?.id === id);
-        if (listed) return eventTimes.get(listed)?.time;
+        if (listed && !skippedEvents.has(id)) return eventTimes.get(listed)?.time;
         return (await targetScope.eventRepository.findById(id))?.timestamp;
       };
       for (const [index, relData] of rels.entries()) {
         if (!relData || typeof relData !== 'object' || relData.causeGraphId || relData.effectGraphId) continue;
         const causeId = String(relData.cause_event_id || '');
         const effectId = String(relData.effect_event_id || '');
-        if (documentEventIds.has(causeId) && documentEventIds.has(effectId)) continue;
+        const fromDocument = (id: string): boolean => documentEventIds.has(id) && !skippedEvents.has(id);
+        if (fromDocument(causeId) && fromDocument(effectId)) continue;
         const [causeTime, effectTime] = [await timeOf(causeId), await timeOf(effectId)];
         if (causeTime !== undefined && effectTime !== undefined && isTemporalInversion(causeTime, effectTime)) {
           refusals.push({
@@ -512,16 +547,20 @@ export class GraphImporter {
       const causeExists = await scoped.eventRepository.findById(causeId);
       const effectExists = await scoped.eventRepository.findById(effectId);
 
+      // A link that names another graph for an end is a link to that graph's
+      // event, even when this graph holds an event with the same id: it is
+      // the API importer's to write (the CLI writes links within a graph).
+      const otherGraph = [relData.causeGraphId, relData.effectGraphId].find(
+        (graphId) => typeof graphId === 'string' && graphId !== '' && graphId !== targetGraphId
+      );
+      if (otherGraph) {
+        skipped.relationships++;
+        warnings.push(
+          `The link ${causeId} -> ${effectId} names an event of another graph (${String(otherGraph)}) and was not imported: the CLI importer writes links within one graph (POST /api/import, or the CLI in remote mode, keeps it)`
+        );
+        continue;
+      }
       if (!causeExists || !effectExists) {
-        if (relData.causeGraphId || relData.effectGraphId) {
-          // A link to an event of another graph (checked above to exist) is
-          // the API importer's to write: the CLI writes links within a graph.
-          skipped.relationships++;
-          warnings.push(
-            `The link ${causeId} -> ${effectId} names an event of another graph and was not imported: the CLI importer writes links within one graph (POST /api/import, or the CLI in remote mode, keeps it)`
-          );
-          continue;
-        }
         // The document's checks found both events in the document or the
         // graph, so this one went missing while the import ran.
         throw new CLIError(`The link ${causeId} -> ${effectId} could not be imported: its ${!causeExists ? 'cause' : 'effect'} event is not in the graph`);
