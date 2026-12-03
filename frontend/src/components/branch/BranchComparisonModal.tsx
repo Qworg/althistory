@@ -759,6 +759,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                           the Causal Graph view, not from inside a comparison. */}
                       <CausalGraphComponent
                         readOnly
+                        // The branch's positions are not the open graph's
+                        persistPositions={false}
                         events={counterfactualData.events}
                         causalRelationships={counterfactualData.relationships}
                         divergenceEventIds={podEventIds}

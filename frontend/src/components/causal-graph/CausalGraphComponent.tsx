@@ -42,7 +42,7 @@ import {
   type LabelBox
 } from './causalGraphPresentation'
 import { buildCausalGraphStylesheet, GRAPH_STYLESHEET_REPLACED_EVENT } from './causalGraphStylesheet'
-import { syncGraphElements, placeNewNodes } from './causalGraphSync'
+import { syncGraphElements, placeNewNodes, eventPositions, withPositions, type SavedCausalGraph } from './causalGraphSync'
 import { toInstant } from '@althistory/calendar'
 
 export interface CausalGraphComponentProps {
@@ -97,6 +97,13 @@ export interface CausalGraphComponentProps {
    * affordance (no right-click edit, no relationship form).
    */
   readOnly?: boolean
+  /**
+   * Whether the canvas reads and keeps its events' positions in the session
+   * (the open graph's). A canvas of another graph (the Compare dialog's
+   * branch) sets false: it shared the map, and its layouts overwrote the open
+   * graph's positions.
+   */
+  persistPositions?: boolean
   /**
    * The world calendar the graph's dates read in, when it is not the open
    * graph (the Compare dialog shows a branch); left out, the open graph's.
@@ -170,6 +177,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   divergenceEventIds,
   branchAddedIds,
   readOnly = false,
+  persistPositions = true,
   calendar
 }) => {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -184,6 +192,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   const readOnlyRef = useRef(readOnly)
   const handleKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
   const handleChainKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  const persistPositionsRef = useRef(persistPositions)
+  persistPositionsRef.current = persistPositions
   // The component's outer element: the chain keys act with the focus in it.
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -223,6 +233,28 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   selectedEventsRef.current = selectedEvents
   const setSelectedEvents = useGlobalStore(state => state.setSelectedEvents)
   const updateSessionData = useGlobalStore(state => state.updateSessionData)
+
+  // The saved positions and arrangement of the open graph, read when needed
+  // (not subscribed: a save would redraw the graph); none for a canvas that
+  // keeps no positions.
+  const readSavedGraph = useCallback((): SavedCausalGraph => {
+    const saved = useGlobalStore.getState().sessionData.viewportState.causalGraph
+    return persistPositionsRef.current ? saved : { ...UNSAVED, layout: saved.layout }
+  }, [])
+  // Merge these events' positions into the saved ones (an event filtered off
+  // the canvas keeps its own), and with `userArranged` say whether they were
+  // placed by hand.
+  const savePositions = useCallback((positions: Record<string, { x: number; y: number }>, userArranged?: boolean) => {
+    if (!persistPositionsRef.current) return
+    if (Object.keys(positions).length === 0 && userArranged === undefined) return
+    const sessionData = useGlobalStore.getState().sessionData
+    updateSessionData({
+      viewportState: {
+        ...sessionData.viewportState,
+        causalGraph: withPositions(sessionData.viewportState.causalGraph, positions, userArranged)
+      }
+    })
+  }, [updateSessionData])
   const addCausalRelationship = useGlobalStore(state => state.addCausalRelationship)
   const addError = useGlobalStore(state => state.addError)
 
@@ -594,12 +626,17 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     cy.on('add', 'node', scheduleLabelSizing)
     // Moving a node or changing the selection changes which labels collide
     cy.on('dragfree select unselect', 'node', scheduleLabelSizing)
-    // A node the user moved, or the view they panned or zoomed (Cytoscape
-    // names these gestures; a fit or an animation is not one): what they look
-    // at is theirs, and is not laid out again under them.
-    cy.on('dragfree', 'node', () => {
+    // A node the user moved is kept where they put it, and the graph counts
+    // as arranged by hand: events added later are placed among it, not laid
+    // out afresh over it.
+    cy.on('dragfree', 'node', (event: EventObject) => {
       autoLaidOutRef.current = false
+      savePositions(eventPositions(event.target), true)
     })
+    // The view the user moves (dragging the canvas, pinching, the wheel) is
+    // theirs, and is not laid out again under them. The minimap and the
+    // focusing of an event navigate too, and say so where they animate the
+    // view; a fit after a layout does not.
     cy.on('dragpan pinchzoom scrollzoom', () => {
       autoLaidOutRef.current = false
     })
@@ -624,32 +661,16 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         ?? 'cose'
       if (CANVAS_STRETCH_LAYOUTS.includes(layoutName)) stretchToCanvas(cy)
       scheduleLabelSizing()
-      // Every event's position, not a placeholder's (it may be an event of a
-      // graph still loading, laid out once it arrives)
-      const positions: Record<string, { x: number; y: number }> = {}
-      cy.nodes().forEach(node => {
-        if (node.data('isForeign')) return
-        const pos = node.position()
-        positions[node.id()] = { x: pos.x, y: pos.y }
-      })
-      // Read current session data from store to avoid stale closure
-      const currentSessionData = useGlobalStore.getState().sessionData
-      updateSessionData({
-        viewportState: {
-          ...currentSessionData.viewportState,
-          causalGraph: {
-            ...currentSessionData.viewportState.causalGraph,
-            nodePositions: positions
-          }
-        }
-      })
+      // The events' positions, merged into the saved ones (an event filtered
+      // off the canvas keeps its own). A full layout is no hand arrangement.
+      savePositions(eventPositions(cy.nodes()), false)
       if (cy.nodes().length === 0) return
       cy.fit(undefined, FIT_PADDING)
     })
 
     cyRef.current = cy
   }, [
-    onNodeClick, onNodeHover, onEdgeClick, onEdgeHover, updateSessionData,
+    onNodeClick, onNodeHover, onEdgeClick, onEdgeHover, savePositions,
     onNodeContextMenu, onRelationshipContextMenu, onRelationshipEdit, armBackgroundTapGuard
   ])
 
@@ -795,31 +816,24 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         cy.getElementById(id).position(position)
       })
     })
-    // A placeholder (a missing or foreign event) is not kept: it may be an
-    // event of a graph being loaded, which is laid out once it arrives.
-    const kept = [...positions].filter(([id]) => !cy.getElementById(id).data('isForeign'))
-    if (kept.length === 0) return
-    const sessionData = useGlobalStore.getState().sessionData
-    updateSessionData({
-      viewportState: {
-        ...sessionData.viewportState,
-        causalGraph: {
-          ...sessionData.viewportState.causalGraph,
-          nodePositions: { ...sessionData.viewportState.causalGraph.nodePositions, ...Object.fromEntries(kept) }
-        }
-      }
-    })
-  }, [updateSessionData])
+    // The events' positions are kept; a placeholder's is not (it may be an
+    // event of a graph being loaded, which is laid out once it arrives).
+    savePositions(Object.fromEntries([...positions].filter(([id]) => !cy.getElementById(id).data('isForeign'))))
+  }, [savePositions])
 
   // Whether the elements have been drawn once. The first draw lays the graph
   // out (or restores its saved positions) and frames it; every later update
   // changes only what changed, and leaves the view where the user put it.
   const hasDrawnRef = useRef(false)
   // Whether the canvas's own automatic layout placed the graph and the user
-  // has not moved anything since. A data set being replaced arrives in more
+  // has not moved anything (nor the view) since. A data set being replaced arrives in more
   // than one update (events and links are fetched apart): while this holds,
   // the layout is run again as the placeholders of the old set go.
   const autoLaidOutRef = useRef(false)
+  // The user moved the view (from the minimap, say): not laid out again under them.
+  const markUserNavigated = useCallback(() => {
+    autoLaidOutRef.current = false
+  }, [])
 
   // Update graph data
   const updateGraphData = useCallback(() => {
@@ -834,9 +848,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
     // Read session data directly from store to avoid dependency cycle
     // (layoutstop updates sessionData -> updateGraphData recreates -> effect runs -> loop)
-    const currentSessionData = useGlobalStore.getState().sessionData
-    const causalGraphState = currentSessionData.viewportState.causalGraph
+    const causalGraphState = readSavedGraph()
     const savedPosition = (id: string) => causalGraphState.nodePositions[id]
+    // Whether the user has placed events by hand since the last full layout:
+    // then nothing is laid out over their arrangement but a new graph.
+    const userArranged = causalGraphState.userArranged === true
 
     // What another writer just added (the live change feed), to ring as it is drawn.
     const liveFresh = useLiveChangesStore.getState().fresh
@@ -882,10 +898,13 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       cy.elements().remove()
       cy.add([...cyNodes, ...cyEdges])
 
-      // Laid out only when nothing has a saved position: any arrangement the
-      // user left is kept, however many events were added since (an import).
+      // Laid out when nothing has a saved position, or -- with nothing placed
+      // by hand to lose -- when most events have none (a filter shown on the
+      // first visit, since cleared). An arrangement the user made is kept,
+      // and the events added since are placed among it.
       const unsaved = nodes.filter(node => !savedPosition(node.id)).map(node => node.id)
-      if (unsaved.length === nodes.length) {
+      const unsavedEvents = eventIds.filter(id => !savedPosition(id))
+      if (unsaved.length === nodes.length || (!userArranged && unsavedEvents.length * 2 > eventIds.length)) {
         runLayout()
       } else {
         // Restore the saved positions, place the events added since, and frame it.
@@ -911,24 +930,38 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     const { addedNodeIds, removed } = syncGraphElements(cy, cyNodes, cyEdges)
     const added = new Set(addedNodeIds)
     const isEvent = (id: string) => cy.getElementById(id).length > 0 && !cy.getElementById(id).data('isForeign')
+    // A placeholder whose event has arrived (its links came first) is an
+    // event new to the canvas, as one just added is.
+    const arrived = [...wasPlaceholder].filter(isEvent)
+    const freshEvents = eventIds.filter(id => !wasEvent.has(id) && !savedPosition(id))
     // The data set was replaced -- another graph's, should this component
     // outlive a switch: none of the events drawn before is an event still
     // (each removed, or now a placeholder for an old link's end), and there
-    // are events new to the canvas with nowhere saved to go. Events added to
-    // the same graph, however many, are placed beside the others instead.
-    const freshEvents = eventIds.filter(id => !wasEvent.has(id) && !savedPosition(id))
+    // are events new to the canvas with nowhere saved to go.
     const replaced = freshEvents.length > 0 && ![...wasEvent].some(isEvent)
     // The other half of a replacement arriving after an automatic layout
     // (its links after its events): the old placeholders going.
-    const placeholdersGone = [...wasPlaceholder].some(id => cy.getElementById(id).length === 0 || isEvent(id))
-    if (replaced || (autoLaidOutRef.current && placeholdersGone)) {
+    const placeholdersGone = arrived.length > 0 || [...wasPlaceholder].some(id => cy.getElementById(id).length === 0)
+    // More than a few new events, and nothing placed by hand to lose.
+    const manyNew = !userArranged && freshEvents.length > FEW_NEW_EVENTS
+    if (replaced || (autoLaidOutRef.current && placeholdersGone) || manyNew) {
       runLayout()
       return
     }
     // Something changed and the layout was not run again: what is drawn is no
     // longer the one automatic arrangement.
     if (added.size > 0 || removed > 0) autoLaidOutRef.current = false
-    const unplaced = addedNodeIds.filter(id => !savedPosition(id))
+    // An arrived event with a saved position goes back to it (it stood where
+    // its placeholder was put); one without is placed as a new one is.
+    cy.batch(() => {
+      for (const id of arrived) {
+        const saved = savedPosition(id)
+        if (saved) cy.getElementById(id).position({ ...saved })
+      }
+    })
+    // Placed, the view is left where the user has it, even if they land out
+    // of it: only the first draw frames the graph.
+    const unplaced = [...addedNodeIds, ...arrived].filter(id => !savedPosition(id))
     const nodeRemoved = [...wasEvent, ...wasPlaceholder].some(id => cy.getElementById(id).length === 0)
     if (unplaced.length > 0) {
       placeUnpositionedNodes(unplaced, cyEdges)
@@ -937,7 +970,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       // what is left rather than show an empty canvas.
       cy.fit(undefined, FIT_PADDING)
     }
-  }, [isInitialized, transformDataForCytoscape, armBackgroundTapGuard, divergenceEventIds, branchAddedIds, placeUnpositionedNodes]) // Removed sessionData dependency to break update cycle
+  }, [isInitialized, transformDataForCytoscape, armBackgroundTapGuard, divergenceEventIds, branchAddedIds, placeUnpositionedNodes, readSavedGraph]) // Removed sessionData dependency to break update cycle
 
   // The store's selection, applied to the drawn graph without rebuilding it.
   // The focused event stays selected (focusOnEvent selects it).
@@ -970,7 +1003,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       const margin = 40 / cy.zoom()
       const inView =
         p.x > extent.x1 + margin && p.x < extent.x2 - margin && p.y > extent.y1 + margin && p.y < extent.y2 - margin
-      if (!inView) cy.animate({ center: { eles: node } }, { duration: 300 })
+      if (!inView) {
+        // Navigation, as a pan is: the view is the user's from here
+        autoLaidOutRef.current = false
+        cy.animate({ center: { eles: node } }, { duration: 300 })
+      }
       node.select()
     }
   }, [isInitialized])
@@ -1499,6 +1536,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
             cytoscapeInstance={cyRef.current}
             // Closing the popover ends a preview still showing
             isVisible={showMobileSidebar}
+            persistPositions={persistPositions}
             // The panel runs the layout and records it itself; the canvas
             // only passes the news on (running it again here ran every
             // chosen layout twice)
@@ -1517,6 +1555,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
             causalRelationships={causalRelationships}
             showMinimap={true}
             enableNavigation={true}
+            // A click on the map moves the view: the user's from here
+            onNavigate={markUserNavigated}
           />
         )}
 
@@ -1914,6 +1954,11 @@ function relationshipOf(edge: EdgeSingular): CausalRelationship | null {
   const data = edge.data() as Partial<CausalEdgeData> | undefined
   return data?.relationship ?? null
 }
+
+/** More events new to a graph than this, none of them placed by hand, and it is laid out afresh. */
+const FEW_NEW_EVENTS = 3
+
+const UNSAVED: SavedCausalGraph = { layout: DEFAULT_CAUSAL_LAYOUT, nodePositions: {} }
 
 /** Whether any node lies within the visible part of the canvas. */
 function anyNodeInView(cy: Core): boolean {

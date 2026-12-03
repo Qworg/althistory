@@ -391,6 +391,8 @@ describe('BranchComparisonModal', () => {
     expect(screen.getByTestId('embedded-causal-graph')).toBeInTheDocument()
     expect(causalGraph.props).toMatchObject({
       readOnly: true,
+      // The branch's positions are not the open graph's to read or overwrite
+      persistPositions: false,
       enablePathExploration: false,
       enableSuggestions: false,
       showSuggestionManager: false,

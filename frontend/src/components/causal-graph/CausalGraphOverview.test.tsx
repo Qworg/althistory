@@ -143,7 +143,8 @@ describe('CausalGraphOverview', () => {
       const main = createMockCytoscape()
       main.zoom(2)
       main.nodes = vi.fn(() => ({ forEach: () => {} })) as unknown as typeof main.nodes
-      render(<CausalGraphOverview mainCytoscapeInstance={main as unknown as Core} events={[]} causalRelationships={[]} />)
+      const onNavigate = vi.fn()
+      render(<CausalGraphOverview mainCytoscapeInstance={main as unknown as Core} events={[]} causalRelationships={[]} onNavigate={onNavigate} />)
       const overview = await waitFor(() => {
         const results = vi.mocked(cytoscape).mock.results
         const instance = results[results.length - 1]?.value as unknown as ReturnType<typeof createMockCytoscape>
@@ -158,6 +159,8 @@ describe('CausalGraphOverview', () => {
       tap({ target: overview, position: { x: 100, y: 50 } })
 
       expect(main.animate).toHaveBeenCalledWith({ pan: { x: 200, y: 100 } }, expect.objectContaining({ duration: 300 }))
+      // The user navigated: the canvas lays nothing out again under them
+      expect(onNavigate).toHaveBeenCalledTimes(1)
     })
 
     it('panToCentre puts the point at the centre of the screen', () => {

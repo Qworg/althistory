@@ -96,11 +96,45 @@ describe('placeNewNodes', () => {
     expect(c).toEqual({ x: 400 + PLACEMENT_SPACING, y: 0 })
   })
 
-  it('places an unlinked event in a row below the graph', () => {
+  it('places unlinked events below the graph', () => {
     const result = placeNewNodes(['c', 'd'], new Map(), placed)
     expect(result.get('c')!.y).toBeGreaterThan(0)
     expect(result.get('d')!.y).toBe(result.get('c')!.y)
     expect(result.get('d')!.x - result.get('c')!.x).toBeGreaterThanOrEqual(PLACEMENT_SPACING)
+  })
+
+  it('puts many unlinked events in a grid, about as wide as it is deep, not in one row', () => {
+    const ids = Array.from({ length: 195 }, (_, i) => `n${i}`)
+    const result = placeNewNodes(ids, new Map(), placed)
+    const xs = [...result.values()].map(p => p.x)
+    const ys = [...result.values()].map(p => p.y)
+    const columns = new Set(xs).size
+    const rows = new Set(ys).size
+    expect(columns).toBe(14)
+    expect(rows).toBe(14)
+    // Below the graph, from its left edge
+    expect(Math.min(...ys)).toBeGreaterThan(0)
+    expect(Math.min(...xs)).toBe(0)
+  })
+
+  it('puts a chain of new events, linked only to one another, in the grid too', () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `n${i}`)
+    const chain = new Map(ids.map((id, i) => [id, [i === 0 ? 'b' : ids[i - 1]!, ...(i < ids.length - 1 ? [ids[i + 1]!] : [])]]))
+    const result = placeNewNodes(ids, chain, placed)
+    // The first beside event b; the rest below, ten to a row
+    expect(result.get('n0')).toEqual({ x: 400 + PLACEMENT_SPACING, y: 0 })
+    const xs = [...result.values()].map(p => p.x)
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(12 * PLACEMENT_SPACING)
+  })
+
+  it('places a thousand events linked to one hub without overlap, quickly', () => {
+    const ids = Array.from({ length: 1000 }, (_, i) => `n${i}`)
+    const started = performance.now()
+    const result = placeNewNodes(ids, new Map(ids.map(id => [id, ['a']])), placed)
+    expect(performance.now() - started).toBeLessThan(2000)
+    const all = [...placed.values(), ...result.values()]
+    const cells = new Set(all.map(p => `${Math.round(p.x)},${Math.round(p.y)}`))
+    expect(cells.size).toBe(all.length)
   })
 
   it('never stacks a new node on another, old or new', () => {

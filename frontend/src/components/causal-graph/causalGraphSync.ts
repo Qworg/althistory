@@ -112,11 +112,12 @@ export const PLACEMENT_SPACING = 140
  * Positions for nodes that have none yet, among nodes that have.
  *
  * Added to a laid-out graph, an event with no saved position went to the
- * origin, under whatever was drawn there. Each is placed instead beside the
- * events it is linked to (to the right of their centre, the way a cause
- * leads to its effects), or, linked to nothing placed, in a row below the
- * graph; then moved out, ring by ring, until it overlaps no other node.
- * Nodes are placed in the order given, each one counted by those after it.
+ * origin, under whatever was drawn there. Each one linked to a node already
+ * placed goes beside it (to the right of their centre, the way a cause leads
+ * to its effects), moved out ring by ring until it overlaps no other node.
+ * The rest -- linked to nothing placed, or only to one another -- go in a
+ * grid below the graph, about as many to a row as there are rows. (In one
+ * row, two hundred events made a strip 27,000 px long.)
  */
 export function placeNewNodes(
   ids: readonly string[],
@@ -126,40 +127,73 @@ export function placeNewNodes(
 ): Map<string, Point> {
   const positions = new Map<string, Point>(placed)
   const result = new Map<string, Point>()
-  const existing = [...placed.values()]
-  const bounds = existing.length > 0
-    ? {
-        x1: Math.min(...existing.map((p) => p.x)),
-        y2: Math.max(...existing.map((p) => p.y))
-      }
-    : { x1: 0, y2: -spacing }
-  let rowSlot = 0
 
+  // The points by cell of a spacing-sized grid, so a free spot is checked
+  // against the nodes near it rather than against every node.
+  const cellHeight = spacing * 0.6
+  const cells = new Map<string, Point[]>()
+  const cellOf = (p: Point) => [Math.floor(p.x / spacing), Math.floor(p.y / cellHeight)] as const
+  const occupy = (p: Point) => {
+    const [cx, cy] = cellOf(p)
+    const key = `${cx},${cy}`
+    const cell = cells.get(key)
+    if (cell) cell.push(p)
+    else cells.set(key, [p])
+  }
+  for (const p of positions.values()) occupy(p)
   const isFree = (p: Point) => {
-    for (const other of positions.values()) {
-      if (Math.abs(other.x - p.x) < spacing && Math.abs(other.y - p.y) < spacing * 0.6) return false
+    const [cx, cy] = cellOf(p)
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (const other of cells.get(`${cx + dx},${cy + dy}`) ?? []) {
+          if (Math.abs(other.x - p.x) < spacing && Math.abs(other.y - p.y) < cellHeight) return false
+        }
+      }
     }
     return true
   }
 
+  const unanchored: string[] = []
+  const waiting = new Set<string>()
   for (const id of ids) {
-    if (positions.has(id)) continue
+    if (positions.has(id) || waiting.has(id)) continue
     const anchors = (neighbours.get(id) ?? [])
-      .map((other) => positions.get(other))
+      .map((other) => placed.get(other))
       .filter((p): p is Point => p !== undefined)
-    let start: Point
-    if (anchors.length > 0) {
-      const cx = anchors.reduce((sum, p) => sum + p.x, 0) / anchors.length
-      const cy = anchors.reduce((sum, p) => sum + p.y, 0) / anchors.length
-      start = { x: cx + spacing, y: cy }
-    } else {
-      start = { x: bounds.x1 + rowSlot * spacing, y: bounds.y2 + spacing }
-      rowSlot++
+    if (anchors.length === 0) {
+      unanchored.push(id)
+      waiting.add(id)
+      continue
     }
-    const position = nearestFree(start, spacing, isFree)
+    const cx = anchors.reduce((sum, p) => sum + p.x, 0) / anchors.length
+    const cy = anchors.reduce((sum, p) => sum + p.y, 0) / anchors.length
+    const position = nearestFree({ x: cx + spacing, y: cy }, spacing, isFree)
     positions.set(id, position)
+    occupy(position)
     result.set(id, position)
   }
+  if (unanchored.length === 0) return result
+
+  // Below everything placed so far, from its left edge
+  let x1 = Infinity
+  let y2 = -Infinity
+  for (const p of positions.values()) {
+    if (p.x < x1) x1 = p.x
+    if (p.y > y2) y2 = p.y
+  }
+  if (!Number.isFinite(x1)) {
+    x1 = 0
+    y2 = -spacing
+  }
+  const columns = Math.ceil(Math.sqrt(unanchored.length))
+  unanchored.forEach((id, index) => {
+    const position = {
+      x: x1 + (index % columns) * spacing,
+      y: y2 + spacing + Math.floor(index / columns) * spacing
+    }
+    positions.set(id, position)
+    result.set(id, position)
+  })
   return result
 }
 
@@ -178,4 +212,50 @@ function nearestFree(start: Point, spacing: number, isFree: (p: Point) => boolea
     }
   }
   return start
+}
+
+/** What eventPositions reads of a node. */
+interface PositionedNode {
+  id(): string
+  data(key: string): unknown
+  position(): Point
+}
+
+/**
+ * Where these nodes (a canvas's, or those just dragged) are: the events only,
+ * not the placeholders for missing or foreign ones -- a placeholder may be an
+ * event of a graph still loading, laid out once it arrives.
+ */
+export function eventPositions(nodes: { forEach(each: (node: PositionedNode) => void): unknown }): Record<string, Point> {
+  const positions: Record<string, Point> = {}
+  nodes.forEach(node => {
+    if (node.data('isForeign')) return
+    const { x, y } = node.position()
+    positions[node.id()] = { x, y }
+  })
+  return positions
+}
+
+/** The causal graph's saved state, as kept in the session. */
+export interface SavedCausalGraph {
+  layout: string
+  nodePositions: Record<string, Point>
+  userArranged?: boolean
+}
+
+/**
+ * The saved state with these positions merged in: an event not on the canvas
+ * (filtered out, say) keeps the position it had. With `userArranged`, also
+ * whether the user has placed events by hand since the last full layout.
+ */
+export function withPositions<T extends SavedCausalGraph>(
+  saved: T,
+  positions: Record<string, Point>,
+  userArranged?: boolean
+): T {
+  return {
+    ...saved,
+    nodePositions: { ...saved.nodePositions, ...positions },
+    ...(userArranged === undefined ? {} : { userArranged })
+  }
 }

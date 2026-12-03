@@ -67,6 +67,8 @@ export interface CausalGraphOverviewProps {
   onViewportChange?: (viewport: BoundingBox) => void
   showMinimap?: boolean
   enableNavigation?: boolean
+  /** Called when a click on the map moves the main view (the user navigating). */
+  onNavigate?: () => void
 }
 
 export function CausalGraphOverview({
@@ -78,7 +80,8 @@ export function CausalGraphOverview({
   height = 150,
   onViewportChange,
   showMinimap = true,
-  enableNavigation = true
+  enableNavigation = true,
+  onNavigate
 }: CausalGraphOverviewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const overviewCyRef = useRef<Core | null>(null)
@@ -90,6 +93,8 @@ export function CausalGraphOverview({
   // Refs to store latest callback versions (fixes stale closure in event listeners)
   const updateViewportIndicatorRef = useRef<() => void>(() => {})
   const drawViewportOverlayRef = useRef<() => void>(() => {})
+  const onNavigateRef = useRef(onNavigate)
+  onNavigateRef.current = onNavigate
 
   // Initialize overview Cytoscape instance
   const initializeOverview = useCallback(() => {
@@ -131,6 +136,7 @@ export function CausalGraphOverview({
       // the opposite way.)
       overviewCy.on('tap', (event) => {
         if (!mainCytoscapeInstance) return
+        onNavigateRef.current?.()
         mainCytoscapeInstance.animate({
           pan: panToCentre(event.position, mainCytoscapeInstance.zoom(), {
             width: mainCytoscapeInstance.width(),

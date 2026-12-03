@@ -148,6 +148,48 @@ describe('CausalGraphLayoutManager', () => {
     expect(Object.keys(saved)).toEqual(['a'])
   })
 
+  describe('keeping the positions', () => {
+    const savedBefore = { hidden: { x: 7, y: 8 }, a: { x: 0, y: 0 } }
+    beforeEach(() => {
+      mockCytoscapeInstance._mockData.nodes = [{ data: { id: 'a' }, position: { x: 1, y: 2 } }]
+      Object.assign(mockStore.sessionData.viewportState.causalGraph, { nodePositions: { ...savedBefore }, userArranged: true })
+    })
+    afterEach(() => {
+      Object.assign(mockStore.sessionData.viewportState.causalGraph, { nodePositions: {}, userArranged: undefined })
+    })
+    type Saved = { layout: string; nodePositions: Record<string, unknown>; userArranged?: boolean }
+    const lastSaved = () => {
+      const calls = mockStore.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: Saved } }]>
+      return calls[calls.length - 1]![0].viewportState.causalGraph
+    }
+
+    it('merges a chosen layout’s positions into the saved ones, and ends the hand arrangement', async () => {
+      renderLayoutManager()
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^cause to effect/i }))
+      })
+      await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
+
+      const saved = lastSaved()
+      // An event filtered off the canvas keeps its position
+      expect(saved.nodePositions).toEqual({ hidden: { x: 7, y: 8 }, a: { x: 1, y: 2 } })
+      expect(saved.userArranged).toBe(false)
+      expect(saved.layout).toBe('dagre')
+    })
+
+    it('keeps no positions for a canvas of another graph', async () => {
+      renderLayoutManager({ persistPositions: false })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^cause to effect/i }))
+      })
+      await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
+
+      const saved = lastSaved()
+      expect(saved.nodePositions).toEqual(savedBefore)
+      expect(saved.userArranged).toBe(true)
+    })
+  })
+
   it('shows loading state during transition', async () => {
     renderLayoutManager()
 

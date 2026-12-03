@@ -3,6 +3,7 @@ import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { Keycap } from '@/components/help/Keycap'
 import type { Core, Layouts, NodeSingular } from 'cytoscape'
 import { useGlobalStore } from '@/stores/globalStore'
+import { eventPositions, withPositions } from './causalGraphSync'
 import {
   getLayoutFromShortcut,
   getShortcutForLayout,
@@ -36,6 +37,11 @@ export interface CausalGraphLayoutManagerProps {
    * no pointer will leave the option to undo it.
    */
   isVisible?: boolean
+  /**
+   * Whether the layout's positions are kept in the session (the open graph's
+   * canvas). The Compare dialog's canvas of a branch keeps none.
+   */
+  persistPositions?: boolean
 }
 
 // Options come from DEFAULT_LAYOUT_OPTIONS, the one tuned set the canvas also
@@ -119,7 +125,8 @@ export function CausalGraphLayoutManager({
   className = '',
   onLayoutChange,
   showLayoutPreview = false,
-  isVisible = true
+  isVisible = true,
+  persistPositions = true
 }: CausalGraphLayoutManagerProps) {
   const { sessionData, updateSessionData } = useGlobalStore()
   const [isTransitioning, setIsTransitioning] = useState(false)
@@ -229,24 +236,17 @@ export function CausalGraphLayoutManager({
       // Clear reference after layout completes
       currentLayoutRef.current = null
 
-      // Save new positions
-      const newPositions: Record<string, { x: number; y: number }> = {}
-      cytoscapeInstance.nodes().forEach(node => {
-        // A placeholder for a missing or foreign event has no place to keep
-        if (node.data('isForeign')) return
-        const pos = node.position()
-        newPositions[node.id()] = { x: pos.x, y: pos.y }
-      })
-
-      // Update session data
+      // Keep the layout chosen and, merged into the saved positions (an event
+      // filtered off the canvas keeps its own), the events' new ones: a full
+      // layout the user chose, so no longer an arrangement made by hand. A
+      // canvas of another graph keeps no positions.
+      const causalGraph = { ...sessionData.viewportState.causalGraph, layout: layoutName }
       updateSessionData({
         viewportState: {
           ...sessionData.viewportState,
-          causalGraph: {
-            ...sessionData.viewportState.causalGraph,
-            layout: layoutName,
-            nodePositions: newPositions
-          }
+          causalGraph: persistPositions
+            ? withPositions(causalGraph, eventPositions(cytoscapeInstance.nodes()), false)
+            : causalGraph
         }
       })
 
@@ -260,7 +260,7 @@ export function CausalGraphLayoutManager({
       isTransitioningRef.current = false
       setIsTransitioning(false)
     }
-  }, [cytoscapeInstance, sessionData, updateSessionData, onLayoutChange, endPreview])
+  }, [cytoscapeInstance, sessionData, updateSessionData, onLayoutChange, endPreview, persistPositions])
 
   // Preview a layout while its option is hovered, without applying it. The
   // graph as it was is kept (once per hover, across moves from option to

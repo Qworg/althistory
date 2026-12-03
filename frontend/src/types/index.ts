@@ -336,6 +336,11 @@ export interface SessionData {
     causalGraph: {
       layout: string
       nodePositions: Record<string, { x: number; y: number }>
+      /**
+       * Whether the user has placed events by hand (dragged them) since the
+       * graph was last laid out in full. Absent in sessions saved before it.
+       */
+      userArranged?: boolean
     }
     actorPerspective?: {
       layout: 'chronological' | 'thematic'
