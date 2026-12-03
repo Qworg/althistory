@@ -143,9 +143,20 @@ prose included, never read in the server's zone; only an import still reads
 prose a graph stored before.
 
 **Req 17. Axis.** A timeline in a world calendar puts its ticks on that
-calendar's round units: years in steps of 1, 2 or 5 × 10ⁿ, months, days and
-hours. The ticks lie inside the domain, in order, and are labelled in the
-calendar's notation, with every label distinct.
+calendar's round units: years in steps of 1, 2 or 5 × 10ⁿ, months, days,
+hours, minutes and seconds, and below a second milliseconds counted from the
+second's start, so a domain however narrow has a tick. The ticks lie inside
+the domain, in order, and are labelled in the calendar's notation, with every
+label distinct; a tick in seconds writes its seconds even where the notation's
+time leaves them out ("14h30:05"), and one in milliseconds adds those into
+the second: as a decimal of it where a second is 1,000 ms ("14:30:05.250"),
+and otherwise said as milliseconds, since ".250" of a 1,250 ms second would
+read as a quarter of it: the second's start by its time ("14:30:05"), a tick
+after it in the same second by the milliseconds alone ("+250ms", which
+belongs to the time before it and may repeat in the next second), and a first
+tick inside its second by both ("14:30:05+250ms"). No millisecond tick falls
+closer than its step to the next second's start, where it would crowd that
+second's tick.
 
 **Req 18. Everywhere.** Every surface that shows or accepts a date in a world
 graph uses the graph's calendar set: the app, the API, the CLI and MCP tools,

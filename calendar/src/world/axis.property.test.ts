@@ -3,12 +3,16 @@ import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
 import * as warb from '../test/worldArbitraries'
-import { calendarIn, compileCalendar, dateAt, formatWorldFields, gregorianDefinition, positionOf, worldBound, worldBoundExamples, worldTicks } from './index'
+import { calendarIn, compileCalendar, dateAt, formatWorldFields, gregorianDefinition, gregorianTicks, positionOf, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
 
-/** A domain as a timeline shows one: minutes to tens of thousands of years wide. */
+/** A domain as a timeline shows one: milliseconds to tens of thousands of years wide. */
 const domain = fc
-  .tuple(fc.integer({ min: -1e14, max: 1e14 }), fc.constantFrom(6e4, 3.6e6, 8.64e7, 3e9, 3e10, 3e11, 3e12, 3e13, 3e14), fc.double({ min: 0.1, max: 10, noNaN: true }))
-  .map(([start, scale, factor]) => [start, Math.min(MAX_TIME, start + Math.round(scale * factor))] as [number, number])
+  .tuple(
+    fc.integer({ min: -1e14, max: 1e14 }),
+    fc.constantFrom(10, 1e3, 1e4, 6e4, 3.6e6, 8.64e7, 3e9, 3e10, 3e11, 3e12, 3e13, 3e14),
+    fc.double({ min: 0.1, max: 10, noNaN: true })
+  )
+  .map(([start, scale, factor]) => [start, Math.min(MAX_TIME, start + Math.max(1, Math.round(scale * factor)))] as [number, number])
 
 describe('a timeline in any world calendar (Req 17)', () => {
   it('puts at most the ticks asked for inside the domain, in order, on round units, each labelled differently', () => {
@@ -17,19 +21,23 @@ describe('a timeline in any world calendar (Req 17)', () => {
         const calendar = calendarIn(set)
         const ticks = worldTicks(calendar, [lo, hi], maxTicks)
         expect(ticks.length).toBeLessThanOrEqual(maxTicks)
+        const minute = calendar.dayMs / (calendar.time.hoursPerDay * calendar.time.minutesPerHour)
+        const second = calendar.dayMs / calendar.secondsPerDay
         for (const [index, tick] of ticks.entries()) {
           expect(tick.position).toBeGreaterThanOrEqual(lo)
           expect(tick.position).toBeLessThanOrEqual(hi)
           if (index > 0) expect(tick.position).toBeGreaterThan(ticks[index - 1]!.position)
-          // On a boundary: the first millisecond of a second that starts a minute.
+          // On a boundary: the first millisecond of a second, one that starts a
+          // minute unless the domain is a few minutes wide; a whole millisecond
+          // only in a domain a few seconds wide.
           const date = dateAt(calendar, tick.position)
-          expect(date.second).toBe(0)
-          expect(positionOf(calendar, date)).toBe(tick.position)
+          if (hi - lo >= (maxTicks + 1) * minute) expect(date.second).toBe(0)
+          if (hi - lo >= (maxTicks + 1) * second) expect(positionOf(calendar, date)).toBe(BigInt(tick.position))
         }
-        expect(new Set(ticks.map((tick) => tick.label)).size).toBe(ticks.length)
-        // A domain wider than a few of the calendar's minutes always has a tick.
-        const minute = calendar.dayMs / (calendar.time.hoursPerDay * calendar.time.minutesPerHour)
-        if (hi - lo >= 3 * minute) expect(ticks.length).toBeGreaterThanOrEqual(1)
+        // Each labelled differently ("+250ms" belongs to the time before it, and may repeat in another second).
+        expect(worldLabelsDistinct(ticks.map((tick) => tick.label)), JSON.stringify(ticks.map((tick) => tick.label))).toBe(true)
+        // Every domain has a tick, however narrow (#118: below two minutes there were none, or the year's).
+        expect(ticks.length).toBeGreaterThanOrEqual(1)
       }),
       arb.runs(1500)
     )
@@ -94,5 +102,99 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     expect(labels('2020-01-01T00:00:00Z', '2020-01-01T01:50:00Z', 4)).toEqual(['Jan 1, 2020 AR', '00:30', '01:00', '01:30'])
     expect(labels('2020-01-01T00:00:00Z', '2020-01-02T12:00:00Z', 3)).toEqual(['Jan 1, 2020 AR', 'Jan 2, 2020 AR'])
     expect(labels('2020-01-01T00:00:00Z', '2021-11-30T00:00:00Z', 5)).toEqual(['Jan 2020 AR', 'Jul 2020 AR', 'Jan 2021 AR', 'Jul 2021 AR'])
+  })
+
+  it('ticks a span under two minutes in seconds, and one under a second in milliseconds (#118)', () => {
+    const calendar = compileCalendar(gregorianDefinition({ eraLabel: 'AR' }), 86_400)
+    const at = (iso: string) => Date.parse(iso)
+    const labels = (from: string, to: string, max: number) => worldTicks(calendar, [at(from), at(to)], max).map((tick) => tick.label)
+    // Was one tick, the day's, or none at all.
+    expect(labels('2020-01-01T00:00:00Z', '2020-01-01T00:00:30Z', 5)).toEqual(['Jan 1, 2020 AR', '00:00:10', '00:00:20', '00:00:30'])
+    expect(labels('2020-01-01T00:00:05Z', '2020-01-01T00:00:50Z', 5)).toEqual(['00:00:10', '00:00:20', '00:00:30', '00:00:40', '00:00:50'])
+    expect(labels('2020-01-01T12:00:00.100Z', '2020-01-01T12:00:00.900Z', 5)).toEqual(['12:00:00.200', '12:00:00.400', '12:00:00.600', '12:00:00.800'])
+    expect(gregorianTicks([0, 30_000], 5).map((tick) => tick.label)).toEqual(['1970-01-01', '00:00:10', '00:00:20', '00:00:30'])
+    expect(gregorianTicks([1_500, 1_900], 5).map((tick) => tick.label)).toEqual(['00:00:01.500', '00:00:01.600', '00:00:01.700', '00:00:01.800', '00:00:01.900'])
+  })
+
+  it("ticks a world's own seconds, written even where its notation leaves them out (#118)", () => {
+    // Days of 30 hours divided as Earth's: each second is 1,250 ms.
+    const set = {
+      version: 2 as const,
+      dayLength: 108_000,
+      primary: 'tide',
+      calendars: [{ id: 'tide', name: 'Tide', parts: [{ name: 'Qaa', days: 10 }], epoch: 0, notation: { time: '{hour}h{minute}' } }],
+    }
+    const calendar = calendarIn(set)
+    const day = BigInt(calendar.dayMs) * 3n
+    const ticks = worldTicks(calendar, [day + 5_000n, day + 30_000n], 6)
+    expect(ticks.map((tick) => tick.label)).toEqual(['00h00:05', '00h00:10', '00h00:15', '00h00:20'])
+    // Each on the first millisecond of its second.
+    for (const tick of ticks) expect(positionOf(calendar, dateAt(calendar, tick.position))).toBe(tick.position)
+    expect(ticks.map((tick) => tick.position - day)).toEqual([6_250n, 12_500n, 18_750n, 25_000n])
+  })
+
+  it('labels milliseconds as a decimal of the second only where a second is 1,000 ms (#118)', () => {
+    // Days of 30 hours divided as Earth's: a second is 1,250 ms, so ".250" would not be a quarter of one.
+    const set = { version: 2 as const, dayLength: 108_000, primary: 'x', calendars: [{ id: 'x', name: 'X', parts: [{ name: 'Q', days: 10 }], epoch: 0 }] }
+    const calendar = calendarIn(set)
+    const day = BigInt(calendar.dayMs) * 3n
+    const label = (from: bigint, to: bigint, max: number) => worldTicks(calendar, [day + from, day + to], max).map((tick) => tick.label)
+    // The second's start by its time, the ticks after it by their milliseconds alone, short enough for a tick's room.
+    expect(label(6_250n, 6_300n, 6)).toEqual(['00:00:05', '+10ms', '+20ms', '+30ms', '+40ms', '+50ms'])
+    expect(label(6_250n, 9_000n, 10)).toEqual(['00:00:05', '+500ms', '00:00:06', '+500ms', '00:00:07'])
+    // A first tick inside its second says both.
+    expect(label(6_400n, 9_000n, 10)).toEqual(['00:00:05+500ms', '00:00:06', '+500ms', '00:00:07'])
+    // Never closer than a step to the next second's start (1,000 ms into a 1,250 ms second stepped by 500).
+    const positions = worldTicks(calendar, [day + 6_250n, day + 9_000n], 10).map((tick) => tick.position - day)
+    expect(positions).toEqual([6_250n, 6_750n, 7_500n, 8_000n, 8_750n])
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 1e6 }), fc.integer({ min: 1, max: 20_000 }), fc.integer({ min: 2, max: 12 }), (from, width, max) => {
+        const ticks = worldTicks(calendar, [day + BigInt(from), day + BigInt(from + width)], max)
+        const labels = ticks.map((tick) => tick.label)
+        expect(worldLabelsDistinct(labels), JSON.stringify(labels)).toBe(true)
+        // Short: a tick after its second's start is the milliseconds alone; only a first tick inside its second is longer.
+        for (const [index, text] of labels.entries()) expect(text.length, text).toBeLessThanOrEqual(index === 0 ? 15 : 8)
+        // A tick crowds no other: no gap is under half the set's widest, which a restart at each second would make.
+        const gaps = ticks.slice(1).map((tick, index) => Number(tick.position - ticks[index]!.position))
+        if (gaps.length > 1) expect(Math.min(...gaps) * 2, JSON.stringify(gaps)).toBeGreaterThanOrEqual(Math.max(...gaps))
+      }),
+      arb.runs(300)
+    )
+  })
+
+  it('puts every tick inside a domain whose ends are not whole milliseconds (#118)', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.double({ min: -1e7, max: 1e7, noNaN: true }), fc.double({ min: 0, max: 1e5, noNaN: true }), fc.integer({ min: 2, max: 12 }), (set, lo, width, maxTicks) => {
+        const hi = lo + width
+        for (const ticks of [worldTicks(calendarIn(set), [lo, hi], maxTicks), worldTicks(calendarIn(set), [hi, lo], maxTicks), gregorianTicks([lo, hi], maxTicks)]) {
+          for (const tick of ticks) {
+            expect(Number(tick.position)).toBeGreaterThanOrEqual(lo)
+            expect(Number(tick.position)).toBeLessThanOrEqual(hi)
+          }
+        }
+      }),
+      arb.runs(500)
+    )
+    const g = compileCalendar(gregorianDefinition({ eraLabel: 'AR' }), 86_400)
+    // The reviewer's case: a tick at 0 lay past the domain's end.
+    expect(worldTicks(g, [-1.5, -0.5], 5)).toEqual([])
+    expect(worldTicks(g, [10.5, 12.9], 5).map((tick) => tick.position)).toEqual([11n, 12n])
+  })
+
+  it('ticks a few milliseconds inside a second that lasts a whole day, and quickly (#118)', () => {
+    // A day of a million seconds with one second in it: its second is 1e9 ms.
+    const set = {
+      version: 2 as const,
+      dayLength: 1_000_000,
+      primary: 'long',
+      calendars: [{ id: 'long', name: 'Long', parts: [{ name: 'Qaa', days: 10 }], epoch: 0, time: { hoursPerDay: 1, minutesPerHour: 1, secondsPerMinute: 1 } }],
+    }
+    const calendar = calendarIn(set)
+    const middle = BigInt(calendar.dayMs) * 3n + 500_000_000n
+    const started = performance.now()
+    const ticks = worldTicks(calendar, [middle, middle + 10n], 6)
+    expect(performance.now() - started).toBeLessThan(100)
+    expect(ticks.map((tick) => tick.position - middle)).toEqual([0n, 2n, 4n, 6n, 8n, 10n])
+    expect(worldLabelsDistinct(ticks.map((tick) => tick.label))).toBe(true)
   })
 })

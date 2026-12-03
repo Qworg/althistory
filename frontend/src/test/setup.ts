@@ -24,6 +24,7 @@ import '@testing-library/jest-dom/vitest'
 //     `container`; a React portal (none of the components under test use one
 //     today) would fall outside the check.
 import 'vitest-axe/extend-expect'
+import { resetTabGraphForTests } from '@/services/activeGraph'
 
 // Mock ResizeObserver (not available in jsdom).
 // jsdom has no `ResizeObserver`, so the global is replaced by this stand-in,
@@ -39,4 +40,6 @@ globalThis.ResizeObserver = ResizeObserverMock
 // runs a cleanup after each test case (e.g. clearing jsdom)
 afterEach(() => {
   cleanup()
+  // The tab's open graph is held in memory; the next test reads the remembered one afresh.
+  resetTabGraphForTests()
 })

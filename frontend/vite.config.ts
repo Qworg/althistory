@@ -81,8 +81,11 @@ export default defineConfig({
         target: process.env.BACKEND_PROXY_URL || 'http://localhost:3000',
         changeOrigin: true,
         ws: true,
-        // Every proxied request reaches the backend from 127.0.0.1; this
-        // passes on who actually sent it (X-Forwarded-For), so per-client
+        // changeOrigin rewrites Host to the API's; X-Forwarded-Host keeps the
+        // browser's, so the API can tell this page is same-origin with the
+        // request it proxies (timeline/src/api/cors.ts, isUntrustedBrowserRequest).
+        // Every proxied request also reaches the backend from 127.0.0.1;
+        // X-Forwarded-For passes on who actually sent it, so per-client
         // limits stay per client when the backend trusts this proxy
         // (TRUST_PROXY=loopback, which start-local.sh --tailscale sets).
         xfwd: true,

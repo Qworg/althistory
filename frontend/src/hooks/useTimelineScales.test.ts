@@ -348,6 +348,35 @@ describe('useTimelineScales', () => {
       expect(result.current.xDomain[1].getTime()).toBe(firstDomain[1].getTime())
     })
 
+    // #69: a refetch or an edit hands over new arrays with the same extent;
+    // a new domain object made the timeline reset its zoom each time.
+    it('keeps the same xDomain object for new arrays with the same extent', () => {
+      const { result, rerender } = renderHook(
+        ({ events, arcs }: { events: Event[]; arcs: Arc[] }) =>
+          useTimelineScales(events, arcs, 1000, 400, defaultMargin),
+        { initialProps: { events: mockEvents, arcs: mockArcs } }
+      )
+      const firstDomain = result.current.xDomain
+      const firstScale = result.current.xScale
+
+      // A rename, and a move that stays inside the extent.
+      rerender({
+        events: [
+          { ...mockEvents[0]!, description: 'Renamed' },
+          { ...mockEvents[1]!, timestamp: '2024-01-25T00:00:00Z' },
+        ],
+        arcs: mockArcs.map((arc) => ({ ...arc })),
+      })
+
+      expect(result.current.xDomain).toBe(firstDomain)
+      expect(result.current.xScale).toBe(firstScale)
+
+      // A move past the end is a new extent.
+      rerender({ events: [{ ...mockEvents[0]! }, { ...mockEvents[1]!, timestamp: '2024-03-01T00:00:00Z' }], arcs: mockArcs })
+      expect(result.current.xDomain).not.toBe(firstDomain)
+      expect(result.current.xDomain[1].getTime()).toBeGreaterThan(firstDomain[1].getTime())
+    })
+
     it('creates new scale only when domain or range changes', () => {
       const { result, rerender } = renderHook(
         ({ width, events }) => useTimelineScales(events, mockArcs, width, 400, defaultMargin),

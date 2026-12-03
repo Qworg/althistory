@@ -186,6 +186,18 @@ time,
   box-sizing: border-box;
 }
 
+/* On a touch screen, a sideways swipe that reaches the page itself, past
+   any element that scrolls sideways, does not bounce it or (where the
+   browser honours this) go back in history. Touch screens only: on a
+   desktop the same rule would take two-finger trackpad back/forward away.
+   The body clips the page's own sideways overflow. Elements that scroll
+   sideways keep their swipes: no script cancels them. */
+@media (hover: none) and (pointer: coarse) {
+  html {
+    overscroll-behavior-x: none;
+  }
+}
+
 body {
   margin: 0;
   min-width: 320px;

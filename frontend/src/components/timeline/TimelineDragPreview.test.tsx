@@ -70,7 +70,7 @@ const frames: FrameRequestCallback[] = []
 
 /** Move the pointer and run the frame the preview scheduled. */
 function moveTo(clientX: number) {
-  fireEvent.mouseMove(window, { clientX })
+  fireEvent.mouseMove(window, { buttons: 1, clientX })
   act(() => {
     frames.splice(0).forEach(cb => cb(0))
   })

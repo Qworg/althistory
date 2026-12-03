@@ -3,6 +3,8 @@ import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
+import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
+import { compareInstants, toInstant } from '@althistory/calendar'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 
 /** One entity a version added, changed or deleted, by kind and id. */
@@ -154,6 +156,97 @@ export interface IncrementalValidationResponse {
   errors?: ImportError[]
 }
 
+/**
+ * The graph a read is for. A query keyed on a graph passes it, so the request
+ * names that graph even if the tab has opened another by the time it is sent
+ * (the interceptor would otherwise send the tab's graph, and the answer would
+ * be cached under the wrong one).
+ */
+export interface GraphScope {
+    graphId?: string | null
+}
+
+/** Request config naming `scope`'s graph, or nothing (the tab's graph is sent). */
+function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, string> } {
+    return scope?.graphId ? { headers: { 'X-Graph-Id': scope.graphId } } : {}
+}
+
+/**
+ * An arc as the app reads it, from the arc the server sends.
+ *
+ * The server keeps an arc's parent in `metadata.parentArcId` (`Arc.toJSON` has
+ * no parent field; the CLI, MCP and the arc routes all record it there), while
+ * the app reads `parent_arc_id`. Without this every nested arc was drawn at the
+ * top level against a real server, with no children, and the client-side
+ * checks that keep a child inside its parent never fired (#63). A
+ * `parent_arc_id` the server does send is kept.
+ */
+export function arcFromServer(arc: Arc): Arc {
+    const recorded = arc.metadata?.parentArcId
+    const fromMetadata = typeof recorded === 'string' && recorded.trim() !== '' ? recorded : null
+    const field = typeof arc.parent_arc_id === 'string' && arc.parent_arc_id !== '' ? arc.parent_arc_id : null
+    return { ...arc, parent_arc_id: field ?? fromMetadata }
+}
+
+/** The most items a list route sends in one page (its `limit` cap). */
+const LIST_PAGE_LIMIT = 1000
+
+/** Pages `everyPage` reads at most: a million items, far past any graph's arcs or anyone's graphs. */
+const MAX_LIST_PAGES = 1000
+
+/** An item's id, when it has one, to tell one page from the next. */
+function idOf(item: unknown): unknown {
+    return typeof item === 'object' && item !== null ? (item as { id?: unknown }).id : undefined
+}
+
+/** A graph's first and last events by time, and how many it holds (`events.getSpan`). */
+export interface EventSpan {
+    first: Event | null
+    last: Event | null
+    total: number
+}
+
+/** One page of a list route, as it answers. */
+interface ListPage<T> {
+    data: T[]
+    pagination?: { total?: number; hasMore?: boolean }
+}
+
+/**
+ * Every item of a paged list, fetched page by page (#94).
+ *
+ * A list route sends fifty items unless asked for more, so a caller that asked
+ * for none silently showed the first fifty arcs or graphs of a larger set.
+ * Pages of the route's maximum are fetched until the server says there are no
+ * more. A page shorter than asked for also ends it, since one route's
+ * `hasMore` is computed from an approximate total. A page that starts with
+ * the item the previous one started with (a server ignoring `offset`), or a
+ * list still going after a bound on the number of pages, is an error rather
+ * than a list cut short without saying so, and it cannot loop forever.
+ */
+async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promise<ListPage<T>>): Promise<{ items: T[]; total: number }> {
+    const items: T[] = []
+    let total: number | undefined
+    let previousFirst: unknown
+    for (let pageIndex = 0; ; pageIndex++) {
+        const page = await fetchPage(LIST_PAGE_LIMIT, pageIndex * LIST_PAGE_LIMIT)
+        const first = idOf(page.data[0])
+        if (pageIndex > 0 && first !== undefined && first === previousFirst) {
+            // Never a silently partial list (#94): say it could not be read whole.
+            throw new APIError('The list could not be read whole: the server sent the same page twice.', 0, 'INCOMPLETE_LIST')
+        }
+        previousFirst = first
+        items.push(...page.data)
+        total = page.pagination?.total
+        const more = page.pagination?.hasMore ?? false
+        if (!more || page.data.length < LIST_PAGE_LIMIT) break
+        if (pageIndex + 1 >= MAX_LIST_PAGES) {
+            throw new APIError(`The list could not be read whole: it still had more after ${MAX_LIST_PAGES} pages.`, 0, 'INCOMPLETE_LIST')
+        }
+    }
+    return { items, total: Math.max(total ?? 0, items.length) }
+}
+
 /** Set when the server refused a key this browser sent; cleared by `storeApiKey`. */
 let keyWasRejected = false
 
@@ -164,9 +257,46 @@ let keyWasRejected = false
  */
 export type ApiAccessProblem = 'missing' | 'rejected' | 'forbidden'
 
+/**
+ * Refusals a key limited to some graphs meets in normal use, which say what it
+ * may not do rather than that it is the wrong key: activating a graph (the
+ * active graph is server-wide), and reading a server's active graph that is
+ * not one of its own. They are expected, not failures, so they are not logged
+ * or kept for a feedback report. The app does not depend on either answer: a
+ * switch opens the graph in the tab alone (useSwitchGraph), the reconciler
+ * reads a hidden active graph as nothing to follow, and every graph request,
+ * a copy included, names the tab's graph.
+ */
+export const ACTIVATION_NEEDS_ALL_GRAPHS = 'ACTIVATION_NEEDS_ALL_GRAPHS'
+export const ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE = 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE'
+const SCOPED_KEY_REFUSALS: ReadonlySet<string> = new Set([ACTIVATION_NEEDS_ALL_GRAPHS, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE])
+
+function refusal(error: unknown): { status?: number; code?: string } {
+  if (error instanceof APIError) return { status: error.status, code: error.code }
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data as { error?: { code?: unknown }; code?: unknown } | undefined
+    const code = data?.error?.code ?? data?.code
+    return { status: error.response?.status, code: typeof code === 'string' ? code : undefined }
+  }
+  // An error in APIError's shape (a test's, or one rebuilt by a caller).
+  if (typeof error === 'object' && error !== null) {
+    const { status, code } = error as { status?: unknown; code?: unknown }
+    return { status: typeof status === 'number' ? status : undefined, code: typeof code === 'string' ? code : undefined }
+  }
+  return {}
+}
+
+/** A 403 with `code`: one of the scoped-key refusals above. */
+export function isRefusal(error: unknown, code: string): boolean {
+  const { status, code: actual } = refusal(error)
+  return status === 403 && actual === code
+}
+
 export function apiAccessProblem(error: unknown): ApiAccessProblem | null {
-  const status =
-    error instanceof APIError ? error.status : axios.isAxiosError(error) ? error.response?.status : undefined
+  const { status, code } = refusal(error)
+  // The server's active graph is not one this key may read: the key works,
+  // and its own graphs can still be opened (in this tab, by X-Graph-Id).
+  if (status === 403 && code === ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE) return null
   if (status === 403) return 'forbidden'
   if (status === 401) return keyWasRejected ? 'rejected' : 'missing'
   return null
@@ -175,6 +305,9 @@ export function apiAccessProblem(error: unknown): ApiAccessProblem | null {
 /** Store a key for this browser; the next request sends it. */
 export function storeApiKey(key: string): void {
   keyWasRejected = false
+  // A graph this tab opened for itself was one the old key could read; with
+  // another key the tab follows the server again until it chooses anew.
+  clearTabOwnChoice()
   localStorage.setItem('api_key', key)
 }
 
@@ -199,6 +332,8 @@ export class APIError extends Error {
 
 // Error handler utility
 function handleAPIError(error: AxiosError): never {
+  // Already said in the API's terms (a list that could not be read whole).
+  if (error instanceof APIError) throw error
   if (error.response) {
     // Server responded with error status
     const { status, data } = error.response
@@ -234,6 +369,12 @@ function handleAPIError(error: AxiosError): never {
   }
 }
 
+/** The graph a copy is made from: this tab's, or (with none open) the server's active graph. */
+function copySource(): { sourceGraphId?: string } {
+  const graphId = getTabGraphId()
+  return graphId ? { sourceGraphId: graphId } : {}
+}
+
 class APIClient {
     private client: AxiosInstance
 
@@ -262,6 +403,14 @@ class APIClient {
                 // other writers' changes from this tab's own.
                 config.headers[CLIENT_KIND_HEADER] = 'web'
                 config.headers[CLIENT_ID_HEADER] = CLIENT_ID
+                // Scope a graph's data to the graph this tab shows. Without the
+                // header the server answers for ITS active graph, which another
+                // tab, the CLI or an agent may have changed: this tab's edits
+                // then went to that graph. A caller that names a graph keeps it.
+                if (isGraphScopedPath(config.url) && !config.headers['X-Graph-Id']) {
+                    const graphId = getTabGraphId()
+                    if (graphId) config.headers['X-Graph-Id'] = graphId
+                }
                 return config
             },
             (error) => Promise.reject(error)
@@ -289,6 +438,11 @@ class APIClient {
                 const failure = error.response?.data as { error?: { code?: unknown; requestId?: unknown }; requestId?: unknown } | undefined
                 const requestId = failure?.error?.requestId ?? failure?.requestId
                 const code = failure?.error?.code
+                // An expected refusal for a key limited to some graphs, which
+                // the app works around: not a failure to log or report.
+                if (error.response?.status === 403 && typeof code === 'string' && SCOPED_KEY_REFUSALS.has(code)) {
+                    return Promise.reject(error)
+                }
                 recordApiFailure({
                     method: error.config?.method,
                     url: error.config?.url,
@@ -344,7 +498,7 @@ class APIClient {
 
     // Event operations
     events = {
-        getAll: async (filters?: EventFilters, options?: { graphId?: string }): Promise<Event[]> => {
+        getAll: async (filters?: EventFilters, options?: GraphScope): Promise<Event[]> => {
             try {
                 const config: { params?: EventFilters; headers?: Record<string, string> } = { params: filters }
                 if (options?.graphId) {
@@ -357,9 +511,9 @@ class APIClient {
             }
         },
 
-        getById: async (id: string): Promise<Event> => {
+        getById: async (id: string, options?: GraphScope): Promise<Event> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.get(`/events/${id}`)
+                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.get(`/events/${id}`, scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -392,10 +546,47 @@ class APIClient {
             }
         },
 
-        search: async (query: string, filters?: EventFilters): Promise<Event[]> => {
+        /**
+         * The graph's first and last events by time, and how many it holds.
+         * The list route sends events oldest first, so these are two one-item
+         * pages: the first and the `total - 1`th. The two are ordered here
+         * as well, so a server that sent them the other way round cannot
+         * swap the span. For a span over every event, where the list itself
+         * stops at a thousand.
+         */
+        getSpan: async (options?: GraphScope): Promise<EventSpan> => {
+            try {
+                const page = async (offset: number): Promise<ListPage<Event>> => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Event>> = await this.client.get('/events', {
+                        params: { limit: 1, offset },
+                        ...scopedTo(options),
+                    })
+                    return response.data
+                }
+                // Events deleted between the two requests leave the last page
+                // empty: ask again with a fresh total, once, and then say the
+                // span could not be read rather than give a wrong one.
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const head = await page(0)
+                    const first = head.data[0]
+                    if (!first) return { first: null, last: null, total: 0 }
+                    const total = Math.max(head.pagination?.total ?? 1, 1)
+                    const last = total > 1 ? (await page(total - 1)).data[0] : first
+                    if (!last) continue
+                    const reversed = compareInstants(toInstant(last.timestamp), toInstant(first.timestamp)) < 0
+                    return reversed ? { first: last, last: first, total } : { first, last, total }
+                }
+                throw new APIError('The span of the graph\'s events could not be read: its events changed while it was read.', 0, 'INCONSISTENT_SPAN')
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        search: async (query: string, filters?: EventFilters, options?: GraphScope): Promise<Event[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Event[] }> = await this.client.get('/events/search', {
-                    params: { q: query, ...filters }
+                    params: { q: query, ...filters },
+                    ...scopedTo(options)
                 })
                 return response.data.data
             } catch (error) {
@@ -406,23 +597,27 @@ class APIClient {
 
     // Arc operations
     arcs = {
-        getAll: async (filters?: ArcFilters, options?: { graphId?: string }): Promise<Arc[]> => {
+        /** Every arc of the graph that matches, page by page (the route sends fifty unless asked). */
+        getAll: async (filters?: ArcFilters, options?: GraphScope): Promise<Arc[]> => {
             try {
-                const config: { params?: ArcFilters; headers?: Record<string, string> } = { params: filters }
-                if (options?.graphId) {
-                    config.headers = { 'X-Graph-Id': options.graphId }
-                }
-                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs', config)
-                return response.data.data
+                const headers = options?.graphId ? { 'X-Graph-Id': options.graphId } : undefined
+                const { items } = await everyPage<Arc>(async (limit, offset) => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Arc>> = await this.client.get('/arcs', {
+                        params: { ...filters, limit, offset },
+                        ...(headers ? { headers } : {}),
+                    })
+                    return response.data
+                })
+                return items.map(arcFromServer)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },
 
-        getById: async (id: string): Promise<Arc> => {
+        getById: async (id: string, options?: GraphScope): Promise<Arc> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.get(`/arcs/${id}`)
-                return response.data.data
+                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.get(`/arcs/${id}`, scopedTo(options))
+                return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -431,7 +626,7 @@ class APIClient {
         create: async (data: CreateArcRequest): Promise<Arc> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.post('/arcs', data)
-                return response.data.data
+                return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -440,7 +635,7 @@ class APIClient {
         update: async (id: string, data: UpdateArcRequest): Promise<Arc> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.put(`/arcs/${id}`, data)
-                return response.data.data
+                return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -454,10 +649,10 @@ class APIClient {
             }
         },
 
-        getHierarchy: async (): Promise<Arc[]> => {
+        getHierarchy: async (options?: GraphScope): Promise<Arc[]> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy')
-                return response.data.data
+                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy', scopedTo(options))
+                return response.data.data.map(arcFromServer)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -466,7 +661,7 @@ class APIClient {
 
     // Causal operations
     causal = {
-        getRelationships: async (eventId?: string, options?: { graphId?: string }): Promise<CausalRelationship[]> => {
+        getRelationships: async (eventId?: string, options?: GraphScope): Promise<CausalRelationship[]> => {
             try {
                 const config: { params?: { event_id: string }; headers?: Record<string, string> } = {
                     params: eventId ? { event_id: eventId } : undefined
@@ -561,7 +756,7 @@ class APIClient {
             }
         },
 
-        findChain: async (startEventId: string, maxDepth: number = 3, signal?: AbortSignal): Promise<CausalPath[]> => {
+        findChain: async (startEventId: string, maxDepth: number = 3, signal?: AbortSignal, options?: GraphScope): Promise<CausalPath[]> => {
             // The route reads `maxDepth` (capped at 10); it used to be sent
             // as `max_depth`, which was silently ignored, so every
             // exploration ran at the default depth whatever was asked for.
@@ -573,7 +768,8 @@ class APIClient {
             try {
                 response = await this.client.get(`/causal/chain/${startEventId}`, {
                     params: { maxDepth },
-                    signal
+                    signal,
+                    ...scopedTo(options)
                 })
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -594,11 +790,12 @@ class APIClient {
             return paths
         },
 
-        getSuggestions: async (eventId: string, signal?: AbortSignal): Promise<CausalSuggestion[]> => {
+        getSuggestions: async (eventId: string, signal?: AbortSignal, options?: GraphScope): Promise<CausalSuggestion[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CausalSuggestion[] }> = await this.client.get('/causal/suggestions', {
                     params: { event_id: eventId },
-                    signal
+                    signal,
+                    ...scopedTo(options)
                 })
                 return response.data.data
             } catch (error) {
@@ -622,10 +819,11 @@ class APIClient {
             minConfidence?: number
             limit?: number
             offset?: number
-        }): Promise<InferredPressure[]> => {
+        }, scope?: GraphScope): Promise<InferredPressure[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: InferredPressure[] }> = await this.client.get('/inference/pressures', {
-                    params: options
+                    params: options,
+                    ...scopedTo(scope)
                 })
                 return response.data.data
             } catch (error) {
@@ -696,11 +894,15 @@ class APIClient {
         },
     }
 
-    // Graph operations
+    // Graph operations. A copy names its source, the graph this tab shows (the
+    // one the copy dialog describes). Left out, the server copied ITS active
+    // graph, which another tab, the CLI or an agent may have changed, and which
+    // a key limited to some graphs may not even read.
     graph = {
         copyFull: async (targetName: string): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
+                    ...copySource(),
                     targetName,
                     copyType: 'full'
                 })
@@ -713,6 +915,7 @@ class APIClient {
         copyByTimeRange: async (timeRange: TimeRange, targetName: string): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
+                    ...copySource(),
                     targetName,
                     copyType: 'time_range',
                     timeRange: {
@@ -729,6 +932,7 @@ class APIClient {
         copyByFilter: async (filter: EntityFilter, targetName: string): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
+                    ...copySource(),
                     targetName,
                     copyType: 'filtered',
                     // The copy service names the field `eventTypes`; the UI type
@@ -775,11 +979,23 @@ class APIClient {
 
     // Graph Management operations
     graphs = {
+        /**
+         * The graphs this key can see. Without a `limit`, every one of them,
+         * page by page (the route sends fifty unless asked); with one, that page.
+         */
         getAll: async (options?: { status?: GraphStatus; limit?: number; offset?: number }): Promise<{ graphs: Graph[]; total: number }> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Graph[]; pagination: { total: number } }> = 
-                    await this.client.get('/graphs', { params: options })
-                return { graphs: response.data.data, total: response.data.pagination?.total || response.data.data.length }
+                if (options?.limit !== undefined) {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Graph>> =
+                        await this.client.get('/graphs', { params: options })
+                    return { graphs: response.data.data, total: response.data.pagination?.total || response.data.data.length }
+                }
+                const { items, total } = await everyPage<Graph>(async (limit, offset) => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Graph>> =
+                        await this.client.get('/graphs', { params: { ...options, limit, offset } })
+                    return response.data
+                })
+                return { graphs: items, total }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -971,10 +1187,8 @@ class APIClient {
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
-            // Only after the server accepts the activation: mirror it locally and
-            // notify components so they refetch against the new graph.
-            localStorage.setItem('active_graph_id', id)
-            window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: id } }))
+            // The caller opens it in this tab once the server has accepted it
+            // (useSwitchGraph), together with the active-graph cache.
         },
     }
 

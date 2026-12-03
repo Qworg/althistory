@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { setTabGraphId } from '@/services/activeGraph'
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { memo, useRef, type ReactNode } from 'react'
@@ -31,9 +32,7 @@ function wrapper({ children }: { children: ReactNode }) {
 const activeCalendar = () => useWorldCalendarStore.getState().calendar
 
 function switchTo(id: string | null) {
-  if (id) localStorage.setItem('active_graph_id', id)
-  else localStorage.removeItem('active_graph_id')
-  window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: id } }))
+  setTabGraphId(id)
 }
 
 describe('useWorldCalendarSync', () => {

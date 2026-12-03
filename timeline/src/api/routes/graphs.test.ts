@@ -164,6 +164,9 @@ describe('Graph routes (request-level)', () => {
       const response = await request(app).get('/api/graphs/active').set('X-API-Key', scopedKey).expect(403);
 
       expect(JSON.stringify(response.body)).not.toContain(hidden.id);
+      // Told apart from a key without read:graphs, so a client can offer the
+      // key's own graphs rather than ask for another key.
+      expect(response.body.error.code).toBe('ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE');
     });
 
     it('refuses to copy the active graph when the key may not access it', async () => {
@@ -177,6 +180,7 @@ describe('Graph routes (request-level)', () => {
         .expect(403);
 
       expect(JSON.stringify(response.body)).not.toContain(hidden.id);
+      expect(response.body.error.code).toBe('ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE');
       expect(copySpy).not.toHaveBeenCalled();
     });
   });
@@ -769,6 +773,9 @@ describe('Graph routes (request-level)', () => {
       // Not removed yet: the graph is still there, still marked as filling, and its job says so.
       expect((await container.graphRepository.findById(id))?.status).toBe('copying');
       expect((await findCopyJob(container, id))?.result?.summary).toMatchObject({ removed: false });
+      // The job reads `failed` before its run has left the running set (that
+      // happens in the run's `finally`), and recovery skips a running copy.
+      await Promise.all(runningCopies());
 
       expect(await recoverInterruptedCopies(container)).toBe(1);
       await expect(container.graphService.getGraph(id)).rejects.toThrow();
@@ -1192,6 +1199,45 @@ describe('Graph routes (request-level)', () => {
 
       const active = await container.graphService.getActiveGraph();
       expect(active?.id).toBe(target.id);
+    });
+
+    it('refuses a key limited to some graphs, even for a graph it may write (#75)', async () => {
+      // The active graph is what every header-less request, from every
+      // client, is scoped to: a key limited to one graph must not set it.
+      const before = await container.graphService.getActiveGraph();
+      const own = await container.graphService.createGraph({ name: 'Route Test Scoped Activate' });
+      const scoped = await container.authService.createApiKey({
+        name: 'Graph Routes Scoped Write Key',
+        permissions: ['read:graphs', 'write:graphs'],
+        allowedGraphs: [own.id],
+      });
+
+      const refused = await request(app)
+        .post(`/api/graphs/${own.id}/activate`)
+        .set('X-API-Key', scoped.key)
+        .expect(403);
+      expect(refused.body.error.message).toMatch(/every client/);
+      expect(refused.body.error.code).toBe('ACTIVATION_NEEDS_ALL_GRAPHS');
+      expect((await container.graphService.getActiveGraph())?.id).toBe(before?.id);
+
+      // The same key may still write the graph itself.
+      await request(app)
+        .put(`/api/graphs/${own.id}`)
+        .set('X-API-Key', scoped.key)
+        .send({ description: 'Still writable' })
+        .expect(200);
+    });
+
+    it('lets an admin key limited to some graphs activate one of them', async () => {
+      const own = await container.graphService.createGraph({ name: 'Route Test Admin Activate' });
+      const admin = await container.authService.createApiKey({
+        name: 'Graph Routes Scoped Admin Key',
+        permissions: ['admin'],
+        allowedGraphs: [own.id],
+      });
+
+      await request(app).post(`/api/graphs/${own.id}/activate`).set('X-API-Key', admin.key).expect(200);
+      expect((await container.graphService.getActiveGraph())?.id).toBe(own.id);
     });
   });
 

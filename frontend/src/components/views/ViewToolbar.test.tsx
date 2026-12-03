@@ -460,8 +460,24 @@ describe('ViewToolbar', () => {
       renderWithProviders(<ViewToolbar viewMode="timeline" />)
       
       fireEvent.keyDown(document, { key: 'Escape' })
-      
+
       expect(mockStore.clearSelection).toHaveBeenCalled()
+    })
+
+    // An Escape something else handled first (a context menu closing) is not
+    // also "clear the selection".
+    it('leaves a key something else has handled', () => {
+      mockUseGlobalStore.mockReturnValue(asStore({ ...mockStore, selectedEvents: ['event1'] }))
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+      const handled = (event: KeyboardEvent) => event.preventDefault()
+      document.addEventListener('keydown', handled, true)
+      try {
+        fireEvent.keyDown(document, { key: 'Escape' })
+      } finally {
+        document.removeEventListener('keydown', handled, true)
+      }
+
+      expect(mockStore.clearSelection).not.toHaveBeenCalled()
     })
   })
 

@@ -35,8 +35,12 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
       }
     }
 
+    // Escape closes the menu and nothing else: marked handled, in the capture
+    // phase so it is marked before the view's own Escape (which clears the
+    // selection, and stands aside for a handled key) sees it.
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
         onClose()
       }
     }
@@ -44,12 +48,12 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
     // Use capture to catch events before they bubble
     document.addEventListener('mousedown', handleClickOutside, true)
     document.addEventListener('touchstart', handleClickOutside, true)
-    document.addEventListener('keydown', handleEscape)
+    document.addEventListener('keydown', handleEscape, true)
 
     return () => {
       document.removeEventListener('mousedown', handleClickOutside, true)
       document.removeEventListener('touchstart', handleClickOutside, true)
-      document.removeEventListener('keydown', handleEscape)
+      document.removeEventListener('keydown', handleEscape, true)
     }
   }, [isOpen, onClose])
 

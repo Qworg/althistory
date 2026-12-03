@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { setTabGraphId } from '@/services/activeGraph'
 import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
@@ -342,8 +343,7 @@ describe('useLiveChanges', () => {
     const socket = await live()
     socket.sent.length = 0
     act(() => {
-      localStorage.setItem('active_graph_id', 'g2')
-      window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: 'g2' } }))
+      setTabGraphId('g2')
     })
     await waitFor(() =>
       expect(socket.sent).toEqual([

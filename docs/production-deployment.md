@@ -125,14 +125,26 @@ full list. The values that matter most:
     WEB_TLS_PORT=443
     COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
     ```
-- `CORS_ORIGIN` — CORS only governs browsers, and the bundled UI is
-  same-origin through Caddy, so leave it blank (no CORS headers) unless a web
-  page on another origin must call this API.
+- `CORS_ORIGIN` — the browser origins, comma-separated, that may call the
+  API from another origin (`*` for any). Leave it blank: the bundled UI is
+  same-origin through Caddy and needs no CORS, and blank sends no CORS headers,
+  so no other site's page can read the API's answers. Non-browser clients
+  (agents, the CLI, curl) ignore CORS entirely. A listed origin is also
+  trusted to send requests without a key, so `*` lets any page on any site do
+  that where keys are optional; `null` is ignored. See
+  [the API guide](api-integration.md#authenticating) for which requests from a
+  browser are refused, and why a proxy that rewrites `Host` must send
+  `X-Forwarded-Host`.
 - `API_AUTH_REQUIRED` — whether `/api/events`, `/api/arcs`, `/api/causal`,
   `/api/temporal` and `/api/inference` require an API key. Defaults to `true`;
   the compose file sets it explicitly. Do not turn it off on a reachable host.
 - `ADMIN_API_KEY` — a key the API trusts as `admin`, registered on any start
-  where the key store does not already hold it (a revoked one stays revoked). Leave it
+  where the key store does not already hold it. A revoked one stays revoked
+  while another admin key works; when none does, it is enabled again, and a
+  revoked or expired earlier key that shares its first characters does not
+  keep it out. If no admin key works even so (the key's own record was
+  narrowed below `admin`, say), the API generates one as below, so the server
+  always has an admin key. Leave it
   blank and the API generates one, printing it in the log and writing it to
   `/data/keys/admin-key.txt` (mode 0600) inside the `api` container:
   `docker compose exec api cat /data/keys/admin-key.txt`. Either way, use that
