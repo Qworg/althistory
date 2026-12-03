@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import cytoscape, { type Core, type ElementDefinition } from 'cytoscape'
-import { syncGraphElements, placeNewNodes, PLACEMENT_SPACING } from './causalGraphSync'
+import { syncGraphElements, placeNewNodes, PLACEMENT_SPACING, CHAIN_REACH } from './causalGraphSync'
 
 const node = (id: string, extra: Record<string, unknown> = {}, classes?: string): ElementDefinition => ({
   data: { id, ...extra },
@@ -117,12 +117,30 @@ describe('placeNewNodes', () => {
     expect(Math.min(...xs)).toBe(0)
   })
 
-  it('puts a chain of new events, linked only to one another, in the grid too', () => {
+  /** Links each id to the next: a chain of causes and effects. */
+  const chainOf = (ids: readonly string[]) => {
+    const links = new Map<string, string[]>()
+    const link = (one: string, other: string) => {
+      links.set(one, [...(links.get(one) ?? []), other])
+      links.set(other, [...(links.get(other) ?? []), one])
+    }
+    ids.slice(1).forEach((id, i) => link(ids[i]!, id))
+    return links
+  }
+
+  it('keeps a chain of new events together beside the event it leads from, a cause before its effects', () => {
+    const links = chainOf(['b', 'n0', 'n1', 'n2', 'n3'])
+    const expected = ['n0', 'n1', 'n2', 'n3'].map((id, i) => [id, { x: 400 + (i + 1) * PLACEMENT_SPACING, y: 0 }])
+    expect([...placeNewNodes(['n0', 'n1', 'n2', 'n3'], links, placed)].sort()).toEqual(expected)
+    // Whatever order they are listed in (an effect before its cause)
+    expect([...placeNewNodes(['n3', 'n2', 'n1', 'n0'], links, placed)].sort()).toEqual(expected)
+  })
+
+  it('places a long chain beside the graph only so far, and the rest in the grid, not as a strip', () => {
     const ids = Array.from({ length: 100 }, (_, i) => `n${i}`)
-    const chain = new Map(ids.map((id, i) => [id, [i === 0 ? 'b' : ids[i - 1]!, ...(i < ids.length - 1 ? [ids[i + 1]!] : [])]]))
-    const result = placeNewNodes(ids, chain, placed)
-    // The first beside event b; the rest below, ten to a row
-    expect(result.get('n0')).toEqual({ x: 400 + PLACEMENT_SPACING, y: 0 })
+    const result = placeNewNodes(ids, chainOf(['b', ...ids]), placed)
+    for (let i = 0; i < CHAIN_REACH; i++) expect(result.get(`n${i}`)!.y).toBe(0)
+    expect(result.get(`n${CHAIN_REACH}`)!.y).toBeGreaterThan(0)
     const xs = [...result.values()].map(p => p.x)
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(12 * PLACEMENT_SPACING)
   })

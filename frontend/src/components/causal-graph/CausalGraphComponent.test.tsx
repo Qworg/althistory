@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import type { Core, CytoscapeOptions } from 'cytoscape'
 import { CausalGraphComponent } from './CausalGraphComponent'
 import { useGlobalStore } from '@/stores/globalStore'
-import { Event, CausalRelationship } from '@/types'
+import { Event, CausalRelationship, type CausalGraphSavedLayout } from '@/types'
+import { NO_GRAPH_KEY } from './causalGraphSavedLayouts'
 import {
   MockCytoscape
 } from '@/test/__mocks__/cytoscape'
@@ -29,7 +30,8 @@ interface MockStoreState {
     viewportState: {
       causalGraph: {
         layout: string
-        nodePositions: Record<string, { x: number; y: number }>
+        causalLayouts?: Record<string, CausalGraphSavedLayout>
+        nodePositions?: Record<string, { x: number; y: number }>
       }
     }
   }
@@ -190,6 +192,21 @@ const mockedCytoscape = vi.mocked(cytoscape) as unknown as Mock<
 >
 // Get reference to the mock state for tests that need to check/modify it
 const getMockStoreState = () => mockUseGlobalStore._mockState
+
+/** Seeds the open graph's saved arrangement (no graph id is open in these tests). */
+const seedPositions = (positions: Record<string, { x: number; y: number }>, userArranged = false) => {
+  getMockStoreState().sessionData.viewportState.causalGraph.causalLayouts = {
+    [NO_GRAPH_KEY]: { positions, userArranged, usedAt: 0 }
+  }
+}
+type SessionUpdate = { viewportState?: { causalGraph?: { causalLayouts?: Record<string, CausalGraphSavedLayout> } } }
+/** The open graph's record in a session update. */
+const recordIn = (update: SessionUpdate) => update.viewportState?.causalGraph?.causalLayouts?.[NO_GRAPH_KEY]
+/** The open graph's record in the last session update. */
+const lastSavedRecord = () => {
+  const calls = getMockStoreState().updateSessionData.mock.calls as Array<[SessionUpdate]>
+  return recordIn(calls[calls.length - 1]![0])!
+}
 
 describe('CausalGraphComponent', () => {
   const mockEvents: Event[] = [
@@ -706,14 +723,14 @@ describe('CausalGraphComponent', () => {
         // the user last left them.
         mockCy._mockData.nodes = []
         mockCy._mockData.edges = []
-        getMockStoreState().sessionData.viewportState.causalGraph.nodePositions = {
+        seedPositions({
           '1': { x: 0, y: 0 },
           '2': { x: 400, y: 0 }
-        }
+        })
       })
 
       afterEach(() => {
-        getMockStoreState().sessionData.viewportState.causalGraph.nodePositions = {}
+        getMockStoreState().sessionData.viewportState.causalGraph.causalLayouts = undefined
       })
 
       it('a selection neither redraws the graph nor refits it (the zoom is the user’s)', async () => {
@@ -756,9 +773,9 @@ describe('CausalGraphComponent', () => {
 
         // Not at the origin: beside event 2, the event that caused it, and
         // kept for the next visit.
-        const saved = state.updateSessionData.mock.calls[state.updateSessionData.mock.calls.length - 1]![0].viewportState.causalGraph.nodePositions
-        expect(saved['3'].x).toBeGreaterThan(400)
-        expect(saved['3'].y).toBe(0)
+        const saved = lastSavedRecord().positions
+        expect(saved['3']!.x).toBeGreaterThan(400)
+        expect(saved['3']!.y).toBe(0)
       })
 
       describe('another graph’s data, arriving in two updates', () => {
@@ -799,8 +816,8 @@ describe('CausalGraphComponent', () => {
         }
 
         const placementsSaved = (state: ReturnType<typeof getMockStoreState>) =>
-          (state.updateSessionData.mock.calls as Array<[{ viewportState?: { causalGraph?: { nodePositions?: Record<string, unknown> } } }]>)
-            .flatMap(([update]) => Object.keys(update.viewportState?.causalGraph?.nodePositions ?? {}))
+          (state.updateSessionData.mock.calls as Array<[SessionUpdate]>)
+            .flatMap(([update]) => Object.keys(recordIn(update)?.positions ?? {}))
 
         it('lays the new graph out when its events come first, its links after', async () => {
           const state = await switchGraph('events')
@@ -833,14 +850,13 @@ describe('CausalGraphComponent', () => {
         })
         const hand = handPlaced.map((id, i) => event(id, i + 1))
         const added = imported.map((id, i) => event(id, i + 10))
-        type Saved = { layout: string; nodePositions: Record<string, { x: number; y: number }>; userArranged?: boolean }
         let original: ReturnType<typeof getMockStoreState>['sessionData']['viewportState']
 
         beforeEach(() => {
           // The session as the app keeps it: every save lands in the store.
           const state = getMockStoreState()
           original = state.sessionData.viewportState
-          state.sessionData.viewportState = { ...original, causalGraph: { ...original.causalGraph, nodePositions: {} } }
+          state.sessionData.viewportState = { ...original, causalGraph: { layout: original.causalGraph.layout } }
           state.causalRelationships = []
           state.events = hand
           state.updateSessionData = vi.fn((update: { viewportState?: typeof original }) => {
@@ -851,38 +867,40 @@ describe('CausalGraphComponent', () => {
           getMockStoreState().sessionData.viewportState = original
         })
 
-        const saved = () => getMockStoreState().sessionData.viewportState.causalGraph as Saved
+        const saved = () =>
+          getMockStoreState().sessionData.viewportState.causalGraph.causalLayouts?.[NO_GRAPH_KEY] ?? { positions: {}, userArranged: false, usedAt: 0 }
 
         /** The first visit: laid out, and the layout settles (saving its positions). */
         const firstVisit = async () => {
           const view = render(<CausalGraphComponent />)
           await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
           act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler()))
-          expect(Object.keys(saved().nodePositions).sort()).toEqual([...handPlaced].sort())
+          expect(Object.keys(saved().positions).sort()).toEqual([...handPlaced].sort())
           return view
         }
 
         /** The user drags event h1 to (1234, 567). */
-        const dragH1 = () => {
+        const dragH1 = async () => {
           // Cytoscape moves the node as it is dragged
           const drawn = mockCy._mockData.nodes.find(n => n.data.id === 'h1')
           if (drawn) drawn.position = { x: 1234, y: 567 }
           const node = { id: () => 'h1', data: () => undefined, position: () => ({ x: 1234, y: 567 }) }
           const target = { forEach: (each: (n: typeof node) => void) => each(node) }
-          act(() => getEventHandlers(mockCy, 'dragfree', 'node').forEach(handler => handler({ target })))
+          // Saved once the drag is done (a microtask later)
+          await act(async () => getEventHandlers(mockCy, 'dragfree', 'node').forEach(handler => handler({ target })))
         }
 
         /** The imported events form a grid (rows and columns), not one row. */
         const expectGrid = () => {
-          const positions = imported.map(id => saved().nodePositions[id]!)
+          const positions = imported.map(id => saved().positions[id]!)
           expect(new Set(positions.map(p => p.y)).size).toBeGreaterThan(1)
           expect(new Set(positions.map(p => p.x)).size).toBeLessThan(imported.length)
         }
 
         it('keeps a dragged event where the user put it when more events arrive than were there', async () => {
           const { rerender } = await firstVisit()
-          dragH1()
-          expect(saved().nodePositions.h1).toEqual({ x: 1234, y: 567 })
+          await dragH1()
+          expect(saved().positions.h1).toEqual({ x: 1234, y: 567 })
           expect(saved().userArranged).toBe(true)
           mockCy.layout.mockClear()
 
@@ -891,13 +909,13 @@ describe('CausalGraphComponent', () => {
           await act(async () => {})
 
           expect(mockCy.layout).not.toHaveBeenCalled()
-          expect(saved().nodePositions.h1).toEqual({ x: 1234, y: 567 })
+          expect(saved().positions.h1).toEqual({ x: 1234, y: 567 })
           expectGrid()
         })
 
         it('keeps it on coming back to the graph after the import, placing the new events', async () => {
           const { unmount } = await firstVisit()
-          dragH1()
+          await dragH1()
           unmount()
           mockCy.layout.mockClear()
           mockCy._mockData.nodes = []
@@ -909,7 +927,7 @@ describe('CausalGraphComponent', () => {
           await act(async () => {})
 
           expect(mockCy.layout).not.toHaveBeenCalled()
-          expect(saved().nodePositions.h1).toEqual({ x: 1234, y: 567 })
+          expect(saved().positions.h1).toEqual({ x: 1234, y: 567 })
           expectGrid()
         })
 
@@ -935,12 +953,12 @@ describe('CausalGraphComponent', () => {
 
           expect(mockCy.layout).not.toHaveBeenCalled()
           expect(mockCy.fit).not.toHaveBeenCalled()
-          for (const id of imported.slice(0, 3)) expect(saved().nodePositions[id]).toBeDefined()
+          for (const id of imported.slice(0, 3)) expect(saved().positions[id]).toBeDefined()
         })
 
         it('keeps the positions of events a filter hides, through a layout', async () => {
           const { rerender } = await firstVisit()
-          dragH1()
+          await dragH1()
           getMockStoreState().events = hand.slice(1)
           rerender(<CausalGraphComponent />)
           await act(async () => {})
@@ -948,20 +966,20 @@ describe('CausalGraphComponent', () => {
           act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler()))
 
           // h1 is off the canvas, and its position is kept for its return
-          expect(saved().nodePositions.h1).toEqual({ x: 1234, y: 567 })
+          expect(saved().positions.h1).toEqual({ x: 1234, y: 567 })
           expect(saved().userArranged).toBe(false)
         })
 
         it('puts an event whose links came first where it belongs, and keeps it', async () => {
           const { rerender } = await firstVisit()
-          dragH1()
+          await dragH1()
           mockCy.layout.mockClear()
           // A link to an event not loaded yet: drawn as a placeholder
           const state = getMockStoreState()
           state.causalRelationships = [{ ...mockCausalRelationships[0]!, id: 'rel-h1-i1', cause_event_id: 'h1', effect_event_id: 'i1' }]
           rerender(<CausalGraphComponent />)
           await act(async () => {})
-          expect(saved().nodePositions.i1).toBeUndefined()
+          expect(saved().positions.i1).toBeUndefined()
 
           // ... then the event itself
           state.events = [...hand, added[0]!]
@@ -970,7 +988,7 @@ describe('CausalGraphComponent', () => {
 
           expect(mockCy.layout).not.toHaveBeenCalled()
           // Placed beside its cause, as an added event is, and kept
-          expect(saved().nodePositions.i1).toEqual({ x: 1234 + 140, y: 567 })
+          expect(saved().positions.i1).toEqual({ x: 1234 + 140, y: 567 })
         })
       })
 
@@ -991,7 +1009,7 @@ describe('CausalGraphComponent', () => {
 
       it('does not lay out again under a view the user has panned, when a placeholder goes', async () => {
         const state = getMockStoreState()
-        state.sessionData.viewportState.causalGraph.nodePositions = {}
+        seedPositions({})
         const crossLink: CausalRelationship = {
           ...mockCausalRelationships[0]!,
           id: 'rel-cross',
@@ -1021,7 +1039,7 @@ describe('CausalGraphComponent', () => {
 
       it('does not lay out again after focusing an event moved the view, when a placeholder goes', async () => {
         const state = getMockStoreState()
-        state.sessionData.viewportState.causalGraph.nodePositions = {}
+        seedPositions({})
         const crossLink: CausalRelationship = {
           ...mockCausalRelationships[0]!,
           id: 'rel-cross',
@@ -1059,15 +1077,14 @@ describe('CausalGraphComponent', () => {
 
         getEventHandlers(mockCy, 'layoutstop')[0]!()
 
-        const calls = state.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: { nodePositions: Record<string, unknown> } } }]>
-        const saved = calls[calls.length - 1]![0].viewportState.causalGraph.nodePositions
+        const saved = lastSavedRecord().positions
         expect(Object.keys(saved).sort()).toEqual(['1', '2'])
       })
 
       it('does not refit when only a link goes, though nothing is in view', async () => {
         const state = getMockStoreState()
         // Panned off into empty space: both events lie outside the extent (0..100)
-        state.sessionData.viewportState.causalGraph.nodePositions = { '1': { x: 400, y: 0 }, '2': { x: 800, y: 0 } }
+        seedPositions({ '1': { x: 400, y: 0 }, '2': { x: 800, y: 0 } })
         const { rerender } = render(<CausalGraphComponent />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         mockCy.fit.mockClear()
@@ -1209,20 +1226,13 @@ describe('CausalGraphComponent', () => {
 
       handlers[0]!()
 
-      const mockState = getMockStoreState()
-      expect(mockState.updateSessionData).toHaveBeenCalledWith({
-        viewportState: {
-          ...mockState.sessionData.viewportState,
-          causalGraph: {
-            ...mockState.sessionData.viewportState.causalGraph,
-            nodePositions: {
-              '1': { x: 100, y: 200 },
-              '2': { x: 300, y: 400 }
-            },
-            // A full layout: no longer an arrangement made by hand
-            userArranged: false
-          }
-        }
+      // Kept for the open graph; a full layout is no arrangement made by hand
+      expect(lastSavedRecord()).toMatchObject({
+        positions: {
+          '1': { x: 100, y: 200 },
+          '2': { x: 300, y: 400 }
+        },
+        userArranged: false
       })
     })
   })
@@ -1300,6 +1310,150 @@ describe('CausalGraphComponent', () => {
       expect(screen.queryByRole('button', { name: 'Explore Paths' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Suggest Links' })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Draw Link' })).toBeInTheDocument()
+    })
+  })
+
+  describe('each graph keeps its own arrangement', () => {
+    const event = (id: string, day: number): Event => ({
+      id,
+      description: `Event ${id}`,
+      actor: 'Actor',
+      target: 'Target',
+      timestamp: `2023-04-${String((day % 28) + 1).padStart(2, '0')}T00:00:00Z`,
+      created_at: '2023-04-01T00:00:00Z',
+      updated_at: '2023-04-01T00:00:00Z'
+    })
+    const graphA = Array.from({ length: 5 }, (_, i) => event(`a${i}`, i))
+    const graphB = Array.from({ length: 5 }, (_, i) => event(`b${i}`, i))
+    let original: ReturnType<typeof getMockStoreState>['sessionData']['viewportState']
+
+    beforeEach(() => {
+      const state = getMockStoreState()
+      original = state.sessionData.viewportState
+      state.sessionData.viewportState = { ...original, causalGraph: { layout: original.causalGraph.layout } }
+      state.causalRelationships = []
+      state.updateSessionData = vi.fn((update: { viewportState?: typeof original }) => {
+        if (update.viewportState) state.sessionData.viewportState = update.viewportState
+      })
+    })
+    afterEach(() => {
+      getMockStoreState().sessionData.viewportState = original
+      localStorage.removeItem('active_graph_id')
+    })
+
+    const recordOf = (graphId: string) => getMockStoreState().sessionData.viewportState.causalGraph.causalLayouts?.[graphId]
+
+    /** Opens a graph's canvas (the view remounts on a switch), as its first visit lays it out. */
+    const open = async (graphId: string, events: Event[], { settle = true } = {}) => {
+      localStorage.setItem('active_graph_id', graphId)
+      // A fresh canvas: the last one was destroyed with its listeners
+      mockCy._mockData.nodes = []
+      mockCy._mockData.edges = []
+      mockCy._mockData.eventHandlers.clear()
+      mockCy.layout.mockClear()
+      getMockStoreState().events = events
+      const view = render(<CausalGraphComponent />)
+      await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+      await act(async () => {})
+      if (settle && mockCy.layout.mock.calls.length > 0) {
+        act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler()))
+      }
+      return view
+    }
+
+    /** Drags these nodes together (a multi-selection), as Cytoscape reports it: one dragfree each. */
+    const drag = async (moves: Array<{ id: string; x: number; y: number; placeholder?: boolean }>) => {
+      await act(async () => {
+        for (const { id, x, y, placeholder } of moves) {
+          const drawn = mockCy._mockData.nodes.find(n => n.data.id === id)
+          if (drawn) drawn.position = { x, y }
+          const node = { id: () => id, data: (key: string) => (key === 'isForeign' ? placeholder : undefined), position: () => ({ x, y }) }
+          getEventHandlers(mockCy, 'dragfree', 'node').forEach(handler => handler({ target: [node] }))
+        }
+      })
+    }
+
+    const imported = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => event(`${prefix}${i}`, 10 + i))
+
+    it('keeps a hand arrangement of one graph through a visit to another', async () => {
+      let view = await open('graph-a', graphA)
+      await drag([{ id: 'a0', x: 5000, y: 5000 }])
+      expect(recordOf('graph-a')).toMatchObject({ userArranged: true, positions: { a0: { x: 5000, y: 5000 } } })
+      view.unmount()
+
+      // Graph B is laid out automatically: its own record, not A's
+      view = await open('graph-b', graphB)
+      expect(recordOf('graph-b')?.userArranged).toBe(false)
+      expect(recordOf('graph-a')?.userArranged).toBe(true)
+      view.unmount()
+
+      // Back to A, and an import into it: placed among the arrangement
+      view = await open('graph-a', graphA)
+      expect(mockCy.layout).not.toHaveBeenCalled()
+      getMockStoreState().events = [...graphA, ...imported('ai', 6)]
+      view.rerender(<CausalGraphComponent />)
+      await act(async () => {})
+
+      expect(mockCy.layout).not.toHaveBeenCalled()
+      expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 5000, y: 5000 })
+    })
+
+    it('lays out an import into an automatic graph though another graph was arranged by hand', async () => {
+      let view = await open('graph-b', graphB)
+      view.unmount()
+      view = await open('graph-a', graphA)
+      await drag([{ id: 'a0', x: 5000, y: 5000 }])
+      view.unmount()
+
+      view = await open('graph-b', graphB)
+      getMockStoreState().events = [...graphB, ...imported('bi', 50)]
+      view.rerender(<CausalGraphComponent />)
+      await act(async () => {})
+
+      expect(mockCy.layout).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the arrangement of a canvas with no graph open under one key of its own', async () => {
+      await open('', graphA)
+      await drag([{ id: 'a1', x: 10, y: 20 }])
+      expect(recordOf(NO_GRAPH_KEY)?.positions.a1).toEqual({ x: 10, y: 20 })
+    })
+
+    it('saves a drag of several nodes once', async () => {
+      await open('graph-a', graphA)
+      const state = getMockStoreState()
+      state.updateSessionData.mockClear()
+
+      await drag([{ id: 'a0', x: 1, y: 1 }, { id: 'a1', x: 2, y: 2 }, { id: 'a2', x: 3, y: 3 }])
+
+      expect(state.updateSessionData).toHaveBeenCalledTimes(1)
+      expect(recordOf('graph-a')?.positions).toMatchObject({ a0: { x: 1, y: 1 }, a1: { x: 2, y: 2 }, a2: { x: 3, y: 3 } })
+    })
+
+    it('does not count a moved placeholder as a hand arrangement', async () => {
+      await open('graph-a', graphA)
+      const state = getMockStoreState()
+      state.updateSessionData.mockClear()
+
+      await drag([{ id: 'elsewhere', x: 1, y: 1, placeholder: true }])
+
+      expect(state.updateSessionData).not.toHaveBeenCalled()
+      expect(recordOf('graph-a')?.userArranged).toBe(false)
+    })
+
+    it('stops a running layout when a node is grabbed, and keeps what the user put down', async () => {
+      await open('graph-a', graphA, { settle: false })
+      const running = { stop: vi.fn() }
+      act(() => getEventHandlers(mockCy, 'layoutstart').forEach(handler => handler({ layout: running })))
+
+      act(() => getEventHandlers(mockCy, 'grab', 'node').forEach(handler => handler()))
+      expect(running.stop).toHaveBeenCalledTimes(1)
+      await drag([{ id: 'a0', x: 777, y: 888 }])
+      // The stopped layout's end comes after: it leaves the hand arrangement be
+      act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler({ layout: running })))
+
+      expect(recordOf('graph-a')?.userArranged).toBe(true)
+      expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 777, y: 888 })
     })
   })
 

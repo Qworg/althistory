@@ -4,6 +4,7 @@ import { act } from 'react'
 import type { Core } from 'cytoscape'
 import { CausalGraphLayoutManager } from './CausalGraphLayoutManager'
 import { useGlobalStore } from '@/stores/globalStore'
+import type { CausalGraphSavedLayout } from '@/types'
 import {
   createMockCytoscape,
   MockCytoscape
@@ -131,62 +132,71 @@ describe('CausalGraphLayoutManager', () => {
     })
   })
 
-  it('saves the events’ positions after a layout, not the placeholders’', async () => {
-    mockCytoscapeInstance._mockData.nodes = [
-      { data: { id: 'a' }, position: { x: 1, y: 2 } },
-      { data: { id: 'ghost', isForeign: true }, position: { x: 3, y: 4 } }
-    ]
-    renderLayoutManager()
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /^cause to effect/i }))
-    })
-
-    await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
-    const calls = mockStore.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: { nodePositions: Record<string, unknown> } } }]>
-    const saved = calls[calls.length - 1]![0].viewportState.causalGraph.nodePositions
-    expect(Object.keys(saved)).toEqual(['a'])
-  })
-
   describe('keeping the positions', () => {
     const savedBefore = { hidden: { x: 7, y: 8 }, a: { x: 0, y: 0 } }
+    type Session = { layout: string; causalLayouts?: Record<string, CausalGraphSavedLayout> }
+    const session = () => mockStore.sessionData.viewportState.causalGraph as Session
     beforeEach(() => {
       mockCytoscapeInstance._mockData.nodes = [{ data: { id: 'a' }, position: { x: 1, y: 2 } }]
-      Object.assign(mockStore.sessionData.viewportState.causalGraph, { nodePositions: { ...savedBefore }, userArranged: true })
+      session().causalLayouts = {
+        'graph-a': { positions: { ...savedBefore }, userArranged: true, usedAt: 1 },
+        'graph-b': { positions: { b: { x: 5, y: 5 } }, userArranged: true, usedAt: 1 }
+      }
     })
     afterEach(() => {
-      Object.assign(mockStore.sessionData.viewportState.causalGraph, { nodePositions: {}, userArranged: undefined })
+      session().causalLayouts = undefined
     })
-    type Saved = { layout: string; nodePositions: Record<string, unknown>; userArranged?: boolean }
     const lastSaved = () => {
-      const calls = mockStore.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: Saved } }]>
+      const calls = mockStore.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: Session } }]>
       return calls[calls.length - 1]![0].viewportState.causalGraph
     }
-
-    it('merges a chosen layout’s positions into the saved ones, and ends the hand arrangement', async () => {
-      renderLayoutManager()
+    const choose = async () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: /^cause to effect/i }))
       })
+    }
+
+    it('merges a chosen layout’s positions into the graph’s saved ones, and ends its hand arrangement', async () => {
+      renderLayoutManager({ layoutKey: 'graph-a' })
+      await choose()
       await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
 
       const saved = lastSaved()
+      const record = saved.causalLayouts!['graph-a']!
       // An event filtered off the canvas keeps its position
-      expect(saved.nodePositions).toEqual({ hidden: { x: 7, y: 8 }, a: { x: 1, y: 2 } })
-      expect(saved.userArranged).toBe(false)
+      expect(record.positions).toEqual({ hidden: { x: 7, y: 8 }, a: { x: 1, y: 2 } })
+      expect(record.userArranged).toBe(false)
+      expect(record.layout).toBe('dagre')
+      // The default for graphs not yet given a layout
       expect(saved.layout).toBe('dagre')
+      // Another graph's arrangement is its own
+      expect(saved.causalLayouts!['graph-b']).toEqual({ positions: { b: { x: 5, y: 5 } }, userArranged: true, usedAt: 1 })
     })
 
-    it('keeps no positions for a canvas of another graph', async () => {
-      renderLayoutManager({ persistPositions: false })
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /^cause to effect/i }))
-      })
+    it('saves the events’ positions, not the placeholders’', async () => {
+      mockCytoscapeInstance._mockData.nodes.push({ data: { id: 'ghost', isForeign: true }, position: { x: 3, y: 4 } })
+      renderLayoutManager({ layoutKey: 'graph-a' })
+      await choose()
       await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
 
-      const saved = lastSaved()
-      expect(saved.nodePositions).toEqual(savedBefore)
-      expect(saved.userArranged).toBe(true)
+      expect(lastSaved().causalLayouts!['graph-a']!.positions).not.toHaveProperty('ghost')
+    })
+
+    it('shows the layout chosen for this graph', () => {
+      session().causalLayouts!['graph-a']!.layout = 'dagre'
+      renderLayoutManager({ layoutKey: 'graph-a' })
+      expect(screen.getByRole('button', { name: /^cause to effect/i })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('writes nothing to the session for a canvas of another graph (the Compare dialog)', async () => {
+      const onLayoutChange = vi.fn()
+      renderLayoutManager({ persistPositions: false, layoutKey: 'graph-a', onLayoutChange })
+      await choose()
+      await waitFor(() => expect(onLayoutChange).toHaveBeenCalledWith('dagre'))
+
+      expect(mockStore.updateSessionData).not.toHaveBeenCalled()
+      // The choice still shows in its own panel
+      expect(screen.getByRole('button', { name: /^cause to effect/i })).toHaveAttribute('aria-pressed', 'true')
     })
   })
 

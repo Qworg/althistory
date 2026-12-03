@@ -321,6 +321,22 @@ export interface UserPreferences {
 }
 
 // Session data that should be persisted temporarily
+/** One graph's arrangement on the causal graph canvas, kept in the session. */
+export interface CausalGraphSavedLayout {
+  /** Where its events were last drawn, by event id. */
+  positions: Record<string, { x: number; y: number }>
+  /**
+   * Whether the user has placed events by hand (dragged them) since the
+   * graph was last laid out in full: then events added to it are placed
+   * among them, not laid out afresh over them.
+   */
+  userArranged: boolean
+  /** The layout chosen for this graph, if one was. */
+  layout?: string
+  /** When it was last used (ms since the epoch): the least recent is let go first. */
+  usedAt: number
+}
+
 export interface SessionData {
   lastActiveFilters: FilterState
   lastViewMode: ViewMode
@@ -334,13 +350,19 @@ export interface SessionData {
       fitToViewTrigger: number
     }
     causalGraph: {
+      /** The layout a graph is drawn with until one is chosen for it. */
       layout: string
-      nodePositions: Record<string, { x: number; y: number }>
       /**
-       * Whether the user has placed events by hand (dragged them) since the
-       * graph was last laid out in full. Absent in sessions saved before it.
+       * Each graph's saved arrangement, by graph id (the few most recently
+       * used): see CausalGraphSavedLayout.
        */
-      userArranged?: boolean
+      causalLayouts?: Record<string, CausalGraphSavedLayout>
+      /**
+       * Every graph's positions in one map, as sessions kept them before
+       * `causalLayouts`. Never read; dropped when the causal graph next saves.
+       * @deprecated
+       */
+      nodePositions?: Record<string, { x: number; y: number }>
     }
     actorPerspective?: {
       layout: 'chronological' | 'thematic'

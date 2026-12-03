@@ -108,16 +108,19 @@ type Point = { x: number; y: number }
 /** The room a placed node keeps from every other node (it carries a label). */
 export const PLACEMENT_SPACING = 140
 
+/** How many links out from the placed graph a chain of new events is placed beside it. */
+export const CHAIN_REACH = 8
+
 /**
  * Positions for nodes that have none yet, among nodes that have.
  *
  * Added to a laid-out graph, an event with no saved position went to the
- * origin, under whatever was drawn there. Each one linked to a node already
- * placed goes beside it (to the right of their centre, the way a cause leads
- * to its effects), moved out ring by ring until it overlaps no other node.
- * The rest -- linked to nothing placed, or only to one another -- go in a
- * grid below the graph, about as many to a row as there are rows. (In one
- * row, two hundred events made a strip 27,000 px long.)
+ * origin, under whatever was drawn there. Each one linked to a node placed
+ * goes beside it (to the right of their centre, the way a cause leads to its
+ * effects), moved out ring by ring until it overlaps no other node; a chain
+ * of them follows on, up to CHAIN_REACH links out. The rest -- linked to
+ * nothing placed -- go in a grid below the graph, about as many to a row as
+ * there are rows. (In one row, two hundred events made a strip 27,000 px.)
  */
 export function placeNewNodes(
   ids: readonly string[],
@@ -153,25 +156,41 @@ export function placeNewNodes(
     return true
   }
 
-  const unanchored: string[] = []
-  const waiting = new Set<string>()
-  for (const id of ids) {
-    if (positions.has(id) || waiting.has(id)) continue
-    const anchors = (neighbours.get(id) ?? [])
-      .map((other) => placed.get(other))
-      .filter((p): p is Point => p !== undefined)
-    if (anchors.length === 0) {
-      unanchored.push(id)
-      waiting.add(id)
-      continue
+  // Beside what they are linked to, outward from the graph already placed:
+  // a new event linked to it first, then those linked to that one, and so
+  // on, so a chain of causes and effects stays together, a cause before its
+  // effects. Only CHAIN_REACH links out, so a long chain does not become a
+  // strip of its own; what is left goes in the grid below.
+  const pending = new Set(ids.filter(id => !positions.has(id)))
+  const reach = new Map<string, number>()
+  const queue: string[] = []
+  for (const id of pending) {
+    if ((neighbours.get(id) ?? []).some(other => placed.has(other))) {
+      reach.set(id, 1)
+      queue.push(id)
     }
+  }
+  for (let next = 0; next < queue.length; next++) {
+    const id = queue[next]!
+    const anchors = (neighbours.get(id) ?? [])
+      .map((other) => positions.get(other))
+      .filter((p): p is Point => p !== undefined)
     const cx = anchors.reduce((sum, p) => sum + p.x, 0) / anchors.length
     const cy = anchors.reduce((sum, p) => sum + p.y, 0) / anchors.length
     const position = nearestFree({ x: cx + spacing, y: cy }, spacing, isFree)
     positions.set(id, position)
     occupy(position)
     result.set(id, position)
+    const depth = reach.get(id)!
+    if (depth >= CHAIN_REACH) continue
+    for (const other of neighbours.get(id) ?? []) {
+      if (pending.has(other) && !reach.has(other)) {
+        reach.set(other, depth + 1)
+        queue.push(other)
+      }
+    }
   }
+  const unanchored = [...pending].filter(id => !reach.has(id))
   if (unanchored.length === 0) return result
 
   // Below everything placed so far, from its left edge
@@ -234,28 +253,4 @@ export function eventPositions(nodes: { forEach(each: (node: PositionedNode) => 
     positions[node.id()] = { x, y }
   })
   return positions
-}
-
-/** The causal graph's saved state, as kept in the session. */
-export interface SavedCausalGraph {
-  layout: string
-  nodePositions: Record<string, Point>
-  userArranged?: boolean
-}
-
-/**
- * The saved state with these positions merged in: an event not on the canvas
- * (filtered out, say) keeps the position it had. With `userArranged`, also
- * whether the user has placed events by hand since the last full layout.
- */
-export function withPositions<T extends SavedCausalGraph>(
-  saved: T,
-  positions: Record<string, Point>,
-  userArranged?: boolean
-): T {
-  return {
-    ...saved,
-    nodePositions: { ...saved.nodePositions, ...positions },
-    ...(userArranged === undefined ? {} : { userArranged })
-  }
 }
