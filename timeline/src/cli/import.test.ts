@@ -114,7 +114,7 @@ describe('althistory import (direct)', () => {
       const heavy = edited(document, (d) => {
         d.data.causalRelationships[0]!.weight = 5;
       });
-      await expect(engine.importGraph(heavy, { graphId, strategy: 'overwrite' })).rejects.toThrow(/weight must be a number between 0 and 1/);
+      await expect(engine.importGraph(heavy, { graphId, strategy: 'overwrite' })).rejects.toThrow(/Weight must be a number between 0\.0 and 1\.0/);
       const links = await engine.listCausalLinks(graphId);
       expect(links).toHaveLength(1);
       expect(links[0]!.weight).toBe(0.5);

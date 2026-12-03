@@ -297,16 +297,20 @@ describe('the arc hierarchy, second review', () => {
           const graphId = await graphOf(kind, tree);
           const before = await expectConsistent(graphId);
           const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
-          const edited = JSON.parse(JSON.stringify(document.export)) as { data: { arcs: Array<Record<string, unknown>> } };
+          // An edited document no longer matches its checksum: drop it, as the server's importer asks.
+          const edited = JSON.parse(JSON.stringify(document.export)) as { metadata: { checksum?: string }; data: { arcs: Array<Record<string, unknown>> } };
+          delete edited.metadata.checksum;
           for (const arc of edited.data.arcs) if (arc.id === 'C') Object.assign(arc, { start_time: iso(1960), end_time: iso(1970), name: 'C moved' });
-          await expect(new GraphImporter().import(JSON.stringify(edited), container as never, { strategy: 'overwrite', graphId })).rejects.toThrow(/Import refused.*must lie within its parent "P"/);
+          await expect(new GraphImporter().import(JSON.stringify(edited), container as never, { strategy: 'overwrite', graphId })).rejects.toThrow(/Import refused.*(must lie within its parent "P"|outside parent arc "P")/);
           expect(await expectConsistent(graphId)).toEqual(before);
         });
 
         it('the CLI importer moves a subtree the way the routes do, and the head agrees', async () => {
           const graphId = await graphOf(kind, tree);
           const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
-          const edited = JSON.parse(JSON.stringify(document.export)) as { data: { arcs: Array<Record<string, unknown>> } };
+          // An edited document no longer matches its checksum: drop it, as the server's importer asks.
+          const edited = JSON.parse(JSON.stringify(document.export)) as { metadata: { checksum?: string }; data: { arcs: Array<Record<string, unknown>> } };
+          delete edited.metadata.checksum;
           // P goes to the top, and its subtree with it.
           // (A document is an end state: it says the whole subtree's levels.)
           const moved: Record<string, Record<string, unknown>> = { P: { level: 0, parent_arc_id: null, metadata: {} }, C: { level: 1 }, D: { level: 2 } };

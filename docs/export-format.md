@@ -236,12 +236,18 @@ Only `json` is this format. The others are renderings of the same data.
 3. Applies the conflict strategy (`skip`, `overwrite`, `rename`, or `manual`
    to review them), and attaches cross-graph references to their entities.
 
-`althistory import` runs the same checks, by the same code, in both of its
-modes: in direct mode the CLI calls the server importer's validation before it
-writes anything, and in remote mode the daemon makes them. Without `-g` the CLI
-imports into a new graph, as `POST /api/import` does by default. A CLI import
-is all or nothing: a write that fails undoes the others, and removes a graph
-the import made.
+`althistory import` checks a document before it writes anything. In remote
+mode the daemon does, exactly as above. In direct mode the CLI uses the server
+importer's own code: a `version` it states must be `"1.0"` or `"1.1"`, a
+`checksum` it carries must match (an edited document must drop it), every
+event and link must have the fields a write needs, a link's events must be in
+the document or in the graph `-g` names (a link to neither is refused, not
+skipped), and the temporal and cross-graph checks above apply. Direct mode
+still accepts a partial document -- a `data` section merged into a graph with
+`-g`, without the rest of `metadata` -- which the API refuses. Without `-g` the
+CLI imports into a new graph, as `POST /api/import` does by default. A CLI
+import is all or nothing: a write that fails undoes the others, and removes a
+graph the import made.
 
 Import is **not** a merge: see
 [`docs/branch-merge-resolver.md`](./branch-merge-resolver.md) for combining

@@ -1,7 +1,9 @@
 import { type WorldCalendarSet, adoptableCalendarSet, instantOfAxisTime, sameCalendarSet, storedCalendarSet, unreadDateReason } from '@althistory/calendar';
 import { type ImportedTime, importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { ServiceContainer } from '@/container';
-import { CausalRelationshipType } from '@/models/relationships';
+import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
+import { Event } from '@/models/Event';
+import { READABLE_EXPORT_VERSIONS } from '@/utils/exportVersion';
 import { ImportResultDto } from '../types';
 import { NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
 import { readDocumentArgument } from '../utils/userPath';
@@ -11,8 +13,9 @@ import { ValidationError } from '@/utils/errors';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { ImportService } from '@/services/ImportService';
-import { importRefusal } from './importRefusal';
-import type { AlthistoryExport } from '@/services/ExportService';
+import { importRefusal, type ImportReason } from './importRefusal';
+import type { AlthistoryExport, ExportMetadata } from '@/services/ExportService';
+import { validateCausalRelationshipFields } from '@/services/CausalService';
 
 /**
  * The calendar an export carries. A field that does not check out is dropped
@@ -22,6 +25,31 @@ import type { AlthistoryExport } from '@/services/ExportService';
 function importedCalendar(metadata: Record<string, unknown> | undefined): WorldCalendarSet | undefined {
   // What a new calendar may hold (its dates must read back); see adoptableCalendarSet.
   return adoptableCalendarSet(metadata?.calendar) ?? undefined;
+}
+
+/** The fields of an event as the importer writes them (an actor or a target left out is "Unknown" / "None"). */
+function eventRequest(evtData: Record<string, unknown>): { description: string; actor: string; target: string } {
+  return {
+    description: String(evtData.description || ''),
+    actor: String(evtData.actor || 'Unknown'),
+    target: String(evtData.target || 'None'),
+  };
+}
+
+/** A link as the importer writes it, and whether its evidence is the placeholder for an old export's missing one. */
+function linkRequest(relData: Record<string, unknown>): { link: CausalRelationship; placeholder: boolean } {
+  const evidence = importedEvidence(relData.evidence);
+  const type: CausalRelationshipType =
+    relData.relationship_type === 'indirect' || relData.relationship_type === 'contributory' ? relData.relationship_type : 'direct';
+  return {
+    link: {
+      weight: typeof relData.weight === 'number' ? relData.weight : 0.8,
+      confidence: typeof relData.confidence === 'number' ? relData.confidence : 0.8,
+      evidence: evidence.evidence,
+      relationship_type: type,
+    },
+    placeholder: evidence.placeholder,
+  };
 }
 
 export class GraphImporter {
@@ -128,15 +156,54 @@ export class GraphImporter {
       throw new ValidationErrorCLI(`Import refused: ${repeated.slice(0, 5).join('; ')}${repeated.length > 5 ? `; and ${repeated.length - 5} more` : ''}. Each id may be listed once.`);
     }
 
-    // The checks the server's importer makes, by the server's own code, before
-    // a graph or an entity is written: the version and the checksum, every
-    // entity's fields (an event's description, a link's weight), references
-    // that resolve within the document (a link whose events are missing is
-    // refused, not skipped), causal order, the arcs' spans, and references to
-    // other graphs.
+    // The checks the server's importer makes, by the same code, before a
+    // graph or an entity is written: a version the importer reads, the
+    // checksum when the document carries one (ImportService.validateChecksum),
+    // every event's fields as the event model checks them on a write, and
+    // every link's fields as the causal service checks them, with both of its
+    // events either in the document or already in the graph -- a link to an
+    // event that is in neither is refused, not skipped -- and the importer's
+    // temporal and cross-graph checks (a cause after its effect, an event
+    // outside an arc it names). So a document that would fail half way,
+    // leaving a partial graph, fails here instead.
+    //
+    // A document may be a fragment merged into a graph with -g (its arcs and
+    // links can name entities the graph holds), so it is not held to a whole
+    // export's other checks (`validateFormat`'s metadata and in-document
+    // references); a document that states a version must state one this
+    // build reads.
+    const refusals: ImportReason[] = [];
+    if (parsed.version !== undefined && (typeof parsed.version !== 'string' || !READABLE_EXPORT_VERSIONS.includes(parsed.version))) {
+      refusals.push({ path: '$.version', message: `Unsupported version: ${String(parsed.version)}. Expected '1.0' or '1.1'`, code: 'VERSION_MISMATCH' });
+    }
     const service = new ImportService({ dataDir: container.config.localExecution.dataDirectory });
-    const validation = await service.validateFormat(parsed, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
-    if (!validation.valid) throw importRefusal(validation.errors);
+    if (metadataObj && typeof metadataObj === 'object' && metadataObj.checksum) {
+      const checksumError = service.validateChecksum({ metadata: metadataObj as unknown as ExportMetadata, data: parsed.data });
+      if (checksumError) refusals.push(checksumError);
+    }
+    events.forEach((evtData, index) => {
+      if (!evtData.id) return;
+      const checked = Event.validate({ ...eventRequest(evtData), timestamp: instantOfAxisTime(eventTimes.get(evtData)!.time) ?? undefined });
+      for (const message of checked.errors) refusals.push({ path: `$.data.events[${index}]`, message, code: 'INVALID_VALUE' });
+    });
+    const documentEvents = new Set(events.map((evtData) => String(evtData.id || '')).filter((id) => id !== ''));
+    const targetScope = existingTarget ? await container.graphScopedRepositories(existingTarget.id) : undefined;
+    const known = async (id: string): Promise<boolean> =>
+      documentEvents.has(id) || (targetScope ? (await targetScope.eventRepository.findById(id)) !== null : false);
+    for (const [index, relData] of rels.entries()) {
+      const where = `$.data.causalRelationships[${index}]`;
+      for (const end of ['cause_event_id', 'effect_event_id'] as const) {
+        const id = String(relData[end] || '');
+        if (!id) refusals.push({ path: `${where}.${end}`, message: `${end} is required`, code: 'MISSING_FIELD' });
+        else if (!(await known(id))) {
+          refusals.push({ path: `${where}.${end}`, message: `Event '${id}' is neither in the document nor in the graph`, code: 'ORPHAN_REFERENCE' });
+        }
+      }
+      for (const message of validateCausalRelationshipFields(linkRequest(relData).link)) {
+        refusals.push({ path: where, message, code: 'INVALID_VALUE' });
+      }
+    }
+    if (refusals.length > 0) throw importRefusal(refusals);
     const { data: readDocument } = await service.readDates(parsed as unknown as AlthistoryExport, {
       graphId: existingTarget?.id,
       mode: existingTarget ? 'merge' : 'create-new',
@@ -340,10 +407,8 @@ export class GraphImporter {
             });
           });
           await scoped.eventRepository.update(origId, {
-            description: String(evtData.description || ''),
+            ...eventRequest(evtData),
             timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
-            actor: String(evtData.actor || 'Unknown'),
-            target: String(evtData.target || 'None'),
             metadata: meta,
           });
           wrote('event', origId, 'update');
@@ -357,10 +422,8 @@ export class GraphImporter {
           });
           await scoped.eventRepository.create({
             id: newId,
-            description: String(evtData.description || ''),
+            ...eventRequest(evtData),
             timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
-            actor: String(evtData.actor || 'Unknown'),
-            target: String(evtData.target || 'None'),
             metadata: meta,
           });
           wrote('event', newId, 'create');
@@ -373,10 +436,8 @@ export class GraphImporter {
         });
         await scoped.eventRepository.create({
           id: origId,
-          description: String(evtData.description || ''),
+          ...eventRequest(evtData),
           timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
-          actor: String(evtData.actor || 'Unknown'),
-          target: String(evtData.target || 'None'),
           metadata: meta,
         });
         wrote('event', origId, 'create');
@@ -412,18 +473,7 @@ export class GraphImporter {
         (r) => r.cause_event_id === causeId && r.effect_event_id === effectId
       );
 
-      const linkEvidence = importedEvidence(relData.evidence);
-      const relType: CausalRelationshipType =
-        relData.relationship_type === 'indirect' || relData.relationship_type === 'contributory'
-          ? relData.relationship_type
-          : 'direct';
-
-      const replacement = {
-        weight: typeof relData.weight === 'number' ? relData.weight : 0.8,
-        confidence: typeof relData.confidence === 'number' ? relData.confidence : 0.8,
-        evidence: linkEvidence.evidence,
-        relationship_type: relType,
-      };
+      const { link: replacement, placeholder } = linkRequest(relData);
       // A link the service refuses (a cycle among events at one moment, say)
       // is skipped, and the import says which one and why.
       const refused = (error: unknown): void => {
@@ -458,7 +508,7 @@ export class GraphImporter {
           wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
           steps.push({ operation: 'update', type: 'relationship', id: `${causeId}_${effectId}` });
           imported.relationships++;
-          if (linkEvidence.placeholder) linksWithoutEvidence++;
+          if (placeholder) linksWithoutEvidence++;
         } else if (strategy === 'rename') {
           // Already mapped; skip duplicate
           skipped.relationships++;
@@ -476,7 +526,7 @@ export class GraphImporter {
         wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
         steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
         imported.relationships++;
-        if (linkEvidence.placeholder) linksWithoutEvidence++;
+        if (placeholder) linksWithoutEvidence++;
       }
     }
 
