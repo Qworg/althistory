@@ -42,6 +42,44 @@ export class LLMResponseParseError extends Error {
   }
 }
 
+/**
+ * The provider did not answer: a refused key, a retired or unknown model, a
+ * rate limit that outlasted the SDK's retries, a network failure. The message
+ * names the provider and the model, so a caller can say why the model was not used.
+ */
+export class LLMRequestError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message);
+    this.name = 'LLMRequestError';
+    if (options && 'cause' in options) (this as { cause?: unknown }).cause = options.cause;
+  }
+}
+
+/**
+ * The model ran out of output tokens before it finished its answer. Reported
+ * as itself rather than as the parse error a cut-off JSON document would raise.
+ */
+export class LLMOutputTruncatedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LLMOutputTruncatedError';
+  }
+}
+
+/** The model declined the request (Anthropic's `refusal` stop reason, OpenAI's content filter). */
+export class LLMRefusalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LLMRefusalError';
+  }
+}
+
+/** Why a model call failed, as one line for a result's `llmError` or a CLI message. */
+export function describeLLMError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
 function isJsonObject(value: JsonValue): value is { [key: string]: JsonValue } {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -53,8 +53,12 @@ three different things:
 
 - `pattern` reads the text with the deterministic extractor only;
 - `llm` asks the language model, and fails when no model answered, rather
-  than reporting a pattern extraction as a model one;
-- `hybrid` reads the text both ways and keeps the union.
+  than reporting a pattern extraction as a model one -- with the provider's
+  reason when the request failed (a retired model, a refused key, an answer
+  cut off at the token limit);
+- `hybrid` reads the text both ways and keeps the union. When the model's
+  request fails it keeps the pattern reading, and the result's `llmError`
+  says why the model's is missing.
 
 The union is a union of *events*, not of readings: when the two readings
 describe the same event -- the model paraphrasing the sentence the patterns
@@ -178,6 +182,8 @@ honour) and writes to its own graphs, so the app stays the one writer. The CLI
 polls the job (`GET /api/generate/jobs/:id`), prints its progress on stderr and
 the result on stdout, and the result's `source` says whether a model or the
 template wrote the events (`"source": "template"` is a skeleton to rewrite).
+When a model was configured but its answer was not used -- the request failed,
+or it held fewer than three usable events -- the result's `modelError` says why.
 Because a run writes as it goes, a person with the app open sees the graph fill
 in.
 

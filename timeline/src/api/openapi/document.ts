@@ -734,6 +734,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           overallConfidence: { type: 'number' },
           skippedSentences: { type: 'integer', description: 'Text extraction: sentences with no recognised date.' },
           skippedSentenceTexts: { type: 'array', items: { type: 'string' } },
+          llmError: {
+            type: 'string',
+            description:
+              "Why the configured language model's answer was not used, or not all of it (a refused request, an answer cut off at the token limit, a refusal): the extraction kept the pattern reading, or the model's events without its links. Absent when the model answered or none is configured.",
+          },
           droppedRows: {
             type: 'object',
             description:
@@ -1029,7 +1034,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       updatedAt: { type: 'string' },
       completedAt: { type: 'string' },
       error: { type: 'string' },
-      result: { type: 'object', description: 'The generated graph, arcs, events and links; present when the job completed.' },
+      result: {
+        type: 'object',
+        description:
+          "The generated graph, arcs, events and links; present when the job completed. Its `source` says who wrote the events, and `modelError`, when a model was configured but the template was used, says why.",
+      },
     },
     required: ['id', 'kind', 'status', 'progress'],
   },

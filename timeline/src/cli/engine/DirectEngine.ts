@@ -25,7 +25,7 @@ import { GraphExporter } from '../export/GraphExporter';
 import { GraphImporter } from '../export/GraphImporter';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, getContainer, Container } from '@/container';
-import { NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
+import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
 import { Event, UpdateEventRequest } from '@/models';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
 import { TextExtractor } from '@/services/ingestion/TextExtractor';
@@ -35,7 +35,7 @@ import { WebDocumentExtractor, isWikipediaUrl } from '@/services/ingestion/WebDo
 import { PublicWebHttpClient } from '@/services/ingestion/publicWebHttp';
 import { mergeExtractionResults } from '@/services/ingestion/mergeExtractions';
 import { FetchHttpClient, PoliteHttpClient, HttpClient } from '@/services/ingestion/http';
-import { createLLMClient } from '@/services/llm';
+import { createLLMClient, describeLLMError } from '@/services/llm';
 import { clusterEventsIntoArcs } from '../generator/arcClustering';
 import { TimelineGenerator } from '../generator/TimelineGenerator';
 import { ExtractionResult } from '@/services/ingestion/types';
@@ -754,6 +754,7 @@ export class DirectEngine implements IEngine {
         relationshipsCreated: creatableRelationships.length,
         dryRun: true,
         ...(droppedRows ? { droppedRows } : {}),
+        ...(extracted.llmError ? { llmError: extracted.llmError } : {}),
         entities: {
           events: events.map((e) => ({
             id: e.tempId,
@@ -903,6 +904,7 @@ export class DirectEngine implements IEngine {
       },
       ...(skippedRelationships.length > 0 ? { skippedRelationships } : {}),
       ...(droppedRows ? { droppedRows } : {}),
+      ...(extracted.llmError ? { llmError: extracted.llmError } : {}),
     };
   }
 
@@ -943,10 +945,13 @@ export class DirectEngine implements IEngine {
    * The three modes are three different things:
    *
    * - `pattern` reads the text with the deterministic extractor only;
-   * - `llm` asks the model, and fails when no model answered, rather than
-   *   quietly reporting a pattern extraction as a model one;
+   * - `llm` asks the model, and fails when no model is configured, when the
+   *   request fails (with the provider's reason) or when the model found no
+   *   events, rather than quietly reporting a pattern extraction as a model one;
    * - `hybrid` reads the text both ways and keeps the union, so a page the
-   *   patterns miss still contributes its events.
+   *   patterns miss still contributes its events. When the model's request
+   *   fails, the pattern reading is kept and `llmError` says why the model's
+   *   is missing.
    */
   private async extractText(
     text: string,
@@ -962,20 +967,35 @@ export class DirectEngine implements IEngine {
       return extractor.extract({ text, useLLM: false }, context);
     }
 
-    const llmResult = await extractor.extractWithLLM({ text }, context);
-
     if (mode === 'llm') {
+      let llmResult: ExtractionResult | null;
+      try {
+        llmResult = await extractor.extractWithLLM({ text }, context);
+      } catch (error) {
+        throw new CLIError(`LLM extraction failed: ${describeLLMError(error)}`, ExitCode.GENERAL_ERROR, 'LLM_FAILED');
+      }
       if (!llmResult) {
         throw new ValidationErrorCLI(
-          'LLM extraction produced nothing: no provider answered the request. ' +
-            'Configure a provider (--provider/--model), or use --mode hybrid, which falls back to pattern extraction.'
+          'LLM extraction is not available: no provider is configured. ' +
+            'Set ANTHROPIC_API_KEY or OPENAI_API_KEY (and --provider to choose between them), or use --mode hybrid or pattern.'
         );
+      }
+      if (llmResult.events.length === 0) {
+        throw new ValidationErrorCLI('LLM extraction found no events in the text. Use --mode hybrid to add the pattern reading.');
       }
       return llmResult;
     }
 
+    let llmResult: ExtractionResult | null = null;
+    let llmError: string | undefined;
+    try {
+      llmResult = await extractor.extractWithLLM({ text }, context);
+    } catch (error) {
+      llmError = describeLLMError(error);
+    }
     const patternResult = await extractor.extract({ text, useLLM: false }, context);
-    return mergeExtractionResults(patternResult, llmResult);
+    if (llmError) return { ...patternResult, llmError };
+    return llmResult && llmResult.events.length > 0 ? mergeExtractionResults(patternResult, llmResult) : patternResult;
   }
 
   async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {
@@ -993,6 +1013,11 @@ export class DirectEngine implements IEngine {
       options.mode || 'hybrid',
       await this.calendarOf(targetGraphId)
     );
+    // A provider asked for by name whose key is not set: the patterns read
+    // the text alone, and the result says so rather than nothing.
+    if (!llmClient && options.provider && options.mode !== 'pattern' && !extractionResult.llmError) {
+      extractionResult.llmError = `--provider ${options.provider} was asked for, but ${options.provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'} is not set: the text was read by pattern only`;
+    }
     return this.persistExtractedEntities(targetGraphId, extractionResult, options);
   }
 

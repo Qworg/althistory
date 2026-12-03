@@ -14,28 +14,77 @@ import anthropicFixture from './fixtures/anthropic-messages.json';
 
 const mocks = vi.hoisted(() => ({
   openAiCreate: vi.fn(),
+  openAiConstructor: vi.fn(),
+  // The Anthropic client streams; the stream's final message is what this answers.
   anthropicCreate: vi.fn(),
+  anthropicConstructor: vi.fn(),
 }));
 
 vi.mock('openai', () => ({
-  default: vi.fn().mockImplementation(() => ({
-    chat: { completions: { create: mocks.openAiCreate } },
-  })),
+  default: vi.fn().mockImplementation((options: unknown) => {
+    mocks.openAiConstructor(options);
+    return { chat: { completions: { create: mocks.openAiCreate } } };
+  }),
 }));
 
 vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn().mockImplementation(() => ({
-    messages: { create: mocks.anthropicCreate },
-  })),
+  default: vi.fn().mockImplementation((options: unknown) => {
+    mocks.anthropicConstructor(options);
+    return {
+      messages: {
+        stream: (params: unknown) => ({ finalMessage: () => mocks.anthropicCreate(params) }),
+      },
+    };
+  }),
 }));
 
 import { OpenAIClient } from './OpenAIClient';
-import { AnthropicClient } from './AnthropicClient';
+import { AnthropicClient, DEFAULT_ANTHROPIC_MODEL } from './AnthropicClient';
 import { createLLMClient, resolveLLMConfig } from './index';
+import { LLMOutputTruncatedError, LLMRefusalError, LLMRequestError } from './LLMClient';
+
+/**
+ * Model ids Anthropic has retired: a request naming one is refused. The
+ * default used to be `claude-3-5-haiku-latest` (Claude Haiku 3.5, retired
+ * 2026-02-19), and every request without --model failed.
+ */
+const RETIRED_ANTHROPIC_MODELS = [
+  'claude-3-5-haiku-latest',
+  'claude-3-5-haiku-20241022',
+  'claude-3-haiku-20240307',
+  'claude-3-5-sonnet-latest',
+  'claude-3-5-sonnet-20241022',
+  'claude-3-5-sonnet-20240620',
+  'claude-3-7-sonnet-20250219',
+  'claude-3-opus-20240229',
+  'claude-3-sonnet-20240229',
+  'claude-opus-4-20250514',
+  'claude-sonnet-4-20250514',
+  'claude-opus-4-1-20250805',
+  'claude-sonnet-4-5-20250929',
+  'claude-2.1',
+  'claude-2.0',
+];
 
 describe('OpenAIClient', () => {
   beforeEach(() => {
     mocks.openAiCreate.mockReset();
+    mocks.openAiConstructor.mockReset();
+  });
+
+  it('lets the SDK retry, and reports an answer cut off by the token limit as truncated', async () => {
+    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'length', message: { content: '{"events":[{"descr' } }] });
+    const client = new OpenAIClient({ apiKey: 'k' });
+    await expect(client.extractEvents('text')).rejects.toBeInstanceOf(LLMOutputTruncatedError);
+    expect(mocks.openAiConstructor.mock.calls[0]![0]).not.toHaveProperty('maxRetries', 0);
+    expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ max_tokens: 16000 });
+  });
+
+  it('reports a request that failed with the model it was for', async () => {
+    mocks.openAiCreate.mockRejectedValue(new Error('429 Rate limit reached'));
+    await expect(new OpenAIClient({ apiKey: 'k', model: 'gpt-4o-mini' }).extractEvents('text')).rejects.toThrow(
+      /OpenAI request to gpt-4o-mini failed: 429 Rate limit reached/
+    );
   });
 
   it('parses events from a recorded chat-completions response and drops the invalid one', async () => {
@@ -123,6 +172,59 @@ describe('OpenAIClient', () => {
 describe('AnthropicClient', () => {
   beforeEach(() => {
     mocks.anthropicCreate.mockReset();
+    mocks.anthropicConstructor.mockReset();
+  });
+
+  it('defaults to a current model, not a retired one, and lets the SDK retry', async () => {
+    expect(RETIRED_ANTHROPIC_MODELS).not.toContain(DEFAULT_ANTHROPIC_MODEL);
+    expect(DEFAULT_ANTHROPIC_MODEL).not.toMatch(/^claude-[23]|-latest$/);
+    expect(DEFAULT_ANTHROPIC_MODEL).toBe('claude-haiku-5-5');
+
+    mocks.anthropicCreate.mockResolvedValue({ ...anthropicFixture, stop_reason: 'end_turn' });
+    const client = new AnthropicClient({ apiKey: 'k' });
+    await client.extractEvents('text');
+
+    const request = mocks.anthropicCreate.mock.calls[0]![0] as Record<string, unknown>;
+    expect(request.model).toBe('claude-haiku-5-5');
+    // Room for an extraction of dozens of events (and the thinking before it).
+    expect(request.max_tokens).toBeGreaterThanOrEqual(16000);
+    // Claude Haiku 5.5 refuses any temperature but its default: none is sent unless asked for.
+    expect(request).not.toHaveProperty('temperature');
+    // The SDK's default retries run: a single 429 or 529 is not the end of the run.
+    expect(mocks.anthropicConstructor.mock.calls[0]![0]).not.toHaveProperty('maxRetries', 0);
+  });
+
+  it('sends a temperature only when one is asked for', async () => {
+    mocks.anthropicCreate.mockResolvedValue(anthropicFixture);
+    await new AnthropicClient({ apiKey: 'k', model: 'claude-sonnet-4-6', temperature: 0.2 }).extractEvents('text');
+    expect(mocks.anthropicCreate.mock.calls[0]![0]).toMatchObject({ model: 'claude-sonnet-4-6', temperature: 0.2 });
+  });
+
+  it('reports an answer cut off at max_tokens as truncated, not as a parse error', async () => {
+    mocks.anthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: '{"events":[{"description":"Half' }], stop_reason: 'max_tokens' });
+    const failure = new AnthropicClient({ apiKey: 'k', maxTokens: 500 }).extractEvents('text');
+    await expect(failure).rejects.toBeInstanceOf(LLMOutputTruncatedError);
+    await expect(failure).rejects.toThrow(/stopped at max_tokens \(500\)/);
+  });
+
+  it('reports a refusal as one', async () => {
+    mocks.anthropicCreate.mockResolvedValue({ content: [], stop_reason: 'refusal' });
+    await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).rejects.toBeInstanceOf(LLMRefusalError);
+  });
+
+  it('names the model when the request fails, so the caller can say why the model was not used', async () => {
+    mocks.anthropicCreate.mockRejectedValue(new Error('404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-5-haiku-latest"}}'));
+    const failure = new AnthropicClient({ apiKey: 'k', model: 'claude-3-5-haiku-latest' }).extractEvents('text');
+    await expect(failure).rejects.toBeInstanceOf(LLMRequestError);
+    await expect(failure).rejects.toThrow(/Anthropic request to claude-3-5-haiku-latest failed: 404 .*not_found_error/);
+  });
+
+  it('reads the answer by block type, past the thinking that can come first', async () => {
+    mocks.anthropicCreate.mockResolvedValue({
+      content: [{ type: 'thinking', thinking: '', signature: 'sig' }, ...anthropicFixture.content],
+      stop_reason: 'end_turn',
+    });
+    await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).resolves.toHaveLength(1);
   });
 
   it('strips a markdown fence around the recorded JSON response', async () => {

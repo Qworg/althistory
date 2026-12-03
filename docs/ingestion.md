@@ -34,7 +34,17 @@ event, the higher-confidence copy wins and the model's relationships still
 name the surviving event.
 
 `--mode llm` **fails** when no model answered, rather than presenting
-pattern output as the model's.
+pattern output as the model's: with no provider configured, with the
+provider's own reason when the request failed (a retired or unknown model, a
+refused key, a rate limit that outlasted the retries, an answer cut off at the
+token limit, a refusal), and when the model found no events.
+
+`hybrid` (and `useLLM` over the API) keeps the pattern reading when the model's
+request fails, and says so: the result carries `llmError`, the reason the
+model was not used. A failure to suggest links keeps the model's events and
+sets `llmError` too. `llmError` is absent when the model answered, and when no
+model is configured at all; `--provider` naming a provider whose key is not set
+is reported in it.
 
 ### Prose about an invented world
 
@@ -72,7 +82,11 @@ The provider is inferred from the environment, or named with `--provider`:
 
 If the selected provider has no key, no client is built and extraction stays
 pattern-based. `--model` and `--temperature` are passed through to the
-provider; the defaults are the provider's own.
+provider. The default models are `claude-haiku-5-5` (Anthropic) and
+`gpt-4o-mini` (OpenAI). No temperature is sent to Anthropic unless
+`--temperature` is given: Claude Haiku 5.5 accepts only its default, and
+refuses a request that sets another. A 429 or a 529 is retried by the
+provider's SDK (twice, with backoff) before the request counts as failed.
 
 ### Cost
 
@@ -82,6 +96,12 @@ between them. Link-following does not add model calls — the Wikipedia
 extractor runs without a model client. `pattern` costs nothing.
 
 `--dry-run` still calls the model: it skips *writing*, not reading.
+
+Each call may write up to 32,000 output tokens on Anthropic (the request
+streams, and Claude Haiku 5.5 thinks before it answers, which counts toward
+that) and 16,000 on OpenAI, enough for an extraction of well over a hundred events.
+An answer that reaches the limit is reported as cut off (`stopped at
+max_tokens`), not as unreadable JSON: give the text in smaller parts.
 
 ## The CLI
 

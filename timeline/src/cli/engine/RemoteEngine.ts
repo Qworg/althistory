@@ -887,8 +887,15 @@ export class RemoteEngine implements IEngine {
    * entity was created -- and names the job the entities are waiting in,
    * rather than claiming that the graph now holds them.
    */
+  /** Why the daemon's model was not used, as its extraction reports it. */
+  private llmErrorOf(raw: unknown): string | undefined {
+    const extraction = isRecord(raw) && isRecord(raw.extraction) ? raw.extraction : undefined;
+    return extraction && typeof extraction.llmError === 'string' && extraction.llmError ? extraction.llmError : undefined;
+  }
+
   private toIngestResult(raw: unknown, graphId: string | undefined): IngestResultDto {
     const body = isRecord(raw) ? raw : {};
+    const llmError = this.llmErrorOf(raw);
     const extraction = isRecord(body.extraction) ? body.extraction : {};
     const events = Array.isArray(extraction.events) ? extraction.events : [];
     const arcs = Array.isArray(extraction.arcs) ? extraction.arcs : [];
@@ -909,6 +916,8 @@ export class RemoteEngine implements IEngine {
       },
       // What the extraction left out, as the server counted it.
       ...(isRecord(extraction.droppedRows) ? { droppedRows: extraction.droppedRows as unknown as IngestResultDto['droppedRows'] } : {}),
+      // Why the daemon's model was not used, when it failed.
+      ...(llmError ? { llmError } : {}),
       entities: {
         events: events.map((entry) => {
           const event = isRecord(entry) ? entry : {};
@@ -991,9 +1000,14 @@ export class RemoteEngine implements IEngine {
       if (options.mode === 'llm' && !this.wasModelUsed(res.data)) {
         // The daemon read the text with its patterns, because it has no model
         // configured or the model did not answer. The direct engine refuses to
-        // report a pattern extraction as a model one, and so does this.
+        // report a pattern extraction as a model one, and so does this; when
+        // the model failed, the daemon said why, and so does this.
+        const llmError = this.llmErrorOf(res.data);
+        if (llmError) {
+          throw new CLIError(`LLM extraction failed on the daemon: ${llmError}`, ExitCode.GENERAL_ERROR, 'LLM_FAILED');
+        }
         throw new ValidationErrorCLI(
-          'LLM extraction produced nothing: no provider answered the request. ' +
+          'LLM extraction produced nothing: the daemon has no provider configured, or the model found no events. ' +
             'The daemon holds the provider configuration, so configure it there, or use ' +
             '--mode hybrid, which falls back to pattern extraction.'
         );

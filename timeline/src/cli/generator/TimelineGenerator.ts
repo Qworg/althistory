@@ -9,7 +9,7 @@
  */
 
 import { Container } from '@/container';
-import { LLMClient } from '@/services/llm/LLMClient';
+import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { CausalRelationship } from '@/models/relationships';
@@ -370,7 +370,7 @@ export class TimelineGenerator {
 
     // Pass 2: Generate Chronological Micro-Events
     run.report('drafting', 'Drafting the events');
-    const { events: intermediateEvents, source } = await this.generateEventsPass(
+    const { events: intermediateEvents, source, modelError } = await this.generateEventsPass(
       options,
       plan,
       eventCount,
@@ -476,6 +476,7 @@ export class TimelineGenerator {
         divergencePoint: plan.divergencePoint,
         ...this.worldFields(plan),
         source,
+        ...(modelError ? { modelError } : {}),
         eventCount: eventDtos.length,
         arcCount: arcDtos.length,
         relationshipCount: relDtos.length,
@@ -637,6 +638,7 @@ export class TimelineGenerator {
       divergencePoint: plan.divergencePoint,
       ...this.worldFields(plan),
       source,
+      ...(modelError ? { modelError } : {}),
       eventCount: persistedEvents.length,
       arcCount: persistedArcs.length,
       relationshipCount: persistedRels.length,
@@ -807,7 +809,7 @@ export class TimelineGenerator {
     // Generate divergent events
     run.checkpoint();
     run.report('drafting', 'Drafting the divergent events');
-    const { events: intermediateEvents, source } = await this.generateEventsPass(
+    const { events: intermediateEvents, source, modelError } = await this.generateEventsPass(
       divergentTimelineOptions,
       branchPlan,
       eventCount,
@@ -882,6 +884,7 @@ export class TimelineGenerator {
         divergencePoint: pivotEvent.description,
         ...(branchPlan.calendar ? { calendar: branchPlan.calendar } : {}),
         source,
+        ...(modelError ? { modelError } : {}),
         eventCount: events.length,
         arcCount: 1,
         relationshipCount: relationships.length,
@@ -1083,6 +1086,7 @@ export class TimelineGenerator {
       divergencePoint: pivotEvent.description,
       ...(branchPlan.calendar ? { calendar: branchPlan.calendar } : {}),
       source,
+      ...(modelError ? { modelError } : {}),
       eventCount: persistedEvents.length,
       arcCount: persistedArcs.length,
       relationshipCount: persistedRels.length,
@@ -1603,9 +1607,13 @@ export class TimelineGenerator {
     eventCount: number,
     start: AxisTime,
     stepMs: number
-  ): Promise<{ events: IntermediateEvent[]; source: GenerationSource }> {
+  ): Promise<{ events: IntermediateEvent[]; source: GenerationSource; modelError?: string }> {
     const style: NarrativeStyle = options.style || 'academic';
     const isWorld = plan.kind === 'world';
+    // Why a configured model's answer was not used: the template below is
+    // still written (a skeleton to rewrite, as `source` says), and the result
+    // carries the reason instead of hiding it.
+    let modelError: string | undefined;
 
     // If LLM client is available, prompt LLM for a structured narrative
     if (this.llmClient) {
@@ -1638,13 +1646,16 @@ Generate ${eventCount} chronological historical events demonstrating this counte
           }));
           return { events, source: 'model' };
         }
-      } catch {
-        // Fall back to the deterministic template below
+        modelError = `The model returned ${extracted.length} usable event${extracted.length === 1 ? '' : 's'}; at least 3 are needed`;
+      } catch (error) {
+        // Fall back to the deterministic template below, and say why.
+        modelError = describeLLMError(error);
       }
     }
+    const reason = modelError ? { modelError } : {};
 
     if (isWorld) {
-      return { events: this.worldTemplateEvents(plan, style, eventCount, start, stepMs), source: 'template' };
+      return { events: this.worldTemplateEvents(plan, style, eventCount, start, stepMs), source: 'template', ...reason };
     }
 
     // Deterministic counterfactual progression synthesizer
@@ -1693,7 +1704,7 @@ Generate ${eventCount} chronological historical events demonstrating this counte
       });
     }
 
-    return { events, source: 'template' };
+    return { events, source: 'template', ...reason };
   }
 
   /**
