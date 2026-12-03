@@ -3,19 +3,19 @@
 # Run the cloud integration suites against a real, THROWAWAY Neo4j and Redis.
 #
 # The default test run excludes the suites that need those services. This
-# script starts a Neo4j and a Redis of their own (docker-compose.test.yml, in
-# the separate compose project `althistory-test`), waits for their
+# script starts a Neo4j and a Redis of their own (docker-compose.test.yml, in a
+# compose project named for this run, `althistory-test-<id>`), waits for their
 # healthchecks, runs the excluded suites inside the same toolchain image the
 # production build uses, and removes that project again.
 #
 # It never touches the production stack in docker-compose.yml: it needs no
 # `.env`, shares no container, network or volume with it, and its cleanup stops
-# only the test project. The suites delete data, so they also refuse to start on
-# a database that holds nodes they did not create (see
-# timeline/src/test/cloud-database-guard.ts).
+# only its own project -- so two runs at once do not stop each other either.
+# The suites delete data, so they also refuse to start on a database that holds
+# nodes they did not create (see timeline/src/test/cloud-database-guard.ts).
 #
 # Usage:
-#   ./scripts/run-cloud-tests.sh           # start the test stack, run, remove it
+#   ./scripts/run-cloud-tests.sh           # start a test stack, run, remove it
 #   ./scripts/run-cloud-tests.sh --keep    # leave the test Neo4j/Redis running
 #                                          # (for scripts/run-cloud-tests-fast.sh)
 
@@ -28,10 +28,10 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
-# The project name is passed explicitly: a COMPOSE_PROJECT_NAME in the
-# production `.env` would otherwise beat the file's own `name:`. The empty env
-# file keeps that `.env` out of this project altogether.
-PROJECT=althistory-test
+# One project per run. The name is always passed explicitly: a
+# COMPOSE_PROJECT_NAME in the production `.env` would otherwise beat the
+# file's own `name:`, and the empty env file keeps that `.env` out altogether.
+PROJECT="althistory-test-$(date +%s)-$$"
 compose() {
   docker compose --project-name "$PROJECT" --file docker-compose.test.yml --env-file /dev/null "$@"
 }
@@ -44,8 +44,9 @@ fi
 cleanup() {
   status=$?
   if [ "$keep" -eq 1 ]; then
-    echo "Leaving the test Neo4j and Redis running (--keep). Remove them with:"
-    echo "  docker compose -p $PROJECT -f docker-compose.test.yml down -v"
+    echo "Leaving the test Neo4j and Redis running (--keep), as project $PROJECT."
+    echo "Rerun against it:  ALTHISTORY_TEST_PROJECT=$PROJECT ./scripts/run-cloud-tests-fast.sh"
+    echo "Remove it:         docker compose -p $PROJECT -f docker-compose.test.yml down -v"
   else
     compose down -v --remove-orphans
   fi

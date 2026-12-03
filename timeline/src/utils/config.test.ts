@@ -173,13 +173,15 @@ describe('Configuration System', () => {
       expect(loadConfig().host).toBe('127.0.0.1');
     });
 
-    it('listens on every interface when start-local.sh asks for Tailscale', () => {
+    // TAILSCALE=true used to mean 0.0.0.0, i.e. every network the machine is
+    // on, not the tailnet (issue #73). Only an explicit HOST opens it now.
+    it('stays on loopback under TAILSCALE=true', () => {
       process.env.NODE_ENV = 'test';
       process.env.LOCAL_EXECUTION_ENABLED = 'true';
       delete process.env.HOST;
       process.env.TAILSCALE = 'true';
 
-      expect(loadConfig().host).toBe('0.0.0.0');
+      expect(loadConfig().host).toBe('127.0.0.1');
     });
 
     it('listens on every interface outside local execution (containers)', () => {

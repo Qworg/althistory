@@ -1,79 +1,124 @@
 /**
  * Global setup for the cloud suites (`vitest.cloud.config.ts`): runs once,
- * before any suite, and stops the run if a database the suites would use holds
- * data they did not create. See `cloud-database-guard.ts` for the rule.
+ * before any suite, and stops the run if a database the suites can reach holds
+ * data they did not create. Its teardown records, on each database's marker,
+ * how many nodes the run left. See `cloud-database-guard.ts` for the rule.
  *
- * Both sets of credentials are checked, as `cloud-guard.setup.ts` probes both:
- * the repository suites read NEO4J_TEST_*, and the code under test (through
- * `getDatabaseManager()`) reads NEO4J_*.
+ * It runs in vitest's main process, where nothing has read timeline/.env or
+ * .env.local yet -- but the workers do (importing `utils/config` reads them),
+ * so a URI that only those files give is one the suites will use. The targets
+ * are therefore worked out after the same files are read, the same way the
+ * suites and the code under test work them out, defaults included. A database
+ * the guard cannot check stops the run (fail closed).
  */
 
-import neo4j from 'neo4j-driver';
-import { THROWAWAY_MARKER_LABEL, judgeCloudDatabase, refusalMessage } from './cloud-database-guard';
+import neo4j, { type Record as Neo4jRecord } from 'neo4j-driver';
+import * as path from 'path';
+import { loadConfig, loadDotEnvFiles } from '../utils/config';
+import {
+  THROWAWAY_MARKER_LABEL,
+  cloudTargets,
+  judgeCloudDatabase,
+  refusalMessage,
+  type CloudDatabaseCounts,
+  type CloudTarget,
+} from './cloud-database-guard';
 
-interface Target {
-  uri: string;
-  username: string;
-  password: string;
-  database: string;
-}
-
-function targets(): Target[] {
-  const database = process.env.NEO4J_TEST_DATABASE || process.env.NEO4J_DATABASE || 'neo4j';
-  const all: Array<Partial<Target>> = [
-    {
-      uri: process.env.NEO4J_TEST_URI,
-      username: process.env.NEO4J_TEST_USERNAME,
-      password: process.env.NEO4J_TEST_PASSWORD,
-      database: process.env.NEO4J_TEST_DATABASE || database,
-    },
-    {
-      uri: process.env.NEO4J_URI,
-      username: process.env.NEO4J_USERNAME,
-      password: process.env.NEO4J_PASSWORD,
-      database: process.env.NEO4J_DATABASE || database,
-    },
-  ];
-  const seen = new Set<string>();
-  const out: Target[] = [];
-  for (const t of all) {
-    // A missing URI is reported by cloud-guard.setup.ts, with its own message.
-    if (!t.uri) continue;
-    const key = `${t.uri}|${t.database}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ uri: t.uri, username: t.username ?? 'neo4j', password: t.password ?? '', database: t.database ?? 'neo4j' });
+/**
+ * Every database the cloud suites can reach, after reading the .env files the
+ * workers will read. Exported for its test.
+ */
+export function resolveCloudTargets(
+  envPath: string = path.resolve(process.cwd(), '.env'),
+  envLocalPath: string = path.resolve(process.cwd(), '.env.local')
+): CloudTarget[] {
+  loadDotEnvFiles(envPath, envLocalPath);
+  // The workers run with NODE_ENV=test (vitest sets it when it is unset), and
+  // the application's defaults depend on it; decide as they will.
+  const nodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = nodeEnv || 'test';
+  try {
+    const { neo4j: app } = loadConfig().database;
+    return cloudTargets(process.env, {
+      uri: app.uri,
+      username: app.username,
+      password: app.password,
+      database: app.database ?? 'neo4j',
+    });
+  } finally {
+    if (nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = nodeEnv;
   }
-  return out;
 }
 
-async function guard(target: Target): Promise<void> {
-  const name = `${target.uri} (database "${target.database}")`;
+function describeTarget(target: CloudTarget): string {
+  return `${target.uri} (database "${target.database}")`;
+}
+
+async function withSession<T>(target: CloudTarget, work: (run: (query: string) => Promise<Neo4jRecord[]>) => Promise<T>): Promise<T> {
   const driver = neo4j.driver(target.uri, neo4j.auth.basic(target.username, target.password));
   const session = driver.session({ database: target.database });
   try {
-    const result = await session.run(
-      `OPTIONAL MATCH (m:${THROWAWAY_MARKER_LABEL}) WITH count(m) AS markers
-       OPTIONAL MATCH (n) RETURN markers, count(n) AS nodes`
+    return await work(async (query) => (await session.run(query)).records);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Refusing to run the cloud suites')) throw error;
+    throw new Error(
+      `The cloud suites' database guard could not check ${describeTarget(target)}, so the run stops: ` +
+        `${error instanceof Error ? error.message : String(error)}`
     );
-    const record = result.records[0];
-    const markers = neo4j.integer.toNumber(record.get('markers'));
-    const nodes = neo4j.integer.toNumber(record.get('nodes'));
-    const verdict = judgeCloudDatabase({ markers, nodes });
-    if (verdict === 'refuse') {
-      throw new Error(refusalMessage(name, nodes));
-    }
-    if (verdict === 'claim') {
-      await session.run(`CREATE (:${THROWAWAY_MARKER_LABEL} {claimedAt: datetime()})`);
-    }
   } finally {
     await session.close();
     await driver.close();
   }
 }
 
-export default async function setup(): Promise<void> {
-  for (const target of targets()) {
+const COUNT_QUERY = `
+  OPTIONAL MATCH (m:${THROWAWAY_MARKER_LABEL})
+  WITH count(m) AS markers, max(m.leftByLastRun) AS leftByLastRun
+  OPTIONAL MATCH (n)
+  RETURN markers, leftByLastRun, count(n) AS nodes`;
+
+function readCounts(records: Neo4jRecord[]): CloudDatabaseCounts {
+  const record = records[0];
+  const toNumber = (value: unknown): number | null =>
+    value === null || value === undefined ? null : neo4j.integer.toNumber(value as number);
+  return {
+    markers: toNumber(record.get('markers')) ?? 0,
+    nodes: toNumber(record.get('nodes')) ?? 0,
+    leftByLastRun: toNumber(record.get('leftByLastRun')),
+  };
+}
+
+async function guard(target: CloudTarget): Promise<void> {
+  await withSession(target, async (run) => {
+    const counts = readCounts(await run(COUNT_QUERY));
+    const verdict = judgeCloudDatabase(counts);
+    if (verdict === 'refuse') throw new Error(refusalMessage(describeTarget(target), counts));
+    if (verdict === 'claim') {
+      await run(`CREATE (:${THROWAWAY_MARKER_LABEL} {claimedAt: datetime(), leftByLastRun: 0})`);
+    }
+  });
+}
+
+/** Record what this run left, so the next run can tell its leftovers from someone else's data. */
+async function record(target: CloudTarget): Promise<void> {
+  await withSession(target, async (run) => {
+    await run(`
+      OPTIONAL MATCH (n) WHERE NOT n:${THROWAWAY_MARKER_LABEL}
+      WITH count(n) AS left
+      MATCH (m:${THROWAWAY_MARKER_LABEL})
+      SET m.leftByLastRun = left, m.lastRunEndedAt = datetime()`);
+  });
+}
+
+export default async function setup(): Promise<() => Promise<void>> {
+  const targets = resolveCloudTargets();
+  for (const target of targets) {
     await guard(target);
   }
+  return async () => {
+    for (const target of targets) {
+      await record(target);
+    }
+  };
 }

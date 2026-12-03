@@ -96,11 +96,8 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          # No "engines" field is declared. Vite 7 requires
-          # ^20.19.0 || >=22.12.0
-          # and Vitest 3 requires ^18 || ^20 || >=22; the dev machine and
-          # the lockfiles are Node 24, so 24 is the version the code is known to
-          # work on.
+          # The root package.json pins engines.node >=24, and the Docker
+          # images run node:24, so CI tests the runtime production runs.
           node-version: '24'
           cache: npm
           # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
@@ -264,7 +261,7 @@ jobs:
           # fails the run if this is not the case.
           LOCAL_EXECUTION_ENABLED: 'false'
           # Both the plain and the _TEST_ variables are needed, and they are
-          # the same set the compose `cloud-tests` service uses. The repository
+          # the same set docker-compose.test.yml's `cloud-tests` uses. The repository
           # suites read the _TEST_ ones; GraphCopyService goes through
           # `getDatabaseManager()`, which is configured from the plain ones.
           NEO4J_URI: bolt://localhost:7687

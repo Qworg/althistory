@@ -16,4 +16,7 @@
 services:
   web:
     volumes:
-      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+      # The directory, not the socket file: tailscaled recreates the socket
+      # when it restarts, and a file mount would keep pointing at the old one.
+      # Caddy looks for /var/run/tailscale/tailscaled.sock.
+      - /var/run/tailscale:/var/run/tailscale

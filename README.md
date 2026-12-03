@@ -38,7 +38,7 @@ is generated from the running app; see [Screenshots and video](#screenshots-and-
 
 ## Prerequisites & Installation
 
-- **Node.js** >= 20 (Node 22/24 recommended) and `npm`
+- **Node.js** >= 24 (what CI and the Docker images run) and `npm`
 
 Install workspace dependencies from the repository root, then the date and
 calendar package's test tools (it is not a workspace; the apps compile it
@@ -71,9 +71,12 @@ This serves the UI on this machine's Tailscale IP and nowhere else (the script
 refuses to start if Tailscale has no address, rather than falling back to
 `0.0.0.0`); the backend stays on `127.0.0.1` and the tailnet reaches the API
 through the UI's `/api` proxy. In this mode the admin key is **not** put in the
-UI's JavaScript, and the entity routes require a key (`API_AUTH_REQUIRED=true`
-unless you set it otherwise in the environment): each browser asks for a key
-once. Paste the admin key on your own devices; for anyone else, create a
+UI's JavaScript, the entity routes require a key (`API_AUTH_REQUIRED=true`
+unless you set it otherwise in the environment) and `LOCAL_DEV_AUTH_BYPASS` is
+forced off: each browser asks for a key once. The dev server serves only the
+app's own files (never `timeline/data` or the `.env` files), and the API sees
+each device's own address, so one device's failed keys do not lock out the
+others. Paste the admin key on your own devices; for anyone else, create a
 narrower key with it ([`docs/api-integration.md`](docs/api-integration.md)),
 since the admin key also manages keys.
 
@@ -237,7 +240,7 @@ Frequently used variables; the full set with defaults and validation lives in
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `LOCAL_EXECUTION_ENABLED` | `false` | Use the local JSON store instead of Neo4j/Redis |
-| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` selects `0.0.0.0`; `start-local.sh --tailscale` sets `HOST=127.0.0.1` instead and serves only the UI on the Tailscale IP |
+| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` no longer changes it; `start-local.sh --tailscale` keeps the API on `127.0.0.1` and serves only the UI on the Tailscale IP |
 | `API_AUTH_REQUIRED` | `true`; `false` in local mode | Whether the entity routes (`/api/events`, `/api/arcs`, …) need an API key |
 | `ADMIN_API_KEY` | generated | Admin key, registered on any start where the key store does not already hold it. The API refuses to start on a `CHANGE_ME…` placeholder, as it does for `NEO4J_PASSWORD` and `REDIS_PASSWORD` |
 | `TRUST_PROXY` | `false` | Express `trust proxy` (`1` = one reverse-proxy hop). Set only when every request comes through that proxy; the compose stack sets `1` |

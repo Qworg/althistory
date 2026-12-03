@@ -7,16 +7,16 @@
 # slow to iterate on. This script runs the same suites from a stock node image
 # with the repository mounted, which is a few seconds per iteration.
 #
-# Requires the test stack (never the production one) to be up:
+# Requires a test stack (never the production one) to be up:
 #   ./scripts/run-cloud-tests.sh --keep
-# or
-#   docker compose -p althistory-test -f docker-compose.test.yml up -d --wait neo4j-test redis-test
+# which prints its project name. With one such stack running this script finds
+# it; with several, name it: ALTHISTORY_TEST_PROJECT=althistory-test-... .
 #
 # DESTRUCTIVE: the suites delete every :Event and :Arc node in the database
 # they are pointed at, and `database.test.ts` drops the schema. That is why
-# this script joins only the test project's network (`althistory-test_default`)
-# and talks to `neo4j-test`, and why the suites refuse a database that holds
-# nodes they did not create.
+# this script joins only a test project's network (`<project>_default`) and
+# talks to `neo4j-test`, and why the suites refuse a database that holds nodes
+# they did not create.
 #
 # Prerequisites and assumptions:
 #   - the repository's `node_modules` are installed for this platform, because
@@ -31,10 +31,33 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-NETWORK=althistory-test_default
+PROJECT="${ALTHISTORY_TEST_PROJECT:-}"
+if [ -z "$PROJECT" ]; then
+  # Projects started by run-cloud-tests.sh whose Neo4j is running.
+  mapfile -t projects < <(docker ps --filter "label=com.docker.compose.service=neo4j-test" \
+    --format '{{.Label "com.docker.compose.project"}}' | grep '^althistory-test' | sort -u)
+  if [ "${#projects[@]}" -eq 0 ]; then
+    echo "error: no throwaway test stack is running. Start one with:" >&2
+    echo "  ./scripts/run-cloud-tests.sh --keep" >&2
+    exit 1
+  fi
+  if [ "${#projects[@]}" -gt 1 ]; then
+    echo "error: several test stacks are running (${projects[*]}); choose one with" >&2
+    echo "  ALTHISTORY_TEST_PROJECT=<project> $0" >&2
+    exit 1
+  fi
+  PROJECT="${projects[0]}"
+fi
+case "$PROJECT" in
+  althistory-test*) ;;
+  *)
+    echo "error: $PROJECT is not a test project (althistory-test...); not joining its network." >&2
+    exit 1
+    ;;
+esac
+NETWORK="${PROJECT}_default"
 if ! docker network inspect "$NETWORK" >/dev/null 2>&1; then
-  echo "error: the throwaway test stack is not running (no network $NETWORK). Start it with:" >&2
-  echo "  ./scripts/run-cloud-tests.sh --keep" >&2
+  echo "error: no network $NETWORK; is the test stack $PROJECT running?" >&2
   exit 1
 fi
 

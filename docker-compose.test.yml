@@ -2,19 +2,20 @@
 #
 # DESTRUCTIVE suites run here: they delete every :Event and :Arc node and drop
 # the schema of the database they are pointed at. So they get a Neo4j and a
-# Redis of their own, in a compose project of their own (`althistory-test`):
+# Redis of their own, in a compose project of their own (the script names one
+# per run, `althistory-test-<id>`, so concurrent runs never tear each other down):
 # no container, network or volume is shared with the production stack in
 # docker-compose.yml, nothing is published to the host, and nothing outlives
 # `down -v` (the data lives in the images' anonymous volumes).
 #
 # Run it through the script, which passes the project name and tears down only
-# this project:
+# that project:
 #   ./scripts/run-cloud-tests.sh
-# By hand, ALWAYS with the project name -- a `.env` that sets
+# By hand, ALWAYS with a project name of your own -- a `.env` that sets
 # COMPOSE_PROJECT_NAME would otherwise win over `name:` below:
-#   docker compose -p althistory-test -f docker-compose.test.yml up -d --wait neo4j-test redis-test
-#   docker compose -p althistory-test -f docker-compose.test.yml run --rm cloud-tests
-#   docker compose -p althistory-test -f docker-compose.test.yml down -v
+#   docker compose -p althistory-test-mine -f docker-compose.test.yml up -d --wait neo4j-test redis-test
+#   docker compose -p althistory-test-mine -f docker-compose.test.yml run --rm cloud-tests
+#   docker compose -p althistory-test-mine -f docker-compose.test.yml down -v
 #
 # The password is a fixed throwaway: the instance is reachable only on this
 # project's network and holds nothing but test data.
@@ -51,6 +52,9 @@ services:
   # Runs ONLY the suites the default test run excludes because they need real
   # Neo4j/Redis, inside the production build's toolchain image.
   cloud-tests:
+    # One tag for every run's project, so per-run projects do not each leave
+    # an image behind.
+    image: althistory-cloud-tests:local
     build:
       context: .
       target: build

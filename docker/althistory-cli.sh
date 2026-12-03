@@ -8,17 +8,23 @@
 # config instead.
 set -e
 
-# The CLI talks to the server in this container and needs a key for it. A key
-# the caller chose (--api-key, ALTHISTORY_API_KEY) or ADMIN_API_KEY from the
-# environment comes first. When ADMIN_API_KEY is blank the server generated
-# one and wrote it to the data volume; read it from there, as the server does.
-if [ -z "${ALTHISTORY_API_KEY:-}" ] && [ -z "${ADMIN_API_KEY:-}" ]; then
+# When ADMIN_API_KEY is blank the server generated an admin key and wrote it to
+# the data volume. Hand it to the CLI as ADMIN_API_KEY, which the CLI uses only
+# for the app it finds in this container -- never ALTHISTORY_API_KEY, which it
+# would also send to any --url given. A key the caller chose (--api-key,
+# ALTHISTORY_API_KEY) still comes first.
+if [ -z "${ADMIN_API_KEY:-}" ]; then
   key_file="${LOCAL_DATA_DIR:-/data}/keys/admin-key.txt"
   if [ -r "$key_file" ]; then
-    ALTHISTORY_API_KEY=$(tr -d '[:space:]' < "$key_file")
-    export ALTHISTORY_API_KEY
+    ADMIN_API_KEY=$(tr -d '[:space:]' < "$key_file")
+    export ADMIN_API_KEY
   fi
 fi
+
+# Paths the caller gives are relative to where they ran the command, not to
+# the directory the CLI runs from.
+ALTHISTORY_CWD="${ALTHISTORY_CWD:-$PWD}"
+export ALTHISTORY_CWD
 
 cd /app/timeline
 exec node -r tsconfig-paths/register dist/cli/index.js "$@"

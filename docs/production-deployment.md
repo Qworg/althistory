@@ -125,8 +125,9 @@ full list. The values that matter most:
     WEB_TLS_PORT=443
     COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
     ```
-- `CORS_ORIGIN` — only consulted by non-browser clients; the bundled UI is
-  same-origin.
+- `CORS_ORIGIN` — CORS only governs browsers, and the bundled UI is
+  same-origin through Caddy, so leave it blank (no CORS headers) unless a web
+  page on another origin must call this API.
 - `API_AUTH_REQUIRED` — whether `/api/events`, `/api/arcs`, `/api/causal`,
   `/api/temporal` and `/api/inference` require an API key. Defaults to `true`;
   the compose file sets it explicitly. Do not turn it off on a reachable host.
@@ -400,10 +401,13 @@ suites, against a throwaway stack:
 ```
 
 The script starts `neo4j-test` and `redis-test` from `docker-compose.test.yml`
-in a compose project of their own (`althistory-test`): no container, network or
-volume is shared with the production stack, nothing is published to the host,
-it needs no `.env`, and its cleanup (`down -v`) removes only that project. It is
-safe to run on the deploy host, beside the live stack. It then runs
+in a compose project of their own, named for the run (`althistory-test-<id>`):
+no container, network or volume is shared with the production stack or with
+another run, nothing is published to the host, it needs no `.env`, and its
+cleanup (`down -v`) removes only that project. It is safe to run on the deploy
+host, beside the live stack. `--keep` prints the project's name;
+`run-cloud-tests-fast.sh` finds a single kept stack itself, or takes
+`ALTHISTORY_TEST_PROJECT`. It then runs
 `vitest --run --config vitest.cloud.config.ts` inside the same toolchain image
 the production build uses. `vitest.cloud.config.ts` lists the suites and runs
 them one file at a time (`fileParallelism: false`) because they share one
@@ -411,9 +415,13 @@ database.
 
 As a second line of defence, the suites refuse to start against a database
 that holds nodes they did not create
-(`timeline/src/test/cloud-database-guard.ts`): an empty database is claimed with
-a marker node, a claimed one is reused, and anything else stops the run before
-any test touches it.
+(`timeline/src/test/cloud-database-guard.ts`). It checks every database the
+suites can reach, as they work it out (environment, then `timeline/.env.local`
+and `.env`, then their defaults), and stops the run if it cannot check one. An
+empty database is claimed with a marker node; each run records on the marker
+how many nodes it left, and a claimed database holding more than that has been
+written to by something else and is refused too. Anything else stops the run
+before any test touches it.
 
 ### Current status — green regression gate
 

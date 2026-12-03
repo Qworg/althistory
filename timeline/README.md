@@ -30,11 +30,11 @@ A sophisticated system for capturing, analyzing, and visualizing historical even
 ### Prerequisites
 
 #### For Local Development (Recommended for getting started)
-- Node.js 18+ and npm
+- Node.js 24+ and npm
 - Git
 
 #### For Cloud Deployment
-- Node.js 18+ and npm
+- Node.js 24+ and npm
 - Neo4j 4.4+ database instance (legacy global event/arc graph and graph copy)
 - Redis 6+ instance (query cache)
 - Git

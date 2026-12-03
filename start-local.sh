@@ -81,17 +81,28 @@ fi
 
 TAILSCALE_IP=""
 TAILSCALE_HOST=""
+# The MagicDNS names the UI answers to: the full name and its first label,
+# lowercased (browsers send the Host header lowercased).
+TAILSCALE_NAMES=""
 
 if [ "$ENABLE_TAILSCALE" = true ]; then
     if command -v tailscale >/dev/null 2>&1; then
         TAILSCALE_IP=$(tailscale ip -4 2>/dev/null | head -n 1 || true)
-        TAILSCALE_HOST=$(tailscale status --json 2>/dev/null | grep -m 1 '"HostName"' | sed -E 's/.*"HostName": "([^"]+)".*/\1/' || hostname)
+        TAILSCALE_NAMES=$(tailscale status --json 2>/dev/null | node -e '
+            let text = "";
+            process.stdin.on("data", (chunk) => (text += chunk));
+            process.stdin.on("end", () => {
+                try {
+                    const self = JSON.parse(text).Self || {};
+                    const full = String(self.DNSName || "").replace(/\.$/, "").toLowerCase();
+                    const names = [full, full.split(".")[0], String(self.HostName || "").toLowerCase()];
+                    process.stdout.write([...new Set(names.filter(Boolean))].join(","));
+                } catch {}
+            });' 2>/dev/null || true)
+        TAILSCALE_HOST=${TAILSCALE_NAMES%%,*}
     fi
     if [ -z "$TAILSCALE_IP" ] && [ -n "$CUSTOM_TAILSCALE_IP" ]; then
         TAILSCALE_IP="$CUSTOM_TAILSCALE_IP"
-    fi
-    if [ -z "$TAILSCALE_HOST" ]; then
-        TAILSCALE_HOST=$(hostname 2>/dev/null || echo "device")
     fi
 
     # Listen on the tailnet address and nowhere else. Falling back to 0.0.0.0
@@ -112,8 +123,13 @@ if [ "$ENABLE_TAILSCALE" = true ]; then
     export VITE_HOST="$TAILSCALE_IP"
     export HOST=127.0.0.1
     # Vite refuses a Host header it does not know (DNS-rebinding protection);
-    # this lets the MagicDNS name printed below through as well as the IP.
-    export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="$TAILSCALE_HOST"
+    # this lets the MagicDNS names through as well as the IP (vite.config.ts).
+    export ALTHISTORY_DEV_ALLOWED_HOSTS="$TAILSCALE_NAMES"
+
+    # Every tailnet request reaches the backend from Vite's proxy on the
+    # loopback. Trusting that proxy's X-Forwarded-For keeps per-client limits
+    # (such as the lockout after failed keys) per device, not one shared bucket.
+    export TRUST_PROXY=loopback
 
     # Vite inlines VITE_API_KEY into the JavaScript it serves, and the key in
     # frontend/.env.local is the admin key: every tailnet visitor would get an
@@ -127,6 +143,14 @@ if [ "$ENABLE_TAILSCALE" = true ]; then
     # as local mode's default leaves them. API_AUTH_REQUIRED=false in the
     # environment keeps them open.
     export API_AUTH_REQUIRED="${API_AUTH_REQUIRED:-true}"
+
+    # LOCAL_DEV_AUTH_BYPASS=true (e.g. in timeline/.env.local) would make every
+    # keyless request admin -- and the tailnet's requests all arrive keyless
+    # through the proxy. The environment beats .env.local, so it is off here.
+    if [ "${LOCAL_DEV_AUTH_BYPASS:-}" = "true" ] || grep -qs '^LOCAL_DEV_AUTH_BYPASS=true' "$SCRIPT_DIR/timeline/.env.local" "$SCRIPT_DIR/timeline/.env"; then
+        echo -e "${YELLOW}--tailscale: ignoring LOCAL_DEV_AUTH_BYPASS=true (it would make every tailnet request admin).${NC}"
+    fi
+    export LOCAL_DEV_AUTH_BYPASS=false
 fi
 
 echo -e "${BLUE}======================================${NC}"
@@ -204,7 +228,7 @@ echo ""
 
 # Start backend server
 echo -e "${BLUE}[Backend]${NC} Starting on port 3000..."
-(cd "$SCRIPT_DIR/timeline" && npm run dev 2>&1 | sed 's/^/[Backend] /') &
+(set -o pipefail; cd "$SCRIPT_DIR/timeline" && npm run dev 2>&1 | sed 's/^/[Backend] /') &
 BACKEND_PID=$!
 
 # Give backend a moment to start
@@ -212,7 +236,7 @@ sleep 2
 
 # Start frontend server
 echo -e "${BLUE}[Frontend]${NC} Starting on port 5173..."
-(cd "$SCRIPT_DIR/frontend" && npm run dev 2>&1 | sed 's/^/[Frontend] /') &
+(set -o pipefail; cd "$SCRIPT_DIR/frontend" && npm run dev 2>&1 | sed 's/^/[Frontend] /') &
 FRONTEND_PID=$!
 
 echo ""
@@ -252,5 +276,10 @@ fi
 echo -e "${YELLOW}Press CTRL-C to stop all services${NC}"
 echo ""
 
-# Wait for any child process to exit
-wait
+# Wait for both servers. If one stops, the script keeps serving the other, as
+# before; when both have stopped it exits with the status of the one that
+# failed (a bare `wait` would report success after two crashes).
+SERVERS_STATUS=0
+wait "$BACKEND_PID" || SERVERS_STATUS=$?
+wait "$FRONTEND_PID" || SERVERS_STATUS=$?
+exit "$SERVERS_STATUS"
