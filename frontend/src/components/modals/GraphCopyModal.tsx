@@ -315,6 +315,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <legend className="px-1 text-sm font-semibold text-ink">Time range</legend>
               <TimeRangeSelector
                 value={copyState.selectedTimeRange}
+                events={events}
                 onChange={setSelectedTimeRange}
                 disabled={isBusy}
                 showPresets={true}

@@ -96,16 +96,15 @@ describe('useUndoableEventDelete', () => {
     })
 
   it('stops at the first refusal, completes, and names every missing link by both ends and direction', async () => {
-    useGlobalStore.setState({
-      events: [
-        { ...event, id: 'e2', description: 'Lovelace publishes her notes' },
-        { ...event, id: 'e0', description: 'Bank of England opens' },
-      ],
-    })
+    // The graph's events, as the view's query holds them (#95: the store's copy is never filled).
+    const graphEvents = [
+      { ...event, id: 'e2', description: 'Lovelace publishes her notes' },
+      { ...event, id: 'e0', description: 'Bank of England opens' },
+    ]
     createLink.mockRejectedValue(busy())
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
-    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l3', 'e0', 'e1')]))
+    await act(() => result.current(event, [link('l1', 'e1', 'e2'), link('l3', 'e0', 'e1')], graphEvents))
     // One step: the entry is done even though the links were refused.
     await expect(record.mock.calls[0]![0].undo()).resolves.toBe(true)
     expect(createLink).toHaveBeenCalledTimes(1)

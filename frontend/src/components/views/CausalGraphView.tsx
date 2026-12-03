@@ -437,6 +437,7 @@ export function CausalGraphView() {
       {editModal?.type === 'relationship' && (
         <CausalRelationshipModal
           relationship={editModal.item as CausalRelationship}
+          eventPool={fetchedEvents}
           isOpen={true}
           onClose={handleEditModalClose}
           onSave={handleRelationshipSave}

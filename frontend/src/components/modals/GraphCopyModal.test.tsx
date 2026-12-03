@@ -294,6 +294,14 @@ describe('GraphCopyModal', () => {
     expect(screen.getByLabelText(/End Date/)).toBeInTheDocument()
   })
 
+  it('draws the time range presets from the graph\'s events (#95)', async () => {
+    const user = userEvent.setup()
+    render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
+    await user.click(screen.getByLabelText(/Time-range copy/))
+    expect(screen.getByText(`(${mockEvents.length} events total)`)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /all events/i })).toBeInTheDocument()
+  })
+
   it('should show filter configuration when filtered copy is selected', async () => {
     const user = userEvent.setup()
     

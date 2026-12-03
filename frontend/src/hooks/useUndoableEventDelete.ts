@@ -69,7 +69,12 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
   const addError = useGlobalStore((state) => state.addError)
 
   return useCallback(
-    async (event: Event, relationships: CausalRelationship[]): Promise<void> => {
+    async (
+      event: Event,
+      relationships: CausalRelationship[],
+      /** The graph's events (the caller's query data), to name a link's other end. */
+      graphEvents: readonly Event[] = []
+    ): Promise<void> => {
       const links = relationships.filter(
         (link) => link.cause_event_id === event.id || link.effect_event_id === event.id
       )
@@ -95,11 +100,12 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         linkCount ? ` and its ${linkCount} causal link${linkCount === 1 ? '' : 's'}` : ''
       }`
 
-      /** An event's name where it is in view, or its id. */
+      /** An event's name where the graph's events have it, or its id. */
       const nameOf = (id: string): string => {
         if (id === event.id) return `"${event.description}"`
-        const inView = useGlobalStore.getState().events.find((e) => e.id === id)
-        return inView ? `"${inView.description}"` : id
+        // Not the store's `events`: nothing fills it from the server (#95).
+        const known = graphEvents.find((e) => e.id === id)
+        return known ? `"${known.description}"` : id
       }
 
       const takeDown = (ids: string[]) => {
