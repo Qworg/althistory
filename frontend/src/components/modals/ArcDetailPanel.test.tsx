@@ -257,17 +257,30 @@ describe('ArcDetailPanel', () => {
         <ArcDetailPanel {...defaultProps} arc={arc} onSave={onSave} isOpen={true} />
       )
 
+      const description = screen.getByLabelText(/description/i)
+      await user.clear(description)
+      await user.type(description, 'A new description')
       const saveButton = screen.getByRole('button', { name: /save changes/i })
       await user.click(saveButton)
 
+      // Only the field that was changed: the others may have moved on since
+      // the panel opened, and sending them would undo that (#67).
       await waitFor(() => {
-        expect(onSave).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: 'Test Arc',
-            description: 'Test Description'
-          })
-        )
+        expect(onSave).toHaveBeenCalledWith({ description: 'A new description' })
       })
+    })
+
+    it('closes without saving when nothing was changed', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      renderWithProviders(
+        <ArcDetailPanel {...defaultProps} arc={createMockArc()} onSave={onSave} isOpen={true} />
+      )
+
+      await user.click(screen.getByRole('button', { name: /save changes/i }))
+
+      await waitFor(() => expect(defaultProps.onClose).toHaveBeenCalledOnce())
+      expect(onSave).not.toHaveBeenCalled()
     })
 
     it('shows loading state during save', async () => {
@@ -279,6 +292,7 @@ describe('ArcDetailPanel', () => {
         <ArcDetailPanel {...defaultProps} arc={arc} onSave={onSave} isOpen={true} />
       )
 
+      await user.type(screen.getByLabelText(/^name/i), ' renamed')
       const saveButton = screen.getByRole('button', { name: /save changes/i })
       await user.click(saveButton)
 
@@ -294,6 +308,7 @@ describe('ArcDetailPanel', () => {
         <ArcDetailPanel {...defaultProps} arc={arc} onSave={onSave} isOpen={true} />
       )
 
+      await user.type(screen.getByLabelText(/^name/i), ' renamed')
       const saveButton = screen.getByRole('button', { name: /save changes/i })
       await user.click(saveButton)
 

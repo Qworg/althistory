@@ -133,7 +133,7 @@ function renderView() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  return render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <TimelineView />
@@ -141,6 +141,10 @@ function renderView() {
       </BrowserRouter>
     </QueryClientProvider>
   )
+  const result = render(tree())
+  /** Renders again, as a refetch or a live update would, with what the hooks now return. */
+  const rerenderView = () => result.rerender(tree())
+  return { ...result, rerenderView }
 }
 
 function currentTimelineProps(): TimelineProps {
@@ -263,6 +267,133 @@ describe('TimelineView direct-manipulation handlers', () => {
       await screen.findByText(/Cannot shrink "Norman Conquest": 2 contained events/)
     ).toBeInTheDocument()
     expect(useGlobalStore.getState().errors[0]?.type).toBe('validation')
+  })
+
+  // #67: the inspector and its Edit button used the arc as it was when clicked,
+  // and the panel sent the whole form, so saving wrote the old name and bounds
+  // back over a rename or resize made since.
+  it('shows and edits the selected arc as it is now, and saves only what was changed', async () => {
+    const user = userEvent.setup()
+    const view = renderView()
+    act(() => currentTimelineProps().onArcSelect?.(normanArc))
+
+    // A rename and a resize made meanwhile (a drag, another writer) arrive.
+    const renamed: Arc = { ...normanArc, name: 'The Conquest', end_time: '1067-06-01T00:00:00.000Z' }
+    vi.mocked(useArcs).mockReturnValue(arcsResult({ data: [renamed, successionArc], isLoading: false, error: null }))
+    view.rerenderView()
+
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    expect(within(inspector).getByText('The Conquest')).toBeInTheDocument()
+    expect(within(inspector).getByText(formatHistoricalEnd(renamed.end_time))).toBeInTheDocument()
+
+    await user.click(within(inspector).getByRole('button', { name: 'Edit' }))
+    const panel = screen.getByRole('dialog', { name: 'Arc Details' })
+    expect(within(panel).getByLabelText(/^Name/)).toHaveValue('The Conquest')
+    const description = within(panel).getByLabelText(/^Description/)
+    await user.clear(description)
+    await user.type(description, 'William takes the crown')
+    await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(1))
+    expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { description: 'William takes the crown' } })
+  })
+
+  // #96: the panel judged containment by `metadata.arcId` and skipped the
+  // hierarchy, so it accepted resizes a drag refuses.
+  describe('the arc panel judges a new range as a drag does', () => {
+    async function editEnd(arc: Arc, end: string) {
+      const user = userEvent.setup()
+      act(() => currentTimelineProps().onArcSelect?.(arc))
+      const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+      await user.click(within(inspector).getByRole('button', { name: 'Edit' }))
+      const panel = screen.getByRole('dialog', { name: 'Arc Details' })
+      const endField = within(panel).getByLabelText(/^End Time/)
+      await user.clear(endField)
+      await user.type(endField, end)
+      await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
+      return panel
+    }
+
+    it('lists the events inside the arc by date, and refuses a range that drops one', async () => {
+      renderView()
+      // e1 and e2 carry no arcId: they are inside the Norman Conquest by date.
+      const panel = await editEnd(normanArc, '1066-11-01T00:00')
+
+      expect(within(panel).getByText('Contained Events (2)')).toBeInTheDocument()
+      expect(
+        await within(panel).findByText(/This range cannot be saved: 1 contained event would fall outside the new range/)
+      ).toBeInTheDocument()
+      expect(mocks.updateArc).not.toHaveBeenCalled()
+    })
+
+    it("refuses a range that would leave a child arc outside it", async () => {
+      const child: Arc = {
+        ...successionArc,
+        id: 'a3',
+        name: 'Contained Child',
+        start_time: '1066-10-01T00:00:00.000Z',
+        end_time: '1066-11-01T00:00:00.000Z',
+      }
+      vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [], isLoading: false, error: null }))
+      vi.mocked(useArcs).mockReturnValue(arcsResult({ data: [normanArc, child], isLoading: false, error: null }))
+      renderView()
+      const panel = await editEnd(normanArc, '1066-10-15T00:00')
+
+      expect(
+        await within(panel).findByText(/it would no longer contain child arc "Contained Child"/)
+      ).toBeInTheDocument()
+      expect(mocks.updateArc).not.toHaveBeenCalled()
+    })
+
+    // Review of #67: the panel judged against the arc as it was when opened.
+    describe('when the arc grew while the panel was open', () => {
+      const grown: Arc = { ...normanArc, end_time: '1068-01-01T00:00:00.000Z' }
+      const late: Event = { ...events[1]!, id: 'e9', timestamp: '1067-06-01T00:00:00.000Z' }
+
+      async function openThenGrow() {
+        const user = userEvent.setup()
+        const view = renderView()
+        act(() => currentTimelineProps().onArcSelect?.(normanArc))
+        await user.click(within(screen.getByRole('region', { name: 'Selection inspector' })).getByRole('button', { name: 'Edit' }))
+        // Another writer extends the arc and adds an event in the new part.
+        vi.mocked(useArcs).mockReturnValue(arcsResult({ data: [grown, successionArc], isLoading: false, error: null }))
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [...events, late], isLoading: false, error: null }))
+        view.rerenderView()
+        return { user, panel: screen.getByRole('dialog', { name: 'Arc Details' }) }
+      }
+
+      it('saves a rename', async () => {
+        const { user, panel } = await openThenGrow()
+        const name = within(panel).getByLabelText(/^Name/)
+        await user.clear(name)
+        await user.type(name, 'Renamed')
+        await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
+
+        await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { name: 'Renamed' } }))
+      })
+
+      it('judges a changed start against the end the arc has now', async () => {
+        const { user, panel } = await openThenGrow()
+        const start = within(panel).getByLabelText(/^Start Time/)
+        await user.clear(start)
+        await user.type(start, '1066-08-01T00:00')
+        await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
+
+        await waitFor(() =>
+          expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { start_time: '1066-08-01T00:00:00.000Z' } })
+        )
+      })
+    })
+
+    it('saves a range that keeps everything inside', async () => {
+      renderView()
+      await editEnd(normanArc, '1067-03-01T00:00')
+
+      await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(1))
+      const sent = mocks.updateArc.mock.calls[0]?.[0] as { id: string; data: Record<string, string> }
+      expect(sent.id).toBe('a1')
+      expect(Object.keys(sent.data)).toEqual(['end_time'])
+    })
   })
 
   // Expansion state lives in Timeline (it decides which descendants enter the
