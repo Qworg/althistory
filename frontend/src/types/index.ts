@@ -31,7 +31,13 @@ export interface Arc {
   start_time_ms?: string
   end_time_ms?: string
   level: number
+  /**
+   * The arc's parent. The server records it in `metadata.parentArcId`; the API
+   * client copies it here (`arcFromServer`), so the app reads one field.
+   */
   parent_arc_id: string | null
+  /** Free-form data the server keeps with the arc, its parent (`parentArcId`) among it. */
+  metadata?: Record<string, unknown>
   created_at: string
   updated_at: string
 }

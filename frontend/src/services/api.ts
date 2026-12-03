@@ -170,6 +170,23 @@ function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, str
     return scope?.graphId ? { headers: { 'X-Graph-Id': scope.graphId } } : {}
 }
 
+/**
+ * An arc as the app reads it, from the arc the server sends.
+ *
+ * The server keeps an arc's parent in `metadata.parentArcId` (`Arc.toJSON` has
+ * no parent field; the CLI, MCP and the arc routes all record it there), while
+ * the app reads `parent_arc_id`. Without this every nested arc was drawn at the
+ * top level against a real server, with no children, and the client-side
+ * checks that keep a child inside its parent never fired (#63). A
+ * `parent_arc_id` the server does send is kept.
+ */
+export function arcFromServer(arc: Arc): Arc {
+    const recorded = arc.metadata?.parentArcId
+    const fromMetadata = typeof recorded === 'string' && recorded.trim() !== '' ? recorded : null
+    const field = typeof arc.parent_arc_id === 'string' && arc.parent_arc_id !== '' ? arc.parent_arc_id : null
+    return { ...arc, parent_arc_id: field ?? fromMetadata }
+}
+
 /** Set when the server refused a key this browser sent; cleared by `storeApiKey`. */
 let keyWasRejected = false
 
@@ -438,7 +455,7 @@ class APIClient {
                     config.headers = { 'X-Graph-Id': options.graphId }
                 }
                 const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs', config)
-                return response.data.data
+                return response.data.data.map(arcFromServer)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -447,7 +464,7 @@ class APIClient {
         getById: async (id: string, options?: GraphScope): Promise<Arc> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.get(`/arcs/${id}`, scopedTo(options))
-                return response.data.data
+                return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -456,7 +473,7 @@ class APIClient {
         create: async (data: CreateArcRequest): Promise<Arc> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.post('/arcs', data)
-                return response.data.data
+                return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -465,7 +482,7 @@ class APIClient {
         update: async (id: string, data: UpdateArcRequest): Promise<Arc> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.put(`/arcs/${id}`, data)
-                return response.data.data
+                return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -482,7 +499,7 @@ class APIClient {
         getHierarchy: async (options?: GraphScope): Promise<Arc[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy', scopedTo(options))
-                return response.data.data
+                return response.data.data.map(arcFromServer)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

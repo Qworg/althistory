@@ -1,6 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios'
 import { type WorldCalendarSet, formatInWorld } from '@althistory/calendar'
+import { arcFromServer } from '@/services/api'
+import type { Arc } from '@/types'
+
+/**
+ * Arcs as the app reads them: through the API client's reader, from the shape
+ * the demo (like the server) sends, with the parent in `metadata.parentArcId`.
+ */
+const asRead = <T,>(arcs: unknown): T => (Array.isArray(arcs) ? arcs.map((arc) => arcFromServer(arc as Arc)) : arcFromServer(arcs as Arc)) as T
 
 /** A request as the API client's axios instance would hand it to the adapter. */
 function request(method: string, url: string, data?: unknown, headers: Record<string, string> = {}): InternalAxiosRequestConfig {
@@ -163,7 +171,7 @@ describe('demo server', () => {
 
   it('follows the hierarchy on the path ArcDetailPanel uses: a parent named without a level, a cycle, a misfit, a delete', async () => {
     const { respond } = await load()
-    const arcsNow = async () => (await respond(request('get', '/arcs'))).data.data as Array<{ id: string; level: number; parent_arc_id?: string | null }>
+    const arcsNow = async () => asRead<Array<{ id: string; level: number; parent_arc_id?: string | null }>>((await respond(request('get', '/arcs'))).data.data)
     const make = async (body: Record<string, unknown>) => (await respond(request('post', '/arcs', { start_time: '1800-01-01T00:00:00Z', end_time: '1900-01-01T00:00:00Z', ...body }))).data.data as { id: string; level: number }
     const a = await make({ name: 'A' })
     const b = await make({ name: 'B', parent_arc_id: a.id })
@@ -206,9 +214,9 @@ describe('demo server', () => {
 
     it('lets a visitor edit every arc the recording seeded: a rename, a resize, a panel save, a drag', async () => {
       const { respond } = await load()
-      const seeded = (await respond(request('get', '/arcs'))).data.data as Array<{ id: string; level: number; parent_arc_id?: string | null; start_time: string; end_time: string; name: string }>
+      const seeded = asRead<Array<{ id: string; level: number; parent_arc_id?: string | null; start_time: string; end_time: string; name: string }>>((await respond(request('get', '/arcs'))).data.data)
       type Shown = { id: string; level: number; parent_arc_id: string | null; start_time: string; end_time: string; name: string }
-      const shown = async (id: string) => (await respond(request('get', `/arcs/${id}`))).data.data as Shown
+      const shown = async (id: string) => asRead<Shown>((await respond(request('get', `/arcs/${id}`))).data.data)
       // The recording holds a valid hierarchy: roots at level 0, and each child one level under a seeded parent.
       expect(seeded.length).toBeGreaterThan(0)
       const byId = new Map(seeded.map((arc) => [arc.id, arc]))
@@ -237,8 +245,9 @@ describe('demo server', () => {
 
     it('judges a new arc and an edit as the server does', async () => {
       const { respond } = await load()
-      const make = async (body: Record<string, unknown>) => (await respond(request('post', '/arcs', { start_time: '1800-01-01T00:00:00Z', end_time: '1900-01-01T00:00:00Z', ...body }))).data.data as { id: string; level: number; parent_arc_id: string | null; metadata?: Record<string, unknown> }
-      const get = async (id: string) => (await respond(request('get', `/arcs/${id}`))).data.data as { level: number; parent_arc_id: string | null; metadata?: Record<string, unknown> }
+      const make = async (body: Record<string, unknown>) => asRead<{ id: string; level: number; parent_arc_id: string | null; metadata?: Record<string, unknown> }>((await respond(request('post', '/arcs', { start_time: '1800-01-01T00:00:00Z', end_time: '1900-01-01T00:00:00Z', ...body }))).data.data)
+      const sent = async (id: string) => (await respond(request('get', `/arcs/${id}`))).data.data as Record<string, unknown> & { metadata?: Record<string, unknown> }
+      const get = async (id: string) => asRead<{ level: number; parent_arc_id: string | null; metadata?: Record<string, unknown> }>(await sent(id))
 
       // A root above level 0, a child outside its parent's span, an unknown parent: refused when made.
       await refused(respond(request('post', '/arcs', { name: 'Root3', start_time: '1800-01-01T00:00:00Z', end_time: '1900-01-01T00:00:00Z', level: 3 })))
@@ -249,7 +258,9 @@ describe('demo server', () => {
       // A parent named only in metadata is shown as the arc's parent, and judged the same way.
       const child = await make({ name: 'Child', metadata: { parentArcId: parent.id } })
       expect(await get(child.id)).toMatchObject({ level: 1, parent_arc_id: parent.id })
-      expect((await get(child.id)).metadata?.parentArcId).toBeUndefined()
+      // Sent as the server sends it (#63): in the metadata, with no parent field.
+      expect((await sent(child.id)).metadata?.parentArcId).toBe(parent.id)
+      expect(await sent(child.id)).not.toHaveProperty('parent_arc_id')
       await refused(respond(request('put', `/arcs/${child.id}`, { metadata: { parentArcId: 'nowhere' } })))
       await refused(respond(request('put', `/arcs/${parent.id}`, { parent_arc_id: parent.id })))
       // A root edited to a level above 0 is refused too.
@@ -260,6 +271,9 @@ describe('demo server', () => {
       expect(await get(child.id)).toMatchObject({ level: 0, parent_arc_id: null })
       await respond(request('put', `/arcs/${child.id}`, { parent_arc_id: parent.id }))
       expect(await get(child.id)).toMatchObject({ level: 1, parent_arc_id: parent.id })
+      // A parent named by the field is recorded where the server records it.
+      expect(await sent(child.id)).not.toHaveProperty('parent_arc_id')
+      expect((await sent(child.id)).metadata?.parentArcId).toBe(parent.id)
       await respond(request('put', `/arcs/${child.id}`, { parent_arc_id: null }))
       const cleared = await get(child.id)
       expect(cleared).toMatchObject({ level: 0, parent_arc_id: null })
@@ -287,7 +301,7 @@ describe('demo server', () => {
       saved.graphs[saved.active]!.arcs = arcs
       sessionStorage.setItem('althistory-demo', JSON.stringify(saved))
       const { respond } = await load()
-      const shown = (await respond(request('get', '/arcs'))).data.data as Array<{ id: string; level: number; parent_arc_id: string | null }>
+      const shown = asRead<Array<{ id: string; level: number; parent_arc_id: string | null }>>((await respond(request('get', '/arcs'))).data.data)
       return { respond, shown: Object.fromEntries(shown.map((a) => [a.id, [a.level, a.parent_arc_id]])) as Record<string, [number, string | null]> }
     }
 
