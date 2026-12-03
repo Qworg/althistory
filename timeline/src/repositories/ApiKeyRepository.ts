@@ -94,7 +94,8 @@ export class ApiKeyRepository {
    * Stored records that could not be loaded as keys -- that would not have
    * loaded before #76 either ({@link ApiKey.fromStorage}). They are inert: no
    * lookup sees them (validation, listing, the admin-key check, the prefix
-   * index, usage, rate limits); they are only written back as they were, so
+   * index, usage, rate limits); they are only written back, value for value
+   * (the file is re-serialised: an integer past 2^53 is not kept exactly), so
    * reading the file never deletes a record from it, and deleted by id.
    */
   private unloadableRecords: unknown[] = [];
@@ -462,9 +463,11 @@ export class ApiKeyRepository {
    * one thing that can be done with one besides editing the file.
    */
   private async deleteUnloadable(id: string): Promise<boolean> {
-    const index = this.unloadableRecords.findIndex(
-      (record) => typeof record === 'object' && record !== null && (record as { id?: unknown }).id === id
-    );
+    // Compared as text: the id in the path is text, a stored one may not be.
+    const index = this.unloadableRecords.findIndex((record) => {
+      const stored = typeof record === 'object' && record !== null ? (record as { id?: unknown }).id : undefined;
+      return stored !== undefined && stored !== null && String(stored) === id;
+    });
     if (index === -1) return false;
     this.unloadableRecords.splice(index, 1);
     await this.persistKeys();
@@ -656,16 +659,20 @@ export class ApiKeyRepository {
       const content = await fs.promises.readFile(this.keysFilePath, 'utf8');
       const data = JSON.parse(content) as IApiKey[];
 
-      for (const keyData of data) {
+      for (const [position, keyData] of data.entries()) {
         try {
           const apiKey = ApiKey.fromStorage(keyData);
           this.keys.set(apiKey.id, apiKey);
           this.indexPrefix(apiKey);
         } catch (err) {
-          const id = typeof keyData === 'object' && keyData !== null ? String((keyData as { id?: unknown }).id) : '?';
+          const storedId = typeof keyData === 'object' && keyData !== null ? (keyData as { id?: unknown }).id : undefined;
+          const hasId = storedId !== undefined && storedId !== null && String(storedId).length > 0;
           console.error(
-            `API key ${id} could not be loaded (${(err as Error).message}); it is kept in the file unused. ` +
-              `Delete it with DELETE /api/keys/${id}, or correct the file.`
+            hasId
+              ? `API key ${String(storedId)} could not be loaded (${(err as Error).message}); it is kept in the file ` +
+                  `unused. Delete it with DELETE /api/keys/${encodeURIComponent(String(storedId))}, or correct the file.`
+              : `The record at position ${position} of ${this.keysFilePath} could not be loaded ` +
+                  `(${(err as Error).message}) and has no id; it is kept in the file unused. Remove or correct it by hand.`
           );
           this.unloadableRecords.push(keyData);
         }

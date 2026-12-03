@@ -440,7 +440,7 @@ export class ApiKey implements IApiKey {
    * keys being created, and a stored record is not refused for what it was
    * allowed to hold. A record that would not have loaded before either -- no
    * key hash or prefix, or one of {@link storedKeyErrors} -- is refused here,
-   * and the repository keeps it in the file untouched and out of every lookup.
+   * and the repository keeps it in the file (value for value) and out of every lookup.
    */
   static fromStorage(data: IApiKey): ApiKey {
     const { fields, extras, errors } = readStoredKey(data);

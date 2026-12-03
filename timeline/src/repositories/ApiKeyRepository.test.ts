@@ -737,7 +737,7 @@ describe('ApiKeyRepository', () => {
     ];
 
     it.each(UNLOADABLE)(
-      'starts with a stored key whose %s, which never authenticates, never counts as admin, and is written back unchanged',
+      'starts with a stored key whose %s, which never authenticates, never counts as admin, and is written back value for value',
       async (_label, fields) => {
         const { record, raw } = await storedKey();
         const broken: Record<string, unknown> = { ...record, permissions: ['admin'], ...fields };
@@ -787,6 +787,32 @@ describe('ApiKeyRepository', () => {
       }
       errorSpy.mockRestore();
       logSpy.mockRestore();
+    });
+
+    it('deletes a record that could not load by an id stored as a number, and names one with no id by its position', async () => {
+      const { record } = await storedKey();
+      const numbered = { ...record, id: 42, permissions: null };
+      const nameless = { ...record, id: undefined, keyPrefix: 'ak_NOIDREC1', permissions: null };
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      await fs.promises.writeFile(keysFile, JSON.stringify([numbered, nameless]));
+      const errors: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((message: unknown) => {
+        errors.push(String(message));
+      });
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const reloaded = new ApiKeyRepository(config);
+      await reloaded.initialize();
+
+      expect(errors.some((message) => message.includes('DELETE /api/keys/42'))).toBe(true);
+      expect(errors.some((message) => /position 1 .*has no id.*by hand/.test(message))).toBe(true);
+      expect(errors.some((message) => message.includes('/api/keys/undefined'))).toBe(false);
+
+      expect(await reloaded.delete('42')).toBe(true);
+      expect(await reloaded.delete('undefined')).toBe(false);
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      expect(after.map((key) => key.id)).not.toContain(42);
+      expect(after.some((key) => key.keyPrefix === 'ak_NOIDREC1')).toBe(true);
+      vi.restoreAllMocks();
     });
 
     it('fails closed on a permission list that is not a list', () => {

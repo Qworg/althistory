@@ -136,8 +136,10 @@ used to limit nothing, takes the default. A string `allowedGraphs` is that one
 graph, where it used to match graph ids by substring. A key that would not have
 loaded then -- no name, permissions that are not a list of real ones, an empty
 `allowedGraphs` list -- still does not: it is not listed, authenticates nothing
-and counts for nothing, and is kept in the file unchanged. The server logs its
-id and why at start; `DELETE /api/keys/:id` removes it. Fields and limits this
+and counts for nothing, and is kept in the file value for value (the file is
+rewritten as JSON, so an integer beyond 2^53 does not survive exactly). The
+server logs its id and why at start; `DELETE /api/keys/:id` removes it. One with
+no id is logged by its position in the file, to be removed by hand. Fields and limits this
 version does not know (a newer version's) are kept in the file, until an update
 sets `rateLimit`.
 
