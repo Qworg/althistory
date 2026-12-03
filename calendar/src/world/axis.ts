@@ -4,9 +4,9 @@
  * world's notation (Req 15).
  */
 
-import { type AxisTime, MAX_AXIS_MS, MIN_AXIS_MS, inAxisRange } from '../time'
+import { type AxisTime, MAX_AXIS_MS, MIN_AXIS_MS, inAxisRange, isoOfAxisTime } from '../time'
 import type { WorldCalendarSet } from './definition'
-import { type CompiledCalendar, calendarIn, dateAt, joinPosition, positionOf, splitPosition } from './engine'
+import { type CompiledCalendar, type WorldDate, calendarIn, dateAt, joinPosition, positionOf, splitPosition } from './engine'
 import { formatWorldFields, formatWorldTime, parseWorldDate, parseWorldText, type WorldPrecision, worldPeriod } from './notation'
 
 export interface WorldTick {
@@ -15,9 +15,16 @@ export interface WorldTick {
   label: string
 }
 
-/** The unit an axis is ticked in. */
-export type TickUnit = 'year' | 'month' | 'day' | 'hour' | 'minute'
+/**
+ * The unit an axis is ticked in. A second is the calendar's own (a day's
+ * length over its seconds); a millisecond is the axis's, counted from the
+ * start of the calendar's second it falls in.
+ */
+export type TickUnit = 'year' | 'month' | 'day' | 'hour' | 'minute' | 'second' | 'millisecond'
 type Unit = TickUnit
+
+/** The units from coarsest to finest. */
+const UNITS: readonly Unit[] = ['year', 'month', 'day', 'hour', 'minute', 'second', 'millisecond']
 
 /**
  * Labels for ticks of one unit, one per tick, each different. {@link worldTicks}
@@ -31,6 +38,8 @@ const BASE_STEPS: Record<Exclude<Unit, 'year'>, number[]> = {
   day: [1, 2, 5, 10],
   hour: [1, 2, 3, 6, 12],
   minute: [1, 5, 10, 15, 30],
+  second: [1, 5, 10, 15, 30],
+  millisecond: [1, 2, 5, 10, 20, 50, 100, 200, 500],
 }
 
 /**
@@ -45,7 +54,11 @@ function stepsOf(calendar: CompiledCalendar, unit: Exclude<Unit, 'year'>): numbe
         ? Math.max(...calendar.definition.parts.map((part) => part.days)) + 2
         : unit === 'hour'
           ? calendar.time.hoursPerDay
-          : calendar.time.minutesPerHour
+          : unit === 'minute'
+            ? calendar.time.minutesPerHour
+            : unit === 'second'
+              ? calendar.time.secondsPerMinute
+              : Math.ceil(secondMs(calendar))
   const steps = [...BASE_STEPS[unit]]
   // Only a unit divided far more finely than Earth's (a thousand hours) needs
   // more: 24 hours stepped by 20, or 12 months by 10, would tick unevenly.
@@ -70,7 +83,33 @@ function unitMs(calendar: CompiledCalendar, unit: Unit): number {
   if (unit === 'month') return (yearDays / calendar.definition.parts.length) * calendar.dayMs
   if (unit === 'day') return calendar.dayMs
   if (unit === 'hour') return calendar.dayMs / calendar.time.hoursPerDay
-  return calendar.dayMs / (calendar.time.hoursPerDay * calendar.time.minutesPerHour)
+  if (unit === 'minute') return calendar.dayMs / (calendar.time.hoursPerDay * calendar.time.minutesPerHour)
+  if (unit === 'second') return secondMs(calendar)
+  return 1
+}
+
+/** The length of the calendar's second, in milliseconds (a mean: a second starts on a whole millisecond). */
+function secondMs(calendar: CompiledCalendar): number {
+  return calendar.dayMs / calendar.secondsPerDay
+}
+
+/** Milliseconds into its day at which the calendar's second `index` (counted from the day's start) begins, as positionOf puts it. */
+function secondStart(calendar: CompiledCalendar, index: number): number {
+  // A day is at most 1e9 ms and a second index at most 1e6 per day, so the product is exact.
+  return Math.ceil((index * calendar.dayMs) / calendar.secondsPerDay)
+}
+
+/** The calendar's second (counted from the day's start) that a millisecond into the day falls in. */
+function secondIndexAt(calendar: CompiledCalendar, msInDay: number): number {
+  return Math.floor((msInDay * calendar.secondsPerDay) / calendar.dayMs)
+}
+
+/** How many of the calendar's seconds a sub-day unit is, and how many of it its parent unit (day, hour, minute) holds. */
+function subDayUnit(calendar: CompiledCalendar, unit: 'hour' | 'minute' | 'second'): { seconds: number; perParent: number } {
+  const { hoursPerDay, minutesPerHour, secondsPerMinute } = calendar.time
+  if (unit === 'hour') return { seconds: minutesPerHour * secondsPerMinute, perParent: hoursPerDay }
+  if (unit === 'minute') return { seconds: secondsPerMinute, perParent: minutesPerHour }
+  return { seconds: 1, perParent: secondsPerMinute }
 }
 
 /**
@@ -138,22 +177,44 @@ function ticksOf(calendar: CompiledCalendar, unit: Unit, step: number, lo: AxisT
       }
     }
   } else {
-    const firstDay = splitPosition(calendar, lo).axisDay
-    const lastDay = splitPosition(calendar, hi).axisDay
-    for (let axisDay = firstDay; axisDay <= lastDay; axisDay++) {
-      const date = dateAt(calendar, joinPosition(calendar, axisDay))
+    const from = splitPosition(calendar, lo)
+    const to = splitPosition(calendar, hi)
+    for (let axisDay = from.axisDay; axisDay <= to.axisDay; axisDay++) {
       if (unit === 'day') {
+        const date = dateAt(calendar, joinPosition(calendar, axisDay))
         if ((date.day - 1) % step === 0 && !push(joinPosition(calendar, axisDay))) return null
         continue
       }
-      const { hoursPerDay, minutesPerHour } = calendar.time
-      // Only the hours the domain reaches (a day can have a thousand).
-      const fromHour = axisDay === firstDay ? first.hour - (first.hour % (unit === 'hour' ? step : 1)) : 0
-      const toHour = axisDay === lastDay ? last.hour : hoursPerDay - 1
-      for (let hour = fromHour; hour <= toHour; hour += unit === 'hour' ? step : 1) {
-        for (let minute = 0; minute < (unit === 'hour' ? 1 : minutesPerHour); minute += unit === 'minute' ? step : minutesPerHour) {
-          if (!push(positionOf(calendar, { ...date, hour, minute, second: 0 }))) return null
+      // Only the part of the day the domain reaches (a day can have a million seconds).
+      const firstSecond = axisDay === from.axisDay ? secondIndexAt(calendar, from.msInDay) : 0
+      const lastSecond = axisDay === to.axisDay ? secondIndexAt(calendar, to.msInDay) : calendar.secondsPerDay - 1
+      if (unit === 'millisecond') {
+        // In each of the calendar's seconds, the milliseconds from its start that are multiples of the step.
+        // Only those the domain reaches: a second can last far longer than the domain.
+        const fromMs = axisDay === from.axisDay ? from.msInDay : 0
+        const toMs = axisDay === to.axisDay ? to.msInDay : calendar.dayMs - 1
+        for (let second = firstSecond; second <= lastSecond; second++) {
+          const start = secondStart(calendar, second)
+          const length = secondStart(calendar, second + 1) - start
+          const end = Math.min(start + length - 1, toMs)
+          for (let ms = Math.max(0, Math.ceil((fromMs - start) / step) * step); start + ms <= end; ms += step) {
+            // Not one closer than a step to the next second's start, where it would crowd that tick
+            // (in a 1,250 ms second stepped by 500: 0 and 500, not 1,000).
+            if (ms > 0 && ms + step > length) break
+            if (!push(joinPosition(calendar, axisDay, start + ms))) return null
+          }
         }
+        continue
+      }
+      // An hour, minute or second whose count in its day, hour or minute is a multiple of the step.
+      const { seconds, perParent } = subDayUnit(calendar, unit as 'hour' | 'minute' | 'second')
+      const lastUnit = Math.floor(lastSecond / seconds)
+      for (let index = Math.floor(firstSecond / seconds); index <= lastUnit; ) {
+        const inParent = index % perParent
+        if (inParent % step === 0 && !push(joinPosition(calendar, axisDay, secondStart(calendar, index * seconds)))) return null
+        // The next multiple of the step in this parent, or the next parent's first.
+        const next = Math.floor(inParent / step) * step + step
+        index += next < perParent ? next - inParent : perParent - inParent
       }
     }
   }
@@ -172,15 +233,18 @@ export function worldTicks(
   maxTicks: number,
   label: TickLabeller = (unit, ticks) => labelled(calendar, unit, ticks)
 ): WorldTick[] {
-  const ends = domain.map((end) => (typeof end === 'bigint' ? end : Number.isFinite(end) ? BigInt(Math.trunc(end)) : null))
-  if (ends[0] === null || ends[1] === null || ends[0] === undefined || ends[1] === undefined) return []
-  const [a, b] = [ends[0], ends[1]]
+  const [first, last] = domain
+  if (first === undefined || last === undefined) return []
+  if ((typeof first === 'number' && !Number.isFinite(first)) || (typeof last === 'number' && !Number.isFinite(last))) return []
+  const [low, high] = (typeof first === 'bigint' && typeof last === 'bigint' ? first > last : Number(first) > Number(last)) ? [last, first] : [first, last]
+  // The whole milliseconds inside the domain: a fractional end is rounded towards the domain, never out of it.
+  const whole = (end: AxisTime | number, round: (value: number) => number) => (typeof end === 'bigint' ? end : BigInt(round(end)))
   const clamp = (value: AxisTime) => (value < MIN_AXIS_MS ? MIN_AXIS_MS : value > MAX_AXIS_MS ? MAX_AXIS_MS : value)
-  const lo = clamp(a < b ? a : b)
-  const hi = clamp(a < b ? b : a)
+  const lo = clamp(whole(low, Math.ceil))
+  const hi = clamp(whole(high, Math.floor))
   if (!(hi > lo) || maxTicks < 1) return []
   const span = Number(hi - lo)
-  const units: Unit[] = ['year', 'month', 'day', 'hour', 'minute']
+  const units = UNITS
   let best: { unit: Unit; ticks: AxisTime[] } | null = null
   // Coarse to fine: once a unit's coarsest step has too many ticks, every finer one does.
   search: for (const unit of units) {
@@ -226,16 +290,54 @@ function labelled(calendar: CompiledCalendar, unit: Unit, ticks: AxisTime[]): st
   const dates = ticks.map((position) => dateAt(calendar, position))
   const precision: WorldPrecision = unit === 'year' ? 'year' : unit === 'month' ? 'month' : 'day'
   let labels = dates.map((date) => formatWorldFields(calendar, date, precision))
-  if (unit === 'hour' || unit === 'minute') {
-    // As a d3 axis reads: a day's first moment by its date, the rest by their time.
-    labels = dates.map((date, index) =>
-      date.hour === 0 && date.minute === 0 ? labels[index]! : formatWorldTime(calendar, date)
-    )
+  // A time to the unit: the notation's for hours and minutes; with the
+  // seconds for seconds; and for milliseconds, those into the second after
+  // it: as a decimal fraction where a second is 1,000 ms ("14:30:05.250").
+  // Where it is not, ".250" of a 1,250 ms second would read as a quarter of
+  // it, so the milliseconds are said: the second's start by its time
+  // ("14:30:05"), the ticks after it in the same second by the milliseconds
+  // alone ("+250ms", short enough for the room a tick has), and a first tick
+  // that falls inside its second by both ("14:30:05+250ms").
+  const earthSecond = secondMs(calendar) === 1000
+  const secondOf = (position: AxisTime) => {
+    const { axisDay, msInDay } = splitPosition(calendar, position)
+    const index = secondIndexAt(calendar, msInDay)
+    return { key: `${axisDay}:${index}`, intoSecond: msInDay - secondStart(calendar, index) }
   }
-  if (new Set(labels).size !== labels.length) {
-    labels = dates.map((date) => `${formatWorldFields(calendar, date, 'day')}, ${formatWorldTime(calendar, date)}`)
+  const timeOf = (date: WorldDate, position: AxisTime, previous?: AxisTime) => {
+    if (unit !== 'second' && unit !== 'millisecond') return formatWorldTime(calendar, date)
+    const time = formatWorldTime(calendar, date, true)
+    if (unit === 'second') return time
+    const { key, intoSecond } = secondOf(position)
+    if (earthSecond) return `${time}.${String(intoSecond).padStart(3, '0')}`
+    if (intoSecond === 0) return time
+    return previous !== undefined && secondOf(previous).key === key ? `+${intoSecond}ms` : `${time}+${intoSecond}ms`
+  }
+  if (unit !== 'year' && unit !== 'month' && unit !== 'day') {
+    // As a d3 axis reads: a day's first moment by its date, the rest by their time.
+    labels = dates.map((date, index) => (splitPosition(calendar, ticks[index]!).msInDay === 0 ? labels[index]! : timeOf(date, ticks[index]!, ticks[index - 1])))
+  }
+  if (!worldLabelsDistinct(labels)) {
+    labels = dates.map((date, index) => `${formatWorldFields(calendar, date, 'day')}, ${timeOf(date, ticks[index]!)}`)
   }
   return labels
+}
+
+/**
+ * Whether world tick labels tell their ticks apart: every label differs,
+ * except that a time into a second ("+250ms") belongs to the labelled tick
+ * before it, and may repeat in another second.
+ */
+export function worldLabelsDistinct(labels: readonly string[]): boolean {
+  const seen = new Set<string>()
+  let owner = ''
+  for (const label of labels) {
+    if (!label.startsWith('+')) owner = label
+    const key = label.startsWith('+') ? `${owner} ${label}` : label
+    if (seen.has(key)) return false
+    seen.add(key)
+  }
+  return true
 }
 
 /**
@@ -266,8 +368,12 @@ export function worldBound(
  * A position as a filter bound in the calendar shown, the inverse of
  * {@link worldBound}: a start on the first moment of a year reads as the
  * year, of a month as the month, and anything else as its day; an end on the
- * last moment of a year or month likewise. '' for a position that is not a
- * finite number.
+ * last moment of a year or month likewise. A period the axis holds only part
+ * of (the first or last day, month or year of the axis) names no bound, so
+ * there the next finer one that it holds whole is written, and on the axis's
+ * first and last days, which it holds only in part, the instant itself in ISO
+ * 8601, which {@link readDateBound} reads back as itself. '' for a position
+ * that is not a finite number.
  */
 export function formatWorldBound(set: WorldCalendarSet, position: AxisTime | number, edge: 'start' | 'end'): string {
   if (typeof position === 'number' && !Number.isFinite(position)) return ''
@@ -280,11 +386,13 @@ export function formatWorldBound(set: WorldCalendarSet, position: AxisTime | num
   const next = dateAt(calendar, boundary > MAX_AXIS_MS ? MAX_AXIS_MS : boundary)
   const startsAt = (fields: { year: number; part: number }) =>
     positionOf(calendar, { year: fields.year, part: fields.part, day: 1, hour: 0, minute: 0, second: 0 }) === boundary
+  // A bound names a period the axis holds whole (worldBound refuses any other).
+  const whole = (precision: WorldPrecision) => worldPeriod(calendar, date, precision) !== null
   if (boundary <= MAX_AXIS_MS) {
-    if (startsAt({ year: next.year, part: 0 })) return formatWorldFields(calendar, date, 'year')
-    if (startsAt(next)) return formatWorldFields(calendar, date, 'month')
+    if (startsAt({ year: next.year, part: 0 }) && whole('year')) return formatWorldFields(calendar, date, 'year')
+    if (startsAt(next) && whole('month')) return formatWorldFields(calendar, date, 'month')
   }
-  return formatWorldFields(calendar, date, 'day')
+  return whole('day') ? formatWorldFields(calendar, date, 'day') : isoOfAxisTime(at)
 }
 
 /**
