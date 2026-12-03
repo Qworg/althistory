@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { renderWithProviders } from '../../test/utils'
 import { MainLayout } from './MainLayout'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -386,5 +386,106 @@ describe('MainLayout', () => {
       expect(document.documentElement).not.toHaveClass('dark')
       scheme.restore()
     })
+  })
+
+  // #68: the only boundary wrapped the whole layout, so a view that threw took
+  // the header, the graph switcher, the navigation and Feedback with it.
+  describe('a view that throws', () => {
+    const consoleError = vi.spyOn(console, 'error')
+
+    beforeEach(() => {
+      consoleError.mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      consoleError.mockReset()
+      useGlobalStore.setState({ viewMode: 'timeline' })
+    })
+
+    function BrokenOnTimeline() {
+      const { pathname } = useLocation()
+      if (pathname === '/timeline') throw new Error('the timeline broke')
+      return <div>Another view</div>
+    }
+
+    it('is caught inside the shell, which stays usable to navigate away', async () => {
+      const user = userEvent.setup()
+      useGlobalStore.setState(state => ({
+        viewMode: 'timeline',
+        userPreferences: { ...state.userPreferences, layoutMode: 'sidebar' },
+      }))
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+      })
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/timeline']}>
+            <MainLayout>
+              <BrokenOnTimeline />
+            </MainLayout>
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+
+      const alert = within(screen.getByRole('main')).getByRole('alert')
+      expect(within(alert).getByRole('heading', { name: 'This view could not be shown' })).toBeInTheDocument()
+      expect(within(alert).getByText('the timeline broke')).toBeInTheDocument()
+      // The shell is still there around it.
+      expect(screen.getByRole('banner')).toBeInTheDocument()
+      const sidebar = screen.getByLabelText('Sidebar navigation')
+
+      // Another view starts the boundary afresh.
+      await user.click(within(sidebar).getByRole('link', { name: /Causal Graph/ }))
+      expect(await screen.findByText('Another view')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('starts afresh when another graph is opened', async () => {
+      let broken = true
+      function BrokenOnFirstGraph() {
+        if (broken) throw new Error('this graph breaks the view')
+        return <div>The other graph</div>
+      }
+      renderWithRouter(
+        <MainLayout>
+          <BrokenOnFirstGraph />
+        </MainLayout>
+      )
+      expect(within(screen.getByRole('main')).getByRole('alert')).toBeInTheDocument()
+
+      broken = false
+      act(() => {
+        window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: 'another-graph' } }))
+      })
+      expect(await screen.findByText('The other graph')).toBeInTheDocument()
+      localStorage.removeItem('active_graph_id')
+    })
+  })
+
+  // #98: a document-level touchmove handler cancelled every horizontal swipe on
+  // a phone, so nothing that scrolls sideways (tables, chain controls) could.
+  it('leaves a horizontal swipe on a phone to the browser', () => {
+    mockInnerWidth(390)
+    renderWithRouter(
+      <MainLayout>
+        <div style={{ overflowX: 'auto' }}>
+          <div>A wide table</div>
+        </div>
+      </MainLayout>
+    )
+    const target = screen.getByText('A wide table')
+    const touch = (type: string, x: number, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'touches', { value: [{ clientX: x, clientY: y }] })
+      target.dispatchEvent(event)
+      return event
+    }
+
+    touch('touchstart', 200, 300)
+    const move = touch('touchmove', 120, 302)
+    touch('touchend', 120, 302)
+
+    expect(move.defaultPrevented).toBe(false)
+    mockInnerWidth(1200)
   })
 })
