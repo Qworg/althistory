@@ -96,10 +96,29 @@ full list. The values that matter most:
 
 - `NEO4J_PASSWORD` — required; compose refuses to start without it.
 - `REDIS_PASSWORD` — optional; blank means no auth (private networks only).
-- `WEB_PORT` — host port for the SPA.
-- `CADDY_SITE_ADDRESS` — `:80` for plain HTTP, or a hostname to have Caddy
-  provision TLS automatically. Point it at a Tailscale name (e.g.
-  `althistory.example.ts.net`) to expose the stack over a tailnet with TLS.
+- `WEB_PORT`, `WEB_TLS_PORT` — host ports for Caddy's 80 and 443.
+- `CADDY_SITE_ADDRESS` — one of two settings:
+  - **`:80`** (the default): plain HTTP on `WEB_PORT`. This is also the setting
+    when TLS terminates in front of the stack (a cloud load balancer,
+    `tailscale serve`, another proxy): point the upstream at
+    `http://<host>:WEB_PORT`. Do not use `:443` for that — Caddy would listen
+    on 443 alone and expect to do TLS itself.
+  - **A hostname** (e.g. `althistory.example.com`): Caddy obtains and renews a
+    certificate itself, listening on 80 (redirects and the ACME challenge) and
+    443. Set `WEB_PORT=80` and `WEB_TLS_PORT=443` so the CA and browsers find
+    it on the standard ports. Certificates live in the `caddy-data` volume, so
+    they survive `docker compose down`.
+
+    For a Tailscale name (`machine.tailnet.ts.net`), Caddy gets the certificate
+    from the host's `tailscaled` instead (enable HTTPS certificates for the
+    tailnet first). Mount its socket with the overlay file, by adding to `.env`:
+
+    ```env
+    CADDY_SITE_ADDRESS=machine.tailnet.ts.net
+    WEB_PORT=80
+    WEB_TLS_PORT=443
+    COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+    ```
 - `CORS_ORIGIN` — only consulted by non-browser clients; the bundled UI is
   same-origin.
 - `API_AUTH_REQUIRED` — whether `/api/events`, `/api/arcs`, `/api/causal`,

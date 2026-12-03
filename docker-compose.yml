@@ -138,9 +138,22 @@ services:
         # `false` builds the SPA without the feedback button (docs/feedback.md).
         VITE_FEEDBACK_ENABLED: ${VITE_FEEDBACK_ENABLED:-true}
     environment:
+      # `:80` (the default) serves plain HTTP, and is also the setting when TLS
+      # terminates in front of this stack. A hostname turns on automatic TLS:
+      # Caddy then listens on 80 (redirect + ACME) and 443, so publish both on
+      # the standard ports (WEB_PORT=80, WEB_TLS_PORT=443). See
+      # docs/production-deployment.md §3.
       CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-:80}
     ports:
       - "${WEB_PORT:-8080}:80"
+      # Only answers when CADDY_SITE_ADDRESS is a hostname.
+      - "${WEB_TLS_PORT:-8443}:443"
+    volumes:
+      # Certificates, ACME account and the internal CA. Without these a
+      # hostname setup obtains new certificates on every `down`/`up`, and
+      # soon runs into the CA's rate limits.
+      - caddy-data:/data
+      - caddy-config:/config
     # Caddy binds :80/:443, which is the one capability it keeps.
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
@@ -156,3 +169,5 @@ volumes:
   neo4j-logs:
   redis-data:
   timeline-data:
+  caddy-data:
+  caddy-config:
