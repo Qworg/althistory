@@ -2,7 +2,7 @@
   "id": "msg_fixture_1",
   "type": "message",
   "role": "assistant",
-  "model": "claude-3-5-haiku-latest",
+  "model": "claude-haiku-5-5",
   "content": [
     {
       "type": "text",

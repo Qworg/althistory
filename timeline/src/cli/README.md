@@ -22,6 +22,15 @@ an error. Set `ALTHISTORY_ALLOW_DIRECT=1` to run it anyway, for an app that
 keeps its data somewhere else. Every command, generation included, works
 through the app, so `--direct` is never needed beside one.
 
+A relative path is read against the directory you ran the command in:
+`bin/althistory` runs the CLI from `timeline/`, and passes your directory on as
+`ALTHISTORY_CWD` (set on every run; under an npm script, such as `npm run
+cli`, it is the directory the script runs in -- the package's, as npm runs
+scripts there -- not the one you ran npm from), which `import <file>`, `export -o`,
+`ingest text --file` and `--calendar-file` resolve against. A path that names
+no file is reported as `File not found: <absolute path>`, and a directory as
+`Not a file: <absolute path>` (exit `4` for both).
+
 ## The commands
 
 | Command | What it does |
@@ -35,7 +44,7 @@ through the app, so `--direct` is never needed beside one.
 | `generate timeline\|branch\|expand\|simulate` | Generates an alternate history or an invented world, a branch, an expansion or a simulation. |
 | `validate` | Validates a graph, and with `--auto-repair` repairs what it can. |
 | `export` | Exports a graph as `json`, `markdown`, `dot` or `graphml`. |
-| `import` | Imports a graph from a JSON document, with `--strategy skip\|overwrite\|rename` for ids the graph already holds. An arc or event id listed twice in the document is refused under every strategy, before anything is written ("arc id \"X\" appears twice in the document, at arcs[0] and arcs[2]"): one entry would have to win, and the importer does not guess which. Each import is recorded as one version holding only the entities it wrote, at a cost that follows the import, not the size of the graph (a batch that deletes an event or a link still reads every link in the graph). An arc and an event with the same id are refused too, in the document or against an id the graph already uses for the other kind. |
+| `import` | Imports a graph from an export document (a file, read against the directory you ran the command in, or the JSON itself), with `--strategy skip\|overwrite\|rename` for ids the graph already holds. Without `-g` it makes a new graph, in both modes, even when the document names a graph that exists; `-g` names the graph to merge into, and one that does not exist is refused. A file whose name starts like JSON (`[draft].json`) is read as the file. The document is checked before a graph or an entity is written, by the server importer's own checks (`ImportService.validateFormat`, then its temporal and cross-graph checks): every entity's raw fields (a weight of `"5"`, a missing confidence or an unknown `relationship_type` is refused, not filled in), ids (an event without one), references, a cause after its effect (against the stored event's time when an end is in the `-g` graph, or is an event `skip` leaves as the graph holds it), the arcs' fields and hierarchy, a stated `version` and a `checksum` (drop it from an edited document) -- a refusal lists the reasons with their codes (`VERSION_MISMATCH`, `CHECKSUM_MISMATCH`, `ORPHAN_REFERENCE`, `CAUSAL_PARADOX`, ...). A document without a `version` is a fragment (a `data` section to merge with `-g`, say): it need not carry the rest of `metadata` (a field it gives must have the right type) or its links' ids, and in direct mode a link's event or an arc's parent may be in the `-g` graph rather than in the document; remote mode sends the document to the daemon, which requires a whole export. The import is all or nothing: if a write fails, or the causal service refuses a link (a cycle among events at one moment, say, or the replacement of a link under `overwrite`, whose old link is put back as it was), every write is undone, a graph the import made is removed, and the command exits non-zero; anything that could not be undone is named in the error. Two things the API importer writes are left out in direct mode, with a warning each: inferred pressures, and a link that names another graph for an end (its graph is checked to exist), even when this graph holds events with the same ids. A section of `data` that is not a list is refused (exit 2), in both modes. `conflicts` counts the ids the target graph already held; in remote mode the daemon reports only what it skipped, so it is exact under `skip` and 0 under `overwrite` and `rename`. In remote mode a document of more than 100 entities is imported by a job on the daemon; the CLI waits for it (up to ten minutes, retrying a failed read and honouring `Retry-After`) and reports its result, and a job that fails exits non-zero. If the wait ends without an outcome -- reads that keep failing, a job the daemon no longer knows, or one still running after ten minutes -- the error names the job and says it may still be running. (The CLI also stops at once if the daemon hands back a job that by its own clock began more than its 30-minute stale-job threshold ago, as an old job returned for a repeated request would be; a job the CLI started itself cannot reach that age within the ten-minute wait.) In every case the error names the job: look it up (`GET /api/import/jobs/<id>`) or list the graphs before importing again. An arc or event id listed twice in the document is refused under every strategy, before anything is written ("arc id \"X\" appears twice in the document, at arcs[0] and arcs[2]"): one entry would have to win, and the importer does not guess which. Each import is recorded as one version holding only the entities it wrote, at a cost that follows the import, not the size of the graph (a batch that deletes an event or a link still reads every link in the graph). An arc and an event with the same id are refused too, in the document or against an id the graph already uses for the other kind. |
 | `schema` | The JSON Schema of every command, with the required options and arguments marked required (`--mcp` for the MCP tool dictionary, `--tool` for one tool). The default output used to be the MCP tool dictionary; it is now the command schema, which is what the flag list has always described. |
 | `mcp` | The stdio MCP server: the tools, and the prompts below. |
 | `prompt [name] [key=value…]` | Prints an agent prompt (`worldbuild`, `alternate_history`, `grow_history`) with its arguments filled in; without a name, lists them. `--plain` prints the bare text, for an agent without MCP. |
@@ -47,8 +56,12 @@ three different things:
 
 - `pattern` reads the text with the deterministic extractor only;
 - `llm` asks the language model, and fails when no model answered, rather
-  than reporting a pattern extraction as a model one;
-- `hybrid` reads the text both ways and keeps the union.
+  than reporting a pattern extraction as a model one -- with the provider's
+  reason when the request failed (a retired model, a refused key, an answer
+  cut off at the token limit);
+- `hybrid` reads the text both ways and keeps the union. When the model's
+  request fails it keeps the pattern reading, and the result's `llmError`
+  says why the model's is missing.
 
 The union is a union of *events*, not of readings: when the two readings
 describe the same event -- the model paraphrasing the sentence the patterns
@@ -172,6 +185,8 @@ honour) and writes to its own graphs, so the app stays the one writer. The CLI
 polls the job (`GET /api/generate/jobs/:id`), prints its progress on stderr and
 the result on stdout, and the result's `source` says whether a model or the
 template wrote the events (`"source": "template"` is a skeleton to rewrite).
+When a model was configured but its answer was not used -- the request failed,
+or it held fewer than three usable events -- the result's `modelError` says why.
 Because a run writes as it goes, a person with the app open sees the graph fill
 in.
 

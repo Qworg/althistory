@@ -26,6 +26,7 @@ import {
   ConflictResolution,
   ImportOptions,
   MAX_IMPORT_SIZE_BYTES,
+  withoutOwnGraphIds,
 } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import { AlthistoryExport } from '../../services/ExportService';
@@ -772,7 +773,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
       const calendar = targetGraphId && mode !== 'create-new'
         ? (await importService.readDates(data as AlthistoryExport, { graphId: targetGraphId, mode })).calendar ?? null
         : undefined;
-      const result = await importService.validateFormat(data, calendar);
+      const result = await importService.validateFormat(withoutOwnGraphIds(data, mode === 'create-new' ? undefined : targetGraphId), calendar);
 
       res.json(result);
     } catch (error) {
@@ -1115,7 +1116,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
 
       // Validate format, its dates read with the calendars of the graph they go into
       const read = await importService.readDates(importData, { graphId, mode: 'merge' });
-      const validation = await importService.validateFormat(importData, read.calendar ?? null);
+      const validation = await importService.validateFormat(withoutOwnGraphIds(importData, graphId), read.calendar ?? null);
 
       if (!validation.valid) {
         res.json({

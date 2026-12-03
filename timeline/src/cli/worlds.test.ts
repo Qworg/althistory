@@ -658,7 +658,8 @@ describe('invented worlds', () => {
       expect(mixed.code).toBe(ExitCode.VALIDATION_FAILED);
       expect(JSON.stringify(mixed.body)).toContain('not both');
       const broken = await cli(['graph', 'create', 'Broken', '--calendar-file', file.replace('.json', '-missing.json')]);
-      expect(broken.code).toBe(ExitCode.VALIDATION_FAILED);
+      // A file that is not there is "file not found", as for every path the CLI reads.
+      expect(broken.code).toBe(ExitCode.NOT_FOUND);
     });
 
     it("names its dates as the world does when it refuses a later cause, and when it validates", async () => {
@@ -698,7 +699,11 @@ describe('invented worlds', () => {
       const graph = await engine.createGraph('Vael import', undefined, VAEL as never);
       created.push(graph.id);
       const doc = (timestamps: string[]) =>
-        JSON.stringify({ data: { events: timestamps.map((timestamp, index) => ({ id: `imp-${index}`, description: `E${index}`, actor: 'A', target: 'B', timestamp })) } });
+        JSON.stringify({
+          version: '1.1',
+          metadata: { graphId: 'elsewhere', graphName: 'Vael notes', exportedAt: '2026-01-01T00:00:00.000Z', graphVersion: 1 },
+          data: { events: timestamps.map((timestamp, index) => ({ id: `imp-${index}`, description: `E${index}`, actor: 'A', target: 'B', timestamp })), arcs: [], causalRelationships: [] },
+        });
       await expect(engine.importGraph(doc(['Thaw 312 AR', '1871-03']), { graphId: graph.id })).rejects.toThrow(/events\[1\]\.timestamp: .*Gregorian month/);
       expect(await engine.listEvents(graph.id)).toEqual([]);
 

@@ -425,6 +425,28 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
     expect(result.eventCount).toBe(3);
     expect(result.events[0].description).toBe('First LLM counterfactual milestone');
     expect(result.events[0].actor).toBe('Ottoman Empire');
+    expect(result.source).toBe('model');
+    expect(result.modelError).toBeUndefined();
+  });
+
+  it("says why a configured model's answer was not used when it falls back to the template", async () => {
+    const failing = createMockLLM([]);
+    vi.mocked(failing.extractEvents).mockRejectedValue(new Error('Anthropic request to claude-3-5-haiku-latest failed: 404 not_found_error'));
+    const container = await engine.getContainer();
+    const options = { premise: 'What if Vienna fell in 1683?', divergencePoint: 'Ottomans breach Vienna walls', eventCount: 3, dryRun: true };
+
+    const result = await new TimelineGenerator({ llmClient: failing }).generateTimeline(options, container);
+    expect(result.source).toBe('template');
+    expect(result.modelError).toMatch(/claude-3-5-haiku-latest failed: 404/);
+
+    // Too few usable events is a reason too.
+    const thin = await new TimelineGenerator({ llmClient: createMockLLM([]) }).generateTimeline(options, container);
+    expect(thin.source).toBe('template');
+    expect(thin.modelError).toMatch(/returned 0 usable events; at least 3 are needed/);
+
+    // With no model configured, the template is all there is: no error to report.
+    const none = await new TimelineGenerator({ llmClient: null }).generateTimeline(options, container);
+    expect(none.modelError).toBeUndefined();
   });
 });
 
