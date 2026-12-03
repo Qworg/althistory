@@ -39,9 +39,10 @@ export function formatHistoricalSpan(start: Date | string | number, end: Date | 
  * A date in a graph without a world as it was typed, at the precision it is
  * known to, for text a person or a model reads and may give back (an export,
  * a validator's message): "1871", "1871-03", "44-03-15 BCE",
- * "1843-11-20 14:30" (UTC). As an end, a day is the whole day. When that text
- * does not name the instant exactly (a time with seconds, a year whose
- * recorded precision is wrong), the instant follows in brackets.
+ * "1843-11-20 14:30" (UTC), with seconds and milliseconds when there are any
+ * ("1843-11-20 14:30:15.250"). As an end, a day is the whole day. When that
+ * text does not name the instant exactly (a month or year whose recorded
+ * precision is wrong), the instant follows in brackets.
  */
 export function formatTypedDate(value: Date, precision: DatePrecision = 'day', edge: 'start' | 'end' = 'start'): string {
   const time = toAxisTime(value);
