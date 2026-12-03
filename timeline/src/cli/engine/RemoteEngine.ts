@@ -1772,8 +1772,10 @@ export class RemoteEngine implements IEngine {
       }
 
       // A job the daemon's records still show as running long after it began
-      // was most likely lost when the daemon restarted: its own clean-up only
-      // ends the jobs of the process that started them. Its age is measured
+      // was most likely lost when the daemon restarted (its own clean-up only
+      // ends the jobs of the process that started them). A job this import
+      // started cannot reach that age within the wait; this guards against
+      // an old job handed back, as a repeated request might be given. Its age is measured
       // on the daemon's clock (the answer's Date header), never against this
       // machine's, which may be set differently.
       const startedAt = isRecord(job) && typeof job.startedAt === 'string' ? Date.parse(job.startedAt) : NaN;

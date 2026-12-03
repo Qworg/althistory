@@ -69,6 +69,37 @@ describe('safeErrorText', () => {
     }
   });
 
+  it('takes out what the third review found: any Authorization scheme, escaped JSON, a name holding "secret" anywhere', () => {
+    const cases: Array<[string, string]> = [
+      ['Authorization: ApiKey abcd1234efgh', 'abcd1234efgh'],
+      ['{\\"api_key\\":\\"abcd1234efgh\\"}', 'abcd1234efgh'],
+      ['aws_secret_access_key=abc/def+ghi', 'abc/def+ghi'],
+      ['x-goog-api-key: shortkey123', 'shortkey123'],
+      ['password=hunter2&next=1', 'hunter2'],
+    ];
+    for (const [text, secret] of cases) expect(safeErrorText(text), text).not.toContain(secret);
+  });
+
+  it('keeps the numbers a token limit is about, and a model named with a slash', () => {
+    const kept = [
+      '400 invalid_request_error: max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for claude-haiku-5-5',
+      'prompt_tokens=1234 completion_tokens=16384 total_tokens=17618',
+      "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+      'token limit exceeded: tokens: 5000',
+      'model: anthropic/claude-3-5-sonnet-20241022 not found',
+    ];
+    for (const text of kept) expect(safeErrorText(text)).toBe(text);
+  });
+
+  it('reads at most 4 KB, so a long run of text cannot hold the event loop', () => {
+    for (const text of ['a-'.repeat(500_000), 'a_'.repeat(500_000), 'x='.repeat(500_000), 'token '.repeat(170_000)]) {
+      const started = performance.now();
+      const result = safeErrorText(text);
+      expect(performance.now() - started).toBeLessThan(200);
+      expect(result.length).toBeLessThanOrEqual(240);
+    }
+  });
+
   it("keeps the model's own reason readable", () => {
     expect(safeErrorText('404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-5-haiku-latest"}}')).toBe(
       '404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-5-haiku-latest"}}'

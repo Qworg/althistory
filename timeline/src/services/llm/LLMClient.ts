@@ -75,31 +75,50 @@ export function requestFailure(provider: string, model: string, error: unknown):
   return new LLMRequestError(`${provider} request to ${model} failed: ${reason}`, { cause: error });
 }
 
+/** The most of a provider's error text that is read (and shown): enough for any reason, and a bound on the work. */
+const SAFE_TEXT_INPUT_LIMIT = 4096;
+
+/** A field named for what it counts (`max_tokens`, `prompt_tokens`, `tokens`), whose value is a number, not a secret. */
+const COUNTS_TOKENS = /tokens$/i;
+
 /**
  * Error text with anything that looks like a credential taken out, on one
  * line, at most 240 characters: provider keys and tokens by their prefixes
  * (`sk-`, `sk_live_`, `ghp_`, `github_pat_`, `AIza`, `AKIA`, `xoxb-`, ...),
- * `Authorization` and `Proxy-Authorization` values of any scheme, query
- * parameters and `name=value` / `"name": "value"` pairs whose name says key,
- * token, secret or password, and any long hex or base64-like run (32
- * characters or more).
+ * whatever follows `Authorization:` or `Proxy-Authorization:` up to the end
+ * of the line or the quote, credential query parameters, `name=value` and
+ * `"name": "value"` pairs (escaped JSON too) whose name holds key, secret,
+ * token, password or credential anywhere in it, and any long run of letters
+ * and digits (32 characters or more). Kept: the numbers a token limit is
+ * about (`max_tokens: 64000`, `prompt_tokens=1234`; a number is not a
+ * secret) and a `model` field's name (`anthropic/claude-3-5-sonnet-20241022`).
+ *
+ * Only the first 4 KB is read, so the work is bounded whatever a provider
+ * sends back; every pattern's own repetition is bounded too.
  */
 export function safeErrorText(text: string): string {
-  const redacted = text
-    // Authorization headers, whatever the scheme (Basic, Bearer, Token, ...).
-    .replace(/\b((?:proxy-)?authorization)(["']?\s*[:=]\s*["']?)(?:(?:basic|bearer|token|digest|negotiate)\s+)?[^\s"',}]+/gi, '$1$2[redacted]')
-    .replace(/\b(bearer|basic)\s+[A-Za-z0-9+/_.~=*-]+/gi, '$1 [redacted]')
+  const capped = text.length > SAFE_TEXT_INPUT_LIMIT ? `${text.slice(0, SAFE_TEXT_INPUT_LIMIT)}…` : text;
+  const redacted = capped
+    // Authorization headers: the scheme and the credential, to the end of the line or the quote.
+    .replace(/\b((?:proxy-)?authorization)(\\?["']?[ \t]*[:=][ \t]*\\?["']?)[^"'\\\r\n]+/gi, '$1$2[redacted]')
+    .replace(/\b(bearer|basic)[ \t]+[A-Za-z0-9+/_.~=*-]{8,}/gi, '$1 [redacted]')
     // Query parameters that carry a credential.
-    .replace(/([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|sig|signature|secret|password)=)[^&\s"'#]+/gi, '$1[redacted]')
-    // name=value and "name": "value" pairs whose name says what they hold.
-    .replace(/\b([\w-]*(?:api[_-]?key|apikey|secret|token|password|passwd|credential)s?)(["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi, '$1$2[redacted]')
+    .replace(/([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|sig|signature|secret|password)=)[^&\s"'#\\]+/gi, '$1[redacted]')
+    // name=value and "name": "value" pairs whose name says what they hold, anywhere in it.
+    .replace(
+      /\b([A-Za-z0-9_-]{0,40}?(?:api[_-]?key|apikey|secret|token|password|passwd|credential)[A-Za-z0-9_-]{0,40})(\\?["']?[ \t]*[:=][ \t]*\\?["']?)([^\s"'\\,}&]+)/gi,
+      (whole: string, name: string, separator: string, value: string) =>
+        COUNTS_TOKENS.test(name) || /^\d+(?:\.\d+)?$/.test(value) ? whole : `${name}${separator}[redacted]`
+    )
     // Keys and tokens by their prefixes.
-    .replace(/\b(?:sk|pk|rk|tok)[-_][A-Za-z0-9_*.-]{4,}/g, '[redacted]')
-    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[A-Za-z0-9_-]{8,}/g, '[redacted]')
-    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+    .replace(/\b(?:sk|pk|rk|tok)[-_][A-Za-z0-9_*.-]{4,200}/g, '[redacted]')
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[A-Za-z0-9_-]{8,200}/g, '[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,200}/g, '[redacted]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted]')
-    // Any long run of hex, or of base64-like characters.
-    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]')
+    // Any long run of letters and digits (hex, base64), unless it is a model's name.
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, (run: string, offset: number, whole: string) =>
+      /\bmodel\\?["']?[ \t]*[:=][ \t]*\\?["']?$/i.test(whole.slice(Math.max(0, offset - 24), offset)) ? run : '[redacted]'
+    )
     .replace(/\s+/g, ' ')
     .trim();
   return redacted.length > 240 ? `${redacted.slice(0, 239)}…` : redacted;

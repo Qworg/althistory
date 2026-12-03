@@ -55,14 +55,15 @@ const OUTPUT_LIMITS: ReadonlyArray<readonly [string, number]> = [
  */
 const REASONING_MODELS: readonly string[] = ['o1', 'o3', 'o4', 'gpt-5'];
 
-const named = (model: string, name: string): boolean => model === name || model.startsWith(`${name}-`);
+/** A model is a name, a dated or sized variant of it (`-2024-07-18`, `-mini`), or a point version (`gpt-5.1`, `gpt-5.1-codex`). */
+const named = (model: string, name: string): boolean => model === name || model.startsWith(`${name}-`) || model.startsWith(`${name}.`);
 
 /** The output limit to ask a model for: a known model's own, or none (the provider then applies the model's maximum). */
 export function openAIOutputLimit(model: string): number | undefined {
   return OUTPUT_LIMITS.find(([name]) => named(model, name))?.[1];
 }
 
-/** Whether a model is one of OpenAI's reasoning models (o1, o3, o4, gpt-5 and their variants). */
+/** Whether a model is one of OpenAI's reasoning models (o1, o3, o4, gpt-5 and their variants and point versions). */
 export function isOpenAIReasoningModel(model: string): boolean {
   return REASONING_MODELS.some((name) => named(model, name));
 }
@@ -116,7 +117,7 @@ export class OpenAIClient implements LLMClient {
     // A cut-off answer is half a JSON document: said as what it is, not as the parse error it would become.
     if (choice?.finish_reason === 'length') {
       throw new LLMOutputTruncatedError(
-        `OpenAI ${this.model} stopped at max_tokens (${this.maxTokens ?? "the model's own limit"}) before finishing its answer; give the text in smaller parts`
+        `OpenAI ${this.model} stopped at ${this.reasoning ? 'max_completion_tokens' : 'max_tokens'} (${this.maxTokens ?? "the model's own limit"}) before finishing its answer; give the text in smaller parts`
       );
     }
     if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) {

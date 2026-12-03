@@ -95,7 +95,7 @@ export class GraphImporter {
 
     const events = (dataObj.events as Array<Record<string, unknown>> | undefined) || [];
     const arcs = (dataObj.arcs as Array<Record<string, unknown>> | undefined) || [];
-    const rels = (dataObj.causalRelationships as Array<Record<string, unknown>> | undefined) || [];
+    const listedRels = (dataObj.causalRelationships as Array<Record<string, unknown>> | undefined) || [];
 
     // The dates are read with the calendars of the graph they go into (an
     // existing one's, or the one a new graph takes from the document), all of
@@ -110,6 +110,16 @@ export class GraphImporter {
     if (options?.graphId && !existingTarget) {
       throw new NotFoundErrorCLI(`Graph not found: ${options.graphId}`);
     }
+    // A link that names the target graph for an end names this graph: it is
+    // checked, and written, as a link within it, exactly as one that names none.
+    const rels = listedRels.map((rel) => {
+      if (!existingTarget || !rel || typeof rel !== 'object') return rel;
+      if (rel.causeGraphId !== existingTarget.id && rel.effectGraphId !== existingTarget.id) return rel;
+      const local = { ...rel };
+      if (local.causeGraphId === existingTarget.id) delete local.causeGraphId;
+      if (local.effectGraphId === existingTarget.id) delete local.effectGraphId;
+      return local;
+    });
     const calendar = existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? undefined) : importedCalendar(metadataObj);
     const warnings: string[] = [];
     const own = importedCalendar(metadataObj);

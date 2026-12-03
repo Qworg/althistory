@@ -184,6 +184,18 @@ describe('althistory import (direct)', () => {
       expect(await engine.listCausalLinks(graphId)).toEqual([]);
     });
 
+    it('checks a link that names the -g graph itself exactly as a link that names no graph', async () => {
+      const { graphId, causeId } = await source();
+      const link = { cause_event_id: causeId, effect_event_id: 'early', causeGraphId: graphId, weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' };
+      const early = { id: 'early', description: 'Before it', timestamp: '1800-01-01T00:00:00.000Z', actor: 'A', target: 'B' };
+      // Its cause (1900) comes after its effect (1800): refused up front, as for a local link.
+      await expect(engine.importGraph(JSON.stringify({ data: { events: [early], arcs: [], causalRelationships: [link] } }), { graphId })).rejects.toThrow(/CAUSAL_PARADOX/);
+      // And an end in neither the document nor the graph is an orphan.
+      const orphan = { ...link, cause_event_id: 'nowhere', effect_event_id: causeId };
+      await expect(engine.importGraph(JSON.stringify({ data: { events: [], arcs: [], causalRelationships: [orphan] } }), { graphId })).rejects.toThrow(/ORPHAN_REFERENCE/);
+      expect((await engine.listEvents(graphId)).map((event) => event.id)).not.toContain('early');
+    });
+
     it("judges a link under skip by the time of the event the graph keeps, not the document's", async () => {
       const { graphId, causeId } = await source();
       const link = (cause: string, effect: string) => ({ cause_event_id: cause, effect_event_id: effect, weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' });

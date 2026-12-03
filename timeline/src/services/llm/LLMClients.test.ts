@@ -38,7 +38,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
   }),
 }));
 
-import { OpenAIClient } from './OpenAIClient';
+import { OpenAIClient, isOpenAIReasoningModel } from './OpenAIClient';
 import { AnthropicClient, DEFAULT_ANTHROPIC_MODEL } from './AnthropicClient';
 import { createLLMClient, resolveLLMConfig } from './index';
 import { LLMOutputTruncatedError, LLMRefusalError, LLMRequestError, describeLLMError } from './LLMClient';
@@ -109,6 +109,14 @@ describe('OpenAIClient', () => {
     const limited = mocks.openAiCreate.mock.calls[1]![0] as Record<string, unknown>;
     expect(limited).toMatchObject({ max_completion_tokens: 50000 });
     expect(limited).not.toHaveProperty('max_tokens');
+  });
+
+  it('knows a point version of a reasoning model as one, and names the parameter it hit when cut off', async () => {
+    for (const model of ['gpt-5.1', 'gpt-5.2', 'gpt-5.1-codex', 'o3', 'o4-mini']) expect(isOpenAIReasoningModel(model), model).toBe(true);
+    for (const model of ['gpt-4o', 'gpt-50', 'o10', 'gpt-4.1']) expect(isOpenAIReasoningModel(model), model).toBe(false);
+    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'length', message: { content: '{"events":[' } }] });
+    await expect(new OpenAIClient({ apiKey: 'k', model: 'gpt-5.1', maxTokens: 9000 }).extractEvents('text')).rejects.toThrow(/stopped at max_completion_tokens \(9000\)/);
+    expect(mocks.openAiCreate.mock.calls.at(-1)![0]).toMatchObject({ max_completion_tokens: 9000 });
   });
 
   it('keeps the key out of a refused request, saying only that the key was refused', async () => {
