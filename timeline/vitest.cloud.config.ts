@@ -10,8 +10,11 @@ import { aliases } from './vitest.aliases';
  * suites, against the services named by the environment, so the cloud stack can
  * be verified for real.
  *
- * Run it through `npm run test:cloud` (which needs NEO4J_URI/REDIS_HOST set) or
- * through the `cloud-tests` docker-compose profile, which supplies them.
+ * Run it through `scripts/run-cloud-tests.sh`, which starts a throwaway Neo4j
+ * and Redis of its own (docker-compose.test.yml) and supplies them, or through
+ * `npm run test:cloud` with NEO4J_URI/REDIS_HOST pointing at an empty instance.
+ * The suites delete data, so the global setup refuses any database that holds
+ * nodes they did not create.
  */
 export default defineConfig({
   test: {
@@ -56,6 +59,10 @@ export default defineConfig({
     // instead of Neo4j. They used to, and they still "passed" -- see
     // `src/test/cloud-guard.setup.ts`.
     setupFiles: ['./src/test/cloud-guard.setup.ts'],
+    // Once, before any suite: refuse a database these suites did not create,
+    // because they delete what they touch (issue #60; see
+    // `src/test/cloud-database-guard.ts`).
+    globalSetup: ['./src/test/cloud-database-guard.global.ts'],
   },
   resolve: {
     alias: aliases,

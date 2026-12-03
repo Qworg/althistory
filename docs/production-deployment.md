@@ -30,7 +30,8 @@ docker compose up -d --build
 docker compose exec -T api cat /data/keys/admin-key.txt
 
 # 2. With it, create a narrow key for the UI: read the entity API, nothing more.
-curl -s -X POST http://localhost:3000/api/keys \
+#    (The API publishes no port; it is reached through Caddy on WEB_PORT.)
+curl -s -X POST http://localhost:8080/api/keys \
   -H "X-API-Key: <the admin key>" -H 'Content-Type: application/json' \
   -d '{"name":"browser","permissions":["read:events","read:arcs","read:relationships","read:graphs"]}'
 
@@ -40,10 +41,11 @@ docker compose build web && docker compose up -d web
 open http://localhost:8080
 ```
 
-The entity routes require a key, and the SPA has no key-entry screen, so the
-`VITE_API_KEY` step is what makes the bundled UI work: the value is baked into
-the JavaScript at build time and is **visible to every visitor of the UI**. It
-is public by construction.
+The entity routes require a key. A visitor whose browser has none sees the
+SPA's key screen and can paste one (it stays in that browser's storage); the
+`VITE_API_KEY` step instead gives every visitor the same key, so the UI works
+without asking. That value is baked into the JavaScript at build time and is
+**visible to every visitor of the UI**. It is public by construction.
 
 That is why step 2 exists: bake a **read-only** key, not the admin key. The
 admin key manages other keys, so shipping it in the bundle would give every
@@ -62,9 +64,8 @@ was refused and when to retry. Raise **all three** request limits, and the
 streams, when you create it, for the number of visitors you expect, e.g.
 `"rateLimit":{"requestsPerMinute":600,"requestsPerHour":20000,"requestsPerDay":200000,"concurrentStreams":20}`.
 
-If no key is configured the UI still loads, but every entity request answers
-`401`, the interceptor discards the stored key, and each view shows its own
-error or empty state — there is no prompt asking for one.
+If no key is baked in, the UI still loads and asks each browser for a key when
+the server refuses it.
 
 (Putting a key in the bundle is a stopgap, not authentication of the user: it
 tells the server "this is the UI", not who is looking at it. A deployment that
@@ -80,14 +81,19 @@ needed for the bundled UI.
 | Service | Image | Role |
 | :--- | :--- | :--- |
 | `web` | `caddy:2-alpine` | Serves `frontend/dist`, proxies `/api/*` and `/health` to `api` |
-| `api` | `node:20-bookworm-slim` | Compiled Express backend, WebSocket stream, and the `althistory` CLI |
+| `api` | `node:24-bookworm-slim` | Compiled Express backend, WebSocket stream, and the `althistory` CLI |
 | `neo4j` | `neo4j:5-community` | Graph database with APOC enabled |
 | `redis` | `redis:7-alpine` | Rate-limit snapshot and query cache (the counters themselves are per process) |
-| `cloud-tests` | build stage | Opt-in gate that runs the Neo4j/Redis-only suites (see §6) |
 
-Only `web` is published (`WEB_PORT`, default 8080). The API is reachable only
-through the proxy; use `docker compose exec api althistory …` for direct CLI
-access.
+Only `web` is published (`WEB_PORT`, default 8080, and `WEB_TLS_PORT`, default
+8443, which answers only when Caddy does TLS itself; see `CADDY_SITE_ADDRESS`).
+The API is reachable only through the proxy; use `docker compose exec api
+althistory …` for direct CLI access. The CLI uses `ADMIN_API_KEY`, or, when that
+is blank, the key the server generated in `/data/keys/admin-key.txt`;
+`--api-key` or `ALTHISTORY_API_KEY` choose another.
+
+The cloud integration suites do **not** run against this stack: they have a
+throwaway one of their own (`docker-compose.test.yml`, see §6).
 
 ## 3. Configuration
 
@@ -96,10 +102,29 @@ full list. The values that matter most:
 
 - `NEO4J_PASSWORD` — required; compose refuses to start without it.
 - `REDIS_PASSWORD` — optional; blank means no auth (private networks only).
-- `WEB_PORT` — host port for the SPA.
-- `CADDY_SITE_ADDRESS` — `:80` for plain HTTP, or a hostname to have Caddy
-  provision TLS automatically. Point it at a Tailscale name (e.g.
-  `althistory.example.ts.net`) to expose the stack over a tailnet with TLS.
+- `WEB_PORT`, `WEB_TLS_PORT` — host ports for Caddy's 80 and 443.
+- `CADDY_SITE_ADDRESS` — one of two settings:
+  - **`:80`** (the default): plain HTTP on `WEB_PORT`. This is also the setting
+    when TLS terminates in front of the stack (a cloud load balancer,
+    `tailscale serve`, another proxy): point the upstream at
+    `http://<host>:WEB_PORT`. Do not use `:443` for that — Caddy would listen
+    on 443 alone and expect to do TLS itself.
+  - **A hostname** (e.g. `althistory.example.com`): Caddy obtains and renews a
+    certificate itself, listening on 80 (redirects and the ACME challenge) and
+    443. Set `WEB_PORT=80` and `WEB_TLS_PORT=443` so the CA and browsers find
+    it on the standard ports. Certificates live in the `caddy-data` volume, so
+    they survive `docker compose down`.
+
+    For a Tailscale name (`machine.tailnet.ts.net`), Caddy gets the certificate
+    from the host's `tailscaled` instead (enable HTTPS certificates for the
+    tailnet first). Mount its socket with the overlay file, by adding to `.env`:
+
+    ```env
+    CADDY_SITE_ADDRESS=machine.tailnet.ts.net
+    WEB_PORT=80
+    WEB_TLS_PORT=443
+    COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+    ```
 - `CORS_ORIGIN` — the browser origins, comma-separated, that may call the
   API from another origin (`*` for any). Leave it blank: the bundled UI is
   same-origin through Caddy and needs no CORS, and blank sends no CORS headers,
@@ -126,17 +151,28 @@ full list. The values that matter most:
   key to create the narrower keys the app and agents should use.
 - `VITE_API_KEY` — the key the bundled SPA sends. It is a **build argument**:
   it is baked into the JavaScript, so it is public to anyone who can load the
-  page. There is no key-entry screen (see
+  page (see
   [api-integration.md](api-integration.md#getting-a-key-into-the-bundled-ui)).
-  Leave it blank and the UI gets `401` from every entity route.
+  Leave it blank and the UI asks each browser to paste a key instead.
 - `FEEDBACK_ENABLED` — `false` turns the app's feedback button off for this
   install (no button, no reports, no rebuild). See
   [feedback.md](feedback.md#turning-it-off).
 - `FEEDBACK_GITHUB_REPO`, `FEEDBACK_GITHUB_TOKEN` — where the app's feedback
   button sends reports, and the token the API files them with. Without the
   token the app opens GitHub's prefilled form instead. The token is the
-  server's, so reports are rate-limited; screenshots are committed to a branch
-  of that repository. See [feedback.md](feedback.md).
+  server's, so reports are rate-limited (`FEEDBACK_RATE_PER_CLIENT`,
+  `FEEDBACK_RATE_GLOBAL`); screenshots are committed to
+  `FEEDBACK_SCREENSHOT_BRANCH` of that repository. See [feedback.md](feedback.md).
+- `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` — turn on model extraction and
+  generation; without one, ingestion uses the template extractor. With
+  `WIKIMEDIA_CONTACT`, `INGEST_TIMEOUT_MS` and the `GENERATION_MAX_*` limits,
+  see [ingestion.md](ingestion.md).
+
+Compose passes the API only the variables its `api.environment` names, so a
+variable you add to `.env` that is not listed there never reaches the server.
+`api.environment` forwards every API setting `.env.production.example` lists,
+except the connection settings compose fixes itself (`NEO4J_URI`,
+`REDIS_HOST`, …); a new setting goes into both files.
 
 ## 4. State and persistence
 
@@ -164,10 +200,12 @@ capability dropped and `no-new-privileges`. `web` (Caddy) keeps only
 the site is served over TLS); it refuses request bodies over 16 MB.
 
 A `/data` volume created by an earlier image, which ran as root, is owned by
-root, and the server can no longer write to it. Fix the ownership once:
+root, and the server can no longer write to it. Fix the ownership once. The
+service drops every capability, so give the one-off container back the one
+`chown` needs:
 
 ```bash
-docker compose run --rm --no-deps --user root api chown -R node:node /data
+docker compose run --rm --no-deps --user root --cap-add CHOWN api chown -R node:node /data
 ```
 
 ### Upgrading a database written before graph scoping
@@ -187,12 +225,18 @@ before, 1 204 event(s), 86 arc(s), 2 100 causal relationship(s) carried no graph
 
 With zero or several graphs registered it does not guess: it prints the counts
 and leaves the rows unattributed, and the graphs look smaller than they are
-until you resolve it. To attribute them explicitly — always to a graph you name:
+until you resolve it. To attribute them explicitly — always to a graph you name —
+run the compiled script in the `api` container:
 
 ```bash
-npm run migrate:attribute-graph -- --graph <graphId> --dry-run   # report only
-npm run migrate:attribute-graph -- --graph <graphId>             # write
+docker compose exec api althistory-attribute-graph --graph <graphId> --dry-run   # report only
+docker compose exec api althistory-attribute-graph --graph <graphId>             # write
 ```
+
+From a checkout (with dev dependencies and the cloud settings in the
+environment), `npm run migrate:attribute-graph -- --graph <graphId>` in
+`timeline/` is the same command; the image has neither the TypeScript source nor
+`ts-node`, so use the container's command there.
 
 The command refuses a graph id that is not registered (a typo would move the
 data somewhere no graph owns, which is indistinguishable from deleting it) and
@@ -226,7 +270,7 @@ that creates these two constraints, so the checks below always come first:
 - **Nodes with no `graphId`:** a uniqueness constraint ignores them, and no graph
   reads them. The migration does not touch them. The startup that attributes
   pre-graph rows (see above) reports how many there are and the command that
-  attributes them (`npm run migrate:attribute-graph`); the migration only warns
+  attributes them (`althistory-attribute-graph` in the container); the migration only warns
   when it is run on its own. Attributing
   such a node to a graph that already holds its id fails on the constraint, and
   names it.
@@ -354,20 +398,42 @@ again at the next start.
 
 ## 6. Cloud integration tests
 
+> **These suites delete data.** They `DETACH DELETE` every `:Event` and `:Arc`
+> node and drop the schema of the database they are pointed at. Never point
+> them at a deployment's Neo4j. The script below gives them a throwaway one.
+
 The default test run excludes the suites that need a real Neo4j and Redis, so
 the fast gate needs no services. `npm run test:cloud` runs **only** those
-suites, against a real stack:
+suites, against a throwaway stack:
 
 ```bash
-./scripts/run-cloud-tests.sh          # starts deps, runs the suites, tears down
-./scripts/run-cloud-tests.sh --keep   # leave Neo4j/Redis running afterwards
+./scripts/run-cloud-tests.sh          # start the test stack, run the suites, remove it
+./scripts/run-cloud-tests.sh --keep   # leave the test Neo4j/Redis running afterwards
+./scripts/run-cloud-tests-fast.sh     # rerun against the kept stack, from a stock node image
 ```
 
-It brings up `neo4j` and `redis` with their healthchecks, then runs
+The script starts `neo4j-test` and `redis-test` from `docker-compose.test.yml`
+in a compose project of their own, named for the run (`althistory-test-<id>`):
+no container, network or volume is shared with the production stack or with
+another run, nothing is published to the host, it needs no `.env`, and its
+cleanup (`down -v`) removes only that project. It is safe to run on the deploy
+host, beside the live stack. `--keep` prints the project's name;
+`run-cloud-tests-fast.sh` finds a single kept stack itself, or takes
+`ALTHISTORY_TEST_PROJECT`. It then runs
 `vitest --run --config vitest.cloud.config.ts` inside the same toolchain image
 the production build uses. `vitest.cloud.config.ts` lists the suites and runs
 them one file at a time (`fileParallelism: false`) because they share one
 database.
+
+As a second line of defence, the suites refuse to start against a database
+that holds nodes they did not create
+(`timeline/src/test/cloud-database-guard.ts`). It checks every database the
+suites can reach, as they work it out (environment, then `timeline/.env.local`
+and `.env`, then their defaults), and stops the run if it cannot check one. An
+empty database is claimed with a marker node; each run records on the marker
+how many nodes it left, and a claimed database holding more than that has been
+written to by something else and is refused too. Anything else stops the run
+before any test touches it.
 
 ### Current status — green regression gate
 

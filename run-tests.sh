@@ -1,29 +1,32 @@
 #!/bin/bash
 
+# Every `cd` below is relative to the repository root, wherever this is run from.
+cd "$(dirname "$0")" || exit 1
+
 CALENDAR_EXIT=0
 BACKEND_EXIT=0
 FRONTEND_EXIT=0
 
 echo "=== Running Calendar Tests (property tests, five time zones) ==="
-cd calendar
+cd calendar || exit 1
 # Not an npm workspace, so a root `npm install` does not install its test tools.
 if [ ! -d node_modules ]; then
-  npm install || CALENDAR_EXIT=$?
+  npm ci || CALENDAR_EXIT=$?
 fi
 npm test || CALENDAR_EXIT=$?
-cd ..
+cd .. || exit 1
 
 echo ""
 echo "=== Running Backend Tests ==="
-cd timeline
+cd timeline || exit 1
 npm test || BACKEND_EXIT=$?
-cd ..
+cd .. || exit 1
 
 echo ""
 echo "=== Running Frontend Tests ==="
-cd frontend
+cd frontend || exit 1
 npm test || FRONTEND_EXIT=$?
-cd ..
+cd .. || exit 1
 
 echo ""
 echo "=== Test Summary ==="

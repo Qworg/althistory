@@ -13,7 +13,7 @@
 # ---------------------------------------------------------------------------
 
 # --- All dependencies, needed to compile both packages ---------------------
-FROM node:20-bookworm-slim AS deps
+FROM node:24-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY timeline/package.json timeline/
@@ -44,7 +44,7 @@ RUN npm run build
 # `tsconfig-paths` is a runtime dependency (see timeline/package.json): tsc does
 # not rewrite the `@/` aliases, so the compiled output needs them resolved at
 # startup.
-FROM node:20-bookworm-slim AS prod-deps
+FROM node:24-bookworm-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY timeline/package.json timeline/
@@ -52,7 +52,7 @@ COPY frontend/package.json frontend/
 RUN npm ci --omit=dev
 
 # --- API runtime -----------------------------------------------------------
-FROM node:20-bookworm-slim AS api
+FROM node:24-bookworm-slim AS api
 ENV NODE_ENV=production \
     PORT=3000 \
     LOCAL_EXECUTION_ENABLED=false \
@@ -75,7 +75,10 @@ COPY --from=build /app/calendar/dist /app/calendar/dist
 # Production CLI entrypoint: runs the compiled CLI instead of the dev-only
 # ts-node wrapper in bin/althistory.
 COPY docker/althistory-cli.sh /usr/local/bin/althistory
-RUN chmod +x /usr/local/bin/althistory
+# `npm run migrate:attribute-graph` needs the TypeScript source and ts-node;
+# this runs the compiled script instead (docs/production-deployment.md).
+COPY docker/attribute-graph.sh /usr/local/bin/althistory-attribute-graph
+RUN chmod +x /usr/local/bin/althistory /usr/local/bin/althistory-attribute-graph
 
 # File-backed graph/export/job state (there is no Neo4j-backed implementation
 # of those repositories); mount a volume here in production. It belongs to the

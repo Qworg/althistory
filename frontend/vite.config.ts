@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -15,25 +15,87 @@ const appCommit = (() => {
   }
 })()
 
+// What the dev server may read from disk and hand to a browser (issue #73).
+// Vite's default is the whole workspace, i.e. the repository root, which holds
+// timeline/data (every graph and the API key store); with
+// `start-local.sh --tailscale` that went to the whole tailnet, keyless, through
+// /@fs/. The app is built from frontend/, calendar/src (the
+// `@althistory/calendar` alias) and dependencies hoisted to the root
+// node_modules -- and nothing else.
+const repoRoot = path.resolve(__dirname, '..')
+const servedDirs = [__dirname, path.resolve(repoRoot, 'calendar/src'), path.resolve(repoRoot, 'node_modules')]
+// Vite's own defaults, plus the backend workspace's link in the root
+// node_modules (`temporal-graph-backend` -> ../timeline), through which the
+// allowed node_modules would otherwise reach timeline/data.
+const deniedFiles = ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/temporal-graph-backend/**']
+
+// Host names the dev server answers to beyond localhost and IP addresses
+// (Vite refuses any other Host header, against DNS rebinding).
+// `start-local.sh --tailscale` sets this to the machine's MagicDNS names.
+const extraAllowedHosts = (process.env.ALTHISTORY_DEV_ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((host) => host.trim().toLowerCase())
+  .filter((host) => host.length > 0)
+
+function isLoopback(address: string | undefined): boolean {
+  if (!address) return false
+  return address === '::1' || address.startsWith('127.') || address.startsWith('::ffff:127.')
+}
+
+/**
+ * `/__open-in-editor` opens a file of this checkout in the developer's editor.
+ * That is for the developer's own browser; refuse it from any other address
+ * (the dev server is on the tailnet under `start-local.sh --tailscale`).
+ */
+const openInEditorLoopbackOnly: Plugin = {
+  name: 'althistory:open-in-editor-loopback-only',
+  configureServer(server) {
+    server.middlewares.use('/__open-in-editor', (req, res, next) => {
+      if (isLoopback(req.socket.remoteAddress)) return next()
+      res.statusCode = 403
+      res.end('Forbidden')
+    })
+  },
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), openInEditorLoopbackOnly],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_COMMIT__: JSON.stringify(appCommit),
   },
   server: {
-    host: process.env.VITE_HOST || (process.env.TAILSCALE === 'true' ? '0.0.0.0' : undefined),
+    // An address to listen on (`start-local.sh --tailscale` gives the
+    // Tailscale IP); otherwise Vite's default, localhost.
+    host: process.env.VITE_HOST || undefined,
     port: 5173,
+    allowedHosts: extraAllowedHosts,
+    fs: {
+      strict: true,
+      allow: servedDirs,
+      deny: deniedFiles,
+    },
     proxy: {
       '/api': {
         target: process.env.BACKEND_PROXY_URL || 'http://localhost:3000',
         changeOrigin: true,
+        ws: true,
         // changeOrigin rewrites Host to the API's; X-Forwarded-Host keeps the
         // browser's, so the API can tell this page is same-origin with the
         // request it proxies (timeline/src/api/cors.ts, isUntrustedBrowserRequest).
+        // Every proxied request also reaches the backend from 127.0.0.1;
+        // X-Forwarded-For passes on who actually sent it, so per-client
+        // limits stay per client when the backend trusts this proxy
+        // (TRUST_PROXY=loopback, which start-local.sh --tailscale sets).
         xfwd: true,
-        ws: true,
+      },
+      // The CLI's `--url http://<host>:5173` asks /health first; without this
+      // the SPA would answer it.
+      '/health': {
+        target: process.env.BACKEND_PROXY_URL || 'http://localhost:3000',
+        changeOrigin: true,
+        xfwd: true,
       },
     },
   },

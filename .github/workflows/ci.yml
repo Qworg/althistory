@@ -96,14 +96,12 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          # No "engines" field is declared. Vite 7 requires
-          # ^20.19.0 || >=22.12.0
-          # and Vitest 3 requires ^18 || ^20 || >=22; the dev machine and
-          # the lockfiles are Node 24, so 24 is the version the code is known to
-          # work on.
+          # The root package.json pins engines.node >=24, and the Docker
+          # images run node:24, so CI tests the runtime production runs.
           node-version: '24'
           cache: npm
-          cache-dependency-path: timeline/package-lock.json
+          # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -171,7 +169,8 @@ jobs:
           # Vite 7 / Vitest 3 engine constraints.
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -249,7 +248,8 @@ jobs:
           # See the backend job for why Node 24.
           node-version: '24'
           cache: npm
-          cache-dependency-path: timeline/package-lock.json
+          # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -261,7 +261,7 @@ jobs:
           # fails the run if this is not the case.
           LOCAL_EXECUTION_ENABLED: 'false'
           # Both the plain and the _TEST_ variables are needed, and they are
-          # the same set the compose `cloud-tests` service uses. The repository
+          # the same set docker-compose.test.yml's `cloud-tests` uses. The repository
           # suites read the _TEST_ ones; GraphCopyService goes through
           # `getDatabaseManager()`, which is configured from the plain ones.
           NEO4J_URI: bolt://localhost:7687
@@ -298,11 +298,15 @@ jobs:
           cache: npm
           cache-dependency-path: |
             e2e/package-lock.json
-            frontend/package-lock.json
+            package-lock.json
 
       - name: Install e2e dependencies
         working-directory: e2e
         run: npm ci
+
+      - name: Typecheck the e2e, demo and site specs
+        working-directory: e2e
+        run: npm run typecheck
 
       - name: Install frontend dependencies (the preview server builds it)
         working-directory: frontend
@@ -320,3 +324,102 @@ jobs:
         # portable functional flows run here and the @visual checks stay local.
         working-directory: e2e
         run: npx playwright test --grep-invert @visual
+
+  media:
+    name: Media scripts (typecheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: media
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # See the backend job for why Node 24.
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: media/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  docker:
+    name: Docker images (${{ matrix.arch }})
+    # The images are what production runs, and nothing else builds them: an
+    # arm64 build once broke on a lockfile that held only x64 natives, and the
+    # runtime fell behind the Node version tested here, with no job to notice.
+    # Each architecture builds on a native runner (GitHub's arm64 runners are
+    # free for public repositories), then boots the api image hardened as
+    # compose runs it, puts the web image in front of it, and checks the SPA,
+    # the proxy and the container's CLI.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compose files are valid
+        run: |
+          docker compose --env-file .env.production.example config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.tailscale.yml --env-file .env.production.example config --quiet
+          docker compose -p althistory-test -f docker-compose.test.yml --env-file /dev/null config --quiet
+
+      - name: Build the api image
+        run: docker build --target api -t althistory-api:ci .
+
+      - name: Build the web image
+        run: docker build --target web -t althistory-web:ci .
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          docker network create smoke
+          # Local mode needs no Neo4j; HOST opens it to the web container.
+          # The flags are the ones docker-compose.yml gives the api service.
+          docker run -d --name api --network smoke --network-alias api \
+            -e LOCAL_EXECUTION_ENABLED=true -e HOST=0.0.0.0 -e ADMIN_API_KEY= \
+            -v smoke-data:/data --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            althistory-api:ci
+          status=starting
+          for _ in $(seq 1 40); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' api)
+            [ "$status" = healthy ] && break
+            sleep 3
+          done
+          if [ "$status" != healthy ]; then
+            echo "api did not become healthy ($status)"; docker logs api; exit 1
+          fi
+          docker run -d --name web --network smoke -p 8080:80 \
+            --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \
+            althistory-web:ci
+          for _ in $(seq 1 20); do curl -fsS -o /dev/null http://localhost:8080/ && break; sleep 1; done
+          # The SPA, from Caddy.
+          curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
+          # The proxy reaches the API: the graph routes refuse a request with no key.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/graphs)" = 401
+          # The CLI in the container finds the generated admin key by itself.
+          docker exec api althistory --json graph list | grep -q '"success": true'
+          # The migration the server's log points operators to runs in the image.
+          docker exec api althistory-attribute-graph --help > /dev/null
+
+      - name: Container logs
+        if: failure()
+        run: |
+          docker logs api || true
+          docker logs web || true

@@ -85,9 +85,11 @@ export interface AppConfig {
   /**
    * Interface the HTTP server listens on. `HOST` wins; otherwise local
    * execution, which runs without API keys by default, listens on loopback
-   * only, unless `TAILSCALE=true` (set by `start-local.sh --tailscale`) asks
-   * for the network. Cloud mode listens everywhere, since it runs in a
-   * container whose port the runtime publishes.
+   * only. (`TAILSCALE=true` used to open it to every interface; it no longer
+   * does: `start-local.sh --tailscale` keeps the backend on loopback and
+   * serves only the UI on the Tailscale address.) Cloud mode listens
+   * everywhere, since it runs in a container whose port the runtime
+   * publishes.
    */
   host: string;
   /**
@@ -295,7 +297,6 @@ function parseTrustProxy(raw: string | undefined): boolean | number | string {
 function resolveListenHost(localExecutionEnabled: boolean): string {
   const explicit = process.env.HOST?.trim();
   if (explicit) return explicit;
-  if (parseBooleanEnvVar('TAILSCALE', false)) return '0.0.0.0';
   return localExecutionEnabled ? '127.0.0.1' : '0.0.0.0';
 }
 
