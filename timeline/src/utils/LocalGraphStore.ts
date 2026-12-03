@@ -1372,6 +1372,21 @@ export class LocalGraphStore {
    * that did not repair it) cannot make a stale file look new to that repair.
    */
   private legacySavedAt: number | undefined;
+  /** Set when writes to this store are refused (see `refuseWrites`). */
+  private writesRefused: Error | undefined;
+
+  /**
+   * Refuse every write to this store from now on with `error` (reads go on):
+   * for a graph whose startup repair failed, whose store may be stale, so a
+   * write would build on what the head no longer holds (#56).
+   */
+  refuseWrites(error: Error): void {
+    this.writesRefused = error;
+  }
+
+  private assertWritable(): void {
+    if (this.writesRefused) throw this.writesRefused;
+  }
   /** The id of the snapshot the file holds (written with it), for the synced-version sidecar. */
   private lastSaveId: string | undefined;
   /**
@@ -1410,6 +1425,7 @@ export class LocalGraphStore {
    * Create a new node
    */
   async createNode(labels: string[], properties: GraphProperties): Promise<GraphNode> {
+    this.assertWritable();
     beginCommit();
     // Only a string id can address a node; anything else falls back to a
     // generated id, as a non-string id could never be looked up again.
@@ -1447,6 +1463,7 @@ export class LocalGraphStore {
    * Update a node's properties
    */
   async updateNode(id: string, properties: GraphProperties): Promise<GraphNode | null> {
+    this.assertWritable();
     beginCommit();
     const node = this.graphData.nodes.get(id);
     if (!node) {
@@ -1467,6 +1484,7 @@ export class LocalGraphStore {
    * Delete a node and all its relationships
    */
   async deleteNode(id: string): Promise<boolean> {
+    this.assertWritable();
     beginCommit();
     const node = this.graphData.nodes.get(id);
     if (!node) {
@@ -1507,6 +1525,7 @@ export class LocalGraphStore {
     /** Keep this id (restoring a stored relationship); otherwise one is generated. */
     id: string = this.generateId()
   ): Promise<GraphRelationship | null> {
+    this.assertWritable();
     beginCommit();
     // Verify both nodes exist
     if (!this.graphData.nodes.has(startNodeId) || !this.graphData.nodes.has(endNodeId)) {
@@ -1557,6 +1576,7 @@ export class LocalGraphStore {
    * Delete a relationship
    */
   async deleteRelationship(id: string): Promise<boolean> {
+    this.assertWritable();
     beginCommit();
     if (!this.removeRelationship(id)) return false;
     await this.persist();
@@ -1581,7 +1601,10 @@ export class LocalGraphStore {
     // A parsed write mutates `graphData` below without going through the
     // mutators above: it is the point of no return too, whichever path wrote.
     const writes = isWriteQuery(query);
-    if (writes) beginCommit();
+    if (writes) {
+      this.assertWritable();
+      beginCommit();
+    }
     let result: LocalQueryResult;
     try {
       const read = readEpochMillis(query, parameters);
@@ -1660,6 +1683,7 @@ export class LocalGraphStore {
    * Update a relationship's properties
    */
   async updateRelationship(id: string, properties: GraphProperties): Promise<GraphRelationship | null> {
+    this.assertWritable();
     beginCommit();
     const relationship = this.graphData.relationships.get(id);
     if (!relationship) {
@@ -1994,6 +2018,7 @@ export class LocalGraphStore {
    * Clear all graph data
    */
   async clear(): Promise<void> {
+    this.assertWritable();
     beginCommit();
     this.graphData.nodes.clear();
     this.graphData.relationships.clear();

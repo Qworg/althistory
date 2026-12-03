@@ -1,5 +1,7 @@
 import * as path from 'path';
 import type { StoredCausalRelationship } from './services/CausalService';
+import { liveDiffersFromHead } from './services/GraphWriteVersioningService';
+import { GraphRepairFailedError } from './utils/errors';
 import { DatabaseManager, LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { GraphContextStore, GRAPHS_LIVE_DIRECTORY } from '@/utils/GraphContextStore';
@@ -801,11 +803,11 @@ export class Container implements ServiceContainer {
       // from the head before anything reads or writes it (#56). After the copy
       // sweep, so a copy it removed is not rebuilt; before the jobs start.
       if (this.config.localExecution.enabled) {
-        const release = await acquireRepairLock(this.config.localExecution.dataDirectory, { wait: whenRepairLocked === 'wait' });
+        const lock = await acquireRepairLock(this.config.localExecution.dataDirectory, { wait: whenRepairLocked === 'wait' });
         try {
-          await this.repairLiveStores();
+          await this.repairLiveStores(() => lock.heartbeat());
         } finally {
-          await release();
+          await lock.release();
         }
       }
       await this.jobService.initialize();
@@ -866,7 +868,7 @@ export class Container implements ServiceContainer {
   }
 
   /** See `repairLiveStores` (`@/services/liveStoreRepair`). */
-  private async repairLiveStores(): Promise<void> {
+  private async repairLiveStores(heartbeat?: () => Promise<void>): Promise<void> {
     const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
     const { rebuilt, adopted, versioned, failed } = await repairLiveStores({
       // Soft-deleted graphs keep their files but are never read again.
@@ -877,12 +879,17 @@ export class Container implements ServiceContainer {
       planLiveOnly: (graphId) => this.planLiveOnly(graphId),
       materialize: (graphId) => this.liveStoreSyncService.materialize(graphId, 'sync'),
       withStore: (graphId, use) => this.graphContextStore.withStore(graphId, use),
+      heartbeat,
     });
+    // A store that could not be repaired may be stale: this process serves
+    // its reads but refuses writes to it, which would build on what the head
+    // no longer holds; the next start repairs it again.
+    for (const graphId of failed) await this.graphContextStore.refuseWrites(graphId, new GraphRepairFailedError(graphId));
     const versionedGraphs = Object.keys(versioned);
     if (versionedGraphs.length > 0) console.warn(`Versioned what only the live store held in ${versionedGraphs.length} graph(s): ${versionedGraphs.join(', ')}`);
     if (rebuilt.length > 0) console.warn(`Rebuilt ${rebuilt.length} live store(s) that were behind their version head (each copied to backups/ first): ${rebuilt.join(', ')}`);
     if (adopted.length > 0) console.log(`Recorded the version head of ${adopted.length} live store(s) saved before it was recorded`);
-    if (failed.length > 0) console.error(`Could not check ${failed.length} live store(s) against their version head: ${failed.join(', ')}`);
+    if (failed.length > 0) console.error(`Could not check ${failed.length} live store(s) against their version head; writes to them are refused until a restart repairs them: ${failed.join(', ')}`);
   }
 
   /**
@@ -894,7 +901,7 @@ export class Container implements ServiceContainer {
    */
   private async planLiveOnly(graphId: string): Promise<LiveOnlyPlan> {
     const { eventRepository, arcRepository, causalService } = await this.graphScopedRepositories(graphId);
-    const [events, arcs, links, headEvents, headArcs, headLinks, history] = await Promise.all([
+    const [events, arcs, allLinks, headEvents, headArcs, headLinks, history] = await Promise.all([
       eventRepository.findAll(),
       arcRepository.findAll(),
       causalService.getAllRelationships(),
@@ -903,6 +910,7 @@ export class Container implements ServiceContainer {
       this.graphRepository.getHeadIds(graphId, 'relationship'),
       this.graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0),
     ]);
+    const links = allLinks as StoredCausalRelationship[];
     const ever = { event: new Set(headEvents), arc: new Set(headArcs), relationship: new Set(headLinks) };
     for (const version of history.versions) {
       for (const change of [...version.changes.added, ...version.changes.modified, ...version.changes.deleted]) {
@@ -912,13 +920,40 @@ export class Container implements ServiceContainer {
     const inHead = { event: new Set(headEvents), arc: new Set(headArcs), relationship: new Set(headLinks) };
     const newEvents = events.filter((event) => !ever.event.has(event.id));
     const newArcs = arcs.filter((arc) => !ever.arc.has(arc.id));
-    const newLinks = (links as StoredCausalRelationship[]).filter((link) => !ever.relationship.has(link.id));
+    const unversionedLinks = links.filter((link) => !ever.relationship.has(link.id));
+    // A link is committed only if both its events will be in the head.
+    const endpoints = new Set([...headEvents, ...newEvents.map((event) => event.id)]);
+    const newLinks = unversionedLinks.filter((link) => endpoints.has(link.cause_event_id) && endpoints.has(link.effect_event_id));
+    const leftOut = unversionedLinks.filter((link) => !newLinks.includes(link)).map((link) => link.id);
     const deletedInHistory = [
       ...events.filter((event) => ever.event.has(event.id) && !inHead.event.has(event.id)).map((event) => event.id),
       ...arcs.filter((arc) => ever.arc.has(arc.id) && !inHead.arc.has(arc.id)).map((arc) => arc.id),
-      ...(links as StoredCausalRelationship[]).filter((link) => ever.relationship.has(link.id) && !inHead.relationship.has(link.id)).map((link) => link.id),
+      ...links.filter((link) => ever.relationship.has(link.id) && !inHead.relationship.has(link.id)).map((link) => link.id),
     ];
-    const unversioned = [...newEvents.map((event) => event.id), ...newArcs.map((arc) => arc.id), ...newLinks.map((link) => link.id)];
+    const unversioned = [...newEvents.map((event) => event.id), ...newArcs.map((arc) => arc.id), ...unversionedLinks.map((link) => link.id)];
+
+    // What the head holds that the store lacks, and what both hold but say differently.
+    const live = { event: new Set(events.map((e) => e.id)), arc: new Set(arcs.map((a) => a.id)), relationship: new Set(links.map((l) => l.id)) };
+    const missingFromStore = [
+      ...headEvents.filter((id) => !live.event.has(id)),
+      ...headArcs.filter((id) => !live.arc.has(id)),
+      ...headLinks.filter((id) => !live.relationship.has(id)),
+    ];
+    const differsFromHead: string[] = [];
+    const compare = async (
+      type: 'event' | 'arc' | 'relationship',
+      entities: Array<{ id: string }>
+    ): Promise<void> => {
+      const shared = entities.filter((entity) => inHead[type].has(entity.id));
+      const held = await this.graphRepository.getHeadEntities(graphId, type, shared.map((entity) => entity.id));
+      for (const entity of shared) {
+        const head = held[entity.id];
+        if (!head || liveDiffersFromHead(type, entity as never, head)) differsFromHead.push(entity.id);
+      }
+    };
+    await compare('event', events);
+    await compare('arc', arcs);
+    await compare('relationship', links);
 
     const commit = async (): Promise<void> => {
       if (unversioned.length === 0) return;
@@ -943,7 +978,7 @@ export class Container implements ServiceContainer {
         { announceIfNotVersioned: false, summary: 'Kept what the live store held at startup' }
       );
     };
-    return { unversioned, deletedInHistory, commit };
+    return { unversioned, leftOut, deletedInHistory, missingFromStore, differsFromHead, commit };
   }
 
   /**

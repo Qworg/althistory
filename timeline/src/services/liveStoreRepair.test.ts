@@ -22,9 +22,10 @@ describe('staleReason', () => {
     expect(staleReason(head, { exists: true, syncedVersion: 3, mtimeMs: 0 })).toBeNull();
   });
 
-  it('judges a file from before the record by when it was saved, allowing for the coarser file clock (review 2)', () => {
-    expect(staleReason(head, { exists: true, syncedVersion: undefined, mtimeMs: headMs - 2001 })).toMatch(/before the latest version/);
-    expect(staleReason(head, { exists: true, syncedVersion: undefined, mtimeMs: headMs - 1999 })).toBeNull();
+  it('judges a file from before the record by when it was saved, allowing only for the coarser file clock (review 3)', () => {
+    expect(staleReason(head, { exists: true, syncedVersion: undefined, mtimeMs: headMs - 1000 })).toMatch(/before the latest version/);
+    expect(staleReason(head, { exists: true, syncedVersion: undefined, mtimeMs: headMs - 51 })).toMatch(/before the latest version/);
+    expect(staleReason(head, { exists: true, syncedVersion: undefined, mtimeMs: headMs - 49 })).toBeNull();
     expect(staleReason(head, { exists: true, syncedVersion: undefined, mtimeMs: headMs + 1 })).toBeNull();
   });
 });
@@ -46,9 +47,18 @@ describe('repairLiveStores', () => {
     fs.writeFileSync(file, JSON.stringify({ ...(synced === undefined ? {} : { syncedVersion: synced }), nodes: { [`${name}-node`]: {} } }, null, 2));
     if (mtime) fs.utimesSync(file, mtime, mtime);
   };
-  const plan = (unversioned: string[] = [], deletedInHistory: string[] = [], onCommit?: () => void): LiveOnlyPlan => ({
+  const plan = (
+    unversioned: string[] = [],
+    deletedInHistory: string[] = [],
+    onCommit?: () => void,
+    found: Partial<Pick<LiveOnlyPlan, 'leftOut' | 'missingFromStore' | 'differsFromHead'>> = {}
+  ): LiveOnlyPlan => ({
     unversioned,
     deletedInHistory,
+    leftOut: [],
+    missingFromStore: [],
+    differsFromHead: [],
+    ...found,
     commit: vi.fn(async () => onCommit?.()),
   });
   const deps = (overrides: Partial<Parameters<typeof repairLiveStores>[0]> & { graphIds: () => Promise<string[]> }) => {
@@ -150,6 +160,60 @@ describe('repairLiveStores', () => {
     expect(backups()).toContain('other_before-repair_2020-01-01T00-00-00-000Z.json');
   });
 
+  it('rebuilds a store from before the record that lacks what the head holds or says it differently, whenever it was saved (review 3)', async () => {
+    write('lacking', undefined, new Date(headMs + 60_000));
+    write('differing', undefined, new Date(headMs + 60_000));
+    write('same', undefined, new Date(headMs + 60_000));
+    const found: Record<string, Partial<Pick<LiveOnlyPlan, 'missingFromStore' | 'differsFromHead'>>> = {
+      lacking: { missingFromStore: ['c'] },
+      differing: { differsFromHead: ['a'] },
+      same: {},
+    };
+    const { deps: d, calls } = deps({
+      graphIds: async () => ['lacking', 'differing', 'same'],
+      planLiveOnly: vi.fn(async (graphId: string) => plan([], [], undefined, found[graphId])),
+    });
+
+    const result = await repairLiveStores(d);
+
+    expect(calls).toEqual(['rebuild lacking', 'rebuild differing']);
+    expect(result.adopted).toEqual(['same']);
+    const noteOf = (graphId: string) =>
+      JSON.parse(fs.readFileSync(path.join(dir, 'backups', backups().find((name) => name.startsWith(`${graphId}_`))!), 'utf8')).repair;
+    expect(noteOf('lacking')).toMatchObject({ reason: 'it lacks 1 entities the head holds', missingFromStore: ['c'], legacy: true });
+    expect(noteOf('differing')).toMatchObject({ reason: '1 of its entities differ from the head', differsFromHead: ['a'] });
+  });
+
+  it('leaves out of the commit a link whose event no version holds, and notes it (review 3)', async () => {
+    // Saved after the head: the link alone is why it is rebuilt.
+    write('dangling', undefined, new Date(headMs + 60_000));
+    const { deps: d } = deps({
+      graphIds: async () => ['dangling'],
+      planLiveOnly: vi.fn(async () => plan(['event-u', 'link-to-nowhere'], [], undefined, { leftOut: ['link-to-nowhere'] })),
+    });
+
+    const result = await repairLiveStores(d);
+
+    expect(result.rebuilt).toEqual(['dangling']);
+    expect(result.versioned).toEqual({ dangling: ['event-u'] });
+    const [copy] = backups();
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', copy), 'utf8')).repair).toMatchObject({
+      reason: 'it holds links whose event no version holds',
+      versioned: ['event-u'],
+      leftOut: ['link-to-nowhere'],
+    });
+  });
+
+  it('takes no second copy of a store already marked as rebuilding, so the first copy stays (review 3)', async () => {
+    write('again', -1);
+    const { deps: d, calls } = deps({ graphIds: async () => ['again'] });
+
+    await repairLiveStores(d);
+
+    expect(calls).toEqual(['rebuild again']);
+    expect(backups()).toEqual([]);
+  });
+
   it('makes a live store with no version its first version, never rebuilds it (review 1)', async () => {
     write('no-head');
     let committed = false;
@@ -173,8 +237,13 @@ describe('repairLiveStores', () => {
   });
 });
 
-describe('acquireRepairLock (review 2)', () => {
+describe('acquireRepairLock (review 3)', () => {
   let dir: string;
+  const lockFile = () => path.join(dir, REPAIR_LOCK_FILE);
+  const age = (ms: number) => {
+    const then = new Date(Date.now() - ms);
+    fs.utimesSync(lockFile(), then, then);
+  };
 
   beforeEach(async () => {
     dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'repair-lock-'));
@@ -184,24 +253,37 @@ describe('acquireRepairLock (review 2)', () => {
     await fs.promises.rm(dir, { recursive: true, force: true });
   });
 
-  it('refuses, or waits for, a lock a live process holds, and takes over one whose process is gone', async () => {
-    const release = await acquireRepairLock(dir, { wait: false });
-    // Held (by this live process, as another would hold it).
-    fs.writeFileSync(path.join(dir, REPAIR_LOCK_FILE), JSON.stringify({ pid: process.ppid, startedAt: 'then' }));
+  it('refuses, or waits for, a lock that is fresh whatever process it names', async () => {
+    // Pid 1 (a container's init) is always alive, and pids say nothing across hosts: only the time decides.
+    fs.writeFileSync(lockFile(), JSON.stringify({ pid: 1, hostname: 'elsewhere', startedAt: 'then' }));
     await expect(acquireRepairLock(dir, { wait: false })).rejects.toBeInstanceOf(RepairLockHeldError);
     const waiting = acquireRepairLock(dir, { wait: true, pollMs: 10 });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    fs.unlinkSync(path.join(dir, REPAIR_LOCK_FILE));
-    const releaseWaiter = await waiting;
-    await releaseWaiter();
-    expect(fs.existsSync(path.join(dir, REPAIR_LOCK_FILE))).toBe(false);
-    // A release of a lock taken over is no release of the new holder's.
-    await release();
+    fs.unlinkSync(lockFile());
+    const lock = await waiting;
+    await lock.release();
+    expect(fs.existsSync(lockFile())).toBe(false);
+  });
 
-    // A pid that is gone: taken over.
-    fs.writeFileSync(path.join(dir, REPAIR_LOCK_FILE), JSON.stringify({ pid: 2 ** 22 + 12345, startedAt: 'then' }));
-    const taken = await acquireRepairLock(dir, { wait: false });
-    expect(JSON.parse(fs.readFileSync(path.join(dir, REPAIR_LOCK_FILE), 'utf8')).pid).toBe(process.pid);
-    await taken();
+  it('takes over a lock nobody touched for 30 seconds, and keeps its own fresh', async () => {
+    fs.writeFileSync(lockFile(), JSON.stringify({ pid: 1, hostname: 'elsewhere', startedAt: 'then' }));
+    age(31_000);
+    const lock = await acquireRepairLock(dir, { wait: false });
+    expect(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).pid).toBe(process.pid);
+    age(25_000);
+    await lock.heartbeat();
+    expect(Date.now() - fs.statSync(lockFile()).mtimeMs).toBeLessThan(5_000);
+    await expect(acquireRepairLock(dir, { wait: false })).rejects.toBeInstanceOf(RepairLockHeldError);
+    await lock.release();
+  });
+
+  it('lets only one of two processes take over a stale lock', async () => {
+    fs.writeFileSync(lockFile(), JSON.stringify({ pid: 1, hostname: 'elsewhere', startedAt: 'then' }));
+    age(31_000);
+    const results = await Promise.allSettled([acquireRepairLock(dir, { wait: false }), acquireRepairLock(dir, { wait: false })]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected').map((r) => (r as PromiseRejectedResult).reason)[0]).toBeInstanceOf(RepairLockHeldError);
+    await (results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ release(): Promise<void> }>).value.release();
+    expect(fs.readdirSync(dir)).toEqual([]);
   });
 });

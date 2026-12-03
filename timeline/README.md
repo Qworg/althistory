@@ -216,28 +216,46 @@ data/
   process was killed between a write's two saves, or mid-rebuild after a
   rollback, branch or merge) is first copied to
   `backups/<graphId>_before-repair_<time>.json` (with a `repair` note of what
-  was found; the newest three of each graph are kept), marked as rebuilding
-  (so a rebuild that fails is done again at the next start) and rebuilt from
-  the head.
-  A file from an older release, which has no record, may hold what no
-  version does. Every event, arc and link in it that **no version of the
-  graph ever held** is committed as a new version first. One that a version
-  held but the head does not was deleted: it is not brought back, and a file
-  that still holds one is rebuilt (the copy's note lists the ids). Otherwise
-  the file is rebuilt if it was last saved before the head's latest version
-  (more than two seconds before, as a file's time is coarser than a
-  version's), and kept if not. Until a repair settles such a file it stays
-  "unknown": a commit never marks it current, and a write to it keeps the
-  time the older release last saved it, so a store whose repair failed is
-  repaired at the next start. A graph with no version at all has its live
-  store committed as its first version. Rebuilding skips an event or arc
-  whose id the other kind already took (the log names it), and reports,
-  rather than drops silently, an object the version store cannot read.
-  One process repairs a data directory at a time: the app (before it listens)
-  and the CLI's direct engine take `<data>/.live-store-repair.lock` (its pid
-  and start time; taken over when that process is gone or after ten minutes).
-  The app waits for it; the direct engine, meeting an app that is starting,
-  stops with a message and writes nothing.
+  was found; the newest three of each graph are kept, and a store already
+  marked as rebuilding is not copied again, so a rebuild that keeps failing
+  cannot push the first copy out), marked as rebuilding (so a rebuild that
+  fails is done again at the next start) and rebuilt from the head.
+  A file from an older release, which has no record, is compared with the
+  graph's whole history and its head:
+  - every event, arc and link in it that **no version of the graph ever
+    held** is committed as a new version first (a link whose event is in
+    neither the head nor that commit is left out);
+  - it is then rebuilt if it **lacks anything the head holds**, holds an
+    entity a version deleted (which is not brought back), holds an entity
+    **whose content differs from the head's**, holds a link left out, or was
+    last saved before the head's latest version (allowing 50 ms for the file
+    clock). A rebuild drops what only the file said: an edit an older release
+    made to the live store alone is gone from the graph, and its id is listed
+    (`differsFromHead`) in the log and in the copy, which keeps the edited
+    entity; the copy's note also lists the links left out (`leftOut`).
+    Nothing is merged automatically;
+  - otherwise it holds exactly the head, and records it.
+
+  Until a repair settles such a file it stays "unknown": a commit never marks
+  it current, and a save keeps the time the older release last saved it. A
+  graph with no version at all has its live store committed as its first
+  version. Rebuilding skips an event or arc whose id the other kind already
+  took (the log names it), and reports, rather than drops silently, an object
+  the version store cannot read.
+- **A graph whose repair failed** (the log says why, under "Could not check or
+  rebuild a live store at startup") may hold a stale live store. The process
+  serves its reads but refuses writes to it with a `503`
+  (`details.code: GRAPH_REPAIR_FAILED`) until a restart repairs it.
+- **One repair at a time.** The app (at startup, before it listens) and the
+  CLI's direct engine take `<data>/.live-store-repair.lock` for the repair;
+  its holder touches it every five seconds, and one nobody touched for 30
+  seconds is taken over, whatever process it names (the pid and host in it
+  are for messages). The app waits for it; the direct engine, meeting an app
+  that is starting, stops with `REPAIR_IN_PROGRESS` and writes nothing. The
+  lock covers the repair only: running the direct engine beside a running
+  app stays unsupported (the CLI refuses `--direct` when it finds the app),
+  and a CLI that started first goes on writing while the app repairs after
+  it.
 - **Backups** are taken from a fresh save of the live store, are named after
   the graph (`<graphId>_backup_<time>.json`), and are not repeated for a graph
   that has not changed; the last 10 of each graph are kept (found by their names

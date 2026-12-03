@@ -297,6 +297,32 @@ function sameData(head: Record<string, unknown>, written: Record<string, unknown
 }
 
 /**
+ * Whether a live entity says something its head object does not, on the
+ * fields the live model carries (head-only fields, such as an arc's
+ * `parent_arc_id`, are not compared; instants compare as moments, not as
+ * spellings). For the startup repair of a store from before the synced
+ * record, which must not drop such an edit without saying so (#56).
+ */
+export function liveDiffersFromHead(
+  type: 'event' | 'arc' | 'relationship',
+  live: Event | Arc | StoredCausalRelationship,
+  head: Record<string, unknown>
+): boolean {
+  const data =
+    type === 'event'
+      ? eventToVersionData(live as Event)
+      : type === 'arc'
+        ? arcToVersionData(live as Arc)
+        : relationshipToVersionData(live as StoredCausalRelationship);
+  const written = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+  const held: Record<string, unknown> = {};
+  for (const key of Object.keys(written)) {
+    held[key] = ['timestamp', 'start_time', 'end_time'].includes(key) && sameInstant(head[key], written[key]) ? written[key] : head[key];
+  }
+  return !sameData(held, written);
+}
+
+/**
  * An arc's head-only `parent_arc_id`, as the edit leaves it:
  *
  *   - a parent the edit names in `metadata.parentArcId` (how the CLI, MCP

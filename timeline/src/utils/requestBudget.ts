@@ -150,10 +150,15 @@ export function isCancellation(error: unknown): boolean {
 /**
  * For a `catch` that wraps errors (`new Error(\`Failed ...: ${error}\`)`): the
  * cancellation of a timed-out request passes through unwrapped, so the error
- * handler can tell it from a failure and the 408 does not log as one.
+ * handler can tell it from a failure and the 408 does not log as one. So does
+ * an error marked `passThrough` anywhere in the chain of causes (a write to a
+ * graph whose repair failed, a 503), which must reach the client as it is.
  */
 export function rethrowCancellation(error: unknown): void {
   if (isCancellation(error)) throw error;
+  for (let depth = 0, cause = error; depth < 6 && cause instanceof Error; depth++, cause = (cause as { cause?: unknown }).cause) {
+    if ((cause as { passThrough?: unknown }).passThrough === true) throw cause;
+  }
 }
 
 export function currentBudget(): RequestBudget | null {

@@ -1,6 +1,6 @@
 /**
  * At startup, bring every graph's live store up to its version head where it
- * may have fallen behind (#56), without losing what only the live store holds.
+ * may have fallen behind (#56).
  *
  * A write lands in the live store and then in the version store, and each is
  * saved before the write is answered; a branch, rollback, merge or import
@@ -14,18 +14,27 @@
  * version than the head -- or none, or is rebuilding -- is rebuilt from the
  * head.
  *
- * A store from before the record existed (`syncedVersion` unknown) may hold
- * entities no version ever did: older releases wrote some batches to the live
- * store alone, and a graph from before versions has none at all. Those are
- * committed as a new version first, so nothing the store holds is lost. An
- * entity some version held but the head does not was deleted, and is not
- * brought back: a store that still holds one is rebuilt. Otherwise the store
- * is rebuilt if it was last saved before the head's latest version, and
- * records the head it holds if not.
+ * A store from before the record existed (`syncedVersion` unknown) is compared
+ * with the whole history and the head (`planLiveOnly`):
  *
- * Before any rebuild the live-store file is copied to the backups directory
- * (`<graphId>_before-repair_<time>.json`, the newest three of each graph
- * kept), whatever the backup setting, with what the repair found in it.
+ *   - entities no version ever held (older releases wrote some batches to the
+ *     live store alone; a graph from before versions has none at all) are
+ *     committed as a new version first. A link among them whose event is in
+ *     neither the head nor that commit is left out;
+ *   - the store is then rebuilt from the head if it lacks anything the head
+ *     holds, holds an entity a version deleted (which is not brought back),
+ *     holds an entity whose content differs from the head's, holds a link
+ *     left out, or was last saved before the head's latest version. A rebuild drops such content:
+ *     an edit the store alone held is lost from the live store, and is listed
+ *     (`differsFromHead`) in the log and in the copy taken first;
+ *   - otherwise the store holds exactly the head, and records it.
+ *
+ * Before a rebuild the live-store file is copied to the backups directory
+ * (`<graphId>_before-repair_<time>.json`, with a `repair` note of what was
+ * found), whatever the backup setting; the newest three copies of each graph
+ * are kept. A file already marked as rebuilding (a rebuild that failed
+ * before) is not copied again, so repeated failures cannot push the first
+ * copy out.
  *
  * One process repairs a data directory at a time (`acquireRepairLock`).
  *
@@ -33,6 +42,7 @@
  */
 
 import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import { toInstant } from '@althistory/calendar';
 import type { VersionRef } from '@/models/Graph';
@@ -40,13 +50,19 @@ import { readSyncedVersion, type LocalGraphStore } from '@/utils/LocalGraphStore
 import { writeFileAtomically } from '@/utils/atomicWrite';
 import { createLogger, ILogger } from '@/utils/logger';
 
-/** What a store from before the record holds that its head does not (see `LiveStoreRepairDependencies.planLiveOnly`). */
+/** What a store from before the record holds against its history and head (see `LiveStoreRepairDependencies.planLiveOnly`). */
 export interface LiveOnlyPlan {
   /** Ids of the store no version of the graph ever held: committed by `commit`. */
   unversioned: string[];
+  /** Ids among `unversioned` that `commit` leaves out: links whose event is in neither the head nor the commit. */
+  leftOut: string[];
   /** Ids of the store some version held but the head does not: deleted, and not brought back. */
   deletedInHistory: string[];
-  /** Commit the `unversioned` entities as one new version. */
+  /** Ids the head holds that the store lacks. */
+  missingFromStore: string[];
+  /** Ids both hold, whose content in the store differs from the head's. */
+  differsFromHead: string[];
+  /** Commit the `unversioned` entities (but `leftOut`) as one new version. */
   commit(): Promise<void>;
 }
 
@@ -59,12 +75,14 @@ export interface LiveStoreRepairDependencies {
   liveStoreFile(graphId: string): string;
   /** Where the copy taken before a rebuild goes. */
   backupDirectory: string;
-  /** Compare the live store with every version the graph has had. */
+  /** Compare the live store with every version the graph has had and with its head. */
   planLiveOnly(graphId: string): Promise<LiveOnlyPlan>;
   /** Rebuild the live store from the head (records the version it then holds). */
   materialize(graphId: string): Promise<unknown>;
   /** Run `use` with the graph's live store, which it may change. */
   withStore<T>(graphId: string, use: (store: LocalGraphStore) => Promise<T> | T): Promise<T>;
+  /** Called before each graph: keeps the repair lock fresh through a long repair. */
+  heartbeat?(): Promise<void>;
   logger?: ILogger;
 }
 
@@ -75,22 +93,24 @@ export interface LiveStoreRepairResult {
   adopted: string[];
   /** Graphs whose live store held entities no version did, now committed (by graph, the ids). */
   versioned: Record<string, string[]>;
-  /** Graphs that could not be checked or rebuilt (logged; the server starts regardless). */
+  /** Graphs that could not be checked or rebuilt (logged; the server starts regardless, refusing writes to them). */
   failed: string[];
 }
 
 /**
  * How much earlier than a version a file's time may read and still count as
- * saved after it. A file's mtime comes from a coarser clock than the
- * version's timestamp (`Date.now`), so a file saved a moment after a commit
- * can read as a few milliseconds before it.
+ * saved after it: a file's mtime comes from a coarser clock than the
+ * version's timestamp (`Date.now`). Small, because for a store from before
+ * the record the time is only one reason to rebuild among others (see
+ * `repairLiveStores`): taking a stale store for current is silent and for
+ * good, while the opposite costs a rebuild.
  */
-export const MTIME_TOLERANCE_MS = 2000;
+export const MTIME_TOLERANCE_MS = 50;
 
 /** How many before-repair copies of one graph are kept. */
 const KEPT_REPAIR_COPIES = 3;
 
-/** Whether a live store must be rebuilt from `head`, and why (for the log). */
+/** Whether a live store must be rebuilt from `head`, judged by its record (or, without one, its time), and why. */
 export function staleReason(
   head: Pick<VersionRef, 'version' | 'timestamp'>,
   file: { exists: boolean; syncedVersion: number | null | undefined; mtimeMs: number }
@@ -103,6 +123,15 @@ export function staleReason(
   // A file from before the record: judged by when it was last saved (see `MTIME_TOLERANCE_MS`).
   const headTime = toInstant(head.timestamp).getTime();
   return Number.isFinite(headTime) && file.mtimeMs < headTime - MTIME_TOLERANCE_MS ? 'it was last saved before the latest version' : null;
+}
+
+/** Why a store from before the record must be rebuilt, from what `planLiveOnly` found; null when it holds exactly the head. */
+function contentReason(plan: LiveOnlyPlan): string | null {
+  if (plan.missingFromStore.length > 0) return `it lacks ${plan.missingFromStore.length} entities the head holds`;
+  if (plan.deletedInHistory.length > 0) return 'it holds entities a version deleted';
+  if (plan.differsFromHead.length > 0) return `${plan.differsFromHead.length} of its entities differ from the head`;
+  if (plan.leftOut.length > 0) return 'it holds links whose event no version holds';
+  return null;
 }
 
 /**
@@ -130,9 +159,18 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
       store.setSyncedVersion(version);
       await store.flush();
     });
+  const commitUnversioned = async (graphId: string, plan: LiveOnlyPlan): Promise<void> => {
+    if (plan.leftOut.length > 0) logger.warn('Left out links of the live store whose event no version holds', { graphId, ids: plan.leftOut });
+    const kept = plan.unversioned.filter((id) => !plan.leftOut.includes(id));
+    if (kept.length === 0) return;
+    await plan.commit();
+    result.versioned[graphId] = kept;
+    logger.warn('Versioned entities only the live store held', { graphId, ids: kept });
+  };
 
   for (const graphId of await deps.graphIds()) {
     try {
+      await deps.heartbeat?.();
       const liveFile = deps.liveStoreFile(graphId);
       const head = await deps.latestVersion(graphId);
       const file = await readSyncedVersion(liveFile);
@@ -140,12 +178,7 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
         // No version: the live store is all there is. It becomes the first
         // version, so history and a later rebuild hold what it holds.
         if (!file.exists) continue;
-        const plan = await deps.planLiveOnly(graphId);
-        if (plan.unversioned.length > 0) {
-          await plan.commit();
-          result.versioned[graphId] = plan.unversioned;
-          logger.warn('Versioned a live store that had no version', { graphId, entities: plan.unversioned.length });
-        }
+        await commitUnversioned(graphId, await deps.planLiveOnly(graphId));
         // It holds exactly what it just committed (or nothing).
         await recordHead(graphId, (await deps.latestVersion(graphId))?.version ?? null);
         if (file.syncedVersion === undefined) result.adopted.push(graphId);
@@ -157,27 +190,39 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
       if (!reason && !legacy) continue;
 
       const plan = legacy ? await deps.planLiveOnly(graphId) : null;
-      if (plan && plan.deletedInHistory.length > 0) {
-        reason ??= 'it holds entities a version deleted';
-        logger.warn('Not bringing back entities a version deleted', { graphId, ids: plan.deletedInHistory });
-      }
-      if (reason && file.exists) {
-        const copy = await backUp(liveFile, graphId, deps.backupDirectory, {
+      if (plan) reason = contentReason(plan) ?? reason;
+      let copy: string | undefined;
+      // A store already marked as rebuilding was copied when it was marked.
+      if (reason && file.exists && file.syncedVersion !== -1) {
+        copy = await backUp(liveFile, graphId, deps.backupDirectory, {
           at: new Date().toISOString(),
           reason,
           headVersion: head.version,
-          ...(plan ? { versioned: plan.unversioned, notBroughtBack: plan.deletedInHistory } : {}),
+          ...(plan
+            ? {
+                legacy: true,
+                versioned: plan.unversioned.filter((id) => !plan.leftOut.includes(id)),
+                leftOut: plan.leftOut,
+                notBroughtBack: plan.deletedInHistory,
+                missingFromStore: plan.missingFromStore,
+                differsFromHead: plan.differsFromHead,
+              }
+            : {}),
         });
         logger.warn('Copied a live store aside before rebuilding it', { graphId, copy });
       }
-      if (plan && plan.unversioned.length > 0) {
+      if (plan && plan.deletedInHistory.length > 0) {
+        logger.warn('Not bringing back entities a version deleted', { graphId, ids: plan.deletedInHistory, copy });
+      }
+      if (plan && reason && plan.differsFromHead.length > 0) {
+        logger.warn('Dropping content of the live store that differs from the head; the copy keeps it', { graphId, ids: plan.differsFromHead, copy });
+      }
+      if (plan) {
         // What only the live store holds is versioned before anything is
         // rebuilt. The store's record stays unknown meanwhile (a commit never
         // advances an unknown record), so a failure from here on leaves it to
         // the next start to repair again; nothing is versioned twice.
-        await plan.commit();
-        result.versioned[graphId] = plan.unversioned;
-        logger.warn('Versioned entities only the live store held', { graphId, ids: plan.unversioned });
+        await commitUnversioned(graphId, plan);
       }
       if (reason) {
         logger.warn('Rebuilding a live store that is behind its version head', { graphId, reason });
@@ -202,11 +247,15 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
 /** The lock file one repair of a data directory's live stores holds (see `acquireRepairLock`). */
 export const REPAIR_LOCK_FILE = '.live-store-repair.lock';
 
-/** A lock older than this is taken to be left by a process that died, whatever its pid. */
-const REPAIR_LOCK_STALE_MS = 10 * 60 * 1000;
+/** How often the holder of the repair lock touches it. */
+const REPAIR_LOCK_HEARTBEAT_MS = 5000;
+
+/** A lock not touched for this long is taken to be left by a process that died, whatever it says. */
+export const REPAIR_LOCK_STALE_MS = 30 * 1000;
 
 export interface RepairLockHolder {
   pid: number;
+  hostname: string;
   startedAt: string;
 }
 
@@ -214,32 +263,32 @@ export interface RepairLockHolder {
 export class RepairLockHeldError extends Error {
   constructor(public readonly lockFile: string, public readonly holder: RepairLockHolder | null) {
     super(
-      `Another process${holder ? ` (pid ${holder.pid}, since ${holder.startedAt})` : ''} is repairing the live stores in ` +
-        `${path.dirname(lockFile)}: wait for it to finish (usually seconds) and try again. If no such process is running, ` +
-        `delete ${lockFile}.`
+      `Another process${holder ? ` (pid ${holder.pid} on ${holder.hostname}, since ${holder.startedAt})` : ''} is repairing the live stores in ` +
+        `${path.dirname(lockFile)}: wait for it to finish (usually seconds) and try again. A lock its holder stops refreshing ` +
+        `is taken over after ${REPAIR_LOCK_STALE_MS / 1000} seconds.`
     );
     this.name = 'RepairLockHeldError';
   }
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
+export interface RepairLock {
+  /** Touch the lock now (it is also touched every few seconds while held). */
+  heartbeat(): Promise<void>;
+  /** Give the lock up. */
+  release(): Promise<void>;
 }
 
 async function readHolder(lockFile: string): Promise<{ holder: RepairLockHolder | null; ageMs: number } | null> {
   try {
-    const [content, stats] = await Promise.all([fs.readFile(lockFile, 'utf8'), fs.stat(lockFile)]);
+    const stats = await fs.stat(lockFile);
     let holder: RepairLockHolder | null = null;
     try {
-      const parsed = JSON.parse(content) as Partial<RepairLockHolder>;
-      if (typeof parsed.pid === 'number' && typeof parsed.startedAt === 'string') holder = { pid: parsed.pid, startedAt: parsed.startedAt };
+      const parsed = JSON.parse(await fs.readFile(lockFile, 'utf8')) as Partial<RepairLockHolder>;
+      if (typeof parsed.pid === 'number' && typeof parsed.startedAt === 'string') {
+        holder = { pid: parsed.pid, hostname: String(parsed.hostname ?? 'an unknown host'), startedAt: parsed.startedAt };
+      }
     } catch {
-      // Being written, or torn: judged by its age.
+      // Being written, or gone: its time decides.
     }
     return { holder, ageMs: Date.now() - stats.mtimeMs };
   } catch (error) {
@@ -249,47 +298,75 @@ async function readHolder(lockFile: string): Promise<{ holder: RepairLockHolder 
 }
 
 /**
- * Take the lock on repairing a data directory's live stores: a file made with
- * exclusive create, holding this process's pid and the time. A lock whose
- * process is gone, or older than ten minutes, is taken over. When another
- * process holds it, `wait: true` waits for it (polling); otherwise
- * `RepairLockHeldError` is thrown. Resolves to the release.
+ * Take the lock on repairing a data directory's live stores: a file made
+ * with exclusive create, which its holder touches every few seconds (and
+ * before each graph it repairs). A lock not touched for
+ * `REPAIR_LOCK_STALE_MS` is taken over, whatever process it names (a pid
+ * means nothing across containers or hosts); the pid and host in it are for
+ * messages only. Taking over renames the stale file aside first, so of two
+ * processes that find it stale only the one whose rename succeeds goes on.
  *
- * The app's startup and the CLI's direct engine both take it, so neither
- * repairs (or, for the CLI, writes) while the other is repairing: the app
- * repairs before it listens, when a CLI looking for it finds none.
+ * When another process holds it, `wait: true` waits for it (polling);
+ * otherwise `RepairLockHeldError` is thrown.
+ *
+ * The lock covers the repair only. The app takes it at startup, before it
+ * listens, and the CLI's direct engine takes it when it opens the files, so
+ * neither repairs, nor does the CLI write, while the other repairs. It does
+ * not make the direct engine safe beside a running app, which stays
+ * unsupported: a CLI that started first goes on writing while the app
+ * repairs after it.
  */
 export async function acquireRepairLock(
   dataDirectory: string,
   { wait, pollMs = 200 }: { wait: boolean; pollMs?: number }
-): Promise<() => Promise<void>> {
+): Promise<RepairLock> {
   const lockFile = path.join(dataDirectory, REPAIR_LOCK_FILE);
   await fs.mkdir(dataDirectory, { recursive: true });
-  const mine: RepairLockHolder = { pid: process.pid, startedAt: new Date().toISOString() };
+  const mine: RepairLockHolder = { pid: process.pid, hostname: os.hostname(), startedAt: new Date().toISOString() };
+  const mineText = JSON.stringify(mine);
   for (;;) {
     try {
       const handle = await fs.open(lockFile, 'wx');
       try {
-        await handle.writeFile(JSON.stringify(mine));
+        await handle.writeFile(mineText);
       } finally {
         await handle.close();
       }
-      return async () => {
-        const current = await readHolder(lockFile).catch(() => null);
-        if (current?.holder?.pid === mine.pid && current.holder.startedAt === mine.startedAt) {
-          await fs.unlink(lockFile).catch(() => undefined);
-        }
+      const ours = async (): Promise<boolean> => (await fs.readFile(lockFile, 'utf8').catch(() => '')) === mineText;
+      const heartbeat = async (): Promise<void> => {
+        if (!(await ours())) return;
+        const now = new Date();
+        await fs.utimes(lockFile, now, now).catch(() => undefined);
+      };
+      const timer = setInterval(() => void heartbeat(), REPAIR_LOCK_HEARTBEAT_MS);
+      timer.unref?.();
+      return {
+        heartbeat,
+        release: async () => {
+          clearInterval(timer);
+          if (await ours()) await fs.unlink(lockFile).catch(() => undefined);
+        },
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
     const held = await readHolder(lockFile);
     if (!held) continue;
-    const stale =
-      held.ageMs > REPAIR_LOCK_STALE_MS ||
-      (held.holder ? held.holder.pid !== process.pid && !isAlive(held.holder.pid) : held.ageMs > 5000);
-    if (stale) {
-      await fs.unlink(lockFile).catch(() => undefined);
+    if (held.ageMs > REPAIR_LOCK_STALE_MS) {
+      // Take it over: only the process whose rename succeeds goes on to create it.
+      const aside = `${lockFile}.stale-${process.pid}-${Math.random().toString(36).slice(2)}`;
+      try {
+        await fs.rename(lockFile, aside);
+      } catch (renameError) {
+        if ((renameError as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw renameError;
+      }
+      const moved = await fs.stat(aside).catch(() => null);
+      if (moved && Date.now() - moved.mtimeMs <= REPAIR_LOCK_STALE_MS) {
+        // A fresh lock was moved (another process took over in between): put it back.
+        await fs.link(aside, lockFile).catch(() => undefined);
+      }
+      await fs.unlink(aside).catch(() => undefined);
       continue;
     }
     if (!wait) throw new RepairLockHeldError(lockFile, held.holder);

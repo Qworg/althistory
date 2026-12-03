@@ -55,7 +55,7 @@ describe('live store durability', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Durability',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:graphs', 'write:graphs'],
+        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
         rateLimit: { requestsPerMinute: 100000, requestsPerHour: 1000000, requestsPerDay: 10000000, batchSizeLimit: 1000 },
       })
     ).key;
@@ -136,24 +136,71 @@ describe('live store durability', () => {
       expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-first`, `${graphId}-second`]);
     });
 
-    it('keeps, and records the head of, a store saved before it recorded its version that is newer than the head', async () => {
+    it('keeps, and records the head of, a store saved before it recorded its version that holds the head and more (review 3)', async () => {
       const graphId = await newGraph('Legacy current');
       await postEvent(graphId, { id: `${graphId}-only`, description: 'Only' }).expect(201);
-      // An unversioned change, which a rebuild would drop: kept, as a store saved after the head is trusted.
+      // An arc and a link, written as the API writes them: their content must read as the head's.
+      await postEvent(graphId, { id: `${graphId}-effect`, description: 'Effect' }).expect(201);
+      await asKey(request(app).post('/api/arcs'), graphId)
+        .send({ name: 'Era', start_time: '1890-01-01T00:00:00.000Z', end_time: '1910-01-01T00:00:00.000Z', level: 0 })
+        .expect(201);
+      await asKey(request(app).post('/api/causal/link'), graphId)
+        .send({ causeEventId: `${graphId}-only`, effectEventId: `${graphId}-effect`, relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'e' } })
+        .expect(201);
+      // An entity no version holds: versioned, and the store, which then holds exactly the head, is kept.
+      const store = await container.graphContextStore.getStore(graphId);
+      await store.createNode(['Event'], { id: `${graphId}-unversioned`, description: 'Unversioned', actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z', metadata: '{}' });
+      kill();
+      const legacy = JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')) as Record<string, unknown>;
+      delete legacy.syncedVersion;
+      delete legacy.saveId;
+      await fs.writeFile(liveFile(graphId), JSON.stringify(legacy, null, 2));
+      const later = new Date(Date.now() + 60 * 1000);
+      await fs.utimes(liveFile(graphId), later, later);
+      await boot();
+
+      expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-effect`]: 'Effect', [`${graphId}-only`]: 'Only', [`${graphId}-unversioned`]: 'Unversioned' });
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([`${graphId}-effect`, `${graphId}-only`, `${graphId}-unversioned`]);
+      expect(JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')).syncedVersion).toBe((await container.graphRepository.getLatestVersion(graphId))!.version);
+      expect(await backupsOf(graphId)).toEqual([]);
+    });
+
+    it('rebuilds a store from before the record that says something the head does not, and lists it in the copy (review 3)', async () => {
+      const graphId = await newGraph('Legacy, edited alone');
+      await postEvent(graphId, { id: `${graphId}-only`, description: 'Only' }).expect(201);
       const store = await container.graphContextStore.getStore(graphId);
       await store.updateNode(`${graphId}-only`, { description: 'Only, edited in the store' });
       kill();
       const legacy = JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')) as Record<string, unknown>;
       delete legacy.syncedVersion;
+      delete legacy.saveId;
       await fs.writeFile(liveFile(graphId), JSON.stringify(legacy, null, 2));
-      // Saved after the head, plainly: a file's time comes from a coarser clock than the
-      // version's, so one written a millisecond after the commit can read as before it.
       const later = new Date(Date.now() + 60 * 1000);
       await fs.utimes(liveFile(graphId), later, later);
       await boot();
 
-      expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-only`]: 'Only, edited in the store' });
-      expect(JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')).syncedVersion).toBe((await container.graphRepository.getLatestVersion(graphId))!.version);
+      expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-only`]: 'Only' });
+      const [copy] = await backupsOf(graphId);
+      const saved = JSON.parse(await fs.readFile(path.join(testDataDir, 'backups', copy), 'utf8')) as { repair: Record<string, unknown>; nodes: Record<string, { properties: { description: string } }> };
+      expect(saved.repair).toMatchObject({ differsFromHead: [`${graphId}-only`] });
+      expect(saved.nodes[`${graphId}-only`].properties.description).toBe('Only, edited in the store');
+    });
+
+    it('rebuilds a store from before the record that lacks what the head holds, however recently it was saved (review 3)', async () => {
+      const graphId = await newGraph('Legacy, lacking');
+      await postEvent(graphId, { id: `${graphId}-a`, description: 'A' }).expect(201);
+      const snapshot = JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')) as Record<string, unknown>;
+      // Versioned, but its live write was lost.
+      await postEvent(graphId, { id: `${graphId}-c`, description: 'C' }).expect(201);
+      kill();
+      delete snapshot.syncedVersion;
+      delete snapshot.saveId;
+      await fs.writeFile(liveFile(graphId), JSON.stringify(snapshot, null, 2));
+      const later = new Date(Date.now() + 60 * 1000);
+      await fs.utimes(liveFile(graphId), later, later);
+      await boot();
+
+      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
     });
 
     const legacyEvent = (id: string, description: string) => ({
@@ -198,14 +245,21 @@ describe('live store durability', () => {
       expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
     });
 
-    it('repairs a store from before the record again after its rebuild failed, a write meanwhile included (review 2)', async () => {
+    it('refuses writes to a graph whose repair failed, serves its reads, and repairs it at the next start (review 3)', async () => {
       const graphId = await legacyCrash('Legacy, rebuild failed');
       await boot(failingRebuildOf(graphId));
-      // A write while the store is still stale (its repair failed): it neither makes the store look current nor is lost.
-      await postEvent(graphId, { id: `${graphId}-d`, description: 'D' }).expect(201);
+      // The store may be stale: a write would build on what the head no longer holds.
+      const refused = await postEvent(graphId, { id: `${graphId}-d`, description: 'D' });
+      expect(refused.status).toBe(503);
+      expect(refused.body.error.details).toMatchObject({ code: 'GRAPH_REPAIR_FAILED', graphId });
+      const revive = await asKey(request(app).put(`/api/events/${graphId}-b`), graphId).send({ description: 'B, deleted in the head' });
+      expect(revive.status).toBe(503);
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
+      await asKey(request(app).get('/api/events'), graphId).expect(200);
       kill();
       await boot();
-      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-a`, `${graphId}-c`, `${graphId}-d`]);
+      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
+      await postEvent(graphId, { id: `${graphId}-d`, description: 'D' }).expect(201);
     });
 
     it('lets a direct engine write nothing while another process repairs the data directory (review 2)', async () => {

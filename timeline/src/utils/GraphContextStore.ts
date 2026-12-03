@@ -166,6 +166,8 @@ export class GraphContextStore {
    * evicted.
    */
   private readonly stores = new Map<string, CacheEntry>();
+  /** Graphs whose live store refuses writes for the rest of this process (see `refuseWrites`). */
+  private readonly refusedWrites = new Map<string, Error>();
 
   /**
    * Stores evicted from the resident cache that a caller may still reference.
@@ -406,7 +408,21 @@ export class GraphContextStore {
     // corrupt JSON. The inspection above already rejected corruption, so this
     // call cannot turn a failure into an empty-looking store.
     await store.load();
+    const refused = this.refusedWrites.get(graphId);
+    if (refused) store.refuseWrites(refused);
     return store;
+  }
+
+  /**
+   * Refuse writes to a graph's live store for the rest of this process, in
+   * whichever instance holds it now or later (reads go on): its startup
+   * repair failed (#56).
+   */
+  async refuseWrites(graphId: string, error: Error): Promise<void> {
+    this.refusedWrites.set(graphId, error);
+    const entry = this.stores.get(graphId);
+    const store = entry ? await entry.promise.catch(() => undefined) : this.retired.get(graphId)?.ref.deref();
+    store?.refuseWrites(error);
   }
 
   /**
