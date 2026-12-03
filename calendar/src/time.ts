@@ -51,8 +51,9 @@ export function compareAxisTime(a: AxisTime, b: AxisTime): -1 | 0 | 1 {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-/** `time` plus `ms` milliseconds (a whole number; fractions are cut), or null past the bound. */
+/** `time` plus `ms` milliseconds (a whole number; fractions are cut), or null past the bound or for NaN or an infinity. */
 export function addMs(time: AxisTime, ms: number | bigint): AxisTime | null {
+  if (typeof ms === 'number' && !Number.isFinite(ms)) return null
   const sum = time + (typeof ms === 'bigint' ? ms : BigInt(Math.trunc(ms)))
   return inAxisRange(sum) ? sum : null
 }
@@ -280,7 +281,7 @@ export function compareInstants(a: Date, b: Date): -1 | 0 | 1 {
   return compareAxisTime(x, y)
 }
 
-/** The instant `ms` milliseconds from `date` (fractions cut), or an invalid Date past the bound. */
+/** The instant `ms` milliseconds from `date` (fractions cut), or an invalid Date past the bound, for NaN or an infinity, or from an invalid Date. */
 export function addInstantMs(date: Date, ms: number): Date {
   const time = axisOf(date)
   const sum = time === null ? null : addMs(time, ms)

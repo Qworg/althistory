@@ -4,6 +4,7 @@ import {
   AxisDate,
   MAX_AXIS_MS,
   MIN_AXIS_MS,
+  addInstantMs,
   addMs,
   axisOf,
   axisTimeOf,
@@ -108,6 +109,29 @@ describe('the axis time (docs/specs/deep-time.md, Req 1-6)', () => {
     )
     expect(addMs(MAX_AXIS_MS, 1)).toBeNull()
     expect(addMs(MIN_AXIS_MS, -1)).toBeNull()
+  })
+
+  it('adds any number without throwing: NaN and the infinities name no time (#118)', () => {
+    fc.assert(
+      fc.property(arb.axisTime, fc.double(), (time, ms) => {
+        const sum = addMs(time, ms)
+        const date = addInstantMs(instantOfAxisTime(time)!, ms)
+        if (!Number.isFinite(ms)) {
+          expect(sum).toBeNull()
+          expect(Number.isNaN(date.getTime())).toBe(true)
+          return
+        }
+        const exact = time + BigInt(Math.trunc(ms))
+        const inRange = exact >= MIN_AXIS_MS && exact <= MAX_AXIS_MS
+        expect(sum).toBe(inRange ? exact : null)
+        expect(axisOf(date)).toBe(inRange ? exact : null)
+      }),
+      arb.runs(2000)
+    )
+    for (const ms of [NaN, Infinity, -Infinity]) {
+      expect(addMs(0n, ms)).toBeNull()
+      expect(Number.isNaN(addInstantMs(new Date(0), ms).getTime())).toBe(true)
+    }
   })
 
   it('refuses only what is past the bound (Req 5)', () => {
