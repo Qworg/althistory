@@ -318,6 +318,32 @@ describe('IngestionWizard', () => {
     expect(screen.queryByTestId('dropped-rows-notice')).not.toBeInTheDocument()
   })
 
+  it("says the language model was not used, and why, when the extraction carries the model's error (#61)", async () => {
+    const user = userEvent.setup()
+    const preview = makePreview()
+    Object.assign(preview.extraction, { llmError: 'Anthropic request to claude-haiku-5-5 failed: 401: the provider refused the API key' })
+    mockedText.mockResolvedValue(preview)
+
+    renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+    await extractFromText(user)
+
+    const notice = await screen.findByTestId('model-error-notice')
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice).toHaveTextContent("The language model's reading is missing")
+    expect(notice).toHaveTextContent('claude-haiku-5-5 failed: 401: the provider refused the API key')
+  })
+
+  it('shows no model notice when the model answered', async () => {
+    const user = userEvent.setup()
+    mockedText.mockResolvedValue(makePreview())
+
+    renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+    await extractFromText(user)
+
+    await screen.findByText('Battle of Hastings')
+    expect(screen.queryByTestId('model-error-notice')).not.toBeInTheDocument()
+  })
+
   it('shows extracted entities in an editable table with checkboxes (Req 19.3)', async () => {
     const user = userEvent.setup()
     mockedText.mockResolvedValue(makePreview())

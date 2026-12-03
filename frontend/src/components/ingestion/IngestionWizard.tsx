@@ -21,6 +21,7 @@ import { describeIngestError, type IngestErrorView, type IngestSource } from './
 import { applyReviewDefaults, historySpan } from './reviewDefaults'
 import { SkippedSentences } from './SkippedSentences'
 import { DroppedRowsNotice } from './DroppedRowsNotice'
+import { ModelErrorNotice, type ModelErrorField } from './ModelErrorNotice'
 import { buildEventLookup, entityLabel, reviewRowId } from './reviewLabels'
 import { knownNames } from './reviewMatching'
 import { useEvents } from '@/hooks/useEvents'
@@ -640,6 +641,7 @@ export function IngestionWizard({
 
       {step === 'review' && extraction && (
         <div>
+          {(extraction as ModelErrorField).llmError && <ModelErrorNotice reason={(extraction as ModelErrorField).llmError ?? ''} />}
           {(extraction.skippedSentences ?? 0) > 0 && (
             <SkippedSentences
               count={extraction.skippedSentences ?? 0}
