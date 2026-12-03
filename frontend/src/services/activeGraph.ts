@@ -14,9 +14,17 @@
  *
  * `setTabGraphId` is the one way to change it; it also tells the rest of the
  * app with the `graph-switched` window event.
+ *
+ * Usually the tab's graph is also the server's active graph: opening one
+ * activates it on the server. A key limited to some graphs may not activate
+ * (that would move every other client), so such a tab opens its graph for
+ * itself, and the server keeps another one active. That is the tab's own
+ * choice (`isTabOwnChoice`), which the reconciler leaves alone; it is kept in
+ * `sessionStorage`, so it lasts as long as the tab, reloads included.
  */
 
 const STORAGE_KEY = 'active_graph_id'
+const OWN_CHOICE_KEY = 'althistory.tab-own-graph'
 
 /** `undefined` until first read: the remembered id is read lazily. */
 let current: string | null | undefined
@@ -39,6 +47,26 @@ function remember(id: string | null): void {
   }
 }
 
+/** `undefined` until first read: the graph this tab opened without activating it. */
+let ownChoice: string | null | undefined
+
+function rememberedOwnChoice(): string | null {
+  try {
+    return sessionStorage.getItem(OWN_CHOICE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function rememberOwnChoice(id: string | null): void {
+  try {
+    if (id) sessionStorage.setItem(OWN_CHOICE_KEY, id)
+    else sessionStorage.removeItem(OWN_CHOICE_KEY)
+  } catch {
+    // Storage refused: the choice lasts until the page is reloaded.
+  }
+}
+
 /** The graph this tab has open, or null when none is. */
 export function getTabGraphId(): string | null {
   if (current === undefined) current = remembered()
@@ -48,9 +76,19 @@ export function getTabGraphId(): string | null {
 /**
  * Open `id` in this tab (null: no graph). Remembers it for the next page load
  * and, when it changed, notifies subscribers and dispatches `graph-switched`.
+ *
+ * `ownChoice: true` records that the tab opened it without the server
+ * activating it; `false` that the server did. Left out, the record stands
+ * while the tab keeps the same graph and ends when it opens another.
  */
-export function setTabGraphId(id: string | null): void {
+export function setTabGraphId(id: string | null, options?: { ownChoice?: boolean }): void {
   const changed = getTabGraphId() !== id
+  if (ownChoice === undefined) ownChoice = rememberedOwnChoice()
+  const nextOwn = options?.ownChoice === true ? id : options?.ownChoice === false || id !== ownChoice ? null : ownChoice
+  if (nextOwn !== ownChoice) {
+    ownChoice = nextOwn
+    rememberOwnChoice(nextOwn)
+  }
   current = id
   remember(id)
   if (!changed) return
@@ -58,6 +96,17 @@ export function setTabGraphId(id: string | null): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('graph-switched', { detail: { graphId: id } }))
   }
+}
+
+/**
+ * Whether the tab's graph is one it opened for itself, which the server did
+ * not activate (a key limited to some graphs). Requests still carry it as
+ * `X-Graph-Id`, so the server's active graph does not decide what it shows.
+ */
+export function isTabOwnChoice(): boolean {
+  if (ownChoice === undefined) ownChoice = rememberedOwnChoice()
+  const id = getTabGraphId()
+  return id !== null && ownChoice === id
 }
 
 /** Called whenever this tab's graph changes. Returns the unsubscribe. */
@@ -71,6 +120,8 @@ export function subscribeTabGraph(listener: () => void): () => void {
 /** Forget the in-memory id, so the next read takes the remembered one (tests). */
 export function resetTabGraphForTests(): void {
   current = undefined
+  ownChoice = undefined
+  rememberOwnChoice(null)
 }
 
 /**

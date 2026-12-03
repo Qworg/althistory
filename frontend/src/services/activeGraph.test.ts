@@ -103,3 +103,32 @@ describe('the API client names the tab’s graph (#64)', () => {
     expect(isGraphScopedPath(undefined)).toBe(false)
   })
 })
+
+describe('a graph the tab opened for itself (a key limited to some graphs)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('lasts as long as the tab, reloads included, and ends when another graph is opened', async () => {
+    const before = await import('./activeGraph')
+    before.setTabGraphId('gB', { ownChoice: true })
+    expect(before.isTabOwnChoice()).toBe(true)
+
+    // A reload: the module starts afresh and reads what the tab remembered.
+    vi.resetModules()
+    const after = await import('./activeGraph')
+    expect(after.getTabGraphId()).toBe('gB')
+    expect(after.isTabOwnChoice()).toBe(true)
+
+    // Opening the same graph again (openGraphInTab) keeps the choice...
+    after.setTabGraphId('gB')
+    expect(after.isTabOwnChoice()).toBe(true)
+    // ...opening another ends it, and so does the server activating it.
+    after.setTabGraphId('gC')
+    expect(after.isTabOwnChoice()).toBe(false)
+    after.setTabGraphId('gB', { ownChoice: true })
+    after.setTabGraphId('gB', { ownChoice: false })
+    expect(after.isTabOwnChoice()).toBe(false)
+    after.resetTabGraphForTests()
+  })
+})

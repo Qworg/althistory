@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useActiveGraphReconciler, useActiveGraphId, useRollbackGraph, useSwitchGraph, graphKeys } from './useGraphs'
 import { apiClient } from '@/services/api'
-import { getTabGraphId } from '@/services/activeGraph'
+import { getTabGraphId, isTabOwnChoice } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 
@@ -130,5 +130,97 @@ describe('useActiveGraphReconciler', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(result.current.activeGraphId).toBe('g2')
     expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).not.toContain('changed outside this browser')
+  })
+
+  describe('with a key limited to some graphs, which may not activate one', () => {
+    const refusal = () =>
+      Object.assign(new Error('Changing the active graph affects every client'), {
+        status: 403,
+        code: 'ACTIVATION_NEEDS_ALL_GRAPHS',
+      })
+
+    async function openOnA() {
+      localStorage.setItem('active_graph_id', 'gA')
+      getActive.mockResolvedValue(graph('gA'))
+      useGlobalStore.setState({ errors: [] })
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const own = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      const view = renderHook(() => ({ ...useBoth(), switchGraph: useSwitchGraph() }), { wrapper: own })
+      await waitFor(() => expect(getActive).toHaveBeenCalledTimes(1))
+      return { client, ...view }
+    }
+    const notices = () => useGlobalStore.getState().errors.map((e) => e.message).join('\n')
+
+    it('opens the graph in this tab alone, and keeps it while the server keeps another active', async () => {
+      const { client, result } = await openOnA()
+      const invalidate = vi.spyOn(client, 'invalidateQueries')
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(isTabOwnChoice()).toBe(true)
+      expect(result.current.switchGraph.error).toBeNull()
+      const roots = invalidate.mock.calls.map(([filters]) => (filters?.queryKey as unknown[] | undefined)?.[0])
+      expect(roots).toEqual(expect.arrayContaining(['events', 'arcs', 'causal', 'inference']))
+
+      // The server still answers gA: the tab is not taken back to it.
+      await act(() => client.refetchQueries({ queryKey: graphKeys.active() }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(notices()).not.toContain('changed outside this browser')
+
+      // Nor by a later switch outside this browser: it moves header-less
+      // clients, not this tab, whose requests name gB.
+      getActive.mockResolvedValue(graph('gC'))
+      await act(() => client.refetchQueries({ queryKey: graphKeys.active() }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(notices()).toBe('')
+      expect(result.current.reconcile.noActiveGraph).toBe(false)
+    })
+
+    it('still has a graph open when the server has none active', async () => {
+      const { client, result } = await openOnA()
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+
+      getActive.mockResolvedValue(null)
+      await act(() => client.refetchQueries({ queryKey: graphKeys.active() }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(result.current.activeGraphId).toBe('gB')
+      expect(result.current.reconcile.noActiveGraph).toBe(false)
+    })
+
+    it('follows the server again once a graph is opened by activating it', async () => {
+      const { client, result } = await openOnA()
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(refusal())
+      await act(() => result.current.switchGraph.mutateAsync('gB'))
+
+      // One clock tick for all of it: the server's next answer lands in the
+      // same millisecond as the switch's own record of the active graph.
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+      vi.mocked(apiClient.graphs.switch).mockResolvedValueOnce(undefined)
+      getActive.mockResolvedValue(graph('gC'))
+      await act(() => result.current.switchGraph.mutateAsync('gC'))
+      expect(isTabOwnChoice()).toBe(false)
+
+      getActive.mockResolvedValue(graph('gD'))
+      await act(() => client.refetchQueries({ queryKey: graphKeys.active() }))
+      await waitFor(() => expect(result.current.activeGraphId).toBe('gD'))
+      expect(notices()).toContain('changed outside this browser')
+      now.mockRestore()
+    })
+
+    it('fails as before for any other refusal', async () => {
+      const { result } = await openOnA()
+      const other = Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' })
+      vi.mocked(apiClient.graphs.switch).mockRejectedValueOnce(other)
+
+      await act(async () => {
+        await expect(result.current.switchGraph.mutateAsync('gB')).rejects.toBe(other)
+      })
+      expect(result.current.activeGraphId).toBe('gA')
+      expect(isTabOwnChoice()).toBe(false)
+    })
   })
 })
