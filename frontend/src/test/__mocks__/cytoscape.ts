@@ -109,6 +109,7 @@ export interface MockCytoscape {
   layout: ReturnType<typeof vi.fn>
   fit: ReturnType<typeof vi.fn>
   extent: ReturnType<typeof vi.fn>
+  autoungrabify: ReturnType<typeof vi.fn>
   animate: ReturnType<typeof vi.fn>
   getElementById: ReturnType<typeof vi.fn>
   $: ReturnType<typeof vi.fn>
@@ -387,6 +388,7 @@ export function createMockCytoscape(): MockCytoscape {
     panPosition: { x: 0, y: 0 }
   }
 
+  let ungrabifiable = false
   const cy: MockCytoscape = {
     _mockData: mockData,
 
@@ -542,6 +544,13 @@ export function createMockCytoscape(): MockCytoscape {
 
     /** Visible model-space rectangle (a fixed 0..100 square by default). */
     extent: vi.fn(() => ({ x1: 0, y1: 0, x2: 100, y2: 100, w: 100, h: 100 })),
+
+    /** Whether nodes cannot be grabbed: read with no argument, set with one. */
+    autoungrabify: vi.fn((value?: boolean) => {
+      if (value === undefined) return ungrabifiable
+      ungrabifiable = value
+      return cy
+    }),
 
     animate: vi.fn(() => cy),
 

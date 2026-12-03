@@ -1486,19 +1486,96 @@ describe('CausalGraphComponent', () => {
       expect(recordOf('graph-a')?.userArranged).toBe(false)
     })
 
-    it('stops a running layout when a node is grabbed, and keeps what the user put down', async () => {
+    it('lets no node be taken hold of while a layout moves the graph, overlapping layouts included', async () => {
       await open('graph-a', graphA, { settle: false })
-      const running = { stop: vi.fn() }
-      act(() => getEventHandlers(mockCy, 'layoutstart').forEach(handler => handler({ layout: running })))
+      const start = (layout: unknown) => act(() => getEventHandlers(mockCy, 'layoutstart').forEach(handler => handler({ layout })))
+      const stop = (layout: unknown) => act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler({ layout })))
+      // The first visit's layout is still running
+      const first = { options: { name: 'cose' } }
+      start(first)
+      expect(mockCy.autoungrabify()).toBe(true)
 
-      act(() => getEventHandlers(mockCy, 'grab', 'node').forEach(handler => handler()))
-      expect(running.stop).toHaveBeenCalledTimes(1)
-      await drag([{ id: 'a0', x: 777, y: 888 }])
-      // The stopped layout's end comes after: it leaves the hand arrangement be
-      act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler({ layout: running })))
+      // Another starts before it ends (a layout chosen in the panel)
+      const second = { options: { name: 'grid' } }
+      start(second)
+      stop(first)
+      expect(mockCy.autoungrabify()).toBe(true)
+      stop(second)
+      expect(mockCy.autoungrabify()).toBe(false)
+      // A second end of a layout already ended (a force layout stopped, then
+      // settling) changes nothing
+      start(first)
+      stop(first)
+      stop(first)
+      expect(mockCy.autoungrabify()).toBe(false)
+    })
 
+    it('leaves nodes grabbable during a layout preview, which is undone, not saved', async () => {
+      await open('graph-a', graphA, { settle: false })
+      const preview = { options: { name: 'grid' } }
+      markPreviewLayout(preview as never)
+      act(() => getEventHandlers(mockCy, 'layoutstart').forEach(handler => handler({ layout: preview })))
+      expect(mockCy.autoungrabify()).toBe(false)
+    })
+
+    it('keeps the layout a graph was first laid out with, whatever the session default becomes', async () => {
+      const state = getMockStoreState()
+      state.sessionData.viewportState.causalGraph.layout = 'grid'
+      let view = await open('graph-a', graphA)
+      expect(recordOf('graph-a')?.layout).toBe('grid')
+      view.unmount()
+
+      // Another graph's layout is chosen, and becomes the default
+      state.sessionData.viewportState = {
+        ...state.sessionData.viewportState,
+        causalGraph: { ...state.sessionData.viewportState.causalGraph, layout: 'dagre' }
+      }
+      view = await open('graph-b', graphB)
+      expect(recordOf('graph-b')?.layout).toBe('dagre')
+      expect(recordOf('graph-a')?.layout).toBe('grid')
+      view.unmount()
+    })
+
+    it('keeps the hand arrangement when the graph is opened with a filter that shows nothing', async () => {
+      let view = await open('graph-a', graphA)
+      await drag([{ id: 'a0', x: 5000, y: 5000 }])
+      view.unmount()
+
+      act(() => setTabGraphId('graph-a'))
+      mockCy._mockData.nodes = []
+      mockCy._mockData.eventHandlers.clear()
+      mockCy.layout.mockClear()
+      getMockStoreState().events = []
+      view = render(<CausalGraphComponent />)
+      await act(async () => {})
+      // No layout of nothing, whose end would have ended the hand arrangement
+      expect(mockCy.layout).not.toHaveBeenCalled()
       expect(recordOf('graph-a')?.userArranged).toBe(true)
-      expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 777, y: 888 })
+
+      // The filter cleared: drawn where it was left, and framed
+      getMockStoreState().events = graphA
+      mockCy.fit.mockClear()
+      view.rerender(<CausalGraphComponent />)
+      await act(async () => {})
+      expect(mockCy.layout).not.toHaveBeenCalled()
+      expect(mockCy.fit).toHaveBeenCalled()
+      expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 5000, y: 5000 })
+    })
+
+    it('draws a canvas keeping nothing (the Compare dialog) with the open graph’s layout, as its panel shows', async () => {
+      const state = getMockStoreState()
+      state.sessionData.viewportState = {
+        ...state.sessionData.viewportState,
+        causalGraph: { layout: 'time', causalLayouts: { 'graph-a': { positions: { a0: { x: 1, y: 1 } }, userArranged: true, layout: 'grid', usedAt: 1 } } }
+      }
+      act(() => setTabGraphId('graph-a'))
+      mockCy._mockData.nodes = []
+      mockCy.layout.mockClear()
+      getMockStoreState().events = graphA
+      render(<CausalGraphComponent readOnly persistPositions={false} />)
+      await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
+
+      expect(mockCy.layout).toHaveBeenCalledWith(expect.objectContaining({ name: 'grid' }))
     })
   })
 
