@@ -114,7 +114,7 @@ for a key, because there is no login flow.
 
 | Permission | Grants |
 | --- | --- |
-| `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, the temporal views, and the inference analyses. |
+| `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, `GET /api/causal/relationships/:eventId`, the temporal views, and the inference analyses. |
 | `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), and run `POST /api/inference/simulate`, which persists the events it infers. |
 | `read:arcs` | Read arcs: `GET /api/arcs*`, and the temporal views. |
 | `write:arcs` | Create, update and delete arcs. |
@@ -131,7 +131,8 @@ A route that reads two kinds of entity asks for both permissions: the temporal
 timeline, overlap, gap, density, constraint and `validate-event` routes need
 `read:events` **and** `read:arcs`; `GET /api/causal/chain/:eventId` needs
 `read:relationships` **and** `read:events` (it answers the starting event as
-well as the links); `POST /api/causal/validate` needs `read:events` **and**
+well as the links), and so does `GET /api/causal/relationships/:eventId` (it
+answers the event); `POST /api/causal/validate` needs `read:events` **and**
 `read:relationships`; `GET /api/arcs/:id/events` needs `read:arcs` **and**
 `read:events`, because it answers events. `authorize` requires all of the
 permissions a route lists, so one read permission never stands in for another.

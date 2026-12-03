@@ -440,7 +440,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/causal/relationships/:eventId': {
     summary:
       'The causal relationships of one event, split by the role it plays. ' +
-      'Not implemented yet: the route answers empty lists with a note saying so.',
+      'Not implemented yet: the route answers empty lists with a note saying so. ' +
+      'Needs `read:events` as well as `read:relationships`, because it answers the event.',
     response: 'EventRelationships',
     auth: ENTITY_AUTH,
     graphScoped: true,

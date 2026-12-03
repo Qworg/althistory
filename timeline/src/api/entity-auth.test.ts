@@ -359,6 +359,43 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
     expect(refused.body.error.message).toMatch(/graph/i);
   });
 
+  it('refuses the relationships of an event to a key that may not read events (#74)', async () => {
+    // The route answers the event itself, so `read:relationships` alone must
+    // not be enough -- the same rule as `/causal/chain/:eventId`.
+    const created = await request(app)
+      .post('/api/events')
+      .set('X-API-Key', ADMIN_KEY)
+      .send({
+        description: 'SECRET cause',
+        actor: 'actor',
+        target: 'target',
+        timestamp: '2020-01-01T00:00:00.000Z',
+      })
+      .expect(201);
+    const eventId = created.body.data.id as string;
+
+    const linksOnly = await container.authService.createApiKey({
+      name: 'entity-auth-links-only',
+      permissions: ['read:relationships'],
+    });
+    const refused = await request(app)
+      .get(`/api/causal/relationships/${eventId}`)
+      .set('X-API-Key', linksOnly.key)
+      .expect(403);
+    expect(refused.body.error.message).toContain('read:events');
+    expect(JSON.stringify(refused.body)).not.toContain('SECRET');
+
+    const both = await container.authService.createApiKey({
+      name: 'entity-auth-links-and-events',
+      permissions: ['read:relationships', 'read:events'],
+    });
+    const allowed = await request(app)
+      .get(`/api/causal/relationships/${eventId}`)
+      .set('X-API-Key', both.key)
+      .expect(200);
+    expect(allowed.body.data.event.id).toBe(eventId);
+  });
+
   it('refuses to mount a permission guard that names no permission', async () => {
     // `authorize()` with no permissions filters nothing and admits any valid
     // key, so a forgotten argument would be silent. It throws at mount time
