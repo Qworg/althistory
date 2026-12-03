@@ -540,8 +540,10 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   // Handle keyboard shortcuts
   React.useEffect(() => {
     const handleKeyPress = (event: KeyboardEvent) => {
-      // Not while typing, composing, or with a modal dialog open
-      if (shouldIgnoreAppShortcut(event)) {
+      // Not while typing, composing, or with a modal dialog open; nor for a
+      // key something else has handled (Escape that closed a context menu
+      // must not also clear the selection).
+      if (event.defaultPrevented || shouldIgnoreAppShortcut(event)) {
         return
       }
 

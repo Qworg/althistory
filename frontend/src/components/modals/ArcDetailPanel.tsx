@@ -8,6 +8,7 @@ import { describedBy } from '@/utils/aria'
 import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toInstant } from '@althistory/calendar'
+import { ArcEditRefused } from './arcEditRefused'
 
 export interface ArcDetailPanelProps {
   arc: Arc | null
@@ -20,12 +21,14 @@ export interface ArcDetailPanelProps {
   childArcs?: Arc[]
   parentArc?: Arc | null
   /**
-   * Why the arc cannot take a changed time range, or null. When given it is
-   * the panel's only containment rule, so the panel refuses exactly what a
-   * drag on the timeline refuses; without it the panel checks
-   * `containedEvents` itself.
+   * Why the arc cannot take the edges changed in the form, or null. Only the
+   * changed edges are given: the caller takes the other from the arc as it is
+   * now (which may have moved on since the panel opened). Called only when a
+   * date was changed. When given it is the panel's only containment rule, so
+   * the panel refuses exactly what a drag on the timeline refuses; without it
+   * the panel checks `containedEvents` itself.
    */
-  validateTimeRange?: (bounds: { start: Date; end: Date }) => string | null
+  validateTimeRange?: (changed: { start?: Date; end?: Date }) => string | null
   className?: string
 }
 
@@ -68,17 +71,23 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   useEffect(() => {
     const switched = takeSwitch()
     if (!switched) return
-    const start_time = rewrite(dateTexts.current.start, 'start', switched.from)
-    const end_time = rewrite(dateTexts.current.end, 'end', switched.from)
-    dateTexts.current = { start: start_time, end: end_time }
-    // The first-filled dates are rewritten the same way, so an untouched date
-    // still reads as unchanged.
+    // An untouched date is rewritten once and the result used for both the
+    // field and the first-filled text, so it still reads as unchanged. (A
+    // second rewrite of the same text need not agree: the first one moves the
+    // field's memory of the time it shows.)
     const initial = initialForm.current
-    initialForm.current = {
-      ...initial,
-      start_time: rewrite(initial.start_time || '', 'start', switched.from),
-      end_time: rewrite(initial.end_time || '', 'end', switched.from),
+    const both = (edge: 'start' | 'end') => {
+      const shown = dateTexts.current[edge]
+      const first = initial[`${edge}_time`] || ''
+      const now = rewrite(shown, edge, switched.from)
+      return { now, first: first === shown ? now : rewrite(first, edge, switched.from) }
     }
+    const start = both('start')
+    const end = both('end')
+    const start_time = start.now
+    const end_time = end.now
+    dateTexts.current = { start: start_time, end: end_time }
+    initialForm.current = { ...initial, start_time: start.first, end_time: end.first }
     setFormData((current) => ({ ...current, start_time, end_time }))
   }, [takeSwitch, rewrite])
 
@@ -163,14 +172,21 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
 
     const changed = datesChanged()
     const readable = !newErrors.start_time && !newErrors.end_time
-    if (formData.start_time && formData.end_time && readable) {
+    // With the caller's rule, an unchanged range is not judged at all: the
+    // arc may have moved on since the panel opened, and the caller judges
+    // against the arc as it is now.
+    const judged = !validateTimeRange || changed.start || changed.end
+    if (formData.start_time && formData.end_time && readable && judged) {
       const startTime = changed.start || !arc ? toInstant(toIso(formData.start_time, 'start')) : toInstant(arc.start_time)
       const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant(arc.end_time)
 
-      if (compareInstants(startTime, endTime) >= 0) {
+      if ((changed.start && changed.end || !validateTimeRange) && compareInstants(startTime, endTime) >= 0) {
         newErrors.end_time = 'End time must be after start time'
       } else if (validateTimeRange) {
-        const reason = validateTimeRange({ start: startTime, end: endTime })
+        const reason = validateTimeRange({
+          ...(changed.start ? { start: startTime } : {}),
+          ...(changed.end ? { end: endTime } : {}),
+        })
         if (reason) newErrors.time_range = `This range cannot be saved: ${reason}.`
       } else {
         // Check if any contained events would be outside the new time range
@@ -225,8 +241,13 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         if (Object.keys(updates).length > 0) await onSave(updates)
       }
       onClose()
-    } catch {
-      setErrors({ general: `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` })
+    } catch (error) {
+      // A refusal says why, where the range is edited; a retry would not help.
+      setErrors(
+        error instanceof ArcEditRefused
+          ? { time_range: error.message }
+          : { general: `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` }
+      )
     } finally {
       setIsLoading(false)
     }

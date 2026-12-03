@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react'
 import { recordBoundaryError } from '@/components/feedback/diagnostics'
+import { ViewCrashNote } from './ViewCrashNote'
 
 export interface ErrorBoundaryProps {
   children: ReactNode
@@ -106,10 +107,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               {isView ? (
                 <>
                   <h2 className="font-display text-xl font-semibold text-ink">This view could not be shown</h2>
-                  <p className="mt-1 text-sm text-ink-secondary">
-                    An unexpected error stopped it from rendering. The rest of the app still works: open
-                    another view or graph from the navigation, or report this with Feedback.
-                  </p>
+                  <ViewCrashNote />
                 </>
               ) : (
                 <>

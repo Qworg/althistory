@@ -345,6 +345,46 @@ describe('TimelineView direct-manipulation handlers', () => {
       expect(mocks.updateArc).not.toHaveBeenCalled()
     })
 
+    // Review of #67: the panel judged against the arc as it was when opened.
+    describe('when the arc grew while the panel was open', () => {
+      const grown: Arc = { ...normanArc, end_time: '1068-01-01T00:00:00.000Z' }
+      const late: Event = { ...events[1]!, id: 'e9', timestamp: '1067-06-01T00:00:00.000Z' }
+
+      async function openThenGrow() {
+        const user = userEvent.setup()
+        const view = renderView()
+        act(() => currentTimelineProps().onArcSelect?.(normanArc))
+        await user.click(within(screen.getByRole('region', { name: 'Selection inspector' })).getByRole('button', { name: 'Edit' }))
+        // Another writer extends the arc and adds an event in the new part.
+        vi.mocked(useArcs).mockReturnValue(arcsResult({ data: [grown, successionArc], isLoading: false, error: null }))
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [...events, late], isLoading: false, error: null }))
+        view.rerenderView()
+        return { user, panel: screen.getByRole('dialog', { name: 'Arc Details' }) }
+      }
+
+      it('saves a rename', async () => {
+        const { user, panel } = await openThenGrow()
+        const name = within(panel).getByLabelText(/^Name/)
+        await user.clear(name)
+        await user.type(name, 'Renamed')
+        await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
+
+        await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { name: 'Renamed' } }))
+      })
+
+      it('judges a changed start against the end the arc has now', async () => {
+        const { user, panel } = await openThenGrow()
+        const start = within(panel).getByLabelText(/^Start Time/)
+        await user.clear(start)
+        await user.type(start, '1066-08-01T00:00')
+        await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
+
+        await waitFor(() =>
+          expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { start_time: '1066-08-01T00:00:00.000Z' } })
+        )
+      })
+    })
+
     it('saves a range that keeps everything inside', async () => {
       renderView()
       await editEnd(normanArc, '1067-03-01T00:00')

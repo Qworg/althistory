@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ArcDetailPanel } from '../modals/ArcDetailPanel'
+import { ArcEditRefused } from '../modals/arcEditRefused'
 import ArcCreationModal from './ArcCreationModal'
 import EventArcAssignment from './EventArcAssignment'
 import { Timeline } from './Timeline'
@@ -201,8 +202,8 @@ describe('Arc Creation and Editing', () => {
         expect(mockOnSave).toHaveBeenCalledTimes(1)
       })
       const saved = mockOnSave.mock.calls[0]?.[0]
-      expect(Object.keys(saved ?? {})).toEqual(['end_time'])
-      expect(saved?.end_time).toMatch(/^2024-02-1[45]T\d{2}:\d{2}:\d{2}/)
+      // The picker is UTC: the time typed is the time sent.
+      expect(saved).toEqual({ end_time: '2024-02-15T00:00:00.000Z' })
     })
 
     it('closes without a request when nothing was changed', async () => {
@@ -235,14 +236,14 @@ describe('Arc Creation and Editing', () => {
         await screen.findByText(/This range cannot be saved: it would extend outside its parent arc "Parent"/)
       ).toBeInTheDocument()
       expect(mockOnSave).not.toHaveBeenCalled()
-      // The unchanged end is the arc's own, exact time, not the field's text.
-      const bounds = validateTimeRange.mock.calls[0]?.[0] as { start: Date; end: Date }
-      expect(bounds.end.toISOString()).toBe('2024-01-31T23:59:59.000Z')
+      // Only the changed edge: the caller takes the other from the arc as it
+      // is now, which may have moved since the panel opened.
+      expect(validateTimeRange).toHaveBeenCalledWith({ start: new Date('2023-12-01T00:00:00.000Z') })
     })
 
-    it('judges dates left as shown at the arc\'s own times, not the coarser field text', async () => {
+    it('does not judge the range when no date was changed', async () => {
       const mockOnSave = vi.fn().mockResolvedValue(undefined)
-      const validateTimeRange = vi.fn().mockReturnValue(null)
+      const validateTimeRange = vi.fn().mockReturnValue('1 contained event would fall outside the new range')
       render(
         <ArcDetailPanel {...defaultProps} onSave={mockOnSave} validateTimeRange={validateTimeRange} />
       )
@@ -253,9 +254,20 @@ describe('Arc Creation and Editing', () => {
       await waitFor(() => {
         expect(mockOnSave).toHaveBeenCalledWith({ name: 'Renamed' })
       })
-      const bounds = validateTimeRange.mock.calls[0]?.[0] as { start: Date; end: Date }
-      expect(bounds.start.toISOString()).toBe('2024-01-01T00:00:00.000Z')
-      expect(bounds.end.toISOString()).toBe('2024-01-31T23:59:59.000Z')
+      expect(validateTimeRange).not.toHaveBeenCalled()
+    })
+
+    it('shows why a save was refused where the range is edited, not a retry message', async () => {
+      const mockOnSave = vi
+        .fn()
+        .mockRejectedValue(new ArcEditRefused('Cannot shrink "Test Arc": 1 contained event would fall outside the new range.'))
+      render(<ArcDetailPanel {...defaultProps} onSave={mockOnSave} />)
+
+      fireEvent.change(screen.getByDisplayValue('Test Arc'), { target: { value: 'Renamed' } })
+      fireEvent.click(screen.getByText('Save Changes'))
+
+      expect(await screen.findByText(/Cannot shrink "Test Arc": 1 contained event/)).toBeInTheDocument()
+      expect(screen.queryByText(/Please try again/)).not.toBeInTheDocument()
     })
 
     it('should handle save errors', async () => {
@@ -858,6 +870,27 @@ describe('Arc Creation and Editing', () => {
       await user.click(screen.getByRole('button', { name: /save/i }))
       // The dates left as shown are not sent at all, so the stored times (with
       // the seconds the field cannot show) are kept exactly.
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'Renamed' }))
+    })
+
+    // Review of #67: the switch rewrote the shown date first, which moved the
+    // field's memory of it, so rewriting the first-filled text separately came
+    // out different and an untouched start was sent.
+    it('keeps an untouched date unchanged across a calendar switch when its minutes are not whole', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      useWorldCalendarStore.getState().setCalendar(VAEL)
+      const arc = {
+        ...mockArc,
+        start_time: new Date(vael(312, 2, 1, 0, 1).getTime() + 30000).toISOString(),
+        end_time: new Date(vael(312, 3, 1, 0, 1).getTime() + 777).toISOString(),
+      }
+      render(<ArcDetailPanel {...defaultProps} arc={arc} onSave={onSave} childArcs={[]} containedEvents={[]} />)
+      const name = screen.getByDisplayValue('Test Arc')
+      await user.clear(name)
+      await user.type(name, 'Renamed')
+      act(() => useWorldCalendarStore.getState().showCalendar('tide'))
+      await user.click(screen.getByRole('button', { name: /save/i }))
       await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'Renamed' }))
     })
 

@@ -25,6 +25,7 @@ import { Event, Arc } from '@/types'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
+import { ArcEditRefused } from '@/components/modals/arcEditRefused'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { EventArcAssignment } from '@/components/timeline/EventArcAssignment'
 import {
@@ -776,14 +777,18 @@ export function TimelineView() {
   }, [editModal, deleteEventUndoably, relationships, selectedEvent, setSelectedEvent])
 
   /**
-   * Why the arc being edited in the panel cannot take `bounds`, or null: the
-   * rule a drag or a resize is judged by (arcResizeViolation), so the panel
-   * cannot accept what the canvas refuses.
+   * Why the arc being edited in the panel cannot take the edges changed in
+   * it, or null: the rule a drag or a resize is judged by (arcResizeViolation),
+   * so the panel cannot accept what the canvas refuses. Judged against the arc
+   * as it is now; an edge the panel did not change keeps its current time.
    */
-  const editedArcBoundsViolation = useCallback((bounds: { start: Date; end: Date }): string | null => {
+  const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }): string | null => {
     if (editModal?.type !== 'arc') return null
     const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
-    return arcResizeViolation(arc, bounds)?.reason ?? null
+    return arcResizeViolation(arc, {
+      start: changed.start ?? toInstant(arc.start_time),
+      end: changed.end ?? toInstant(arc.end_time),
+    })?.reason ?? null
   }, [editModal, arcResizeViolation])
 
   // Save arc changes. The panel sends only the fields that were changed, so a
@@ -798,10 +803,8 @@ export function TimelineView() {
         end: toInstant(updates.end_time ?? arc.end_time),
       })
       if (violation) {
-        const message = `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`
-        addError({ type: 'validation', message })
-        // Thrown so the panel stays open with the user's edits.
-        throw new Error(message)
+        // Thrown so the panel stays open with the user's edits, and says why.
+        throw new ArcEditRefused(`Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`)
       }
     }
     try {
@@ -814,7 +817,7 @@ export function TimelineView() {
       reportApiError(`Failed to save arc`, error)
       throw error
     }
-  }, [editModal, updateArcMutation, arcResizeViolation, addError])
+  }, [editModal, updateArcMutation, arcResizeViolation])
 
   // Delete arc from modal
   const handleArcDelete = useCallback(async () => {
