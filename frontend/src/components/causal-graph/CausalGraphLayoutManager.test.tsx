@@ -131,6 +131,23 @@ describe('CausalGraphLayoutManager', () => {
     })
   })
 
+  it('saves the events’ positions after a layout, not the placeholders’', async () => {
+    mockCytoscapeInstance._mockData.nodes = [
+      { data: { id: 'a' }, position: { x: 1, y: 2 } },
+      { data: { id: 'ghost', isForeign: true }, position: { x: 3, y: 4 } }
+    ]
+    renderLayoutManager()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^cause to effect/i }))
+    })
+
+    await waitFor(() => expect(mockStore.updateSessionData).toHaveBeenCalled())
+    const calls = mockStore.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: { nodePositions: Record<string, unknown> } } }]>
+    const saved = calls[calls.length - 1]![0].viewportState.causalGraph.nodePositions
+    expect(Object.keys(saved)).toEqual(['a'])
+  })
+
   it('shows loading state during transition', async () => {
     renderLayoutManager()
 

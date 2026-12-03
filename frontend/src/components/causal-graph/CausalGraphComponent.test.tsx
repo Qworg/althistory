@@ -819,6 +819,127 @@ describe('CausalGraphComponent', () => {
         })
       })
 
+      describe('events added to the same graph (an import)', () => {
+        const handPlaced = ['h1', 'h2', 'h3', 'h4', 'h5']
+        const imported = ['i1', 'i2', 'i3', 'i4', 'i5', 'i6']
+        const event = (id: string, day: number): Event => ({
+          id,
+          description: `Event ${id}`,
+          actor: 'Actor',
+          target: 'Target',
+          timestamp: `2023-02-${String(day).padStart(2, '0')}T00:00:00Z`,
+          created_at: '2023-02-01T00:00:00Z',
+          updated_at: '2023-02-01T00:00:00Z'
+        })
+        const hand = handPlaced.map((id, i) => event(id, i + 1))
+        const added = imported.map((id, i) => event(id, i + 10))
+        const handPositions = Object.fromEntries(handPlaced.map((id, i) => [id, { x: 1000 + i * 7, y: 2000 }]))
+
+        beforeEach(() => {
+          const state = getMockStoreState()
+          state.causalRelationships = []
+          state.sessionData.viewportState.causalGraph.nodePositions = { ...handPositions }
+        })
+
+        const savedAfter = (state: ReturnType<typeof getMockStoreState>) => {
+          const calls = state.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: { nodePositions: Record<string, { x: number; y: number }> } } }]>
+          return calls.length ? calls[calls.length - 1]![0].viewportState.causalGraph.nodePositions : state.sessionData.viewportState.causalGraph.nodePositions
+        }
+
+        it('keeps the hand arrangement when more events arrive than were there', async () => {
+          const state = getMockStoreState()
+          state.events = hand
+          const { rerender } = render(<CausalGraphComponent />)
+          await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+          mockCy.layout.mockClear()
+          state.updateSessionData.mockClear()
+
+          state.events = [...hand, ...added]
+          rerender(<CausalGraphComponent />)
+          await act(async () => {})
+
+          expect(mockCy.layout).not.toHaveBeenCalled()
+          const saved = savedAfter(state)
+          for (const id of handPlaced) expect(saved[id]).toEqual(handPositions[id])
+          for (const id of imported) expect(saved[id]).toBeDefined()
+        })
+
+        it('keeps it on opening the graph after the import, placing the new events', async () => {
+          const state = getMockStoreState()
+          state.events = [...hand, ...added]
+          render(<CausalGraphComponent />)
+          await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+          await act(async () => {})
+
+          expect(mockCy.layout).not.toHaveBeenCalled()
+          const saved = savedAfter(state)
+          for (const id of handPlaced) expect(saved[id]).toEqual(handPositions[id])
+        })
+      })
+
+      it('does not lay out again under a view the user has panned, when a placeholder goes', async () => {
+        const state = getMockStoreState()
+        state.sessionData.viewportState.causalGraph.nodePositions = {}
+        const crossLink: CausalRelationship = {
+          ...mockCausalRelationships[0]!,
+          id: 'rel-cross',
+          cause_event_id: '1',
+          effect_event_id: 'elsewhere',
+          isCrossGraph: true
+        }
+        state.causalRelationships = [...mockCausalRelationships, crossLink]
+        const { rerender } = render(<CausalGraphComponent />)
+        await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
+        mockCy.layout.mockClear()
+
+        // The user drags the view about (a Cytoscape gesture event)
+        const gestures = [...mockCy._mockData.eventHandlers.entries()]
+          .filter(([key]) => key.split(' ').includes('dragpan'))
+          .flatMap(([, handlers]) => handlers)
+        expect(gestures.length).toBeGreaterThan(0)
+        gestures.forEach(handler => handler())
+
+        // ... then deletes the cross-graph link: its placeholder goes.
+        state.causalRelationships = [...mockCausalRelationships]
+        rerender(<CausalGraphComponent />)
+        await act(async () => {})
+
+        expect(mockCy.layout).not.toHaveBeenCalled()
+      })
+
+      it('saves no placeholder’s position when a layout settles', async () => {
+        const state = getMockStoreState()
+        state.causalRelationships = [
+          ...mockCausalRelationships,
+          { ...mockCausalRelationships[0]!, id: 'rel-ghost', cause_event_id: '1', effect_event_id: 'ghost' }
+        ]
+        render(<CausalGraphComponent />)
+        await waitFor(() => expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0))
+        await waitFor(() => expect(mockCy.getElementById('ghost').length).toBe(1))
+        state.updateSessionData.mockClear()
+
+        getEventHandlers(mockCy, 'layoutstop')[0]!()
+
+        const calls = state.updateSessionData.mock.calls as Array<[{ viewportState: { causalGraph: { nodePositions: Record<string, unknown> } } }]>
+        const saved = calls[calls.length - 1]![0].viewportState.causalGraph.nodePositions
+        expect(Object.keys(saved).sort()).toEqual(['1', '2'])
+      })
+
+      it('does not refit when only a link goes, though nothing is in view', async () => {
+        const state = getMockStoreState()
+        // Panned off into empty space: both events lie outside the extent (0..100)
+        state.sessionData.viewportState.causalGraph.nodePositions = { '1': { x: 400, y: 0 }, '2': { x: 800, y: 0 } }
+        const { rerender } = render(<CausalGraphComponent />)
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+        mockCy.fit.mockClear()
+
+        state.causalRelationships = []
+        rerender(<CausalGraphComponent />)
+        await act(async () => {})
+
+        expect(mockCy.fit).not.toHaveBeenCalled()
+      })
+
       it('frames what is left when a change takes away everything in view', async () => {
         const { rerender } = render(<CausalGraphComponent />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
@@ -930,13 +1051,16 @@ describe('CausalGraphComponent', () => {
 
       // Mock nodes with positions
       mockCy.nodes.mockReturnValue({
-        forEach: (callback: (node: { id: () => string; position: () => { x: number; y: number } }) => void) => {
+        forEach: (callback: (node: { id: () => string; data: (key: string) => unknown; position: () => { x: number; y: number } }) => void) => {
+          // Events, not placeholders (whose positions are not saved)
           callback({
             id: () => '1',
+            data: () => undefined,
             position: () => ({ x: 100, y: 200 })
           })
           callback({
             id: () => '2',
+            data: () => undefined,
             position: () => ({ x: 300, y: 400 })
           })
         },
@@ -1083,6 +1207,24 @@ describe('CausalGraphComponent', () => {
       expect(hookSpies.previousStep).not.toHaveBeenCalled()
       expect(hookSpies.nextPath).not.toHaveBeenCalled()
       expect(hookSpies.toggleAutoAdvance).not.toHaveBeenCalled()
+    })
+
+    it('leaves the arrow keys to an open menu (the context menu does not take the focus)', async () => {
+      const user = userEvent.setup()
+      render(
+        <>
+          <div role="menu" aria-label="Event actions" />
+          <CausalGraphComponent />
+        </>
+      )
+      await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+      expect(document.activeElement).toBe(document.body)
+
+      await user.keyboard('{ArrowDown}{ArrowUp}{ArrowRight}')
+
+      expect(hookSpies.nextPath).not.toHaveBeenCalled()
+      expect(hookSpies.previousPath).not.toHaveBeenCalled()
+      expect(hookSpies.nextStep).not.toHaveBeenCalled()
     })
 
     it('steps the chain after a click on the canvas, which leaves the focus on the page', async () => {

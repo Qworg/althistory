@@ -232,6 +232,8 @@ export function CausalGraphLayoutManager({
       // Save new positions
       const newPositions: Record<string, { x: number; y: number }> = {}
       cytoscapeInstance.nodes().forEach(node => {
+        // A placeholder for a missing or foreign event has no place to keep
+        if (node.data('isForeign')) return
         const pos = node.position()
         newPositions[node.id()] = { x: pos.x, y: pos.y }
       })

@@ -594,8 +594,13 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     cy.on('add', 'node', scheduleLabelSizing)
     // Moving a node or changing the selection changes which labels collide
     cy.on('dragfree select unselect', 'node', scheduleLabelSizing)
-    // A node the user moved: the arrangement is theirs, not the automatic one.
+    // A node the user moved, or the view they panned or zoomed (Cytoscape
+    // names these gestures; a fit or an animation is not one): what they look
+    // at is theirs, and is not laid out again under them.
     cy.on('dragfree', 'node', () => {
+      autoLaidOutRef.current = false
+    })
+    cy.on('dragpan pinchzoom scrollzoom', () => {
       autoLaidOutRef.current = false
     })
     scheduleLabelSizing()
@@ -619,8 +624,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         ?? 'cose'
       if (CANVAS_STRETCH_LAYOUTS.includes(layoutName)) stretchToCanvas(cy)
       scheduleLabelSizing()
+      // Every event's position, not a placeholder's (it may be an event of a
+      // graph still loading, laid out once it arrives)
       const positions: Record<string, { x: number; y: number }> = {}
       cy.nodes().forEach(node => {
+        if (node.data('isForeign')) return
         const pos = node.position()
         positions[node.id()] = { x: pos.x, y: pos.y }
       })
@@ -866,20 +874,18 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       )).run()
     }
 
-    // The graph's events (not the placeholders for missing or foreign ones)
-    // with no saved position: laid out afresh when they are most of the
-    // events -- another graph's data, or a first visit -- and placed beside
-    // the rest when they are a few new ones.
+    // The graph's events, not the placeholders for missing or foreign ones.
     const eventIds = nodes.filter(node => !node.isForeign).map(node => node.id)
-    const mostlyNew = (fresh: readonly string[]) => eventIds.length > 0 && fresh.length * 2 > eventIds.length
 
     if (!hasDrawnRef.current) {
       hasDrawnRef.current = true
       cy.elements().remove()
       cy.add([...cyNodes, ...cyEdges])
 
+      // Laid out only when nothing has a saved position: any arrangement the
+      // user left is kept, however many events were added since (an import).
       const unsaved = nodes.filter(node => !savedPosition(node.id)).map(node => node.id)
-      if (unsaved.length === nodes.length || mostlyNew(eventIds.filter(id => !savedPosition(id)))) {
+      if (unsaved.length === nodes.length) {
         runLayout()
       } else {
         // Restore the saved positions, place the events added since, and frame it.
@@ -897,17 +903,25 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
 
     // A later update: no element is redrawn and the view is not refitted.
+    const wasEvent = new Set<string>()
     const wasPlaceholder = new Set<string>()
     cy.nodes().forEach(node => {
-      if (node.data('isForeign')) wasPlaceholder.add(node.id())
+      (node.data('isForeign') ? wasPlaceholder : wasEvent).add(node.id())
     })
     const { addedNodeIds, removed } = syncGraphElements(cy, cyNodes, cyEdges)
     const added = new Set(addedNodeIds)
-    // Events new to the canvas, or until now drawn as a placeholder for a
-    // link's missing end, that have no saved position.
-    const freshEvents = eventIds.filter(id => (added.has(id) || wasPlaceholder.has(id)) && !savedPosition(id))
-    const placeholdersGone = [...wasPlaceholder].some(id => cy.getElementById(id).length === 0 || !cy.getElementById(id).data('isForeign'))
-    if (mostlyNew(freshEvents) || (autoLaidOutRef.current && placeholdersGone && (added.size > 0 || removed > 0))) {
+    const isEvent = (id: string) => cy.getElementById(id).length > 0 && !cy.getElementById(id).data('isForeign')
+    // The data set was replaced -- another graph's, should this component
+    // outlive a switch: none of the events drawn before is an event still
+    // (each removed, or now a placeholder for an old link's end), and there
+    // are events new to the canvas with nowhere saved to go. Events added to
+    // the same graph, however many, are placed beside the others instead.
+    const freshEvents = eventIds.filter(id => !wasEvent.has(id) && !savedPosition(id))
+    const replaced = freshEvents.length > 0 && ![...wasEvent].some(isEvent)
+    // The other half of a replacement arriving after an automatic layout
+    // (its links after its events): the old placeholders going.
+    const placeholdersGone = [...wasPlaceholder].some(id => cy.getElementById(id).length === 0 || isEvent(id))
+    if (replaced || (autoLaidOutRef.current && placeholdersGone)) {
       runLayout()
       return
     }
@@ -915,9 +929,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     // longer the one automatic arrangement.
     if (added.size > 0 || removed > 0) autoLaidOutRef.current = false
     const unplaced = addedNodeIds.filter(id => !savedPosition(id))
+    const nodeRemoved = [...wasEvent, ...wasPlaceholder].some(id => cy.getElementById(id).length === 0)
     if (unplaced.length > 0) {
       placeUnpositionedNodes(unplaced, cyEdges)
-    } else if (removed > 0 && cy.nodes().length > 0 && !anyNodeInView(cy)) {
+    } else if (nodeRemoved && cy.nodes().length > 0 && !anyNodeInView(cy)) {
       // A filter (or a refetch) took away everything that was in view: frame
       // what is left rather than show an empty canvas.
       cy.fit(undefined, FIT_PADDING)
@@ -1122,6 +1137,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     // that turns disabled at the chain's end, and some browsers do not focus a
     // clicked button at all; the keys still step the chain then. Focus on any
     // other control keeps its keys.
+    // A menu open (the canvas's context menu does not take the focus) has
+    // the arrow keys.
+    if (document.querySelector('[role="menu"]')) return
     const active = document.activeElement
     const onPage = !active || active === document.body || active === document.documentElement
     if (!onPage && !rootRef.current?.contains(active)) return
