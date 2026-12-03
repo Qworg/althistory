@@ -25,9 +25,11 @@ import { Event, Arc } from '@/types'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
+import { ArcEditRefused } from '@/components/modals/arcEditRefused'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { EventArcAssignment } from '@/components/timeline/EventArcAssignment'
 import {
+  findContainedEvents,
   findExcludedContainedEvents,
   findExcludedContainingArcs,
   findExcludedChildArcs,
@@ -381,6 +383,12 @@ export function TimelineView() {
   const inspectedEvent = useMemo(
     () => (selectedEvent ? fetchedEvents.find((e) => e.id === selectedEvent.id) ?? selectedEvent : null),
     [selectedEvent, fetchedEvents]
+  )
+  // The same for an arc: a rename, a resize or a live change shows at once, and
+  // Edit opens the panel on the arc as it is, not as it was when clicked.
+  const inspectedArc = useMemo(
+    () => (selectedArc ? fetchedArcs.find((a) => a.id === selectedArc.id) ?? selectedArc : null),
+    [selectedArc, fetchedArcs]
   )
   const inspector = useMemo(() => {
     if (!inspectedEvent) return null
@@ -768,21 +776,48 @@ export function TimelineView() {
     }
   }, [editModal, deleteEventUndoably, relationships, selectedEvent, setSelectedEvent])
 
-  // Save arc changes
+  /**
+   * Why the arc being edited in the panel cannot take the edges changed in
+   * it, or null: the rule a drag or a resize is judged by (arcResizeViolation),
+   * so the panel cannot accept what the canvas refuses. Judged against the arc
+   * as it is now; an edge the panel did not change keeps its current time.
+   */
+  const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }): string | null => {
+    if (editModal?.type !== 'arc') return null
+    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    return arcResizeViolation(arc, {
+      start: changed.start ?? toInstant(arc.start_time),
+      end: changed.end ?? toInstant(arc.end_time),
+    })?.reason ?? null
+  }, [editModal, arcResizeViolation])
+
+  // Save arc changes. The panel sends only the fields that were changed, so a
+  // rename or resize made meanwhile (a drag, a live update) is not written over.
   const handleArcSave = useCallback(async (updates: UpdateArcRequest) => {
-    if (editModal?.type === 'arc') {
-      try {
-        await updateArcMutation.mutateAsync({
-          id: editModal.item.id,
-          data: updates
-        })
-        setEditModal(null)
-      } catch (error) {
-        reportApiError(`Failed to save arc`, error)
-        throw error
+    if (editModal?.type !== 'arc') return
+    if (updates.start_time !== undefined || updates.end_time !== undefined) {
+      // Judged against the arc as it is now; the edge not changed keeps its time.
+      const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+      const violation = arcResizeViolation(arc, {
+        start: toInstant(updates.start_time ?? arc.start_time),
+        end: toInstant(updates.end_time ?? arc.end_time),
+      })
+      if (violation) {
+        // Thrown so the panel stays open with the user's edits, and says why.
+        throw new ArcEditRefused(`Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`)
       }
     }
-  }, [editModal, updateArcMutation])
+    try {
+      await updateArcMutation.mutateAsync({
+        id: editModal.item.id,
+        data: updates
+      })
+      setEditModal(null)
+    } catch (error) {
+      reportApiError(`Failed to save arc`, error)
+      throw error
+    }
+  }, [editModal, updateArcMutation, arcResizeViolation])
 
   // Delete arc from modal
   const handleArcDelete = useCallback(async () => {
@@ -808,9 +843,8 @@ export function TimelineView() {
   /**
    * The events and child arcs of the arc being edited.
    *
-   * The panel needs both: it refuses a time range that would leave a
-   * contained event outside it, and it warns that deleting an arc deletes
-   * its children. It was mounted with neither, so both checks were silent.
+   * The panel lists both, and warns that deleting an arc moves its children
+   * up a level. Its time range is judged by `editedArcBoundsViolation`.
    */
   const editModalArcContents = useMemo(() => {
     if (editModal?.type !== 'arc') {
@@ -818,13 +852,12 @@ export function TimelineView() {
     }
 
     const arcId = editModal.item.id
-    // `fetchedEvents`, not the filtered list: the drag handler refuses a
-    // resize that would leave a contained event outside the arc, and it
-    // checks every event. Using the filtered list here would report a
-    // smaller set and let the panel accept what the drag then refuses.
+    const arc = fetchedArcs.find((a) => a.id === arcId) ?? (editModal.item as Arc)
+    // Contained by time, as a drag judges it (findContainedEvents), and from
+    // `fetchedEvents`, not the filtered list: the drag checks every event.
     return {
-      containedEvents: fetchedEvents.filter((event) => event.metadata?.arcId === arcId),
-      childArcs: fetchedArcs.filter((arc) => arc.parent_arc_id === arcId),
+      containedEvents: findContainedEvents(arc, fetchedEvents),
+      childArcs: fetchedArcs.filter((child) => child.parent_arc_id === arcId),
     }
   }, [editModal, fetchedEvents, fetchedArcs])
 
@@ -872,7 +905,7 @@ export function TimelineView() {
       : (deleteConfirm.item as Arc).name
     : ''
 
-  const hasInspector = Boolean((inspectedEvent && inspector) || selectedArc)
+  const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
   // With the filter panel open as well, an empty rail squeezed the canvas to a
   // third of the window: then the rail appears only for a selection.
   const reserveRail = hasInspector || !filterPanelOpen
@@ -1207,13 +1240,13 @@ export function TimelineView() {
             )}
           </div>
         )}
-        {selectedArc && (
+        {inspectedArc && (
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">
               <h3 className="font-display text-xl font-semibold text-ink">Selected arc</h3>
               <button
                 type="button"
-                onClick={() => setEditModal({ type: 'arc', item: selectedArc })}
+                onClick={() => setEditModal({ type: 'arc', item: inspectedArc })}
                 className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
               >
                 Edit
@@ -1222,19 +1255,19 @@ export function TimelineView() {
             <dl className="grid grid-cols-1 @sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Name</dt>
-                <dd className="text-ink">{selectedArc.name}</dd>
+                <dd className="text-ink">{inspectedArc.name}</dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Description</dt>
-                <dd className="text-ink">{selectedArc.description}</dd>
+                <dd className="text-ink">{inspectedArc.description}</dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Start</dt>
-                <dd className="font-mono-code text-ink">{formatHistoricalTimestamp(selectedArc.start_time)}</dd>
+                <dd className="font-mono-code text-ink">{formatHistoricalTimestamp(inspectedArc.start_time)}</dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">End</dt>
-                <dd className="font-mono-code text-ink">{formatHistoricalEnd(selectedArc.end_time)}</dd>
+                <dd className="font-mono-code text-ink">{formatHistoricalEnd(inspectedArc.end_time)}</dd>
               </div>
             </dl>
           </div>
@@ -1345,6 +1378,7 @@ export function TimelineView() {
           onDelete={handleArcDelete}
           containedEvents={editModalArcContents.containedEvents}
           childArcs={editModalArcContents.childArcs}
+          validateTimeRange={editedArcBoundsViolation}
         />
       )}
 

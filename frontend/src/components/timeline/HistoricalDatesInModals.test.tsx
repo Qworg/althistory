@@ -84,24 +84,21 @@ describe('historical dates in the arc and event dialogs', () => {
   it('ArcDetailPanel judges contained events against the UTC range it shows', async () => {
     // An event exactly on the arc's start is inside it. Read in the
     // browser's zone, the field put the start eight hours later and the
-    // panel refused its own unchanged range.
+    // panel refused its own range. (A date left as shown is not sent, nor
+    // read from the field, so the start is moved onto the event here.)
     const onSave = vi.fn().mockResolvedValue(undefined)
-    const onTheStart = { ...engine, timestamp: era.start_time }
     render(
       <ArcDetailPanel
         arc={{ ...era, description: 'The Engine is built' }}
         isOpen
         onClose={vi.fn()}
         onSave={onSave}
-        containedEvents={[onTheStart]}
+        containedEvents={[engine]}
       />
     )
+    fireEvent.change(screen.getByLabelText(/start time/i), { target: { value: '1843-11-20T00:00' } })
     fireEvent.click(screen.getByRole('button', { name: /^save/i }))
-    await waitFor(() =>
-      expect(onSave).toHaveBeenCalledWith(
-        expect.objectContaining({ start_time: era.start_time, end_time: era.end_time })
-      )
-    )
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ start_time: engine.timestamp }))
     expect(screen.queryByText(/would be outside the new time range/)).not.toBeInTheDocument()
   })
 
