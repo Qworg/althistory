@@ -144,6 +144,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary: 'The graph that requests without a graph header are about.',
     response: 'Graph',
     auth: 'required',
+    responses: {
+      403:
+        'The key lacks `read:graphs`; or (code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`) the active graph is not one ' +
+        'the key may access -- list the graphs it may and send `X-Graph-Id`.',
+    },
   },
   'GET /api/graphs/:id': {
     summary: 'Read one graph.',
@@ -162,10 +167,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/graphs/:id/activate': {
-    summary: 'Make a graph the active one.',
+    summary:
+      'Make a graph the active one: the graph every request without `X-Graph-Id`, from every client, reads. ' +
+      'Needs `write:graphs` and a key that may access every graph (`allowedGraphs: "*"`) or `admin`.',
     response: 'GenericObject',
     auth: 'required',
-    responses: { 400: 'The graph does not exist.' },
+    responses: {
+      400: 'The graph does not exist.',
+      403: 'The key lacks `write:graphs`, or (code `ACTIVATION_NEEDS_ALL_GRAPHS`) is limited to some graphs.',
+    },
   },
   'GET /api/graphs/:id/versions': {
     summary: 'The version history of a graph.',
@@ -232,6 +242,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'CopyProgress',
     status: 202,
     auth: 'required',
+    responses: {
+      403:
+        'The key lacks `write:graphs` or may not read the source graph; or (code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`), ' +
+        'with no source given, the active graph is not one the key may access -- name a source.',
+    },
   },
   'GET /api/graphs/copy/:copyId': {
     summary:
@@ -440,7 +455,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/causal/relationships/:eventId': {
     summary:
       'The causal relationships of one event, split by the role it plays. ' +
-      'Not implemented yet: the route answers empty lists with a note saying so.',
+      'Not implemented yet: the route answers empty lists with a note saying so. ' +
+      'Needs `read:events` as well as `read:relationships`, because it answers the event.',
     response: 'EventRelationships',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -702,7 +718,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'GET /api/export/jobs': {
-    summary: 'The export jobs.',
+    summary: 'The export jobs this key started (and those that record no owner, on graphs it may read).',
     response: 'Job',
     responseIsList: true,
     auth: 'required',
@@ -717,7 +733,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'DELETE /api/export/jobs/:jobId': {
-    summary: 'Cancel a running export job, or delete a finished one.',
+    summary: 'Cancel a running export job, or delete a finished one. Only the key that started it may.',
     response: 'GenericObject',
     auth: 'required',
   },

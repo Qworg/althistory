@@ -539,6 +539,12 @@ function validateFilters(filters: ExportFilters): void {
  * another subsystem's results. The check fails closed when no key is attached —
  * `exportAuth` makes that unreachable, but a future auth change must not turn
  * these routes into an anonymous listing.
+ *
+ * A job belongs to the key that started it (`requestedBy`), as import and
+ * generation jobs do: no other key may see, download, cancel or delete it, not
+ * even one that may read the graph (#75). A job that records no owner (made
+ * in-process, or before jobs recorded one) is visible to any key that may read
+ * its graph, as before.
  */
 function canAccessJobGraph(req: RequestWithContainer, job: AsyncJob): boolean {
   if (job.type !== 'export') return false;
@@ -552,18 +558,19 @@ function canAccessJobGraph(req: RequestWithContainer, job: AsyncJob): boolean {
   if (apiKey === undefined) return false;
   if (!apiKey.canAccessGraph(params.graphId)) return false;
 
+  const requestedBy = params.requestedBy;
+  if (requestedBy !== undefined) {
+    return apiKey.id === requestedBy;
+  }
+
   // A job that embeds referenced entities carries data from OTHER graphs, and
   // the access check above only covers the exported one. Letting any key that
   // can read the exported graph download the file would hand out the embedded
   // payloads of graphs the caller may not read -- a leak the feature itself
-  // created. So the file is downloadable by the key that asked for it, or by
-  // an admin.
+  // created. An embedding job with no recorded requester is therefore an
+  // admin's only.
   if (params.embedReferences) {
-    const requestedBy = params.requestedBy;
-    const isAdmin = apiKey.hasPermission('admin');
-    if (!isAdmin && (requestedBy === undefined || apiKey.id !== requestedBy)) {
-      return false;
-    }
+    return apiKey.hasPermission('admin');
   }
 
   return true;

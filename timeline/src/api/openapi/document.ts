@@ -1,5 +1,6 @@
 import type { RouteEntry } from './routeInventory'
 import { OPERATIONS, OperationSpec } from './operations'
+import { ALL_PERMISSIONS } from '@/models/ApiKey'
 
 /**
  * The OpenAPI 3.0 description of the HTTP API.
@@ -690,13 +691,41 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   ApiKeyRequest: {
     type: 'object',
+    description: 'A malformed field is a 400, and nothing is stored.',
     properties: {
-      name: { type: 'string' },
-      permissions: { type: 'array', items: { type: 'string' } },
-      allowedGraphs: { type: 'array', items: { type: 'string' } },
+      name: { type: 'string', minLength: 1 },
+      permissions: { $ref: '#/components/schemas/ApiKeyPermissions' },
+      allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
+      rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimitRequest' },
       expiresAt: { type: 'string', format: 'date-time' },
     },
     required: ['name', 'permissions'],
+  },
+  ApiKeyPermissions: {
+    type: 'array',
+    minItems: 1,
+    items: { type: 'string', enum: [...ALL_PERMISSIONS] },
+  },
+  ApiKeyAllowedGraphs: {
+    description:
+      'Every graph (`"*"`, the default), or a non-empty list of graph ids, matched exactly. ' +
+      'A list may not contain an empty or whitespace-only id, nor `"*"` (send `"*"` itself for every graph).',
+    oneOf: [
+      { type: 'string', enum: ['*'] },
+      { type: 'array', minItems: 1, items: { type: 'string', minLength: 1, pattern: '\\S' } },
+    ],
+  },
+  ApiKeyRateLimitRequest: {
+    type: 'object',
+    description: 'Any of the limits, each a positive integer; the ones left out keep their defaults (or, on update, their values).',
+    additionalProperties: false,
+    properties: {
+      requestsPerMinute: { type: 'integer', minimum: 1 },
+      requestsPerHour: { type: 'integer', minimum: 1 },
+      requestsPerDay: { type: 'integer', minimum: 1 },
+      batchSizeLimit: { type: 'integer', minimum: 1, description: 'Never more than the server\'s 1000.' },
+      concurrentStreams: { type: 'integer', minimum: 1 },
+    },
   },
   Job: {
     type: 'object',
@@ -1143,11 +1172,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   ApiKeyUpdate: {
     type: 'object',
-    description: 'Every field is optional: only the ones that are given are changed.',
+    description:
+      'Every field is optional: only the ones that are given are changed. A malformed field is a 400, and nothing is changed.',
     properties: {
-      name: { type: 'string' },
-      permissions: { type: 'array', items: { type: 'string' } },
-      allowedGraphs: { type: 'array', items: { type: 'string' } },
+      name: { type: 'string', minLength: 1 },
+      permissions: { $ref: '#/components/schemas/ApiKeyPermissions' },
+      allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
+      rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimitRequest' },
+      isActive: { type: 'boolean' },
     },
   },
   ServiceInfo: {

@@ -11,7 +11,7 @@ import {
   rateLimit,
   asyncHandler,
 } from '../middleware';
-import { CreateApiKeyRequest, UpdateApiKeyRequest, Permission } from '@/models/ApiKey';
+import { CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError } from '@/models/ApiKey';
 import { createLogger } from '@/utils/logger';
 import { currentUsageWindow } from '@/services/RateLimitService';
 
@@ -203,39 +203,22 @@ keyRoutes.post(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;
-      const request = req.body as CreateApiKeyRequest;
-
-      // Validate request
-      if (!request.name || typeof request.name !== 'string') {
+      // Every field's type and value, before anything is stored (#76).
+      const invalid = apiKeyRequestError(req.body, 'create');
+      if (invalid) {
         return res.status(400).json({
-          error: { message: 'Name is required' },
+          error: { message: invalid },
         });
       }
-
-      if (!request.permissions || !Array.isArray(request.permissions) || request.permissions.length === 0) {
-        return res.status(400).json({
-          error: { message: 'At least one permission is required' },
-        });
-      }
-
-      // Validate permissions
-      const validPermissions: Permission[] = [
-        'read:events', 'write:events',
-        'read:arcs', 'write:arcs',
-        'read:relationships', 'write:relationships',
-        'read:graphs', 'write:graphs',
-        'export', 'import', 'ingest', 'generate', 'admin',
-      ];
-
-      const invalidPermissions = request.permissions.filter(
-        (p) => !validPermissions.includes(p)
-      );
-
-      if (invalidPermissions.length > 0) {
-        return res.status(400).json({
-          error: { message: `Invalid permissions: ${invalidPermissions.join(', ')}` },
-        });
-      }
+      const body = req.body as CreateApiKeyRequest;
+      // Only the fields a key is made of: nothing else in the body is passed on.
+      const request: CreateApiKeyRequest = {
+        name: body.name,
+        permissions: body.permissions,
+        rateLimit: body.rateLimit,
+        allowedGraphs: body.allowedGraphs,
+        expiresAt: body.expiresAt ?? undefined,
+      };
 
       // Validate expiration date if provided
       if (request.expiresAt) {
@@ -317,28 +300,21 @@ keyRoutes.put(
     try {
       const authService = req.container.authService;
       const { id } = req.params;
-      const updates = req.body as UpdateApiKeyRequest;
-
-      // Validate permissions if provided
-      if (updates.permissions) {
-        const validPermissions: Permission[] = [
-          'read:events', 'write:events',
-          'read:arcs', 'write:arcs',
-          'read:relationships', 'write:relationships',
-          'read:graphs', 'write:graphs',
-          'export', 'import', 'ingest', 'generate', 'admin',
-        ];
-
-        const invalidPermissions = updates.permissions.filter(
-          (p) => !validPermissions.includes(p)
-        );
-
-        if (invalidPermissions.length > 0) {
-          return res.status(400).json({
-            error: { message: `Invalid permissions: ${invalidPermissions.join(', ')}` },
-          });
-        }
+      // Every field that is given must be well formed (#76): a malformed one
+      // used to be stored, or to fail the update with a 500.
+      const invalid = apiKeyRequestError(req.body, 'update');
+      if (invalid) {
+        return res.status(400).json({
+          error: { message: invalid },
+        });
       }
+      const body = req.body as UpdateApiKeyRequest;
+      const updates: UpdateApiKeyRequest = {};
+      if (body.name !== undefined) updates.name = body.name;
+      if (body.permissions !== undefined) updates.permissions = body.permissions;
+      if (body.rateLimit !== undefined) updates.rateLimit = body.rateLimit;
+      if (body.allowedGraphs !== undefined) updates.allowedGraphs = body.allowedGraphs;
+      if (body.isActive !== undefined) updates.isActive = body.isActive;
 
       const key = await authService.updateApiKey(id, updates);
 

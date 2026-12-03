@@ -78,6 +78,9 @@ function refuseActiveGraph(req: RequestWithContainer, res: Response): void {
   res.status(403).json({
     error: {
       message: 'The active graph is not one this API key may access',
+      // Distinct from a missing permission: the key is fine, and a client can
+      // list the graphs it may access and send X-Graph-Id for one of them.
+      code: 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE',
       timestamp: new Date().toISOString(),
       path: req.path,
       requestId: req.requestId || 'unknown',
@@ -532,9 +535,37 @@ graphRoutes.delete('/:id', ...writeGraphAuth, async (req: RequestWithContainer, 
 });
 
 /**
+ * Refuse a key limited to some graphs a change that applies to every client.
+ *
+ * The active graph is process-wide: every request without `X-Graph-Id`, from
+ * any client, is scoped to it. A key limited to graph X could activate X and so
+ * redirect everyone's header-less requests (#75). Only a key that may access
+ * every graph (`allowedGraphs: '*'`), or an admin key (which can give itself
+ * that anyway), may change it.
+ */
+function requireServerWideGraphAccess(req: RequestWithContainer, res: Response, next: NextFunction): void {
+  const apiKey = (req as AuthenticatedRequest).apiKey;
+  if (apiKey && (apiKey.allowedGraphs === '*' || apiKey.hasPermission('admin'))) {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: {
+      message: 'Changing the active graph affects every client, so it needs a key that may access all graphs',
+      // Distinct, so a client can tell this from a missing permission and
+      // switch graphs for itself with X-Graph-Id instead.
+      code: 'ACTIVATION_NEEDS_ALL_GRAPHS',
+      timestamp: new Date().toISOString(),
+      path: req.path,
+      requestId: req.requestId || 'unknown',
+    },
+  });
+}
+
+/**
  * POST /graphs/:id/activate - Set a graph as the active graph
  */
-graphRoutes.post('/:id/activate', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+graphRoutes.post('/:id/activate', ...writeGraphAuth, requireServerWideGraphAccess, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
     const service = req.container.graphService;
 

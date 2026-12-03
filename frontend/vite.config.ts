@@ -29,6 +29,10 @@ export default defineConfig({
       '/api': {
         target: process.env.BACKEND_PROXY_URL || 'http://localhost:3000',
         changeOrigin: true,
+        // changeOrigin rewrites Host to the API's; X-Forwarded-Host keeps the
+        // browser's, so the API can tell this page is same-origin with the
+        // request it proxies (timeline/src/api/cors.ts, isUntrustedBrowserRequest).
+        xfwd: true,
         ws: true,
       },
     },
