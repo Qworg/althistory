@@ -41,6 +41,7 @@ import {
   type LabelBox
 } from './causalGraphPresentation'
 import { buildCausalGraphStylesheet, GRAPH_STYLESHEET_REPLACED_EVENT } from './causalGraphStylesheet'
+import { syncGraphElements, placeNewNodes } from './causalGraphSync'
 import { toInstant } from '@althistory/calendar'
 
 export interface CausalGraphComponentProps {
@@ -212,6 +213,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   const events = propEvents ?? storeEvents
   const causalRelationships = propCausalRelationships ?? propRelationships ?? storeCausalRelationships
   const selectedEvents = useGlobalStore(state => state.selectedEvents)
+  // Read when the elements are built: the selection is applied to the drawn
+  // graph by its own effect, so selecting does not rebuild the elements.
+  const selectedEventsRef = useRef(selectedEvents)
+  selectedEventsRef.current = selectedEvents
   const setSelectedEvents = useGlobalStore(state => state.setSelectedEvents)
   const updateSessionData = useGlobalStore(state => state.updateSessionData)
   const addCausalRelationship = useGlobalStore(state => state.addCausalRelationship)
@@ -337,36 +342,32 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     checkLinkCandidateRef.current = checkLinkCandidate
   }, [checkLinkCandidate])
 
-  // Create causal relationship with validation
+  // Create causal relationship with validation. A failure is thrown, not
+  // swallowed: the relationship form closes only once its onCreate resolves,
+  // so a failed save keeps it open with the evidence the user typed (the
+  // form reports the failure). Swallowed here, the form closed and lost it.
   const createCausalRelationship = useCallback(async (
     causeEvent: Event,
     effectEvent: Event,
     relationshipData: CausalRelationshipData
   ) => {
-    try {
-      if (!checkLinkCandidate(causeEvent, effectEvent)) return
-
-      // Create relationship via API
-      const newRelationship = await apiClient.causal.createLink(
-        causeEvent.id, 
-        effectEvent.id, 
-        relationshipData
-      )
-      
-      // Update global state
-      addCausalRelationship(newRelationship)
-      
-      // Notify parent component
-      onCausalLinkCreate?.(causeEvent, effectEvent)
-      
-    } catch (error) {
-      console.error('Failed to create causal relationship:', error)
-      addError({
-        message: 'Failed to create causal relationship',
-        type: 'network'
-      })
+    // Checked again on submit: the pair may have been linked meanwhile.
+    if (!checkLinkCandidate(causeEvent, effectEvent)) {
+      throw new Error('The link is no longer valid')
     }
-  }, [checkLinkCandidate, addCausalRelationship, addError, onCausalLinkCreate])
+
+    const newRelationship = await apiClient.causal.createLink(
+      causeEvent.id,
+      effectEvent.id,
+      relationshipData
+    )
+
+    // Update global state
+    addCausalRelationship(newRelationship)
+
+    // Notify parent component
+    onCausalLinkCreate?.(causeEvent, effectEvent)
+  }, [checkLinkCandidate, addCausalRelationship, onCausalLinkCreate])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return
@@ -444,10 +445,12 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }
     })
 
+    // The edge handlers act on causal links only. Suggest Links draws its
+    // suggestions as edges too (CausalSuggestionOverlay), which carry no
+    // relationship: right-click → Delete on one threw while rendering.
     cy.on('tap', 'edge', (event: EventObject) => {
-      const edge = event.target as EdgeSingular
-      const edgeData = edge.data() as CausalEdgeData
-      onEdgeClick?.(edgeData.relationship)
+      const relationship = relationshipOf(event.target as EdgeSingular)
+      if (relationship) onEdgeClick?.(relationship)
     })
 
     cy.on('mouseover', 'node', (event: EventObject) => {
@@ -470,17 +473,19 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
     cy.on('mouseover', 'edge', (event: EventObject) => {
       const edge = event.target as EdgeSingular
-      const edgeData = edge.data() as CausalEdgeData
+      const relationship = relationshipOf(edge)
+      if (!relationship) return
       const renderedPosition = edge.renderedMidpoint()
-      
+
       edge.addClass('highlighted show-label')
-      setHoveredRelationship(edgeData.relationship)
+      setHoveredRelationship(relationship)
       setTooltipPosition({ x: renderedPosition.x, y: renderedPosition.y })
-      onEdgeHover?.(edgeData.relationship)
+      onEdgeHover?.(relationship)
     })
 
     cy.on('mouseout', 'edge', (event: EventObject) => {
       const edge = event.target as EdgeSingular
+      if (!relationshipOf(edge)) return
       edge.removeClass('highlighted show-label')
       setHoveredRelationship(null)
       setTooltipPosition(null)
@@ -489,16 +494,16 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
     // Handle right-click for context menu on edges
     cy.on('cxttap', 'edge', (event: EventObject) => {
-      const edge = event.target as EdgeSingular
-      const edgeData = edge.data() as CausalEdgeData
+      const relationship = relationshipOf(event.target as EdgeSingular)
+      if (!relationship) return
       if (onRelationshipContextMenu) {
         // Use original DOM event coordinates for accurate positioning
         const originalEvent = event.originalEvent as MouseEvent
         const x = originalEvent.clientX
         const y = originalEvent.clientY
-        onRelationshipContextMenu(edgeData.relationship, { x, y })
+        onRelationshipContextMenu(relationship, { x, y })
       } else if (!readOnlyRef.current) {
-        onRelationshipEdit?.(edgeData.relationship)
+        onRelationshipEdit?.(relationship)
       }
     })
 
@@ -646,7 +651,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       label: eventNodeCanvasLabel(event, calendar),
       reach: reach.get(event.id) ?? 0,
       weight: maxReach > 0 ? Math.pow((reach.get(event.id) ?? 0) / maxReach, 0.75) : 0.5,
-      isSelected: selectedEvents.includes(event.id),
+      isSelected: selectedEventsRef.current.includes(event.id),
       isHighlighted: false, // Highlighting handled separately via useEffect
       isDivergencePoint: Boolean(divergenceEventIds && divergenceEventIds.includes(event.id))
     }))
@@ -679,7 +684,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
               ? `⇥ Foreign: ${relationship.cause_event_id.slice(0, 6)}`
               : `⚠ Missing: ${relationship.cause_event_id.slice(0, 6)}`),
           weight: 0.5,
-          isSelected: selectedEvents.includes(relationship.cause_event_id),
+          isSelected: selectedEventsRef.current.includes(relationship.cause_event_id),
           isHighlighted: false,
           isForeign: true
         })
@@ -708,7 +713,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
               ? `⇤ Foreign: ${relationship.effect_event_id.slice(0, 6)}`
               : `⚠ Missing: ${relationship.effect_event_id.slice(0, 6)}`),
           weight: 0.5,
-          isSelected: selectedEvents.includes(relationship.effect_event_id),
+          isSelected: selectedEventsRef.current.includes(relationship.effect_event_id),
           isHighlighted: false,
           isForeign: true
         })
@@ -738,11 +743,50 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     })
 
     return { nodes, edges }
-  }, [events, causalRelationships, selectedEvents, divergenceEventIds, calendar]) // linkCreationSource removed
+  }, [events, causalRelationships, divergenceEventIds, calendar]) // not the selection, nor linkCreationSource: neither redraws the graph
+
+  // Place nodes that have no position yet beside what they are linked to
+  // (see placeNewNodes), and keep the positions for the next visit.
+  const placeUnpositionedNodes = useCallback((ids: readonly string[], edgeDefinitions: readonly { data: CausalEdgeData }[]) => {
+    const cy = cyRef.current
+    if (!cy || ids.length === 0) return
+    const pending = new Set(ids)
+    const placed = new Map<string, { x: number; y: number }>()
+    cy.nodes().forEach(node => {
+      if (!pending.has(node.id())) placed.set(node.id(), { ...node.position() })
+    })
+    const neighbours = new Map<string, string[]>()
+    for (const { data } of edgeDefinitions) {
+      neighbours.set(data.source, [...(neighbours.get(data.source) ?? []), data.target])
+      neighbours.set(data.target, [...(neighbours.get(data.target) ?? []), data.source])
+    }
+    const positions = placeNewNodes(ids, neighbours, placed)
+    cy.batch(() => {
+      positions.forEach((position, id) => {
+        cy.getElementById(id).position(position)
+      })
+    })
+    const sessionData = useGlobalStore.getState().sessionData
+    updateSessionData({
+      viewportState: {
+        ...sessionData.viewportState,
+        causalGraph: {
+          ...sessionData.viewportState.causalGraph,
+          nodePositions: { ...sessionData.viewportState.causalGraph.nodePositions, ...Object.fromEntries(positions) }
+        }
+      }
+    })
+  }, [updateSessionData])
+
+  // Whether the elements have been drawn once. The first draw lays the graph
+  // out (or restores its saved positions) and frames it; every later update
+  // changes only what changed, and leaves the view where the user put it.
+  const hasDrawnRef = useRef(false)
 
   // Update graph data
   const updateGraphData = useCallback(() => {
-    if (!cyRef.current || !isInitialized) return
+    const cy = cyRef.current
+    if (!cy || !isInitialized) return
 
     // Rebuilding the graph can emit a background tap in this task; suppress it so
     // it is not mistaken for a deliberate background tap.
@@ -754,14 +798,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     // (layoutstop updates sessionData -> updateGraphData recreates -> effect runs -> loop)
     const currentSessionData = useGlobalStore.getState().sessionData
     const causalGraphState = currentSessionData.viewportState.causalGraph
+    const savedPosition = (id: string) => causalGraphState.nodePositions[id]
 
     // What another writer just added (the live change feed), to ring as it is drawn.
     const liveFresh = useLiveChangesStore.getState().fresh
 
-    // Clear existing elements
-    cyRef.current.elements().remove()
-
-    // Add nodes
     const cyNodes = nodes.map(node => {
       const classes: string[] = []
       if (node.isForeign) classes.push('foreign-node')
@@ -773,11 +814,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       return {
         data: node,
         classes: classes.length > 0 ? classes.join(' ') : undefined,
-        position: causalGraphState.nodePositions[node.id] || undefined
+        position: savedPosition(node.id) || undefined
       }
     })
 
-    // Add edges
     const cyEdges = edges.map(edge => {
       const classes = [
         edge.isCrossGraph ? 'cross-graph' : '',
@@ -789,29 +829,63 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       return { data: edge, classes: classes || undefined }
     })
 
-    cyRef.current.add([...cyNodes, ...cyEdges])
-
-    // Apply layout if no saved positions
-    const hasPositions = nodes.some(node =>
-      causalGraphState.nodePositions[node.id]
-    )
-
-    if (!hasPositions) {
-      cyRef.current.layout(toCytoscapeLayoutOptions(
+    const runLayout = () => {
+      cy.layout(toCytoscapeLayoutOptions(
         mergeLayoutOptions(causalGraphState.layout || DEFAULT_CAUSAL_LAYOUT, { animationDuration: 500 })
       )).run()
-    } else {
-      cyRef.current.fit(undefined, FIT_PADDING)
     }
 
-    // Update selection state
-    cyRef.current.nodes().forEach(node => {
-      const nodeData = node.data() as CausalNodeData
-      if (nodeData.isSelected) {
-        node.select()
+    if (!hasDrawnRef.current) {
+      hasDrawnRef.current = true
+      cy.elements().remove()
+      cy.add([...cyNodes, ...cyEdges])
+
+      // Lay the graph out if none of it has a saved position; otherwise
+      // restore the saved positions, place the events added since, and frame it.
+      if (!nodes.some(node => savedPosition(node.id))) {
+        runLayout()
+      } else {
+        placeUnpositionedNodes(nodes.filter(node => !savedPosition(node.id)).map(node => node.id), cyEdges)
+        cy.fit(undefined, FIT_PADDING)
+      }
+
+      cy.nodes().forEach(node => {
+        const nodeData = node.data() as CausalNodeData
+        if (nodeData.isSelected) {
+          node.select()
+        }
+      })
+      return
+    }
+
+    // A later update: no element is redrawn and the view is not refitted.
+    const { addedNodeIds } = syncGraphElements(cy, cyNodes, cyEdges)
+    const unplaced = addedNodeIds.filter(id => !savedPosition(id))
+    if (unplaced.length === 0) return
+    // Nothing on the canvas to place them beside (the graph was empty): lay
+    // it all out, as a first draw would.
+    if (unplaced.length === cy.nodes().length) {
+      runLayout()
+    } else {
+      placeUnpositionedNodes(unplaced, cyEdges)
+    }
+  }, [isInitialized, transformDataForCytoscape, armBackgroundTapGuard, divergenceEventIds, branchAddedIds, placeUnpositionedNodes]) // Removed sessionData dependency to break update cycle
+
+  // The store's selection, applied to the drawn graph without rebuilding it.
+  // The focused event stays selected (focusOnEvent selects it).
+  useEffect(() => {
+    const cy = cyRef.current
+    if (!cy || !isInitialized || !hasDrawnRef.current) return
+    const wanted = new Set(selectedEvents)
+    cy.nodes().forEach(node => {
+      if (wanted.has(node.id())) {
+        if (!node.selected()) node.select()
+      } else if (node.id() !== focusEventId && node.selected()) {
+        node.unselect()
       }
     })
-  }, [isInitialized, transformDataForCytoscape, armBackgroundTapGuard, divergenceEventIds, branchAddedIds]) // Removed sessionData dependency to break update cycle
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEvents, isInitialized]) // not focusEventId: a focus change selects through focusOnEvent
 
   // Focus on specific event
   const focusOnEvent = useCallback((eventId: string) => {
@@ -1732,6 +1806,15 @@ function stretchToCanvas(cy: Core) {
       node.position({ x: cx + (x - cx) * sx, y: cyMid + (y - cyMid) * sy })
     })
   })
+}
+
+/**
+ * The causal link an edge draws, or null for an edge that is not one (a
+ * suggested link Suggest Links overlays on the graph).
+ */
+function relationshipOf(edge: EdgeSingular): CausalRelationship | null {
+  const data = edge.data() as Partial<CausalEdgeData> | undefined
+  return data?.relationship ?? null
 }
 
 /** Stable empty list, so the overlay is not re-run by a fresh `[]` each render. */

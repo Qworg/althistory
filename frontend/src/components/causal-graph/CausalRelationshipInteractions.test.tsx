@@ -567,6 +567,12 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
         type: 'network'
       })
     })
+    // Reported once, and the form stays open with what the user typed, so
+    // they can try again without writing the evidence out a second time.
+    expect(mockGlobalStore.addError).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
+    expect(mockGlobalStore.addCausalRelationship).not.toHaveBeenCalled()
   })
 
   it('should update node highlighting during link creation', async () => {

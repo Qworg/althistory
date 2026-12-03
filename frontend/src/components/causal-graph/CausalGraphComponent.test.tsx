@@ -608,6 +608,45 @@ describe('CausalGraphComponent', () => {
     })
   })
 
+  describe('suggested links drawn on the canvas', () => {
+    // Suggest Links draws its suggestions as edges with no relationship.
+    const suggestionEdge = {
+      target: {
+        data: () => ({ id: 'suggestion-s1', source: '1', target: '2', isSuggestion: true }),
+        addClass: vi.fn(),
+        removeClass: vi.fn(),
+        renderedMidpoint: () => ({ x: 100, y: 100 })
+      },
+      originalEvent: { clientX: 5, clientY: 5 }
+    }
+
+    it('right-clicking one opens no link menu (Delete on it threw while rendering)', async () => {
+      const onRelationshipContextMenu = vi.fn()
+      const onRelationshipEdit = vi.fn()
+      render(<CausalGraphComponent onRelationshipContextMenu={onRelationshipContextMenu} />)
+      await waitFor(() => expect(getEventHandlers(mockCy, 'cxttap', 'edge').length).toBeGreaterThan(0))
+
+      getEventHandlers(mockCy, 'cxttap', 'edge').forEach(handler => handler(suggestionEdge))
+      expect(onRelationshipContextMenu).not.toHaveBeenCalled()
+      expect(onRelationshipEdit).not.toHaveBeenCalled()
+    })
+
+    it('clicking or hovering one reports no link', async () => {
+      const onEdgeClick = vi.fn()
+      const onEdgeHover = vi.fn()
+      render(<CausalGraphComponent onEdgeClick={onEdgeClick} onEdgeHover={onEdgeHover} />)
+      await waitFor(() => expect(getEventHandlers(mockCy, 'tap', 'edge').length).toBeGreaterThan(0))
+
+      act(() => {
+        getEventHandlers(mockCy, 'tap', 'edge').forEach(handler => handler(suggestionEdge))
+        getEventHandlers(mockCy, 'mouseover', 'edge').forEach(handler => handler(suggestionEdge))
+      })
+      expect(onEdgeClick).not.toHaveBeenCalled()
+      expect(onEdgeHover).not.toHaveBeenCalled()
+      expect(screen.queryByText('Causal Relationship')).not.toBeInTheDocument()
+    })
+  })
+
   describe('Data Management', () => {
     it('adds nodes and edges to graph', async () => {
       render(<CausalGraphComponent />)
@@ -620,18 +659,8 @@ describe('CausalGraphComponent', () => {
       expect(addCalls.length).toBeGreaterThan(0)
     })
 
-    it('clears elements before updating', async () => {
-      const { rerender } = render(<CausalGraphComponent />)
-
-      await waitFor(() => {
-        expect(mockCy.add).toHaveBeenCalled()
-      })
-
-      vi.clearAllMocks()
-
-      // Update store data
-      const mockState = getMockStoreState()
-      mockState.events = [...mockEvents, {
+    describe('after the first draw', () => {
+      const event3: Event = {
         id: '3',
         description: 'Event 3',
         actor: 'Actor 3',
@@ -639,13 +668,72 @@ describe('CausalGraphComponent', () => {
         timestamp: '2023-01-03T00:00:00Z',
         created_at: '2023-01-03T00:00:00Z',
         updated_at: '2023-01-03T00:00:00Z'
-      }]
+      }
+      const link23: CausalRelationship = {
+        ...mockCausalRelationships[0]!,
+        id: 'rel23',
+        cause_event_id: '2',
+        effect_event_id: '3'
+      }
 
-      rerender(<CausalGraphComponent />)
+      beforeEach(() => {
+        // An empty canvas, as a real one starts, with the two events where
+        // the user last left them.
+        mockCy._mockData.nodes = []
+        mockCy._mockData.edges = []
+        getMockStoreState().sessionData.viewportState.causalGraph.nodePositions = {
+          '1': { x: 0, y: 0 },
+          '2': { x: 400, y: 0 }
+        }
+      })
 
-      // Verify elements() was called (which internally handles clearing)
-      await waitFor(() => {
-        expect(mockCy.elements).toHaveBeenCalled()
+      afterEach(() => {
+        getMockStoreState().sessionData.viewportState.causalGraph.nodePositions = {}
+      })
+
+      it('a selection neither redraws the graph nor refits it (the zoom is the user’s)', async () => {
+        const { rerender } = render(<CausalGraphComponent />)
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+        mockCy.add.mockClear()
+        mockCy.fit.mockClear()
+        mockCy.layout.mockClear()
+        const removeAll = vi.spyOn(mockCy, 'remove')
+
+        // Arrow keys select through the store
+        getMockStoreState().selectedEvents = ['2']
+        rerender(<CausalGraphComponent />)
+        fireEvent.keyDown(screen.getByRole('application'), { key: 'ArrowRight' })
+
+        expect(mockCy.add).not.toHaveBeenCalled()
+        expect(removeAll).not.toHaveBeenCalled()
+        expect(mockCy.fit).not.toHaveBeenCalled()
+        expect(mockCy.layout).not.toHaveBeenCalled()
+      })
+
+      it('a refetch with a new event adds only that event, beside its cause, and keeps the view', async () => {
+        const { rerender } = render(<CausalGraphComponent />)
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+        mockCy.add.mockClear()
+        mockCy.fit.mockClear()
+        mockCy.layout.mockClear()
+        const state = getMockStoreState()
+        state.updateSessionData.mockClear()
+
+        state.events = [...mockEvents, event3]
+        state.causalRelationships = [...mockCausalRelationships, link23]
+        rerender(<CausalGraphComponent />)
+
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalledTimes(1))
+        const added = (mockCy.add.mock.calls[0]![0] as Array<{ data: { id: string } }>).map(def => def.data.id)
+        expect(added.sort()).toEqual(['3', 'rel23'])
+        expect(mockCy.fit).not.toHaveBeenCalled()
+        expect(mockCy.layout).not.toHaveBeenCalled()
+
+        // Not at the origin: beside event 2, the event that caused it, and
+        // kept for the next visit.
+        const saved = state.updateSessionData.mock.calls.at(-1)![0].viewportState.causalGraph.nodePositions
+        expect(saved['3'].x).toBeGreaterThan(400)
+        expect(saved['3'].y).toBe(0)
       })
     })
 

@@ -45,7 +45,7 @@ export interface MockData {
  * in the chainable accessor methods the product code actually calls.
  */
 export interface MockNode {
-  data: (key?: string, value?: unknown) => unknown
+  data: (key?: string | MockElementData, value?: unknown) => unknown
   id: () => string
   position: (pos?: MockPosition) => MockPosition | MockNode
   addClass: (...classNames: string[]) => MockNode
@@ -171,9 +171,14 @@ function wrapAsElement(item: MockElement, mockData?: MockData): MockNode {
   const unselectFn = vi.fn()
 
   const wrapped: MockNode = {
-    data: (key?: string, value?: unknown): unknown => {
+    data: (key?: string | MockElementData, value?: unknown): unknown => {
       if (key === undefined) {
         return item.data || item
+      }
+      // data({ ... }) merges the given fields, as Cytoscape's does
+      if (typeof key === 'object') {
+        item.data = { ...item.data, ...key }
+        return wrapped
       }
       if (value === undefined) {
         return item.data?.[key] ?? item[key]
@@ -517,6 +522,11 @@ export function createMockCytoscape(): MockCytoscape {
         } else if (selector === 'edge') {
           mockData.edges = []
         }
+      } else if (typeof selector.id === 'function') {
+        // A wrapped element (as forEach hands out): remove it by its id
+        const id = (selector.id as () => string)()
+        mockData.nodes = mockData.nodes.filter(n => n.data?.id !== id)
+        mockData.edges = mockData.edges.filter(e => e.data?.id !== id)
       } else if (selector.data?.id) {
         // Remove specific element
         const id = selector.data.id

@@ -88,4 +88,21 @@ describe('Causal graph view acts on the link the user picked', () => {
     expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' })
     expect(apiClient.causal.deleteLink).not.toHaveBeenCalled()
   })
+
+  it("names both of the link's events in the edit form, from the view's own events", async () => {
+    // The view's events come from its query, not the global store (empty
+    // here); the form used to read "Unknown Event → Unknown Event".
+    events[1] = { ...events[1]!, actor: 'C', target: 'D' }
+    try {
+      renderView()
+      fireEvent.click(screen.getByTestId('ctx-link_new'))
+      fireEvent.click(screen.getByText('Edit'))
+      await screen.findByText('Save Changes')
+      expect(screen.queryByText('Unknown Event')).not.toBeInTheDocument()
+      expect(screen.getByText('A → B')).toBeInTheDocument()
+      expect(screen.getByText('C → D')).toBeInTheDocument()
+    } finally {
+      events[1] = { ...events[1]!, actor: 'A', target: 'B' }
+    }
+  })
 })
