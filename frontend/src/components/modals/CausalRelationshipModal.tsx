@@ -22,6 +22,11 @@ export interface CausalRelationshipModalProps {
    */
   eventPool?: Event[]
   availableGraphs?: Array<{ id: string; name: string }>
+  /**
+   * Create mode: why the pair cannot be linked now (say, someone linked it
+   * while the form was open), shown in the form with its button disabled.
+   */
+  cannotCreateReason?: string | null
 }
 
 export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = ({
@@ -34,7 +39,8 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   causeEventId,
   effectEventId,
   eventPool,
-  availableGraphs
+  availableGraphs,
+  cannotCreateReason = null
 }) => {
   const isCreateMode = !relationship && !!causeEventId && !!effectEventId
   const [formData, setFormData] = useState<CausalRelationshipData>({
@@ -88,7 +94,9 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     }
   }, [isOpen, availableGraphs])
 
-  // Load relationship data when modal opens (edit mode) or find events (create mode)
+  // The form is filled when it opens (edit mode) or reset for a new pair
+  // (create mode) -- not when the events are refetched, which used to wipe
+  // what the person had typed. The events are looked up by the effect below.
   useEffect(() => {
     if (isOpen) {
       if (relationship) {
@@ -102,18 +110,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           effectGraphId: relationship.effectGraphId,
           causeGraphId: relationship.causeGraphId
         })
-
-        // Find cause and effect events
-        const cause = findEvent(relationship.cause_event_id)
-        const effect = findEvent(relationship.effect_event_id)
-        setCauseEvent(cause || null)
-        setEffectEvent(effect || null)
       } else if (causeEventId && effectEventId) {
-        // Create mode - find the selected events
-        const cause = findEvent(causeEventId)
-        const effect = findEvent(effectEventId)
-        setCauseEvent(cause || null)
-        setEffectEvent(effect || null)
         // Reset form data for new relationship
         setFormData({
           weight: 0.5,
@@ -126,6 +123,16 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         })
       }
     }
+  }, [relationship, isOpen, causeEventId, effectEventId])
+
+  // The cause and effect shown, kept current as the events change.
+  useEffect(() => {
+    if (!isOpen) return
+    const causeId = relationship ? relationship.cause_event_id : causeEventId
+    const effectId = relationship ? relationship.effect_event_id : effectEventId
+    if (!causeId || !effectId) return
+    setCauseEvent(findEvent(causeId) || null)
+    setEffectEvent(findEvent(effectId) || null)
   }, [relationship, isOpen, findEvent, causeEventId, effectEventId])
 
   // Reset form when modal closes
@@ -209,6 +216,9 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         onClose()
       }
     } catch (error) {
+      // A failure its thrower already reported (say, why the pair cannot be
+      // linked) is not reported a second time as a generic one.
+      if ((error as { reported?: boolean } | null)?.reported) return
       console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship:`, error)
       addError({
         message: `Failed to ${isCreateMode ? 'create' : 'update'} causal relationship`,
@@ -471,7 +481,12 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
               <div />
             )}
 
-            <div className="flex space-x-3">
+            <div className="flex items-center space-x-3">
+              {isCreateMode && cannotCreateReason && (
+                <p id="relationship-cannot-create" role="alert" className="text-sm text-danger">
+                  {cannotCreateReason}
+                </p>
+              )}
               <button
                 onClick={onClose}
                 className="px-4 py-2 text-sm font-medium text-ink-secondary bg-card border border-line rounded-md hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors"
@@ -482,7 +497,8 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
               <button
                 onClick={handleSave}
                 className="px-4 py-2 text-sm font-medium text-on-accent bg-baseline border border-transparent rounded-md hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={isLoading}
+                disabled={isLoading || (isCreateMode && Boolean(cannotCreateReason))}
+                aria-describedby={isCreateMode && cannotCreateReason ? 'relationship-cannot-create' : undefined}
               >
                 {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Relationship' : 'Save Changes')}
               </button>

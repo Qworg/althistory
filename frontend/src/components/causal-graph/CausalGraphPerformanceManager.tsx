@@ -28,6 +28,11 @@ export interface CausalGraphPerformanceManagerProps {
   maxEdges?: number
   levelOfDetailThreshold?: number
   className?: string
+  /**
+   * Whether the panel can be seen. It measures only then: its frame loop ran
+   * every frame, and re-rendered the panel each second, inside a closed popover.
+   */
+  isVisible?: boolean
 }
 
 export function CausalGraphPerformanceManager({
@@ -39,7 +44,8 @@ export function CausalGraphPerformanceManager({
   maxNodes = 1000,
   maxEdges = 2000,
   levelOfDetailThreshold = 500,
-  className = ''
+  className = '',
+  isVisible = true
 }: CausalGraphPerformanceManagerProps) {
   const [metrics, setMetrics] = useState<PerformanceMetrics>({
     nodeCount: 0,
@@ -100,7 +106,7 @@ export function CausalGraphPerformanceManager({
   // false -- so it stopped after one frame and never reported a rate; and its
   // layout listeners were never taken off. Both now end with the monitoring.
   useEffect(() => {
-    if (!cytoscapeInstance || !isMonitoring) return
+    if (!cytoscapeInstance || !isMonitoring || !isVisible) return
 
     let frame: number | null = null
     if (typeof requestAnimationFrame === 'function') {
@@ -156,7 +162,7 @@ export function CausalGraphPerformanceManager({
       cytoscapeInstance.off('layoutstart', onLayoutStart)
       cytoscapeInstance.off('layoutstop', onLayoutStop)
     }
-  }, [cytoscapeInstance, isMonitoring])
+  }, [cytoscapeInstance, isMonitoring, isVisible])
 
   // The graph's own stylesheet, captured before this manager first reduces
   // detail. Reduced-detail rules are layered on top of it, and full detail

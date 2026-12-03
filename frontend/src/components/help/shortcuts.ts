@@ -73,7 +73,7 @@ export const SHORTCUT_SCOPES: readonly ShortcutScopeInfo[] = [
   {
     id: 'causal-chain',
     title: 'Exploring a causal chain',
-    description: 'While stepping through a causal chain, with the graph, its tools or the chain panel focused.',
+    description: 'While stepping through a causal chain, unless another control on the page has the focus.',
   },
   {
     id: 'actor',

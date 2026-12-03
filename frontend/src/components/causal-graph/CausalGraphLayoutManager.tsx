@@ -30,6 +30,12 @@ export interface CausalGraphLayoutManagerProps {
   className?: string
   onLayoutChange?: (layoutName: string) => void
   showLayoutPreview?: boolean
+  /**
+   * Whether the panel can be seen. Hidden (its popover closed, say with
+   * Escape while an option was hovered), a preview still showing is undone:
+   * no pointer will leave the option to undo it.
+   */
+  isVisible?: boolean
 }
 
 // Options come from DEFAULT_LAYOUT_OPTIONS, the one tuned set the canvas also
@@ -112,7 +118,8 @@ export function CausalGraphLayoutManager({
   cytoscapeInstance,
   className = '',
   onLayoutChange,
-  showLayoutPreview = false
+  showLayoutPreview = false,
+  isVisible = true
 }: CausalGraphLayoutManagerProps) {
   const { sessionData, updateSessionData } = useGlobalStore()
   const [isTransitioning, setIsTransitioning] = useState(false)
@@ -302,6 +309,11 @@ export function CausalGraphLayoutManager({
     setPreviewLayout(null)
     endPreview(true)
   }, [endPreview])
+
+  // The panel was hidden mid-preview: put the graph back as it was.
+  useEffect(() => {
+    if (!isVisible) cancelPreview()
+  }, [isVisible, cancelPreview])
 
   // "More layouts" starts open when the saved layout is one of them, so the
   // active choice is visible; after that it is the user's to open and close.

@@ -183,6 +183,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   const linkCreationSourceRef = useRef(linkCreationSource)
   const readOnlyRef = useRef(readOnly)
   const handleKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  const handleChainKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  // The component's outer element: the chain keys act with the focus in it.
+  const rootRef = useRef<HTMLDivElement>(null)
 
   // Suppresses background-tap cancellation for taps that arrive in the same task
   // as a link-mode transition or a graph rebuild. A tap delivered in that same
@@ -314,27 +317,24 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
   // Whether cause -> effect may be linked: the cause must not follow the
   // effect, and the pair must not already be linked. Reports why not.
-  const checkLinkCandidate = useCallback((causeEvent: Event, effectEvent: Event): boolean => {
+  const linkProblem = useCallback((causeEvent: Event, effectEvent: Event): string | null => {
     if (!validateTemporalOrdering(causeEvent, effectEvent)) {
-      addError({
-        message: 'Cause event must occur before or at the same time as effect event',
-        type: 'validation'
-      })
-      return false
+      return 'Cause event must occur before or at the same time as effect event'
     }
-
     const existingRelationship = causalRelationships.find(rel =>
       rel.cause_event_id === causeEvent.id && rel.effect_event_id === effectEvent.id
     )
     if (existingRelationship) {
-      addError({
-        message: 'Causal relationship already exists between these events',
-        type: 'validation'
-      })
-      return false
+      return 'Causal relationship already exists between these events'
     }
-    return true
-  }, [validateTemporalOrdering, causalRelationships, addError])
+    return null
+  }, [validateTemporalOrdering, causalRelationships])
+
+  const checkLinkCandidate = useCallback((causeEvent: Event, effectEvent: Event): boolean => {
+    const problem = linkProblem(causeEvent, effectEvent)
+    if (problem) addError({ message: problem, type: 'validation' })
+    return problem === null
+  }, [linkProblem, addError])
 
   // The Cytoscape handlers are bound once, on mount; they reach the current
   // validation (and its current relationship list) through this ref.
@@ -352,9 +352,13 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     effectEvent: Event,
     relationshipData: CausalRelationshipData
   ) => {
-    // Checked again on submit: the pair may have been linked meanwhile.
-    if (!checkLinkCandidate(causeEvent, effectEvent)) {
-      throw new Error('The link is no longer valid')
+    // Checked again on submit: the pair may have been linked meanwhile. The
+    // form already says why and disables its button (cannotCreateReason);
+    // this is the race past that, and the reason is the one message shown.
+    const problem = linkProblem(causeEvent, effectEvent)
+    if (problem) {
+      addError({ message: problem, type: 'validation' })
+      throw Object.assign(new Error(problem), { reported: true })
     }
 
     const newRelationship = await apiClient.causal.createLink(
@@ -363,12 +367,14 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       relationshipData
     )
 
-    // Update global state
+    // Closed with the link added, in the same render: the form must not
+    // flash "already exists" for the link it has just made.
+    setPendingLink(null)
     addCausalRelationship(newRelationship)
 
     // Notify parent component
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [checkLinkCandidate, addCausalRelationship, onCausalLinkCreate])
+  }, [linkProblem, addError, addCausalRelationship, onCausalLinkCreate])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return
@@ -588,6 +594,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     cy.on('add', 'node', scheduleLabelSizing)
     // Moving a node or changing the selection changes which labels collide
     cy.on('dragfree select unselect', 'node', scheduleLabelSizing)
+    // A node the user moved: the arrangement is theirs, not the automatic one.
+    cy.on('dragfree', 'node', () => {
+      autoLaidOutRef.current = false
+    })
     scheduleLabelSizing()
 
     // Save layout positions when they change, then frame the result. An
@@ -661,6 +671,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       weight: maxReach > 0 ? Math.pow((reach.get(event.id) ?? 0) / maxReach, 0.75) : 0.5,
       isSelected: selectedEventsRef.current.includes(event.id),
       isHighlighted: false, // Highlighting handled separately via useEffect
+      // Said, not left out: an update merges into a node's data, so a
+      // placeholder whose event has arrived must be told it is one no more.
+      isForeign: false,
       isDivergencePoint: Boolean(divergenceEventIds && divergenceEventIds.includes(event.id))
     }))
 
@@ -774,13 +787,17 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         cy.getElementById(id).position(position)
       })
     })
+    // A placeholder (a missing or foreign event) is not kept: it may be an
+    // event of a graph being loaded, which is laid out once it arrives.
+    const kept = [...positions].filter(([id]) => !cy.getElementById(id).data('isForeign'))
+    if (kept.length === 0) return
     const sessionData = useGlobalStore.getState().sessionData
     updateSessionData({
       viewportState: {
         ...sessionData.viewportState,
         causalGraph: {
           ...sessionData.viewportState.causalGraph,
-          nodePositions: { ...sessionData.viewportState.causalGraph.nodePositions, ...Object.fromEntries(positions) }
+          nodePositions: { ...sessionData.viewportState.causalGraph.nodePositions, ...Object.fromEntries(kept) }
         }
       }
     })
@@ -790,6 +807,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   // out (or restores its saved positions) and frames it; every later update
   // changes only what changed, and leaves the view where the user put it.
   const hasDrawnRef = useRef(false)
+  // Whether the canvas's own automatic layout placed the graph and the user
+  // has not moved anything since. A data set being replaced arrives in more
+  // than one update (events and links are fetched apart): while this holds,
+  // the layout is run again as the placeholders of the old set go.
+  const autoLaidOutRef = useRef(false)
 
   // Update graph data
   const updateGraphData = useCallback(() => {
@@ -838,22 +860,30 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     })
 
     const runLayout = () => {
+      autoLaidOutRef.current = true
       cy.layout(toCytoscapeLayoutOptions(
         mergeLayoutOptions(causalGraphState.layout || DEFAULT_CAUSAL_LAYOUT, { animationDuration: 500 })
       )).run()
     }
+
+    // The graph's events (not the placeholders for missing or foreign ones)
+    // with no saved position: laid out afresh when they are most of the
+    // events -- another graph's data, or a first visit -- and placed beside
+    // the rest when they are a few new ones.
+    const eventIds = nodes.filter(node => !node.isForeign).map(node => node.id)
+    const mostlyNew = (fresh: readonly string[]) => eventIds.length > 0 && fresh.length * 2 > eventIds.length
 
     if (!hasDrawnRef.current) {
       hasDrawnRef.current = true
       cy.elements().remove()
       cy.add([...cyNodes, ...cyEdges])
 
-      // Lay the graph out if none of it has a saved position; otherwise
-      // restore the saved positions, place the events added since, and frame it.
-      if (!nodes.some(node => savedPosition(node.id))) {
+      const unsaved = nodes.filter(node => !savedPosition(node.id)).map(node => node.id)
+      if (unsaved.length === nodes.length || mostlyNew(eventIds.filter(id => !savedPosition(id)))) {
         runLayout()
       } else {
-        placeUnpositionedNodes(nodes.filter(node => !savedPosition(node.id)).map(node => node.id), cyEdges)
+        // Restore the saved positions, place the events added since, and frame it.
+        placeUnpositionedNodes(unsaved, cyEdges)
         cy.fit(undefined, FIT_PADDING)
       }
 
@@ -867,15 +897,30 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
 
     // A later update: no element is redrawn and the view is not refitted.
-    const { addedNodeIds } = syncGraphElements(cy, cyNodes, cyEdges)
-    const unplaced = addedNodeIds.filter(id => !savedPosition(id))
-    if (unplaced.length === 0) return
-    // Nothing on the canvas to place them beside (the graph was empty): lay
-    // it all out, as a first draw would.
-    if (unplaced.length === cy.nodes().length) {
+    const wasPlaceholder = new Set<string>()
+    cy.nodes().forEach(node => {
+      if (node.data('isForeign')) wasPlaceholder.add(node.id())
+    })
+    const { addedNodeIds, removed } = syncGraphElements(cy, cyNodes, cyEdges)
+    const added = new Set(addedNodeIds)
+    // Events new to the canvas, or until now drawn as a placeholder for a
+    // link's missing end, that have no saved position.
+    const freshEvents = eventIds.filter(id => (added.has(id) || wasPlaceholder.has(id)) && !savedPosition(id))
+    const placeholdersGone = [...wasPlaceholder].some(id => cy.getElementById(id).length === 0 || !cy.getElementById(id).data('isForeign'))
+    if (mostlyNew(freshEvents) || (autoLaidOutRef.current && placeholdersGone && (added.size > 0 || removed > 0))) {
       runLayout()
-    } else {
+      return
+    }
+    // Something changed and the layout was not run again: what is drawn is no
+    // longer the one automatic arrangement.
+    if (added.size > 0 || removed > 0) autoLaidOutRef.current = false
+    const unplaced = addedNodeIds.filter(id => !savedPosition(id))
+    if (unplaced.length > 0) {
       placeUnpositionedNodes(unplaced, cyEdges)
+    } else if (removed > 0 && cy.nodes().length > 0 && !anyNodeInView(cy)) {
+      // A filter (or a refetch) took away everything that was in view: frame
+      // what is left rather than show an empty canvas.
+      cy.fit(undefined, FIT_PADDING)
     }
   }, [isInitialized, transformDataForCytoscape, armBackgroundTapGuard, divergenceEventIds, branchAddedIds, placeUnpositionedNodes]) // Removed sessionData dependency to break update cycle
 
@@ -1064,15 +1109,22 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [isInitialized, readOnly, isCreatingLink, activeTool, navigationState.isNavigating, toggleLinkCreationMode, cancelLinkCreation, closeTool])
 
   // While a chain is explored, the arrow keys step along it and Space starts
-  // or stops auto-advance -- with the focus on the graph: its canvas, its
-  // chain panel or its tools, not anywhere on the page. Taken at the document
-  // they scrolled nothing and, on the canvas, acted twice (the canvas moved
-  // the selection too); and Space on a focused button toggled auto-advance
-  // instead of pressing the button.
-  const handleChainKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+  // or stops auto-advance. They used to act wherever the focus was, twice on
+  // the canvas (it moved the selection too), and Space on a focused button
+  // toggled auto-advance instead of pressing it.
+  const handleChainKeyDown = useCallback((event: KeyboardEvent) => {
     if (!navigationState.isNavigating || event.defaultPrevented) return
-    if (shouldIgnoreAppShortcut(event.nativeEvent)) return
+    if (shouldIgnoreAppShortcut(event)) return
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    // With the focus on the graph -- its canvas, tools or chain panel -- or on
+    // nothing in particular (the page). Clicking or panning the canvas leaves
+    // the focus on the page (Cytoscape blurs on press), as does a step button
+    // that turns disabled at the chain's end, and some browsers do not focus a
+    // clicked button at all; the keys still step the chain then. Focus on any
+    // other control keeps its keys.
+    const active = document.activeElement
+    const onPage = !active || active === document.body || active === document.documentElement
+    if (!onPage && !rootRef.current?.contains(active)) return
     switch (event.key) {
       case 'ArrowRight':
         event.preventDefault()
@@ -1098,6 +1150,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         break
     }
   }, [navigationState.isNavigating, nextStep, previousStep, nextPath, previousPath, toggleAutoAdvance])
+  useEffect(() => {
+    handleChainKeyDownRef.current = handleChainKeyDown
+  }, [handleChainKeyDown])
 
   // Keep keyboard handler ref in sync (fixes stale closure in event listener)
   useEffect(() => {
@@ -1180,6 +1235,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   useEffect(() => {
     const keydownHandler = (event: KeyboardEvent) => {
       handleKeyDownRef.current(event)
+      handleChainKeyDownRef.current(event)
     }
 
     document.addEventListener('keydown', keydownHandler)
@@ -1387,7 +1443,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   })
 
   return (
-    <div className={`causal-graph-container relative flex flex-col ${className}`} onKeyDown={handleChainKeyDown}>
+    <div ref={rootRef} className={`causal-graph-container relative flex flex-col ${className}`}>
       {/* The layout and overview controls open over the canvas from this
           button at every width. As a column of their own they took ~270px,
           and beside the inspector left the graph about 40% of the window. The
@@ -1423,6 +1479,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         {showLayoutManager && (
           <CausalGraphLayoutManager
             cytoscapeInstance={cyRef.current}
+            // Closing the popover ends a preview still showing
+            isVisible={showMobileSidebar}
             // The panel runs the layout and records it itself; the canvas
             // only passes the news on (running it again here ran every
             // chosen layout twice)
@@ -1452,6 +1510,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
             causalRelationships.length > PERFORMANCE_PANEL_THRESHOLD) && (
           <CausalGraphPerformanceManager
             cytoscapeInstance={cyRef.current}
+            // It measures only while it can be seen
+            isVisible={showMobileSidebar}
             events={events}
             causalRelationships={causalRelationships}
             enableOptimizations={enablePerformanceOptimizations}
@@ -1781,6 +1841,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         causeEventId={pendingLink?.cause.id}
         effectEventId={pendingLink?.effect.id}
         eventPool={events}
+        // Said in the form, with its button disabled, if the pair can no
+        // longer be linked (another writer linked it while it was open)
+        cannotCreateReason={pendingLink ? linkProblem(pendingLink.cause, pendingLink.effect) : null}
         onCreate={async (_causeId, _effectId, data) => {
           if (pendingLink) {
             await createCausalRelationship(pendingLink.cause, pendingLink.effect, data)
@@ -1832,6 +1895,19 @@ function stretchToCanvas(cy: Core) {
 function relationshipOf(edge: EdgeSingular): CausalRelationship | null {
   const data = edge.data() as Partial<CausalEdgeData> | undefined
   return data?.relationship ?? null
+}
+
+/** Whether any node lies within the visible part of the canvas. */
+function anyNodeInView(cy: Core): boolean {
+  if (typeof cy.extent !== 'function') return true
+  const { x1, y1, x2, y2 } = cy.extent()
+  let found = false
+  cy.nodes().forEach(node => {
+    if (found) return
+    const { x, y } = node.position()
+    found = x >= x1 && x <= x2 && y >= y1 && y <= y2
+  })
+  return found
 }
 
 /** Whether an element has a Space of its own (a button, link or the like). */

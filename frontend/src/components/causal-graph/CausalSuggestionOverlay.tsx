@@ -273,6 +273,35 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
     }
   }, [cytoscapeInstance, addSuggestionEdges, removeSuggestionEdges])
 
+  // A suggestion edge goes with its end when that node is removed (a filter,
+  // a refetch); when the node comes back, so does the edge. Checked once
+  // after a run of additions, and redrawn only if one is missing.
+  useEffect(() => {
+    const cy = cytoscapeInstance
+    if (!cy || typeof cy.on !== 'function') return
+    let pending: ReturnType<typeof setTimeout> | null = null
+    const restore = () => {
+      pending = null
+      const missing = suggestionsRef.current.some(suggestion =>
+        cy.getElementById(`suggestion-${suggestion.id}`).length === 0 &&
+        cy.getElementById(suggestion.cause_event_id).length > 0 &&
+        cy.getElementById(suggestion.effect_event_id).length > 0 &&
+        // Not one a real link has since replaced (never drawn, by design)
+        !cy.getElementById(suggestion.cause_event_id).edgesTo(cy.getElementById(suggestion.effect_event_id))
+          .some(edge => !edge.data('isSuggestion'))
+      )
+      if (missing) addSuggestionEdges()
+    }
+    const onNodeAdded = () => {
+      if (pending === null) pending = setTimeout(restore, 0)
+    }
+    cy.on('add', 'node', onNodeAdded)
+    return () => {
+      if (pending !== null) clearTimeout(pending)
+      cy.off('add', 'node', onNodeAdded)
+    }
+  }, [cytoscapeInstance, addSuggestionEdges])
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {

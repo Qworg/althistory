@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { render, waitFor, screen, fireEvent, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { Core, CytoscapeOptions } from 'cytoscape'
 import { CausalGraphComponent } from './CausalGraphComponent'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -759,6 +760,95 @@ describe('CausalGraphComponent', () => {
         expect(saved['3'].x).toBeGreaterThan(400)
         expect(saved['3'].y).toBe(0)
       })
+
+      describe('another graph’s data, arriving in two updates', () => {
+        const other: Event[] = ['b1', 'b2', 'b3'].map((id, i) => ({
+          id,
+          description: `Other ${id}`,
+          actor: 'Other actor',
+          target: 'Other target',
+          timestamp: `2024-01-0${i + 1}T00:00:00Z`,
+          created_at: '2024-01-01T00:00:00Z',
+          updated_at: '2024-01-01T00:00:00Z'
+        }))
+        const otherLinks: CausalRelationship[] = [['b1', 'b2'], ['b2', 'b3']].map(([cause, effect]) => ({
+          ...mockCausalRelationships[0]!,
+          id: `rel-${cause}-${effect}`,
+          cause_event_id: cause!,
+          effect_event_id: effect!
+        }))
+
+        const switchGraph = async (first: 'events' | 'links') => {
+          const { rerender } = render(<CausalGraphComponent />)
+          await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+          mockCy.layout.mockClear()
+          const state = getMockStoreState()
+          state.updateSessionData.mockClear()
+
+          if (first === 'events') state.events = other
+          else state.causalRelationships = otherLinks
+          rerender(<CausalGraphComponent />)
+          await act(async () => {})
+          mockCy.layout.mockClear()
+
+          state.events = other
+          state.causalRelationships = otherLinks
+          rerender(<CausalGraphComponent />)
+          await act(async () => {})
+          return state
+        }
+
+        const placementsSaved = (state: ReturnType<typeof getMockStoreState>) =>
+          (state.updateSessionData.mock.calls as Array<[{ viewportState?: { causalGraph?: { nodePositions?: Record<string, unknown> } } }]>)
+            .flatMap(([update]) => Object.keys(update.viewportState?.causalGraph?.nodePositions ?? {}))
+
+        it('lays the new graph out when its events come first, its links after', async () => {
+          const state = await switchGraph('events')
+          // Laid out again as the old graph's placeholders went, not left in
+          // the off-screen row a few new events get.
+          expect(mockCy.layout).toHaveBeenCalled()
+          expect(placementsSaved(state).filter(id => id.startsWith('b'))).toEqual([])
+        })
+
+        it('lays the new graph out when its links come first, its events after', async () => {
+          const state = await switchGraph('links')
+          expect(mockCy.layout).toHaveBeenCalled()
+          // The placeholders drawn for the links' ends were not kept as the
+          // events' positions.
+          expect(placementsSaved(state).filter(id => id.startsWith('b'))).toEqual([])
+        })
+      })
+
+      it('frames what is left when a change takes away everything in view', async () => {
+        const { rerender } = render(<CausalGraphComponent />)
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+        mockCy.fit.mockClear()
+        mockCy.layout.mockClear()
+
+        // Event 1 (at the origin, in view) goes; event 2 (at x 400) is
+        // outside the visible extent (0..100).
+        const state = getMockStoreState()
+        state.events = [mockEvents[1]!]
+        state.causalRelationships = []
+        rerender(<CausalGraphComponent />)
+
+        await waitFor(() => expect(mockCy.fit).toHaveBeenCalledTimes(1))
+        expect(mockCy.layout).not.toHaveBeenCalled()
+      })
+
+      it('keeps the view when what is left is still in it', async () => {
+        const { rerender } = render(<CausalGraphComponent />)
+        await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+        mockCy.fit.mockClear()
+
+        const state = getMockStoreState()
+        state.events = [mockEvents[0]!]
+        state.causalRelationships = []
+        rerender(<CausalGraphComponent />)
+        await act(async () => {})
+
+        expect(mockCy.fit).not.toHaveBeenCalled()
+      })
     })
 
     it('transforms data correctly for Cytoscape', async () => {
@@ -972,18 +1062,48 @@ describe('CausalGraphComponent', () => {
       expect(getMockStoreState().selectedEvents).toEqual([])
     })
 
-    it('leaves the arrow keys and Space to the page when the focus is elsewhere', async () => {
-      render(<CausalGraphComponent />)
+    it('leaves the arrow keys and Space to another control on the page that has the focus', async () => {
+      const user = userEvent.setup()
+      render(
+        <>
+          <label>Search <input type="text" /></label>
+          <button type="button">Elsewhere</button>
+          <CausalGraphComponent />
+        </>
+      )
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
 
-      for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' ']) {
-        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
-        document.body.dispatchEvent(event)
-        expect(event.defaultPrevented).toBe(false)
-      }
+      await user.click(screen.getByRole('textbox', { name: 'Search' }))
+      await user.keyboard('{ArrowLeft}{ArrowRight}{ArrowUp}{ArrowDown}')
+      await user.click(screen.getByRole('button', { name: 'Elsewhere' }))
+      await user.keyboard('{ArrowRight}{ArrowDown}')
+      expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus()
+
       expect(hookSpies.nextStep).not.toHaveBeenCalled()
       expect(hookSpies.previousStep).not.toHaveBeenCalled()
+      expect(hookSpies.nextPath).not.toHaveBeenCalled()
       expect(hookSpies.toggleAutoAdvance).not.toHaveBeenCalled()
+    })
+
+    it('steps the chain after a click on the canvas, which leaves the focus on the page', async () => {
+      const user = userEvent.setup()
+      render(<CausalGraphComponent />)
+      await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
+      const canvas = screen.getByRole('application')
+      // As Cytoscape does: a press on its canvas is prevented, so the browser
+      // moves no focus to it, and whatever had the focus is blurred.
+      canvas.addEventListener('mousedown', event => {
+        event.preventDefault()
+        ;(document.activeElement as HTMLElement | null)?.blur()
+      }, true)
+
+      await user.click(canvas)
+      expect(document.activeElement).toBe(document.body)
+      await user.keyboard('{ArrowRight}{ArrowDown}{ArrowLeft}')
+
+      expect(hookSpies.nextStep).toHaveBeenCalledTimes(1)
+      expect(hookSpies.nextPath).toHaveBeenCalledTimes(1)
+      expect(hookSpies.previousStep).toHaveBeenCalledTimes(1)
     })
 
     it('lets Space press a focused button, and toggles auto-advance from the canvas', async () => {

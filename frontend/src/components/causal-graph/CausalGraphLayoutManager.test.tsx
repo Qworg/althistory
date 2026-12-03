@@ -343,6 +343,30 @@ describe('CausalGraphLayoutManager', () => {
       expect(mockStore.updateSessionData).not.toHaveBeenCalled()
     })
 
+    it('puts it back when the panel is closed (say with Escape) while an option is hovered', () => {
+      const { rerender } = renderLayoutManager({ showLayoutPreview: true, isVisible: true })
+      const option = screen.getByRole('button', { name: /^cause to effect/i })
+
+      fireEvent.mouseEnter(option)
+      previewMovesTheGraph()
+      // Hidden: no mouseleave will come.
+      rerender(
+        <CausalGraphLayoutManager cytoscapeInstance={asCore(mockCytoscapeInstance)} showLayoutPreview isVisible={false} />
+      )
+
+      expectGraphAsBefore()
+
+      // Shown again and a layout chosen later: nothing jumps back to the old
+      // snapshot then.
+      rerender(
+        <CausalGraphLayoutManager cytoscapeInstance={asCore(mockCytoscapeInstance)} showLayoutPreview isVisible />
+      )
+      previewMovesTheGraph()
+      fireEvent.mouseLeave(screen.getByRole('button', { name: /^cause to effect/i }))
+      const [node] = mockCytoscapeInstance._mockData.nodes
+      expect(node!.position).toEqual({ x: 999, y: 999 })
+    })
+
     it('puts it back even when the pointer leaves after the preview highlight has faded', () => {
       vi.useFakeTimers()
       try {

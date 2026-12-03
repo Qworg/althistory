@@ -645,4 +645,69 @@ describe('CausalRelationshipModal', () => {
       expect(screen.getByRole('status')).toHaveTextContent(/Cross-Graph Reference/i)
     })
   })
+  describe('while the form is open', () => {
+    const createProps = {
+      relationship: null,
+      isOpen: true,
+      onClose: () => mockOnClose(),
+      causeEventId: 'event1',
+      effectEventId: 'event2'
+    }
+
+    it('keeps what was typed when the events are refetched', async () => {
+      const onCreate = vi.fn().mockResolvedValue(undefined)
+      const { rerender } = render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
+      const field = screen.getByRole('textbox', { name: /evidence/i })
+      await user.type(field, 'A contemporary letter')
+
+      // A refetch: equal events, in a new array (and one of them renamed).
+      const refetched = mockEvents.map(event => ({ ...event }))
+      refetched[0] = { ...refetched[0]!, actor: 'Actor A, renamed' }
+      rerender(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={refetched} />)
+
+      expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
+      // The events shown are still the current ones.
+      expect(screen.getByText('Actor A, renamed → Target A')).toBeInTheDocument()
+    })
+
+    it('starts afresh for another pair', async () => {
+      const { rerender } = render(<CausalRelationshipModal {...createProps} onCreate={vi.fn()} eventPool={mockEvents} />)
+      await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
+
+      rerender(<CausalRelationshipModal {...createProps} causeEventId="event2" effectEventId="event1" onCreate={vi.fn()} eventPool={mockEvents} />)
+
+      expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('')
+    })
+
+    it('says why the pair cannot be linked, and does not offer to create it', () => {
+      render(
+        <CausalRelationshipModal
+          {...createProps}
+          onCreate={vi.fn()}
+          cannotCreateReason="Causal relationship already exists between these events"
+        />
+      )
+
+      const button = screen.getByRole('button', { name: 'Create Relationship' })
+      expect(button).toBeDisabled()
+      const reason = screen.getByRole('alert')
+      expect(reason).toHaveTextContent('Causal relationship already exists between these events')
+      expect(button).toHaveAttribute('aria-describedby', reason.id)
+    })
+
+    it('reports a failure its thrower already reported only once, and stays open', async () => {
+      const onCreate = vi.fn().mockRejectedValue(
+        Object.assign(new Error('Causal relationship already exists between these events'), { reported: true })
+      )
+      render(<CausalRelationshipModal {...createProps} onCreate={onCreate} />)
+      await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
+
+      await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
+
+      await waitFor(() => expect(onCreate).toHaveBeenCalled())
+      expect(mockGlobalStore.addError).not.toHaveBeenCalled()
+      expect(mockOnClose).not.toHaveBeenCalled()
+      expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
+    })
+  })
 })

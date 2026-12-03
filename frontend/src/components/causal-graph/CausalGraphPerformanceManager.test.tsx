@@ -265,6 +265,23 @@ describe('CausalGraphPerformanceManager', () => {
       expect(screen.getByRole('heading', { level: 3, name: /performance/i })).toHaveTextContent(/good/i)
     })
 
+    it('measures nothing while it cannot be seen (its popover closed)', () => {
+      const { core } = makeCore()
+      const onPerformanceUpdate = vi.fn()
+      const props = { cytoscapeInstance: core, events: [makeEvent('e1')], causalRelationships: [], onPerformanceUpdate }
+      const { rerender } = render(<CausalGraphPerformanceManager {...props} isVisible={false} />)
+
+      expect(requestAnimationFrame).not.toHaveBeenCalled()
+      runFramesUntil(1100)
+      expect(onPerformanceUpdate).not.toHaveBeenCalled()
+
+      // Opened: it measures; closed again: the loop stops.
+      rerender(<CausalGraphPerformanceManager {...props} isVisible />)
+      expect(requestAnimationFrame).toHaveBeenCalled()
+      rerender(<CausalGraphPerformanceManager {...props} isVisible={false} />)
+      expect(cancelAnimationFrame).toHaveBeenCalled()
+    })
+
     it('takes off the layout listeners it adds and stops the frame loop when it unmounts', () => {
       const { core } = makeCore()
       const { unmount } = render(
