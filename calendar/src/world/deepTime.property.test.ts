@@ -231,10 +231,11 @@ describe('a timeline beyond a Date (Req 12)', () => {
         expect(labelsDistinctPerDay(ticks.map((tick) => tick.label))).toBe(true)
         // Each date tick is written as a person types it, and reads back as the moment it marks.
         for (const tick of ticks) {
-          if (/^\d{2}:\d{2}$/.test(tick.label)) continue
-          expect(tick.label, tick.label).toMatch(/^\d+(-\d{2}(-\d{2})?)?( BCE)?( \d{2}:\d{2})?$/)
+          // A time alone, to the minute, second or millisecond (an axis a few seconds wide is ticked in those).
+          if (/^\d{2}:\d{2}(:\d{2}(\.\d{3})?)?$/.test(tick.label)) continue
+          expect(tick.label, tick.label).toMatch(/^\d+(-\d{2}(-\d{2})?)?( BCE)?( \d{2}:\d{2}(:\d{2}(\.\d{3})?)?)?$/)
           // A date reads in a filter field; a date and time, wherever text is typed.
-          const read = / \d{2}:\d{2}$/.test(tick.label) ? readHistoricalText(tick.label, 'start') : readDateBound(tick.label, 'start', null)
+          const read = / \d{2}:\d{2}(:\d{2}(\.\d{3})?)?$/.test(tick.label) ? readHistoricalText(tick.label, 'start') : readDateBound(tick.label, 'start', null)
           expect(read.ok && read.time, tick.label).toBe(tick.position)
         }
         // A domain of a few years or more always has a tick.

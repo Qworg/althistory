@@ -47,10 +47,15 @@ export function formatWorldYearOf(definition: CalendarDefinition, year: number):
 const pad = (value: number, width: number) => String(value).padStart(width, '0')
 const widthOf = (units: number) => Math.max(2, String(units - 1).length)
 
-/** A time of day in the calendar's notation: "14:30", or "09:07:41" with seconds. */
-export function formatWorldTime(calendar: CompiledCalendar, date: Pick<WorldDateFields, 'hour' | 'minute' | 'second'>): string {
+/**
+ * A time of day in the calendar's notation: "14:30", or "09:07:41" with
+ * seconds. `withSeconds` writes the seconds even where the notation leaves
+ * them out ("14:30:05", "14h30:05"), for an axis ticked in seconds.
+ */
+export function formatWorldTime(calendar: CompiledCalendar, date: Pick<WorldDateFields, 'hour' | 'minute' | 'second'>, withSeconds = false): string {
   const { hoursPerDay, minutesPerHour, secondsPerMinute } = calendar.time
-  return fill(notationOf(calendar.definition).time, {
+  const template = notationOf(calendar.definition).time
+  return fill(withSeconds && !template.includes('{second}') ? `${template}:{second}` : template, {
     hour: pad(date.hour, widthOf(hoursPerDay)),
     minute: pad(date.minute, widthOf(minutesPerHour)),
     second: pad(date.second, widthOf(secondsPerMinute)),
