@@ -9,6 +9,7 @@
  */
 
 import * as fs from 'fs';
+import { NotFoundErrorCLI } from './exitCodes';
 
 /** Where the text may come from. */
 export interface InputTextOptions {
@@ -31,7 +32,13 @@ export interface InputTextOptions {
  */
 export async function readInputText(options: InputTextOptions): Promise<string> {
   if (options.file) {
-    return fs.readFileSync(options.file, 'utf-8');
+    try {
+      return fs.readFileSync(options.file, 'utf-8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') throw new NotFoundErrorCLI(`File not found: ${options.file}`);
+      throw error;
+    }
   }
 
   if (options.inlineText) {

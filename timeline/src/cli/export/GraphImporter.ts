@@ -1,10 +1,10 @@
-import * as fs from 'fs';
 import { type WorldCalendarSet, adoptableCalendarSet, instantOfAxisTime, sameCalendarSet, storedCalendarSet, unreadDateReason } from '@althistory/calendar';
 import { type ImportedTime, importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { ServiceContainer } from '@/container';
 import { CausalRelationshipType } from '@/models/relationships';
 import { ImportResultDto } from '../types';
 import { ValidationErrorCLI } from '../utils/exitCodes';
+import { readDocumentArgument } from '../utils/userPath';
 import { importedEvidence, NO_EVIDENCE_PLACEHOLDER } from '@/utils/linkEvidence';
 import { ArcHierarchyService, type PlanStep } from '@/services/ArcHierarchyService';
 import { ValidationError } from '@/utils/errors';
@@ -27,12 +27,8 @@ export class GraphImporter {
     container: ServiceContainer,
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
   ): Promise<ImportResultDto> {
-    let rawContent = contentOrPath;
-
-    // Check if input is a file path
-    if (fs.existsSync(contentOrPath)) {
-      rawContent = await fs.promises.readFile(contentOrPath, 'utf8');
-    }
+    // JSON text, or a file read against the caller's directory ("file not found" when there is none).
+    const rawContent = await readDocumentArgument(contentOrPath);
 
     let parsed: Record<string, unknown>;
     try {

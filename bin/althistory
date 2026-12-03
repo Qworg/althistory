@@ -12,6 +12,10 @@ else
 fi
 
 DIR="$(cd "$(dirname "$REAL_SOURCE")/.." && pwd)"
+# The CLI runs from timeline/ (its TypeScript paths and the app's .env.local
+# are found from there); the directory the caller typed relative paths in is
+# passed on, and every path argument is read against it.
+export ALTHISTORY_CWD="${ALTHISTORY_CWD:-$PWD}"
 cd "$DIR/timeline"
 
 exec npx ts-node -r tsconfig-paths/register src/cli/index.ts "$@"

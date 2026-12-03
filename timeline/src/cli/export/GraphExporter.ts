@@ -6,6 +6,7 @@ import { ExportFormat, ExportResultDto } from '../types';
 import { type DatePrecision, type WorldCalendarSet, compareInstants, dateCalendarOf, datePrecisionOf, describeCalendarSet, formatDateEntry } from '@althistory/calendar';
 import { exportVersionOf } from '@/utils/exportVersion';
 import { formatTypedDate } from '@/utils/historicalDate';
+import { resolveUserPath } from '../utils/userPath';
 
 /** The formats an export can be rendered in. */
 export type { ExportFormat };
@@ -73,7 +74,7 @@ export class GraphExporter {
     let bytesWritten: number | undefined;
 
     if (outputPath) {
-      const resolvedPath = path.resolve(outputPath);
+      const resolvedPath = resolveUserPath(outputPath);
       await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
       await fs.promises.writeFile(resolvedPath, content, 'utf8');
       bytesWritten = Buffer.byteLength(content, 'utf8');
@@ -83,7 +84,7 @@ export class GraphExporter {
       graphId,
       format,
       content,
-      outputPath: outputPath ? path.resolve(outputPath) : undefined,
+      outputPath: outputPath ? resolveUserPath(outputPath) : undefined,
       bytesWritten,
     };
   }

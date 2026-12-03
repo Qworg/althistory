@@ -14,14 +14,15 @@ import { buildCommandJsonSchema } from './schema/commandSchema';
 import { readInputText } from './utils/inputText';
 import { calendarFrom, partialCalendarFrom } from './utils/calendarOptions';
 import * as fsSync from 'fs';
+import { resolveUserPath } from './utils/userPath';
 
 /** The flags with --calendar-file read: its text is the whole calendar set. */
 function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T & { calendar?: string } {
   if (typeof cmdOpts.calendarFile !== 'string') return cmdOpts;
   try {
-    return { ...cmdOpts, calendar: fsSync.readFileSync(cmdOpts.calendarFile, 'utf8') };
+    return { ...cmdOpts, calendar: fsSync.readFileSync(resolveUserPath(cmdOpts.calendarFile), 'utf8') };
   } catch {
-    throw new ValidationErrorCLI(`Cannot read the calendar file "${cmdOpts.calendarFile}"`);
+    throw new ValidationErrorCLI(`Cannot read the calendar file "${resolveUserPath(cmdOpts.calendarFile)}"`);
   }
 }
 import { formatSuccessJson } from './formatters/jsonFormatter';
@@ -705,7 +706,7 @@ export function createProgram(): Command {
       try {
         const text = await readInputText({
           inlineText,
-          file: cmdOpts?.file as string | undefined,
+          file: typeof cmdOpts?.file === 'string' ? resolveUserPath(cmdOpts.file) : undefined,
           stdin: process.stdin,
           stdinIsTerminal: Boolean(process.stdin.isTTY),
         });
