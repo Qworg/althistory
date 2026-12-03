@@ -17,15 +17,19 @@ NC='\033[0m' # No Color
 BACKEND_PID=""
 FRONTEND_PID=""
 
-# Cleanup function
+# Cleanup, on every exit. It keeps the status the script was exiting with, so
+# a failure under `set -e` is not reported as success; CTRL-C (and SIGTERM) is
+# a deliberate stop and exits 0.
 cleanup() {
+    local status=$?
+    trap - EXIT
     echo ""
     echo -e "${YELLOW}Shutting down services...${NC}"
 
     # Kill backend if running
     if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
         echo -e "${BLUE}Stopping backend (PID: $BACKEND_PID)...${NC}"
-        kill "$BACKEND_PID" 2>/dev/null
+        kill "$BACKEND_PID" 2>/dev/null || true
         wait "$BACKEND_PID" 2>/dev/null || true
         echo -e "${GREEN}Backend stopped${NC}"
     fi
@@ -33,7 +37,7 @@ cleanup() {
     # Kill frontend if running
     if [ -n "$FRONTEND_PID" ] && kill -0 "$FRONTEND_PID" 2>/dev/null; then
         echo -e "${BLUE}Stopping frontend (PID: $FRONTEND_PID)...${NC}"
-        kill "$FRONTEND_PID" 2>/dev/null
+        kill "$FRONTEND_PID" 2>/dev/null || true
         wait "$FRONTEND_PID" 2>/dev/null || true
         echo -e "${GREEN}Frontend stopped${NC}"
     fi
@@ -42,11 +46,11 @@ cleanup() {
     jobs -p | xargs -r kill 2>/dev/null || true
 
     echo -e "${GREEN}All services stopped${NC}"
-    exit 0
+    exit "$status"
 }
 
-# Set up trap for SIGINT (CTRL-C), SIGTERM, and EXIT
-trap cleanup SIGINT SIGTERM EXIT
+trap cleanup EXIT
+trap 'exit 0' SIGINT SIGTERM
 
 # Get the directory where the script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

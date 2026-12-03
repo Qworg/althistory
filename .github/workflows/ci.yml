@@ -103,7 +103,8 @@ jobs:
           # work on.
           node-version: '24'
           cache: npm
-          cache-dependency-path: timeline/package-lock.json
+          # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -171,7 +172,8 @@ jobs:
           # Vite 7 / Vitest 3 engine constraints.
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -249,7 +251,8 @@ jobs:
           # See the backend job for why Node 24.
           node-version: '24'
           cache: npm
-          cache-dependency-path: timeline/package-lock.json
+          # timeline/ and frontend/ are workspaces: npm reads the root lockfile.
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -298,11 +301,15 @@ jobs:
           cache: npm
           cache-dependency-path: |
             e2e/package-lock.json
-            frontend/package-lock.json
+            package-lock.json
 
       - name: Install e2e dependencies
         working-directory: e2e
         run: npm ci
+
+      - name: Typecheck the e2e, demo and site specs
+        working-directory: e2e
+        run: npm run typecheck
 
       - name: Install frontend dependencies (the preview server builds it)
         working-directory: frontend
@@ -320,6 +327,31 @@ jobs:
         # portable functional flows run here and the @visual checks stay local.
         working-directory: e2e
         run: npx playwright test --grep-invert @visual
+
+  media:
+    name: Media scripts (typecheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: media
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # See the backend job for why Node 24.
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: media/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
 
   docker:
     name: Docker images (${{ matrix.arch }})
