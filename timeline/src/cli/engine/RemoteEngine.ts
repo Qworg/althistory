@@ -37,6 +37,7 @@ import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../valida
 import { GraphExporter } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { parseExportDocument } from '../export/exportDocument';
+import { readDocumentArgument, resolveUserPath } from '../utils/userPath';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
@@ -1540,7 +1541,7 @@ export class RemoteEngine implements IEngine {
       if (outputPath) {
         const fs = await import('fs');
         const path = await import('path');
-        const resolvedPath = path.resolve(outputPath);
+        const resolvedPath = resolveUserPath(outputPath);
         await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
         await fs.promises.writeFile(resolvedPath, content, 'utf8');
       }
@@ -1549,7 +1550,7 @@ export class RemoteEngine implements IEngine {
         graphId,
         format,
         content,
-        outputPath: outputPath ? (await import('path')).resolve(outputPath) : undefined,
+        outputPath: outputPath ? resolveUserPath(outputPath) : undefined,
         bytesWritten: Buffer.byteLength(content, 'utf8'),
       };
     } catch (err) {
@@ -1644,42 +1645,143 @@ export class RemoteEngine implements IEngine {
     contentOrPath: string,
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
   ): Promise<ImportResultDto> {
+    const strategy = options?.strategy || 'skip';
+    // Read before the request, so "file not found" is not reported as a daemon error.
+    const content = await readDocumentArgument(contentOrPath);
+    let document: unknown;
     try {
-      const fs = await import('fs');
-      let content = contentOrPath;
-      if (fs.existsSync(contentOrPath)) {
-        content = await fs.promises.readFile(contentOrPath, 'utf8');
-      }
-      const res = await this.client.post('/api/import', {
-        data: JSON.parse(content),
-        targetGraphId: options?.graphId,
-        mode: options?.graphId ? 'merge' : 'create-new',
-        conflictResolution: options?.strategy || 'skip',
-      });
-      const body = isRecord(res.data) ? res.data : {};
-      const imported = isRecord(body.imported) ? body.imported : {};
-      const skipped = isRecord(body.skipped) ? body.skipped : {};
-      return {
-        graphId: readString(body.graphId, options?.graphId || 'imported'),
-        imported: {
-          events: readNumber(imported.events, 0),
-          arcs: readNumber(imported.arcs, 0),
-          relationships: readNumber(imported.relationships, 0),
+      document = JSON.parse(content);
+    } catch {
+      throw new ValidationErrorCLI('Import content must be valid JSON');
+    }
+    try {
+      const res = await this.client.post(
+        '/api/import',
+        {
+          data: document,
+          targetGraphId: options?.graphId,
+          mode: options?.graphId ? 'merge' : 'create-new',
+          conflictResolution: strategy,
         },
-        skipped: {
-          events: readNumber(skipped.events, 0),
-          arcs: readNumber(skipped.arcs, 0),
-          relationships: readNumber(skipped.relationships, 0),
-        },
-        conflicts: Array.isArray(body.errors) ? body.errors.length : 0,
-        strategy: options?.strategy || 'skip',
-        // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
-        ...(Array.isArray(body.warnings) && body.warnings.length > 0
-          ? { warnings: body.warnings.map((warning) => (isRecord(warning) ? readString(warning.message) : String(warning))) }
-          : {}),
-      };
+        // A large document is validated before the daemon answers.
+        { timeout: IMPORT_REQUEST_TIMEOUT_MS }
+      );
+      // Above the daemon's threshold (100 entities) the import runs as a job,
+      // and the answer is 202 with the job's id, not the result: the job is
+      // waited for, and its result is the import's.
+      const body = res.status === 202 || (isRecord(res.data) && res.data.async === true)
+        ? await this.awaitImportJob(res.data)
+        : res.data;
+      return importOutcome(body, strategy);
     } catch (err) {
+      if (err instanceof CLIError) throw err;
+      // A refused import answers 400 with the result, whose errors say why.
+      if (axios.isAxiosError(err) && err.response?.status === 400 && isRecord(err.response.data) && Array.isArray(err.response.data.errors)) {
+        return importOutcome(err.response.data, strategy);
+      }
       return this.handleError(err, 'importing graph');
     }
   }
+
+  /**
+   * Wait for an import job and return the result it recorded.
+   *
+   * Polled every two seconds (the status route is behind the rate limiter, as
+   * the export job's is), for up to ten minutes. A job that does not finish in
+   * that time is left running, and the error names it, so the caller can look
+   * it up rather than start a second import.
+   */
+  private async awaitImportJob(answer: unknown): Promise<unknown> {
+    const jobId = isRecord(answer) ? answer.jobId ?? (isRecord(answer.data) ? answer.data.jobId : undefined) : undefined;
+    if (typeof jobId !== 'string' || jobId.length === 0) {
+      throw new CLIError('The daemon started an asynchronous import but did not name the job', ExitCode.GENERAL_ERROR);
+    }
+
+    let lastStatus = 'pending';
+    for (let attempt = 0; attempt < IMPORT_JOB_MAX_POLLS; attempt++) {
+      const res = await this.client.get(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+      const job = isRecord(res.data) && isRecord(res.data.data) && typeof res.data.data.status === 'string' ? res.data.data : res.data;
+      const status = isRecord(job) && typeof job.status === 'string' ? job.status : undefined;
+      if (status) lastStatus = status;
+
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+        const result = isRecord(job) ? job.result : undefined;
+        // A failed import records its result, whose errors say why; a job
+        // that threw has only its error.
+        if (status !== 'cancelled' && isRecord(result)) return result;
+        const reason = isRecord(job) && typeof job.error === 'string' ? `: ${job.error}` : '';
+        throw new CLIError(`The daemon's import job ${jobId} ended as "${status}"${reason}`, ExitCode.GENERAL_ERROR);
+      }
+
+      await this.sleep(IMPORT_JOB_POLL_MS);
+    }
+
+    throw new CLIError(
+      `The daemon's import job ${jobId} did not finish within ${Math.round((IMPORT_JOB_MAX_POLLS * IMPORT_JOB_POLL_MS) / 60000)} minutes ` +
+        `(last status: ${lastStatus}). It is still running: GET /api/import/jobs/${jobId} reports its outcome.`,
+      ExitCode.GENERAL_ERROR
+    );
+  }
+}
+
+/** How long the import request itself may take: the daemon validates the whole document before it answers. */
+const IMPORT_REQUEST_TIMEOUT_MS = 120_000;
+/** How often an import job is polled, and how many times (ten minutes in all). */
+const IMPORT_JOB_POLL_MS = 2000;
+const IMPORT_JOB_MAX_POLLS = 300;
+
+/**
+ * The daemon's import result as the CLI reports it, or the refusal it was.
+ *
+ * A result that did not succeed (`success: false`) is an error with the
+ * daemon's reasons, never a success that imported nothing; and the graph id
+ * is the daemon's, never a stand-in.
+ */
+function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename'): ImportResultDto {
+  if (!isRecord(body)) {
+    throw new CLIError('The daemon answered the import without a result', ExitCode.GENERAL_ERROR);
+  }
+  const errors = Array.isArray(body.errors) ? body.errors : [];
+  const messageOf = (entry: unknown): string => {
+    if (!isRecord(entry)) return String(entry);
+    const message = readString(entry.message);
+    const where = readString(entry.path);
+    const code = readString(entry.code);
+    return `${where && where !== '$' ? `${where}: ` : ''}${message || code || 'refused'}${code && message ? ` (${code})` : ''}`;
+  };
+  if (body.success === false || errors.length > 0) {
+    const reasons = errors.map(messageOf);
+    throw new ValidationErrorCLI(
+      reasons.length > 0
+        ? `Import refused: ${reasons.slice(0, 5).join('; ')}${reasons.length > 5 ? `; and ${reasons.length - 5} more` : ''}`
+        : 'Import refused by the daemon',
+      body
+    );
+  }
+  const graphId = readString(body.graphId);
+  if (!graphId) {
+    throw new CLIError('The daemon reported the import without naming the graph it wrote', ExitCode.GENERAL_ERROR, 'CLI_ERROR', body);
+  }
+  const imported = isRecord(body.imported) ? body.imported : {};
+  const skipped = isRecord(body.skipped) ? body.skipped : {};
+  const skippedEvents = readNumber(skipped.events, 0);
+  const skippedArcs = readNumber(skipped.arcs, 0);
+  const skippedLinks = readNumber(skipped.relationships, 0);
+  return {
+    graphId,
+    imported: {
+      events: readNumber(imported.events, 0),
+      arcs: readNumber(imported.arcs, 0),
+      relationships: readNumber(imported.relationships, 0),
+    },
+    skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks },
+    // The daemon's result counts what it skipped, not what it overwrote or
+    // renamed, so this is the skipped entities (under `skip`, every conflict).
+    conflicts: skippedEvents + skippedArcs + skippedLinks,
+    strategy,
+    // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
+    ...(Array.isArray(body.warnings) && body.warnings.length > 0
+      ? { warnings: body.warnings.map((warning) => (isRecord(warning) ? readString(warning.message) : String(warning))) }
+      : {}),
+  };
 }
