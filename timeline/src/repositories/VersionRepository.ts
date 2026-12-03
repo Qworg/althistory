@@ -12,6 +12,7 @@ import * as crypto from 'crypto';
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
+import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import {
   ContentObject,
   TreeObject,
@@ -118,6 +119,18 @@ class GraphMutex {
 
 const MAX_KEPT_TREES = 8;
 
+/**
+ * Thrown when a graph's newest version file is there but cannot be read.
+ * Reporting "no versions" instead would let the next commit number itself 0
+ * and write over the graph's first version.
+ */
+export class UnreadableVersionError extends Error {
+  constructor(public readonly graphId: string, public readonly version: number) {
+    super(`Version ${version} of graph ${graphId} is stored but cannot be read`);
+    this.name = 'UnreadableVersionError';
+  }
+}
+
 export class VersionRepository {
   private readonly dataDir: string;
   private readonly packThreshold: number;
@@ -193,6 +206,7 @@ export class VersionRepository {
     const treeHash = await this.storeTree(graphId, emptyTree);
     
     // Store current tree pointer
+    await this.flushObjects(graphId);
     await this.setCurrentTree(graphId, treeHash);
   }
 
@@ -242,13 +256,16 @@ export class VersionRepository {
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null
   ): Promise<VersionRef> {
-    // Get current state
-    const currentTreeHash = await this.getCurrentTree(graphId);
-    const currentTree = currentTreeHash 
+    // Get current state. The latest version's tree is the parent: `current.json`
+    // is written after the version ref, so it can lag the ref (a crash between
+    // the two) but never lead it, and a head that cannot be read is an error,
+    // never an empty tree (#57) -- building on an empty tree would drop every
+    // entity of the graph from the new head.
+    const latestVersion = await this.getLatestVersion(graphId);
+    const currentTreeHash = latestVersion ? latestVersion.treeHash : await this.getCurrentTree(graphId);
+    const currentTree = currentTreeHash
       ? await this.getTree(graphId, currentTreeHash)
       : { events: {}, arcs: {}, relationships: {}, pressures: {} };
-    
-    const latestVersion = await this.getLatestVersion(graphId);
 
     // Compare-and-swap. When the caller names the parent it computed against,
     // refuse to commit if the graph has advanced in the meantime; otherwise the
@@ -344,6 +361,8 @@ export class VersionRepository {
     // objects and tree written above are content-addressed and unreferenced
     // until the ref lands). From here the version is recorded as a unit: a
     // timeout that arrives meanwhile waits for it (see `commitSection`).
+    // The objects and tree reach the disk before the ref that names them.
+    await this.flushObjects(graphId);
     checkpoint();
     await commitSection(async () => {
       // Store version ref
@@ -426,8 +445,11 @@ export class VersionRepository {
         return null;
       }
 
-      return this.getVersionRef(graphId, versionNumbers[0]);
+      const latest = await this.getVersionRef(graphId, versionNumbers[0]);
+      if (!latest) throw new UnreadableVersionError(graphId, versionNumbers[0]);
+      return latest;
     } catch (error) {
+      if (error instanceof UnreadableVersionError) throw error;
       return null;
     }
   }
@@ -565,17 +587,26 @@ export class VersionRepository {
   async storeObject(graphId: string, obj: ContentObject): Promise<string> {
     const content = JSON.stringify(obj);
     const hash = this.computeHash(content);
-    const objectPath = this.getObjectPath(graphId, hash);
+    await this.storeContent(this.getObjectPath(graphId, hash), content);
+    return hash;
+  }
 
-    // Check if already exists (deduplication)
+  /**
+   * Write a content-addressed file unless it already holds exactly `content`.
+   *
+   * The file is written atomically, so a partial one cannot be made from now
+   * on; one already torn (by a crash before writes were atomic) is not taken
+   * for the object it names: its content is compared, not only its existence
+   * (#57), and a file that differs is written again.
+   */
+  private async storeContent(objectPath: string, content: string): Promise<void> {
     try {
-      await fs.promises.access(objectPath);
-      return hash; // Already exists
+      if ((await fs.promises.readFile(objectPath, 'utf-8')) === content) return;
     } catch {
-      // Doesn't exist, create it
-      await fs.promises.writeFile(objectPath, content, 'utf-8');
-      return hash;
+      // Not there yet (or unreadable): written below.
     }
+    // The directory is flushed once, before the version that names the object (`flushObjects`).
+    await writeFileAtomically(objectPath, content, { syncDirectory: false });
   }
 
   /**
@@ -599,13 +630,7 @@ export class VersionRepository {
   async storeTree(graphId: string, tree: TreeObject): Promise<string> {
     const content = JSON.stringify(tree);
     const hash = this.computeHash(content);
-    const objectPath = this.getObjectPath(graphId, hash);
-
-    try {
-      await fs.promises.access(objectPath);
-    } catch {
-      await fs.promises.writeFile(objectPath, content, 'utf-8');
-    }
+    await this.storeContent(this.getObjectPath(graphId, hash), content);
     this.keepTree(graphId, hash, tree);
     return hash;
   }
@@ -735,7 +760,8 @@ export class VersionRepository {
       'packs',
       `${packFile.id}.json`
     );
-    await fs.promises.writeFile(packPath, JSON.stringify(packFile), 'utf-8');
+    await fs.promises.mkdir(path.dirname(packPath), { recursive: true });
+    await writeFileAtomically(packPath, JSON.stringify(packFile));
 
     // Remove individual version files
     for (let v = startVersion; v <= endVersion; v++) {
@@ -756,38 +782,59 @@ export class VersionRepository {
   }
 
   /**
-   * Garbage collect unreferenced objects
+   * Garbage collect unreferenced objects. Holds the commit mutex: a commit
+   * writes its objects and tree before the version that names them, so a
+   * collection between the two would delete the new head (#57).
    */
   async gc(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
+    const release = await this.commitMutex.acquire(graphId);
+    try {
+      return await this.gcInternal(graphId);
+    } finally {
+      release();
+    }
+  }
+
+  private async gcInternal(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
     const referencedHashes = new Set<string>();
 
-    // Collect all referenced hashes from versions
-    const { versions } = await this.getVersionHistory(graphId, 10000, 0);
-    for (const version of versions) {
+    // The head's tree, even with no version naming it (a new graph's empty tree).
+    const head = await this.getCurrentTree(graphId).catch(() => null);
+    if (head) referencedHashes.add(head);
+
+    // Collect all referenced hashes from versions. A version that cannot be
+    // read stops the collection: what it names is unknown, and taking it for
+    // "nothing" would delete it.
+    for (const number of await this.looseVersionNumbers(graphId)) {
+      const version = await this.getVersionRef(graphId, number);
+      if (!version) throw new UnreadableVersionError(graphId, number);
       referencedHashes.add(version.treeHash);
       for (const change of [...version.changes.added, ...version.changes.modified]) {
         referencedHashes.add(change.hash);
       }
     }
 
-    // Collect from pack files
+    // Collect from pack files (a pack that cannot be read stops it too)
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
+    let packFiles: string[] = [];
     try {
-      const packFiles = await fs.promises.readdir(packsDir);
-      for (const packFile of packFiles) {
-        const packPath = path.join(packsDir, packFile);
-        const content = await fs.promises.readFile(packPath, 'utf-8');
-        const pack = JSON.parse(content) as PackFile;
-        
-        for (const hash of Object.keys(pack.objects)) {
-          referencedHashes.add(hash);
-        }
-        for (const version of pack.versions) {
-          referencedHashes.add(version.treeHash);
-        }
-      }
+      packFiles = await fs.promises.readdir(packsDir);
     } catch {
       // Packs dir might not exist
+    }
+    for (const packFile of packFiles) {
+      if (!packFile.endsWith('.json')) continue;
+      const content = await fs.promises.readFile(path.join(packsDir, packFile), 'utf-8');
+      const pack = JSON.parse(content) as PackFile;
+      for (const hash of Object.keys(pack.objects)) {
+        referencedHashes.add(hash);
+      }
+      for (const hash of Object.keys(pack.trees ?? {})) {
+        referencedHashes.add(hash);
+      }
+      for (const version of pack.versions) {
+        referencedHashes.add(version.treeHash);
+      }
     }
 
     // Remove unreferenced objects
@@ -798,6 +845,8 @@ export class VersionRepository {
     try {
       const objectFiles = await fs.promises.readdir(objectsDir);
       for (const objectFile of objectFiles) {
+        // A temporary file of a write in flight is not an object.
+        if (!objectFile.endsWith('.json')) continue;
         const hash = objectFile.replace('.json', '');
         if (!referencedHashes.has(hash)) {
           const objectPath = path.join(objectsDir, objectFile);
@@ -848,16 +897,31 @@ export class VersionRepository {
     const labels = await this.getVersionLabels(graphId);
     if (label) labels[String(version)] = label;
     else delete labels[String(version)];
-    const target = path.join(this.getGraphDir(graphId), 'labels.json');
-    const temp = `${target}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temp, JSON.stringify(labels), 'utf-8');
-    await fs.promises.rename(temp, target);
+    await writeFileAtomically(path.join(this.getGraphDir(graphId), 'labels.json'), JSON.stringify(labels));
   }
 
   // Private helper methods
 
   private getGraphDir(graphId: string): string {
     return path.join(this.dataDir, 'graphs', graphId);
+  }
+
+  /** Flush the objects directory: the renames of the objects and trees written since the last flush. */
+  private async flushObjects(graphId: string): Promise<void> {
+    await syncDirectory(path.join(this.getGraphDir(graphId), 'objects'));
+  }
+
+  /** The version numbers that have their own file, oldest first. */
+  private async looseVersionNumbers(graphId: string): Promise<number[]> {
+    try {
+      const files = await fs.promises.readdir(path.join(this.getGraphDir(graphId), 'versions'));
+      return files
+        .filter((f) => /^\d+\.json$/.test(f))
+        .map((f) => parseInt(f, 10))
+        .sort((a, b) => a - b);
+    } catch {
+      return [];
+    }
   }
 
   private getObjectPath(graphId: string, hash: string): string {
@@ -868,24 +932,27 @@ export class VersionRepository {
     return crypto.createHash('sha256').update(content).digest('hex');
   }
 
+  /**
+   * The head's tree hash: `current.json`, or -- when that cannot be read or
+   * parsed -- the latest version's tree, which is what `current.json` is
+   * written from. Null only for a graph with no head at all.
+   */
   private async getCurrentTree(graphId: string): Promise<string | null> {
     const currentPath = path.join(this.getGraphDir(graphId), 'current.json');
     try {
       const content = await fs.promises.readFile(currentPath, 'utf-8');
-      const data = JSON.parse(content);
-      return data.treeHash;
+      const data = JSON.parse(content) as { treeHash?: unknown };
+      if (typeof data.treeHash === 'string' && data.treeHash) return data.treeHash;
     } catch {
-      return null;
+      // Missing or unreadable: the latest version says what the head is.
     }
+    const latest = await this.getLatestVersion(graphId);
+    return latest?.treeHash ?? null;
   }
 
   private async setCurrentTree(graphId: string, treeHash: string): Promise<void> {
     const currentPath = path.join(this.getGraphDir(graphId), 'current.json');
-    await fs.promises.writeFile(
-      currentPath,
-      JSON.stringify({ treeHash, updatedAt: new Date().toISOString() }),
-      'utf-8'
-    );
+    await writeFileAtomically(currentPath, JSON.stringify({ treeHash, updatedAt: new Date().toISOString() }));
   }
 
   private async storeVersionRef(graphId: string, versionRef: VersionRef): Promise<void> {
@@ -894,7 +961,7 @@ export class VersionRepository {
       'versions',
       `${versionRef.version}.json`
     );
-    await fs.promises.writeFile(versionPath, JSON.stringify(versionRef), 'utf-8');
+    await writeFileAtomically(versionPath, JSON.stringify(versionRef));
   }
 
   private getEntityHash(tree: TreeObject, type: EntityType, id: string): string | undefined {
