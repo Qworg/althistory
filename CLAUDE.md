@@ -234,6 +234,9 @@ Most graph-scoped routes read the graph from the `X-Graph-Id` header;
 (`/api/events`, `/api/arcs`, `/api/causal`, `/api/temporal`, `/api/inference`)
 require an API key with the matching `read:*`/`write:*` permission, governed by
 `API_AUTH_REQUIRED` (default `true`; local execution defaults it to `false`).
+Where it is off, only a keyless request is anonymous: a request that sends a
+key is held to it (`401` if unknown or revoked, `403` outside its permissions
+or `allowedGraphs`).
 The OpenAPI `auth` marker comes from that same switch, and
 `timeline/src/api/entity-auth.test.ts` fails if it disagrees with the mounted
 router.

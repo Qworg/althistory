@@ -14,7 +14,10 @@
  * imported. `API_AUTH_REQUIRED` is therefore set in `beforeAll` and the modules
  * are loaded afterwards, with `await import()`. A static import would be hoisted
  * above the assignment and the suite would quietly test the local-execution
- * default instead -- which is covered by `openapi.test.ts`.
+ * default instead -- which is covered by `openapi.test.ts`, and, for a request
+ * that presents a key where keys are optional, by
+ * `entity-auth-optional.test.ts` (a separate file because the decision is
+ * per process).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';

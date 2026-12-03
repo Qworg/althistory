@@ -31,6 +31,14 @@ deployment that deliberately wants anonymous entity access (a test rig, a
 single-user box behind a firewall). A value that is not a boolean is a startup
 error rather than a guess.
 
+**A key that is sent is always checked.** Where keys are optional, a request
+with no key is served anonymously, but a request that presents one is held to
+it exactly as where keys are required: an unknown, revoked or expired key is a
+`401` (not a quiet fall-back to anonymous access), and a valid key gets only
+its own permissions and `allowedGraphs` (`403` otherwise) and is charged to its
+own rate limit. So a key narrowed for an agent or a script stays narrow on a
+development server too.
+
 The exception covers **only the five entity groups**. Every other authenticated
 group -- `/api/graphs`, `/api/keys`, `/api/export`, `/api/import`, `/api/batch`,
 `/api/ingest`, `/api/stream` -- requires a key in every mode. So a local
