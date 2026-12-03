@@ -108,6 +108,15 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
       .expect(401);
   });
 
+  it('treats an Authorization header of another scheme as no key', async () => {
+    // An authenticating proxy may forward `Basic ...`; that is not an API key.
+    await request(app)
+      .get('/api/events')
+      .set('X-Graph-Id', graphA)
+      .set('Authorization', 'Basic dXNlcjpwYXNz')
+      .expect(200);
+  });
+
   it('refuses a revoked key', async () => {
     const minted = await container.authService.createApiKey({
       name: 'optional-revoked',

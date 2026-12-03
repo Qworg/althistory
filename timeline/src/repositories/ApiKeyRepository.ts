@@ -44,8 +44,8 @@ const KEY_RANDOM_BYTES = 32;
  * SHA-256 of the raw key: keys are 32 random bytes, so a fast hash is as good
  * as a slow one for recognising a value already proven. Revoking, deleting or
  * changing a key forgets it at once, and every hit re-checks that the key is
- * still active and unexpired, so the TTL only bounds how long a raw key lives
- * as a hash in memory.
+ * still active and unexpired, so the TTL (renewed on each use) only bounds how
+ * long an unused raw key lives as a hash in memory.
  */
 export const VERIFIED_KEY_TTL_MS = 5 * 60 * 1000;
 
@@ -78,6 +78,12 @@ export class ApiKeyRepository {
   private verifiedKeys: Map<string, { id: string; expiresAt: number }> = new Map();
   /** When each key's `lastUsedAt` was last written to disk. */
   private lastUsedWrittenAt: Map<string, number> = new Map();
+  /**
+   * Stored records that could not be loaded as keys (a malformed field). They
+   * authenticate nothing, but are written back as they were, so tightening
+   * what a key may hold never silently deletes a record from the file.
+   */
+  private unloadableRecords: unknown[] = [];
 
   constructor(config: ApiKeyRepositoryConfig) {
     this.dataDir = config.dataDir;
@@ -190,10 +196,15 @@ export class ApiKeyRepository {
     if (!entry) return null;
 
     const apiKey = this.keys.get(entry.id);
-    if (entry.expiresAt <= Date.now() || !apiKey || !apiKey.isValid()) {
+    const now = Date.now();
+    if (entry.expiresAt <= now || !apiKey || !apiKey.isValid()) {
       this.verifiedKeys.delete(fingerprint);
       return null;
     }
+    // A key in use stays remembered: every hit re-checks the live key, so a
+    // fresh bcrypt adds nothing, and needing one would put a key in use behind
+    // the failed-attempt throttle of an address it shares with an attacker.
+    entry.expiresAt = now + VERIFIED_KEY_TTL_MS;
     return apiKey;
   }
 
@@ -536,7 +547,8 @@ export class ApiKeyRepository {
           this.keys.set(apiKey.id, apiKey);
           this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
         } catch (err) {
-          console.error(`Failed to load API key ${keyData.id}:`, err);
+          console.error(`Failed to load API key ${keyData.id}; it is kept in the file but cannot be used:`, err);
+          this.unloadableRecords.push(keyData);
         }
       }
     } catch (err) {
@@ -561,7 +573,10 @@ export class ApiKeyRepository {
     const write = this.persistQueue
       .catch(() => undefined)
       .then(async () => {
-        const keysArray = Array.from(this.keys.values()).map((k) => k.toStorage());
+        const keysArray = [
+          ...Array.from(this.keys.values()).map((k) => k.toStorage()),
+          ...this.unloadableRecords,
+        ];
         const tempPath = `${this.keysFilePath}.${process.pid}.${Date.now()}.tmp`;
         try {
           await fs.promises.writeFile(tempPath, JSON.stringify(keysArray, null, 2), {

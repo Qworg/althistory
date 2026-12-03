@@ -70,6 +70,20 @@ export function entityOperationAuth(): 'required' | 'optional' {
 }
 
 /**
+ * Whether the request offers an API key: `X-API-Key`, `Authorization: Bearer`
+ * or `ApiKey`, or a bare token. Another scheme (`Authorization: Basic ...`
+ * forwarded by an authenticating proxy) is not a key, and a request carrying
+ * only that stays anonymous where keys are optional.
+ */
+function presentsApiKey(req: Request): boolean {
+  const key = extractApiKeyFromRequest(req);
+  if (key === undefined) return false;
+  if (req.get('X-API-Key')?.trim()) return true;
+  const authorization = req.get('Authorization')?.trim() ?? '';
+  return authorization.startsWith('Bearer ') || authorization.startsWith('ApiKey ') || !/\s/.test(authorization);
+}
+
+/**
  * Refuse a request that presented a key the server did not accept.
  *
  * Used where keys are optional: a request with NO key is anonymous and goes
@@ -78,7 +92,7 @@ export function entityOperationAuth(): 'required' | 'optional' {
  * (#71) -- a key narrowed for an agent narrowed nothing.
  */
 function refuseUnacceptedKey(req: Request, res: Response, next: NextFunction): void {
-  if (extractApiKeyFromRequest(req) !== undefined && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
+  if (presentsApiKey(req) && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
     res.status(401).json({
       error: {
         message: 'Invalid or expired API key',

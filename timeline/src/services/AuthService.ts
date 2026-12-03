@@ -47,6 +47,11 @@ export interface AuthenticateOptions {
 export const DEFAULT_MAX_FAILED_AUTH_ATTEMPTS = 20;
 export const DEFAULT_FAILED_AUTH_WINDOW_MS = 60 * 1000;
 
+/** Whether text could be an API key at all (`ak_` and at least the prefix). */
+function looksLikeApiKey(text: string): boolean {
+  return text.startsWith('ak_') && text.length >= 11;
+}
+
 /** The most clients whose failed attempts are remembered at once. */
 const MAX_TRACKED_CLIENTS = 10000;
 
@@ -111,8 +116,18 @@ export class AuthService {
       };
     }
 
-    const client = options.client;
-    if (client !== undefined && this.apiKeyRepository.findRecentlyVerified(apiKey) === null) {
+    // Only a key that will reach bcrypt is an attempt worth limiting: one
+    // recognised from memory costs nothing, and text that is not shaped like a
+    // key (an `Authorization: Basic ...` a proxy forwarded) is refused without
+    // any hashing.
+    const client =
+      options.client !== undefined &&
+      looksLikeApiKey(apiKey) &&
+      this.apiKeyRepository.findRecentlyVerified(apiKey) === null
+        ? options.client
+        : undefined;
+
+    if (client !== undefined) {
       const retryAfterSeconds = this.throttledFor(client);
       if (retryAfterSeconds !== undefined) {
         return {
@@ -121,12 +136,19 @@ export class AuthService {
           retryAfterSeconds,
         };
       }
+      // Counted as a failure BEFORE bcrypt runs, and taken back if the key
+      // turns out to be good: otherwise a burst of concurrent forged keys
+      // would all pass the check above before the first one was counted.
+      this.recordFailure(client);
     }
 
     const validatedKey = await this.apiKeyRepository.validateKey(apiKey);
 
+    if (validatedKey && client !== undefined) {
+      this.forgiveFailure(client);
+    }
+
     if (!validatedKey) {
-      if (client !== undefined) this.recordFailure(client);
       return {
         authenticated: false,
         error: 'Invalid or expired API key',
@@ -171,6 +193,14 @@ export class AuthService {
       return;
     }
     window.count += 1;
+  }
+
+  /** Take back an attempt counted by {@link recordFailure} that succeeded. */
+  private forgiveFailure(client: string): void {
+    const window = this.failures.get(client);
+    if (!window) return;
+    window.count -= 1;
+    if (window.count <= 0) this.failures.delete(client);
   }
 
   /**

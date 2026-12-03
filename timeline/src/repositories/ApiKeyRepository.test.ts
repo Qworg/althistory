@@ -432,6 +432,30 @@ describe('ApiKeyRepository', () => {
       expect((await repository.findAll()).filter((key) => key.name === 'Bad')).toEqual([]);
     });
 
+    it('keeps a stored record it can no longer load, rather than deleting it on the next write', async () => {
+      await repository.create({ name: 'Loadable', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const malformed = {
+        ...stored[0],
+        id: 'key_malformed',
+        keyPrefix: 'ak_malform',
+        name: 'Malformed',
+        rateLimit: { requestsPerMinute: 0 },
+      };
+      await fs.promises.writeFile(keysFile, JSON.stringify([...stored, malformed]));
+
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const reloaded = new ApiKeyRepository(config);
+      await reloaded.initialize();
+      expect(await reloaded.findById('key_malformed')).toBeNull();
+
+      await reloaded.create({ name: 'Written after', permissions: ['read:events'] });
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<{ id: string }>;
+      expect(after.map((key) => key.id)).toContain('key_malformed');
+      vi.restoreAllMocks();
+    });
+
     it('matches allowed graphs by exact id, never by substring', async () => {
       const response = await repository.create({ name: 'Exact', permissions: ['read:events'], allowedGraphs: ['graph_1'] });
       const key = await repository.findById(response.id);

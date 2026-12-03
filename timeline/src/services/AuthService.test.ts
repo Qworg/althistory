@@ -144,6 +144,33 @@ describe('AuthService', () => {
       expect((await service.authenticate(key.key, { client: '203.0.113.9' })).authenticated).toBe(true);
     });
 
+    it('counts concurrent attempts before they are checked, so a burst cannot all reach bcrypt', async () => {
+      const service = await throttledService(3);
+      const validate = vi.spyOn(service.getRepository(), 'validateKey');
+
+      const results = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => service.authenticate(`ak_burst_${i}_xxxxxxxx`, { client: '203.0.113.10' }))
+      );
+
+      expect(validate).toHaveBeenCalledTimes(3);
+      expect(results.filter((result) => result.retryAfterSeconds !== undefined)).toHaveLength(7);
+    });
+
+    it('does not count a key that succeeds, nor text that is not shaped like a key', async () => {
+      const service = await throttledService(1);
+      const keys = await Promise.all(
+        [1, 2, 3].map((n) => service.createApiKey({ name: `Fresh ${n}`, permissions: ['read:events'] }))
+      );
+
+      for (const key of keys) {
+        expect((await service.authenticate(key.key, { client: '203.0.113.11' })).authenticated).toBe(true);
+      }
+      for (let i = 0; i < 3; i++) {
+        const result = await service.authenticate('Basic dXNlcjpwYXNz', { client: '203.0.113.11' });
+        expect(result.retryAfterSeconds).toBeUndefined();
+      }
+    });
+
     it('does not throttle a caller that names no client', async () => {
       const service = await throttledService(1);
       for (let i = 0; i < 3; i++) {
