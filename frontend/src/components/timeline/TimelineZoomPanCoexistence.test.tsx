@@ -174,7 +174,7 @@ describe('real d3-zoom coexistence', () => {
     if (!view) throw new Error('jsdom window is not available')
     act(() => {
       fireWithView(svg, 'mousedown', { button: 0, clientX: 380, clientY: 200 })
-      fireWithView(view, 'mousemove', { button: 0, clientX: 300, clientY: 200 })
+      fireWithView(view, 'mousemove', { button: 0, buttons: 1, clientX: 300, clientY: 200 })
       fireWithView(view, 'mouseup', { button: 0, clientX: 300, clientY: 200 })
     })
 
@@ -222,7 +222,7 @@ describe('real d3-zoom coexistence', () => {
 
     act(() => {
       fireWithView(mark, 'mousedown', { button: 0, clientX: markClientX, clientY: 200 })
-      fireWithView(view, 'mousemove', { button: 0, clientX: markClientX - 80, clientY: 200 })
+      fireWithView(view, 'mousemove', { button: 0, buttons: 1, clientX: markClientX - 80, clientY: 200 })
       fireWithView(view, 'mouseup', { button: 0, clientX: markClientX - 80, clientY: 200 })
     })
 

@@ -125,6 +125,25 @@ describe('ContextMenu', () => {
       expect(defaultProps.onClose).toHaveBeenCalledTimes(1)
     })
 
+    // #97: the timeline's own Escape (clear the selection) listens on the
+    // document too, from before the menu opened, and stands aside for a key
+    // already handled. The menu's Escape must reach it handled.
+    it('marks its Escape handled before a document listener registered earlier sees it', () => {
+      const seen: boolean[] = []
+      const viewEscape = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') seen.push(event.defaultPrevented)
+      }
+      document.addEventListener('keydown', viewEscape)
+      try {
+        render(<ContextMenu {...defaultProps} />)
+        fireEvent.keyDown(screen.getAllByRole('menuitem')[0]!, { key: 'Escape' })
+      } finally {
+        document.removeEventListener('keydown', viewEscape)
+      }
+      expect(defaultProps.onClose).toHaveBeenCalledTimes(1)
+      expect(seen).toEqual([true])
+    })
+
     it('calls onClose when Tab key is pressed', () => {
       render(<ContextMenu {...defaultProps} />)
       const menu = screen.getByRole('menu')

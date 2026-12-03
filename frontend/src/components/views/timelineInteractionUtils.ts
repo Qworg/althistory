@@ -65,18 +65,27 @@ export function findExcludedContainingArcs(
 }
 
 /**
+ * The events `arc` contains: those whose timestamp lies inside its window.
+ *
+ * The one definition of "contained" every arc edit judges by -- a drag, a
+ * resize, and the arc panel's form -- so which path makes a change cannot
+ * decide whether it is accepted.
+ */
+export function findContainedEvents(arc: Arc, events: readonly Event[]): Event[] {
+  return events.filter((event) => isWithinBounds(event.timestamp, arc.start_time, arc.end_time))
+}
+
+/**
  * Events currently contained by `arc` that would fall outside `newBounds`.
  * A non-empty result means resizing the arc would silently drop events.
  */
 export function findExcludedContainedEvents(
   arc: Arc,
   newBounds: { start: Date; end: Date },
-  events: Event[]
+  events: readonly Event[]
 ): Event[] {
-  return events.filter(
-    (event) =>
-      isWithinBounds(event.timestamp, arc.start_time, arc.end_time) &&
-      !isWithinBounds(event.timestamp, newBounds.start, newBounds.end)
+  return findContainedEvents(arc, events).filter(
+    (event) => !isWithinBounds(event.timestamp, newBounds.start, newBounds.end)
   )
 }
 
