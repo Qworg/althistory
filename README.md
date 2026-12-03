@@ -60,21 +60,35 @@ Then open http://localhost:5173. On first run the script writes
 key generated for this install; the frontend sends it with every request.
 
 Local mode needs no API key for the entity routes by default, so the backend
-listens on `127.0.0.1` only. Run `--tailscale` to listen on `0.0.0.0` and print
-your Tailscale URLs:
+listens on `127.0.0.1` only. To use the app from your other devices on a
+tailnet:
 
 ```bash
 ./start-local.sh --tailscale
 ```
 
-Every device on the tailnet can then read and change your timelines. Add
-`API_AUTH_REQUIRED=true` to `timeline/.env.local` if that is not what you want.
+This serves the UI on this machine's Tailscale IP and nowhere else (the script
+refuses to start if Tailscale has no address, rather than falling back to
+`0.0.0.0`); the backend stays on `127.0.0.1` and the tailnet reaches the API
+through the UI's `/api` proxy. In this mode the admin key is **not** put in the
+UI's JavaScript, and the entity routes require a key (`API_AUTH_REQUIRED=true`
+unless you set it otherwise in the environment): each browser asks for a key
+once. Paste the admin key on your own devices; for anyone else, create a
+narrower key with it ([`docs/api-integration.md`](docs/api-integration.md)),
+since the admin key also manages keys.
 
-Or run the two packages by hand:
+Or run the two packages by hand. The graph routes need a key in every mode, so
+give the backend an admin key and the frontend the same one:
 
 ```bash
-cd timeline && echo "LOCAL_EXECUTION_ENABLED=true" > .env.local && npm run dev   # port 3000
-cd frontend && npm run dev                                                      # port 5173
+# One admin key for both halves: the backend registers it, the frontend sends it.
+KEY=ak_$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+printf 'LOCAL_EXECUTION_ENABLED=true\nADMIN_API_KEY=%s\n' "$KEY" > timeline/.env.local
+printf 'VITE_API_KEY=%s\nVITE_API_BASE_URL=/api\n' "$KEY" > frontend/.env.local
+chmod 600 timeline/.env.local frontend/.env.local
+
+cd timeline && npm run dev    # port 3000
+cd frontend && npm run dev    # port 5173, in a second terminal
 ```
 
 Local mode stores graphs, versions and jobs as JSON under `LOCAL_DATA_DIR`
@@ -223,7 +237,7 @@ Frequently used variables; the full set with defaults and validation lives in
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `LOCAL_EXECUTION_ENABLED` | `false` | Use the local JSON store instead of Neo4j/Redis |
-| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` (set by `--tailscale`) also selects `0.0.0.0` |
+| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` selects `0.0.0.0`; `start-local.sh --tailscale` sets `HOST=127.0.0.1` instead and serves only the UI on the Tailscale IP |
 | `API_AUTH_REQUIRED` | `true`; `false` in local mode | Whether the entity routes (`/api/events`, `/api/arcs`, …) need an API key |
 | `ADMIN_API_KEY` | generated | Admin key, registered on any start where the key store does not already hold it. The API refuses to start on a `CHANGE_ME…` placeholder, as it does for `NEO4J_PASSWORD` and `REDIS_PASSWORD` |
 | `TRUST_PROXY` | `false` | Express `trust proxy` (`1` = one reverse-proxy hop). Set only when every request comes through that proxy; the compose stack sets `1` |

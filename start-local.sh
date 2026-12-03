@@ -63,7 +63,8 @@ for arg in "$@"; do
             echo "Usage: ./start-local.sh [options]"
             echo ""
             echo "Options:"
-            echo "  --tailscale, -t    Enable Tailscale network access (binds to 0.0.0.0 and displays Tailscale URLs)"
+            echo "  --tailscale, -t    Serve the UI on this machine's Tailscale IP (tailnet only, never 0.0.0.0)."
+            echo "                     The UI then carries no API key: each browser pastes one."
             echo "  --help, -h         Show this help message"
             exit 0
             ;;
@@ -89,8 +90,39 @@ if [ "$ENABLE_TAILSCALE" = true ]; then
         TAILSCALE_HOST=$(hostname 2>/dev/null || echo "device")
     fi
 
-    export TAILSCALE=true
-    export VITE_HOST=0.0.0.0
+    # Listen on the tailnet address and nowhere else. Falling back to 0.0.0.0
+    # would put the app on every network this machine is on (issue #73).
+    case "$TAILSCALE_IP" in
+        ""|0.0.0.0|::|"*")
+            echo -e "${RED}--tailscale: no Tailscale IPv4 address for this machine.${NC}" >&2
+            echo -e "${RED}  Start Tailscale (tailscale up) and check 'tailscale ip -4', or set${NC}" >&2
+            echo -e "${RED}  CUSTOM_TAILSCALE_IP to the address. Not starting on 0.0.0.0 instead.${NC}" >&2
+            exit 1
+            ;;
+    esac
+
+    # The UI (Vite) listens on the tailnet address only. The backend stays on
+    # the loopback, as in plain local mode: tailnet devices reach the API
+    # through the UI's /api proxy, and this machine's CLI still finds the app
+    # on 127.0.0.1 rather than writing the files beside it.
+    export VITE_HOST="$TAILSCALE_IP"
+    export HOST=127.0.0.1
+    # Vite refuses a Host header it does not know (DNS-rebinding protection);
+    # this lets the MagicDNS name printed below through as well as the IP.
+    export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="$TAILSCALE_HOST"
+
+    # Vite inlines VITE_API_KEY into the JavaScript it serves, and the key in
+    # frontend/.env.local is the admin key: every tailnet visitor would get an
+    # admin session. The environment beats .env.local, so this empty value
+    # keeps it out of the bundle; each browser pastes a key into the UI's key
+    # screen instead (it stays in that browser).
+    export VITE_API_KEY=
+
+    # Without a key in the bundle the UI asks every browser for one anyway, so
+    # the entity routes ask too, rather than staying open to the whole tailnet
+    # as local mode's default leaves them. API_AUTH_REQUIRED=false in the
+    # environment keeps them open.
+    export API_AUTH_REQUIRED="${API_AUTH_REQUIRED:-true}"
 fi
 
 echo -e "${BLUE}======================================${NC}"
@@ -185,25 +217,28 @@ echo -e "${GREEN}  Services started successfully!${NC}"
 echo -e "${GREEN}======================================${NC}"
 echo ""
 echo -e "  ${BLUE}Local Access:${NC}"
-echo -e "    Frontend App: http://localhost:5173"
-echo -e "    Backend API:  http://localhost:3000"
+if [ "$ENABLE_TAILSCALE" = true ]; then
+    echo -e "    Frontend App: http://${TAILSCALE_IP}:5173 (the UI listens on the Tailscale IP only)"
+else
+    echo -e "    Frontend App: http://localhost:5173"
+fi
+echo -e "    Backend API:  http://localhost:3000 (this machine only)"
 echo ""
 echo -e "  ${BLUE}Admin API key:${NC} ADMIN_API_KEY in timeline/.env.local"
 echo -e "    Show it: ${BLUE}grep ^ADMIN_API_KEY= timeline/.env.local | cut -d= -f2-${NC}"
 echo ""
 
 if [ "$ENABLE_TAILSCALE" = true ]; then
-    echo -e "  ${GREEN}Tailscale Network Access:${NC}"
-    if [ -n "$TAILSCALE_IP" ]; then
-        echo -e "    Frontend App: ${GREEN}http://${TAILSCALE_IP}:5173${NC}"
-        echo -e "    Backend API:  ${GREEN}http://${TAILSCALE_IP}:3000${NC}"
-    else
-        echo -e "    Frontend App: ${GREEN}http://0.0.0.0:5173${NC}"
-        echo -e "    Backend API:  ${GREEN}http://0.0.0.0:3000${NC}"
-    fi
+    echo -e "  ${GREEN}Tailscale Network Access (tailnet only):${NC}"
+    echo -e "    Frontend App: ${GREEN}http://${TAILSCALE_IP}:5173${NC}"
+    echo -e "    API (through the UI's proxy): ${GREEN}http://${TAILSCALE_IP}:5173/api${NC}"
     if [ -n "$TAILSCALE_HOST" ]; then
         echo -e "    MagicDNS URL: http://${TAILSCALE_HOST}:5173"
     fi
+    echo ""
+    echo -e "  ${YELLOW}The UI carries no API key in this mode${NC}: each browser asks for one."
+    echo -e "    On your own devices, paste the admin key (above). For anyone else, create a"
+    echo -e "    narrower key with it (docs/api-integration.md) -- the admin key manages keys."
     echo ""
 else
     echo -e "  ${YELLOW}Tip:${NC} Run ${BLUE}./start-local.sh --tailscale${NC} (or ${BLUE}npm run dev:tailscale${NC}) for Tailscale access."
