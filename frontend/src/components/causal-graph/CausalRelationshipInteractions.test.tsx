@@ -567,6 +567,41 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
         type: 'network'
       })
     })
+    // Reported once, and the form stays open with what the user typed, so
+    // they can try again without writing the evidence out a second time.
+    expect(mockGlobalStore.addError).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
+    expect(mockGlobalStore.addCausalRelationship).not.toHaveBeenCalled()
+  })
+
+  it('says in the form, once, when the pair is linked by someone else while it is open', async () => {
+    const { rerender } = render(<CausalGraphComponent />)
+    await user.click(screen.getByText('Draw Link'))
+    await waitFor(() => expect(screen.getByText('Cancel Link')).toBeInTheDocument())
+    const handlers = getEventHandlers(mockCy, 'tap', 'node')
+    const handler = handlers[handlers.length - 1]!
+    for (const event of [mockEvents[2]!, mockEvents[0]!]) {
+      await act(async () => {
+        handler({ target: { data: () => ({ id: event.id, event }), hasClass: () => false } })
+      })
+    }
+    await user.type(await screen.findByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
+
+    // Another writer links event 3 to event 1 (the live feed brings it in).
+    const mockState = mockStoreHook._mockState!
+    mockState.causalRelationships = [
+      ...mockCausalRelationships,
+      { ...mockCausalRelationships[0]!, id: 'rel-elsewhere', cause_event_id: 'event3', effect_event_id: 'event1' }
+    ]
+    rerender(<CausalGraphComponent />)
+
+    const button = screen.getByRole('button', { name: 'Create Relationship' })
+    expect(button).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Causal relationship already exists between these events')
+    expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
+    expect(mockGlobalStore.addError).not.toHaveBeenCalled()
+    expect(apiClient.causal.createLink).not.toHaveBeenCalled()
   })
 
   it('should update node highlighting during link creation', async () => {

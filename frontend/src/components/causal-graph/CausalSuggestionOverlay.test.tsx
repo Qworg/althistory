@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render } from '@testing-library/react'
-import type { Core } from 'cytoscape'
+import { render, act } from '@testing-library/react'
+import cytoscape, { type Core } from 'cytoscape'
 import { CausalSuggestionOverlay } from './CausalSuggestionOverlay'
 import type { CausalSuggestion } from '@/types'
 
@@ -155,4 +155,76 @@ describe('CausalSuggestionOverlay animation', () => {
     )
     expect(raf).not.toHaveBeenCalled()
   })
+
+  it('redraws its edges when the suggestions change, not on every render of a new array', () => {
+    const { cy } = createCy()
+    const onSuggestionClick = vi.fn()
+    const { rerender } = render(
+      <CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[suggestion]} onSuggestionClick={onSuggestionClick} />
+    )
+    expect(cy.add).toHaveBeenCalledTimes(1)
+
+    // The parent renders again with equal suggestions in a new array, and a
+    // new handler: nothing is redrawn.
+    rerender(
+      <CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[{ ...suggestion }]} onSuggestionClick={vi.fn()} />
+    )
+    expect(cy.add).toHaveBeenCalledTimes(1)
+
+    // A changed suggestion is.
+    rerender(<CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[{ ...suggestion, confidence: 0.9 }]} />)
+    expect(cy.add).toHaveBeenCalledTimes(2)
+  })
 })
+
+describe('CausalSuggestionOverlay on a changing graph', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const graph = () => cytoscape({
+    headless: true,
+    elements: [{ data: { id: 'a' } }, { data: { id: 'b' } }]
+  })
+
+  it('draws a suggestion again when an end that was taken away comes back', () => {
+    vi.useFakeTimers()
+    const cy = graph()
+    render(<CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[suggestion]} animateSuggestions={false} />)
+    expect(cy.getElementById('suggestion-s1').length).toBe(1)
+
+    // A filter hides event a: the suggestion edge goes with it.
+    cy.getElementById('a').remove()
+    expect(cy.getElementById('suggestion-s1').length).toBe(0)
+
+    // The filter is cleared: a comes back, and so does its suggestion.
+    cy.add({ data: { id: 'a' } })
+    act(() => {
+      vi.runOnlyPendingTimers()
+    })
+    expect(cy.getElementById('suggestion-s1').length).toBe(1)
+    expect(cy.edges().length).toBe(1)
+  })
+
+  it('does not draw a suggestion a real link has replaced, nor redraw for unrelated nodes', () => {
+    vi.useFakeTimers()
+    const cy = graph()
+    render(<CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[suggestion]} animateSuggestions={false} />)
+    const drawn = cy.getElementById('suggestion-s1')
+
+    cy.add({ data: { id: 'c' } })
+    act(() => {
+      vi.runOnlyPendingTimers()
+    })
+    // The same edge, not a redrawn one
+    expect(cy.getElementById('suggestion-s1').same(drawn)).toBe(true)
+
+    cy.getElementById('a').remove()
+    cy.add([{ data: { id: 'a' } }, { data: { id: 'real', source: 'a', target: 'b' } }])
+    act(() => {
+      vi.runOnlyPendingTimers()
+    })
+    expect(cy.getElementById('suggestion-s1').length).toBe(0)
+  })
+})
+

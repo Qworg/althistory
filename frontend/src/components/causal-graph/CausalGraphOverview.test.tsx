@@ -7,6 +7,7 @@ import type { Event } from '@/types'
 
 vi.mock('cytoscape', () => import('@/test/__mocks__/cytoscape'))
 import { CausalGraphOverview } from './CausalGraphOverview'
+import { panToCentre } from './causalGraphPresentation'
 
 describe('CausalGraphOverview', () => {
   it('is a headed section on the surface it sits on, not a nested card', () => {
@@ -134,6 +135,41 @@ describe('CausalGraphOverview', () => {
       } finally {
         restore()
       }
+    })
+  })
+
+  describe('clicking the map', () => {
+    it('centres the main view on the point clicked', async () => {
+      const main = createMockCytoscape()
+      main.zoom(2)
+      main.nodes = vi.fn(() => ({ forEach: () => {} })) as unknown as typeof main.nodes
+      const onNavigate = vi.fn()
+      render(<CausalGraphOverview mainCytoscapeInstance={main as unknown as Core} events={[]} causalRelationships={[]} onNavigate={onNavigate} />)
+      const overview = await waitFor(() => {
+        const results = vi.mocked(cytoscape).mock.results
+        const instance = results[results.length - 1]?.value as unknown as ReturnType<typeof createMockCytoscape>
+        expect(instance).toBeDefined()
+        return instance
+      })
+      const tap = overview.on.mock.calls.find((args) => args[0] === 'tap')![1] as (event: unknown) => void
+
+      // The map draws the main graph at its own coordinates: (100, 50) is
+      // that point of the graph. On an 800x400 canvas at zoom 2, centring it
+      // takes a pan of (400 - 200, 200 - 100).
+      tap({ target: overview, position: { x: 100, y: 50 } })
+
+      expect(main.animate).toHaveBeenCalledWith({ pan: { x: 200, y: 100 } }, expect.objectContaining({ duration: 300 }))
+      // The user navigated: the canvas lays nothing out again under them
+      expect(onNavigate).toHaveBeenCalledTimes(1)
+    })
+
+    it('panToCentre puts the point at the centre of the screen', () => {
+      const zoom = 0.5
+      const size = { width: 640, height: 480 }
+      const pan = panToCentre({ x: -300, y: 120 }, zoom, size)
+      // A model point p is drawn at p * zoom + pan
+      expect(-300 * zoom + pan.x).toBe(320)
+      expect(120 * zoom + pan.y).toBe(240)
     })
   })
 })

@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState, useCallback, useId } from 'react'
 import cytoscape, { Core, BoundingBox, type StylesheetStyle } from 'cytoscape'
 import { Event, CausalRelationship } from '@/types'
-import { readGraphCanvasTheme, type GraphCanvasTheme } from './causalGraphPresentation'
+import { readGraphCanvasTheme, panToCentre, type GraphCanvasTheme } from './causalGraphPresentation'
 
 /** The minimap's stylesheet: the main graph's palette, simplified. */
 function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
@@ -67,6 +67,8 @@ export interface CausalGraphOverviewProps {
   onViewportChange?: (viewport: BoundingBox) => void
   showMinimap?: boolean
   enableNavigation?: boolean
+  /** Called when a click on the map moves the main view (the user navigating). */
+  onNavigate?: () => void
 }
 
 export function CausalGraphOverview({
@@ -78,7 +80,8 @@ export function CausalGraphOverview({
   height = 150,
   onViewportChange,
   showMinimap = true,
-  enableNavigation = true
+  enableNavigation = true,
+  onNavigate
 }: CausalGraphOverviewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const overviewCyRef = useRef<Core | null>(null)
@@ -90,6 +93,8 @@ export function CausalGraphOverview({
   // Refs to store latest callback versions (fixes stale closure in event listeners)
   const updateViewportIndicatorRef = useRef<() => void>(() => {})
   const drawViewportOverlayRef = useRef<() => void>(() => {})
+  const onNavigateRef = useRef(onNavigate)
+  onNavigateRef.current = onNavigate
 
   // Initialize overview Cytoscape instance
   const initializeOverview = useCallback(() => {
@@ -124,27 +129,22 @@ export function CausalGraphOverview({
 
     // Handle navigation clicks
     if (enableNavigation) {
+      // A click on the map centres the main view there. The map draws the
+      // main graph's nodes at their own positions, so the point clicked is
+      // already a point of the main graph; the pan that centres it is in
+      // screen pixels. (Passing the model point as the pan moved the view
+      // the opposite way.)
       overviewCy.on('tap', (event) => {
-        if (event.target === overviewCy && mainCytoscapeInstance) {
-          const position = event.position
-          
-          // Convert overview position to main graph position
-          const overviewExtent = overviewCy.extent()
-          const mainExtent = mainCytoscapeInstance.extent()
-          
-          const scaleX = (mainExtent.x2 - mainExtent.x1) / (overviewExtent.x2 - overviewExtent.x1)
-          const scaleY = (mainExtent.y2 - mainExtent.y1) / (overviewExtent.y2 - overviewExtent.y1)
-          
-          const mainX = mainExtent.x1 + (position.x - overviewExtent.x1) * scaleX
-          const mainY = mainExtent.y1 + (position.y - overviewExtent.y1) * scaleY
-          
-          // Pan main graph to clicked position
-          mainCytoscapeInstance.animate({
-            pan: { x: mainX, y: mainY }
-          }, {
-            duration: 300
+        if (!mainCytoscapeInstance) return
+        onNavigateRef.current?.()
+        mainCytoscapeInstance.animate({
+          pan: panToCentre(event.position, mainCytoscapeInstance.zoom(), {
+            width: mainCytoscapeInstance.width(),
+            height: mainCytoscapeInstance.height()
           })
-        }
+        }, {
+          duration: 300
+        })
       })
 
       // Handle viewport dragging

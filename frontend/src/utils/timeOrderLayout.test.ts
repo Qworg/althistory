@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { timeOrderPositions, timeOrderPositionsForViewport } from './timeOrderLayout'
+import cytoscape from 'cytoscape'
+import { timeOrderPositions, timeOrderPositionsForViewport, timeOrderNodePosition } from './timeOrderLayout'
 import { toAxisTime } from '@althistory/calendar'
 
 describe('timeOrderPositions', () => {
@@ -83,5 +84,53 @@ describe('time order near 200 million years BCE, where a double holds no whole s
       { width: 1000 }
     )
     expect(p.get('z-cause')!.x).toBeLessThan(p.get('a-effect')!.x)
+  })
+})
+
+describe('unlinked events in the time-order layout', () => {
+  // As in the report: a few linked events, and many unlinked ones crowded at
+  // one date, which stacked into the linked rows where the edges ran.
+  const linked = [
+    { id: 'cause', time: 0, linked: true },
+    { id: 'effect', time: 1000, linked: true },
+  ]
+  const unlinked = Array.from({ length: 8 }, (_, i) => ({ id: `u${i}`, time: 500 + i, linked: false }))
+
+  it('lays them out in a band below every linked event, so no link runs through them', () => {
+    const p = timeOrderPositions([...linked, ...unlinked], { width: 1000, minGap: 150, rowPitch: 100 })
+    const lowestLinked = Math.max(...linked.map((n) => p.get(n.id)!.y))
+    for (const n of unlinked) expect(p.get(n.id)!.y).toBeGreaterThan(lowestLinked)
+  })
+
+  it('fills the band top to bottom, so a crowded column reads down in time order', () => {
+    const p = timeOrderPositions([...linked, ...unlinked], { width: 1000, minGap: 150, rowPitch: 100 })
+    const ys = unlinked.map((n) => p.get(n.id)!.y)
+    expect(ys).toEqual([...ys].sort((a, b) => a - b))
+    expect(new Set(ys).size).toBe(ys.length)
+  })
+
+  it('keeps one set of centred rows when nothing is linked (or links are not given)', () => {
+    const none = unlinked.map(({ id, time }) => ({ id, time }))
+    expect(timeOrderPositions(unlinked, { width: 1000 })).toEqual(timeOrderPositions(none, { width: 1000 }))
+  })
+
+  it("reads which events are linked from the graph's edges, not from a suggested link", () => {
+    const cy = cytoscape({
+      headless: true,
+      elements: [
+        { data: { id: 'a', event: { timestamp: '1900-01-01T00:00:00Z' } } },
+        { data: { id: 'b', event: { timestamp: '1950-01-01T00:00:00Z' } } },
+        { data: { id: 'lonely', event: { timestamp: '1925-01-01T00:00:00Z' } } },
+        { data: { id: 'ab', source: 'a', target: 'b' } },
+        { data: { id: 'suggestion-1', source: 'lonely', target: 'b', isSuggestion: true } },
+      ],
+    })
+    try {
+      cy.layout({ name: 'preset', positions: timeOrderNodePosition } as cytoscape.LayoutOptions).run()
+      const y = (id: string) => cy.getElementById(id).position().y
+      expect(y('lonely')).toBeGreaterThan(Math.max(y('a'), y('b')))
+    } finally {
+      cy.destroy()
+    }
   })
 })

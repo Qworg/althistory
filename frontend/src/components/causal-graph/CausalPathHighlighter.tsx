@@ -39,6 +39,25 @@ type EdgeHighlightStyle = Pick<
   | 'z-index'
 >
 
+/**
+ * Every style property the highlighter sets, and so the only ones it takes
+ * off again. Removing every bypass (`removeStyle()`) also wiped the canvas's
+ * zoom-scaled label sizing and the suggested links' styling.
+ */
+const PATH_STYLE_PROPERTIES = [
+  'background-color',
+  'border-color',
+  'border-width',
+  'height',
+  'line-color',
+  'opacity',
+  'overlay-color',
+  'overlay-opacity',
+  'target-arrow-color',
+  'width',
+  'z-index'
+].join(' ')
+
 export interface PathHighlightStyle {
   node: {
     highlighted: NodeHighlightStyle
@@ -144,6 +163,8 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
 }) => {
   const animationRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const previousPathRef = useRef<CausalPath | null>(null)
+  // The elements the highlighter has styled, so that clearing touches only them.
+  const styledIdsRef = useRef<Set<string>>(new Set())
 
   /**
    * The drawn edge from one event to another, if the graph has one.
@@ -167,22 +188,36 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     [cytoscapeInstance]
   )
 
-  // Clear all path highlights
+  // Clear all path highlights: the classes and style properties this sets,
+  // on the elements it set them on, and nothing else.
   const clearHighlights = useCallback(() => {
-    if (!cytoscapeInstance) return
-
-    // Remove all path-related classes
-    cytoscapeInstance.elements().removeClass([
-      'path-highlighted',
-      'path-current',
-      'path-visited',
-      'path-unvisited',
-      'path-strength-indicator'
-    ])
-
-    // Reset to default styles
-    cytoscapeInstance.elements().removeStyle()
+    if (!cytoscapeInstance || styledIdsRef.current.size === 0) return
+    if (cytoscapeInstance.destroyed?.()) {
+      styledIdsRef.current.clear()
+      return
+    }
+    const ids = [...styledIdsRef.current]
+    styledIdsRef.current.clear()
+    cytoscapeInstance.batch(() => {
+      for (const id of ids) {
+        const element = cytoscapeInstance.getElementById(id)
+        if (element.length === 0) continue
+        element.removeClass([
+          'path-highlighted',
+          'path-current',
+          'path-visited',
+          'path-unvisited',
+          'path-strength-indicator'
+        ])
+        element.removeStyle(PATH_STYLE_PROPERTIES)
+      }
+    })
   }, [cytoscapeInstance])
+
+  // Record that an element was styled, so clearHighlights takes it off again.
+  const track = useCallback((id: string) => {
+    styledIdsRef.current.add(id)
+  }, [])
 
   // Apply cumulative strength visualization
   const applyCumulativeStrength = useCallback((path: CausalPath) => {
@@ -206,6 +241,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
       const strengthOpacity = Math.max(0.3, cumulativeStrength)
       const strengthSize = 30 + (cumulativeStrength * 30) // 30-60px range
 
+      track(eventId)
       node.style({
         'opacity': strengthOpacity,
         'width': strengthSize,
@@ -229,12 +265,13 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
       const strengthWidth = 2 + (strength * 8) // 2-10px range
       const strengthOpacity = Math.max(0.4, strength)
 
+      track(edge.id())
       edge.style({
         'width': strengthWidth,
         'opacity': strengthOpacity
       })
     })
-  }, [cytoscapeInstance, showCumulativeStrength, findEdge])
+  }, [cytoscapeInstance, showCumulativeStrength, findEdge, track])
 
   // Highlight entire path
   const highlightPath = useCallback((path: CausalPath) => {
@@ -248,6 +285,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     path.events.forEach(eventId => {
       const node = cytoscapeInstance.getElementById(eventId)
       if (node.length > 0) {
+        track(eventId)
         node.addClass('path-highlighted')
         node.style(highlightStyles.node.highlighted)
       }
@@ -261,6 +299,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
 
       const edge = findEdge(fromEventId, toEventId)
       if (edge) {
+        track(edge.id())
         edge.addClass('path-highlighted')
         edge.style(highlightStyles.edge.highlighted)
       }
@@ -284,7 +323,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
         duration: animationDuration
       })
     }
-  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, findEdge])
+  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, findEdge, track])
 
   // Highlight path with step progression
   const highlightPathWithSteps = useCallback((path: CausalPath, stepIndex: number) => {
@@ -298,6 +337,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     path.events.forEach((eventId, index) => {
       const node = cytoscapeInstance.getElementById(eventId)
       if (node.length === 0) return
+      track(eventId)
 
       if (index === stepIndex) {
         // Current step
@@ -322,6 +362,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
 
       const edge = findEdge(fromEventId, toEventId)
       if (!edge) return
+      track(edge.id())
 
       if (index === stepIndex - 1 && stepIndex > 0) {
         // Current relationship (leading to current step)
@@ -358,7 +399,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
         })
       }
     }
-  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, onPathAnimationComplete, findEdge])
+  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, onPathAnimationComplete, findEdge, track])
 
   // Stop any ongoing animation
   const stopAnimation = useCallback(() => {
@@ -384,9 +425,13 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     const isNewPath = previousPathRef.current?.events[0] !== highlightedPath.events[0]
     
     if (isNewPath) {
-      // New path - highlight entire path first, then focus on current step
+      // New path - highlight entire path first, then focus on current step.
+      // The timer is kept so that closing the explorer (or a newer path or
+      // step) cancels it: untracked, it styled the graph again after the
+      // highlighter had cleared it.
       highlightPath(highlightedPath)
-      setTimeout(() => {
+      animationRef.current = setTimeout(() => {
+        animationRef.current = null
         highlightPathWithSteps(highlightedPath, currentStepIndex)
       }, animationDuration)
     } else {
