@@ -56,6 +56,16 @@ export const VERIFIED_KEY_TTL_MS = 5 * 60 * 1000;
  */
 export const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
 
+/**
+ * How fit a key is to answer for its prefix when records share one: a usable
+ * key first, then one that loaded but is revoked or expired, then one that
+ * could not load.
+ */
+function prefixRank(apiKey: ApiKey): number {
+  if (apiKey.loadError !== undefined) return 0;
+  return apiKey.isValid() ? 2 : 1;
+}
+
 /** The in-memory name of a raw key: never stored, never logged. */
 function fingerprintOf(rawKey: string): string {
   return crypto.createHash('sha256').update(rawKey).digest('hex');
@@ -133,7 +143,14 @@ export class ApiKeyRepository {
    */
   async create(request: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
     beginCommit();
-    const { rawKey, keyHash, keyPrefix } = await this.generateKey();
+    // A prefix names one key. 8 random characters rarely repeat, but when one
+    // does the key is drawn again rather than taking the lookup from another.
+    let generated = await this.generateKey();
+    for (let attempt = 1; this.prefixIndex.has(generated.keyPrefix); attempt++) {
+      if (attempt >= 5) throw new Error('Could not generate an API key with an unused prefix');
+      generated = await this.generateKey();
+    }
+    const { rawKey, keyHash, keyPrefix } = generated;
 
     const keyData: CreateApiKeyData = {
       name: request.name,
@@ -157,7 +174,7 @@ export class ApiKeyRepository {
     } catch (error) {
       // Rollback in-memory changes on persist failure
       this.keys.delete(apiKey.id);
-      this.prefixIndex.delete(keyPrefix);
+      this.unindexPrefix(apiKey);
       throw error;
     }
 
@@ -181,12 +198,13 @@ export class ApiKeyRepository {
 
   /**
    * Index a loaded key by its prefix, unless the prefix already names a key
-   * that is usable as stored while this one is not: a key the file could not
-   * read must never take the lookup from a working key with the same prefix.
+   * more fit to answer for it ({@link prefixRank}): a key that could not load,
+   * or a revoked or expired one, never takes the lookup from a working key
+   * with the same prefix. Between equals the later record wins, as it did.
    */
   private indexPrefix(apiKey: ApiKey): void {
     const current = this.keys.get(this.prefixIndex.get(apiKey.keyPrefix) ?? '');
-    if (current && current !== apiKey && current.loadError === undefined && apiKey.loadError !== undefined) return;
+    if (current && current !== apiKey && prefixRank(current) > prefixRank(apiKey)) return;
     this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
   }
 
@@ -200,7 +218,10 @@ export class ApiKeyRepository {
     if (this.prefixIndex.get(apiKey.keyPrefix) !== apiKey.id) return;
     this.prefixIndex.delete(apiKey.keyPrefix);
     const sharing = Array.from(this.keys.values()).filter((key) => key !== apiKey && key.keyPrefix === apiKey.keyPrefix);
-    const next = sharing.find((key) => key.loadError === undefined) ?? sharing[0];
+    let next: ApiKey | undefined;
+    for (const key of sharing) {
+      if (!next || prefixRank(key) >= prefixRank(next)) next = key;
+    }
     if (next) this.prefixIndex.set(next.keyPrefix, next.id);
   }
 
@@ -391,6 +412,8 @@ export class ApiKeyRepository {
     }
     if (updates.rateLimit !== undefined) {
       apiKey.rateLimit = { ...apiKey.rateLimit, ...updates.rateLimit };
+      // Set explicitly: a newer version's limits are not carried past it.
+      if (apiKey.storedExtras) apiKey.storedExtras = { ...apiKey.storedExtras, rateLimit: {} };
     }
     if (updates.allowedGraphs !== undefined) {
       apiKey.allowedGraphs = updates.allowedGraphs;
@@ -398,9 +421,8 @@ export class ApiKeyRepository {
     if (updates.isActive !== undefined) {
       apiKey.isActive = updates.isActive;
     }
-    // A key loaded malformed becomes usable once the update has repaired it;
-    // either way it is now written as it is shown, not as it was stored.
-    apiKey.storedRaw = undefined;
+    // A key that could not load becomes usable once the update has repaired
+    // what kept it from loading.
     apiKey.recheckLoadError();
 
     return this.update(apiKey);
@@ -495,21 +517,16 @@ export class ApiKeyRepository {
     // over from an earlier run (with its own auto-generated key) silently
     // ignores the key the operator - or start-local.sh - configured, and
     // every client sending it gets 401.
-    if (envAdminKey && (await this.hasAdminKey())) {
+    if (envAdminKey) {
       const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
       const existing = await this.findByPrefix(prefix);
-      if (existing && existing.loadError !== undefined && (await bcrypt.compare(envAdminKey, existing.keyHash))) {
-        await this.repairEnvAdminKey(existing);
-        return;
-      }
       if (existing) {
-        // Already registered (possibly revoked - a revoked key stays revoked),
-        // or a different key shares its prefix; never clobber either.
         if (!(await bcrypt.compare(envAdminKey, existing.keyHash))) {
-          console.warn(
-            `⚠️  ${this.adminKeyEnvVar} shares its prefix with a different stored key; not registering it`
-          );
+          // A different key has its prefix: never clobber it.
+          console.warn(`⚠️  ${this.adminKeyEnvVar} shares its prefix with a different stored key; not registering it`);
+          return;
         }
+        await this.restoreEnvAdminKey(existing);
         return;
       }
       await this.createWithRawKey(envAdminKey, {
@@ -523,69 +540,66 @@ export class ApiKeyRepository {
     const hasAdmin = await this.hasAdminKey();
     if (hasAdmin) return;
 
-    if (envAdminKey) {
-      const prefix = envAdminKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
-      const existing = await this.findByPrefix(prefix);
-      if (existing && existing.loadError !== undefined && (await bcrypt.compare(envAdminKey, existing.keyHash))) {
-        await this.repairEnvAdminKey(existing);
-        return;
-      }
-      // Create admin key with provided key
-      await this.createWithRawKey(envAdminKey, {
-        name: 'Admin Key (from env)',
-        permissions: PERMISSION_GROUPS.admin,
-      });
-      console.log(`🔑 Admin API key loaded from ${this.adminKeyEnvVar} environment variable`);
+    // Auto-generate admin key
+    const response = await this.create({
+      name: 'Auto-generated Admin Key',
+      permissions: PERMISSION_GROUPS.admin,
+    });
+    
+    // In production, write key to a secure file instead of console
+    // In development, show the key but still warn about security
+    const isProd = process.env.NODE_ENV === 'production';
+    
+    console.log('');
+    console.log('🔑 ═══════════════════════════════════════════════════════════');
+    console.log('   AUTO-GENERATED ADMIN API KEY (save this - shown only once!)');
+    if (isProd) {
+      // In production, mask most of the key for security
+      const maskedKey = response.key.substring(0, 12) + '...' + response.key.substring(response.key.length - 4);
+      console.log('   ' + maskedKey);
+      console.log('   ⚠️  Full key written to: ./data/keys/admin-key.txt');
+      // Write full key to secure file
+      const keyFilePath = path.join(this.keysDir, 'admin-key.txt');
+      fs.writeFileSync(keyFilePath, response.key, { mode: 0o600 });
     } else {
-      // Auto-generate admin key
-      const response = await this.create({
-        name: 'Auto-generated Admin Key',
-        permissions: PERMISSION_GROUPS.admin,
-      });
-      
-      // In production, write key to a secure file instead of console
-      // In development, show the key but still warn about security
-      const isProd = process.env.NODE_ENV === 'production';
-      
-      console.log('');
-      console.log('🔑 ═══════════════════════════════════════════════════════════');
-      console.log('   AUTO-GENERATED ADMIN API KEY (save this - shown only once!)');
-      if (isProd) {
-        // In production, mask most of the key for security
-        const maskedKey = response.key.substring(0, 12) + '...' + response.key.substring(response.key.length - 4);
-        console.log('   ' + maskedKey);
-        console.log('   ⚠️  Full key written to: ./data/keys/admin-key.txt');
-        // Write full key to secure file
-        const keyFilePath = path.join(this.keysDir, 'admin-key.txt');
-        fs.writeFileSync(keyFilePath, response.key, { mode: 0o600 });
-      } else {
-        console.log('   ' + response.key);
-      }
-      console.log('═══════════════════════════════════════════════════════════════');
-      console.log('');
-      console.log(`   To set a custom admin key, add ${this.adminKeyEnvVar}=your_key to .env.local`);
-      console.log('');
+      console.log('   ' + response.key);
     }
+    console.log('═══════════════════════════════════════════════════════════════');
+    console.log('');
+    console.log(`   To set a custom admin key, add ${this.adminKeyEnvVar}=your_key to .env.local`);
+    console.log('');
   }
 
   /**
-   * The stored record of `ADMIN_API_KEY` could not be read as a key: give it
-   * back the admin key's fields rather than registering a second record with
-   * the same prefix beside it. Its id, dates and active flag are kept (a
-   * revoked key stays revoked).
+   * `ADMIN_API_KEY` is stored already. If its record could not load (a name,
+   * permissions or graph list an old version let through), give it back the
+   * admin key's name, permissions and graphs rather than registering a second
+   * record with the same prefix beside it. And if it is revoked or expired
+   * while no other admin key works, make it usable again, as registering it
+   * afresh used to: the server is never left without an admin key. While
+   * another admin key works, a revoked one stays revoked.
    */
-  private async repairEnvAdminKey(apiKey: ApiKey): Promise<void> {
-    apiKey.permissions = [...PERMISSION_GROUPS.admin];
-    apiKey.allowedGraphs = '*';
-    apiKey.rateLimit = { ...DEFAULT_RATE_LIMITS };
-    apiKey.storedRaw = undefined;
-    if (!apiKey.recheckLoadError()) {
-      console.warn(`⚠️  ${this.adminKeyEnvVar} is stored malformed and could not be repaired: ${apiKey.loadError}`);
-      return;
+  private async restoreEnvAdminKey(apiKey: ApiKey): Promise<void> {
+    let changed = false;
+    if (apiKey.loadError !== undefined) {
+      if (typeof apiKey.name !== 'string' || apiKey.name.trim().length === 0) {
+        (apiKey as { name: string }).name = 'Admin Key (from env)';
+      }
+      apiKey.permissions = [...PERMISSION_GROUPS.admin];
+      apiKey.allowedGraphs = '*';
+      apiKey.recheckLoadError();
+      changed = true;
+      console.log(`🔑 Repaired the stored record of ${this.adminKeyEnvVar}, which could not load`);
     }
+    if (!apiKey.isValid() && apiKey.loadError === undefined && !(await this.hasAdminKey())) {
+      apiKey.isActive = true;
+      apiKey.expiresAt = undefined;
+      changed = true;
+      console.log(`🔑 Re-enabled ${this.adminKeyEnvVar}: it was revoked or expired, and no other admin key works`);
+    }
+    if (!changed) return;
     this.indexPrefix(apiKey);
     await this.persistKeys();
-    console.log(`🔑 Repaired the stored record of ${this.adminKeyEnvVar}, which could not be read as a key`);
   }
 
   /**
@@ -600,6 +614,9 @@ export class ApiKeyRepository {
     }
   ): Promise<ApiKey> {
     const keyPrefix = rawKey.substring(0, KEY_PREFIX_LENGTH + 3).padEnd(KEY_PREFIX_LENGTH + 3, '_');
+    if (this.prefixIndex.has(keyPrefix)) {
+      throw new Error(`A stored key already has the prefix of ${request.name}; not registering it`);
+    }
     const keyHash = await bcrypt.hash(rawKey, this.bcryptRounds);
 
     const keyData: CreateApiKeyData = {

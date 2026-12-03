@@ -125,16 +125,20 @@ field (`requestsPerMinute`, `requestsPerHour`, `requestsPerDay`,
 `batchSizeLimit`, `concurrentStreams`) is a positive integer; `isActive` (on
 update) is `true` or `false`.
 
-Earlier versions stored some of these malformed. On start the server reads
-them back as those versions read them, or more strictly, never more loosely: a
-single graph id as a list of one, a missing or empty `allowedGraphs` as `"*"`,
-a numeric string limit as its number, a single permission as a list. A stored
-key that still is not well formed -- an empty `allowedGraphs` list, no known
-permission, a request limit of `0` or `null` (which refused every request) --
-is listed with a `loadError` saying why, authenticates nothing, and is written
-back unchanged; it can be deleted, or repaired by an update. Fields,
-permissions and limits this version does not know (a newer version's) are
-kept in the file, not dropped.
+Earlier versions did not check these, so a stored key may hold other values.
+The server reads a stored key with the meaning it had then, never more
+loosely; the checks above apply when a key is created or changed. So `isActive`
+`0` or `""` is inactive; an `expiresAt` in epoch milliseconds expires when it
+did, and one that is not a date never expires; a request limit of `0`, `null`,
+`""` or below is kept and still refuses every request, and `".5"` or `"1e1"`
+lets through what it did (1, 10). A limit that is not a number at all, which
+used to limit nothing, takes the default. A string `allowedGraphs` is that one
+graph, where it used to match graph ids by substring. A key that would not have
+loaded then -- no name, permissions that are not a list of real ones, an empty
+`allowedGraphs` list -- is listed with a `loadError` saying why, authenticates
+nothing, and keeps its fields as stored until an update repairs them; it can be
+deleted. Fields and limits this version does not know (a newer version's) are
+kept in the file, until an update sets `rateLimit`.
 
 `GET /api/keys/me` returns what the current key is and may do.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent.

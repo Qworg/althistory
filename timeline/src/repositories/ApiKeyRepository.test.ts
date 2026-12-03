@@ -13,7 +13,8 @@ import {
   LAST_USED_WRITE_INTERVAL_MS,
   VERIFIED_KEY_TTL_MS,
 } from './ApiKeyRepository';
-import { DEFAULT_RATE_LIMITS } from '../models/ApiKey';
+import { ApiKey, DEFAULT_RATE_LIMITS, type RateLimitConfig } from '../models/ApiKey';
+import { RateLimitService } from '../services/RateLimitService';
 
 // bcrypt's exports cannot be spied on directly; a pass-through mock can be counted.
 vi.mock('bcrypt', async (importOriginal) => {
@@ -165,6 +166,33 @@ describe('ApiKeyRepository', () => {
       expect(validated?.id).toBe(envRecord.id);
       expect(validated?.hasPermission('admin')).toBe(true);
       expect((await next.findAll()).filter((key) => key.keyPrefix === envRecord.keyPrefix)).toHaveLength(1);
+
+      consoleSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it.each([
+      ['well formed', {}],
+      ['stored malformed', { allowedGraphs: [] }],
+    ])('re-enables a revoked env admin key, %s, when no other admin key works, without a second record', async (_label, broken) => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const envKey = 'ak_revokedonly_admin_key_abcdef';
+      process.env.TEST_ADMIN_API_KEY = envKey;
+      await repository.initialize();
+
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
+      Object.assign(envRecord, { isActive: false }, broken);
+      await fs.promises.writeFile(keysFile, JSON.stringify([envRecord]));
+
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+
+      expect((await next.validateKey(envKey))?.id).toBe(envRecord.id);
+      expect(await next.hasAdminKey()).toBe(true);
+      expect(await next.findAll()).toHaveLength(1);
 
       consoleSpy.mockRestore();
       errorSpy.mockRestore();
@@ -480,36 +508,174 @@ describe('ApiKeyRepository', () => {
       return stored.find((key) => key.name === 'Template')!;
     }
 
-    it('reads the records earlier versions stored, the way those versions read them or more strictly', async () => {
-      const base = await storedBase();
-      const record = (id: string, prefix: string, fields: Record<string, unknown>) => ({ ...base, id, name: id, keyPrefix: prefix, ...fields });
+    /** A real stored key: its record as written and its raw key. */
+    async function storedKey(name = 'Template'): Promise<{ record: Record<string, unknown>; raw: string }> {
+      const created = await repository.create({ name, permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      return { record: stored.find((key) => key.id === created.id)!, raw: created.key };
+    }
+
+    /** How many requests a key's minute window lets through (up to 100). */
+    function requestsAllowed(key: ApiKey): number {
+      const limiter = new RateLimitService({ dataDir: testDir });
+      let allowed = 0;
+      while (allowed < 100 && limiter.recordRequest(key.id, key.rateLimit).allowed) allowed++;
+      return allowed;
+    }
+
+    const DAY = 24 * 60 * 60 * 1000;
+    /**
+     * Odd values an earlier version could store (its POST and PUT /api/keys did
+     * not check types), and what that version did with each, worked out by
+     * hand from its code: the record went to the constructor as stored (which
+     * refused no name, a permission list that was not a non-empty list of real
+     * permissions, and an empty allowedGraphs list -- such a key did not load);
+     * `isValid()` was `isActive && !(new Date() > new Date(expiresAt))` with
+     * `isActive ?? true` and a falsy `expiresAt` never expiring; and the rate
+     * limiter refused when `count >= limit`, `limit` read as `Number(limit)`.
+     */
+    const STORED_AS_BEFORE: Array<{
+      label: string;
+      fields: Record<string, unknown>;
+      authenticated: boolean;
+      perMinute?: number;
+    }> = [
+      { label: 'requestsPerMinute null (0: refused every request)', fields: { rateLimit: { requestsPerMinute: null } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute 0', fields: { rateLimit: { requestsPerMinute: 0 } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute -3', fields: { rateLimit: { requestsPerMinute: -3 } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute ""', fields: { rateLimit: { requestsPerMinute: '' } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute " "', fields: { rateLimit: { requestsPerMinute: ' ' } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute false', fields: { rateLimit: { requestsPerMinute: false } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute []', fields: { rateLimit: { requestsPerMinute: [] } }, authenticated: true, perMinute: 0 },
+      { label: 'requestsPerMinute ".5" (0 >= .5 is false, 1 >= .5 true)', fields: { rateLimit: { requestsPerMinute: '.5' } }, authenticated: true, perMinute: 1 },
+      { label: 'requestsPerMinute "1e1"', fields: { rateLimit: { requestsPerMinute: '1e1' } }, authenticated: true, perMinute: 10 },
+      { label: 'requestsPerMinute "10"', fields: { rateLimit: { requestsPerMinute: '10' } }, authenticated: true, perMinute: 10 },
+      { label: 'requestsPerMinute 2.5', fields: { rateLimit: { requestsPerMinute: 2.5 } }, authenticated: true, perMinute: 3 },
+      { label: 'expiresAt epoch ms, past', fields: { expiresAt: Date.now() - DAY }, authenticated: false },
+      { label: 'expiresAt epoch ms, future', fields: { expiresAt: Date.now() + DAY }, authenticated: true },
+      { label: 'expiresAt ISO, past', fields: { expiresAt: new Date(Date.now() - DAY).toISOString() }, authenticated: false },
+      { label: 'expiresAt 0 (falsy: never expires)', fields: { expiresAt: 0 }, authenticated: true },
+      { label: 'expiresAt "" (falsy: never expires)', fields: { expiresAt: '' }, authenticated: true },
+      { label: 'expiresAt not a date (never compared later)', fields: { expiresAt: 'someday' }, authenticated: true },
+      { label: 'isActive 0', fields: { isActive: 0 }, authenticated: false },
+      { label: 'isActive ""', fields: { isActive: '' }, authenticated: false },
+      { label: 'isActive false', fields: { isActive: false }, authenticated: false },
+      { label: 'isActive "false" (a non-empty string)', fields: { isActive: 'false' }, authenticated: true },
+      { label: 'isActive null (?? true)', fields: { isActive: null }, authenticated: true },
+      { label: 'allowedGraphs null (|| "*")', fields: { allowedGraphs: null }, authenticated: true },
+      { label: 'allowedGraphs [] (did not load)', fields: { allowedGraphs: [] }, authenticated: false },
+      { label: 'permissions as a string (did not load)', fields: { permissions: 'read:events' }, authenticated: false },
+      { label: 'a permission that does not exist (did not load)', fields: { permissions: ['read:events', 'read:futures'] }, authenticated: false },
+      { label: 'name "" (did not load)', fields: { name: '' }, authenticated: false },
+    ];
+
+    it.each(STORED_AS_BEFORE)('reads a stored $label as before, never more loosely (#76)', async ({ fields, authenticated, perMinute }) => {
+      const { record, raw } = await storedKey();
+      const rateLimit = fields.rateLimit ? { ...(record.rateLimit as object), ...(fields.rateLimit as object) } : record.rateLimit;
+      const reloaded = await reload([{ ...record, ...fields, rateLimit }]);
+
+      const key = await reloaded.validateKey(raw);
+      expect(key !== null).toBe(authenticated);
+      if (perMinute !== undefined) expect(requestsAllowed(key!)).toBe(perMinute);
+      vi.restoreAllMocks();
+    });
+
+    it('takes the default for a limit that is not a number at all, where it used to limit nothing', async () => {
+      const { record, raw } = await storedKey();
+      const reloaded = await reload([{ ...record, rateLimit: { ...(record.rateLimit as object), requestsPerMinute: 'lots', concurrentStreams: 0 } }]);
+      const key = (await reloaded.validateKey(raw))!;
+      expect(key.rateLimit.requestsPerMinute).toBe(DEFAULT_RATE_LIMITS.requestsPerMinute);
+      expect(key.rateLimit.concurrentStreams).toBe(1);
+      vi.restoreAllMocks();
+    });
+
+    it('reads a string allowedGraphs as that one graph, not as a substring of every id', async () => {
+      const { record, raw } = await storedKey();
+      const reloaded = await reload([{ ...record, allowedGraphs: 'g1' }]);
+      const key = (await reloaded.validateKey(raw))!;
+      expect(key.canAccessGraph('g1')).toBe(true);
+      expect(key.canAccessGraph('g')).toBe(false);
+      vi.restoreAllMocks();
+    });
+
+    it('keeps a stored expiry, and a limit that refused every request, through an update that does not set them', async () => {
+      const { record, raw } = await storedKey();
+      const expiresAt = Date.now() - DAY;
       const reloaded = await reload([
-        record('stringGraph', 'ak_AAAAAAA1', { allowedGraphs: 'g1' }),
-        record('nullGraphs', 'ak_AAAAAAA2', { allowedGraphs: null }),
-        record('emptyGraphs', 'ak_AAAAAAA3', { allowedGraphs: '' }),
-        record('zeroStreams', 'ak_AAAAAAA4', { rateLimit: { ...DEFAULT_RATE_LIMITS, concurrentStreams: 0 } }),
-        record('oddLimits', 'ak_AAAAAAA5', {
-          rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerMinute: 'lots', requestsPerHour: '10', requestsPerDay: 10.5, batchSizeLimit: 0 },
-        }),
-        record('stringPermission', 'ak_AAAAAAA6', { permissions: 'read:events' }),
+        { ...record, expiresAt, rateLimit: { ...(record.rateLimit as object), requestsPerMinute: 0 } },
       ]);
 
-      const byId = async (id: string) => (await reloaded.findById(id))!;
-      expect((await byId('stringGraph')).allowedGraphs).toEqual(['g1']);
-      expect((await byId('stringGraph')).canAccessGraph('g17')).toBe(false);
-      expect((await byId('nullGraphs')).allowedGraphs).toBe('*');
-      expect((await byId('emptyGraphs')).allowedGraphs).toBe('*');
-      expect((await byId('zeroStreams')).rateLimit.concurrentStreams).toBe(1);
-      // Read as the old `count >= limit` read them: "10" as 10, 10.5 as 11.
-      expect((await byId('oddLimits')).rateLimit.requestsPerHour).toBe(10);
-      expect((await byId('oddLimits')).rateLimit.requestsPerDay).toBe(11);
-      expect((await byId('oddLimits')).rateLimit.requestsPerMinute).toBe(DEFAULT_RATE_LIMITS.requestsPerMinute);
-      expect((await byId('oddLimits')).rateLimit.batchSizeLimit).toBe(DEFAULT_RATE_LIMITS.batchSizeLimit);
-      expect((await byId('stringPermission')).permissions).toEqual(['read:events']);
-      for (const id of ['stringGraph', 'nullGraphs', 'zeroStreams', 'oddLimits', 'stringPermission']) {
-        expect((await byId(id)).loadError).toBeUndefined();
-      }
+      await reloaded.updateById(record.id as string, { name: 'Renamed' });
+      expect(await reloaded.validateKey(raw)).toBeNull();
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const written = (JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>).find(
+        (key) => key.id === record.id
+      )!;
+      expect(written.expiresAt).toBe(expiresAt);
+      expect((written.rateLimit as RateLimitConfig).requestsPerMinute).toBe(0);
+      expect(((await reloaded.findById(record.id as string))!.toJSON().rateLimit as RateLimitConfig).requestsPerMinute).toBe(0);
+
+      // Setting the limit is what lifts it.
+      await reloaded.updateById(record.id as string, { rateLimit: { requestsPerMinute: 5 } });
+      expect((await reloaded.findById(record.id as string))!.rateLimit.requestsPerMinute).toBe(5);
       vi.restoreAllMocks();
+    });
+
+    it('keeps a record that could not load as stored, through an update that does not repair it', async () => {
+      const { record } = await storedKey();
+      // Its stored limit of 0 is not what kept it from loading, and does not
+      // keep it from being repaired.
+      const reloaded = await reload([
+        { ...record, permissions: ['read:events', 'read:futures'], rateLimit: { ...(record.rateLimit as object), requestsPerMinute: 0 } },
+      ]);
+      await reloaded.updateById(record.id as string, { name: 'Renamed' });
+      const key = (await reloaded.findById(record.id as string))!;
+      expect(key.loadError).toMatch(/read:futures/);
+      expect(key.permissions).toEqual(['read:events', 'read:futures']);
+
+      // An update that sets the permissions repairs it, and the unknown one is gone.
+      await reloaded.updateById(record.id as string, { permissions: ['read:events'] });
+      expect((await reloaded.findById(record.id as string))!.loadError).toBeUndefined();
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const written = (JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>).find(
+        (stored) => stored.id === record.id
+      )!;
+      expect(written.permissions).toEqual(['read:events']);
+      vi.restoreAllMocks();
+    });
+
+    it('keeps the fields and limits a newer version stored, until an update sets the limits (#76)', async () => {
+      const { record } = await storedKey();
+      const reloaded = await reload([
+        { ...record, owner: 'team-a', rateLimit: { ...(record.rateLimit as object), tokensPerDay: 5 } },
+      ]);
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const written = async () =>
+        (JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>).find(
+          (stored) => stored.id === record.id
+        )!;
+
+      await reloaded.updateById(record.id as string, { name: 'Renamed' });
+      expect((await written()).owner).toBe('team-a');
+      expect(((await written()).rateLimit as Record<string, unknown>).tokensPerDay).toBe(5);
+
+      await reloaded.updateById(record.id as string, { rateLimit: { requestsPerMinute: 5 } });
+      expect((await written()).owner).toBe('team-a');
+      expect(((await written()).rateLimit as Record<string, unknown>).tokensPerDay).toBeUndefined();
+      vi.restoreAllMocks();
+    });
+
+    it('draws a new key rather than reuse a prefix a stored key has', async () => {
+      const { record } = await storedKey();
+      const generate = vi.spyOn(repository, 'generateKey');
+      const real = await repository.generateKey();
+      generate.mockResolvedValueOnce({ ...real, keyPrefix: record.keyPrefix as string });
+
+      const created = await repository.create({ name: 'Second', permissions: ['read:events'] });
+      expect(created.keyPrefix).not.toBe(record.keyPrefix);
+      expect((await repository.findByPrefix(record.keyPrefix as string))?.id).toBe(record.id);
+      generate.mockRestore();
     });
 
     it('lists a record it still cannot read as a key, usable by nobody, and lets it be repaired or deleted', async () => {
@@ -540,54 +706,6 @@ describe('ApiKeyRepository', () => {
       const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<{ id: string; loadError?: string }>;
       expect(after.map((key) => key.id)).not.toContain('key_no_permissions');
       expect(after.every((key) => key.loadError === undefined)).toBe(true);
-      vi.restoreAllMocks();
-    });
-
-    it('keeps a key that refused every request unusable, and writes it back as it was (#76)', async () => {
-      const base = await storedBase();
-      const zero = { ...base, id: 'key_zero', name: 'Zero', keyPrefix: 'ak_DDDDDDD1', rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerMinute: 0 } };
-      const nulled = { ...base, id: 'key_null', name: 'Null', keyPrefix: 'ak_DDDDDDD2', rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerDay: null } };
-      const reloaded = await reload([zero, nulled]);
-
-      for (const id of ['key_zero', 'key_null']) {
-        const key = (await reloaded.findById(id))!;
-        expect(key.loadError).toMatch(/refused every request/);
-        expect(key.isValid()).toBe(false);
-      }
-
-      // Another write leaves both records as they were stored.
-      await reloaded.create({ name: 'Written after', permissions: ['read:events'] });
-      const keysFile = path.join(testDir, 'keys', 'keys.json');
-      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
-      expect(after.find((key) => key.id === 'key_zero')).toEqual(zero);
-      expect(after.find((key) => key.id === 'key_null')).toEqual(nulled);
-      vi.restoreAllMocks();
-    });
-
-    it('keeps what a newer version stored that this one does not know (#76)', async () => {
-      const base = await storedBase();
-      const newer = {
-        ...base,
-        id: 'key_newer',
-        name: 'Newer',
-        keyPrefix: 'ak_EEEEEEE1',
-        permissions: ['read:events', 'read:futures'],
-        rateLimit: { ...DEFAULT_RATE_LIMITS, tokensPerDay: 5 },
-        owner: 'team-a',
-      };
-      const reloaded = await reload([newer]);
-      const key = (await reloaded.findById('key_newer'))!;
-      expect(key.loadError).toBeUndefined();
-      expect(key.permissions).toEqual(['read:events']);
-
-      await reloaded.updateById('key_newer', { name: 'Renamed' });
-      const keysFile = path.join(testDir, 'keys', 'keys.json');
-      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
-      const written = after.find((record) => record.id === 'key_newer')!;
-      expect(written.name).toBe('Renamed');
-      expect(written.owner).toBe('team-a');
-      expect(written.permissions).toEqual(['read:events', 'read:futures']);
-      expect((written.rateLimit as Record<string, unknown>).tokensPerDay).toBe(5);
       vi.restoreAllMocks();
     });
 

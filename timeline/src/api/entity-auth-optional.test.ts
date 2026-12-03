@@ -159,6 +159,7 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
         .set('Sec-Fetch-Mode', 'no-cors')
         .expect(403);
       expect(response.body.error.code).toBe('UNTRUSTED_ORIGIN');
+      expect(response.body.error.message).toMatch(/valid API key/);
       expect(await eventCount()).toBe(before);
     });
 

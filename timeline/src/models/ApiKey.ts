@@ -246,25 +246,20 @@ export class ApiKey implements IApiKey {
    */
   public rateLimitExempt = false;
   /**
-   * Set when the stored record could not be read as a key even after
-   * {@link normalizeStoredKey}: the key is listed (with this reason) and can be
-   * updated or deleted, but authenticates nothing until an update makes it
-   * well formed. Derived at load, never stored.
+   * Set when the stored record would not have loaded before #76 either
+   * ({@link storedKeyErrors}): the key is listed (with this reason) and can be
+   * updated or deleted, but authenticates nothing until an update repairs it.
+   * The offending fields are kept as stored, so writing the key back does not
+   * repair it by accident. Derived at load, never stored.
    */
   public loadError?: string;
   /**
-   * What the stored record held that this version does not know -- fields,
-   * permissions, `rateLimit` fields a newer version wrote -- written back with
-   * the key so that running this version does not erase them.
+   * What the stored record held that this version does not know -- fields and
+   * `rateLimit` fields a newer version wrote -- written back with the key so
+   * that running this version does not erase them. An update that sets
+   * `rateLimit` drops the unknown `rateLimit` fields.
    */
   public storedExtras?: StoredKeyExtras;
-  /**
-   * The record as stored, for a key loaded with {@link loadError}: written
-   * back as it was (with only `isActive` taken from the key), so that reading
-   * a record this version cannot use does not rewrite it more loosely. An
-   * update clears it, and the key is then written as it is shown.
-   */
-  public storedRaw?: Record<string, unknown>;
 
   constructor(data: CreateApiKeyData) {
     const validation = ApiKey.validate(data);
@@ -381,12 +376,13 @@ export class ApiKey implements IApiKey {
   }
 
   /**
-   * Clear {@link loadError} once the key's fields are well formed again (after
-   * an update). Returns whether the key is now usable as stored.
+   * Clear {@link loadError} once an update has repaired what kept the key
+   * from loading. Returns whether the key is now usable as stored.
    */
   recheckLoadError(): boolean {
     if (this.loadError === undefined) return true;
-    if (ApiKey.validate(this.knownFields()).isValid) this.loadError = undefined;
+    const errors = storedKeyErrors(this);
+    this.loadError = errors.length === 0 ? undefined : errors.join('; ');
     return this.loadError === undefined;
   }
 
@@ -446,50 +442,37 @@ export class ApiKey implements IApiKey {
    * newer version stored beside them ({@link storedExtras}) kept.
    */
   toStorage(): IApiKey {
-    if (this.loadError !== undefined && this.storedRaw) {
-      return { ...this.storedRaw, isActive: this.isActive } as unknown as IApiKey;
-    }
     const known = this.knownFields();
     const extras = this.storedExtras;
     if (!extras) return known;
     return {
       ...extras.fields,
       ...known,
-      permissions: [...known.permissions, ...(extras.permissions as Permission[])],
       rateLimit: { ...extras.rateLimit, ...known.rateLimit },
     } as IApiKey;
   }
 
   /**
-   * Create from storage object
+   * Create from storage object, with the meaning the record had before #76
+   * ({@link readStoredKey}). Not through the constructor: its checks are for
+   * keys being created, and a stored record is not refused for what it was
+   * allowed to hold. Only a record without a key hash or prefix -- not a key
+   * at all -- is refused here; the repository keeps it untouched in the file.
    */
   static fromStorage(data: IApiKey): ApiKey {
-    const { fields: normalized, extras, problems } = normalizeStoredKey(data);
-    const validation = ApiKey.validate(normalized);
-    if (validation.isValid && problems.length === 0) {
-      const key = new ApiKey(normalized);
-      if (hasExtras(extras)) key.storedExtras = extras;
-      return key;
+    const { fields, extras, errors } = readStoredKey(data);
+    if (typeof fields.keyHash !== 'string' || !fields.keyHash || typeof fields.keyPrefix !== 'string' || fields.keyPrefix.length < 8) {
+      throw new Error('ApiKey validation failed: a stored key needs its key hash and prefix');
     }
 
-    // Still not a well-formed key. Without an id, hash and prefix it is not a
-    // key at all, and the repository keeps the record untouched in the file.
-    if (typeof normalized.id !== 'string' || !normalized.keyHash || !normalized.keyPrefix) {
-      throw new Error(`ApiKey validation failed: ${validation.errors.join(', ')}`);
-    }
-
-    // Otherwise it is kept, listed and deletable, but usable by nobody.
     const key = Object.create(ApiKey.prototype) as ApiKey;
     Object.assign(key, {
-      ...normalized,
-      name: normalized.name,
-      rateLimit: { ...DEFAULT_RATE_LIMITS, ...normalized.rateLimit },
-      allowedGraphs: allowedGraphsError(normalized.allowedGraphs) === null ? normalized.allowedGraphs : [],
-      createdAt: normalized.createdAt ?? new Date(0).toISOString(),
-      isActive: normalized.isActive ?? true,
+      ...fields,
+      id: fields.id ?? `key_${crypto.randomUUID()}`,
+      createdAt: fields.createdAt ?? new Date().toISOString(),
+      isActive: fields.isActive ?? true,
       rateLimitExempt: false,
-      loadError: [...problems, ...validation.errors].join('; '),
-      storedRaw: { ...(data as unknown as Record<string, unknown>) },
+      ...(errors.length > 0 ? { loadError: errors.join('; ') } : {}),
       ...(hasExtras(extras) ? { storedExtras: extras } : {}),
     });
     return key;
@@ -505,7 +488,6 @@ export class ApiKey implements IApiKey {
 /** What a stored key record holds that this version does not know. */
 export interface StoredKeyExtras {
   fields: Record<string, unknown>;
-  permissions: unknown[];
   rateLimit: Record<string, unknown>;
 }
 
@@ -525,121 +507,135 @@ const STORED_KEY_FIELDS: ReadonlySet<string> = new Set([
   'metadata',
 ]);
 
-/** The limits on requests per window, which earlier versions compared as `count >= limit`. */
+/** The limits on requests per window, which the rate limiter compares as `count >= limit`. */
 const REQUEST_WINDOW_FIELDS: ReadonlySet<string> = new Set(['requestsPerMinute', 'requestsPerHour', 'requestsPerDay']);
 
 function hasExtras(extras: StoredKeyExtras): boolean {
-  return (
-    Object.keys(extras.fields).length > 0 || extras.permissions.length > 0 || Object.keys(extras.rateLimit).length > 0
-  );
-}
-
-/** A stored number, or a stored numeric string read as one; undefined otherwise. */
-function storedNumber(value: unknown): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
-  if (typeof value === 'string' && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(value)) return Number(value);
-  return undefined;
+  return Object.keys(extras.fields).length > 0 || Object.keys(extras.rateLimit).length > 0;
 }
 
 /**
- * Read a stored key record as the fields a key is made of, repairing what an
- * earlier version let through (#76) the way that version read it, or more
- * strictly -- never more loosely:
+ * A stored limit as the limit it acted as before #76, when it was used exactly
+ * as stored. JavaScript compares `count >= limit` by turning `limit` into a
+ * number (`Number(limit)`, which is how `>=` reads null, `""`, `false`, `[]`,
+ * `".5"` and `"1e1"`):
  *
- * - a string `allowedGraphs` (then matched by substring) becomes that one
- *   graph; a missing, null or empty one is every graph (`|| '*'`, as before);
- * - a request-window limit (`requestsPer*`) is read as a number, numeric
- *   strings included, and rounded up (`count >= 10.5` let 11 through). One
- *   that refused every request -- 0, a negative number, null -- is reported in
- *   `problems`, and the key is loaded with `loadError`: it still serves
- *   nothing. Anything else that is not a number takes the default;
- * - `concurrentStreams` below 1 is 1 (the stream limit always clamped so);
- *   `batchSizeLimit` below 1 or not a number takes the default (it was not
- *   enforced);
- * - a string permission becomes a list.
+ * - a request-window limit at or below 0 (null, `""`, `" "`, `false` and `[]`
+ *   are 0) refused every request, and is kept as 0, which still does; a
+ *   fraction let through the next whole number of requests, so it is rounded
+ *   up (`.5` let one through);
+ * - `concurrentStreams` was clamped to at least 1 and floored;
+ * - `batchSizeLimit` was not enforced: anything below 1 takes the default.
  *
- * Fields, permissions and `rateLimit` fields this version does not know (a
- * newer version's) are returned in `extras`, to be written back.
+ * A value that is not a number at all (`"lots"`, `{}`) compared false, so
+ * nothing was limited; it takes the default, the one reading here that is
+ * stricter than before.
  */
-export function normalizeStoredKey(data: IApiKey): {
+function storedLimit(field: keyof RateLimitConfig, value: unknown): number {
+  const number = Number(value);
+  if (Number.isNaN(number)) return DEFAULT_RATE_LIMITS[field];
+  if (REQUEST_WINDOW_FIELDS.has(field)) return number <= 0 ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(number));
+  if (field === 'concurrentStreams') return Math.max(1, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(number)));
+  return number >= 1 ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(number)) : DEFAULT_RATE_LIMITS[field];
+}
+
+/**
+ * Why a stored key would not have loaded before #76 -- what the constructor
+ * refused then, and still refuses: no name, no permissions or one that does
+ * not exist, an empty `allowedGraphs` list. Such a key served nothing then; it
+ * is listed now, with these reasons as its `loadError`, and serves nothing
+ * until an update repairs it.
+ */
+export function storedKeyErrors(fields: { name: unknown; permissions: unknown; allowedGraphs: unknown }): string[] {
+  const errors: string[] = [];
+  if (typeof fields.name !== 'string' || fields.name.trim().length === 0) {
+    errors.push('Name is required and must be a non-empty string');
+  }
+  if (!Array.isArray(fields.permissions) || fields.permissions.length === 0) {
+    errors.push('At least one permission is required');
+  } else {
+    for (const permission of fields.permissions) {
+      if (!isPermission(permission)) errors.push(`Invalid permission: ${String(permission)}`);
+    }
+  }
+  if (Array.isArray(fields.allowedGraphs) && fields.allowedGraphs.length === 0) {
+    errors.push('allowedGraphs cannot be an empty array (would deny all graph access). Use "*" for all graphs or specify graph IDs.');
+  }
+  return errors;
+}
+
+/**
+ * Read a stored key record with the meaning it had before #76, when it was
+ * used exactly as stored -- never more loosely. Requests are checked strictly
+ * when they create or change a key (`apiKeyRequestError`); a record already
+ * stored is not refused for what it was allowed to hold, nor loosened by
+ * being tidied:
+ *
+ * - `isActive` is `isActive ?? true`, read for truth: `0` and `""` are
+ *   inactive, as they were (and `"false"`, a non-empty string, active);
+ * - `expiresAt` is kept as stored -- an ISO string, epoch milliseconds -- and
+ *   read as `new Date(expiresAt)` was; one that is not a date never expired
+ *   and still does not; an empty one never expires;
+ * - `allowedGraphs` that is empty (`null`, `""`) is every graph, as before; a
+ *   string is a list of that one graph (it used to match graph ids by
+ *   substring -- the one deliberate tightening, #76); any other value is kept
+ *   and matches only the ids it lists exactly (a number or object: none);
+ * - each limit is read by {@link storedLimit}, so one that refused every
+ *   request still does;
+ * - name, permissions and an empty `allowedGraphs` list are kept as stored,
+ *   and {@link storedKeyErrors} says whether the key could load at all.
+ *
+ * Fields and `rateLimit` fields this version does not know (a newer
+ * version's) are returned in `extras`, to be written back.
+ */
+export function readStoredKey(data: IApiKey): {
   fields: CreateApiKeyData;
   extras: StoredKeyExtras;
-  problems: string[];
+  errors: string[];
 } {
   const raw = data as unknown as Record<string, unknown>;
-  const extras: StoredKeyExtras = { fields: {}, permissions: [], rateLimit: {} };
-  const problems: string[] = [];
+  const extras: StoredKeyExtras = { fields: {}, rateLimit: {} };
 
   for (const [field, value] of Object.entries(raw)) {
     if (!STORED_KEY_FIELDS.has(field) && field !== 'loadError') extras.fields[field] = value;
   }
 
-  const name = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : '(unnamed key)';
+  let allowedGraphs: unknown = raw.allowedGraphs;
+  if (!allowedGraphs) allowedGraphs = '*';
+  else if (typeof allowedGraphs === 'string' && allowedGraphs !== '*') allowedGraphs = [allowedGraphs];
 
-  const storedPermissions = typeof raw.permissions === 'string' ? [raw.permissions] : raw.permissions;
-  const permissions: Permission[] = [];
-  if (Array.isArray(storedPermissions)) {
-    for (const permission of storedPermissions) {
-      if (isPermission(permission)) permissions.push(permission);
-      else extras.permissions.push(permission);
-    }
-  }
-
-  let allowedGraphs: string[] | '*';
-  const storedGraphs = raw.allowedGraphs;
-  if (storedGraphs === undefined || storedGraphs === null || storedGraphs === '' || storedGraphs === '*') {
-    allowedGraphs = '*';
-  } else if (typeof storedGraphs === 'string') {
-    allowedGraphs = [storedGraphs];
-  } else if (Array.isArray(storedGraphs)) {
-    allowedGraphs = storedGraphs.filter(
-      (id): id is string => typeof id === 'string' && id.trim().length > 0 && id !== '*'
-    );
-  } else {
-    allowedGraphs = [];
-  }
-
-  const rateLimit: Partial<RateLimitConfig> = {};
+  const rateLimit: RateLimitConfig = { ...DEFAULT_RATE_LIMITS };
   const storedLimits = raw.rateLimit;
   if (typeof storedLimits === 'object' && storedLimits !== null && !Array.isArray(storedLimits)) {
     for (const [field, value] of Object.entries(storedLimits as Record<string, unknown>)) {
-      if (!(RATE_LIMIT_FIELDS as readonly string[]).includes(field)) {
+      if ((RATE_LIMIT_FIELDS as readonly string[]).includes(field)) {
+        rateLimit[field as keyof RateLimitConfig] = storedLimit(field as keyof RateLimitConfig, value);
+      } else {
         extras.rateLimit[field] = value;
-        continue;
-      }
-      const limitField = field as keyof RateLimitConfig;
-      const number = storedNumber(value);
-      if (REQUEST_WINDOW_FIELDS.has(field)) {
-        if (value === null || (number !== undefined && number <= 0)) {
-          problems.push(`rateLimit.${field} is ${JSON.stringify(value)}, which refused every request`);
-        } else if (number !== undefined) {
-          rateLimit[limitField] = Math.ceil(number);
-        }
-      } else if (field === 'concurrentStreams') {
-        if (value === null || number !== undefined) rateLimit[limitField] = Math.max(1, Math.floor(number ?? 0));
-      } else if (number !== undefined && number >= 1) {
-        rateLimit[limitField] = Math.floor(number);
       }
     }
   }
 
+  const name = typeof raw.name === 'string' ? raw.name.trim() : raw.name;
+  const expiresAt = raw.expiresAt === null ? undefined : raw.expiresAt;
+
   return {
     fields: {
-      id: typeof raw.id === 'string' ? raw.id : undefined,
-      name,
+      id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : undefined,
+      name: name as string,
       keyHash: data.keyHash,
       keyPrefix: data.keyPrefix,
-      permissions,
+      permissions: raw.permissions as Permission[],
       rateLimit,
-      allowedGraphs,
-      createdAt: data.createdAt,
+      allowedGraphs: allowedGraphs as string[] | '*',
+      createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : undefined,
       lastUsedAt: data.lastUsedAt,
-      expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
-      isActive: typeof data.isActive === 'boolean' ? data.isActive : undefined,
+      expiresAt: expiresAt as string | undefined,
+      isActive: Boolean(raw.isActive ?? true),
       metadata: data.metadata,
     },
     extras,
-    problems,
+    errors: storedKeyErrors({ name, permissions: raw.permissions, allowedGraphs }),
   };
 }
 

@@ -114,7 +114,9 @@ full list. The values that matter most:
   `/api/temporal` and `/api/inference` require an API key. Defaults to `true`;
   the compose file sets it explicitly. Do not turn it off on a reachable host.
 - `ADMIN_API_KEY` — a key the API trusts as `admin`, registered on any start
-  where the key store does not already hold it (a revoked one stays revoked). Leave it
+  where the key store does not already hold it. A revoked one stays revoked
+  while another admin key works; when none does, it is enabled again, so the
+  server always has an admin key. Leave it
   blank and the API generates one, printing it in the log and writing it to
   `/data/keys/admin-key.txt` (mode 0600) inside the `api` container:
   `docker compose exec api cat /data/keys/admin-key.txt`. Either way, use that

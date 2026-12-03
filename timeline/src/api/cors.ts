@@ -172,7 +172,7 @@ export function refuseUntrustedOrigin(req: Request, res: Response): void {
   res.status(403).json({
     error: {
       message:
-        'A request without an API key from a page on another origin is refused. Send an API key, ' +
+        'A request from a page on another origin without a valid API key is refused. Send a valid API key, ' +
         'or list the origin in CORS_ORIGIN.',
       code: 'UNTRUSTED_ORIGIN',
       timestamp: new Date().toISOString(),

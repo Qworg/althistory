@@ -242,6 +242,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'CopyProgress',
     status: 202,
     auth: 'required',
+    responses: {
+      403:
+        'The key lacks `write:graphs` or may not read the source graph; or (code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`), ' +
+        'with no source given, the active graph is not one the key may access -- name a source.',
+    },
   },
   'GET /api/graphs/copy/:copyId': {
     summary:

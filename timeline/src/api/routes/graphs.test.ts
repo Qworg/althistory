@@ -180,6 +180,7 @@ describe('Graph routes (request-level)', () => {
         .expect(403);
 
       expect(JSON.stringify(response.body)).not.toContain(hidden.id);
+      expect(response.body.error.code).toBe('ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE');
       expect(copySpy).not.toHaveBeenCalled();
     });
   });
