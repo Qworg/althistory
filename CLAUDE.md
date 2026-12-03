@@ -60,17 +60,15 @@ No Neo4j/Redis required for local development:
 # Option 1: Use the start script (recommended)
 ./start-local.sh
 
-# Option 2: Manual startup
-# Backend
-cd timeline
-npm install
-echo "LOCAL_EXECUTION_ENABLED=true" > .env.local
-npm run dev
-
-# Frontend (separate terminal)
-cd frontend
-npm install
-npm run dev
+# Option 2: Manual startup (from the repository root, after `npm install`).
+# The graph routes need a key in every mode, so the backend gets an admin key
+# and the frontend the same one.
+KEY=ak_$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+printf 'LOCAL_EXECUTION_ENABLED=true\nADMIN_API_KEY=%s\n' "$KEY" > timeline/.env.local
+printf 'VITE_API_KEY=%s\nVITE_API_BASE_URL=/api\n' "$KEY" > frontend/.env.local
+chmod 600 timeline/.env.local frontend/.env.local
+cd timeline && npm run dev    # Backend, port 3000
+cd frontend && npm run dev    # Frontend, port 5173, separate terminal
 ```
 
 **Configuration precedence**, strongest first: the process environment, then

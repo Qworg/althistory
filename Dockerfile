@@ -75,7 +75,10 @@ COPY --from=build /app/calendar/dist /app/calendar/dist
 # Production CLI entrypoint: runs the compiled CLI instead of the dev-only
 # ts-node wrapper in bin/althistory.
 COPY docker/althistory-cli.sh /usr/local/bin/althistory
-RUN chmod +x /usr/local/bin/althistory
+# `npm run migrate:attribute-graph` needs the TypeScript source and ts-node;
+# this runs the compiled script instead (docs/production-deployment.md).
+COPY docker/attribute-graph.sh /usr/local/bin/althistory-attribute-graph
+RUN chmod +x /usr/local/bin/althistory /usr/local/bin/althistory-attribute-graph
 
 # File-backed graph/export/job state (there is no Neo4j-backed implementation
 # of those repositories); mount a volume here in production. It belongs to the

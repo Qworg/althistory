@@ -61,9 +61,20 @@ npm test -- -t "renders events correctly"
 
 ```bash
 ./start-local.sh
-# Or manually:
-cd timeline && echo "LOCAL_EXECUTION_ENABLED=true" > .env.local && npm run dev
-cd frontend && npm run dev  # separate terminal
+```
+
+Or manually; the graph routes need a key in every mode, so give the backend
+an admin key and the frontend the same one:
+
+```bash
+# One admin key for both halves: the backend registers it, the frontend sends it.
+KEY=ak_$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+printf 'LOCAL_EXECUTION_ENABLED=true\nADMIN_API_KEY=%s\n' "$KEY" > timeline/.env.local
+printf 'VITE_API_KEY=%s\nVITE_API_BASE_URL=/api\n' "$KEY" > frontend/.env.local
+chmod 600 timeline/.env.local frontend/.env.local
+
+cd timeline && npm run dev    # port 3000
+cd frontend && npm run dev    # port 5173, in a second terminal
 ```
 
 ## Code Style Guidelines

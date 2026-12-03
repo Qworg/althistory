@@ -106,6 +106,24 @@ services:
       FEEDBACK_ENABLED: ${FEEDBACK_ENABLED:-true}
       FEEDBACK_GITHUB_REPO: ${FEEDBACK_GITHUB_REPO:-}
       FEEDBACK_GITHUB_TOKEN: ${FEEDBACK_GITHUB_TOKEN:-}
+      FEEDBACK_SCREENSHOT_BRANCH: ${FEEDBACK_SCREENSHOT_BRANCH:-feedback-screenshots}
+      FEEDBACK_LABELS: ${FEEDBACK_LABELS:-feedback}
+      FEEDBACK_RATE_PER_CLIENT: ${FEEDBACK_RATE_PER_CLIENT:-5}
+      FEEDBACK_RATE_GLOBAL: ${FEEDBACK_RATE_GLOBAL:-30}
+      # Language-model extraction and generation (docs/ingestion.md). Without
+      # a key the server uses its template extractor ("source": "template").
+      # OPENAI_API_KEY wins when both are set.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Your email or User:Name, added to the User-Agent sent to Wikipedia
+      # and Wikidata (Wikimedia asks for a contact).
+      WIKIMEDIA_CONTACT: ${WIKIMEDIA_CONTACT:-}
+      INGEST_TIMEOUT_MS: ${INGEST_TIMEOUT_MS:-300000}
+      # Generation-job limits; blank keeps the server's defaults.
+      GENERATION_MAX_RUNNING_PER_KEY: ${GENERATION_MAX_RUNNING_PER_KEY:-}
+      GENERATION_MAX_RUNNING_TOTAL: ${GENERATION_MAX_RUNNING_TOTAL:-}
+      GENERATION_MAX_PER_KEY_PER_HOUR: ${GENERATION_MAX_PER_KEY_PER_HOUR:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       # Graph/export/job/version/key state is file-backed even in cloud mode, so
       # it must outlive the container. One replica only: see

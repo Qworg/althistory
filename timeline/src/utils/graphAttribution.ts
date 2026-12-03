@@ -204,7 +204,8 @@ export function describeUnattributedData(
     `Cloud data written before graph identity existed cannot be seen by a graph-scoped query: ` +
     `${counts.events} event(s), ${counts.arcs} arc(s) and ${counts.causalRelationships} causal relationship(s) ` +
     `carry no ${GRAPH_ID_PROPERTY}. ${known}. Attribute them explicitly with ` +
-    `"npm run migrate:attribute-graph -- --graph <graphId>" (add --dry-run first to see the counts).`
+    `"npm run migrate:attribute-graph -- --graph <graphId>" from a checkout, or ` +
+    `"althistory-attribute-graph --graph <graphId>" in the api container (add --dry-run first to see the counts).`
   );
 }
 
@@ -257,7 +258,8 @@ export async function adoptUnattributedCloudData(
       `before, ${counts.events} event(s), ${counts.arcs} arc(s), ` +
       `${counts.causalRelationships} causal relationship(s) carried no graph id. ` +
       'If this data belongs to another graph, stop the process and use ' +
-      '`npm run migrate:attribute-graph` with the right --graph before serving requests.'
+      '`npm run migrate:attribute-graph` (`althistory-attribute-graph` in the api container) ' +
+      'with the right --graph before serving requests.'
   );
 
   const outcome = await attributeUnattributedData(options.session, graphId);
@@ -273,7 +275,8 @@ export async function adoptUnattributedCloudData(
     warn(
       `Unattributed rows remain after attribution (${totalUnattributed(outcome.remaining)}): ` +
         `they do not agree on a graph -- a causal relationship whose endpoints belong to different graphs, ` +
-        `or rows added after the graph was chosen. See "npm run migrate:attribute-graph".`
+        `or rows added after the graph was chosen. See "npm run migrate:attribute-graph" ` +
+        `("althistory-attribute-graph" in the api container).`
     );
   }
 
