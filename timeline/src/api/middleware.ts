@@ -527,6 +527,17 @@ export function extractApiKeyFromRequest(req: Request): string | undefined {
 }
 
 /**
+ * Whether a browser says the request came from another site.
+ *
+ * Browsers send `Sec-Fetch-Site` on every request; `cross-site` means a page
+ * on a different site made it. A request without the header (curl, the CLI,
+ * an older browser) is not treated as cross-site.
+ */
+export function isCrossSiteRequest(req: Request): boolean {
+  return req.get('Sec-Fetch-Site')?.trim().toLowerCase() === 'cross-site';
+}
+
+/**
  * Authentication middleware - validates API key from X-API-Key or Authorization header
  */
 export function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -564,9 +575,12 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
   let apiKey = extractApiKeyFromRequest(req);
 
-  // In local development mode with auth bypass enabled, fall back to admin API key if configured
+  // In local development mode with auth bypass enabled, fall back to admin API key if configured.
+  // Never for a request a browser marks as cross-site: the bypass would let
+  // any page the developer has open act as admin on this server (#70) --
+  // CORS stops it reading the answer, not sending a bodiless POST.
   const isTest = process.env.NODE_ENV === 'test';
-  if (!apiKey && !isTest && process.env.LOCAL_DEV_AUTH_BYPASS === 'true') {
+  if (!apiKey && !isTest && process.env.LOCAL_DEV_AUTH_BYPASS === 'true' && !isCrossSiteRequest(req)) {
     const adminKey = process.env.ADMIN_API_KEY;
     if (adminKey && adminKey.trim().length > 0) {
       apiKey = adminKey.trim();

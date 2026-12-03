@@ -1,5 +1,4 @@
 import express from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import { createServer } from 'http';
 import type { Server } from 'http';
@@ -21,6 +20,7 @@ import {
   rateLimit,
   asRequestHandler,
 } from '@/api/middleware';
+import { createCorsMiddleware } from '@/api/cors';
 
 // Re-exported for callers that imported the adapter from the entrypoint.
 export { asRequestHandler };
@@ -237,13 +237,9 @@ class Application {
       },
     }));
     
-    this.app.use(cors({
-      origin: process.env.CORS_ORIGIN || '*',
-      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID', 'X-API-Key', 'X-Althistory-Client', 'X-Client-Id'],
-      exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'],
-      credentials: true
-    }));
+    // No CORS headers unless CORS_ORIGIN names origins (or, in development,
+    // the Vite dev server's): see `api/cors.ts`.
+    this.app.use(createCorsMiddleware(process.env.CORS_ORIGIN, this.config.nodeEnv));
 
     // Request processing middleware
     this.app.use(createJsonBodyParser());

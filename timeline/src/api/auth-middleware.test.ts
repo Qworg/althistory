@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Request, Response } from 'express';
 import {
   extractApiKeyFromRequest,
@@ -134,6 +134,51 @@ describe('Authentication Middleware', () => {
       expect(next).toHaveBeenCalled();
       expect(mockAuthService.authenticate).not.toHaveBeenCalled();
       expect(req.apiKey).toBe(mockKey);
+    });
+
+    describe('LOCAL_DEV_AUTH_BYPASS (#70)', () => {
+      const saved = { env: process.env.NODE_ENV, bypass: process.env.LOCAL_DEV_AUTH_BYPASS, admin: process.env.ADMIN_API_KEY };
+
+      beforeEach(() => {
+        process.env.NODE_ENV = 'development';
+        process.env.LOCAL_DEV_AUTH_BYPASS = 'true';
+        process.env.ADMIN_API_KEY = 'ak_bypass_admin_key';
+        mockAuthService.authenticate.mockResolvedValue({ authenticated: false, error: 'not under test' });
+      });
+
+      afterEach(() => {
+        process.env.NODE_ENV = saved.env;
+        if (saved.bypass === undefined) delete process.env.LOCAL_DEV_AUTH_BYPASS;
+        else process.env.LOCAL_DEV_AUTH_BYPASS = saved.bypass;
+        if (saved.admin === undefined) delete process.env.ADMIN_API_KEY;
+        else process.env.ADMIN_API_KEY = saved.admin;
+      });
+
+      function keylessRequest(secFetchSite?: string): AuthenticatedRequest {
+        return {
+          get: vi.fn((header: string) => (header === 'Sec-Fetch-Site' ? secFetchSite : undefined)),
+          container: { authService: mockAuthService },
+          path: '/api/keys',
+          method: 'POST',
+          ip: '127.0.0.1',
+        } as unknown as AuthenticatedRequest;
+      }
+
+      it('stands in the admin key for a keyless same-site request', async () => {
+        const next = vi.fn();
+        authenticate(keylessRequest('same-origin'), {} as Response, next);
+        await vi.waitFor(() => expect(next).toHaveBeenCalled());
+        expect(mockAuthService.authenticate.mock.calls[0][0]).toBe('ak_bypass_admin_key');
+      });
+
+      it('does not stand in for a request a browser marks cross-site', () => {
+        const req = keylessRequest('cross-site');
+        const next = vi.fn();
+        authenticate(req, {} as Response, next);
+        expect(next).toHaveBeenCalled();
+        expect(mockAuthService.authenticate).not.toHaveBeenCalled();
+        expect(req.isAuthenticated).toBe(false);
+      });
     });
 
     it('leaves request unauthenticated when no headers are provided', () => {

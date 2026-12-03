@@ -100,8 +100,11 @@ full list. The values that matter most:
 - `CADDY_SITE_ADDRESS` — `:80` for plain HTTP, or a hostname to have Caddy
   provision TLS automatically. Point it at a Tailscale name (e.g.
   `althistory.example.ts.net`) to expose the stack over a tailnet with TLS.
-- `CORS_ORIGIN` — only consulted by non-browser clients; the bundled UI is
-  same-origin.
+- `CORS_ORIGIN` — the browser origins, comma-separated, that may call the
+  API from another origin (`*` for any). Leave it blank: the bundled UI is
+  same-origin through Caddy and needs no CORS, and blank sends no CORS headers,
+  so no other site's page can read the API's answers. Non-browser clients
+  (agents, the CLI, curl) ignore CORS entirely.
 - `API_AUTH_REQUIRED` — whether `/api/events`, `/api/arcs`, `/api/causal`,
   `/api/temporal` and `/api/inference` require an API key. Defaults to `true`;
   the compose file sets it explicitly. Do not turn it off on a reachable host.

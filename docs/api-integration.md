@@ -43,6 +43,16 @@ in — the entity operations carry `security` when a key is required and an empt
 `security` when it is not — so `GET /api/openapi.json` is how you check a
 deployment rather than assuming.
 
+**From a browser on another origin**, the server answers CORS only for the
+origins `CORS_ORIGIN` lists (comma-separated, or `*` for any). Unset, it sends
+no CORS headers at all -- except in development, where the Vite dev server
+(`http://localhost:5173`) is allowed -- so a page on another site cannot read
+its answers. The bundled UI does not need CORS: it is served from the API's
+own origin, or reaches it through the Vite proxy at `/api`. An allowed origin
+may send `X-API-Key`, `Authorization`, `X-Graph-Id`, `Idempotency-Key` and
+the other headers the routes read. Credentials (cookies) are never allowed;
+keys travel in headers.
+
 Where a key is required, send it either way:
 
 ```http
