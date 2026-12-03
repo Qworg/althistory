@@ -46,6 +46,19 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
   const suggestionEdgeIds = useRef<Set<string>>(new Set())
   const animationRef = useRef<number | null>(null)
 
+  // The edges are redrawn when what they show changes, not whenever the
+  // parent renders: the suggestions arrive as a new array on every render
+  // (the hook filters them each time), and the handlers as new functions.
+  const suggestionsRef = useRef(suggestions)
+  suggestionsRef.current = suggestions
+  const onSuggestionClickRef = useRef(onSuggestionClick)
+  onSuggestionClickRef.current = onSuggestionClick
+  const onSuggestionHoverRef = useRef(onSuggestionHover)
+  onSuggestionHoverRef.current = onSuggestionHover
+  const suggestionsKey = suggestions
+    .map(s => `${s.id}:${s.cause_event_id}>${s.effect_event_id}:${s.confidence}:${s.suggested_weight}`)
+    .join('|')
+
   // Define suggestion edge styles
   const getSuggestionEdgeStyle = useCallback((confidence: number) => {
     // Kept opaque enough that the line still meets 3:1 against the canvas;
@@ -88,7 +101,7 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
     removeSuggestionEdges()
 
     // Add new suggestion edges
-    suggestions.forEach(suggestion => {
+    suggestionsRef.current.forEach(suggestion => {
       const edgeId = `suggestion-${suggestion.id}`
       
       // Check if both nodes exist
@@ -152,7 +165,7 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
 
       // Add event handlers
       edge.on('tap', () => {
-        onSuggestionClick?.(suggestion)
+        onSuggestionClickRef.current?.(suggestion)
       })
 
       edge.on('mouseover', () => {
@@ -161,12 +174,12 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
           'width': getSuggestionEdgeStyle(suggestion.confidence).width + 2,
           'z-index': 100
         })
-        onSuggestionHover?.(suggestion)
+        onSuggestionHoverRef.current?.(suggestion)
       })
 
       edge.on('mouseout', () => {
         edge.style(getSuggestionEdgeStyle(suggestion.confidence))
-        onSuggestionHover?.(null)
+        onSuggestionHoverRef.current?.(null)
       })
     })
 
@@ -174,7 +187,7 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
     if (animateSuggestions) {
       animateSuggestionEdges()
     }
-  }, [cytoscapeInstance, suggestions, getSuggestionEdgeStyle, showConfidenceLabels, onSuggestionClick, onSuggestionHover, animateSuggestions]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cytoscapeInstance, suggestionsKey, getSuggestionEdgeStyle, showConfidenceLabels, animateSuggestions]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Remove suggestion edges from the graph
   const removeSuggestionEdges = useCallback(() => {
@@ -258,7 +271,7 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
     return () => {
       removeSuggestionEdges()
     }
-  }, [cytoscapeInstance, suggestions, addSuggestionEdges, removeSuggestionEdges])
+  }, [cytoscapeInstance, addSuggestionEdges, removeSuggestionEdges])
 
   // Cleanup on unmount
   useEffect(() => {

@@ -155,4 +155,24 @@ describe('CausalSuggestionOverlay animation', () => {
     )
     expect(raf).not.toHaveBeenCalled()
   })
+
+  it('redraws its edges when the suggestions change, not on every render of a new array', () => {
+    const { cy } = createCy()
+    const onSuggestionClick = vi.fn()
+    const { rerender } = render(
+      <CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[suggestion]} onSuggestionClick={onSuggestionClick} />
+    )
+    expect(cy.add).toHaveBeenCalledTimes(1)
+
+    // The parent renders again with equal suggestions in a new array, and a
+    // new handler: nothing is redrawn.
+    rerender(
+      <CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[{ ...suggestion }]} onSuggestionClick={vi.fn()} />
+    )
+    expect(cy.add).toHaveBeenCalledTimes(1)
+
+    // A changed suggestion is.
+    rerender(<CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[{ ...suggestion, confidence: 0.9 }]} />)
+    expect(cy.add).toHaveBeenCalledTimes(2)
+  })
 })
