@@ -763,6 +763,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           overallConfidence: { type: 'number' },
           skippedSentences: { type: 'integer', description: 'Text extraction: sentences with no recognised date.' },
           skippedSentenceTexts: { type: 'array', items: { type: 'string' } },
+          llmError: {
+            type: 'string',
+            description:
+              "Why the configured language model's answer was not used, or not all of it (a refused request, an answer cut off at the token limit, a refusal): the extraction kept the pattern reading, or the model's events without its links. Absent when the model answered or none is configured.",
+          },
           droppedRows: {
             type: 'object',
             description:
@@ -999,7 +1004,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       style: { type: 'string', enum: ['academic', 'narrative', 'concise'] },
       provider: { type: 'string', enum: ['openai', 'anthropic'] },
       model: { type: 'string' },
-      temperature: { type: 'number' },
+      temperature: {
+        type: 'number',
+        description: "The model's sampling temperature. Left out, it is 0 for OpenAI's chat models and the API's own default for its reasoning models (o1, o3, o4, gpt-5) and for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
+      },
       graphName: { type: 'string' },
       dryRun: { type: 'boolean', description: 'Draft a preview and write nothing. The model is still called.' },
     },
@@ -1058,7 +1066,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       updatedAt: { type: 'string' },
       completedAt: { type: 'string' },
       error: { type: 'string' },
-      result: { type: 'object', description: 'The generated graph, arcs, events and links; present when the job completed.' },
+      result: {
+        type: 'object',
+        description:
+          "The generated graph, arcs, events and links; present when the job completed. Its `source` says who wrote the events, and `modelError`, when a model was configured but the template was used, says why.",
+      },
     },
     required: ['id', 'kind', 'status', 'progress'],
   },

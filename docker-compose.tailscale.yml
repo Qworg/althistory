@@ -1,0 +1,22 @@
+# Optional overlay: lets Caddy fetch a certificate for a `*.ts.net` name from
+# the host's Tailscale daemon, with no public DNS or ACME challenge.
+#
+# Requirements: tailscaled runs on the Docker host, HTTPS certificates are
+# enabled for the tailnet (admin console -> DNS -> HTTPS Certificates), and
+# `.env` sets
+#
+#   CADDY_SITE_ADDRESS=<machine>.<tailnet>.ts.net
+#   WEB_PORT=80
+#   WEB_TLS_PORT=443
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+#
+# (COMPOSE_FILE makes every `docker compose` command include this file.) See
+# docs/production-deployment.md §3.
+
+services:
+  web:
+    volumes:
+      # The directory, not the socket file: tailscaled recreates the socket
+      # when it restarts, and a file mount would keep pointing at the old one.
+      # Caddy looks for /var/run/tailscale/tailscaled.sock.
+      - /var/run/tailscale:/var/run/tailscale

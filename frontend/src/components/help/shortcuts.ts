@@ -73,7 +73,7 @@ export const SHORTCUT_SCOPES: readonly ShortcutScopeInfo[] = [
   {
     id: 'causal-chain',
     title: 'Exploring a causal chain',
-    description: 'While stepping through a causal chain in the Causal Graph view.',
+    description: 'While stepping through a causal chain, unless another control on the page has the focus.',
   },
   {
     id: 'actor',
@@ -368,6 +368,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     scope: 'causal-chain',
     combos: [['Space']],
     description: 'Start or stop auto-advance',
+    note: 'Not on a focused button, which Space presses',
   },
   {
     id: 'chain-stop',

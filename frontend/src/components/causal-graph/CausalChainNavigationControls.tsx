@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react'
+import React, { useState, useCallback, useMemo, useId } from 'react'
 import { CausalPath, Event } from '@/types'
 import { formatEventDate } from '@/utils/historicalTime'
 
@@ -49,6 +49,7 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
 }) => {
   const [showAdvancedControls, setShowAdvancedControls] = useState(false)
   const [intervalInput, setIntervalInput] = useState(autoAdvanceInterval.toString())
+  const autoAdvanceLabelId = useId()
 
   const currentPath = availablePaths[currentPathIndex]
   const hasMultiplePaths = availablePaths.length > 1
@@ -253,10 +254,14 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
       {/* Auto-advance Controls */}
       <div className="p-4 border-b border-line">
         <div className="flex items-center justify-between mb-3">
-          <label className="text-sm font-medium text-ink-secondary">Auto-advance</label>
+          <span id={autoAdvanceLabelId} className="text-sm font-medium text-ink-secondary">Auto-advance</span>
+          {/* A switch: named by the text beside it, and saying whether it is on */}
           <button
+            type="button"
+            aria-labelledby={autoAdvanceLabelId}
+            aria-pressed={autoAdvance}
             onClick={onToggleAutoAdvance}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected ${
               autoAdvance ? 'bg-baseline' : 'bg-line'
             }`}
           >

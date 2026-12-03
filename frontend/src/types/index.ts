@@ -327,6 +327,22 @@ export interface UserPreferences {
 }
 
 // Session data that should be persisted temporarily
+/** One graph's arrangement on the causal graph canvas, kept in the session. */
+export interface CausalGraphSavedLayout {
+  /** Where its events were last drawn, by event id. */
+  positions: Record<string, { x: number; y: number }>
+  /**
+   * Whether the user has placed events by hand (dragged them) since the
+   * graph was last laid out in full: then events added to it are placed
+   * among them, not laid out afresh over them.
+   */
+  userArranged: boolean
+  /** The layout chosen for this graph, if one was. */
+  layout?: string
+  /** When it was last used (ms since the epoch): the least recent is let go first. */
+  usedAt: number
+}
+
 export interface SessionData {
   lastActiveFilters: FilterState
   lastViewMode: ViewMode
@@ -340,8 +356,19 @@ export interface SessionData {
       fitToViewTrigger: number
     }
     causalGraph: {
+      /** The layout a graph is drawn with until one is chosen for it. */
       layout: string
-      nodePositions: Record<string, { x: number; y: number }>
+      /**
+       * Each graph's saved arrangement, by graph id (the few most recently
+       * used): see CausalGraphSavedLayout.
+       */
+      causalLayouts?: Record<string, CausalGraphSavedLayout>
+      /**
+       * Every graph's positions in one map, as sessions kept them before
+       * `causalLayouts`. Never read; dropped when the causal graph next saves.
+       * @deprecated
+       */
+      nodePositions?: Record<string, { x: number; y: number }>
     }
     actorPerspective?: {
       layout: 'chronological' | 'thematic'
@@ -916,6 +943,12 @@ export interface ExtractionResult {
   skippedSentenceTexts?: string[]
   /** Wikidata: results that became no event, counted by reason. Absent when none were left out. */
   droppedRows?: DroppedRows
+  /**
+   * Why the configured language model's reading is missing, or only partly
+   * here (a refused key, a retired model, an answer cut off at its token
+   * limit). Absent when the model answered, or when none is configured.
+   */
+  llmError?: string
 }
 
 export interface DroppedRows {

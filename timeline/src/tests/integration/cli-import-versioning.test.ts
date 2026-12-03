@@ -78,7 +78,7 @@ describe('the CLI importer', () => {
   it('records a first import as a version, and a rollback keeps it', async () => {
     const graphId = await newGraph();
     const before = await versionCount(graphId);
-    await run(document([arc('G', 0, 1700, 1950), arc('P', 1, 1800, 1900, 'G')], [event('e1', 'In P', 'P'), event('e2', 'Then')], [{ cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.5 }]), graphId, 'skip');
+    await run(document([arc('G', 0, 1700, 1950), arc('P', 1, 1800, 1900, 'G')], [event('e1', 'In P', 'P'), event('e2', 'Then')], [{ cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'test' }]), graphId, 'skip');
 
     expect(await versionCount(graphId)).toBe(before + 1);
     const head = await container.graphRepository.checkout(graphId);

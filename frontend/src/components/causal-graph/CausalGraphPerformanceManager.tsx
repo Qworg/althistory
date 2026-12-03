@@ -13,6 +13,11 @@ export interface PerformanceMetrics {
   isOptimized: boolean
 }
 
+/** The names of the timing marks this manager records, and so clears. */
+const LAYOUT_START_MARK = 'causal-graph-layout-start'
+const LAYOUT_END_MARK = 'causal-graph-layout-end'
+const LAYOUT_MEASURE = 'causal-graph-layout'
+
 export interface CausalGraphPerformanceManagerProps {
   cytoscapeInstance: Core | null
   events: Event[]
@@ -23,6 +28,11 @@ export interface CausalGraphPerformanceManagerProps {
   maxEdges?: number
   levelOfDetailThreshold?: number
   className?: string
+  /**
+   * Whether the panel can be seen. It measures only then: its frame loop ran
+   * every frame, and re-rendered the panel each second, inside a closed popover.
+   */
+  isVisible?: boolean
 }
 
 export function CausalGraphPerformanceManager({
@@ -34,7 +44,8 @@ export function CausalGraphPerformanceManager({
   maxNodes = 1000,
   maxEdges = 2000,
   levelOfDetailThreshold = 500,
-  className = ''
+  className = '',
+  isVisible = true
 }: CausalGraphPerformanceManagerProps) {
   const [metrics, setMetrics] = useState<PerformanceMetrics>({
     nodeCount: 0,
@@ -52,8 +63,6 @@ export function CausalGraphPerformanceManager({
   const panelId = useId()
   const [optimizationLevel, setOptimizationLevel] = useState<'none' | 'basic' | 'aggressive'>('none')
   
-  const performanceObserver = useRef<PerformanceObserver | null>(null)
-  const fpsCounter = useRef<{ frames: number; lastTime: number }>({ frames: 0, lastTime: 0 })
   const renderTimeRef = useRef<number>(0)
   const layoutTimeRef = useRef<number>(0)
 
@@ -76,86 +85,84 @@ export function CausalGraphPerformanceManager({
       renderTime: renderTimeRef.current,
       layoutTime: layoutTimeRef.current,
       memoryUsage: estimatedMemoryUsage,
-      fps: fpsCounter.current.frames,
+      fps: 0,
       isOptimized
     }
   }, [events.length, causalRelationships.length, optimizationLevel])
 
-  // Start performance monitoring
-  const startMonitoring = useCallback(() => {
-    if (!cytoscapeInstance || isMonitoring) return
+  // The latest metrics and callback, for the monitoring loop below.
+  const calculateMetricsRef = useRef(calculateMetrics)
+  calculateMetricsRef.current = calculateMetrics
+  const onPerformanceUpdateRef = useRef(onPerformanceUpdate)
+  onPerformanceUpdateRef.current = onPerformanceUpdate
 
-    setIsMonitoring(true)
+  // Monitoring starts with the graph (and the Start/Stop button switches it).
+  useEffect(() => {
+    if (cytoscapeInstance && enableOptimizations) setIsMonitoring(true)
+  }, [cytoscapeInstance, enableOptimizations])
 
-    // Monitor render performance
-    if ('PerformanceObserver' in window) {
-      performanceObserver.current = new PerformanceObserver((list) => {
-        const entries = list.getEntries()
-        entries.forEach((entry) => {
-          if (entry.name.includes('cytoscape')) {
-            renderTimeRef.current = entry.duration
-          }
+  // While monitoring: count frames for the FPS, and time layouts. The frame
+  // loop used to read `isMonitoring` from the render that started it -- still
+  // false -- so it stopped after one frame and never reported a rate; and its
+  // layout listeners were never taken off. Both now end with the monitoring.
+  useEffect(() => {
+    if (!cytoscapeInstance || !isMonitoring || !isVisible) return
+
+    let frame: number | null = null
+    if (typeof requestAnimationFrame === 'function') {
+      // The sample window starts now: measured from 0, the first frame of a
+      // page that has been open a while read as ~1 FPS.
+      let sample = { frames: 0, start: performance.now() }
+      const measureFPS = (now: number) => {
+        sample.frames++
+        if (now - sample.start >= 1000) {
+          const fps = Math.round((sample.frames * 1000) / (now - sample.start))
+          sample = { frames: 0, start: now }
+          const newMetrics = { ...calculateMetricsRef.current(), fps }
+          setMetrics(newMetrics)
+          onPerformanceUpdateRef.current?.(newMetrics)
+        }
+        frame = requestAnimationFrame(measureFPS)
+      }
+      frame = requestAnimationFrame(measureFPS)
+    }
+
+    let observer: PerformanceObserver | null = null
+    if (typeof PerformanceObserver !== 'undefined') {
+      observer = new PerformanceObserver((list) => {
+        list.getEntries().forEach((entry) => {
+          if (entry.name.includes('cytoscape')) renderTimeRef.current = entry.duration
         })
       })
-      
       try {
-        performanceObserver.current.observe({ entryTypes: ['measure'] })
+        observer.observe({ entryTypes: ['measure'] })
       } catch (error) {
         console.warn('Performance monitoring not supported:', error)
       }
     }
 
-    // FPS monitoring. The sample window starts now: measured from 0, the
-    // first frame of a page that has been open a while read as ~1 FPS.
-    fpsCounter.current = { frames: 0, lastTime: performance.now() }
-    const measureFPS = () => {
-      const now = performance.now()
-      fpsCounter.current.frames++
-      
-      if (now - fpsCounter.current.lastTime >= 1000) {
-        const fps = Math.round((fpsCounter.current.frames * 1000) / (now - fpsCounter.current.lastTime))
-        fpsCounter.current = { frames: 0, lastTime: now }
-        
-        // Update metrics
-        const newMetrics = calculateMetrics()
-        newMetrics.fps = fps
-        setMetrics(newMetrics)
-        onPerformanceUpdate?.(newMetrics)
-      }
-      
-      if (isMonitoring) {
-        requestAnimationFrame(measureFPS)
-      }
+    const onLayoutStart = () => {
+      performance.mark(LAYOUT_START_MARK)
     }
-    
-    requestAnimationFrame(measureFPS)
-
-    // Monitor layout performance
-    cytoscapeInstance.on('layoutstart', () => {
-      performance.mark('layout-start')
-    })
-    
-    cytoscapeInstance.on('layoutstop', () => {
-      performance.mark('layout-end')
-      performance.measure('layout-duration', 'layout-start', 'layout-end')
-      
-      const layoutMeasure = performance.getEntriesByName('layout-duration')[0]
-      if (layoutMeasure) {
-        layoutTimeRef.current = layoutMeasure.duration
-      }
-    })
-
-  }, [cytoscapeInstance, isMonitoring, calculateMetrics, onPerformanceUpdate])
-
-  // Stop performance monitoring
-  const stopMonitoring = useCallback(() => {
-    setIsMonitoring(false)
-    
-    if (performanceObserver.current) {
-      performanceObserver.current.disconnect()
-      performanceObserver.current = null
+    const onLayoutStop = () => {
+      // A layout that stopped without a start this manager saw has no time
+      if (performance.getEntriesByName(LAYOUT_START_MARK).length === 0) return
+      performance.mark(LAYOUT_END_MARK)
+      const measure = performance.measure(LAYOUT_MEASURE, LAYOUT_START_MARK, LAYOUT_END_MARK)
+      if (measure) layoutTimeRef.current = measure.duration
+      performance.clearMarks(LAYOUT_START_MARK)
+      performance.clearMarks(LAYOUT_END_MARK)
     }
-  }, [])
+    cytoscapeInstance.on('layoutstart', onLayoutStart)
+    cytoscapeInstance.on('layoutstop', onLayoutStop)
+
+    return () => {
+      if (frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+      observer?.disconnect()
+      cytoscapeInstance.off('layoutstart', onLayoutStart)
+      cytoscapeInstance.off('layoutstop', onLayoutStop)
+    }
+  }, [cytoscapeInstance, isMonitoring, isVisible])
 
   // The graph's own stylesheet, captured before this manager first reduces
   // detail. Reduced-detail rules are layered on top of it, and full detail
@@ -316,10 +323,12 @@ export function CausalGraphPerformanceManager({
    * unmount -- and on the Cleanup button, which is not a data action.
    */
   const cleanupMemory = useCallback(() => {
-    // Clear the performance marks this manager records.
-    if ('performance' in window && performance.clearMarks) {
-      performance.clearMarks()
-      performance.clearMeasures()
+    // Clear the performance marks this manager records -- by name: with no
+    // name these clear every mark on the page, other code's too.
+    if (typeof performance !== 'undefined' && performance.clearMarks) {
+      performance.clearMarks(LAYOUT_START_MARK)
+      performance.clearMarks(LAYOUT_END_MARK)
+      performance.clearMeasures(LAYOUT_MEASURE)
     }
   }, [])
 
@@ -335,7 +344,6 @@ export function CausalGraphPerformanceManager({
   // Initialize monitoring when cytoscape instance is available
   useEffect(() => {
     if (cytoscapeInstance && enableOptimizations) {
-      startMonitoring()
       autoOptimizeRef.current()
 
       // Wrapper that calls current ref value
@@ -354,12 +362,10 @@ export function CausalGraphPerformanceManager({
       cytoscapeInstance.on(GRAPH_STYLESHEET_REPLACED_EVENT, stylesheetReplacedHandler)
 
       return () => {
-        stopMonitoring()
         cytoscapeInstance.off('zoom', zoomHandler)
         cytoscapeInstance.off(GRAPH_STYLESHEET_REPLACED_EVENT, stylesheetReplacedHandler)
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cytoscapeInstance, enableOptimizations]) // Removed callback deps - using refs instead
 
   // Auto-optimize when data size changes (not when callback recreates)
@@ -370,10 +376,9 @@ export function CausalGraphPerformanceManager({
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      stopMonitoring()
       cleanupMemory()
     }
-  }, [stopMonitoring, cleanupMemory])
+  }, [cleanupMemory])
 
   // Performance status indicator. Until a frame rate has been measured there
   // is no status to report (0 FPS used to read as "poor").

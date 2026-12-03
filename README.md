@@ -38,7 +38,7 @@ is generated from the running app; see [Screenshots and video](#screenshots-and-
 
 ## Prerequisites & Installation
 
-- **Node.js** >= 20 (Node 22/24 recommended) and `npm`
+- **Node.js** >= 24 (what CI and the Docker images run) and `npm`
 
 Install workspace dependencies from the repository root, then the date and
 calendar package's test tools (it is not a workspace; the apps compile it
@@ -60,21 +60,50 @@ Then open http://localhost:5173. On first run the script writes
 key generated for this install; the frontend sends it with every request.
 
 Local mode needs no API key for the entity routes by default, so the backend
-listens on `127.0.0.1` only. Run `--tailscale` to listen on `0.0.0.0` and print
-your Tailscale URLs:
+listens on `127.0.0.1` only. To use the app from your other devices on a
+tailnet:
 
 ```bash
 ./start-local.sh --tailscale
 ```
 
-Every device on the tailnet can then read and change your timelines. Add
-`API_AUTH_REQUIRED=true` to `timeline/.env.local` if that is not what you want.
+This serves the UI on this machine's Tailscale IP and nowhere else (the script
+refuses to start if Tailscale has no address, rather than falling back to
+`0.0.0.0`); the backend stays on `127.0.0.1` and the tailnet reaches the API
+through the UI's `/api` proxy. In this mode the admin key is **not** put in the
+UI's JavaScript, the entity routes require a key (`API_AUTH_REQUIRED=true`
+unless you set it otherwise in the environment) and `LOCAL_DEV_AUTH_BYPASS` is
+forced off: each browser asks for a key once. The dev server serves only the
+app's own files (never `timeline/data` or the `.env` files), and the API sees
+each device's own address, so one device's failed keys do not lock out the
+others. Paste the admin key on your own devices; for anyone else, create a
+narrower key with it ([`docs/api-integration.md`](docs/api-integration.md)),
+since the admin key also manages keys.
 
-Or run the two packages by hand:
+This is still Vite's **development** server, so use it on a tailnet whose
+devices you trust. It compiles and serves source on request and keeps a
+WebSocket open for hot reload; it has had file-read advisories of its own
+(this repository pins a Vite release with every known one fixed, so keep it
+current with `npm audit`). Its "open in editor" link answers only loopback
+clients, and in this mode Vite listens only on the Tailscale address, so every
+browser (yours on this machine included) arrives from a non-loopback address:
+the link works for no one. To share the app beyond your own
+devices, deploy the built bundle behind Caddy instead
+([`docs/production-deployment.md`](docs/production-deployment.md); its
+Tailscale overlay serves it on the tailnet with HTTPS).
+
+Or run the two packages by hand. The graph routes need a key in every mode, so
+give the backend an admin key and the frontend the same one:
 
 ```bash
-cd timeline && echo "LOCAL_EXECUTION_ENABLED=true" > .env.local && npm run dev   # port 3000
-cd frontend && npm run dev                                                      # port 5173
+# One admin key for both halves: the backend registers it, the frontend sends it.
+KEY=ak_$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+printf 'LOCAL_EXECUTION_ENABLED=true\nADMIN_API_KEY=%s\n' "$KEY" > timeline/.env.local
+printf 'VITE_API_KEY=%s\nVITE_API_BASE_URL=/api\n' "$KEY" > frontend/.env.local
+chmod 600 timeline/.env.local frontend/.env.local
+
+cd timeline && npm run dev    # port 3000
+cd frontend && npm run dev    # port 5173, in a second terminal
 ```
 
 Local mode stores graphs, versions and jobs as JSON under `LOCAL_DATA_DIR`
@@ -223,7 +252,7 @@ Frequently used variables; the full set with defaults and validation lives in
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `LOCAL_EXECUTION_ENABLED` | `false` | Use the local JSON store instead of Neo4j/Redis |
-| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` (set by `--tailscale`) also selects `0.0.0.0` |
+| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` no longer changes it; `start-local.sh --tailscale` keeps the API on `127.0.0.1` and serves only the UI on the Tailscale IP |
 | `API_AUTH_REQUIRED` | `true`; `false` in local mode | Whether the entity routes (`/api/events`, `/api/arcs`, …) need an API key |
 | `ADMIN_API_KEY` | generated | Admin key, registered on any start where the key store does not already hold it. The API refuses to start on a `CHANGE_ME…` placeholder, as it does for `NEO4J_PASSWORD` and `REDIS_PASSWORD` |
 | `TRUST_PROXY` | `false` | Express `trust proxy` (`1` = one reverse-proxy hop). Set only when every request comes through that proxy; the compose stack sets `1` |

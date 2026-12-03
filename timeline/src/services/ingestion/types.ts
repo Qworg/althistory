@@ -83,6 +83,16 @@ export interface ExtractionResult {
   /** The skipped sentences, up to 20, so a reviewer can see and date them. */
   skippedSentenceTexts?: string[];
   /**
+   * Why the language model's answer was not used, or not all of it: the
+   * provider refused the request (a retired model, a bad key, a rate limit
+   * past the retries), the answer was cut off at the token limit, or the
+   * model declined. Set when a configured model failed and the extraction fell
+   * back to patterns (or kept the model's events without its links), so the
+   * CLI, the API and the review can say the model was not used, and why.
+   * Absent when the model answered, or when no model was configured.
+   */
+  llmError?: string;
+  /**
    * Wikidata: rows the query returned that became no event, counted by why
    * (no date, an unreadable one, one beyond the timeline, one outside the
    * requested range, or a confidence below the minimum). Absent when every row was kept.

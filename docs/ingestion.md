@@ -34,7 +34,22 @@ event, the higher-confidence copy wins and the model's relationships still
 name the surviving event.
 
 `--mode llm` **fails** when no model answered, rather than presenting
-pattern output as the model's.
+pattern output as the model's: with no provider configured, with the
+provider's own reason when the request failed (a retired or unknown model, a
+refused key, a rate limit that outlasted the retries, an answer cut off at the
+token limit, a refusal), and when the model found no events.
+
+`hybrid` (and `useLLM` over the API) keeps the pattern reading when the model's
+request fails, and says so: the result carries `llmError`, the reason the
+model was not used. A failure to suggest links keeps the model's events and
+sets `llmError` too. `llmError` is absent when the model answered, and when no
+model is configured at all; `--provider` naming a provider whose key is not set
+is reported in it, for `ingest text` and `ingest url` alike (a generation says
+the same in its result's `modelError`). The reason names the provider, the
+model and the status, and a refusal its category when the API gives one; a
+refused key is reported only as refused, and the provider's own text, which
+can quote part of the key, goes to the server's log rather than to the
+result.
 
 ### Prose about an invented world
 
@@ -72,7 +87,11 @@ The provider is inferred from the environment, or named with `--provider`:
 
 If the selected provider has no key, no client is built and extraction stays
 pattern-based. `--model` and `--temperature` are passed through to the
-provider; the defaults are the provider's own.
+provider. The default models are `claude-haiku-5-5` (Anthropic) and
+`gpt-4o-mini` (OpenAI). No temperature is sent to Anthropic unless
+`--temperature` is given: Claude Haiku 5.5 accepts only its default, and
+refuses a request that sets another. A 429 or a 529 is retried by the
+provider's SDK (twice, with backoff) before the request counts as failed.
 
 ### Cost
 
@@ -82,6 +101,20 @@ between them. Link-following does not add model calls — the Wikipedia
 extractor runs without a model client. `pattern` costs nothing.
 
 `--dry-run` still calls the model: it skips *writing*, not reading.
+
+Each call may write up to 32,000 output tokens on Anthropic (the request
+streams, and Claude Haiku 5.5 thinks before it answers, which counts toward
+that), enough for an extraction of well over a hundred events. On OpenAI a
+known model is asked for its own output limit (`gpt-4o-mini` and `gpt-4o`
+16,384, `gpt-4.1` 32,768, `gpt-4-turbo` and `gpt-3.5-turbo` 4,096, dated
+variants such as `gpt-4o-mini-2024-07-18` included); for a model named with
+`--model` that the client does not know, no limit is sent, and OpenAI applies
+the model's own maximum. The reasoning models (`o1`, `o3`, `o4`, `gpt-5` and
+their variants) are sent neither `max_tokens`, which they refuse, nor a
+temperature unless `--temperature` is given; their reasoning counts toward
+their output limit.
+An answer that reaches the limit is reported as cut off (`stopped at
+max_tokens`), not as unreadable JSON: give the text in smaller parts.
 
 ## The CLI
 

@@ -8,7 +8,7 @@
  * rule that the manager releases only its own allocations.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { Core } from 'cytoscape'
@@ -222,4 +222,98 @@ describe('CausalGraphPerformanceManager', () => {
     // No frame rate has been measured yet: it is not reported as "poor".
     expect(heading).not.toHaveTextContent(/poor/i)
   })
+
+  describe('monitoring', () => {
+    let frames: FrameRequestCallback[]
+    beforeEach(() => {
+      frames = []
+      let id = 0
+      vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => { frames.push(cb); return ++id }))
+      vi.stubGlobal('cancelAnimationFrame', vi.fn())
+      vi.spyOn(performance, 'now').mockReturnValue(0)
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    })
+    const runFramesUntil = (end: number) => {
+      for (let t = 16; t <= end; t += 16) {
+        const pending = frames
+        frames = []
+        act(() => pending.forEach(cb => cb(t)))
+      }
+    }
+
+    it('measures the frame rate (the loop used to stop after its first frame)', () => {
+      const { core } = makeCore()
+      const onPerformanceUpdate = vi.fn()
+      render(
+        <CausalGraphPerformanceManager
+          cytoscapeInstance={core}
+          events={[makeEvent('e1')]}
+          causalRelationships={[]}
+          onPerformanceUpdate={onPerformanceUpdate}
+        />
+      )
+
+      runFramesUntil(1100)
+
+      expect(onPerformanceUpdate).toHaveBeenCalled()
+      const fps = onPerformanceUpdate.mock.calls[0]![0].fps
+      expect(fps).toBeGreaterThan(55)
+      expect(fps).toBeLessThan(70)
+      expect(screen.getByRole('heading', { level: 3, name: /performance/i })).toHaveTextContent(/good/i)
+    })
+
+    it('measures nothing while it cannot be seen (its popover closed)', () => {
+      const { core } = makeCore()
+      const onPerformanceUpdate = vi.fn()
+      const props = { cytoscapeInstance: core, events: [makeEvent('e1')], causalRelationships: [], onPerformanceUpdate }
+      const { rerender } = render(<CausalGraphPerformanceManager {...props} isVisible={false} />)
+
+      expect(requestAnimationFrame).not.toHaveBeenCalled()
+      runFramesUntil(1100)
+      expect(onPerformanceUpdate).not.toHaveBeenCalled()
+
+      // Opened: it measures; closed again: the loop stops.
+      rerender(<CausalGraphPerformanceManager {...props} isVisible />)
+      expect(requestAnimationFrame).toHaveBeenCalled()
+      rerender(<CausalGraphPerformanceManager {...props} isVisible={false} />)
+      expect(cancelAnimationFrame).toHaveBeenCalled()
+    })
+
+    it('takes off the layout listeners it adds and stops the frame loop when it unmounts', () => {
+      const { core } = makeCore()
+      const { unmount } = render(
+        <CausalGraphPerformanceManager cytoscapeInstance={core} events={[makeEvent('e1')]} causalRelationships={[]} />
+      )
+      const calls = vi.mocked(core.on).mock.calls as unknown as Array<[string, () => void]>
+      const on = calls.filter(([name]) => name === 'layoutstart' || name === 'layoutstop')
+      expect(on.length).toBeGreaterThan(0)
+
+      unmount()
+
+      for (const [name, handler] of on) {
+        expect(core.off).toHaveBeenCalledWith(name, handler)
+      }
+      expect(cancelAnimationFrame).toHaveBeenCalled()
+    })
+
+    it('stops and starts again from its button', async () => {
+      const user = userEvent.setup()
+      const { core } = makeCore()
+      render(
+        <CausalGraphPerformanceManager cytoscapeInstance={core} events={[makeEvent('e1')]} causalRelationships={[]} />
+      )
+      await act(async () => {
+        await user.click(screen.getByRole('button', { name: /performance/i }))
+      })
+      await act(async () => {
+        await user.click(screen.getByRole('button', { name: 'Stop monitoring' }))
+      })
+      expect(cancelAnimationFrame).toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Start monitoring' })).toBeInTheDocument()
+    })
+  })
 })
+
