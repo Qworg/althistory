@@ -9,12 +9,14 @@
  * reads back where it is typed (`readDateBound`): ASCII digits, `BCE` after a
  * year before 1 CE and nothing after one from 1 CE on, a month or day in the
  * bound syntax ("250000000 BCE", "300000", "44-03-01 BCE"). A time of day
- * after a day's first moment is its UTC hours and minutes ("14:30").
+ * after a day's first moment is its UTC hours and minutes ("14:30"), with the
+ * seconds on an axis ticked in seconds ("14:30:05") and the milliseconds on
+ * one ticked finer ("14:30:05.250").
  */
 
 import { formatBoundAt } from '../bounds'
 import { type AxisTime, civilOfAxisTime, instantOfAxisTime } from '../time'
-import { type TickLabeller, type WorldTick, worldTicks } from './axis'
+import { type TickLabeller, type TickUnit, type WorldTick, worldTicks } from './axis'
 import type { WorldCalendarSet } from './definition'
 import { calendarIn } from './engine'
 import { gregorianDefinition } from './legacy'
@@ -28,11 +30,17 @@ const GREGORIAN_AXIS: WorldCalendarSet = {
 
 const pad2 = (value: number) => String(value).padStart(2, '0')
 
-/** The UTC hours and minutes of a moment ("14:30"). */
-function timeOf(position: AxisTime): string {
-  const { hour, minute } = civilOfAxisTime(position)
-  return `${pad2(hour)}:${pad2(minute)}`
+/** The UTC time of a moment to a tick unit: "14:30", "14:30:05" for seconds, "14:30:05.250" for milliseconds. */
+function timeOf(position: AxisTime, unit: TickUnit): string {
+  const { hour, minute, second, millisecond } = civilOfAxisTime(position)
+  const time = `${pad2(hour)}:${pad2(minute)}`
+  if (unit === 'second') return `${time}:${pad2(second)}`
+  if (unit === 'millisecond') return `${time}:${pad2(second)}.${String(millisecond).padStart(3, '0')}`
+  return time
 }
+
+/** Whether a moment is the first of its UTC day. */
+const dayStart = (position: AxisTime) => timeOf(position, 'millisecond') === '00:00:00.000'
 
 /** Tick labels in the typed syntax, at the unit's precision. */
 const typedLabels: TickLabeller = (unit, ticks) => {
@@ -42,12 +50,10 @@ const typedLabels: TickLabeller = (unit, ticks) => {
     labels = dates.map((date) => formatBoundAt(date, unit))
   } else {
     // As a d3 axis reads: a day's first moment by its date, the rest by their time.
-    // (Ticks fall on whole minutes, so a day's start is 00:00.)
-    const dayStart = (position: AxisTime) => timeOf(position) === '00:00'
     // The day of the rest is the axis's to name, beside them (the app draws it as a caption).
-    labels = ticks.map((position, index) => (dayStart(position) ? formatBoundAt(dates[index]!, 'day') : timeOf(position)))
+    labels = ticks.map((position, index) => (dayStart(position) ? formatBoundAt(dates[index]!, 'day') : timeOf(position, unit)))
   }
-  if (!labelsDistinctPerDay(labels)) labels = ticks.map((position, index) => `${formatBoundAt(dates[index]!, 'day')} ${timeOf(position)}`)
+  if (!labelsDistinctPerDay(labels)) labels = ticks.map((position, index) => `${formatBoundAt(dates[index]!, 'day')} ${timeOf(position, unit)}`)
   return labels
 }
 

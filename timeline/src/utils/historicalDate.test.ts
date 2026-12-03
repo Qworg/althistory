@@ -69,10 +69,12 @@ describe('formatTypedDate', () => {
     expect(formatTypedDate(at('-000043-03-15T00:00:00.000Z'))).toBe('44-03-15 BCE');
     expect(formatTypedDate(at('1843-11-20T14:30:00.000Z'))).toBe('1843-11-20 14:30');
     expect(formatTypedDate(at('1843-11-20T23:59:59.999Z'), 'day', 'end')).toBe('1843-11-20');
+    // Seconds and milliseconds are written when there are any, so the text names the instant itself.
+    expect(formatTypedDate(at('1843-11-20T14:30:15.000Z'))).toBe('1843-11-20 14:30:15');
+    expect(formatTypedDate(at('1843-11-20T14:30:15.250Z'))).toBe('1843-11-20 14:30:15.250');
   });
 
   it('adds the instant when the text cannot name it exactly', () => {
-    expect(formatTypedDate(at('1843-11-20T14:30:15.000Z'))).toBe('1843-11-20 14:30 (1843-11-20T14:30:15.000Z)');
     // A year-precision event that is not at its year's start (a hand-edited store).
     expect(formatTypedDate(at('1871-06-01T00:00:00.000Z'), 'year')).toBe('1871 (1871-06-01T00:00:00.000Z)');
   });

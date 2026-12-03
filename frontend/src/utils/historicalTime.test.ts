@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { formatEventDate, formatHistoricalDate, formatHistoricalRange, formatHistoricalTimestamp } from './historicalTime'
+import { axisTimeOfCivil } from '@althistory/calendar'
+import { formatEventDate, formatHistoricalDate, formatHistoricalEnd, formatHistoricalRange, formatHistoricalTimestamp } from './historicalTime'
 
 describe('historical time formatting', () => {
   it('shows a stored date (UTC midnight) as the date alone', () => {
@@ -15,6 +16,12 @@ describe('historical time formatting', () => {
 
   it('shows a time of day, in UTC, only when the timestamp has one', () => {
     expect(formatHistoricalTimestamp('1916-07-01T07:30:00.000Z', 'en-US')).toBe('Jul 1, 1916, 07:30 UTC')
+  })
+
+  it("shows an end given as milliseconds beyond a Date's range, not as an invalid date (#118)", () => {
+    // The last moment of 31 March 280,000 CE: past what new Date(ms) holds, within a double's whole numbers.
+    expect(formatHistoricalEnd(Number(axisTimeOfCivil(280_000, 4, 1) - 1n), 'en-US', null)).toBe('Mar 31, 280000')
+    expect(formatHistoricalEnd(Date.UTC(1871, 2, 31, 23, 59, 59, 999), 'en-US', null)).toBe('Mar 31, 1871')
   })
 
   it('formats ranges', () => {
