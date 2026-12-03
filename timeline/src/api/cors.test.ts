@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { corsOrigins, createCorsMiddleware, CORS_ALLOWED_HEADERS, DEVELOPMENT_CORS_ORIGINS } from './cors';
+import { corsOrigins, createCorsMiddleware, isUntrustedBrowserRequest, CORS_ALLOWED_HEADERS, DEVELOPMENT_CORS_ORIGINS } from './cors';
 
 function appWith(corsOrigin: string | undefined, nodeEnv: string): express.Express {
   const app = express();
@@ -115,5 +115,48 @@ describe('CORS', () => {
     const response = await request(app).get('/api/events').set('Origin', 'https://any.example').expect(200);
     expect(response.headers['access-control-allow-origin']).toBe('*');
     expect(response.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  describe('which browser requests are untrusted (#70)', () => {
+    const req = (method: string, headers: Record<string, string>) => ({
+      method,
+      get: (name: string) => Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1],
+    });
+    const untrusted = (method: string, headers: Record<string, string>, corsOrigin?: string, nodeEnv = 'production') =>
+      isUntrustedBrowserRequest(req(method, headers), corsOrigin, nodeEnv);
+
+    it('trusts a client that is not a browser page (no Origin, no Fetch Metadata)', () => {
+      expect(untrusted('POST', { Host: 'localhost:3000' })).toBe(false);
+    });
+
+    it('decides by Sec-Fetch-Site when the browser sends it: only same-origin and none pass', () => {
+      expect(untrusted('POST', { 'Sec-Fetch-Site': 'same-origin' })).toBe(false);
+      expect(untrusted('GET', { 'Sec-Fetch-Site': 'none' })).toBe(false);
+      expect(untrusted('POST', { 'Sec-Fetch-Site': 'same-site', Origin: 'http://localhost:5174' })).toBe(true);
+      expect(untrusted('GET', { 'Sec-Fetch-Site': 'cross-site' })).toBe(true);
+    });
+
+    it('trusts an origin CORS_ORIGIN allows, and the Vite dev server in development', () => {
+      expect(untrusted('POST', { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://agent.example' }, 'https://agent.example')).toBe(false);
+      expect(untrusted('POST', { 'Sec-Fetch-Site': 'same-site', Origin: 'http://localhost:5173' }, undefined, 'development')).toBe(false);
+      expect(untrusted('POST', { 'Sec-Fetch-Site': 'same-site', Origin: 'http://localhost:5173' }, undefined, 'production')).toBe(true);
+    });
+
+    it('without Fetch Metadata, refuses a write whose Origin is not the request\'s own host', () => {
+      expect(untrusted('POST', { Origin: 'http://evil.example', Host: '192.168.1.5:3000' })).toBe(true);
+      expect(untrusted('POST', { Origin: 'null', Host: '192.168.1.5:3000' })).toBe(true);
+      expect(untrusted('POST', { Origin: 'http://192.168.1.5:3000', Host: '192.168.1.5:3000' })).toBe(false);
+      // A read is left to CORS: the page cannot see the answer.
+      expect(untrusted('GET', { Origin: 'http://evil.example', Host: '192.168.1.5:3000' })).toBe(false);
+    });
+
+    it('treats the Vite dev proxy as same-origin: it rewrites Host and forwards the browser\'s as X-Forwarded-Host', () => {
+      // What start-local --tailscale looks like at the API: the page is on the
+      // tailnet address, the proxy calls localhost:3000.
+      expect(
+        untrusted('POST', { Origin: 'http://100.64.0.1:5173', Host: 'localhost:3000', 'X-Forwarded-Host': '100.64.0.1:5173' })
+      ).toBe(false);
+      expect(untrusted('POST', { Origin: 'http://100.64.0.1:5173', Host: 'localhost:3000' })).toBe(true);
+    });
   });
 });

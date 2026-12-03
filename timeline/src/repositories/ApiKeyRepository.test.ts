@@ -13,6 +13,7 @@ import {
   LAST_USED_WRITE_INTERVAL_MS,
   VERIFIED_KEY_TTL_MS,
 } from './ApiKeyRepository';
+import { DEFAULT_RATE_LIMITS } from '../models/ApiKey';
 
 // bcrypt's exports cannot be spied on directly; a pass-through mock can be counted.
 vi.mock('bcrypt', async (importOriginal) => {
@@ -432,27 +433,90 @@ describe('ApiKeyRepository', () => {
       expect((await repository.findAll()).filter((key) => key.name === 'Bad')).toEqual([]);
     });
 
-    it('keeps a stored record it can no longer load, rather than deleting it on the next write', async () => {
-      await repository.create({ name: 'Loadable', permissions: ['read:events'] });
+    /** Write `records` (built on a real stored key) as keys.json and load it afresh. */
+    async function reload(records: Array<Record<string, unknown>>): Promise<ApiKeyRepository> {
       const keysFile = path.join(testDir, 'keys', 'keys.json');
-      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
-      const malformed = {
-        ...stored[0],
-        id: 'key_malformed',
-        keyPrefix: 'ak_malform',
-        name: 'Malformed',
-        rateLimit: { requestsPerMinute: 0 },
-      };
-      await fs.promises.writeFile(keysFile, JSON.stringify([...stored, malformed]));
-
+      await fs.promises.writeFile(keysFile, JSON.stringify(records));
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const reloaded = new ApiKeyRepository(config);
       await reloaded.initialize();
-      expect(await reloaded.findById('key_malformed')).toBeNull();
+      return reloaded;
+    }
+
+    async function storedBase(): Promise<Record<string, unknown>> {
+      await repository.create({ name: 'Template', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      return stored.find((key) => key.name === 'Template')!;
+    }
+
+    it('reads the records earlier versions stored, the way those versions read them or more strictly', async () => {
+      const base = await storedBase();
+      const record = (id: string, prefix: string, fields: Record<string, unknown>) => ({ ...base, id, name: id, keyPrefix: prefix, ...fields });
+      const reloaded = await reload([
+        record('stringGraph', 'ak_AAAAAAA1', { allowedGraphs: 'g1' }),
+        record('nullGraphs', 'ak_AAAAAAA2', { allowedGraphs: null }),
+        record('emptyGraphs', 'ak_AAAAAAA3', { allowedGraphs: '' }),
+        record('zeroStreams', 'ak_AAAAAAA4', { rateLimit: { ...DEFAULT_RATE_LIMITS, concurrentStreams: 0 } }),
+        record('nullLimit', 'ak_AAAAAAA5', { rateLimit: { ...DEFAULT_RATE_LIMITS, requestsPerDay: null, requestsPerMinute: 'lots' } }),
+        record('stringPermission', 'ak_AAAAAAA6', { permissions: 'read:events' }),
+      ]);
+
+      const byId = async (id: string) => (await reloaded.findById(id))!;
+      expect((await byId('stringGraph')).allowedGraphs).toEqual(['g1']);
+      expect((await byId('stringGraph')).canAccessGraph('g17')).toBe(false);
+      expect((await byId('nullGraphs')).allowedGraphs).toBe('*');
+      expect((await byId('emptyGraphs')).allowedGraphs).toBe('*');
+      expect((await byId('zeroStreams')).rateLimit.concurrentStreams).toBe(1);
+      expect((await byId('nullLimit')).rateLimit.requestsPerDay).toBe(DEFAULT_RATE_LIMITS.requestsPerDay);
+      expect((await byId('nullLimit')).rateLimit.requestsPerMinute).toBe(DEFAULT_RATE_LIMITS.requestsPerMinute);
+      expect((await byId('stringPermission')).permissions).toEqual(['read:events']);
+      for (const id of ['stringGraph', 'nullGraphs', 'zeroStreams', 'nullLimit', 'stringPermission']) {
+        expect((await byId(id)).loadError).toBeUndefined();
+      }
+      vi.restoreAllMocks();
+    });
+
+    it('lists a record it still cannot read as a key, usable by nobody, and lets it be repaired or deleted', async () => {
+      const base = await storedBase();
+      const reloaded = await reload([
+        { ...base, id: 'key_empty_graphs', name: 'Empty graphs', keyPrefix: 'ak_BBBBBBB1', allowedGraphs: [] },
+        { ...base, id: 'key_no_permissions', name: 'No permissions', keyPrefix: 'ak_BBBBBBB2', permissions: ['bogus'] },
+      ]);
+
+      // (Neither counts as an admin key, so the store also made itself one.)
+      const listed = (await reloaded.findAll()).map((key) => key.id);
+      expect(listed).toEqual(expect.arrayContaining(['key_empty_graphs', 'key_no_permissions']));
+      const broken = (await reloaded.findById('key_empty_graphs'))!;
+      expect(broken.loadError).toMatch(/allowedGraphs/);
+      expect(broken.isValid()).toBe(false);
+      expect(broken.canAccessGraph('anything')).toBe(false);
+      expect((broken.toJSON() as { loadError?: string }).loadError).toBeDefined();
+
+      // Repaired by an update: usable again, as it was stored (active).
+      const repaired = await reloaded.updateById('key_empty_graphs', { allowedGraphs: ['g1'] });
+      expect(repaired?.loadError).toBeUndefined();
+      expect(repaired?.isValid()).toBe(true);
+      expect((repaired!.toStorage() as unknown as { loadError?: string }).loadError).toBeUndefined();
+
+      // Deleted: gone from the file too.
+      expect(await reloaded.delete('key_no_permissions')).toBe(true);
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<{ id: string; loadError?: string }>;
+      expect(after.map((key) => key.id)).not.toContain('key_no_permissions');
+      expect(after.every((key) => key.loadError === undefined)).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('keeps in the file a record that is not a key at all, rather than deleting it on the next write', async () => {
+      const base = await storedBase();
+      const reloaded = await reload([{ ...base, id: 'key_no_hash', name: 'No hash', keyHash: undefined, keyPrefix: 'ak_CCCCCCC1' }]);
+      expect(await reloaded.findById('key_no_hash')).toBeNull();
 
       await reloaded.create({ name: 'Written after', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
       const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<{ id: string }>;
-      expect(after.map((key) => key.id)).toContain('key_malformed');
+      expect(after.map((key) => key.id)).toContain('key_no_hash');
       vi.restoreAllMocks();
     });
 
@@ -489,6 +553,17 @@ describe('ApiKeyRepository', () => {
         expect((await repository.validateKey(response.key))?.id).toBe(response.id);
       }
 
+      expect(compare).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs bcrypt once for the same key checked by many requests at once', async () => {
+      const response = await repository.create({ name: 'Burst', permissions: ['read:events'] });
+      const compare = vi.mocked(bcrypt.compare);
+      compare.mockClear();
+
+      const results = await Promise.all(Array.from({ length: 25 }, () => repository.validateKey(response.key)));
+
+      expect(results.every((key) => key?.id === response.id)).toBe(true);
       expect(compare).toHaveBeenCalledTimes(1);
     });
 

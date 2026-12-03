@@ -1210,6 +1210,7 @@ describe('Graph routes (request-level)', () => {
         .set('X-API-Key', scoped.key)
         .expect(403);
       expect(refused.body.error.message).toMatch(/every client/);
+      expect(refused.body.error.code).toBe('ACTIVATION_NEEDS_ALL_GRAPHS');
       expect((await container.graphService.getActiveGraph())?.id).toBe(before?.id);
 
       // The same key may still write the graph itself.

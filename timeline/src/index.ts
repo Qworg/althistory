@@ -18,6 +18,7 @@ import {
   injectContainer,
   authenticate,
   asRequestHandler,
+  refuseUntrustedKeylessWrites,
 } from '@/api/middleware';
 import { createCorsMiddleware } from '@/api/cors';
 
@@ -265,6 +266,11 @@ class Application {
     // was known yet, so it never limited anything.) Failed key attempts are
     // throttled per client by `authenticate` itself.
     this.app.use(asRequestHandler(authenticate));
+
+    // A keyless write that may come from a page on an untrusted origin is
+    // refused, whatever the route: CORS hides answers, it does not stop a
+    // simple POST being sent (#70). See `api/cors.ts`.
+    this.app.use(refuseUntrustedKeylessWrites);
   }
 
   /**

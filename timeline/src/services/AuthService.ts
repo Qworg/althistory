@@ -2,6 +2,7 @@
  * Authentication service for API key validation and permission checking
  */
 
+import { isIPv6 } from 'net';
 import { ApiKeyRepository } from '../repositories/ApiKeyRepository';
 import {
   ApiKey,
@@ -18,6 +19,8 @@ export interface AuthServiceConfig {
   maxFailedAttempts?: number;
   /** The window those failed attempts are counted over. */
   failedAttemptWindowMs?: number;
+  /** How many key checks one client may have running at once; the rest wait. */
+  maxConcurrentChecks?: number;
 }
 
 export interface AuthResult {
@@ -47,9 +50,34 @@ export interface AuthenticateOptions {
 export const DEFAULT_MAX_FAILED_AUTH_ATTEMPTS = 20;
 export const DEFAULT_FAILED_AUTH_WINDOW_MS = 60 * 1000;
 
-/** Whether text could be an API key at all (`ak_` and at least the prefix). */
-function looksLikeApiKey(text: string): boolean {
-  return text.startsWith('ak_') && text.length >= 11;
+/**
+ * Key checks one client may have running at once. bcrypt holds one of libuv's
+ * ~4 threads for ~150 ms, so this bounds what one address can take of them,
+ * and bounds how many forged keys can be in bcrypt before the failures that
+ * finish trip the limit above. Further checks wait; none is refused for it.
+ */
+export const DEFAULT_MAX_CONCURRENT_AUTH_CHECKS = 2;
+
+/**
+ * The bucket a client address is counted in: an IPv4 address (IPv4-mapped
+ * IPv6 included) as itself, an IPv6 address by its /64, which one host or
+ * site usually holds whole and can rotate within.
+ */
+export function clientBucket(address: string): string {
+  const bare = address.split('%')[0].trim().toLowerCase();
+  if (!isIPv6(bare)) return bare;
+
+  const mapped = /^(?:0{0,4}:){0,4}:?(?:0{0,4}:)?ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare);
+  if (mapped) return mapped[1];
+
+  const [head, tail] = bare.split('::');
+  const groupsOf = (part: string | undefined): string[] =>
+    part ? part.split(':').flatMap((group) => (group.includes('.') ? ['0', '0'] : [group])) : [];
+  const front = groupsOf(head);
+  const back = groupsOf(tail);
+  const groups =
+    tail === undefined ? front : [...front, ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill('0'), ...back];
+  return `${groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16)).join(':')}::/64`;
 }
 
 /** The most clients whose failed attempts are remembered at once. */
@@ -82,6 +110,9 @@ export class AuthService {
   private readonly failedAttemptWindowMs: number;
   /** Failed key attempts by client; see {@link DEFAULT_MAX_FAILED_AUTH_ATTEMPTS}. */
   private readonly failures: Map<string, FailureWindow> = new Map();
+  private readonly maxConcurrentChecks: number;
+  /** Key checks running, and waiting to run, per client. */
+  private readonly checksInFlight: Map<string, { active: number; waiting: Array<() => void> }> = new Map();
 
   constructor(config: AuthServiceConfig) {
     this.apiKeyRepository = new ApiKeyRepository({
@@ -90,6 +121,7 @@ export class AuthService {
     });
     this.maxFailedAttempts = config.maxFailedAttempts ?? DEFAULT_MAX_FAILED_AUTH_ATTEMPTS;
     this.failedAttemptWindowMs = config.failedAttemptWindowMs ?? DEFAULT_FAILED_AUTH_WINDOW_MS;
+    this.maxConcurrentChecks = config.maxConcurrentChecks ?? DEFAULT_MAX_CONCURRENT_AUTH_CHECKS;
   }
 
   /**
@@ -116,36 +148,37 @@ export class AuthService {
       };
     }
 
-    // Only a key that will reach bcrypt is an attempt worth limiting: one
-    // recognised from memory costs nothing, and text that is not shaped like a
-    // key (an `Authorization: Basic ...` a proxy forwarded) is refused without
-    // any hashing.
-    const client =
-      options.client !== undefined &&
-      looksLikeApiKey(apiKey) &&
-      this.apiKeyRepository.findRecentlyVerified(apiKey) === null
-        ? options.client
-        : undefined;
+    const client = options.client === undefined ? undefined : clientBucket(options.client);
 
-    if (client !== undefined) {
-      const retryAfterSeconds = this.throttledFor(client);
-      if (retryAfterSeconds !== undefined) {
-        return {
-          authenticated: false,
-          error: 'Too many failed API key attempts',
-          retryAfterSeconds,
-        };
+    let validatedKey: ApiKey | null;
+    if (client === undefined || this.apiKeyRepository.findRecentlyVerified(apiKey) !== null) {
+      // No client to count against; or a key recognised from memory, which
+      // costs nothing to check and is never throttled, so a key in use keeps
+      // working from an address under attack.
+      validatedKey = await this.apiKeyRepository.validateKey(apiKey);
+    } else {
+      const throttled = this.throttledResult(client);
+      if (throttled) return throttled;
+
+      // At most a few checks run at once per client; the rest wait their turn
+      // rather than being refused, so a burst of good keys (the first requests
+      // after a restart) all succeed, while a burst of forged ones is cut off
+      // as soon as the failures that finish reach the limit.
+      await this.acquireCheck(client);
+      try {
+        // Another request may have verified this very key while this one
+        // waited; then it is recognised from memory and not throttled.
+        if (this.apiKeyRepository.findRecentlyVerified(apiKey) === null) {
+          const throttledAfterWaiting = this.throttledResult(client);
+          if (throttledAfterWaiting) return throttledAfterWaiting;
+        }
+        validatedKey = await this.apiKeyRepository.validateKey(apiKey);
+      } finally {
+        this.releaseCheck(client);
       }
-      // Counted as a failure BEFORE bcrypt runs, and taken back if the key
-      // turns out to be good: otherwise a burst of concurrent forged keys
-      // would all pass the check above before the first one was counted.
-      this.recordFailure(client);
-    }
-
-    const validatedKey = await this.apiKeyRepository.validateKey(apiKey);
-
-    if (validatedKey && client !== undefined) {
-      this.forgiveFailure(client);
+      // Only a key that actually failed is a failure: an unknown key costs
+      // nothing to refuse, but it is still an attempt at guessing one.
+      if (!validatedKey) this.recordFailure(client);
     }
 
     if (!validatedKey) {
@@ -195,12 +228,38 @@ export class AuthService {
     window.count += 1;
   }
 
-  /** Take back an attempt counted by {@link recordFailure} that succeeded. */
-  private forgiveFailure(client: string): void {
-    const window = this.failures.get(client);
-    if (!window) return;
-    window.count -= 1;
-    if (window.count <= 0) this.failures.delete(client);
+  /** The 429 answer for a client over its limit, or undefined when it is not. */
+  private throttledResult(client: string): AuthResult | undefined {
+    const retryAfterSeconds = this.throttledFor(client);
+    if (retryAfterSeconds === undefined) return undefined;
+    return { authenticated: false, error: 'Too many failed API key attempts', retryAfterSeconds };
+  }
+
+  /** Wait for one of the client's check slots. */
+  private async acquireCheck(client: string): Promise<void> {
+    let slots = this.checksInFlight.get(client);
+    if (!slots) {
+      slots = { active: 0, waiting: [] };
+      this.checksInFlight.set(client, slots);
+    }
+    if (slots.active < this.maxConcurrentChecks) {
+      slots.active += 1;
+      return;
+    }
+    // The slot is handed over by `releaseCheck`, so `active` does not change.
+    await new Promise<void>((resolve) => slots.waiting.push(resolve));
+  }
+
+  private releaseCheck(client: string): void {
+    const slots = this.checksInFlight.get(client);
+    if (!slots) return;
+    const next = slots.waiting.shift();
+    if (next) {
+      next();
+      return;
+    }
+    slots.active -= 1;
+    if (slots.active <= 0) this.checksInFlight.delete(client);
   }
 
   /**

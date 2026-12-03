@@ -622,6 +622,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       allowedGraphs: { type: 'array', items: { type: 'string' } },
       isActive: { type: 'boolean' },
       expiresAt: { type: 'string', format: 'date-time' },
+      loadError: {
+        type: 'string',
+        description:
+          'Present only for a stored key the server could not read as a key (from a version that ' +
+          'accepted malformed fields): it authenticates nothing until an update repairs it, and can be deleted.',
+      },
     },
   },
   ApiKeyUsage: {
@@ -707,10 +713,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     items: { type: 'string', enum: [...ALL_PERMISSIONS] },
   },
   ApiKeyAllowedGraphs: {
-    description: 'Every graph (`"*"`, the default), or a non-empty list of graph ids, matched exactly.',
+    description:
+      'Every graph (`"*"`, the default), or a non-empty list of graph ids, matched exactly. ' +
+      'A list may not contain an empty or whitespace-only id, nor `"*"` (send `"*"` itself for every graph).',
     oneOf: [
       { type: 'string', enum: ['*'] },
-      { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+      { type: 'array', minItems: 1, items: { type: 'string', minLength: 1, pattern: '\\S' } },
     ],
   },
   ApiKeyRateLimitRequest: {

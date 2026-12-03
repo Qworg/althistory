@@ -54,6 +54,31 @@ describe('Authentication Middleware', () => {
       expect(extractApiKeyFromRequest(req)).toBe('ak_header-key');
     });
 
+    it.each([
+      ['bearer ak_lower', 'ak_lower'],
+      ['BEARER ak_upper', 'ak_upper'],
+      ['Bearer\tak_tab', 'ak_tab'],
+      ['apikey ak_apikey', 'ak_apikey'],
+      ['Token ak_token', 'ak_token'],
+      ['Bearer   ak_spaces  ', 'ak_spaces'],
+    ])('reads the key from Authorization: %s, whatever the case or whitespace (#71)', (authorization, expected) => {
+      const req = { get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)) } as unknown as Request;
+      expect(extractApiKeyFromRequest(req)).toBe(expected);
+    });
+
+    it.each(['Basic dXNlcjpwYXNz', 'digest username="x"', 'Negotiate abc'])(
+      'reads no key from a scheme that does not carry one: %s',
+      (authorization) => {
+        const req = { get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)) } as unknown as Request;
+        expect(extractApiKeyFromRequest(req)).toBeUndefined();
+      }
+    );
+
+    it('returns an unknown scheme as presented, so it is checked and refused rather than ignored', () => {
+      const req = { get: vi.fn((header: string) => (header === 'Authorization' ? 'Custom ak_whatever' : undefined)) } as unknown as Request;
+      expect(extractApiKeyFromRequest(req)).toBe('Custom ak_whatever');
+    });
+
     it('returns undefined when no auth headers are present', () => {
       const req = {
         get: vi.fn(() => undefined),
@@ -227,13 +252,29 @@ describe('Authentication Middleware', () => {
         expect(mockAuthService.authenticate.mock.calls[0][0]).toBe('ak_bypass_admin_key');
       });
 
-      it('does not stand in for a request a browser marks cross-site', () => {
-        const req = keylessRequest('cross-site');
+      it.each(['cross-site', 'same-site'])('does not stand in for a request a browser marks %s', (site) => {
+        const req = keylessRequest(site);
         const next = vi.fn();
         authenticate(req, {} as Response, next);
         expect(next).toHaveBeenCalled();
         expect(mockAuthService.authenticate).not.toHaveBeenCalled();
         expect(req.isAuthenticated).toBe(false);
+      });
+
+      it('does not stand in for a write from a foreign Origin when the browser sends no Fetch Metadata', () => {
+        const req = {
+          get: vi.fn((header: string) =>
+            ({ Origin: 'http://evil.example', Host: '192.168.1.5:3000' } as Record<string, string>)[header]
+          ),
+          container: { authService: mockAuthService },
+          path: '/api/keys',
+          method: 'POST',
+          ip: '192.168.1.9',
+        } as unknown as AuthenticatedRequest;
+        const next = vi.fn();
+        authenticate(req, {} as Response, next);
+        expect(next).toHaveBeenCalled();
+        expect(mockAuthService.authenticate).not.toHaveBeenCalled();
       });
     });
 

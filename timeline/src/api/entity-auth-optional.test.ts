@@ -21,7 +21,13 @@ import { loadConfig } from '@/utils/config';
 import { initializeDatabaseManager } from '@/utils/database';
 import { initializeContainer, cleanupContainer } from '@/container';
 import type { Container } from '@/container';
-import { asRequestHandler, authenticate, errorHandler, injectContainer } from '@/api/middleware';
+import {
+  asRequestHandler,
+  authenticate,
+  errorHandler,
+  injectContainer,
+  refuseUntrustedKeylessWrites,
+} from '@/api/middleware';
 
 const ADMIN_KEY = 'ak_entity_auth_optional_admin_key';
 
@@ -68,6 +74,7 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
     app.use(injectContainer);
     // As the application mounts it: globally, and again by the entity guard.
     app.use(asRequestHandler(authenticate));
+    app.use(refuseUntrustedKeylessWrites);
     app.use('/api', routesModule.apiRouter);
     app.use(errorHandler);
 
@@ -115,6 +122,99 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
       .set('X-Graph-Id', graphA)
       .set('Authorization', 'Basic dXNlcjpwYXNz')
       .expect(200);
+  });
+
+  it.each([
+    ['bearer', (key: string) => `bearer ${key}`],
+    ['BEARER', (key: string) => `BEARER ${key}`],
+    ['apikey', (key: string) => `apikey ${key}`],
+    ['Token', (key: string) => `Token ${key}`],
+    ['Bearer<TAB>', (key: string) => `Bearer\t${key}`],
+  ])('holds a key sent as Authorization: %s to it, rather than reading it as no key (#71)', async (_label, header) => {
+    const scoped = await container.authService.createApiKey({
+      name: `optional-scheme-${_label}`,
+      permissions: ['read:events'],
+      allowedGraphs: [graphA],
+    });
+
+    await request(app).get('/api/events').set('X-Graph-Id', graphA).set('Authorization', header(scoped.key)).expect(200);
+    await request(app).post('/api/events').set('X-Graph-Id', graphA).set('Authorization', header(scoped.key)).send(EVENT).expect(403);
+    await request(app).get('/api/events').set('X-Graph-Id', graphB).set('Authorization', header(scoped.key)).expect(403);
+    await request(app).get('/api/events').set('X-Graph-Id', graphA).set('Authorization', header('ak_bogus_scheme_key')).expect(401);
+  });
+
+  describe('a keyless request a page on another origin may have made (#70)', () => {
+    async function eventCount(): Promise<number> {
+      const response = await request(app).get('/api/events').set('X-Graph-Id', graphA).query({ limit: 1000 }).expect(200);
+      return (response.body.data as unknown[]).length;
+    }
+
+    it('refuses a bodiless no-cors POST to simulate from another site, and writes nothing', async () => {
+      const before = await eventCount();
+      const response = await request(app)
+        .post('/api/inference/simulate')
+        .set('X-Graph-Id', graphA)
+        .set('Origin', 'https://evil.example')
+        .set('Sec-Fetch-Site', 'cross-site')
+        .set('Sec-Fetch-Mode', 'no-cors')
+        .expect(403);
+      expect(response.body.error.code).toBe('UNTRUSTED_ORIGIN');
+      expect(await eventCount()).toBe(before);
+    });
+
+    it('refuses one from another port on the same host (same-site), read or write', async () => {
+      await request(app).get('/api/events').set('X-Graph-Id', graphA).set('Sec-Fetch-Site', 'same-site').expect(403);
+      await request(app)
+        .post('/api/events')
+        .set('X-Graph-Id', graphA)
+        .set('Sec-Fetch-Site', 'same-site')
+        .set('Origin', 'http://localhost:8080')
+        .send(EVENT)
+        .expect(403);
+    });
+
+    it('refuses a write from a foreign Origin when the browser sends no Fetch Metadata (a plain-http LAN address)', async () => {
+      await request(app)
+        .post('/api/events')
+        .set('X-Graph-Id', graphA)
+        .set('Origin', 'http://evil.example')
+        .send(EVENT)
+        .expect(403);
+    });
+
+    it('serves the app itself: same-origin, and through the Vite proxy', async () => {
+      await request(app).post('/api/events').set('X-Graph-Id', graphA).set('Sec-Fetch-Site', 'same-origin').send(EVENT).expect(201);
+      // What start-local --tailscale looks like here: Host rewritten by the
+      // proxy, the page's own host forwarded.
+      await request(app)
+        .post('/api/events')
+        .set('X-Graph-Id', graphA)
+        .set('Host', 'localhost:3000')
+        .set('Origin', 'http://100.64.0.1:5173')
+        .set('X-Forwarded-Host', '100.64.0.1:5173')
+        .send(EVENT)
+        .expect(201);
+    });
+
+    it('serves the same request with a key: the key answers for it', async () => {
+      await request(app)
+        .post('/api/events')
+        .set('X-Graph-Id', graphA)
+        .set('X-API-Key', ADMIN_KEY)
+        .set('Origin', 'https://agent.example')
+        .set('Sec-Fetch-Site', 'cross-site')
+        .send(EVENT)
+        .expect(201);
+    });
+
+    it('refuses a keyless cross-site write outside the entity routes too', async () => {
+      const response = await request(app)
+        .post('/api/feedback')
+        .set('Origin', 'https://evil.example')
+        .set('Sec-Fetch-Site', 'cross-site')
+        .expect(403);
+      expect(response.body.error.code).toBe('UNTRUSTED_ORIGIN');
+    });
   });
 
   it('refuses a revoked key', async () => {

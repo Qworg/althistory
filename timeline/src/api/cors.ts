@@ -21,7 +21,7 @@
  */
 
 import cors from 'cors';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 
 /**
  * Every request header a route reads that a cross-origin client may send.
@@ -67,7 +67,7 @@ export function corsOrigins(corsOrigin: string | undefined, nodeEnv: string | un
 /** The CORS middleware for the given setting; a no-op when no origin is allowed. */
 export function createCorsMiddleware(
   corsOrigin: string | undefined = process.env.CORS_ORIGIN,
-  nodeEnv: string | undefined = process.env.NODE_ENV
+  nodeEnv: string | undefined = process.env.NODE_ENV || 'development'
 ): RequestHandler {
   const origins = corsOrigins(corsOrigin, nodeEnv);
   if (origins !== '*' && origins.length === 0) {
@@ -82,5 +82,86 @@ export function createCorsMiddleware(
     allowedHeaders: CORS_ALLOWED_HEADERS,
     exposedHeaders: CORS_EXPOSED_HEADERS,
     credentials: false,
+  });
+}
+
+/** Methods that change state, and so are what a page on another site would forge. */
+export const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** The `host[:port]` of an origin, or undefined for one that is not a URL (`null`). */
+function hostOfOrigin(origin: string): string | undefined {
+  try {
+    return new URL(origin).host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a request may have been made by a page on an origin the server does
+ * not trust -- a request a keyless caller must not be served where keys are
+ * optional, nor given the admin key by `LOCAL_DEV_AUTH_BYPASS`.
+ *
+ * CORS alone does not stop it: a page can send a "simple" request (a POST with
+ * no body or a `text/plain` one, `mode: 'no-cors'`) without a preflight, and
+ * only the answer is hidden from it. `POST /api/inference/simulate` wrote
+ * events to a local server that way (#70). So, in order:
+ *
+ *  1. An `Origin` that `CORS_ORIGIN` allows (in development, also the Vite dev
+ *     server) is trusted: the operator has said pages there may call the API.
+ *  2. `Sec-Fetch-Site`, when the browser sends it, decides: only `same-origin`
+ *     and `none` (typed in the address bar) pass; `same-site` (another port on
+ *     localhost, say) and `cross-site` do not. Browsers send it only to
+ *     potentially trustworthy origins (https, localhost), so it is often absent
+ *     -- for instance on `http://<LAN or tailnet address>`.
+ *  3. Without it, a state-changing request whose `Origin` names a host other
+ *     than the request's own -- `Host`, or `X-Forwarded-Host` set by a proxy in
+ *     front (the Vite dev proxy rewrites `Host` and sends the browser's as
+ *     `X-Forwarded-Host`) -- is untrusted, as is `Origin: null`. A page cannot
+ *     add `X-Forwarded-Host` to a request without a preflight.
+ *  4. Otherwise -- no `Origin`, as from curl, the CLI or an agent -- it is
+ *     trusted. Those are not pages acting for someone else.
+ *
+ * Not covered: DNS rebinding, where a hostile name resolves to this machine
+ * and the page really is same-origin with it.
+ */
+export function isUntrustedBrowserRequest(
+  req: { method: string; get(name: string): string | undefined },
+  corsOrigin: string | undefined = process.env.CORS_ORIGIN,
+  nodeEnv: string | undefined = process.env.NODE_ENV || 'development'
+): boolean {
+  const origin = req.get('Origin')?.trim();
+  if (origin) {
+    const allowed = corsOrigins(corsOrigin, nodeEnv);
+    if (allowed === '*' || allowed.includes(origin)) return false;
+  }
+
+  const fetchSite = req.get('Sec-Fetch-Site')?.trim().toLowerCase();
+  if (fetchSite) {
+    return fetchSite !== 'same-origin' && fetchSite !== 'none';
+  }
+
+  if (!origin || !UNSAFE_METHODS.has(req.method.toUpperCase())) return false;
+
+  const originHost = hostOfOrigin(origin);
+  if (originHost === undefined) return true;
+  const ownHosts = [req.get('Host'), ...(req.get('X-Forwarded-Host') ?? '').split(',')]
+    .map((host) => host?.trim().toLowerCase())
+    .filter((host): host is string => Boolean(host));
+  return !ownHosts.includes(originHost);
+}
+
+/** The 403 for a keyless request from an untrusted page. */
+export function refuseUntrustedOrigin(req: Request, res: Response): void {
+  res.status(403).json({
+    error: {
+      message:
+        'A request without an API key from a page on another origin is refused. Send an API key, ' +
+        'or list the origin in CORS_ORIGIN.',
+      code: 'UNTRUSTED_ORIGIN',
+      timestamp: new Date().toISOString(),
+      path: req.path,
+      requestId: req.requestId || 'unknown',
+    },
   });
 }

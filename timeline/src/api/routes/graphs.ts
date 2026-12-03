@@ -549,6 +549,9 @@ function requireServerWideGraphAccess(req: RequestWithContainer, res: Response, 
   res.status(403).json({
     error: {
       message: 'Changing the active graph affects every client, so it needs a key that may access all graphs',
+      // Distinct, so a client can tell this from a missing permission and
+      // switch graphs for itself with X-Graph-Id instead.
+      code: 'ACTIVATION_NEEDS_ALL_GRAPHS',
       timestamp: new Date().toISOString(),
       path: req.path,
       requestId: req.requestId || 'unknown',

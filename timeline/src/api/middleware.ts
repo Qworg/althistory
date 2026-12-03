@@ -11,6 +11,7 @@ import { getContainer } from '@/container';
 import type { RequestContainer } from '@/container';
 import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
+import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 
 /**
  * The container-injection and request-timing middleware run before every route,
@@ -506,8 +507,25 @@ export function validateJsonRequest(req: RequestWithContainer, res: Response, ne
 }
 
 /**
- * Extract an API key from either the X-API-Key header or an Authorization header
- * (supporting Bearer, ApiKey, or raw token formats).
+ * `Authorization` schemes that carry something other than an API key (a
+ * password, a Kerberos ticket) -- typically added by an authenticating proxy in
+ * front of the app. A request with one of these, and no `X-API-Key`, presents
+ * no key.
+ */
+const NON_KEY_AUTHORIZATION_SCHEMES = new Set(['basic', 'digest', 'negotiate']);
+
+/** `Authorization` schemes whose credentials are an API key. */
+const KEY_AUTHORIZATION_SCHEMES = new Set(['bearer', 'apikey', 'token']);
+
+/**
+ * Extract an API key from either the X-API-Key header or an Authorization header.
+ *
+ * The scheme is matched case-insensitively and separated by any whitespace
+ * (RFC 9110): `bearer`, `BEARER`, `ApiKey`, `Token` and a tab all work. A known
+ * non-key scheme (Basic, Digest, Negotiate) is no key. Anything else that is
+ * not empty -- a bare token, or an unknown scheme -- is returned as presented,
+ * so it is checked and refused if it is not a key, rather than read as "no key"
+ * (#71: a spelling the parser did not know used to make a request anonymous).
  */
 export function extractApiKeyFromRequest(req: Request): string | undefined {
   const apiKeyHeader = req.get('X-API-Key');
@@ -515,32 +533,21 @@ export function extractApiKeyFromRequest(req: Request): string | undefined {
     return apiKeyHeader.trim();
   }
 
-  const authHeader = req.get('Authorization');
-  if (authHeader) {
-    const trimmed = authHeader.trim();
-    if (trimmed.startsWith('Bearer ')) {
-      const token = trimmed.slice(7).trim();
-      if (token.length > 0) return token;
-    } else if (trimmed.startsWith('ApiKey ')) {
-      const token = trimmed.slice(7).trim();
-      if (token.length > 0) return token;
-    } else if (trimmed.length > 0) {
-      return trimmed;
-    }
+  const authorization = req.get('Authorization')?.trim();
+  if (!authorization) return undefined;
+
+  const match = /^(\S+)\s+([\s\S]*)$/.exec(authorization);
+  if (!match) {
+    // One word: a bare token.
+    return authorization;
   }
 
-  return undefined;
-}
-
-/**
- * Whether a browser says the request came from another site.
- *
- * Browsers send `Sec-Fetch-Site` on every request; `cross-site` means a page
- * on a different site made it. A request without the header (curl, the CLI,
- * an older browser) is not treated as cross-site.
- */
-export function isCrossSiteRequest(req: Request): boolean {
-  return req.get('Sec-Fetch-Site')?.trim().toLowerCase() === 'cross-site';
+  const scheme = match[1].toLowerCase();
+  const credentials = match[2].trim();
+  if (NON_KEY_AUTHORIZATION_SCHEMES.has(scheme)) return undefined;
+  if (KEY_AUTHORIZATION_SCHEMES.has(scheme) && credentials.length > 0) return credentials;
+  // An unknown scheme: presented, and refused as a key it cannot be.
+  return authorization;
 }
 
 /**
@@ -582,11 +589,12 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
   let apiKey = extractApiKeyFromRequest(req);
 
   // In local development mode with auth bypass enabled, fall back to admin API key if configured.
-  // Never for a request a browser marks as cross-site: the bypass would let
-  // any page the developer has open act as admin on this server (#70) --
-  // CORS stops it reading the answer, not sending a bodiless POST.
+  // Never for a request that may come from a page on an untrusted origin: the
+  // bypass would let any page the developer has open act as admin on this
+  // server (#70) -- CORS hides the answer from it, but does not stop a
+  // bodiless POST being sent.
   const isTest = process.env.NODE_ENV === 'test';
-  if (!apiKey && !isTest && process.env.LOCAL_DEV_AUTH_BYPASS === 'true' && !isCrossSiteRequest(req)) {
+  if (!apiKey && !isTest && process.env.LOCAL_DEV_AUTH_BYPASS === 'true' && !isUntrustedBrowserRequest(req)) {
     const adminKey = process.env.ADMIN_API_KEY;
     if (adminKey && adminKey.trim().length > 0) {
       apiKey = adminKey.trim();
@@ -647,6 +655,26 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 /** The address failed key attempts are counted against (`req.ip` follows `trust proxy`). */
 function clientAddressOf(req: Request): string {
   return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+/**
+ * Refuse a keyless request that changes state when it may come from a page on
+ * an untrusted origin ({@link isUntrustedBrowserRequest}). Mounted for the whole
+ * application, after `authenticate`: a request with a key is the key's to
+ * answer for. Reads are left alone here (a page cannot read the answer without
+ * CORS); the entity routes, where keys may be optional, refuse those too.
+ */
+export function refuseUntrustedKeylessWrites(req: Request, res: Response, next: NextFunction): void {
+  if (
+    UNSAFE_METHODS.has(req.method.toUpperCase()) &&
+    !req.apiKey &&
+    extractApiKeyFromRequest(req) === undefined &&
+    isUntrustedBrowserRequest(req)
+  ) {
+    refuseUntrustedOrigin(req, res);
+    return;
+  }
+  next();
 }
 
 /**

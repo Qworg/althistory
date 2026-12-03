@@ -245,6 +245,13 @@ export class ApiKey implements IApiKey {
    * whatever its permissions, is not exempt.
    */
   public rateLimitExempt = false;
+  /**
+   * Set when the stored record could not be read as a key even after
+   * {@link normalizeStoredKey}: the key is listed (with this reason) and can be
+   * updated or deleted, but authenticates nothing until an update makes it
+   * well formed. Derived at load, never stored.
+   */
+  public loadError?: string;
 
   constructor(data: CreateApiKeyData) {
     const validation = ApiKey.validate(data);
@@ -357,7 +364,17 @@ export class ApiKey implements IApiKey {
    * Check if key is valid for use
    */
   isValid(): boolean {
-    return this.isActive && !this.isExpired();
+    return this.loadError === undefined && this.isActive && !this.isExpired();
+  }
+
+  /**
+   * Clear {@link loadError} once the key's fields are well formed again (after
+   * an update). Returns whether the key is now usable as stored.
+   */
+  recheckLoadError(): boolean {
+    if (this.loadError === undefined) return true;
+    if (ApiKey.validate(this.toStorage()).isValid) this.loadError = undefined;
+    return this.loadError === undefined;
   }
 
   /**
@@ -398,6 +415,7 @@ export class ApiKey implements IApiKey {
       expiresAt: this.expiresAt,
       isActive: this.isActive,
       metadata: this.metadata,
+      ...(this.loadError !== undefined ? { loadError: this.loadError } : {}),
     };
   }
 
@@ -405,8 +423,9 @@ export class ApiKey implements IApiKey {
    * Convert to full object (for storage)
    */
   toStorage(): IApiKey {
+    const { loadError: _derived, ...stored } = this.toJSON() as Omit<IApiKey, 'keyHash'> & { loadError?: string };
     return {
-      ...this.toJSON(),
+      ...stored,
       keyHash: this.keyHash,
     } as IApiKey;
   }
@@ -415,20 +434,29 @@ export class ApiKey implements IApiKey {
    * Create from storage object
    */
   static fromStorage(data: IApiKey): ApiKey {
-    return new ApiKey({
-      id: data.id,
-      name: data.name,
-      keyHash: data.keyHash,
-      keyPrefix: data.keyPrefix,
-      permissions: data.permissions,
-      rateLimit: data.rateLimit,
-      allowedGraphs: data.allowedGraphs,
-      createdAt: data.createdAt,
-      lastUsedAt: data.lastUsedAt,
-      expiresAt: data.expiresAt,
-      isActive: data.isActive,
-      metadata: data.metadata,
+    const normalized = normalizeStoredKey(data);
+    const validation = ApiKey.validate(normalized);
+    if (validation.isValid) return new ApiKey(normalized);
+
+    // Still not a well-formed key. Without an id, hash and prefix it is not a
+    // key at all, and the repository keeps the record untouched in the file.
+    if (typeof normalized.id !== 'string' || !normalized.keyHash || !normalized.keyPrefix) {
+      throw new Error(`ApiKey validation failed: ${validation.errors.join(', ')}`);
+    }
+
+    // Otherwise it is kept, listed and deletable, but usable by nobody.
+    const key = Object.create(ApiKey.prototype) as ApiKey;
+    Object.assign(key, {
+      ...normalized,
+      name: normalized.name,
+      rateLimit: { ...DEFAULT_RATE_LIMITS, ...normalized.rateLimit },
+      allowedGraphs: allowedGraphsError(normalized.allowedGraphs) === null ? normalized.allowedGraphs : [],
+      createdAt: normalized.createdAt ?? new Date(0).toISOString(),
+      isActive: normalized.isActive ?? true,
+      rateLimitExempt: false,
+      loadError: validation.errors.join('; '),
     });
+    return key;
   }
 
   private generateId(): string {
@@ -436,6 +464,62 @@ export class ApiKey implements IApiKey {
     const uuid = crypto.randomUUID();
     return `key_${uuid}`;
   }
+}
+
+/**
+ * Read a stored key record as the fields a key is made of, repairing what an
+ * earlier version let through (#76) the way that version read it, or more
+ * strictly: a string `allowedGraphs` (then matched by substring) becomes that
+ * one graph; a missing, null or empty one is every graph (`|| '*'`); a
+ * `rateLimit` field that is not a positive integer takes its default, or 1 for
+ * a number below 1 (the stream limit already treated 0 as 1); unknown
+ * `rateLimit` fields and unknown permissions are dropped; a string permission
+ * becomes a list. What still does not validate is loaded with `loadError`.
+ */
+export function normalizeStoredKey(data: IApiKey): CreateApiKeyData {
+  const raw = data as unknown as Record<string, unknown>;
+
+  const name = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : '(unnamed key)';
+
+  const storedPermissions = typeof raw.permissions === 'string' ? [raw.permissions] : raw.permissions;
+  const permissions = Array.isArray(storedPermissions) ? storedPermissions.filter(isPermission) : [];
+
+  let allowedGraphs: string[] | '*';
+  const storedGraphs = raw.allowedGraphs;
+  if (storedGraphs === undefined || storedGraphs === null || storedGraphs === '' || storedGraphs === '*') {
+    allowedGraphs = '*';
+  } else if (typeof storedGraphs === 'string') {
+    allowedGraphs = [storedGraphs];
+  } else if (Array.isArray(storedGraphs)) {
+    allowedGraphs = storedGraphs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id !== '*');
+  } else {
+    allowedGraphs = [];
+  }
+
+  const rateLimit: Partial<RateLimitConfig> = {};
+  const storedLimits = raw.rateLimit;
+  if (typeof storedLimits === 'object' && storedLimits !== null && !Array.isArray(storedLimits)) {
+    for (const field of RATE_LIMIT_FIELDS) {
+      const value = (storedLimits as Record<string, unknown>)[field];
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      rateLimit[field] = Math.max(1, Math.floor(value));
+    }
+  }
+
+  return {
+    id: typeof raw.id === 'string' ? raw.id : undefined,
+    name,
+    keyHash: data.keyHash,
+    keyPrefix: data.keyPrefix,
+    permissions,
+    rateLimit,
+    allowedGraphs,
+    createdAt: data.createdAt,
+    lastUsedAt: data.lastUsedAt,
+    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
+    isActive: typeof data.isActive === 'boolean' ? data.isActive : undefined,
+    metadata: data.metadata,
+  };
 }
 
 export interface CreateApiKeyData {

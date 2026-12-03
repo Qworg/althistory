@@ -44,8 +44,9 @@ const KEY_RANDOM_BYTES = 32;
  * SHA-256 of the raw key: keys are 32 random bytes, so a fast hash is as good
  * as a slow one for recognising a value already proven. Revoking, deleting or
  * changing a key forgets it at once, and every hit re-checks that the key is
- * still active and unexpired, so the TTL (renewed on each use) only bounds how
- * long an unused raw key lives as a hash in memory.
+ * still active and unexpired. The TTL is renewed on each use; an entry whose
+ * TTL has run out is dropped when it is next looked up, or by the sweep each
+ * time a key is newly verified. There is at most one entry per key.
  */
 export const VERIFIED_KEY_TTL_MS = 5 * 60 * 1000;
 
@@ -76,6 +77,8 @@ export class ApiKeyRepository {
   private persistQueue: Promise<void> = Promise.resolve();
   /** Keys that passed bcrypt recently: fingerprint of the raw key -> key id and expiry. */
   private verifiedKeys: Map<string, { id: string; expiresAt: number }> = new Map();
+  /** bcrypt checks running, by fingerprint of the raw key. */
+  private verifying: Map<string, Promise<ApiKey | null>> = new Map();
   /** When each key's `lastUsedAt` was last written to disk. */
   private lastUsedWrittenAt: Map<string, number> = new Map();
   /**
@@ -218,6 +221,26 @@ export class ApiKeyRepository {
       return recent;
     }
 
+    // The same key checked by several requests at once (the first requests
+    // after a restart) runs bcrypt once; the others wait for that answer.
+    const fingerprint = fingerprintOf(rawKey);
+    let verifying = this.verifying.get(fingerprint);
+    if (!verifying) {
+      verifying = this.verifyWithBcrypt(rawKey, fingerprint).finally(() => this.verifying.delete(fingerprint));
+      this.verifying.set(fingerprint, verifying);
+    }
+    const apiKey = await verifying;
+
+    // Revoked or deleted while it was being checked: not accepted.
+    if (!apiKey || this.keys.get(apiKey.id) !== apiKey || !apiKey.isValid()) {
+      return null;
+    }
+    await this.recordUse(apiKey);
+    return apiKey;
+  }
+
+  /** The bcrypt half of {@link validateKey}: the key a raw key is, or null. */
+  private async verifyWithBcrypt(rawKey: string, fingerprint: string): Promise<ApiKey | null> {
     // Extract prefix from raw key
     if (!rawKey.startsWith('ak_') || rawKey.length < KEY_PREFIX_LENGTH + 3) {
       return null;
@@ -246,9 +269,11 @@ export class ApiKeyRepository {
       return null;
     }
 
-    this.verifiedKeys.set(fingerprintOf(rawKey), { id: apiKey.id, expiresAt: Date.now() + VERIFIED_KEY_TTL_MS });
-    await this.recordUse(apiKey);
-
+    const now = Date.now();
+    for (const [other, entry] of this.verifiedKeys) {
+      if (entry.expiresAt <= now) this.verifiedKeys.delete(other);
+    }
+    this.verifiedKeys.set(fingerprint, { id: apiKey.id, expiresAt: now + VERIFIED_KEY_TTL_MS });
     return apiKey;
   }
 
@@ -348,6 +373,8 @@ export class ApiKeyRepository {
     if (updates.isActive !== undefined) {
       apiKey.isActive = updates.isActive;
     }
+    // A key loaded malformed becomes usable once the update has repaired it.
+    apiKey.recheckLoadError();
 
     return this.update(apiKey);
   }
@@ -544,6 +571,11 @@ export class ApiKeyRepository {
       for (const keyData of data) {
         try {
           const apiKey = ApiKey.fromStorage(keyData);
+          if (apiKey.loadError !== undefined) {
+            console.error(
+              `API key ${apiKey.id} is malformed (${apiKey.loadError}); it is listed but cannot be used until it is updated`
+            );
+          }
           this.keys.set(apiKey.id, apiKey);
           this.prefixIndex.set(apiKey.keyPrefix, apiKey.id);
         } catch (err) {

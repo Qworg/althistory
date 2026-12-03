@@ -38,6 +38,7 @@ import {
   requireAuth,
   requireGraphId,
 } from '@/api/middleware';
+import { isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 import type { Permission } from '@/models/ApiKey';
 import { loadConfig } from '@/utils/config';
 
@@ -70,20 +71,6 @@ export function entityOperationAuth(): 'required' | 'optional' {
 }
 
 /**
- * Whether the request offers an API key: `X-API-Key`, `Authorization: Bearer`
- * or `ApiKey`, or a bare token. Another scheme (`Authorization: Basic ...`
- * forwarded by an authenticating proxy) is not a key, and a request carrying
- * only that stays anonymous where keys are optional.
- */
-function presentsApiKey(req: Request): boolean {
-  const key = extractApiKeyFromRequest(req);
-  if (key === undefined) return false;
-  if (req.get('X-API-Key')?.trim()) return true;
-  const authorization = req.get('Authorization')?.trim() ?? '';
-  return authorization.startsWith('Bearer ') || authorization.startsWith('ApiKey ') || !/\s/.test(authorization);
-}
-
-/**
  * Refuse a request that presented a key the server did not accept.
  *
  * Used where keys are optional: a request with NO key is anonymous and goes
@@ -92,7 +79,7 @@ function presentsApiKey(req: Request): boolean {
  * (#71) -- a key narrowed for an agent narrowed nothing.
  */
 function refuseUnacceptedKey(req: Request, res: Response, next: NextFunction): void {
-  if (presentsApiKey(req) && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
+  if (extractApiKeyFromRequest(req) !== undefined && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
     res.status(401).json({
       error: {
         message: 'Invalid or expired API key',
@@ -101,6 +88,20 @@ function refuseUnacceptedKey(req: Request, res: Response, next: NextFunction): v
         requestId: req.requestId || 'unknown',
       },
     });
+    return;
+  }
+  next();
+}
+
+/**
+ * Refuse an anonymous request that may come from a page on an untrusted origin
+ * (`isUntrustedBrowserRequest`), read or write. Where keys are optional the
+ * entity routes serve keyless requests, and a page on another site must not
+ * be able to make them through the developer's browser (#70).
+ */
+function refuseUntrustedAnonymous(req: Request, res: Response, next: NextFunction): void {
+  if (!req.apiKey && isUntrustedBrowserRequest(req)) {
+    refuseUntrustedOrigin(req, res);
     return;
   }
   next();
@@ -138,13 +139,16 @@ function forKeyedRequests(handler: RequestHandler): RequestHandler {
  * the key is unknown, revoked or expired, charged to the key's rate limit, and
  * held to the key's permissions and graphs by {@link entityPermission} and
  * {@link mountEntityGraphAccess}. A key never gets less checking for being
- * sent where it was not required.
+ * sent where it was not required. And a keyless request that a page on an
+ * untrusted origin may have made through the developer's browser is refused
+ * (403 `UNTRUSTED_ORIGIN`).
  */
 export function mountEntityAccessGuard(router: Router): void {
   if (!entityRoutesRequireApiKey()) {
     router.use(
       asRequestHandler(authenticate),
       refuseUnacceptedKey,
+      refuseUntrustedAnonymous,
       asRequestHandler(rateLimit())
     );
     return;
