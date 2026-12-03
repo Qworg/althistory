@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import cytoscape from 'cytoscape'
 import {
   eventNodeLabel,
   eventNodeCanvasLabel,
@@ -15,8 +16,10 @@ import {
   MIN_ZOOMED_FONT_SIZE,
   GRAPH_PALETTES,
   graphThemeMode,
-  graphTokenName
+  graphTokenName,
+  canvasFontFamily
 } from './causalGraphPresentation'
+import { buildCausalGraphStylesheet } from './causalGraphStylesheet'
 
 const event = {
   description: 'Babbage completes the Analytical Engine',
@@ -217,5 +220,44 @@ describe('hoverReadoutPlacement', () => {
 
   it('keeps a top-right readout clear of the canvas tool buttons', () => {
     expect(hoverReadoutPlacement({ x: 100, y: 500 }, canvas)).toEqual({ right: 12, top: 56 })
+  })
+})
+
+describe('canvasFontFamily', () => {
+  it("writes the app's single-quoted stack the way Cytoscape accepts it", () => {
+    expect(canvasFontFamily("'IBM Plex Sans', 'Source Sans 3', -apple-system, sans-serif")).toBe(
+      '"IBM Plex Sans", "Source Sans 3", -apple-system, sans-serif'
+    )
+  })
+
+  it('drops a family Cytoscape cannot take, and never returns nothing', () => {
+    expect(canvasFontFamily('Inter, url(x), sans-serif')).toBe('Inter, sans-serif')
+    expect(canvasFontFamily('')).toBe('sans-serif')
+  })
+
+  it('draws the graph stylesheet without Cytoscape rejecting its font-family', () => {
+    // The stack under the token (index.css) is single-quoted; Cytoscape warned
+    // "font-family ... is invalid" for each rule that set it, on every load.
+    document.documentElement.style.setProperty(
+      '--font-sans',
+      "'IBM Plex Sans', 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const cy = cytoscape({
+        headless: true,
+        styleEnabled: true,
+        elements: [{ data: { id: 'a' } }, { data: { id: 'b' } }, { data: { id: 'ab', source: 'a', target: 'b' } }],
+        style: buildCausalGraphStylesheet(readGraphCanvasTheme())
+      })
+      cy.destroy()
+      const messages = [...warn.mock.calls, ...error.mock.calls].map((call) => String(call[0]))
+      expect(messages.filter((m) => /font-family/.test(m))).toEqual([])
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+      document.documentElement.style.removeProperty('--font-sans')
+    }
   })
 })

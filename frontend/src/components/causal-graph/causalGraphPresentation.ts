@@ -301,7 +301,25 @@ export const GRAPH_PALETTES: Record<GraphThemeMode, GraphPalette> = {
   'high-contrast-dark': HIGH_CONTRAST_DARK_PALETTE
 }
 
-const FONT_SANS = "'IBM Plex Sans', 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+/** One family name as Cytoscape's `font-family` accepts it (see canvasFontFamily). */
+const CYTOSCAPE_FONT_FAMILY = /^[\w\- "]+$/
+
+/**
+ * A CSS font stack in the form Cytoscape accepts. Its `font-family` property
+ * takes double-quoted names only: the app's stack (and the `--font-sans`
+ * token) quotes with single quotes, which Cytoscape rejected with a console
+ * warning for every rule that set it, drawing the labels in its default font.
+ * Single quotes become double, and a family it still cannot take is dropped.
+ */
+export function canvasFontFamily(stack: string): string {
+  const families = stack
+    .split(',')
+    .map((family) => family.trim().replace(/'/g, '"'))
+    .filter((family) => family.length > 0 && CYTOSCAPE_FONT_FAMILY.test(family))
+  return families.length > 0 ? families.join(', ') : 'sans-serif'
+}
+
+const FONT_SANS = canvasFontFamily("'IBM Plex Sans', 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif")
 
 /** Text fallbacks per mode: the tokens of src/index.css, for when no stylesheet is loaded. */
 const TEXT_FALLBACKS: Record<GraphThemeMode, Pick<GraphCanvasTheme, 'ink' | 'inkSecondary' | 'surface' | 'line'>> = {
@@ -353,7 +371,7 @@ export function readGraphCanvasTheme(): GraphCanvasTheme {
     inkSecondary: read('--text-secondary', text.inkSecondary),
     surface: read('--surface-card', text.surface),
     line: read('--border-subtle', text.line),
-    fontFamily: read('--font-sans', FONT_SANS),
+    fontFamily: canvasFontFamily(read('--font-sans', FONT_SANS)),
     colors
   }
 }
