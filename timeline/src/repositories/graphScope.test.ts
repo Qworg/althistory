@@ -153,9 +153,48 @@ describe('graph-scoped cloud repositories (#59)', () => {
         timestamp: new Date('2020-01-01T00:00:00.000Z'),
       });
 
-      expect(recorded).toHaveLength(1);
-      expect(recorded[0]!.query).toContain('graphId: $graphId');
-      expect(recorded[0]!.parameters.graphId).toBe(GRAPH_ID);
+      // The check that no arc of the graph has the id (#58), then the create: both in the graph.
+      expect(recorded).toHaveLength(2);
+      expect(recorded[0]!.query).toContain('MATCH (other:Arc {id: $id, graphId: $graphId})');
+      for (const entry of recorded) {
+        expect(entry.query).toContain('graphId: $graphId');
+        expect(entry.parameters.graphId).toBe(GRAPH_ID);
+      }
+    });
+
+    it('refuses an event the id of an arc of the same graph, which the per-label constraint allows (#58)', async () => {
+      const recorded: RecordedQuery[] = [];
+      const manager = {
+        getNeo4jSession: () => ({
+          run: async (query: string, parameters?: Record<string, unknown>) => {
+            recorded.push({ query, parameters: parameters ?? {} });
+            // An arc of this graph holds the id.
+            return { records: query.includes('other:Arc') ? [{ get: () => 'taken' }] : [] };
+          },
+          close: async () => undefined,
+        }),
+      } as unknown as DatabaseManager;
+      const repository = new EventRepository(manager, undefined, undefined, { graphId: GRAPH_ID });
+      const created = repository.create({ id: 'taken', description: 'clash', actor: 'a', target: 'b', timestamp: new Date('2020-01-01T00:00:00.000Z') });
+      await expect(created).rejects.toMatchObject({ statusCode: 400, field: 'id', message: expect.stringContaining('An arc with the id "taken"') });
+      expect(recorded.some((entry) => entry.query.includes('CREATE'))).toBe(false);
+    });
+
+    it('refuses an arc the id of an event of the same graph (#58)', async () => {
+      const recorded: RecordedQuery[] = [];
+      const manager = {
+        getNeo4jSession: () => ({
+          run: async (query: string, parameters?: Record<string, unknown>) => {
+            recorded.push({ query, parameters: parameters ?? {} });
+            return { records: query.includes('other:Event') ? [{ get: () => 'taken' }] : [] };
+          },
+          close: async () => undefined,
+        }),
+      } as unknown as DatabaseManager;
+      const repository = new ArcRepository(manager, undefined, undefined, undefined, { graphId: GRAPH_ID });
+      const created = repository.create({ id: 'taken', name: 'clash', start_time: new Date('2020-01-01T00:00:00.000Z'), end_time: new Date('2020-01-02T00:00:00.000Z'), level: 0 }, { validated: true });
+      await expect(created).rejects.toMatchObject({ statusCode: 400, field: 'id', message: expect.stringContaining('An event with the id "taken"') });
+      expect(recorded.some((entry) => entry.query.includes('CREATE'))).toBe(false);
     });
 
     it('filters the advanced search by graph too', async () => {

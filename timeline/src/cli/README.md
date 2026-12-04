@@ -22,6 +22,15 @@ an error. Set `ALTHISTORY_ALLOW_DIRECT=1` to run it anyway, for an app that
 keeps its data somewhere else. Every command, generation included, works
 through the app, so `--direct` is never needed beside one.
 
+In-process mode opens the data directory as the app does, repairing any live
+store a killed process left behind its version history, under a lock on the
+directory (`.live-store-repair.lock`). If an app is starting on the same
+directory and repairing it at that moment (before it answers on the port, so
+the CLI found none), the command stops with exit code `1` and the error code
+`REPAIR_IN_PROGRESS`, having written nothing: run it again once the app
+answers (it then goes through the app). The lock covers the repair only; it
+does not make `--direct` safe beside a running app.
+
 A relative path is read against the directory you ran the command in:
 `bin/althistory` runs the CLI from `timeline/`, and passes your directory on as
 `ALTHISTORY_CWD` (set on every run; under an npm script, such as `npm run
