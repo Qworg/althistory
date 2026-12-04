@@ -596,10 +596,13 @@ export class ArcHierarchySession {
     const request = withoutParentField(data) as CreateArcRequest;
     if (typeof request.level !== 'number') {
       // No level given: the one the plan settled on (a parent may come later in
-      // the batch), else one below the parent as it stands, else the top.
+      // the batch). An arc without an id has no entry of its own in the plan,
+      // so it sits one below its parent as the plan ends with it (a parent this
+      // batch has yet to write), else as the store holds it, else at the top.
       const planned = typeof data.id === 'string' ? this.target?.get(data.id) : undefined;
-      const parent = !planned && named?.value ? await this.arcOf(named.value) : null;
-      request.level = planned ? planned.level : parent ? parent.level + 1 : 0;
+      const plannedParent = !planned && named?.value ? this.target?.get(named.value) : null;
+      const parent = !planned && !plannedParent && named?.value ? await this.arcOf(named.value) : null;
+      request.level = planned ? planned.level : plannedParent ? plannedParent.level + 1 : parent ? parent.level + 1 : 0;
     }
     if (named && named.value) request.metadata = withParent(request.metadata, named.value);
     // Judged by the preflight (against the end state) when there was one.

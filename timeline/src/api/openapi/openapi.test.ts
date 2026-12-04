@@ -143,6 +143,16 @@ describe('the OpenAPI description', () => {
     expect(String(header?.description)).toContain('no active-graph fallback')
   })
 
+  it('describes a TimeRange bound as the routes read it: ISO 8601, a date alone included', () => {
+    const schemas = document.components.schemas as Record<string, { properties?: Record<string, Record<string, unknown>> }>
+    for (const [name, property] of Object.entries(schemas.TimeRange!.properties!)) {
+      expect(property.type, name).toBe('string')
+      // `date-time` would make a validator refuse `1843-11-20`, which every range route takes.
+      expect(property.format, name).toBeUndefined()
+      expect(property.$ref, name).toBeUndefined()
+    }
+  })
+
   it('declares the ingest context as the object the routes read, and the optional X-Graph-Id on every extraction', () => {
     const schemas = document.components.schemas as Record<string, { properties?: Record<string, Record<string, unknown>> }>
     const paths = document.paths as Record<string, Record<string, { parameters?: Array<Record<string, unknown>> }>>

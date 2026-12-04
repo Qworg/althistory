@@ -1697,9 +1697,13 @@ export class RemoteEngine implements IEngine {
       return importOutcome(body, strategy);
     } catch (err) {
       if (err instanceof CLIError) throw err;
-      // A refused import answers 400 with the result, whose errors say why.
-      if (axios.isAxiosError(err) && err.response?.status === 400 && isRecord(err.response.data) && Array.isArray(err.response.data.errors)) {
-        return importOutcome(err.response.data, strategy);
+      // A refused import answers 400 with the result, whose errors say why: in
+      // the error envelope's details, or (an older server) beside the result.
+      if (axios.isAxiosError(err) && err.response?.status === 400 && isRecord(err.response.data)) {
+        const body = err.response.data;
+        const enveloped = isRecord(body.error) && isRecord(body.error.details) ? body.error.details.errors : undefined;
+        if (Array.isArray(enveloped)) return importOutcome({ ...body, errors: enveloped }, strategy);
+        if (Array.isArray(body.errors)) return importOutcome(body, strategy);
       }
       return this.handleError(err, 'importing graph');
     }

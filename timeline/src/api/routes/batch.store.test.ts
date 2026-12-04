@@ -169,6 +169,34 @@ describe('batch writes against a real store', () => {
     expect(levels).toEqual({ 'arc-age': 0, 'arc-decade': 1, 'arc-year': 2 });
   });
 
+  it('gives a child without an id, sent before its parent, the level below it, at both batch doors', async () => {
+    const levelsByName = async () => {
+      const { arcRepository } = await scoped();
+      return Object.fromEntries((await arcRepository.findAll()).map((arc) => [arc.name, arc.level]));
+    };
+    await post('/api/batch/arcs', {
+      arcs: [
+        { name: 'Decade', start_time: '1910-01-01T00:00:00Z', end_time: '1919-12-31T00:00:00Z', parent_arc_id: 'arc-age' },
+        { id: 'arc-age', name: 'Age', start_time: '1900-01-01T00:00:00Z', end_time: '1999-12-31T00:00:00Z' },
+      ],
+    }).expect(201);
+    expect(await levelsByName()).toEqual({ Age: 0, Decade: 1 });
+
+    await post('/api/batch/transaction', {
+      operations: [
+        {
+          type: 'create_arc',
+          data: { name: 'Year', start_time: '1914-01-01T00:00:00Z', end_time: '1914-12-31T00:00:00Z', parent_arc_id: 'arc-war' },
+        },
+        {
+          type: 'create_arc',
+          data: { id: 'arc-war', name: 'War', start_time: '1914-01-01T00:00:00Z', end_time: '1918-12-31T00:00:00Z', parent_arc_id: 'arc-age' },
+        },
+      ],
+    }).expect(200);
+    expect(await levelsByName()).toEqual({ Age: 0, Decade: 1, War: 1, Year: 2 });
+  });
+
   it("derives an arc's level in a transaction too", async () => {
     await post('/api/batch/transaction', {
       operations: [

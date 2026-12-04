@@ -206,6 +206,10 @@ describe('Inference simulation route', () => {
 
   it('reports a mid-stream failure as a simulation_error frame', async () => {
     simulationService.simulate.mockRejectedValue(new Error('engine failed'));
+    const logged: string[] = [];
+    const spies = (['error', 'log', 'warn'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+    );
 
     const response = await request(app)
       .post('/api/inference/simulate')
@@ -219,6 +223,10 @@ describe('Inference simulation route', () => {
     const frame = JSON.parse(/event: simulation_error\ndata: (.*)\n/.exec(response.text)![1]);
     expect(frame).toEqual({ code: 'INTERNAL_ERROR', message: 'The simulation failed', requestId: expect.any(String) });
     expect(response.text).not.toContain('engine failed');
+    // The failure is logged under the requestId the frame gives.
+    for (const spy of spies) spy.mockRestore();
+    const entry = logged.find((line) => line.includes('Simulation stream failed'));
+    expect(entry).toContain(frame.requestId);
   });
 
   it('says what was wrong in a simulation_error frame when the request was at fault', async () => {

@@ -34,6 +34,20 @@ export function overTextLimits(data: Record<string, unknown>, fields: readonly L
   return problems;
 }
 
+/**
+ * Text the server writes itself (a link's evidence built from a model's
+ * reasoning or an event's description), cut to its field's limit with an
+ * ellipsis, so that a generation does not stop part way on a limit no one
+ * sent text over.
+ */
+export function fitText(value: string, field: LimitedField): string {
+  const limit = TEXT_LIMITS[field];
+  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+}
+
+/** The most characters a counterfactual's prompt may hold, at every door (the route, the CLI, MCP). */
+export const COUNTERFACTUAL_PROMPT_LIMIT = 2_000;
+
 /** Refuse (400) a request whose text fields are over their limits. */
 export function checkTextLimits(data: unknown, fields: readonly LimitedField[], prefix = ''): void {
   if (typeof data !== 'object' || data === null) return;

@@ -395,7 +395,13 @@ describe('Import API Routes', () => {
         .expect(400);
 
       expect(response.body.success).toBe(false);
-      expect(response.body.errors.length).toBeGreaterThan(0);
+      // In the error envelope (#116), the import's errors in its details, and a message that names the first.
+      expect(response.body.error.code).toBe('IMPORT_REFUSED');
+      expect(response.body.error.details.errors.length).toBeGreaterThan(0);
+      expect(response.body.error.message).toContain(response.body.error.details.errors[0].message);
+      expect(typeof response.body.error.requestId).toBe('string');
+      expect(response.body.errors).toBeUndefined();
+      expect(response.body.imported).toBeDefined();
     });
 
     it('should reject invalid conflict resolution', async () => {

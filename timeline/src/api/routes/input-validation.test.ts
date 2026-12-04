@@ -147,6 +147,12 @@ describe('write and validate input (#86)', () => {
       expect(listed.body.data).toEqual([]);
     });
 
+    it("refuses a new link whose evidence is over its limit (an import's stored text is spared, a request's is not)", async () => {
+      const relationship = { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'e'.repeat(TEXT_LIMITS.evidence + 1) };
+      const response = await post('/api/causal/link', { causeEventId: cause, effectEventId: effect, relationship }).expect(400);
+      expect(response.body.error.message).toMatch(/evidence is \d+ characters long/);
+    });
+
     it('checks a link in /causal/validate by the rule /causal/link writes by', async () => {
       const relationship = { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' };
       const checked = await post('/api/causal/validate', { causeEventId: cause, effectEventId: effect, relationship }).expect(200);

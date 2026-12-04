@@ -208,6 +208,14 @@ describe('routes that used to be stubs (#83)', () => {
       .get('/api/inference/actor-relationships')
       .query({ actors: ['Rome', 'Carthage'], timeRange: JSON.stringify({ startTime: '1900-01-31', endTime: '1900-01-01' }) })
       .expect(400);
+    // Equal bounds are an empty range in either form, as at GET /api/events.
+    const same = '1900-01-08T00:00:00Z';
+    await request(app).get('/api/inference/actor-relationships').query({ actors: ['Rome', 'Carthage'], startTime: same, endTime: same }).expect(400);
+    const legacy = await request(app)
+      .get('/api/inference/actor-relationships')
+      .query({ actors: ['Rome', 'Carthage'], timeRange: JSON.stringify({ startTime: same, endTime: same }) })
+      .expect(400);
+    expect(legacy.body.error.message).toMatch(/startTime must be before endTime/);
   });
 
   it("GET /inference/actor-relationships gives a pair's strength over the pair's own events, whoever else is named", async () => {

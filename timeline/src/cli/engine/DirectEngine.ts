@@ -774,6 +774,18 @@ export class DirectEngine implements IEngine {
       }
     }
 
+    // The text limits every write door applies (#86), as the server's ingest
+    // review reports them: an event or an arc over one is refused before
+    // anything is written, in a dry run too. (A link over its limit is skipped,
+    // as any link the causal service refuses is.)
+    const overLimits = [
+      ...events.flatMap((e, i) => overTextLimits({ ...e }, ['description', 'actor', 'target'], `events[${i}].`)),
+      ...arcs.flatMap((a, i) => overTextLimits({ ...a }, ['name', 'description'], `arcs[${i}].`)),
+    ];
+    if (overLimits.length > 0) {
+      throw new ValidationErrorCLI(`The extraction holds text over its limit, so no event, arc or link was written: ${overLimits.join('; ')}`);
+    }
+
     if (options.dryRun) {
       // The dry run has to count what the real run would create, or the two
       // disagree. The real run skips a link whose cause follows its effect,

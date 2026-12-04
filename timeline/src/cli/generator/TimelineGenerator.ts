@@ -57,6 +57,7 @@ import {
 } from '@althistory/calendar';
 import { formatHistoricalDate } from '@/utils/historicalDate';
 import { ValidationErrorCLI } from '../utils/exitCodes';
+import { COUNTERFACTUAL_PROMPT_LIMIT, fitText } from '@/utils/inputLimits';
 import { GenerationRun, type GenerationHooks } from './GenerationHooks';
 
 /**
@@ -605,7 +606,8 @@ export class TimelineGenerator {
       if (cause && effect) {
         const linkRel: CausalRelationship = {
           weight: l.weight,
-          evidence: l.reasoning,
+          // A model's reasoning, cut to the evidence limit rather than stopping the run on it (#86).
+          evidence: fitText(l.reasoning, 'evidence'),
           confidence: 0.9,
           relationship_type: l.type,
         };
@@ -770,6 +772,13 @@ export class TimelineGenerator {
     container: Container,
     hooks: GenerationHooks = {}
   ): Promise<GenerationResultDto> {
+    // Refused before anything is made (the route refuses it too): it is written
+    // into the branch's arc and its first link.
+    if (options.counterfactualPrompt.length > COUNTERFACTUAL_PROMPT_LIMIT) {
+      throw new ValidationErrorCLI(
+        `counterfactualPrompt is ${options.counterfactualPrompt.length} characters long; the most it may be is ${COUNTERFACTUAL_PROMPT_LIMIT}`
+      );
+    }
     const run = new GenerationRun(hooks);
     run.report('planning', 'Finding the point of divergence');
     const eventCount = Math.max(3, Math.min(options.eventCount || 6, 20));
@@ -1018,7 +1027,7 @@ export class TimelineGenerator {
       const branchRel: CausalRelationship = {
         weight: 0.95,
         confidence: 0.95,
-        evidence: `Counterfactual branch point: ${options.counterfactualPrompt}`,
+        evidence: fitText(`Counterfactual branch point: ${options.counterfactualPrompt}`, 'evidence'),
         relationship_type: 'direct',
       };
       const branchLink = await targetScoped.causalService.createCausalLink(
@@ -1055,7 +1064,8 @@ export class TimelineGenerator {
       const linkRel: CausalRelationship = {
         weight: 0.85,
         confidence: 0.9,
-        evidence: `Divergent cascade from ${cause.description}`,
+        // An event's description may be far longer than a link's evidence.
+        evidence: fitText(`Divergent cascade from ${cause.description}`, 'evidence'),
         relationship_type: 'direct',
       };
       const link = await targetScoped.causalService.createCausalLink(cause, effect, linkRel);

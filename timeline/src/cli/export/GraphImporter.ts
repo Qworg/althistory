@@ -619,7 +619,7 @@ export class GraphImporter {
           await scoped.causalService.deleteCausalLinkById(old);
           let created: StoredCausalRelationship;
           try {
-            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement);
+            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true });
           } catch (error) {
             const notUndone: string[] = [];
             await scoped.causalService.restoreCausalLink(old).catch((restoreError: unknown) => {
@@ -648,7 +648,7 @@ export class GraphImporter {
       } else {
         let created: StoredCausalRelationship;
         try {
-          created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement);
+          created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true });
         } catch (error) {
           throw refused(error);
         }

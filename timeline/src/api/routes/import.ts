@@ -948,11 +948,16 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         const rebuild = result.success ? liveStore?.takeReport?.(targetGraphId) : undefined;
         const response = { ...result, ...(rebuild ? { rebuild } : {}), async: false };
 
-        // Set appropriate status code based on result
         if (result.success) {
           res.status(201).json(response);
         } else {
-          res.status(400).json(response);
+          // Refused: the error envelope every route answers with (#116), its
+          // errors in `details`, and the rest of the result (what was
+          // imported, the warnings) beside it as before.
+          const { errors, ...rest } = response;
+          const first = errors[0]?.message ?? 'The import was refused';
+          const more = errors.length > 1 ? ` (and ${errors.length - 1} more)` : '';
+          sendError(req, res, 400, 'IMPORT_REFUSED', `The import was refused: ${first}${more}`, { details: { errors } }, rest);
         }
       }
     } catch (error) {

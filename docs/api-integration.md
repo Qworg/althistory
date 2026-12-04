@@ -378,18 +378,23 @@ write would store:
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
   50,000; a link's `evidence` 10,000. A longer value is a `400` that names the
   field and both lengths; a batch with one is refused whole, before anything is
-  written. Which doors apply them:
-  - a link's `evidence`, at every door that makes or changes a link (the limit
-    is in the causal service): the routes, batch, the stream, the CLI and MCP
-    tools, an approved ingestion (its `reasoning` is the evidence), a
-    generation, and `althistory import`;
+  written. The limits are for new text, where a person, a program or a model
+  sends it:
+  - a link's `evidence`, at every door that makes or changes a link from new
+    text (the limit is in the causal service): the routes, batch, the stream,
+    the CLI and MCP tools, an ingestion (its `reasoning` is the evidence; a link
+    over the limit is not made). A generation or a simulation cuts the evidence
+    it writes itself to the limit, ending it with "…", and refuses a
+    counterfactual prompt over 2,000 characters before it starts;
   - an event's and an arc's text, at the routes, batch, the stream, the CLI and
-    MCP tools (the direct engine), and ingestion approval (the review step
-    reports it as an error);
-  - not to the events and arcs a generation or a simulation writes (model
-    output, which the server bounds by how much it asks for), nor to
-    `POST /api/import`: a graph that already holds longer text, or an old
-    export, still loads.
+    MCP tools (the direct engine), ingestion approval (the review step reports
+    it as an error), and `althistory ingest` in direct mode (refused before
+    anything is written);
+  - not to text a graph already held: `POST /api/import` and
+    `althistory import` (either engine) load an old export whatever its text
+    holds, and the validator's repair turns a stored link round with its
+    evidence as it is. Nor to the events and arcs a generation or a simulation
+    writes (model output, which the server bounds by how much it asks for).
 - **A date is text.** A number (`"timestamp": 1776`) is a `400`: it used to be
   read as milliseconds since 1970, so `1776` was 1.776 seconds into 1970. Send
   `"1776"` or `"1776-07-04"` (see [Dates](#dates)). The checking routes
@@ -610,6 +615,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `RATE_LIMITED`, `TOO_MANY_KEY_ATTEMPTS` | `429` | See [Rate limits](#rate-limits); `retryAfter` is in the body too. |
 | `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
 | `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
+| `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |

@@ -49,6 +49,7 @@ import type {
 } from '@/cli/types';
 import { NotFoundError, ValidationError } from '@/utils/errors';
 import type { Permission } from '@/models/ApiKey';
+import { COUNTERFACTUAL_PROMPT_LIMIT } from '@/utils/inputLimits';
 import {
   GenerationLimitError,
   type GenerationKind,
@@ -227,7 +228,7 @@ generateRoutes.post(
     const sourceGraphId = requireGraphId(req);
     checkNamedGraph(body, 'sourceGraphId', sourceGraphId);
     const divergeAtEventId = readString(body, 'divergeAtEventId', 200);
-    const counterfactualPrompt = readString(body, 'counterfactualPrompt');
+    const counterfactualPrompt = readString(body, 'counterfactualPrompt', COUNTERFACTUAL_PROMPT_LIMIT);
     const branchName = readString(body, 'branchName', 200);
     if (!divergeAtEventId) throw new ValidationError('divergeAtEventId is required', 'divergeAtEventId');
     if (!counterfactualPrompt?.trim()) {

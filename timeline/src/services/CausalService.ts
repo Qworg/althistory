@@ -141,12 +141,24 @@ interface CausalQueryResult {
  * Service for managing causal relationships and chain analysis
  */
 /**
+ * How a link's text is judged. A link made from text a person, a program or a
+ * model sends now is held to the length limits (#86); one that carries text a
+ * graph already held (an import of an export, a validator repair that turns a
+ * stored link round) is not, so that an old export still loads whatever it
+ * holds, as `utils/inputLimits.ts` promises.
+ */
+export interface LinkTextOptions {
+  /** The text was stored before: no length limit. */
+  storedText?: boolean;
+}
+
+/**
  * The problems with a causal relationship's own fields.
  *
  * The CLI's dry run asks the same question, so that the dry run and the
  * real run count the same links.
  */
-export function validateCausalRelationshipFields(relationship: CausalRelationship): string[] {
+export function validateCausalRelationshipFields(relationship: CausalRelationship, options: LinkTextOptions = {}): string[] {
   const errors: string[] = [];
 
   // Validate weight (0.0 to 1.0)
@@ -170,9 +182,10 @@ export function validateCausalRelationshipFields(relationship: CausalRelationshi
     errors.push(`Relationship type must be one of: ${validTypes.join(', ')}`);
   }
 
-  // The evidence length limit, here so that every door that makes a link
-  // (the routes, batch, the stream, the CLI and MCP, generation) applies it (#86).
-  errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
+  // The evidence length limit, here so that every door that makes a link from
+  // new text (the routes, batch, the stream, the CLI and MCP, ingestion,
+  // generation) applies it (#86); not to text a graph already held.
+  if (!options.storedText) errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
 
   return errors;
 }
@@ -290,9 +303,15 @@ export class CausalService {
    * Create a causal link between two events
    * Validates the relationship and prevents temporal paradoxes
    */
-  async createCausalLink(cause: Event, effect: Event, relationship: CausalRelationship): Promise<StoredCausalRelationship> {
+  async createCausalLink(
+    cause: Event,
+    effect: Event,
+    relationship: CausalRelationship,
+    /** `storedText` for a link that carries text a graph already held (an import, a repair). */
+    options: LinkTextOptions = {}
+  ): Promise<StoredCausalRelationship> {
     // Validate the causal relationship
-    const validation = this.validateCausalRelationship(cause, effect, relationship);
+    const validation = this.validateCausalRelationship(cause, effect, relationship, options);
     if (!validation.isValid) {
       throw new ValidationError(
         `Causal relationship validation failed: ${validation.errors.join(', ')}`,
@@ -991,11 +1010,16 @@ export class CausalService {
   /**
    * Validates a causal relationship between two events
    */
-  private validateCausalRelationship(cause: Event, effect: Event, relationship: CausalRelationship): CausalValidationResult {
+  private validateCausalRelationship(
+    cause: Event,
+    effect: Event,
+    relationship: CausalRelationship,
+    options: LinkTextOptions = {}
+  ): CausalValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    errors.push(...validateCausalRelationshipFields(relationship));
+    errors.push(...validateCausalRelationshipFields(relationship, options));
 
     // Validate that cause and effect are different events
     if (cause.id === effect.id) {

@@ -860,11 +860,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       'same thing; a query string takes `startTime` and `endTime` as two parameters. Each bound is an ISO 8601 ' +
       "instant (`1843-11-20` or `1843-11-20T14:30:00Z`), as the timeline's responses give one; a date alone is " +
       'its first moment, at either end.',
+    // Not `format: date-time`, which a date alone (`1843-11-20`) does not meet: an ISO 8601 date or date and time.
     properties: {
-      startTime: { type: 'string', format: 'date-time' },
-      endTime: { type: 'string', format: 'date-time' },
-      start: { type: 'string', format: 'date-time', description: 'Alias of `startTime`.' },
-      end: { type: 'string', format: 'date-time', description: 'Alias of `endTime`.' },
+      startTime: { type: 'string', description: 'An ISO 8601 date, or date and time.', example: '1843-11-20' },
+      endTime: { type: 'string', description: 'An ISO 8601 date, or date and time.', example: '1843-11-20T14:30:00Z' },
+      start: { type: 'string', description: 'Alias of `startTime`.' },
+      end: { type: 'string', description: 'Alias of `endTime`.' },
     },
   },
   EventPlacementCheckRequest: {

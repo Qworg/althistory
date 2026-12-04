@@ -10,6 +10,7 @@ import { CausalService } from '@/services/CausalService';
 import { GraphWriteVersioningService } from '@/services/GraphWriteVersioningService';
 import { GraphService } from '@/services/GraphService';
 import { ImportService, withoutOwnGraphIds } from '@/services/ImportService';
+import { TEXT_LIMITS } from '@/utils/inputLimits';
 import * as os from 'os';
 
 type ExportDocument = {
@@ -220,6 +221,40 @@ describe('althistory import (direct)', () => {
       } finally {
         await service.destroy();
       }
+    });
+
+    it('loads an old export whatever its text holds, over the limits new text has, in both engines (#86)', async () => {
+      const { document } = await source();
+      const evidence = 'x'.repeat(TEXT_LIMITS.evidence + 2000);
+      const long = edited(document, (d) => {
+        d.data.causalRelationships[0]!.evidence = evidence;
+        d.data.events[1]!.description = 'Effect '.repeat(10000);
+      });
+
+      // Direct: the CLI importer writes the link through the causal service, which spares stored text.
+      const direct = await engine.importGraph(long);
+      made.push(direct.graphId);
+      expect(direct.imported).toMatchObject({ events: 2, relationships: 1 });
+      expect((await engine.listCausalLinks(direct.graphId)).map((link) => link.reasoning?.length)).toEqual([evidence.length]);
+
+      // Remote: the server's importer, which `althistory import` reaches over HTTP.
+      const target = await engine.createGraph('Import long text');
+      made.push(target.id);
+      const container = await engine.getContainer();
+      const service = new ImportService({ dataDir: container.config.localExecution.dataDirectory });
+      try {
+        const result = await service.executeImport(JSON.parse(long) as never, { graphId: target.id, mode: 'merge', conflictResolution: 'skip' });
+        expect(result.errors).toEqual([]);
+        expect(result.imported).toMatchObject({ events: 2, relationships: 1 });
+      } finally {
+        await service.destroy();
+      }
+
+      // A new link with that evidence is still refused.
+      const [cause, effect] = await engine.listEvents(direct.graphId);
+      await expect(engine.createCausalLink(direct.graphId, { causeId: cause!.id, effectId: effect!.id, reasoning: evidence })).rejects.toThrow(
+        /evidence is \d+ characters long/
+      );
     });
 
     it("judges a link under skip by the time of the event the graph keeps, not the document's", async () => {

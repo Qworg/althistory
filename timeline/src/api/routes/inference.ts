@@ -82,8 +82,9 @@ function queryRange(query: Request['query']): { start?: Date; end?: Date } | und
     }
   }
   const range = bodyRange(parsed, 'timeRange');
-  if (compareInstants(range.start, range.end) > 0) {
-    throw new ValidationError('timeRange: startTime must not be after endTime', 'timeRange', parsed);
+  // As GET /api/events and the startTime/endTime form judge a range: the start before the end.
+  if (compareInstants(range.start, range.end) >= 0) {
+    throw new ValidationError('timeRange: startTime must be before endTime', 'timeRange', parsed);
   }
   return range;
 }
@@ -609,7 +610,8 @@ async function streamSimulation(
     // wrong; anything else is the server's own failure, whose text is logged,
     // not sent.
     if (!(error instanceof AppError)) {
-      logger.error('Simulation stream failed', error);
+      // Under the requestId the frame gives, so a client can quote it (docs/autonomous-simulation-engine.md).
+      logger.error('Simulation stream failed', error, { requestId: req.requestId || 'unknown' });
     }
     writeFrame('simulation_error', {
       code: error instanceof AppError ? errorCodeOf(error) : 'INTERNAL_ERROR',

@@ -174,6 +174,31 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
       expect((await engine.listEvents(graphId)).map((event) => event.description).sort()).toEqual(['First', 'Second']);
     });
 
+    it('applies the text limits to what a direct ingest would write, before writing any of it (#86)', async () => {
+      const source = { type: 'text' as const, extractedAt: '2020-01-01T00:00:00Z' };
+      const event = (tempId: string, description: string, timestamp: string) => ({
+        tempId, description, actor: 'A', target: 'B', timestamp, confidence: 0.9, source, selected: true, edited: false,
+      });
+      const extraction = (description: string, arcName: string) => ({
+        events: [event('e1', 'Fine', '1700-01-01T00:00:00Z'), event('e2', description, '1701-01-01T00:00:00Z')],
+        arcs: [{ tempId: 'a1', name: arcName, description: 'An arc', start_time: '1700-01-01T00:00:00Z', end_time: '1702-01-01T00:00:00Z', level: 0, eventTempIds: ['e1', 'e2'], confidence: 0.9, source, selected: true }],
+        relationships: [],
+        sources: [],
+        overallConfidence: 0.9,
+      });
+      const persist = (data: unknown, dryRun = false) =>
+        (engine as unknown as { persistExtractedEntities: (g: string, e: unknown, o: object) => Promise<unknown> }).persistExtractedEntities(graphId, data, { dryRun });
+
+      for (const dryRun of [true, false]) {
+        await expect(persist(extraction('d'.repeat(TEXT_LIMITS.description + 1), 'Arc'), dryRun)).rejects.toThrow(/events\[1\]\.description is \d+ characters long/);
+        await expect(persist(extraction('Fine too', 'n'.repeat(TEXT_LIMITS.name + 1)), dryRun)).rejects.toThrow(/arcs\[0\]\.name is \d+ characters long/);
+      }
+      expect(await engine.listEvents(graphId)).toEqual([]);
+      expect(await engine.listArcs(graphId)).toEqual([]);
+      await persist(extraction('Fine too', 'Arc'));
+      expect(await engine.listEvents(graphId)).toHaveLength(2);
+    });
+
     it('rejects causal links violating temporal direction (cause >= effect)', async () => {
       const e1 = await engine.createEvent(graphId, {
         description: 'Future event',
