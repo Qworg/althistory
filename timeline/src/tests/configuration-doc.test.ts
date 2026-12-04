@@ -165,10 +165,16 @@ function scan({ includeTests }: { includeTests: boolean }): Scan {
       record(composeReads(readFileSync(path, 'utf8')), path);
     } else if (name === 'Dockerfile') {
       const text = readFileSync(path, 'utf8');
-      record([...text.matchAll(new RegExp(`^ARG\\s+(${NAME})`, 'gm'))].map((m) => m[1]), path);
+      record(
+        [...text.matchAll(new RegExp(`^ARG\\s+(${NAME})`, 'gm'))].map((m) => m[1]),
+        path
+      );
     } else if (name === 'Caddyfile') {
       const text = readFileSync(path, 'utf8');
-      record([...text.matchAll(new RegExp(`\\{\\$(${NAME})`, 'g'))].map((m) => m[1]), path);
+      record(
+        [...text.matchAll(new RegExp(`\\{\\$(${NAME})`, 'g'))].map((m) => m[1]),
+        path
+      );
     } else if (!name.includes('.') || name.endsWith('.sh')) {
       const text = readFileSync(path, 'utf8');
       if (isShellScript(path, text)) record(shellReads(text), path);
@@ -216,7 +222,12 @@ describe('docs/configuration.md', () => {
   });
 
   it('lists every variable the .env examples set', () => {
-    const examples = ['.env.production.example', 'timeline/.env.example', 'frontend/.env.example', 'frontend/.env.demo'];
+    const examples = [
+      '.env.production.example',
+      'timeline/.env.example',
+      'frontend/.env.example',
+      'frontend/.env.demo',
+    ];
     const missing = examples.flatMap((example) =>
       exampleSettings(join(ROOT, example))
         .filter((name) => !table.has(name))
