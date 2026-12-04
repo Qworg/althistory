@@ -2,7 +2,7 @@ import { Component, ErrorInfo, ReactNode } from 'react'
 import { recordBoundaryError } from '@/components/feedback/diagnostics'
 import { ViewCrashNote } from './ViewCrashNote'
 import { ChunkLoadError } from '@/utils/lazyChunk'
-import { canReloadApp, retryChunkLoad } from '@/utils/chunkReload'
+import { chunkRetry, retryChunkLoad } from '@/utils/chunkReload'
 
 export interface ErrorBoundaryProps {
   children: ReactNode
@@ -142,10 +142,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   </p>
                 </>
               )}
-              {error instanceof ChunkLoadError && !canReloadApp() && (
+              {error instanceof ChunkLoadError && chunkRetry() === 'needs-connection' && (
                 <p className="mt-1 text-sm text-ink-secondary">
                   You’re offline, and {isView ? 'this view' : 'this part of the app'} needs a connection the first
                   time it opens.
+                </p>
+              )}
+              {error instanceof ChunkLoadError && chunkRetry() === 'when-online' && (
+                <p className="mt-1 text-sm text-ink-secondary">
+                  You’re offline, and {isView ? 'this view' : 'this part of the app'} could not be loaded from this
+                  device either. Try again when you’re back online.
                 </p>
               )}
               {error?.message && (

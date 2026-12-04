@@ -29,8 +29,12 @@
  * background sync and does not resolve data conflicts. A deploy reaches the
  * cache when the browser next checks for a new worker (on a navigation, at
  * most a day apart): until then an offline tab has the build it last cached.
- * A file of the build that could not be fetched at install (the connection
- * dropped) is not cached; the rest of the install goes on.
+ * An install that cannot fetch the shell's document (`/`, `/index.html`) or
+ * the manifest fails, and the browser keeps the worker it has, with its
+ * cache: a worker without them could not answer an offline reload. A single
+ * chunk that could not be fetched (the connection dropped) is not cached, the
+ * rest of the install goes on, and the activation copies it from an older
+ * cache that has it.
  */
 
 // Stamped by the build with an id of its files (src/offline/serviceWorkerBuild.ts),
@@ -39,7 +43,10 @@
 const BUILD_ID = 'unbuilt'
 const CACHE_PREFIX = 'althistory-shell-'
 const CACHE_NAME = `${CACHE_PREFIX}v3-${BUILD_ID}`
-const SHELL_URLS = ['/', '/index.html', '/favicon.svg']
+// The shell's document under both its addresses: without them an offline
+// reload has no page, so an install that cannot fetch them fails (below).
+const SHELL_DOCUMENTS = ['/', '/index.html']
+const SHELL_EXTRAS = ['/favicon.svg']
 
 /** Same-origin asset URLs referenced by the document, e.g. `/assets/index-abc.js`. */
 function extractAssetUrls(html) {
@@ -66,30 +73,34 @@ function isCacheable(url, response) {
   return !(/\.(?:m?js|css|woff2?)$/.test(path) && type.includes('text/html'))
 }
 
+/** Fetch a URL into the cache; throws when it cannot (network error, error status, a page for a file). */
+async function addRequired(cache, url) {
+  const response = await fetch(url, { cache: 'reload' })
+  if (!isCacheable(url, response)) throw new Error(`${url} responded ${response.status} ${response.headers.get('content-type') || ''}`)
+  await cache.put(url, response.clone())
+  return response
+}
+
 /** Add a URL to the cache, tolerating a single missing asset. */
 async function addIgnoringFailure(cache, url) {
   try {
-    const response = await fetch(url, { cache: 'reload' })
-    if (!isCacheable(url, response)) throw new Error(`responded ${response.status} ${response.headers.get('content-type') || ''}`)
-    await cache.put(url, response)
+    await addRequired(cache, url)
   } catch (error) {
-    // A missing asset is worth reporting, but must not fail the whole install.
+    // A missing chunk is worth reporting, but must not fail the whole install:
+    // the activation copies it from an older cache that has it (carryOver).
     console.error('Service worker could not precache', url, error)
   }
 }
 
-/** The build's own list of its assets, as absolute paths; empty when there is none. */
+/**
+ * The build's own list of its assets, as absolute paths, kept in the cache
+ * for the activation to read (carryOver). Throws when it cannot be had: a
+ * worker that does not know its build must not replace one that does.
+ */
 async function manifestAssetUrls(cache) {
-  try {
-    const response = await fetch(MANIFEST_URL, { cache: 'reload' })
-    if (!response.ok) return []
-    // Kept with the build's files, for the activation to read (carryOver).
-    await cache.put(MANIFEST_URL, response.clone())
-    return assetUrlsOf(await response.json())
-  } catch (error) {
-    console.error('Service worker could not read the precache manifest:', error)
-    return []
-  }
+  const files = await (await addRequired(cache, MANIFEST_URL)).json()
+  if (!Array.isArray(files)) throw new Error(`${MANIFEST_URL} is not a list of files`)
+  return assetUrlsOf(files)
 }
 
 const MANIFEST_URL = '/precache-manifest.json'
@@ -108,6 +119,7 @@ function assetUrlsOf(files) {
 async function carryOver(oldNames) {
   const current = await caches.open(CACHE_NAME)
   const manifest = await current.match(MANIFEST_URL)
+  // Not reached after a successful install, which keeps the manifest.
   if (!manifest) return
   let urls
   try {
@@ -117,9 +129,10 @@ async function carryOver(oldNames) {
   }
   const olds = await Promise.all(oldNames.map((name) => caches.open(name)))
   for (const url of urls) {
-    if (await current.match(url)) continue
+    // As the fetch handler matches a built file: ignoring Vary.
+    if (await current.match(url, { ignoreVary: true })) continue
     for (const old of olds) {
-      const kept = await old.match(url)
+      const kept = await old.match(url, { ignoreVary: true })
       if (kept) {
         await current.put(url, kept)
         break
@@ -130,32 +143,27 @@ async function carryOver(oldNames) {
 
 /**
  * Cache the shell, then every asset of the build and those the shell's
- * document references. A failing fetch (offline install, 404) leaves the rest
- * of the install working.
+ * document references. The shell's document and the build's manifest are
+ * required: without either the install fails (throws), so the browser keeps
+ * the worker it has, with its whole build, rather than activate one that
+ * cannot answer an offline reload. A single chunk that fails is tolerated.
  */
 async function precacheShell(cache) {
-  await Promise.all(SHELL_URLS.map((url) => addIgnoringFailure(cache, url)))
-  const assets = new Set([...(await manifestAssetUrls(cache)), ...(await precacheDocument(cache))])
+  const [, , assetUrls] = await Promise.all([
+    Promise.all(SHELL_DOCUMENTS.map((url) => addRequired(cache, url))),
+    Promise.all(SHELL_EXTRAS.map((url) => addIgnoringFailure(cache, url))),
+    Promise.all([manifestAssetUrls(cache), precacheDocument(cache)]),
+  ])
+  const assets = new Set(assetUrls.flat())
   await Promise.all([...assets].map((url) => addIgnoringFailure(cache, url)))
 }
 
-/** Cache `/index.html` and return the asset URLs it references. */
+/** Cache `/index.html` and return the asset URLs it references; throws when it cannot. */
 async function precacheDocument(cache) {
-  let response
-  try {
-    response = await fetch('/index.html', { cache: 'reload' })
-  } catch (error) {
-    console.error('Service worker could not fetch the shell document:', error)
-    return []
-  }
-  if (!response.ok) return []
-
-  const copy = response.clone()
-  const html = await copy.text()
-  // Store the document we just parsed, so the cached shell and the cached asset
-  // list belong to the same deploy.
-  await cache.put('/index.html', response)
-  return extractAssetUrls(html)
+  // Stored as parsed, so the cached shell and the cached asset list belong to
+  // the same deploy.
+  const response = await addRequired(cache, '/index.html')
+  return extractAssetUrls(await response.text())
 }
 
 self.addEventListener('install', (event) => {
@@ -163,7 +171,16 @@ self.addEventListener('install', (event) => {
     caches
       .open(CACHE_NAME)
       .then((cache) => precacheShell(cache))
-      .then(() => self.skipWaiting()),
+      .then(
+        () => self.skipWaiting(),
+        async (error) => {
+          // A failed install: drop its partial cache, and reject, so the
+          // browser discards this worker and keeps the one it has.
+          console.error('Service worker install failed; keeping the current one:', error)
+          await caches.delete(CACHE_NAME)
+          throw error
+        },
+      ),
   )
 })
 

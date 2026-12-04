@@ -53,7 +53,7 @@ interface FakeCache {
   add: (url: string) => Promise<void>
   addAll: (urls: string[]) => Promise<void>
   put: (key: string | Request, response: Response) => Promise<void>
-  match: (key: string | Request) => Promise<Response | undefined>
+  match: (key: string | Request, options?: { ignoreVary?: boolean }) => Promise<Response | undefined>
 }
 
 /** A same-origin URL as its path, as the browser's cache treats `/x` and `${ORIGIN}/x` alike. */
@@ -69,6 +69,8 @@ interface Sandbox {
   fetchMock: ReturnType<typeof vi.fn<(input: string | Request) => Promise<Response>>>
   /** The options of each `caches.match`, in order. */
   matchOptions: ({ ignoreVary?: boolean } | undefined)[]
+  /** Each `cache.match` on one cache: its key and options. */
+  cacheMatches: { key: string; options?: { ignoreVary?: boolean } }[]
 }
 
 function loadServiceWorker(
@@ -78,6 +80,7 @@ function loadServiceWorker(
 ): Sandbox {
   const fetchMock = vi.fn(fetchImpl)
   const matchOptions: ({ ignoreVary?: boolean } | undefined)[] = []
+  const cacheMatches: { key: string; options?: { ignoreVary?: boolean } }[] = []
 
   const cacheFor = (name: string): FakeCache => {
     const entries = store.get(name) ?? new Map<string, Response>()
@@ -98,7 +101,10 @@ function loadServiceWorker(
       put: async (key, response) => {
         entries.set(keyOf(key), response)
       },
-      match: async (key) => entries.get(keyOf(key)),
+      match: async (key, options) => {
+        cacheMatches.push({ key: keyOf(key), options })
+        return entries.get(keyOf(key))
+      },
     }
   }
 
@@ -129,7 +135,7 @@ function loadServiceWorker(
   const factory = new Function('self', 'caches', 'fetch', 'Response', source)
   factory(fakeSelf, caches, fetchMock, Response)
 
-  return { listeners, store, caches, fetchMock, matchOptions }
+  return { listeners, store, caches, fetchMock, matchOptions, cacheMatches }
 }
 
 function installWork(sandbox: Sandbox): Promise<unknown>[] {
@@ -169,6 +175,7 @@ describe('app-shell service worker', () => {
   it('precaches the hashed build assets the shell document references', async () => {
     const sandbox = loadServiceWorker(async (input) => {
       const url = String(input)
+      if (url === '/precache-manifest.json') return Response.json([])
       if (url === '/index.html') return new Response(indexHtml, { status: 200 })
       if (url === '/') return new Response(indexHtml, { status: 200 })
       if (url === '/favicon.svg') return new Response('<svg/>', { status: 200 })
@@ -188,6 +195,7 @@ describe('app-shell service worker', () => {
       '/assets/index-def456.css',
       '/favicon.svg',
       '/index.html',
+      '/precache-manifest.json',
     ])
   })
 
@@ -209,18 +217,54 @@ describe('app-shell service worker', () => {
     expect(keys).toEqual(expect.arrayContaining(['/assets/TimelineView-111.js', '/assets/ImportWizard-222.js', '/assets/index-abc123.js']))
   })
 
-  it('caches the build’s chunks even when the document cannot be fetched', async () => {
-    const sandbox = loadServiceWorker(async (input) => {
-      const url = String(input)
-      if (url === '/precache-manifest.json') return Response.json(['assets/TimelineView-111.js'])
-      if (url.startsWith('/assets/')) return new Response('/* built asset */', { status: 200 })
-      throw new Error('offline')
+  describe('an install that cannot fetch the shell or the manifest fails, and the current worker stays', () => {
+    const deploy1 = ['assets/index-1.js']
+    const deploy2 = ['assets/index-2.js']
+    const page = () => new Response(indexHtml, { status: 200, headers: { 'content-type': 'text/html' } })
+    const serve = (manifest: string[], missing?: { url: string; how: 'network' | '404' }) =>
+      async (input: string | Request) => {
+        const url = String(input)
+        if (missing?.url === url) {
+          if (missing.how === 'network') throw new Error('connection dropped')
+          return new Response('missing', { status: 404 })
+        }
+        if (url === '/precache-manifest.json') return Response.json(manifest)
+        if (url.startsWith('/assets/')) return new Response(`/* ${url} */`, { status: 200, headers: { 'content-type': 'text/javascript' } })
+        return page()
+      }
+
+    it.each([
+      { url: '/precache-manifest.json', how: 'network' as const },
+      { url: '/precache-manifest.json', how: '404' as const },
+      { url: '/index.html', how: 'network' as const },
+      { url: '/index.html', how: '404' as const },
+      { url: '/', how: 'network' as const },
+    ])('$url ($how)', async (missing) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1))
+      const first = loadServiceWorker(serve(deploy1), { source: worker1 })
+      await Promise.all(installWork(first))
+      await Promise.all(activateWork(first))
+      const deploy1Cache = `althistory-shell-v3-${buildIdOf(deploy1)}`
+
+      const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2))
+      const second = loadServiceWorker(serve(deploy2, missing), { source: worker2, store: first.store })
+      const installing = installWork(second)
+      // The install rejects: the browser discards the worker, never activates it.
+      await expect(Promise.all(installing)).rejects.toThrow()
+
+      // Deploy 1's worker and its whole cache stay; nothing of deploy 2 is left.
+      expect([...first.store.keys()]).toEqual([deploy1Cache])
+      expect(first.store.get(deploy1Cache)?.has('/index.html')).toBe(true)
+      expect(first.store.get(deploy1Cache)?.has('/assets/index-1.js')).toBe(true)
     })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    await Promise.all(installWork(sandbox))
-
-    expect(sandbox.store.get(CACHE_NAME)?.has('/assets/TimelineView-111.js')).toBe(true)
+    it('but tolerates a chunk that fails (the activation copies it from an older cache)', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const sandbox = loadServiceWorker(serve(['assets/index-2.js', 'assets/Gone-2.js'], { url: '/assets/Gone-2.js', how: 'network' }))
+      await expect(Promise.all(installWork(sandbox))).resolves.toBeDefined()
+      expect(sandbox.store.get(CACHE_NAME)?.has('/assets/index-2.js')).toBe(true)
+    })
   })
 
   it('never caches a page served in place of a script (a chunk a deploy removed)', async () => {
@@ -322,6 +366,10 @@ describe('app-shell service worker', () => {
     await expect(entries.get('/assets/TimelineView-1.js')?.text()).resolves.toBe('/* /assets/TimelineView-1.js */')
     // Only what this build lists comes across.
     expect(entries.has('/assets/index-1.js')).toBe(false)
+    // Matched as the fetch handler matches a built file: ignoring Vary.
+    const assetMatches = second.cacheMatches.filter((match) => match.key.startsWith('/assets/'))
+    expect(assetMatches.length).toBeGreaterThan(0)
+    expect(assetMatches.every((match) => match.options?.ignoreVary === true)).toBe(true)
   })
 
   it('leaves caches that are not the app shell’s alone on activation', async () => {

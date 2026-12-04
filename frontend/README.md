@@ -56,8 +56,10 @@ npm run dev
   (import, ingestion, export, versions, Compare branches, API keys), is its own
   chunk, fetched when first opened (`src/components/routing/viewChunks.ts`).
   The build lists every chunk in `precache-manifest.json` and stamps `sw.js`
-  with an id of the build, so each deploy's service worker caches all of its
-  chunks at install: a view or dialog not yet opened still opens offline. A
+  with an id of the build, so each deploy's service worker caches its chunks
+  at install: a view or dialog not yet opened still opens offline. An install
+  that cannot fetch the manifest or the page fails, and the previous worker
+  stays (`src/offline/README.md`). A
   chunk that fails to load says so where it was needed, and its Try again
   reloads the page (`src/utils/lazyChunk.ts`). Cytoscape loads only with the
   causal graph view or Compare branches.

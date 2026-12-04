@@ -8,25 +8,24 @@
  * which offers to try again.
  *
  * Offline, a reload helps only when the service worker controls the page: it
- * answers the reload with the build it has cached, every chunk of it (a tab
- * still running the build before a deploy gets the new one that way). With no
- * worker, an offline reload would fail the same way, so none is made.
+ * answers the reload with the build it installed. A worker is only installed
+ * with its build's shell and file list (public/sw.js refuses an install
+ * without them), and so holds that build, short of a single file it could not
+ * fetch and no older cache had. A tab still running the build before a deploy
+ * gets the new build that way. With no worker, an offline reload would fail
+ * the same way, so none is made; nor is another once a reload offline has
+ * landed on the same failure.
  */
 
 const RELOADED_AT_KEY = 'althistory:chunk-reload-at'
 const MIN_RELOAD_INTERVAL_MS = 60_000
 
-/** Whether a reload can load the app now: online, or offline with the service worker's cached build. */
-export function canReloadApp(): boolean {
-  if (typeof navigator === 'undefined') return false
-  return navigator.onLine || Boolean(navigator.serviceWorker?.controller)
-}
-
 export interface ChunkReloadEnvironment {
   reload: () => void
   now: () => number
-  /** Online, or controlled by the service worker (`canReloadApp`). */
-  canReload: () => boolean
+  online: () => boolean
+  /** Whether the service worker controls the page (it answers a reload offline). */
+  controlled: () => boolean
   storage: Pick<Storage, 'getItem' | 'setItem'>
 }
 
@@ -38,28 +37,61 @@ export const page = {
 const browser = (): ChunkReloadEnvironment => ({
   reload: () => page.reload(),
   now: () => Date.now(),
-  canReload: canReloadApp,
+  online: () => typeof navigator !== 'undefined' && navigator.onLine,
+  controlled: () => typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller),
   storage: window.sessionStorage,
 })
 
+/** When this tab last reloaded for a chunk, or null (none, or storage refused). */
+function lastReload(env: ChunkReloadEnvironment): number | null {
+  try {
+    const at = Number(env.storage.getItem(RELOADED_AT_KEY))
+    return Number.isFinite(at) && at > 0 ? at : null
+  } catch {
+    return null
+  }
+}
+
+const reloadedRecently = (env: ChunkReloadEnvironment) => {
+  const at = lastReload(env)
+  return at !== null && env.now() - at < MIN_RELOAD_INTERVAL_MS
+}
+
+/** Note a reload for a chunk; false when storage refuses (then no reload is made). */
+function markReload(env: ChunkReloadEnvironment): boolean {
+  try {
+    env.storage.setItem(RELOADED_AT_KEY, String(env.now()))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What Try again can do for a chunk that failed to load:
+ * - `reload`: reload the page (online, or offline under the service worker);
+ * - `needs-connection`: offline with no service worker, a reload would fail;
+ * - `when-online`: offline, a reload already landed on the same failure this
+ *   last minute, so another would too.
+ */
+export type ChunkRetry = 'reload' | 'needs-connection' | 'when-online'
+
+export function chunkRetry(env: ChunkReloadEnvironment = browser()): ChunkRetry {
+  if (env.online()) return 'reload'
+  if (!env.controlled()) return 'needs-connection'
+  return reloadedRecently(env) ? 'when-online' : 'reload'
+}
+
+/** Whether a reload can load the app now: online, or offline with the service worker's cached build. */
+export function canReloadApp(env: ChunkReloadEnvironment = browser()): boolean {
+  return env.online() || env.controlled()
+}
+
 /** Reload for a `vite:preloadError`, once a minute at most; true when it did. */
 export function reloadForMissingChunk(event: Event, env: ChunkReloadEnvironment = browser()): boolean {
-  // A reload that would fail the same way is left to the boundary.
-  if (!env.canReload()) return false
-  let last = Number.NaN
-  try {
-    last = Number(env.storage.getItem(RELOADED_AT_KEY))
-  } catch {
-    // Storage refused: no guard to read, so no reload either.
-    return false
-  }
-  const now = env.now()
-  if (Number.isFinite(last) && last > 0 && now - last < MIN_RELOAD_INTERVAL_MS) return false
-  try {
-    env.storage.setItem(RELOADED_AT_KEY, String(now))
-  } catch {
-    return false
-  }
+  // A reload that would fail the same way is left to the boundary; so is one
+  // within a minute of the last, or one whose guard storage refuses to keep.
+  if (!canReloadApp(env) || reloadedRecently(env) || !markReload(env)) return false
   // Vite then resolves the import with nothing instead of throwing; the lazy
   // components wait for the reload (utils/lazyChunk).
   event.preventDefault()
@@ -69,13 +101,14 @@ export function reloadForMissingChunk(event: Event, env: ChunkReloadEnvironment 
 
 /**
  * "Try again" after a chunk failed to load: a new page, the only way to load
- * it (see utils/lazyChunk), with no once-a-minute guard since the user asked.
- * When a reload cannot load the app (offline, no service worker), nothing
- * happens: false.
+ * it (see utils/lazyChunk), with no once-a-minute guard since the user asked,
+ * except offline after a reload has just landed on the same failure. When
+ * Try again cannot help (`chunkRetry`), nothing happens: false.
  */
-export function retryChunkLoad(canReload: boolean = canReloadApp()): boolean {
-  if (!canReload) return false
-  page.reload()
+export function retryChunkLoad(env: ChunkReloadEnvironment = browser()): boolean {
+  if (chunkRetry(env) !== 'reload') return false
+  markReload(env)
+  env.reload()
   return true
 }
 

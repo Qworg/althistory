@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from 'react'
 import { ChunkLoadError } from '@/utils/lazyChunk'
-import { canReloadApp, retryChunkLoad } from '@/utils/chunkReload'
+import { chunkRetry, retryChunkLoad } from '@/utils/chunkReload'
 
 export interface ChunkLoadBoundaryProps {
   children: ReactNode
@@ -28,7 +28,9 @@ interface ChunkLoadBoundaryState {
  * to load a chunk the browser has seen fail (utils/lazyChunk): online, or
  * offline when the service worker can answer the reload with its cached
  * build. Offline without one, it says this part needs a connection the first
- * time. Any other error goes on to the boundary above.
+ * time; offline once a reload has landed on the same failure, it says to try
+ * again when back online (utils/chunkReload). Any other error goes on to the
+ * boundary above.
  */
 export class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLoadBoundaryState> {
   state: ChunkLoadBoundaryState = { error: null }
@@ -65,8 +67,7 @@ export class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLo
     if (!(error instanceof ChunkLoadError)) throw error
     if (!open) return null
 
-    // Offline with no service worker to answer a reload.
-    const offline = !canReloadApp()
+    const retry = chunkRetry()
     const floating = placement === 'floating'
     const button =
       'rounded-md border border-line bg-card px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected'
@@ -81,9 +82,11 @@ export class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLo
       >
         <p className="text-sm text-ink">Couldn’t load {what}.</p>
         <p className="mt-1 text-xs text-ink-muted">
-          {offline
+          {retry === 'needs-connection'
             ? 'You’re offline, and this part of the app needs a connection the first time it opens.'
-            : 'Try again reloads the page.'}
+            : retry === 'when-online'
+              ? 'You’re offline, and it could not be loaded from this device either. Try again when you’re back online.'
+              : 'Try again reloads the page.'}
         </p>
         <div className={`mt-3 flex gap-2 ${floating ? '' : 'justify-center'}`}>
           <button type="button" className={button} onClick={this.retry}>

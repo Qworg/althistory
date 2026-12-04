@@ -119,6 +119,11 @@ verbatim. The build also writes `precache-manifest.json` (the
 `precache-manifest` plugin in `vite.config.ts`): every script, stylesheet and
 font it made. At install the worker caches all of them, with `/`,
 `/index.html`, `/favicon.svg` and the assets `index.html` references. The
+manifest, `/` and `/index.html` are required: if any of them cannot be fetched
+(a network error, or an error status), the install fails, its partial cache is
+deleted, and the browser keeps the worker it has with its whole cache, rather
+than activate one that could not answer an offline reload. A single chunk that
+fails is tolerated (see the copy-across below). The
 whole list matters because each view and dialog is a chunk of its own (#103),
 fetched only when opened, and the first view's chunk is fetched before the
 worker controls the page: from the document alone, an offline reload could
@@ -138,7 +143,8 @@ each deploy's worker caches that deploy's files, and its activation deletes
 the previous build's cache (only caches named `althistory-shell-*`). Before it
 does, a file the new build lists that its install could not fetch, but the
 old cache holds under the same name, is copied across (a built file's name
-changes with its content, so the same name is the same file).
+changes with its content, so the same name is the same file; like the fetch
+handler, it matches built files ignoring `Vary`).
 
 A tab open across a deploy may still ask for a removed chunk: Vite's
 `vite:preloadError` reloads the page once a minute at most
@@ -148,11 +154,14 @@ could not load (`utils/lazyChunk.ts`, `ChunkLoadBoundary`, the view's
 dynamic `import()` for the life of the page, so importing the chunk again in
 the same page fails at once. Both reloads are made offline too when the
 service worker controls the page, since it answers the reload with the build
-it has cached, all of it: a tab still running the build before a deploy, whose
-worker the deploy's worker replaced, gets the new build that way. Only offline
-with no worker in control does it say this part needs a connection the first
-time it opens. For the same reason no view is imported ahead of being
-opened.
+it has cached: a worker is only activated once its install has the manifest
+and the shell, so it holds its build, short of a chunk it could not fetch and
+no older cache had. A tab still running the build before a deploy, whose
+worker the deploy's worker replaced, gets the new build that way. Offline with
+no worker in control, it says this part needs a connection the first time it
+opens; offline after a reload has already landed on the same failure, Try
+again makes no other reload and says to try again when back online. For the
+same reason no view is imported ahead of being opened.
 
 Its behaviour is tested by evaluating the script in a sandbox with fake
 `caches`/`fetch` (`serviceWorker.test.ts`): install-time precache, the

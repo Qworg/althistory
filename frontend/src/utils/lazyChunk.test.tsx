@@ -26,6 +26,8 @@ const setOnline = (online: boolean) => {
 }
 
 beforeEach(() => {
+  // When this tab last reloaded for a chunk (utils/chunkReload).
+  sessionStorage.clear()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
   setOnline(true)
@@ -96,6 +98,28 @@ describe('lazyChunk with ChunkLoadBoundary', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Try again reloads the page.')
     expect(screen.queryByText(/needs a connection/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('offline, once a reload from the service worker landed on the same failure, asks to wait for a connection', async () => {
+    setOnline(false)
+    controlledByServiceWorker()
+    // The automatic reload, a moment ago.
+    sessionStorage.setItem('althistory:chunk-reload-at', String(Date.now()))
+    const Dialog = lazyChunk(failedImport(), (m) => m.Dialog)
+    render(floatingDialog(Dialog))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again when you’re back online.')
+    expect(screen.queryByText('Try again reloads the page.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(reload).not.toHaveBeenCalled()
+
+    setOnline(true)
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent('Try again reloads the page.')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(reload).toHaveBeenCalledTimes(1)
   })
@@ -223,6 +247,16 @@ describe('the view boundary’s Try again', () => {
     expect(screen.queryByText(/needs a connection/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('offline, once a reload landed on the same failure, says to try again when back online', async () => {
+    setOnline(false)
+    controlledByServiceWorker()
+    sessionStorage.setItem('althistory:chunk-reload-at', String(Date.now()))
+    failedView()
+    expect(await screen.findByText(/this view could not be loaded from this device either/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('renders again, without a reload, after an error that is not a chunk’s', async () => {
