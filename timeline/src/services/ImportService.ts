@@ -30,6 +30,7 @@ import { importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { READABLE_EXPORT_VERSIONS } from '@/utils/exportVersion';
 import { JobRepository } from '../repositories/JobRepository';
 import { ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
+import { rethrowPassThrough } from '../utils/requestBudget';
 import {
   AlthistoryExport,
   ExportData,
@@ -45,6 +46,7 @@ import * as crypto from 'crypto';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import type { VersionRef } from '../models/Graph';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
+import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 
 // ============================================================================
 // Constants
@@ -2554,14 +2556,18 @@ export class ImportService {
 
       // Apply import with conflict resolutions and rollback support (50-90% progress)
       await this.updateJobProgress(jobId, 50, 'Applying import...');
-      const result = await this.applyImportWithRollback(
-        targetGraphId,
-        importData,
-        options.mode,
-        resolutions,
-        conflicts,
-        options,
-        jobId
+      // The live store is saved once, when the import's writes are done, not
+      // after each entity (#56): before the job is answered either way.
+      const result = await deferLiveStoreSaves(() =>
+        this.applyImportWithRollback(
+          targetGraphId,
+          importData,
+          options.mode,
+          resolutions,
+          conflicts,
+          options,
+          jobId
+        )
       );
 
       this.logger.info('Import completed successfully', {
@@ -2586,6 +2592,8 @@ export class ImportService {
       };
     } catch (error) {
       await cleanupNewGraph();
+      // A graph that refuses writes (its repair failed) answers 503, not a bad-format report.
+      rethrowPassThrough(error);
       this.logger.error('Import failed', error);
       return {
         ...emptyResult(),

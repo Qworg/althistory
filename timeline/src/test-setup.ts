@@ -24,6 +24,13 @@ if (!process.env.LOCAL_DATA_DIR) {
   process.env.LOCAL_DATA_DIR = mkdtempSync(join(tmpdir(), 'althistory-test-'));
 }
 
+// Writes are still atomic (temporary file, then rename), which is what a
+// killed process needs; the fsync that guards against a power loss is skipped,
+// as the suite writes thousands of files. A test of the flush sets it back.
+if (!process.env.STORAGE_FSYNC) {
+  process.env.STORAGE_FSYNC = 'false';
+}
+
 // Set default test database configuration
 if (!process.env.NEO4J_URI) {
   process.env.NEO4J_URI = 'bolt://localhost:7687';

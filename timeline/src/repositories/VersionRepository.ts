@@ -12,6 +12,7 @@ import * as crypto from 'crypto';
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
+import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import {
   ContentObject,
   TreeObject,
@@ -118,10 +119,163 @@ class GraphMutex {
 
 const MAX_KEPT_TREES = 8;
 
+/**
+ * The commit lock and the pack runs of a data directory, shared by every
+ * VersionRepository on it. Several services build their own repository on
+ * the one directory; with a lock each, a GC, a rollback or a merge through
+ * one could run between the object writes and the version record of a commit
+ * through another (and two commits could take one version number).
+ */
+interface SharedVersionState {
+  commitMutex: GraphMutex;
+  packing: Map<string, Promise<void>>;
+  /** Graphs no commit may write to, with the error a commit is refused with (see `refuseVersionWrites`). */
+  refused: Map<string, Error>;
+}
+
+const sharedStates = new Map<string, SharedVersionState>();
+
+/**
+ * The one name of a data directory, whatever spelling reached it: the real
+ * path of its nearest ancestor that exists, with the rest appended. A
+ * directory not made yet thus gets the name it will have once made, even
+ * under a symlinked parent (macOS's /tmp, a linked home). `exists` says
+ * whether the directory itself was there.
+ */
+export function dataDirectoryKey(dataDir: string): { key: string; exists: boolean } {
+  const resolved = path.resolve(dataDir);
+  const missing: string[] = [];
+  let ancestor = resolved;
+  for (;;) {
+    try {
+      const real = fs.realpathSync(ancestor);
+      return { key: path.join(real, ...missing), exists: missing.length === 0 };
+    } catch {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return { key: resolved, exists: false };
+      missing.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
+function sharedStateFor(key: string): SharedVersionState {
+  let state = sharedStates.get(key);
+  if (!state) {
+    state = { commitMutex: new GraphMutex(), packing: new Map(), refused: new Map() };
+    sharedStates.set(key, state);
+  }
+  return state;
+}
+
+/**
+ * Refuse every commit to a graph of a data directory, through any repository
+ * on it, for the rest of this process, with `error`: a graph whose live store
+ * could not be repaired at startup (#56). Its version history is refused as
+ * well as its live store, so a rollback, merge or import, which commits first
+ * and then rebuilds the live store, is refused before it records anything.
+ */
+export function refuseVersionWrites(dataDir: string, graphId: string, error: Error): void {
+  sharedStateFor(dataDirectoryKey(dataDir).key).refused.set(graphId, error);
+}
+
+/** Lift every refusal of `refuseVersionWrites` on a data directory: a repair starting over decides afresh. */
+export function clearVersionWriteRefusals(dataDir: string): void {
+  sharedStateFor(dataDirectoryKey(dataDir).key).refused.clear();
+}
+
+/** Only a directory that is not there means "nothing in it"; any other failure to list it is an error. */
+async function listDirectory(dir: string): Promise<string[]> {
+  try {
+    return await fs.promises.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** A temporary file this old is left by a write that died: no write in flight takes minutes. */
+const STALE_TEMPORARY_MS = 10 * 60 * 1000;
+
+/**
+ * A pack file names the versions it holds: `pack_v<start>-<end>_<stamp>.json`.
+ * Packs written before the name carried the range are read once for it.
+ */
+const PACK_NAME = /^pack_v(\d+)-(\d+)_[^/]*\.json$/;
+
+/**
+ * A pack file, or null when it is gone (removed as superseded after the
+ * directory was listed) or cannot be read. Readers pass over such a pack:
+ * what it held is in the pack that superseded it.
+ */
+async function readPack(packPath: string): Promise<PackFile | null> {
+  try {
+    return JSON.parse(await fs.promises.readFile(packPath, 'utf-8')) as PackFile;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether something read from a version file is a version record (and not `{}`, a number, or torn JSON's remains). */
+function isVersionRef(value: unknown): value is VersionRef {
+  if (!value || typeof value !== 'object') return false;
+  const ref = value as Partial<VersionRef>;
+  return (
+    typeof ref.version === 'number' &&
+    typeof ref.treeHash === 'string' &&
+    !!ref.changes &&
+    Array.isArray(ref.changes.added) &&
+    Array.isArray(ref.changes.modified) &&
+    Array.isArray(ref.changes.deleted)
+  );
+}
+
+/**
+ * Thrown when a version file is there but cannot be read, where taking it for
+ * "not there" would do harm: the newest version (the next commit would number
+ * itself over it, or 0 over the first), or one a pack or a collection must
+ * account for (what it names would be deleted).
+ *
+ * `damaged`: the file was read but is not a version (torn by a crash before
+ * writes were atomic, or corrupted). Otherwise reading it failed (`code`:
+ * EACCES, EMFILE, EIO...), and the file may be fine.
+ */
+export class UnreadableVersionError extends Error {
+  readonly damaged: boolean;
+  readonly code: string | undefined;
+
+  constructor(
+    public readonly graphId: string,
+    public readonly version: number,
+    { cause, latest = false }: { cause?: unknown; latest?: boolean } = {}
+  ) {
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    const damaged = cause === undefined || code === undefined;
+    const file = `graphs/${graphId}/versions/${version}.json`;
+    const effect = latest
+      ? 'The graph records no new version until it can be read (each write still lands in the live store).'
+      : 'Versions are still recorded, but packing leaves it loose and garbage collection of the graph refuses to run until it can be read.';
+    const advice =
+      code === 'ENOENT'
+        ? `${file} was listed and then vanished: most likely an operation running at the same time (a pack) moved it. Retry; nothing needs moving.`
+        : damaged
+          ? latest
+            ? `It is damaged: to recover, stop the app and move ${file} out of the data directory. The next write then records version ${version} again, so the history goes on from version ${version - 1}; ` +
+              'the writes made while versions were not recorded stay in the live store but never reach the history.'
+            : `It is damaged: to recover, stop the app and move ${file} out of the data directory. The history then lacks version ${version} (checking it out fails), and garbage collection runs again.`
+          : `Reading ${file} failed with ${code}: the file may be intact, so do not move it; fix the cause (permissions, open files, the disk) and retry.`;
+    super(`Version ${version} of graph ${graphId} is stored but cannot be read. ${effect} ${advice} (See "Durability in local mode" in timeline/README.md.)`);
+    this.name = 'UnreadableVersionError';
+    this.damaged = damaged;
+    this.code = code;
+  }
+}
+
 export class VersionRepository {
   private readonly dataDir: string;
   private readonly packThreshold: number;
-  private readonly commitMutex: GraphMutex;
+  /** The state this repository shares with the others on its data directory, once that directory exists (see `shared`). */
+  private sharedState: SharedVersionState | undefined;
   /** The tree last read or stored for each graph (see `getTree`), least recently used first, at most `MAX_KEPT_TREES`. */
   private readonly headTrees = new Map<string, { hash: string; tree: TreeObject }>();
 
@@ -133,6 +287,35 @@ export class VersionRepository {
    * pack (#46). A pack whose size or mtime changed is read again.
    */
   private readonly packIndexes = new Map<string, Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>>();
+
+  /** Loose versions already reported as clashing with a packed one (see `removePackedLooseVersions`), logged once each. */
+  private readonly reportedPackClashes = new Set<string>();
+
+  /** The version range of each pack file whose name does not carry it, by graph and file (a pack is never rewritten). */
+  private readonly packRanges = new Map<string, Map<string, { start: number; end: number }>>();
+
+  /**
+   * The lock and pack runs shared by every repository on this data directory.
+   * Looked up when first used, not when the repository is built (several are
+   * built before the directory is made), and again until the directory
+   * exists, so every spelling of it reaches one lock.
+   */
+  private get shared(): SharedVersionState {
+    if (this.sharedState) return this.sharedState;
+    const { key, exists } = dataDirectoryKey(this.dataDir);
+    const state = sharedStateFor(key);
+    if (exists) this.sharedState = state;
+    return state;
+  }
+
+  private get commitMutex(): GraphMutex {
+    return this.shared.commitMutex;
+  }
+
+  /** The pack run in flight for each graph (shared by the data directory); a commit that falls due meanwhile leaves the versions to it or the next. */
+  private get packing(): Map<string, Promise<void>> {
+    return this.shared.packing;
+  }
 
   private keepTree(graphId: string, hash: string, tree: TreeObject): void {
     this.headTrees.delete(graphId);
@@ -148,6 +331,7 @@ export class VersionRepository {
   forgetGraph(graphId: string): void {
     this.headTrees.delete(graphId);
     this.packIndexes.delete(graphId);
+    this.packRanges.delete(graphId);
   }
 
   /** Whether a graph's tree is kept in memory. */
@@ -163,7 +347,11 @@ export class VersionRepository {
   constructor(config: VersionRepositoryConfig) {
     this.dataDir = config.dataDir;
     this.packThreshold = config.packThreshold ?? 100;
-    this.commitMutex = new GraphMutex();
+  }
+
+  /** Wait for the pack run in flight for a graph, if any (packing runs in the background). */
+  async waitForPacking(graphId: string): Promise<void> {
+    await this.packing.get(graphId)?.catch(() => undefined);
   }
 
   /**
@@ -182,6 +370,9 @@ export class VersionRepository {
     for (const dir of dirs) {
       await fs.promises.mkdir(dir, { recursive: true });
     }
+    // The new directories reach the disk with their parents' entries.
+    await syncDirectory(path.dirname(graphDir));
+    await syncDirectory(graphDir);
 
     // Create initial empty tree
     const emptyTree: TreeObject = {
@@ -193,6 +384,7 @@ export class VersionRepository {
     const treeHash = await this.storeTree(graphId, emptyTree);
     
     // Store current tree pointer
+    await this.flushObjects(graphId);
     await this.setCurrentTree(graphId, treeHash);
   }
 
@@ -218,16 +410,32 @@ export class VersionRepository {
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null
   ): Promise<VersionRef> {
+    const refused = this.shared.refused.get(graphId);
+    if (refused) throw refused;
     // Acquire mutex to prevent concurrent commits to the same graph
     const release = await this.commitMutex.acquire(graphId);
-    
+    let versionRef: VersionRef;
     try {
       // A request that timed out while it waited for the mutex records nothing.
       checkpoint();
-      return await this.commitInternal(graphId, changes, operation, description, userId, mergeParent, expectedParentVersion);
+      versionRef = await this.commitInternal(graphId, changes, operation, description, userId, mergeParent, expectedParentVersion);
     } finally {
       release();
     }
+
+    // Every `packThreshold` versions, the versions that have fallen that far
+    // behind the head and are not packed yet are packed: in the background,
+    // so neither this commit nor other writes to the graph wait for it (#80).
+    // The pack takes the mutex only to remove what it has made redundant. The
+    // version is recorded whatever happens to the pack, so a failed pack is
+    // logged, not thrown.
+    const newVersion = versionRef.version;
+    if (newVersion > 0 && newVersion % this.packThreshold === 0) {
+      void this.packDue(graphId, newVersion - this.packThreshold).catch((error: unknown) => {
+        console.error(`Packing the versions of graph ${graphId} failed; they stay loose`, error);
+      });
+    }
+    return versionRef;
   }
 
   /**
@@ -242,13 +450,16 @@ export class VersionRepository {
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null
   ): Promise<VersionRef> {
-    // Get current state
-    const currentTreeHash = await this.getCurrentTree(graphId);
-    const currentTree = currentTreeHash 
+    // Get current state. The latest version's tree is the parent: `current.json`
+    // is written after the version ref, so it can lag the ref (a crash between
+    // the two) but never lead it, and a head that cannot be read is an error,
+    // never an empty tree (#57) -- building on an empty tree would drop every
+    // entity of the graph from the new head.
+    const latestVersion = await this.getLatestVersion(graphId);
+    const currentTreeHash = latestVersion ? latestVersion.treeHash : await this.getCurrentTree(graphId);
+    const currentTree = currentTreeHash
       ? await this.getTree(graphId, currentTreeHash)
       : { events: {}, arcs: {}, relationships: {}, pressures: {} };
-    
-    const latestVersion = await this.getLatestVersion(graphId);
 
     // Compare-and-swap. When the caller names the parent it computed against,
     // refuse to commit if the graph has advanced in the meantime; otherwise the
@@ -344,6 +555,8 @@ export class VersionRepository {
     // objects and tree written above are content-addressed and unreferenced
     // until the ref lands). From here the version is recorded as a unit: a
     // timeout that arrives meanwhile waits for it (see `commitSection`).
+    // The objects and tree reach the disk before the ref that names them.
+    await this.flushObjects(graphId);
     checkpoint();
     await commitSection(async () => {
       // Store version ref
@@ -352,11 +565,6 @@ export class VersionRepository {
       // Update current tree pointer
       await this.setCurrentTree(graphId, newTreeHash);
     });
-
-    // Check if we should pack old versions
-    if (newVersion > 0 && newVersion % this.packThreshold === 0) {
-      await this.packVersions(graphId, 0, newVersion - this.packThreshold);
-    }
 
     return versionRef;
   }
@@ -390,7 +598,7 @@ export class VersionRepository {
 
   /** The head's tree and its hash, or null for a graph with no versions (no objects are read). */
   async getHeadTree(graphId: string): Promise<{ hash: string; tree: TreeObject } | null> {
-    const hash = await this.getCurrentTree(graphId);
+    const hash = await this.getCurrentTree(graphId, { orCurrent: true });
     return hash ? { hash, tree: await this.getTree(graphId, hash) } : null;
   }
 
@@ -398,7 +606,7 @@ export class VersionRepository {
    * How many entities of each kind the graph's head names (no objects are read).
    */
   async getHeadCounts(graphId: string): Promise<{ events: number; arcs: number; relationships: number; pressures: number }> {
-    const treeHash = await this.getCurrentTree(graphId);
+    const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
     const tree = treeHash ? await this.getTree(graphId, treeHash) : undefined;
     return {
       events: Object.keys(tree?.events ?? {}).length,
@@ -414,22 +622,19 @@ export class VersionRepository {
   async getLatestVersion(graphId: string): Promise<VersionRef | null> {
     const versionsDir = path.join(this.getGraphDir(graphId), 'versions');
     
-    try {
-      const files = await fs.promises.readdir(versionsDir);
-      const versionNumbers = files
-        .filter(f => f.endsWith('.json'))
-        .map(f => parseInt(f.replace('.json', ''), 10))
-        .filter(n => !isNaN(n))
-        .sort((a, b) => b - a);
+    // Only a versions directory that is not there means "no versions": a
+    // listing that fails otherwise (EMFILE, EIO) is an error, or the next
+    // commit would number itself 0 and write over the graph's first version.
+    const versionNumbers = (await listDirectory(versionsDir))
+      .filter(f => /^\d+\.json$/.test(f))
+      .map(f => parseInt(f, 10))
+      .sort((a, b) => b - a);
 
-      if (versionNumbers.length === 0) {
-        return null;
-      }
-
-      return this.getVersionRef(graphId, versionNumbers[0]);
-    } catch (error) {
+    if (versionNumbers.length === 0) {
       return null;
     }
+
+    return this.requireVersionRef(graphId, versionNumbers[0], { latest: true });
   }
 
   /**
@@ -440,52 +645,99 @@ export class VersionRepository {
     limit = 50,
     offset = 0
   ): Promise<{ versions: VersionRef[]; total: number }> {
+    // Every version: those with their own file, listed and read first (a
+    // pack that runs meanwhile then removes only files already read), and
+    // those a pack holds (the range is in the pack's name). A directory that
+    // cannot be listed throws. A loose file that is not a version record is
+    // left out, and not counted.
     const versionsDir = path.join(this.getGraphDir(graphId), 'versions');
-    
-    try {
-      const files = await fs.promises.readdir(versionsDir);
-      const versionNumbers = files
-        .filter(f => f.endsWith('.json'))
-        .map(f => parseInt(f.replace('.json', ''), 10))
-        .filter(n => !isNaN(n))
-        .sort((a, b) => b - a);
-
-      const total = versionNumbers.length;
-      const paginated = versionNumbers.slice(offset, offset + limit);
-
-      const labels = await this.getVersionLabels(graphId);
-      const versions: VersionRef[] = [];
-      for (const vNum of paginated) {
-        const vRef = await this.getVersionRef(graphId, vNum);
-        if (vRef) {
-          const label = labels[String(vNum)];
-          versions.push(label ? { ...vRef, label } : vRef);
+    const looseNumbers = await this.looseVersionNumbers(graphId);
+    const loose = new Map<number, VersionRef>();
+    const vanished: number[] = [];
+    await Promise.all(
+      looseNumbers.map(async (number) => {
+        try {
+          const ref: unknown = JSON.parse(await fs.promises.readFile(path.join(versionsDir, `${number}.json`), 'utf-8'));
+          if (isVersionRef(ref)) loose.set(number, ref);
+        } catch (error) {
+          // Packed and removed since it was listed: the pack has it.
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') vanished.push(number);
         }
-      }
-
-      return { versions, total };
-    } catch (error) {
-      return { versions: [], total: 0 };
+      })
+    );
+    const packs = await this.listPacks(graphId);
+    const numbers = new Set([...loose.keys(), ...vanished]);
+    for (const pack of packs) {
+      for (let v = pack.start; v <= pack.end; v++) numbers.add(v);
     }
+    const versionNumbers = [...numbers].sort((a, b) => b - a);
+    const total = versionNumbers.length;
+    const paginated = versionNumbers.slice(offset, offset + limit);
+
+    const labels = await this.getVersionLabels(graphId);
+    const packsDir = path.join(this.getGraphDir(graphId), 'packs');
+    // Each pack a page needs is read once, not once per version.
+    const readPacks = new Map<string, Promise<PackFile | null>>();
+    const fromPack = async (version: number): Promise<VersionRef | null> => {
+      for (const pack of packs) {
+        if (version < pack.start || version > pack.end) continue;
+        let read = readPacks.get(pack.file);
+        if (!read) {
+          read = readPack(path.join(packsDir, pack.file));
+          readPacks.set(pack.file, read);
+        }
+        const found = (await read)?.versions.find((v) => v.version === version);
+        if (found) return found;
+      }
+      return null;
+    };
+    const versions: VersionRef[] = [];
+    for (const vNum of paginated) {
+      const vRef = loose.get(vNum) ?? (await fromPack(vNum));
+      if (vRef) {
+        const label = labels[String(vNum)];
+        versions.push(label ? { ...vRef, label } : vRef);
+      }
+    }
+
+    return { versions, total };
   }
 
   /**
    * Get a specific version ref
    */
   async getVersionRef(graphId: string, version: number): Promise<VersionRef | null> {
-    const versionPath = path.join(
-      this.getGraphDir(graphId),
-      'versions',
-      `${version}.json`
-    );
+    const read = await this.readVersionRef(graphId, version);
+    return 'ref' in read ? read.ref : null;
+  }
 
+  /**
+   * A version, from its own file or a pack; `failure` (why its own file
+   * could not be read) when neither has it. A file that is not there is no
+   * failure.
+   */
+  private async readVersionRef(graphId: string, version: number): Promise<{ ref: VersionRef } | { failure?: unknown }> {
+    const versionPath = path.join(this.getGraphDir(graphId), 'versions', `${version}.json`);
+    let failure: unknown;
     try {
-      const content = await fs.promises.readFile(versionPath, 'utf-8');
-      return JSON.parse(content) as VersionRef;
+      const ref: unknown = JSON.parse(await fs.promises.readFile(versionPath, 'utf-8'));
+      if (isVersionRef(ref)) return { ref };
+      failure = new Error('not a version record');
     } catch (error) {
-      // Check pack files
-      return this.getVersionFromPacks(graphId, version);
+      // Not there is no failure for a reader; for one that listed it, it vanished.
+      failure = error;
     }
+    // A version that is packed may still have its own file (a pack whose
+    // sources were not all removed yet): the pack's copy serves.
+    const packed = await this.getVersionFromPacks(graphId, version);
+    return packed ? { ref: packed } : { failure };
+  }
+
+  /** A version that must be read: one that cannot throws `UnreadableVersionError`. */
+  private async requireVersionRef(graphId: string, version: number, { latest = false }: { latest?: boolean } = {}): Promise<VersionRef> {
+    const read = await this.readVersionRef(graphId, version);
+    if ('ref' in read) return read.ref;
+    throw new UnreadableVersionError(graphId, version, { cause: read.failure, latest });
   }
 
   /**
@@ -535,7 +787,7 @@ export class VersionRepository {
     { strict = false }: { strict?: boolean } = {}
   ): Promise<Record<string, Record<string, unknown>>> {
     const result: Record<string, Record<string, unknown>> = {};
-    const treeHash = await this.getCurrentTree(graphId);
+    const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
     if (!treeHash || ids.length === 0) return result;
     const tree = await this.getTree(graphId, treeHash);
     const key = `${type === 'relationship' ? 'relationships' : `${type}s`}` as keyof TreeObject;
@@ -552,7 +804,7 @@ export class VersionRepository {
 
   /** The ids of one kind of entity the graph's head names (no objects are read). */
   async getHeadIds(graphId: string, type: EntityType): Promise<string[]> {
-    const treeHash = await this.getCurrentTree(graphId);
+    const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
     if (!treeHash) return [];
     const tree = await this.getTree(graphId, treeHash);
     const key = `${type === 'relationship' ? 'relationships' : `${type}s`}` as keyof TreeObject;
@@ -565,17 +817,26 @@ export class VersionRepository {
   async storeObject(graphId: string, obj: ContentObject): Promise<string> {
     const content = JSON.stringify(obj);
     const hash = this.computeHash(content);
-    const objectPath = this.getObjectPath(graphId, hash);
+    await this.storeContent(this.getObjectPath(graphId, hash), content);
+    return hash;
+  }
 
-    // Check if already exists (deduplication)
+  /**
+   * Write a content-addressed file unless it already holds exactly `content`.
+   *
+   * The file is written atomically, so a partial one cannot be made from now
+   * on; one already torn (by a crash before writes were atomic) is not taken
+   * for the object it names: its content is compared, not only its existence
+   * (#57), and a file that differs is written again.
+   */
+  private async storeContent(objectPath: string, content: string): Promise<void> {
     try {
-      await fs.promises.access(objectPath);
-      return hash; // Already exists
+      if ((await fs.promises.readFile(objectPath, 'utf-8')) === content) return;
     } catch {
-      // Doesn't exist, create it
-      await fs.promises.writeFile(objectPath, content, 'utf-8');
-      return hash;
+      // Not there yet (or unreadable): written below.
     }
+    // The directory is flushed once, before the version that names the object (`flushObjects`).
+    await writeFileAtomically(objectPath, content, { syncDirectory: false });
   }
 
   /**
@@ -599,13 +860,7 @@ export class VersionRepository {
   async storeTree(graphId: string, tree: TreeObject): Promise<string> {
     const content = JSON.stringify(tree);
     const hash = this.computeHash(content);
-    const objectPath = this.getObjectPath(graphId, hash);
-
-    try {
-      await fs.promises.access(objectPath);
-    } catch {
-      await fs.promises.writeFile(objectPath, content, 'utf-8');
-    }
+    await this.storeContent(this.getObjectPath(graphId, hash), content);
     this.keepTree(graphId, hash, tree);
     return hash;
   }
@@ -685,9 +940,169 @@ export class VersionRepository {
   }
 
   /**
-   * Pack old versions to save space
+   * Pack the versions that have fallen `packThreshold` behind the head and are
+   * not packed yet: from the oldest loose version file up to `upTo` (#80). A
+   * pack already running for the graph covers them, or the next one will.
+   */
+  private async packDue(graphId: string, upTo: number): Promise<void> {
+    if (this.packing.has(graphId)) return;
+    const run = (async () => {
+      // Versions a pack already holds whose own files a crash left behind
+      // are removed, not packed again (which left two packs over one range).
+      const packedUpTo = await this.removePackedLooseVersions(graphId);
+      const due = (await this.looseVersionNumbers(graphId)).filter((v) => v > packedUpTo && v <= upTo);
+      // A version that cannot be read is left loose, and the readable runs on
+      // either side of it are packed: one bad file does not stop packing.
+      let run: VersionRef[] = [];
+      const packRun = async (): Promise<void> => {
+        if (run.length > 0) await this.packVersions(graphId, run[0].version, run[run.length - 1].version);
+        run = [];
+      };
+      for (const version of due) {
+        const read = await this.readVersionRef(graphId, version);
+        if ('ref' in read && (run.length === 0 || run[run.length - 1].version === version - 1)) {
+          run.push(read.ref);
+          continue;
+        }
+        await packRun();
+        if ('ref' in read) run.push(read.ref);
+        else console.error(new UnreadableVersionError(graphId, version, { cause: read.failure }).message);
+      }
+      await packRun();
+    })();
+    this.packing.set(graphId, run);
+    try {
+      await run;
+    } finally {
+      if (this.packing.get(graphId) === run) this.packing.delete(graphId);
+    }
+  }
+
+  /**
+   * Remove the own files of versions a pack holds (a crash between writing a
+   * pack and removing its sources leaves them), under the commit mutex; the
+   * highest version any pack holds, or -1.
+   */
+  private async removePackedLooseVersions(graphId: string): Promise<number> {
+    const packs = await this.listPacks(graphId);
+    const packedUpTo = packs.reduce((highest, pack) => Math.max(highest, pack.end), -1);
+    const packed = (await this.looseVersionNumbers(graphId)).filter((v) => packs.some((pack) => pack.start <= v && v <= pack.end));
+    if (packed.length === 0) return packedUpTo;
+    const release = await this.commitMutex.acquire(graphId);
+    try {
+      // Never the head: the newest version keeps its own file whatever a pack holds.
+      const head = Math.max(...(await this.looseVersionNumbers(graphId)));
+      for (const version of packed) {
+        // Only the own file of the very record the pack holds: a store from
+        // before #57 could number a new version over a packed one, and that
+        // version is not a leftover of the pack.
+        const own = await fs.promises
+          .readFile(path.join(this.getGraphDir(graphId), 'versions', `${version}.json`), 'utf-8')
+          .then((content) => JSON.parse(content) as unknown, () => null);
+        const inPack = await this.getVersionFromPacks(graphId, version);
+        const same = isVersionRef(own) && !!inPack && own.timestamp === inPack.timestamp && own.treeHash === inPack.treeHash;
+        if (!same || version === head) {
+          const key = `${graphId}/${version}`;
+          if (!this.reportedPackClashes.has(key)) {
+            this.reportedPackClashes.add(key);
+            console.warn(
+              `Version ${version} of graph ${graphId} has its own file and a pack holds a version ${version} too, ` +
+                `${version === head ? 'and it is the head' : 'but not the same record'}: both are kept (graphs/${graphId}/versions/${version}.json is read first).`
+            );
+          }
+          continue;
+        }
+        await fs.promises.unlink(path.join(this.getGraphDir(graphId), 'versions', `${version}.json`)).catch(() => undefined);
+      }
+    } finally {
+      release();
+    }
+    return packedUpTo;
+  }
+
+  /**
+   * The version numbers that have their own file, oldest first. A versions
+   * directory that cannot be listed (other than not being there) throws: a
+   * collection that took it for "no versions" would delete the head.
+   */
+  private async looseVersionNumbers(graphId: string): Promise<number[]> {
+    const files = await listDirectory(path.join(this.getGraphDir(graphId), 'versions'));
+    return files
+      .filter((f) => /^\d+\.json$/.test(f))
+      .map((f) => parseInt(f, 10))
+      .sort((a, b) => a - b);
+  }
+
+  /**
+   * Pack a range of versions into one file: their refs, their trees (each
+   * once) and the objects their changes wrote. The pack is written whole and
+   * atomically first; only then, under the commit mutex, is what it made
+   * redundant removed: the versions' own files, the loose copies of trees and
+   * objects nothing newer than the pack still names, and any older pack whose
+   * range this one's covers (#80).
    */
   async packVersions(graphId: string, startVersion: number, endVersion: number): Promise<void> {
+    const packFile = await this.buildPack(graphId, startVersion, endVersion);
+    if (!packFile) return;
+    const treesToInclude = packFile.trees;
+    const objectsToInclude = packFile.objects;
+
+    // Write pack file (whole, or not at all: a reader that finds it can rely on
+    // it). The graph's directory is not made again: a graph deleted while its
+    // pack was built stays deleted.
+    const graphDir = this.getGraphDir(graphId);
+    const packsDir = path.join(graphDir, 'packs');
+    try {
+      await fs.promises.mkdir(packsDir);
+      await syncDirectory(graphDir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return;
+      if (code !== 'EEXIST') throw error;
+    }
+    await writeFileAtomically(path.join(packsDir, `${packFile.id}.json`), JSON.stringify(packFile));
+
+    // What is still named by the head or by a version newer than the pack is
+    // read before the lock (parsing the trees can take a while in a large
+    // graph); under it, only what landed meanwhile is added.
+    const named = await this.hashesNamedAfter(graphId, endVersion);
+
+    // What the pack holds is removed under the commit mutex, so no commit is
+    // between storing an object and naming it in its tree while it happens.
+    const release = await this.commitMutex.acquire(graphId);
+    try {
+      await this.addNamedSince(graphId, named);
+
+      // Remove the version files the pack holds (every version of the range:
+      // a pack is not written when one of them cannot be read).
+      for (const version of packFile.versions) {
+        const versionPath = path.join(graphDir, 'versions', `${version.version}.json`);
+        await fs.promises.unlink(versionPath).catch(() => undefined);
+      }
+
+      // A loose tree or object the pack holds is removed unless something
+      // newer than the pack still names it: the head, or a version still
+      // loose. Those stay loose, so reading the head never goes to a pack.
+      const stillNamed = named.hashes;
+      const objectsDir = path.join(graphDir, 'objects');
+      for (const hash of [...Object.keys(treesToInclude), ...Object.keys(objectsToInclude)]) {
+        if (stillNamed.has(hash)) continue;
+        await fs.promises.unlink(path.join(objectsDir, `${hash}.json`)).catch(() => undefined);
+      }
+
+      await this.removeSupersededPacks(graphId);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * The pack of a range of versions, read from the store without any lock:
+   * versions this far behind the head are never written again. Null when any
+   * of them cannot be read: packing it would remove its file without its
+   * record being in the pack (`packDue` packs only readable runs).
+   */
+  private async buildPack(graphId: string, startVersion: number, endVersion: number): Promise<PackFile | null> {
     const versionsTopack: VersionRef[] = [];
     const objectsToInclude: Record<string, ContentObject> = {};
     const treesToInclude: Record<string, TreeObject> = {};
@@ -695,20 +1110,27 @@ export class VersionRepository {
     // Collect versions and their objects
     for (let v = startVersion; v <= endVersion; v++) {
       const vRef = await this.getVersionRef(graphId, v);
-      if (vRef) {
+      if (!vRef) {
+        console.error(`Version ${v} of graph ${graphId} cannot be read; versions ${startVersion}-${endVersion} stay loose`);
+        return null;
+      }
+      {
         versionsTopack.push(vRef);
 
         // Collect tree for this version
-        try {
-          // Old trees, read for the pack: not kept, so the head stays in memory.
-          const tree = await this.getTree(graphId, vRef.treeHash, { keep: false });
-          treesToInclude[vRef.treeHash] = tree;
-        } catch {
-          // Tree may already be in a pack
+        if (!treesToInclude[vRef.treeHash]) {
+          try {
+            // Old trees, read for the pack: not kept, so the head stays in memory.
+            const tree = await this.getTree(graphId, vRef.treeHash, { keep: false });
+            treesToInclude[vRef.treeHash] = tree;
+          } catch {
+            // Tree may already be in a pack
+          }
         }
 
         // Collect objects referenced by this version
         for (const change of [...vRef.changes.added, ...vRef.changes.modified]) {
+          if (objectsToInclude[change.hash]) continue;
           const obj = await this.getObject(graphId, change.hash);
           if (obj) {
             objectsToInclude[change.hash] = obj;
@@ -717,77 +1139,170 @@ export class VersionRepository {
       }
     }
 
-    if (versionsTopack.length === 0) return;
+    if (versionsTopack.length === 0) return null;
 
-    // Create pack file
-    const packFile: PackFile = {
-      id: `pack_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`,
+    return {
+      id: `pack_v${startVersion}-${endVersion}_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`,
       createdAt: new Date().toISOString(),
       versionRange: { start: startVersion, end: endVersion },
       objects: objectsToInclude,
       trees: treesToInclude,
       versions: versionsTopack,
     };
-
-    // Write pack file
-    const packPath = path.join(
-      this.getGraphDir(graphId),
-      'packs',
-      `${packFile.id}.json`
-    );
-    await fs.promises.writeFile(packPath, JSON.stringify(packFile), 'utf-8');
-
-    // Remove individual version files
-    for (let v = startVersion; v <= endVersion; v++) {
-      const versionPath = path.join(
-        this.getGraphDir(graphId),
-        'versions',
-        `${v}.json`
-      );
-      try {
-        await fs.promises.unlink(versionPath);
-      } catch {
-        // Ignore if already removed
-      }
-    }
-
-    // Note: We don't remove objects as they might be referenced by newer versions
-    // A full garbage collection would be needed to safely remove unreferenced objects
   }
 
   /**
-   * Garbage collect unreferenced objects
+   * Every tree and object named by the head or by a version after `endVersion`
+   * that still has its own file, and the newest version looked at. Read
+   * without the lock; `addNamedSince` adds, under it, what landed meanwhile.
+   */
+  private async hashesNamedAfter(graphId: string, endVersion: number): Promise<{ hashes: Set<string>; upTo: number }> {
+    const named = { hashes: new Set<string>(), upTo: endVersion };
+    await this.addNamedSince(graphId, named);
+    return named;
+  }
+
+  /**
+   * Add to `named` the head and every loose version after `named.upTo`: the
+   * loose copies a pack leaves in place, so reading them never goes to a pack.
+   */
+  private async addNamedSince(graphId: string, named: { hashes: Set<string>; upTo: number }): Promise<void> {
+    const hashes = named.hashes;
+    const addTree = async (treeHash: string): Promise<void> => {
+      if (hashes.has(treeHash)) return;
+      hashes.add(treeHash);
+      const tree = await this.getTree(graphId, treeHash, { keep: false });
+      for (const entries of [tree.events, tree.arcs, tree.relationships, tree.pressures]) {
+        for (const hash of Object.values(entries)) hashes.add(hash);
+      }
+    };
+    for (const version of await this.looseVersionNumbers(graphId)) {
+      if (version <= named.upTo) continue;
+      // A version that cannot be read is passed over: what this keeps loose
+      // is kept for speed only (whatever the pack holds, readers find there).
+      const ref = await this.getVersionRef(graphId, version);
+      if (!ref) continue;
+      await addTree(ref.treeHash);
+      for (const change of [...ref.changes.added, ...ref.changes.modified]) hashes.add(change.hash);
+      named.upTo = version;
+    }
+    const head = await this.getCurrentTree(graphId);
+    if (head) await addTree(head);
+  }
+
+  /**
+   * The pack files of a graph with the version range each holds. The range is
+   * read from the file name, or -- for a pack named before names carried it --
+   * from the pack itself, once per process.
+   */
+  private async listPacks(graphId: string): Promise<Array<{ file: string; start: number; end: number }>> {
+    const packsDir = path.join(this.getGraphDir(graphId), 'packs');
+    const files = (await listDirectory(packsDir)).filter((f) => f.endsWith('.json'));
+    const known = this.packRanges.get(graphId) ?? new Map<string, { start: number; end: number }>();
+    this.packRanges.set(graphId, known);
+    const packs: Array<{ file: string; start: number; end: number }> = [];
+    for (const file of files) {
+      const named = PACK_NAME.exec(file);
+      if (named) {
+        packs.push({ file, start: Number(named[1]), end: Number(named[2]) });
+        continue;
+      }
+      let range = known.get(file);
+      if (!range) {
+        try {
+          const pack = JSON.parse(await fs.promises.readFile(path.join(packsDir, file), 'utf-8')) as PackFile;
+          range = { start: pack.versionRange.start, end: pack.versionRange.end };
+          known.set(file, range);
+        } catch {
+          continue;
+        }
+      }
+      packs.push({ file, ...range });
+    }
+    return packs;
+  }
+
+  /**
+   * Remove every pack whose range another pack covers. Packing used to start
+   * from version 0 every time, so each pack held everything the one before it
+   * held (#80); the widest is kept. Called under the commit mutex.
+   */
+  private async removeSupersededPacks(graphId: string): Promise<void> {
+    const packs = await this.listPacks(graphId);
+    const packsDir = path.join(this.getGraphDir(graphId), 'packs');
+    for (const pack of packs) {
+      const coveredBy = packs.find(
+        (other) =>
+          other !== pack &&
+          other.start <= pack.start &&
+          other.end >= pack.end &&
+          // Of two packs with one range, the one listed first is kept.
+          (other.start < pack.start || other.end > pack.end || packs.indexOf(other) < packs.indexOf(pack))
+      );
+      if (!coveredBy) continue;
+      await fs.promises.unlink(path.join(packsDir, pack.file)).catch(() => undefined);
+      this.packRanges.get(graphId)?.delete(pack.file);
+    }
+  }
+
+  /**
+   * Garbage collect unreferenced objects. Holds the commit mutex: a commit
+   * writes its objects and tree before the version that names them, so a
+   * collection between the two would delete the new head (#57).
    */
   async gc(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
-    const referencedHashes = new Set<string>();
+    const release = await this.commitMutex.acquire(graphId);
+    try {
+      return await this.gcInternal(graphId);
+    } finally {
+      release();
+    }
+  }
 
-    // Collect all referenced hashes from versions
-    const { versions } = await this.getVersionHistory(graphId, 10000, 0);
-    for (const version of versions) {
-      referencedHashes.add(version.treeHash);
+  private async gcInternal(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
+    await this.removeStaleTemporaryFiles(graphId);
+
+    // What must stay loose: the head's tree and everything it names (so
+    // reading the head never goes to a pack), and every loose version's tree
+    // and changes. Anything that fails to read stops the collection: what it
+    // names is unknown, and taking it for "nothing" would delete it.
+    const keepLoose = new Set<string>();
+    const head = await this.getCurrentTree(graphId);
+    if (head) {
+      keepLoose.add(head);
+      const tree = await this.getTree(graphId, head, { keep: false });
+      for (const entries of [tree.events, tree.arcs, tree.relationships, tree.pressures]) {
+        for (const hash of Object.values(entries)) keepLoose.add(hash);
+      }
+    }
+    for (const number of await this.looseVersionNumbers(graphId)) {
+      const version = await this.requireVersionRef(graphId, number);
+      keepLoose.add(version.treeHash);
       for (const change of [...version.changes.added, ...version.changes.modified]) {
-        referencedHashes.add(change.hash);
+        keepLoose.add(change.hash);
       }
     }
 
-    // Collect from pack files
+    // What the packs name and what they hold. A loose copy of something a
+    // pack holds is redundant (readers fall back to the pack) unless it must
+    // stay loose; one a packed version names but no pack holds is kept.
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
-    try {
-      const packFiles = await fs.promises.readdir(packsDir);
-      for (const packFile of packFiles) {
-        const packPath = path.join(packsDir, packFile);
-        const content = await fs.promises.readFile(packPath, 'utf-8');
-        const pack = JSON.parse(content) as PackFile;
-        
-        for (const hash of Object.keys(pack.objects)) {
-          referencedHashes.add(hash);
-        }
-        for (const version of pack.versions) {
-          referencedHashes.add(version.treeHash);
-        }
+    const packNamed = new Set<string>();
+    const packHeld = new Set<string>();
+    for (const packFile of await listDirectory(packsDir)) {
+      if (!packFile.endsWith('.json')) continue;
+      const content = await fs.promises.readFile(path.join(packsDir, packFile), 'utf-8');
+      const pack = JSON.parse(content) as PackFile;
+      for (const hash of Object.keys(pack.objects)) packHeld.add(hash);
+      for (const hash of Object.keys(pack.trees ?? {})) packHeld.add(hash);
+      for (const version of pack.versions) {
+        packNamed.add(version.treeHash);
+        for (const change of [...version.changes.added, ...version.changes.modified]) packNamed.add(change.hash);
       }
-    } catch {
-      // Packs dir might not exist
+    }
+    const referencedHashes = new Set<string>(keepLoose);
+    for (const hash of packNamed) {
+      if (!packHeld.has(hash)) referencedHashes.add(hash);
     }
 
     // Remove unreferenced objects
@@ -798,6 +1313,8 @@ export class VersionRepository {
     try {
       const objectFiles = await fs.promises.readdir(objectsDir);
       for (const objectFile of objectFiles) {
+        // A temporary file of a write in flight is not an object.
+        if (!objectFile.endsWith('.json')) continue;
         const hash = objectFile.replace('.json', '');
         if (!referencedHashes.has(hash)) {
           const objectPath = path.join(objectsDir, objectFile);
@@ -812,6 +1329,32 @@ export class VersionRepository {
     }
 
     return { removedObjects, freedBytes };
+  }
+
+  /**
+   * Remove temporary files left by writes that died (a crash between writing
+   * a temporary file and renaming it). Only old ones: a write in flight is
+   * never minutes old.
+   */
+  private async removeStaleTemporaryFiles(graphId: string): Promise<void> {
+    const graphDir = this.getGraphDir(graphId);
+    const now = Date.now();
+    for (const dir of [graphDir, ...['objects', 'versions', 'packs'].map((name) => path.join(graphDir, name))]) {
+      let files: string[];
+      try {
+        files = await fs.promises.readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        if (!file.endsWith('.tmp')) continue;
+        const filePath = path.join(dir, file);
+        const stats = await fs.promises.stat(filePath).catch(() => null);
+        if (stats && now - stats.mtimeMs > STALE_TEMPORARY_MS) {
+          await fs.promises.unlink(filePath).catch(() => undefined);
+        }
+      }
+    }
   }
 
   /**
@@ -848,16 +1391,18 @@ export class VersionRepository {
     const labels = await this.getVersionLabels(graphId);
     if (label) labels[String(version)] = label;
     else delete labels[String(version)];
-    const target = path.join(this.getGraphDir(graphId), 'labels.json');
-    const temp = `${target}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temp, JSON.stringify(labels), 'utf-8');
-    await fs.promises.rename(temp, target);
+    await writeFileAtomically(path.join(this.getGraphDir(graphId), 'labels.json'), JSON.stringify(labels));
   }
 
   // Private helper methods
 
   private getGraphDir(graphId: string): string {
     return path.join(this.dataDir, 'graphs', graphId);
+  }
+
+  /** Flush the objects directory: the renames of the objects and trees written since the last flush. */
+  private async flushObjects(graphId: string): Promise<void> {
+    await syncDirectory(path.join(this.getGraphDir(graphId), 'objects'));
   }
 
   private getObjectPath(graphId: string, hash: string): string {
@@ -868,24 +1413,37 @@ export class VersionRepository {
     return crypto.createHash('sha256').update(content).digest('hex');
   }
 
-  private async getCurrentTree(graphId: string): Promise<string | null> {
+  /**
+   * The head's tree hash: the latest version's tree, which `current.json` is
+   * written from after it (so `current.json` can lag it, never lead it), or --
+   * for a graph with no version yet -- `current.json` (a new graph's empty
+   * tree). Null only for a graph with no head at all.
+   *
+   * `orCurrent`: when the latest version cannot be read, fall back to
+   * `current.json` rather than throw. For reads only: a commit or a
+   * collection must not guess at the head.
+   */
+  private async getCurrentTree(graphId: string, { orCurrent = false }: { orCurrent?: boolean } = {}): Promise<string | null> {
+    try {
+      const latest = await this.getLatestVersion(graphId);
+      if (latest) return latest.treeHash;
+    } catch (error) {
+      if (!orCurrent) throw error;
+    }
     const currentPath = path.join(this.getGraphDir(graphId), 'current.json');
     try {
       const content = await fs.promises.readFile(currentPath, 'utf-8');
-      const data = JSON.parse(content);
-      return data.treeHash;
+      const data = JSON.parse(content) as { treeHash?: unknown };
+      if (typeof data.treeHash === 'string' && data.treeHash) return data.treeHash;
     } catch {
-      return null;
+      // Missing or unreadable: no head.
     }
+    return null;
   }
 
   private async setCurrentTree(graphId: string, treeHash: string): Promise<void> {
     const currentPath = path.join(this.getGraphDir(graphId), 'current.json');
-    await fs.promises.writeFile(
-      currentPath,
-      JSON.stringify({ treeHash, updatedAt: new Date().toISOString() }),
-      'utf-8'
-    );
+    await writeFileAtomically(currentPath, JSON.stringify({ treeHash, updatedAt: new Date().toISOString() }));
   }
 
   private async storeVersionRef(graphId: string, versionRef: VersionRef): Promise<void> {
@@ -894,7 +1452,7 @@ export class VersionRepository {
       'versions',
       `${versionRef.version}.json`
     );
-    await fs.promises.writeFile(versionPath, JSON.stringify(versionRef), 'utf-8');
+    await writeFileAtomically(versionPath, JSON.stringify(versionRef));
   }
 
   private getEntityHash(tree: TreeObject, type: EntityType, id: string): string | undefined {
@@ -927,21 +1485,25 @@ export class VersionRepository {
   private async getVersionFromPacks(graphId: string, version: number): Promise<VersionRef | null> {
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
     
+    let packFiles: string[];
     try {
-      const packFiles = await fs.promises.readdir(packsDir);
-      for (const packFile of packFiles) {
-        const packPath = path.join(packsDir, packFile);
-        const content = await fs.promises.readFile(packPath, 'utf-8');
-        const pack = JSON.parse(content) as PackFile;
-        
-        if (version >= pack.versionRange.start && version <= pack.versionRange.end) {
-          return pack.versions.find(v => v.version === version) || null;
-        }
-      }
+      packFiles = await fs.promises.readdir(packsDir);
     } catch {
       // Packs dir might not exist
+      return null;
     }
-    
+    for (const packFile of packFiles) {
+      if (!packFile.endsWith('.json')) continue;
+      // A pack whose name carries its range is read only when it holds the version.
+      const named = PACK_NAME.exec(packFile);
+      if (named && (version < Number(named[1]) || version > Number(named[2]))) continue;
+      const pack = await readPack(path.join(packsDir, packFile));
+      if (!pack) continue;
+      if (version >= pack.versionRange.start && version <= pack.versionRange.end) {
+        const found = pack.versions.find(v => v.version === version);
+        if (found) return found;
+      }
+    }
     return null;
   }
 
@@ -954,6 +1516,7 @@ export class VersionRepository {
       const index = new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
       try {
         for (const packFile of packFiles) {
+          if (!packFile.endsWith('.json')) continue;
           const packPath = path.join(packsDir, packFile);
           const stat = await fs.promises.stat(packPath).catch(() => null);
           if (!stat) continue;
@@ -963,7 +1526,9 @@ export class VersionRepository {
             if (!entry.hashes.has(hash)) continue;
           }
           // A pack not indexed yet (or changed since), or the one that holds the hash: read it.
-          const pack = JSON.parse(await fs.promises.readFile(packPath, 'utf-8')) as PackFile;
+          // One removed since the listing (superseded by a wider pack) is passed over.
+          const pack = await readPack(packPath);
+          if (!pack) continue;
           index.set(packFile, { size: stat.size, mtimeMs: stat.mtimeMs, hashes: new Set(Object.keys(pack.objects)) });
           if (Object.prototype.hasOwnProperty.call(pack.objects, hash)) {
             return pack.objects[hash] ?? null;
@@ -989,22 +1554,21 @@ export class VersionRepository {
   private async getTreeFromPacks(graphId: string, hash: string): Promise<TreeObject | null> {
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
     
+    let packFiles: string[];
     try {
-      const packFiles = await fs.promises.readdir(packsDir);
-      for (const packFile of packFiles) {
-        const packPath = path.join(packsDir, packFile);
-        const content = await fs.promises.readFile(packPath, 'utf-8');
-        const pack = JSON.parse(content) as PackFile;
-        
-        // Check the trees storage (new format)
-        if (pack.trees && pack.trees[hash]) {
-          return pack.trees[hash];
-        }
-      }
+      packFiles = await fs.promises.readdir(packsDir);
     } catch {
       // Packs dir might not exist
+      return null;
     }
-    
+    for (const packFile of packFiles) {
+      if (!packFile.endsWith('.json')) continue;
+      const pack = await readPack(path.join(packsDir, packFile));
+      // Check the trees storage (new format)
+      if (pack?.trees && pack.trees[hash]) {
+        return pack.trees[hash];
+      }
+    }
     return null;
   }
 
