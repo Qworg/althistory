@@ -22,6 +22,7 @@
 
 import cors from 'cors';
 import type { Request, RequestHandler, Response } from 'express';
+import { sendError } from '@/api/errorResponse';
 
 /**
  * Every request header a route reads that a cross-origin client may send.
@@ -44,7 +45,7 @@ export const CORS_ALLOWED_HEADERS = [
 ];
 
 /** The response headers a cross-origin client may read. */
-export const CORS_EXPOSED_HEADERS = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'];
+export const CORS_EXPOSED_HEADERS = ['X-RateLimit-Limit', 'X-RateLimit-Window', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'];
 
 /** The Vite dev server's origins, allowed in development when `CORS_ORIGIN` is unset. */
 export const DEVELOPMENT_CORS_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
@@ -169,15 +170,12 @@ export function isUntrustedBrowserRequest(
 
 /** The 403 for a keyless request from an untrusted page. */
 export function refuseUntrustedOrigin(req: Request, res: Response): void {
-  res.status(403).json({
-    error: {
-      message:
-        'A request from a page on another origin without a valid API key is refused. Send a valid API key, ' +
-        'or list the origin in CORS_ORIGIN.',
-      code: 'UNTRUSTED_ORIGIN',
-      timestamp: new Date().toISOString(),
-      path: req.path,
-      requestId: req.requestId || 'unknown',
-    },
-  });
+  sendError(
+    req,
+    res,
+    403,
+    'UNTRUSTED_ORIGIN',
+    'A request from a page on another origin without a valid API key is refused. Send a valid API key, ' +
+      'or list the origin in CORS_ORIGIN.'
+  );
 }

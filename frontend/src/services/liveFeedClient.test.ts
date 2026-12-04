@@ -768,6 +768,18 @@ describe('LiveFeedClient', () => {
       expect(h.client.currentStatus).toBe('reconnecting')
     })
 
+    it('asks again for a graph the server could not read just then, rather than giving it up', async () => {
+      const h = harness()
+      const socket = await connected(h)
+      socket.sent.length = 0
+      socket.say({ type: 'error', code: 'GRAPH_UNAVAILABLE', message: 'could not be read just now', graphId: 'g1' })
+      expect(h.client.currentStatus).toBe('reconnecting')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(socket.sent).toEqual([{ type: 'subscribe', graphId: 'g1' }])
+      socket.say({ type: 'subscribed', graphId: 'g1', epoch: 'E1', seq: 3, replayed: 0 })
+      expect(h.client.currentStatus).toBe('live')
+    })
+
     it('stops retrying a graph the tab moved away from, and ignores a refusal it cannot place', async () => {
       const h = harness()
       const socket = await connected(h)

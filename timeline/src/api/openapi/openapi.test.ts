@@ -68,6 +68,13 @@ describe('the OpenAPI description', () => {
     expect(described.size).toBe(mounted.length)
   })
 
+  it('gives every request body a schema of its own, not an untyped object (#116)', () => {
+    const untyped = Object.entries(OPERATIONS)
+      .filter(([, spec]) => spec.request === 'GenericObject')
+      .map(([key]) => key)
+    expect(untyped).toEqual([])
+  })
+
   it('refuses to build a document for a route it has no description of', () => {
     const extra = [...routes, { method: 'GET', path: '/api/graphs/:id/export-csv' }]
 
@@ -146,6 +153,16 @@ describe('the OpenAPI description', () => {
     const header = operation.parameters?.find((parameter) => parameter.name === 'X-Graph-Id')
     expect(header).toMatchObject({ in: 'header', required: false })
     expect(String(header?.description)).toContain('no active-graph fallback')
+  })
+
+  it('describes a TimeRange bound as the routes read it: ISO 8601, a date alone included', () => {
+    const schemas = document.components.schemas as Record<string, { properties?: Record<string, Record<string, unknown>> }>
+    for (const [name, property] of Object.entries(schemas.TimeRange!.properties!)) {
+      expect(property.type, name).toBe('string')
+      // `date-time` would make a validator refuse `1843-11-20`, which every range route takes.
+      expect(property.format, name).toBeUndefined()
+      expect(property.$ref, name).toBeUndefined()
+    }
   })
 
   it('declares the ingest context as the object the routes read, and the optional X-Graph-Id on every extraction', () => {

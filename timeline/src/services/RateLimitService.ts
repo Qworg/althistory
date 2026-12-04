@@ -29,14 +29,21 @@ export interface RateLimitServiceConfig {
 
 export interface RateLimitCheckResult {
   allowed: boolean;
+  /** The limit in words, for a message: `60/minute`. */
   limit: string;
+  /** The limit as a number, and the window it counts over (#116). */
+  max?: number;
+  window?: 'minute' | 'hour' | 'day';
   remaining: number;
   resetAt: number;
   retryAfter?: number;
 }
 
 export interface RateLimitHeaders {
+  /** A number of requests (#116: it was `60/minute`, which no client parses). */
   'X-RateLimit-Limit': string;
+  /** The window the limit counts over: `minute`, `hour` or `day`. */
+  'X-RateLimit-Window'?: string;
   'X-RateLimit-Remaining': string;
   'X-RateLimit-Reset': string;
   'Retry-After'?: string;
@@ -167,7 +174,7 @@ export class RateLimitService {
 
     // Check limits in order of strictness (minute first)
     const windows: Array<{
-      name: string;
+      name: 'minute' | 'hour' | 'day';
       window: RateLimitWindow;
       limit: number;
     }> = [
@@ -182,6 +189,8 @@ export class RateLimitService {
         return {
           allowed: false,
           limit: `${limit}/${name}`,
+          max: limit,
+          window: name,
           remaining: 0,
           resetAt: window.resetAt,
           retryAfter: Math.max(1, retryAfter),
@@ -195,6 +204,8 @@ export class RateLimitService {
     return {
       allowed: true,
       limit: `${config.requestsPerMinute}/minute`,
+      max: config.requestsPerMinute,
+      window: 'minute',
       remaining: minuteRemaining,
       resetAt: state.minute.resetAt,
     };
@@ -231,6 +242,8 @@ export class RateLimitService {
     return {
       allowed: true,
       limit: `${config.requestsPerMinute}/minute`,
+      max: config.requestsPerMinute,
+      window: 'minute',
       remaining: config.requestsPerMinute - state.minute.count,
       resetAt: state.minute.resetAt,
     };
@@ -240,12 +253,18 @@ export class RateLimitService {
    * Get rate limit headers for response
    */
   getHeaders(result: RateLimitCheckResult): RateLimitHeaders {
+    // The count alone, so a client can parse it; the window in its own header.
+    const [count, window] = result.limit.split('/');
     const headers: RateLimitHeaders = {
-      'X-RateLimit-Limit': result.limit,
+      'X-RateLimit-Limit': String(result.max ?? count),
       'X-RateLimit-Remaining': String(Math.max(0, result.remaining)),
       'X-RateLimit-Reset': String(Math.floor(result.resetAt / 1000)),
     };
 
+    const named = result.window ?? window;
+    if (named) {
+      headers['X-RateLimit-Window'] = named;
+    }
     if (result.retryAfter !== undefined) {
       headers['Retry-After'] = String(result.retryAfter);
     }

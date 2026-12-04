@@ -325,6 +325,11 @@ describe('Generation routes (real auth)', () => {
       const refused = await post('/api/generate/timeline', generateKey).send(timelineBody).expect(429);
       expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0);
       expect(refused.body.error.message).toContain('already has 1 generation job');
+      // In the envelope every route answers with (#116), with a code to branch on.
+      expect(refused.body.error).toMatchObject({ code: 'GENERATION_LIMITED', path: '/api/generate/timeline' });
+      expect(refused.body.error.retryAfter).toBe(Number(refused.headers['retry-after']));
+      expect(typeof refused.body.error.timestamp).toBe('string');
+      expect(typeof refused.body.error.requestId).toBe('string');
       await post('/api/generate/timeline', otherGenerateKey).send(timelineBody).expect(202);
 
       release();

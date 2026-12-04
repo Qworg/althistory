@@ -8,6 +8,7 @@ import type { StoredCausalRelationship } from './CausalService';
 import type { GraphScopedRepositories } from '@/container';
 import { createLogger } from '@/utils/logger';
 import { deferLiveStoreSaves, flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
+import { fitText } from '@/utils/inputLimits';
 
 /**
  * Domains the simulation engine can evolve a timeline through.
@@ -704,7 +705,8 @@ export class SimulationService {
 
     return {
       weight,
-      evidence: `Forward simulation: ${domain} trajectory driven by ${pressure.description}`,
+      // A pressure's description comes from the graph's events: cut to the evidence limit (#86).
+      evidence: fitText(`Forward simulation: ${domain} trajectory driven by ${pressure.description}`, 'evidence'),
       confidence: this.round(Math.min(1, pressure.confidence_score)),
       relationship_type:
         pressure.confidence_score >= 0.6

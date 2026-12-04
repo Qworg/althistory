@@ -13,6 +13,7 @@ import { GraphValidator, ScopedGraphServices } from './validation/GraphValidator
 import { Event } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
 import { redateInStore } from '@/test/redateInStore';
+import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 interface MockRelationship {
   id: string;
@@ -212,6 +213,23 @@ describe('DirectEngine auto-repair of an inverted causal link', () => {
     const after = await engine.validateGraph(graphId);
     expect(after.valid).toBe(true);
     expect(after.issues.filter((issue) => issue.type === 'causal_cycle')).toHaveLength(0);
+  });
+
+  it('turns round a stored link whose evidence is over the limit new text has (#86)', async () => {
+    const earlier = await engine.createEvent(graphId, { description: 'Earlier', timestamp: '1900-01-01T00:00:00Z', actor: 'A', target: 'B' });
+    const later = await engine.createEvent(graphId, { description: 'Later', timestamp: '1950-01-01T00:00:00Z', actor: 'A', target: 'B' });
+    // As an old export brings it in: evidence longer than a new link may carry.
+    const evidence = 'e'.repeat(TEXT_LIMITS.evidence + 500);
+    const scoped = await (await engine.getContainer()).graphScopedRepositories(graphId);
+    const [cause, effect] = [await scoped.eventRepository.findById(earlier.id), await scoped.eventRepository.findById(later.id)];
+    await scoped.causalService.createCausalLink(cause!, effect!, { weight: 0.5, confidence: 0.5, evidence, relationship_type: 'direct' }, { storedText: true });
+    // The engine refuses this date now (#59); a graph from before that check can hold it.
+    await redateInStore(graphId, earlier.id, '1980-01-01T00:00:00Z');
+
+    const repaired = await engine.validateGraph(graphId, false, true);
+    expect(repaired.valid).toBe(true);
+    const links = await engine.listCausalLinks(graphId);
+    expect(links.map((link) => [link.causeId, link.effectId, link.reasoning?.length])).toEqual([[later.id, earlier.id, evidence.length]]);
   });
 });
 

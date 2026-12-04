@@ -32,6 +32,22 @@ describe('EventRepository Unit Tests', () => {
     });
   });
 
+  describe('findMatching', () => {
+    it('orders events with the same moment by id, so pages neither repeat nor skip one (#77)', async () => {
+      const sent: string[] = [];
+      const session = {
+        run: async (query: string) => {
+          sent.push(query);
+          return { records: [] };
+        },
+        close: async () => undefined,
+      };
+      const databaseManager = { getNeo4jSession: () => session } as unknown as ConstructorParameters<typeof EventRepository>[0];
+      await new EventRepository(databaseManager, undefined, undefined, { graphId: 'g' }).findMatching({ actor: 'A' }, 10, 20);
+      expect(sent[0]).toMatch(/ORDER BY e\.timestamp ASC, e\.id ASC\s+SKIP \$offset LIMIT \$limit/);
+    });
+  });
+
   describe('Interface Definitions', () => {
     it('should have proper query options interface', () => {
       // Test that the interface can be used

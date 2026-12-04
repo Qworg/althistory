@@ -8,6 +8,7 @@ import { CausalService } from '@/services/CausalService';
 import { createLogger } from '@/utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
+import { LINK_TYPE_MESSAGE, checkTextLimits, overTextLimits, readLinkType } from '@/utils/inputLimits';
 import { requestCalendar } from '@/api/worldDates';
 import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import {
@@ -61,18 +62,42 @@ async function graphScopedCausalService(req: Request): Promise<CausalService> {
   return new CausalService({ graphStore: store, graphId: requireGraphId(req) });
 }
 
-/**
- * Narrow an untrusted request-body value to a CausalRelationshipType.
- * Anything outside the closed set falls back to 'direct', matching the
- * defaults batch.ts already applies when creating relationships.
- */
-function toCausalRelationshipType(value: unknown): CausalRelationshipType {
-  return value === 'direct' || value === 'indirect' || value === 'contributory' ? value : 'direct';
+/** A score (strength, weight, confidence): a number from 0 to 1. */
+function isScore(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
-/** Narrow an untrusted value to a finite number, falling back to `fallback`. */
-function toScore(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+/**
+ * The link a request describes, checked by the one rule `POST /causal/link`
+ * writes by and `POST /causal/validate` checks by (#86: the two used to
+ * disagree on the field names, so a link the write accepted was invalid to the
+ * check). Both spellings are read: `type` and `strength` (what the UI and the
+ * CLI send) and `relationship_type` and `weight` (the stored names). An
+ * unknown type is an error, not a `direct` link.
+ */
+function checkLinkFields(relationship: unknown): { errors: string[]; value?: CausalRelationship } {
+  if (typeof relationship !== 'object' || relationship === null || Array.isArray(relationship)) {
+    return { errors: ['relationship must be an object'] };
+  }
+  const fields = relationship as Record<string, unknown>;
+  const typeInput = fields.type ?? fields.relationship_type;
+  const strength = fields.strength ?? fields.weight;
+  const errors: string[] = [];
+  if (!typeInput || typeof strength !== 'number' || typeof fields.confidence !== 'number') {
+    errors.push('Relationship must have type (or relationship_type), strength (or weight) as a number, and confidence as a number');
+  }
+  const type: CausalRelationshipType | undefined = typeInput ? readLinkType(typeInput) : undefined;
+  if (typeInput && type === undefined) errors.push(LINK_TYPE_MESSAGE);
+  if (typeof strength === 'number' && !isScore(strength)) errors.push('strength (or weight) must be between 0 and 1');
+  if (typeof fields.confidence === 'number' && !isScore(fields.confidence)) errors.push('confidence must be between 0 and 1');
+  const evidence = readLinkEvidence(fields.evidence);
+  if (evidence === undefined) errors.push(LINK_EVIDENCE_REQUIRED);
+  errors.push(...overTextLimits(fields, ['evidence'], 'relationship.'));
+  if (errors.length > 0 || type === undefined || evidence === undefined) return { errors };
+  return {
+    errors,
+    value: { relationship_type: type, weight: strength as number, confidence: fields.confidence as number, evidence },
+  };
 }
 
 /**
@@ -104,24 +129,11 @@ causalRoutes.post('/link', ...entityPermission('write:relationships'), async (re
       );
     }
 
-    // Validate relationship structure. Both spellings are accepted: `type` and
-    // `strength` (what the UI and CLI send) and `relationship_type` and
-    // `weight` (the stored field names, which the OpenAPI document described
-    // and this check used to reject).
-    const relationshipTypeInput = relationship.type ?? relationship.relationship_type;
-    const strengthInput = relationship.strength ?? relationship.weight;
-    if (!relationshipTypeInput || typeof strengthInput !== 'number' || typeof relationship.confidence !== 'number') {
-      throw new ValidationError(
-        'Relationship must have type (or relationship_type), strength (or weight) as a number, and confidence as a number',
-        'relationship',
-        relationship
-      );
-    }
-
-    // Every link says why. Refused before anything is looked up or written.
-    const evidence = readLinkEvidence(relationship.evidence);
-    if (evidence === undefined) {
-      throw new ValidationError(LINK_EVIDENCE_REQUIRED, 'relationship.evidence', relationship.evidence);
+    // The link's fields, checked before anything is looked up or written: by
+    // the same rule `POST /causal/validate` applies.
+    const checked = checkLinkFields(relationship);
+    if (!checked.value) {
+      throw new ValidationError(checked.errors.join('; '), 'relationship', relationship, checked.errors);
     }
 
     // Get events from the request's graph, never the process-wide store.
@@ -136,15 +148,7 @@ causalRoutes.post('/link', ...entityPermission('write:relationships'), async (re
       throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
     }
 
-    // Transform relationship fields to match CausalService expectations
-    // Route accepts: type, strength, confidence, evidence
-    // Service expects: relationship_type, weight, confidence, evidence
-    const transformedRelationship: CausalRelationship = {
-      relationship_type: toCausalRelationshipType(relationship.type || relationship.relationship_type),
-      weight: toScore(relationship.strength ?? relationship.weight, 0.5),
-      confidence: toScore(relationship.confidence, 0.5),
-      evidence
-    };
+    const transformedRelationship: CausalRelationship = checked.value;
 
     // Create causal link in the request's graph.
     const causalService = await graphScopedCausalService(req);
@@ -589,9 +593,15 @@ causalRoutes.post('/validate', ...entityPermission('read:events', 'read:relation
       throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
     }
 
-    // Use validation service instead
-    const validationService = req.container.validationService;
-    const validation = validationService.validateCausalRelationship(relationship);
+    // The write route's own rule (`checkLinkFields`), so the check passes
+    // exactly what `POST /causal/link` would store; the validation service
+    // adds its warnings (a weak weight, a low confidence).
+    const checked = checkLinkFields(relationship);
+    const validation = {
+      isValid: checked.errors.length === 0,
+      errors: [...checked.errors],
+      warnings: checked.value ? req.container.validationService.validateCausalRelationship(checked.value).warnings : [],
+    };
 
     // The route's own temporal check: the cause may not follow the effect,
     // but it may happen at the same moment. The rule lives in
@@ -663,11 +673,14 @@ causalRoutes.get('/relationships/:eventId', ...entityPermission('read:relationsh
       throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
     }
 
-    // For now, return basic structure - would need to implement relationship finding
-    const relationships: { asCause: unknown[]; asEffect: unknown[]; note: string } = {
-      asCause: [],
-      asEffect: [],
-      note: 'Relationship finding not yet implemented - would require additional service methods'
+    // The graph's links in which this event is the cause, the effect, or
+    // either: the same records `GET /causal/relationships` lists (#83; this
+    // used to answer two empty lists and a "not yet implemented" note).
+    const causalService = await graphScopedCausalService(req);
+    const all = await causalService.getAllRelationships();
+    const relationships = {
+      asCause: direction === 'effect' ? [] : all.filter((link) => link.cause_event_id === eventId),
+      asEffect: direction === 'cause' ? [] : all.filter((link) => link.effect_event_id === eventId),
     };
 
     res.json({
@@ -713,6 +726,11 @@ causalRoutes.put('/link', ...entityPermission('write:relationships'), async (req
     // A link's evidence may be changed but not taken away.
     if (relationship.evidence !== undefined && !hasLinkEvidence(relationship.evidence)) {
       throw new ValidationError(LINK_EVIDENCE_REQUIRED, 'relationship.evidence', relationship.evidence);
+    }
+    checkTextLimits(relationship, ['evidence'], 'relationship.');
+    const typeInput = relationship.type ?? relationship.relationship_type;
+    if (typeInput !== undefined && readLinkType(typeInput) === undefined) {
+      throw new ValidationError(LINK_TYPE_MESSAGE, 'relationship.type', typeInput);
     }
 
     // Get events from the request's graph to verify they exist.

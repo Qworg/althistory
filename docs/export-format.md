@@ -76,7 +76,7 @@ starts without any.
 | `events` | array | See below. |
 | `arcs` | array | See below. |
 | `causalRelationships` | array | The causal links. |
-| `inferredPressures` | array | Pressures inferred from the graph. |
+| `inferredPressures` | array | The pressures **stored** in the graph (those an import brought in). The pressures `GET /api/inference/pressures` reports are computed from the events each time it is asked and are not stored, so they are not here: an export of a graph that has only computed pressures has `inferredPressures: []`. |
 | `crossGraphRefs` | array? | References into another graph. Omitted when empty. |
 
 ### `data.events[]`

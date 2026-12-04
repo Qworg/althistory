@@ -233,10 +233,10 @@ export class RemoteEngine implements IEngine {
       if (status === 400 || status === 422) {
         throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, body);
       }
-      // The daemon's code and details, when it sends them (a simulation step
-      // that could not be versioned says what was kept), as direct mode gives
-      // them: the envelope's code where it has one, else the code in its
-      // details (as the daemon sends it today).
+      // The daemon's code and details (a simulation step that could not be
+      // versioned says what was kept), as direct mode gives them: the
+      // envelope's code, which every error the daemon answers carries (#116),
+      // else, from an older daemon, the code in its details.
       const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
       const detailCode = isRecord(failure?.details) ? failure.details.code : undefined;
       const code = typeof failure?.code === 'string' ? failure.code : typeof detailCode === 'string' ? detailCode : 'CLI_ERROR';
@@ -286,13 +286,19 @@ export class RemoteEngine implements IEngine {
 
   async getHealth(): Promise<HealthInfo> {
     try {
-      // /health answers 503 while the app's services are unbuilt, which in
-      // local mode is most of the time; that is a report, not a failure.
+      // /health answers 503 when a readiness check fails (the store, the data
+      // directory, the key store); that is a report, not a failure.
       const res = await this.client.get('/health', { validateStatus: (code) => code === 200 || code === 503 });
       const body = isRecord(res.data) ? res.data : {};
       return {
         status: body.status === 'healthy' ? 'healthy' : 'degraded',
-        mode: isRecord(body.database) && body.database.connected ? 'cloud' : 'local',
+        // The server says which (#84: this read `database.connected`, which /health
+        // never sent, so every server read as local). An older server sends no
+        // `mode`: only cloud mode runs Redis.
+        mode:
+          body.mode === 'cloud' || body.mode === 'local'
+            ? body.mode
+            : isRecord(body.database) && body.database.redis === true ? 'cloud' : 'local',
         executionMode: 'remote',
         uptimeSeconds: readNumber(body.uptime, 0),
       };
@@ -1681,9 +1687,13 @@ export class RemoteEngine implements IEngine {
       return importOutcome(body, strategy);
     } catch (err) {
       if (err instanceof CLIError) throw err;
-      // A refused import answers 400 with the result, whose errors say why.
-      if (axios.isAxiosError(err) && err.response?.status === 400 && isRecord(err.response.data) && Array.isArray(err.response.data.errors)) {
-        return importOutcome(err.response.data, strategy);
+      // A refused import answers 400 with the result, whose errors say why: in
+      // the error envelope's details, or (an older server) beside the result.
+      if (axios.isAxiosError(err) && err.response?.status === 400 && isRecord(err.response.data)) {
+        const body = err.response.data;
+        const enveloped = isRecord(body.error) && isRecord(body.error.details) ? body.error.details.errors : undefined;
+        if (Array.isArray(enveloped)) return importOutcome({ ...body, errors: enveloped }, strategy);
+        if (Array.isArray(body.errors)) return importOutcome(body, strategy);
       }
       return this.handleError(err, 'importing graph');
     }

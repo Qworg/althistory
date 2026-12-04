@@ -7,6 +7,7 @@ import { DirectEngine } from './engine/DirectEngine';
 import type { WorldCalendarSet } from '@althistory/calendar';
 import { clusterEventsIntoArcs } from './generator/arcClustering';
 import { ExtractedEvent } from '../services/ingestion/types';
+import { TEXT_LIMITS } from '@/utils/inputLimits';
 import { HttpClient, HttpRequest, HttpResponse } from '../services/ingestion/http';
 import wikipediaFixture from '../services/ingestion/fixtures/wikipedia-battle-of-hastings.json';
 import wikidataFixture from '../services/ingestion/fixtures/wikidata-historical-events.json';
@@ -21,6 +22,18 @@ describe('CLI Arc Clustering (clusterEventsIntoArcs)', () => {
   it('returns empty array when events list is empty', () => {
     const arcs = clusterEventsIntoArcs([], mockSource);
     expect(arcs).toEqual([]);
+  });
+
+  it("cuts an arc's name to the name limit when its actor is long, so a direct ingest does not refuse it (#86)", () => {
+    const actor = 'A'.repeat(TEXT_LIMITS.actor);
+    const event = (n: number, timestamp: string): ExtractedEvent => ({
+      tempId: `e-${n}`, description: `Event ${n}`, actor, target: 'B', timestamp, confidence: 0.9, source: mockSource, selected: true, edited: false,
+    });
+    for (const events of [[event(1, '1775-04-19T00:00:00Z')], [event(1, '1775-04-19T00:00:00Z'), event(2, '1775-06-17T00:00:00Z')]]) {
+      const [arc] = clusterEventsIntoArcs(events, mockSource);
+      expect(arc!.name.length).toBeLessThanOrEqual(TEXT_LIMITS.name);
+      expect(arc!.name.endsWith('…')).toBe(true);
+    }
   });
 
   it('clusters events within proximity threshold into a single arc', () => {

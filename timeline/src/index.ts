@@ -8,7 +8,7 @@ import { adoptUnattributedCloudData } from '@/utils/graphAttribution';
 import { runCausalLinkIdMigration } from '@/services/CausalLinkIdMigration';
 import { initializeContainer, cleanupContainer, getContainer } from '@/container';
 import { apiRouter } from '@/api/routes';
-import { StreamHandler, StreamSessionManager, getStreamTokenStore, STREAM_PATH } from '@/websocket';
+import { StreamHandler, StreamSessionManager, getStreamTokenStore, STREAM_PATH, streamGraphExists } from '@/websocket';
 import { 
   errorHandler, 
   notFoundHandler, 
@@ -20,6 +20,7 @@ import {
   asRequestHandler,
   refuseUntrustedKeylessWrites,
 } from '@/api/middleware';
+import { errorBody, requestPath } from '@/api/errorResponse';
 import { createCorsMiddleware } from '@/api/cors';
 
 // Re-exported for callers that imported the adapter from the entrypoint.
@@ -294,10 +295,11 @@ class Application {
           version: '1.0.0'
         });
       } catch (error) {
+        // The status a monitor reads, in the error envelope every route has (#116).
+        console.error('Health check failed:', error);
         res.status(503).json({
           status: 'unhealthy',
-          error: 'Health check failed',
-          timestamp: new Date().toISOString()
+          ...errorBody({ path: requestPath(req), requestId: req.requestId }, 'HEALTH_CHECK_FAILED', 'Health check failed'),
         });
       }
     });
@@ -354,10 +356,7 @@ class Application {
             // A message's dates are read with the graph's world calendars, as the routes read them.
             graphCalendar: async (graphId) => (await container.graphRepository.findById(graphId))?.calendar,
             // A graph that is gone cannot be watched, nor one a copy is still filling (#47).
-            graphExists: async (graphId) => {
-              const graph = await container.graphRepository.findById(graphId);
-              return Boolean(graph) && graph?.status !== 'deleted' && graph?.status !== 'copying';
-            },
+            graphExists: (graphId) => streamGraphExists(container.graphRepository, graphId),
           },
           // Every committed change to a graph, whoever made it, reaches the sockets watching it.
           feed: container.changeFeedService,

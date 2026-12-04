@@ -124,6 +124,13 @@ describe('a date a body gives for checking', () => {
     }
   });
 
+  it('is not a number: a check refuses what the write routes refuse, not reading it as milliseconds (#86)', () => {
+    for (const value of [0, 1776, -6106060800000, 189000000000]) {
+      expect(Number.isNaN(bodyInstant(value, undefined).getTime()), String(value)).toBe(true);
+      expect(Number.isNaN(bodyInstant(value, VAEL).getTime()), String(value)).toBe(true);
+    }
+  });
+
   it('is written as ISO 8601 in the entities it came in, or left as written when it names no instant', () => {
     const [arc] = withReadDates([{ id: 'a', start_time: '1871', end_time: '1871' }], undefined, [['start_time', 'start'], ['end_time', 'end']]);
     expect(arc).toEqual({ id: 'a', start_time: '1871-01-01T00:00:00.000Z', end_time: '1871-12-31T23:59:59.999Z' });

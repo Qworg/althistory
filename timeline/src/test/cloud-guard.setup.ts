@@ -16,6 +16,16 @@ import { beforeAll } from 'vitest';
 import neo4j from 'neo4j-driver';
 import { loadConfig } from '../utils/config';
 
+// As the default suite's setup does (src/test-setup.ts): writes stay atomic
+// (a temporary file, then a rename), but the fsync that guards a file store
+// against a power loss is skipped. These suites test Neo4j, not the flush,
+// and the link migration's scale test writes a version head of 300,000
+// objects, one file each: flushed file by file, that took from 2.5 minutes
+// to past the CI job's 20-minute limit, by how fast the runner's disk was.
+if (!process.env.STORAGE_FSYNC) {
+  process.env.STORAGE_FSYNC = 'false';
+}
+
 /** Prove one set of credentials reaches the server, or explain why not. */
 async function assertReachable(
   label: string,

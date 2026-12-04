@@ -27,7 +27,7 @@ import { errorHandler, injectContainer } from '@/api/middleware';
 import { generateRoutes } from '@/api/routes/generate';
 import { attributeChanges } from '@/api/changeAttribution';
 import type { ChangeRecord } from '@/services/ChangeFeedService';
-import { GraphRepairFailedError, SimulationRecordError } from '@/utils/errors';
+import { GraphBeingCopiedError, GraphRepairFailedError, SimulationRecordError, type AppError } from '@/utils/errors';
 import { asCLIError } from './index';
 
 const RESULT: GenerationResultDto = {
@@ -403,15 +403,18 @@ describe('a simulation step that could not be versioned, in either engine', () =
   });
 });
 
-describe("an error of the app's own with a code, in either engine", () => {
-  it('exits with the same code and details in direct and remote mode', async () => {
-    const repairFailed = (): GraphRepairFailedError => new GraphRepairFailedError('g1');
-    const direct = asCLIError(repairFailed());
-    expect(direct).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'GRAPH_REPAIR_FAILED', details: { code: 'GRAPH_REPAIR_FAILED', graphId: 'g1' } });
+describe("an error of the app's own, in either engine", () => {
+  // One class that names its own code, and one whose code is its name's (a 409 that is not a validation or a not-found).
+  it.each([
+    ['names its own code', (): AppError => new GraphRepairFailedError('g1'), 'GRAPH_REPAIR_FAILED', { code: 'GRAPH_REPAIR_FAILED', graphId: 'g1' }],
+    ['is coded by its name', (): AppError => new GraphBeingCopiedError('g1'), 'GRAPH_BEING_COPIED', { graphId: 'g1' }],
+  ])('exits with the same code and details in direct and remote mode, when it %s', async (_what, failing, code, details) => {
+    const direct = asCLIError(failing());
+    expect(direct).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code, details });
 
     const app = express();
     app.use(express.json());
-    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(repairFailed()));
+    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(failing()));
     app.use(errorHandler);
     const server = await new Promise<Server>((resolve) => {
       const listening = app.listen(0, '127.0.0.1', () => resolve(listening));

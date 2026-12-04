@@ -92,6 +92,8 @@
  */
 
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
+import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
+import { errorBody } from '../api/errorResponse';
 import { type WorldCalendarSet, storedCalendarSet, toInstant } from '@althistory/calendar';
 import { type RequestTime, newDateMetadata, readRequestTime } from '../api/worldDates';
 import type { IncomingMessage, Server as HttpServer } from 'http';
@@ -135,6 +137,25 @@ const ENTITY_READ_PERMISSION: Record<ChangedEntity['type'], Permission> = {
   relationship: 'read:relationships',
   pressure: 'read:events',
 };
+
+/**
+ * The `graphExists` the server wires in: a graph that is gone (deleted, or
+ * never there) cannot be watched or written, nor one a copy is still filling
+ * (#47). `findById` answers `null` for metadata it could not read as well as
+ * for a missing graph; the index says which, and an unreadable graph throws,
+ * so the stream refuses that one message instead of ending the session (#78).
+ */
+export async function streamGraphExists(
+  graphs: { findById(id: string): Promise<{ status?: string } | null>; exists(id: string): Promise<boolean> },
+  graphId: string
+): Promise<boolean> {
+  const graph = await graphs.findById(graphId);
+  if (!graph) {
+    if (await graphs.exists(graphId)) throw new Error(`The record of graph '${graphId}' could not be read`);
+    return false;
+  }
+  return graph.status !== 'deleted' && graph.status !== 'copying';
+}
 
 /**
  * What a key may be told of a change. Watching a graph needs only `read:events`,
@@ -266,7 +287,12 @@ export interface StreamWriteDeps {
    * dates are read as in a graph without a world.
    */
   graphCalendar?(graphId: string): Promise<unknown>;
-  /** Whether a graph exists (and is not deleted), for `subscribe`. Without it any safe id may be watched. */
+  /**
+   * Whether a graph exists (and is not deleted), for `subscribe` and for each
+   * write. Without it any safe id may be watched. It throws when the graph's
+   * record could not be read, which is not an answer: the request is refused
+   * with `GRAPH_UNAVAILABLE`, to be tried again, and the session stays open.
+   */
   graphExists?(graphId: string): Promise<boolean>;
 }
 
@@ -509,7 +535,7 @@ export class StreamHandler {
         statusText: 'Not Found',
         code: 'UNKNOWN_TOKEN',
         message: `Unknown WebSocket path '${path}'`,
-      });
+      }, path);
       return;
     }
 
@@ -527,7 +553,7 @@ export class StreamHandler {
         statusText: upgradeProblem.statusText,
         code: 'UPGRADE_INVALID',
         message: upgradeProblem.message,
-      });
+      }, path);
       return;
     }
 
@@ -541,7 +567,7 @@ export class StreamHandler {
         statusText: 'Internal Server Error',
         code: 'KEY_INVALID',
         message: 'Failed to authorise stream connection',
-      });
+      }, path);
       return;
     }
 
@@ -550,7 +576,7 @@ export class StreamHandler {
         code: result.rejection.code,
         path,
       });
-      sendUpgradeRejection(socket, result.rejection);
+      sendUpgradeRejection(socket, result.rejection, path);
       return;
     }
 
@@ -584,7 +610,7 @@ export class StreamHandler {
         statusText: 'Too Many Requests',
         code: 'CONCURRENT_LIMIT',
         message: `Concurrent stream limit of ${opened.limit} reached for this API key`,
-      });
+      }, path);
       return;
     }
 
@@ -1072,6 +1098,54 @@ export class StreamHandler {
       return;
     }
 
+    // The graph too, for THIS message (#78): a write session outlives a
+    // `DELETE /api/graphs/:id`, and the scoped repositories have no status
+    // guard, so without this the socket kept writing into the deleted
+    // graph's store for the rest of its lifetime. The HTTP routes answer 404
+    // for that graph; the session ends instead. A graph whose record could not
+    // be read is not a missing one: that write is refused, to be sent again,
+    // and the session stays open.
+    if (this.deps.graphExists) {
+      let exists: boolean;
+      try {
+        exists = await this.deps.graphExists(context.graphId);
+      } catch (error) {
+        this.logger.warn('Stream write refused: the graph could not be read', {
+          sessionId: context.session.id,
+          graphId: context.graphId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        this.send(ws, {
+          type: 'ack',
+          requestId,
+          entityType,
+          entityId: null,
+          success: false,
+          code: 'GRAPH_UNAVAILABLE',
+          error: `Graph '${context.graphId}' could not be read just now; send the message again`,
+        });
+        return;
+      }
+      if (!exists) {
+        const message = `Graph '${context.graphId}' not found`;
+        this.logger.warn('Stream write refused: graph is gone', {
+          sessionId: context.session.id,
+          graphId: context.graphId,
+        });
+        this.send(ws, {
+          type: 'ack',
+          requestId,
+          entityType,
+          entityId: null,
+          success: false,
+          code: 'GRAPH_NOT_FOUND',
+          error: message,
+        });
+        this.sendThenClose(ws, { type: 'error', code: 'GRAPH_NOT_FOUND', message }, 'graph_not_found');
+        return;
+      }
+    }
+
     const requiredPermission: Permission =
       entityType === 'event'
         ? 'write:events'
@@ -1203,10 +1277,6 @@ export class StreamHandler {
         return;
       }
       apiKey = resolved.apiKey;
-      if (!isList && this.deps.graphExists && !(await this.deps.graphExists(channel))) {
-        fail('GRAPH_NOT_FOUND', `Graph '${channel}' not found`);
-        return;
-      }
     } catch (error) {
       this.logger.warn('Stream subscribe could not be authorised', {
         sessionId: context.session.id,
@@ -1214,6 +1284,23 @@ export class StreamHandler {
       });
       fail('KEY_INVALID', 'Failed to authorise the subscription');
       return;
+    }
+    if (!isList && this.deps.graphExists) {
+      let exists: boolean;
+      try {
+        exists = await this.deps.graphExists(channel);
+      } catch (error) {
+        this.logger.warn('Stream subscribe refused: the graph could not be read', {
+          sessionId: context.session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        fail('GRAPH_UNAVAILABLE', `Graph '${channel}' could not be read just now; subscribe again`);
+        return;
+      }
+      if (!exists) {
+        fail('GRAPH_NOT_FOUND', `Graph '${channel}' not found`);
+        return;
+      }
     }
 
     const limiter = apiKey.rateLimitExempt ? undefined : this.deps.rateLimitService;
@@ -1834,12 +1921,13 @@ function getRequestToken(req: IncomingMessage): string | undefined {
 }
 
 /** Write an HTTP response for a refused upgrade and close the socket. */
-function sendUpgradeRejection(socket: Duplex, rejection: Rejection): void {
+function sendUpgradeRejection(socket: Duplex, rejection: Rejection, path: string): void {
   if (socket.destroyed || !socket.writable) {
     socket.destroy();
     return;
   }
-  const body = JSON.stringify({ error: rejection.message, code: rejection.code });
+  // The envelope every HTTP error has (#116); it was a flat `{ error, code }`.
+  const body = JSON.stringify(errorBody({ path }, rejection.code, rejection.message));
   const response =
     `HTTP/1.1 ${rejection.status} ${rejection.statusText}\r\n` +
     'Content-Type: application/json\r\n' +
@@ -1891,6 +1979,11 @@ async function toCreateEventRequest(
     return { ok: false, error: `Missing required fields: ${missing.join(', ')}` };
   }
 
+  const overLimit = overTextLimits(data, ['description', 'actor', 'target']);
+  if (overLimit.length > 0) {
+    return { ok: false, error: overLimit.join('; ') };
+  }
+
   // Read as POST /api/events reads it: the world's notation, ISO 8601, a year
   // first without a world; a month's or a year's precision recorded.
   const time = await readMessageTime(data.timestamp, 'timestamp', calendarOf, 'start');
@@ -1912,24 +2005,27 @@ async function toCreateEventRequest(
 async function toCreateArcRequest(
   data: Record<string, unknown>,
   calendarOf: () => Promise<WorldCalendarSet | undefined>
-): Promise<Converted<CreateArcRequest>> {
+): Promise<Converted<Omit<CreateArcRequest, 'level'> & { level?: number }>> {
   const name = readNonEmptyString(data, 'name');
+  // A level is optional, as at POST /api/arcs: without one the hierarchy puts
+  // the arc one below its parent, or at the top (#86). One given must be a number.
   const level = data.level;
+  if (level !== undefined && level !== null && (typeof level !== 'number' || !Number.isInteger(level) || level < 0)) {
+    return { ok: false, error: 'level must be a whole number, 0 or more' };
+  }
 
-  if (
-    !name ||
-    typeof level !== 'number' ||
-    Number.isNaN(level) ||
-    data.start_time === undefined ||
-    data.end_time === undefined
-  ) {
+  if (!name || data.start_time === undefined || data.end_time === undefined) {
     const missing = [
       ...(!name ? ['name'] : []),
-      ...(typeof level !== 'number' || Number.isNaN(level) ? ['level'] : []),
       ...(data.start_time === undefined ? ['start_time'] : []),
       ...(data.end_time === undefined ? ['end_time'] : []),
     ];
     return { ok: false, error: `Missing required fields: ${missing.join(', ')}` };
+  }
+
+  const overLimit = overTextLimits(data, ['name', 'description']);
+  if (overLimit.length > 0) {
+    return { ok: false, error: overLimit.join('; ') };
   }
 
   // As POST /api/arcs reads them: an end without a time is the last moment it names.
@@ -1939,11 +2035,11 @@ async function toCreateArcRequest(
     return { ok: false, error: !start.ok ? start.error : (end as { error: string }).error };
   }
 
-  const value: CreateArcRequest = {
+  const value: Omit<CreateArcRequest, 'level'> & { level?: number } = {
     name,
     start_time: start.value.date,
     end_time: end.value.date,
-    level,
+    ...(typeof level === 'number' ? { level } : {}),
   };
   if (typeof data.description === 'string') {
     value.description = data.description;
@@ -1976,11 +2072,15 @@ function toCreateCausalRelationshipInput(
   const confidence = typeof data.confidence === 'number' && !Number.isNaN(data.confidence) ? data.confidence : 0.8;
   // Required, as at every door: `reasoning` is accepted as an older name for it.
   const evidence = readLinkEvidence(data.evidence) ?? readLinkEvidence(data.reasoning);
-  const rawType = typeof data.relationship_type === 'string' ? data.relationship_type : 'direct';
-  const relationshipType =
-    rawType === 'direct' || rawType === 'indirect' || rawType === 'contributory'
-      ? rawType
-      : 'direct';
+  // An unknown type is refused, as at POST /api/causal/link (#86), not stored as `direct`.
+  const relationshipType = readLinkType(data.relationship_type);
+  if (relationshipType === undefined) {
+    return { ok: false, error: LINK_TYPE_MESSAGE };
+  }
+  const overLimit = overTextLimits(data, ['evidence']);
+  if (overLimit.length > 0) {
+    return { ok: false, error: overLimit.join('; ') };
+  }
 
   if (!causeEventId || !effectEventId) {
     const missing = [

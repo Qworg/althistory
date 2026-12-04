@@ -323,7 +323,8 @@ describe('Authentication Middleware', () => {
         isAuthenticated: false,
         apiKey: undefined,
         path: '/api/graphs',
-      } as AuthenticatedRequest;
+        get: () => undefined,
+      } as unknown as AuthenticatedRequest;
 
       const res = {
         status: vi.fn().mockReturnThis(),
@@ -339,10 +340,39 @@ describe('Authentication Middleware', () => {
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           error: expect.objectContaining({
+            code: 'API_KEY_REQUIRED',
             message: 'API key is required',
           }),
         })
       );
+    });
+
+    it('tells a request whose key was refused that the key is invalid, not that one is required (#116)', () => {
+      const req = {
+        isAuthenticated: false,
+        apiKey: undefined,
+        path: '/api/graphs',
+        requestId: 'req_1',
+        get: (name: string) => (name.toLowerCase() === 'x-api-key' ? 'ak_revoked' : undefined),
+      } as unknown as AuthenticatedRequest;
+      const res = {
+        status: vi.fn().mockReturnThis(),
+        json: vi.fn(),
+      } as unknown as Response;
+
+      const next = vi.fn();
+      requireAuth(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({
+        error: expect.objectContaining({
+          code: 'KEY_INVALID',
+          message: 'Invalid or expired API key',
+          path: '/api/graphs',
+          requestId: 'req_1',
+        }),
+      });
     });
   });
 });

@@ -1,5 +1,10 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { ValidationError, NotFoundError, ErrorHandler } from '@/utils/errors';
+import { AppError, ValidationError, NotFoundError, NotImplementedError, ErrorHandler, errorCodeOf } from '@/utils/errors';
+import { createLogger } from '@/utils/logger';
+import { compareInstants } from '@althistory/calendar';
+import { readTimeBounds } from './events';
+
+const logger = createLogger('InferenceRoutes');
 import { TimeRange } from '@/models/Event';
 import { PressureType } from '@/models/InferredPressure';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
@@ -43,6 +48,48 @@ function isPressureType(value: string): value is PressureType {
 }
 
 /**
+ * A time range a body gives: `{ startTime, endTime }` (the inference routes'
+ * names) or `{ start, end }` (the export and copy routes'), each an ISO 8601
+ * instant (#116).
+ */
+function bodyRange(value: unknown, field: string): TimeRange {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ValidationError(`${field} must be an object with startTime and endTime (or start and end)`, field, value);
+  }
+  const range = value as Record<string, unknown>;
+  const start = queryInstant(range.startTime ?? range.start);
+  const end = queryInstant(range.endTime ?? range.end);
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+    throw new ValidationError(`Invalid date format in ${field}: give ISO 8601 startTime and endTime (or start and end)`, field, value);
+  }
+  // As GET /api/events and the query forms judge a range: the start before the end.
+  if (compareInstants(start, end) >= 0) {
+    throw new ValidationError(`${field}: startTime must be before endTime`, field, value);
+  }
+  return { start, end };
+}
+
+/**
+ * A time range a query gives: `?startTime=&endTime=`, as the event and
+ * temporal routes take one, or (as before) `?timeRange=` holding a JSON
+ * object. `undefined` when it gives none.
+ */
+function queryRange(query: Request['query']): { start?: Date; end?: Date } | undefined {
+  // Either bound alone, as at GET /api/events, and a reversed range refused.
+  if (query.startTime !== undefined || query.endTime !== undefined) return readTimeBounds(query);
+  if (query.timeRange === undefined) return undefined;
+  let parsed: unknown = query.timeRange;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      throw new ValidationError('timeRange must be a JSON object with startTime and endTime; or send startTime and endTime as parameters', 'timeRange', query.timeRange);
+    }
+  }
+  return bodyRange(parsed, 'timeRange');
+}
+
+/**
  * POST /inference/analyze-clusters - Analyze event clusters to identify patterns
  */
 inferenceRoutes.post('/analyze-clusters', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
@@ -77,16 +124,7 @@ inferenceRoutes.post('/analyze-clusters', ...entityPermission('read:events'), as
       );
     } else {
       // Get events within time range
-      const parsedTimeRange: TimeRange = {
-        start: queryInstant(timeRange.startTime),
-        end: queryInstant(timeRange.endTime)
-      };
-
-      if (isNaN(parsedTimeRange.start.getTime()) || isNaN(parsedTimeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format in timeRange', 'timeRange', timeRange);
-      }
-
-      events = await eventRepository.findByTimeRange(parsedTimeRange);
+      events = await eventRepository.findByTimeRange(bodyRange(timeRange, 'timeRange'));
     }
 
     // Analyze clusters
@@ -124,14 +162,7 @@ inferenceRoutes.post('/detect-patterns', ...entityPermission('read:events'), asy
       throw new ValidationError('timeRange (startTime, endTime) is required', 'timeRange', timeRange);
     }
 
-    const parsedTimeRange: TimeRange = {
-      start: queryInstant(timeRange.startTime),
-      end: queryInstant(timeRange.endTime)
-    };
-
-    if (isNaN(parsedTimeRange.start.getTime()) || isNaN(parsedTimeRange.end.getTime())) {
-      throw new ValidationError('Invalid date format in timeRange', 'timeRange', timeRange);
-    }
+    const parsedTimeRange = bodyRange(timeRange, 'timeRange');
 
     // Validate parameters
     if (typeof minClusterSize !== 'number' || minClusterSize < 1) {
@@ -281,80 +312,98 @@ inferenceRoutes.get('/pressures', ...entityPermission('read:events'), async (req
   }
 });
 
+/** The most actors one actor-relationships request may name. */
+const MAX_RELATIONSHIP_ACTORS = 100;
+
 /**
  * GET /inference/actor-relationships - Analyze relationships between actors
  */
 inferenceRoutes.get('/actor-relationships', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const {
-      actors, // array of actor names
-      timeRange,
-      minInteractions = '2',
-      includeStrength = 'true'
-    } = req.query;
+    const { actors, minInteractions = '2', includeStrength = 'true' } = req.query;
 
     if (!actors) {
       throw new ValidationError('actors parameter is required', 'actors', actors);
     }
 
-    let actorList: string[];
+    // `?actors=A&actors=B`, or (as before) a JSON array in one parameter.
+    let actorList: unknown;
     try {
-      actorList = Array.isArray(actors) ? actors as string[] : JSON.parse(actors as string);
+      actorList = Array.isArray(actors) ? actors : JSON.parse(actors as string);
     } catch {
-      throw new ValidationError('actors must be a valid JSON array', 'actors', actors);
+      throw new ValidationError('actors must be repeated (?actors=A&actors=B) or a JSON array', 'actors', actors);
     }
 
-    if (!Array.isArray(actorList) || actorList.length < 2) {
-      throw new ValidationError('actors must be an array with at least 2 actors', 'actors', actorList);
+    if (!Array.isArray(actorList) || actorList.length < 2 || !actorList.every((actor) => typeof actor === 'string')) {
+      throw new ValidationError('actors must name at least 2 actors', 'actors', actorList);
     }
+    // Each is two reads of the graph; a hundred is far more than a question about relationships names.
+    if (actorList.length > MAX_RELATIONSHIP_ACTORS) {
+      throw new ValidationError(`actors may name at most ${MAX_RELATIONSHIP_ACTORS} actors`, 'actors', actorList.length);
+    }
+    const actorSet = new Set<string>(actorList);
 
     const parsedMinInteractions = parseInt(minInteractions as string, 10);
     if (isNaN(parsedMinInteractions) || parsedMinInteractions < 1) {
       throw new ValidationError('minInteractions must be a positive number', 'minInteractions', minInteractions);
     }
-
-    let parsedTimeRange: TimeRange | undefined;
-    if (timeRange) {
-      try {
-        const tr = typeof timeRange === 'string' ? JSON.parse(timeRange) : timeRange;
-        parsedTimeRange = {
-          start: queryInstant(tr.startTime),
-          end: queryInstant(tr.endTime)
-        };
-
-        if (isNaN(parsedTimeRange.start.getTime()) || isNaN(parsedTimeRange.end.getTime())) {
-          throw new ValidationError('Invalid date format in timeRange', 'timeRange', timeRange);
-        }
-      } catch {
-        throw new ValidationError('timeRange must be a valid JSON object with startTime and endTime', 'timeRange', timeRange);
-      }
+    if (includeStrength !== 'true' && includeStrength !== 'false') {
+      throw new ValidationError('includeStrength must be "true" or "false"', 'includeStrength', includeStrength);
     }
+    const withStrength = includeStrength === 'true';
 
-    // Basic actor relationship analysis using events
+    // `startTime`/`endTime`, as every other query takes a range (#116), or
+    // the legacy `timeRange` JSON object.
+    const parsedTimeRange = queryRange(req.query);
+
+    // Only the events in which a listed actor acts or is acted on are read
+    // (by actor and by target, within the range), not the whole graph.
     const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    let events = parsedTimeRange 
-      ? await eventRepository.findByTimeRange(parsedTimeRange)
-      : await eventRepository.findAll(1000);
-    
-    // Filter events involving the specified actors
-    events = events.filter(e => actorList.includes(e.actor) || actorList.includes(e.target));
-    
-    // Build basic relationship matrix
-    const relationships = {
-      actors: actorList,
-      interactions: events.length,
-      timeRange: parsedTimeRange,
-      note: 'Detailed actor relationship analysis not yet implemented - showing basic interaction count'
-    };
+    const range = parsedTimeRange ?? {};
+    const byId = new Map<string, Awaited<ReturnType<typeof eventRepository.findMatching>>[number]>();
+    for (const actor of actorSet) {
+      for (const event of await eventRepository.findMatching({ ...range, actor })) byId.set(event.id, event);
+      for (const event of await eventRepository.findMatching({ ...range, target: actor })) byId.set(event.id, event);
+    }
+    const involved = [...byId.values()];
+
+    // How many events each listed actor takes part in...
+    const takesPart = (event: { actor: string; target: string }, actor: string) => event.actor === actor || event.target === actor;
+    // ...and, between each pair of listed actors, the events one directs at
+    // the other (#83: this used to answer only the first count, with a note).
+    const pairCounts = new Map<string, { actors: [string, string]; interactions: number }>();
+    for (const event of involved) {
+      if (event.actor === event.target || !actorSet.has(event.actor) || !actorSet.has(event.target)) continue;
+      const pair: [string, string] = event.actor < event.target ? [event.actor, event.target] : [event.target, event.actor];
+      const key = JSON.stringify(pair);
+      const entry = pairCounts.get(key) ?? { actors: pair, interactions: 0 };
+      entry.interactions += 1;
+      pairCounts.set(key, entry);
+    }
+    // A pair's strength: its interactions over the events either of the two
+    // takes part in, so naming another actor does not change it.
+    const pairs = [...pairCounts.values()]
+      .filter((pair) => pair.interactions >= parsedMinInteractions)
+      .sort((a, b) => b.interactions - a.interactions || a.actors.join().localeCompare(b.actors.join()))
+      .map((pair) => {
+        if (!withStrength) return pair;
+        const either = involved.filter((event) => takesPart(event, pair.actors[0]) || takesPart(event, pair.actors[1])).length;
+        return { ...pair, strength: pair.interactions / either };
+      });
 
     res.json({
       success: true,
-      data: relationships,
+      data: {
+        actors: actorList,
+        interactions: involved.length,
+        pairs,
+        timeRange: parsedTimeRange,
+      },
       filters: {
         actors: actorList,
         timeRange: parsedTimeRange,
         minInteractions: parsedMinInteractions,
-        includeStrength: includeStrength === 'true'
+        includeStrength: withStrength
       },
       requestId: req.requestId
     });
@@ -427,148 +476,26 @@ inferenceRoutes.post('/similarity', ...entityPermission('read:events'), async (r
 
 /**
  * GET /inference/anomalies - Detect anomalous events or patterns
+ *
+ * Not implemented (#83): it answered `success: true` with an empty list and
+ * a note, which a client could not tell from a real answer. It now answers
+ * 501, and the OpenAPI document marks it `x-not-implemented`.
  */
-inferenceRoutes.get('/anomalies', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const {
-      timeRange,
-      anomalyType = 'all', // 'temporal', 'behavioral', 'statistical', 'all'
-      sensitivity = '0.5',
-      limit = '20',
-      offset = '0'
-    } = req.query;
-
-    if (!timeRange) {
-      throw new ValidationError('timeRange parameter is required', 'timeRange', timeRange);
-    }
-
-    let parsedTimeRange: TimeRange;
-    try {
-      const tr = typeof timeRange === 'string' ? JSON.parse(timeRange as string) : timeRange;
-      parsedTimeRange = {
-        start: queryInstant(tr.startTime),
-        end: queryInstant(tr.endTime)
-      };
-
-      if (isNaN(parsedTimeRange.start.getTime()) || isNaN(parsedTimeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format in timeRange', 'timeRange', timeRange);
-      }
-    } catch {
-      throw new ValidationError('timeRange must be a valid JSON object with startTime and endTime', 'timeRange', timeRange);
-    }
-
-    const validAnomalyTypes = ['temporal', 'behavioral', 'statistical', 'all'];
-    if (!validAnomalyTypes.includes(anomalyType as string)) {
-      throw new ValidationError(`anomalyType must be one of: ${validAnomalyTypes.join(', ')}`, 'anomalyType', anomalyType);
-    }
-
-    const parsedSensitivity = parseFloat(sensitivity as string);
-    if (isNaN(parsedSensitivity) || parsedSensitivity < 0 || parsedSensitivity > 1) {
-      throw new ValidationError('sensitivity must be a number between 0 and 1', 'sensitivity', sensitivity);
-    }
-
-    const parsedLimit = parseInt(limit as string, 10);
-    const parsedOffset = parseInt(offset as string, 10);
-
-    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
-      throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
-    }
-    
-    if (isNaN(parsedOffset) || parsedOffset < 0) {
-      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
-    }
-
-    // Basic anomaly detection - would need more sophisticated implementation
-    const anomalies = {
-      anomalies: [],
-      timeRange: parsedTimeRange,
-      type: anomalyType,
-      sensitivity: parsedSensitivity,
-      note: 'Anomaly detection not yet implemented - would require additional analysis algorithms'
-    };
-
-    res.json({
-      success: true,
-      data: anomalies,
-      pagination: {
-        limit: parsedLimit,
-        offset: parsedOffset
-      },
-      filters: {
-        timeRange: parsedTimeRange,
-        anomalyType,
-        sensitivity: parsedSensitivity
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
-  }
+inferenceRoutes.get('/anomalies', ...entityPermission('read:events'), (_req: Request, _res: Response, next: NextFunction) => {
+  next(new NotImplementedError('Anomaly detection', 'Anomaly detection is not implemented; POST /api/inference/detect-patterns and GET /api/temporal/constraints cover what the server can find'));
 });
 
 /**
  * POST /inference/predict - Make predictions based on current patterns
+ *
+ * Not implemented (#83): it answered `success: true` with an empty list and
+ * a note, which a client could not tell from a real answer. It now answers
+ * 501, and the OpenAPI document marks it `x-not-implemented`.
  */
-inferenceRoutes.post('/predict', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { 
-      baseTimeRange,
-      predictionWindow, // in milliseconds
-      confidence = 0.5,
-      includeFactors = true
-    } = req.body;
-    
-    if (!baseTimeRange || !predictionWindow) {
-      throw new ValidationError(
-        'baseTimeRange and predictionWindow are required',
-        undefined,
-        req.body,
-        ['baseTimeRange', 'predictionWindow'].filter(field => !req.body[field])
-      );
-    }
-
-    const parsedBaseTimeRange: TimeRange = {
-      start: queryInstant(baseTimeRange.startTime),
-      end: queryInstant(baseTimeRange.endTime)
-    };
-
-    if (isNaN(parsedBaseTimeRange.start.getTime()) || isNaN(parsedBaseTimeRange.end.getTime())) {
-      throw new ValidationError('Invalid date format in baseTimeRange', 'baseTimeRange', baseTimeRange);
-    }
-
-    if (typeof predictionWindow !== 'number' || predictionWindow <= 0) {
-      throw new ValidationError('predictionWindow must be a positive number in milliseconds', 'predictionWindow', predictionWindow);
-    }
-
-    if (typeof confidence !== 'number' || confidence < 0 || confidence > 1) {
-      throw new ValidationError('confidence must be a number between 0 and 1', 'confidence', confidence);
-    }
-
-    // Basic prediction structure - would need machine learning implementation
-    const predictions = {
-      baseTimeRange: parsedBaseTimeRange,
-      predictionWindow,
-      confidence,
-      predictions: [],
-      factors: includeFactors ? ['temporal_patterns', 'causal_chains'] : undefined,
-      note: 'Prediction functionality not yet implemented - would require machine learning models'
-    };
-
-    res.json({
-      success: true,
-      data: predictions,
-      parameters: {
-        baseTimeRange: parsedBaseTimeRange,
-        predictionWindow,
-        confidence,
-        includeFactors
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
-  }
+inferenceRoutes.post('/predict', ...entityPermission('read:events'), (_req: Request, _res: Response, next: NextFunction) => {
+  next(new NotImplementedError('Prediction', 'Prediction is not implemented; POST /api/inference/simulate runs a simulation forward from the graph'));
 });
+
 /**
  * POST /inference/simulate - Evolve a timeline forward under inferred pressures
  *
@@ -696,15 +623,21 @@ async function streamSimulation(
     });
     writeFrame('simulation_complete', serializeSimulation(result));
   } catch (error) {
-    // With the details the error handler would have sent for an error of the
-    // app's own: a step that could not be versioned says what was kept and
-    // what was undone.
-    const details = error instanceof Error ? ErrorHandler.formatErrorResponse(error).details : undefined;
-    const code = (details as { code?: unknown } | undefined)?.code;
+    // The error envelope's fields (#116). An application error says what was
+    // wrong, with the details the error handler would have sent (a step that
+    // could not be versioned says what was kept and what was undone);
+    // anything else is the server's own failure, whose text is logged, not
+    // sent.
+    if (!(error instanceof AppError)) {
+      // Under the requestId the frame gives, so a client can quote it (docs/autonomous-simulation-engine.md).
+      logger.error('Simulation stream failed', error, { requestId: req.requestId || 'unknown' });
+    }
+    const details = error instanceof AppError ? ErrorHandler.formatErrorResponse(error).details : undefined;
     writeFrame('simulation_error', {
-      message: error instanceof Error ? error.message : 'Simulation failed',
-      ...(typeof code === 'string' ? { code } : {}),
-      ...(details ? { details } : {})
+      code: error instanceof AppError ? errorCodeOf(error) : 'INTERNAL_ERROR',
+      message: error instanceof AppError ? error.message : 'The simulation failed',
+      ...(details ? { details } : {}),
+      requestId: req.requestId || 'unknown'
     });
   } finally {
     res.end();

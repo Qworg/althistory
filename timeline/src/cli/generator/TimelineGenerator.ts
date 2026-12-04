@@ -56,6 +56,7 @@ import {
 } from '@althistory/calendar';
 import { formatHistoricalDate } from '@/utils/historicalDate';
 import { ValidationErrorCLI } from '../utils/exitCodes';
+import { COUNTERFACTUAL_PROMPT_LIMIT, fitText } from '@/utils/inputLimits';
 import { GenerationRun, type GenerationHooks } from './GenerationHooks';
 
 /**
@@ -464,7 +465,8 @@ export class TimelineGenerator {
         effectId: `evt-dry-${l.effectIndex}`,
         weight: l.weight,
         type: l.type,
-        reasoning: l.reasoning,
+        // As the real run writes it, so the preview shows what would be stored.
+        reasoning: fitText(l.reasoning, 'evidence'),
         confidence: 0.9,
       }));
 
@@ -604,7 +606,8 @@ export class TimelineGenerator {
       if (cause && effect) {
         const linkRel: CausalRelationship = {
           weight: l.weight,
-          evidence: l.reasoning,
+          // A model's reasoning, cut to the evidence limit rather than stopping the run on it (#86).
+          evidence: fitText(l.reasoning, 'evidence'),
           confidence: 0.9,
           relationship_type: l.type,
         };
@@ -769,6 +772,13 @@ export class TimelineGenerator {
     container: Container,
     hooks: GenerationHooks = {}
   ): Promise<GenerationResultDto> {
+    // Refused before anything is made (the route refuses it too): it is written
+    // into the branch's arc and its first link.
+    if (options.counterfactualPrompt.length > COUNTERFACTUAL_PROMPT_LIMIT) {
+      throw new ValidationErrorCLI(
+        `counterfactualPrompt is ${options.counterfactualPrompt.length} characters long; the most it may be is ${COUNTERFACTUAL_PROMPT_LIMIT}`
+      );
+    }
     const run = new GenerationRun(hooks);
     run.report('planning', 'Finding the point of divergence');
     const eventCount = Math.max(3, Math.min(options.eventCount || 6, 20));
@@ -847,7 +857,7 @@ export class TimelineGenerator {
         effectIndex: idx + 1,
         weight: 0.85,
         type: 'direct',
-        reasoning: `Divergent cascade from ${intermediateEvents[idx].description}`,
+        reasoning: fitText(`Divergent cascade from ${intermediateEvents[idx].description}`, 'evidence'),
       }));
       const relationships: CausalRelationshipDto[] = [
         ...(events.length > 0
@@ -859,7 +869,7 @@ export class TimelineGenerator {
                 effectId: events[0].id,
                 weight: 0.95,
                 type: 'direct',
-                reasoning: `Counterfactual branch point: ${options.counterfactualPrompt}`,
+                reasoning: fitText(`Counterfactual branch point: ${options.counterfactualPrompt}`, 'evidence'),
                 confidence: 0.95,
               },
             ]
@@ -1017,7 +1027,7 @@ export class TimelineGenerator {
       const branchRel: CausalRelationship = {
         weight: 0.95,
         confidence: 0.95,
-        evidence: `Counterfactual branch point: ${options.counterfactualPrompt}`,
+        evidence: fitText(`Counterfactual branch point: ${options.counterfactualPrompt}`, 'evidence'),
         relationship_type: 'direct',
       };
       const branchLink = await targetScoped.causalService.createCausalLink(
@@ -1054,7 +1064,8 @@ export class TimelineGenerator {
       const linkRel: CausalRelationship = {
         weight: 0.85,
         confidence: 0.9,
-        evidence: `Divergent cascade from ${cause.description}`,
+        // An event's description may be far longer than a link's evidence.
+        evidence: fitText(`Divergent cascade from ${cause.description}`, 'evidence'),
         relationship_type: 'direct',
       };
       const link = await targetScoped.causalService.createCausalLink(cause, effect, linkRel);

@@ -3,6 +3,9 @@ import {
   TemporalConstraintError, 
   CausalParadoxError, 
   ValidationError,
+  NotFoundError,
+  NotImplementedError,
+  GraphBeingCopiedError,
   ErrorHandler 
 } from './errors';
 
@@ -80,5 +83,16 @@ describe('ErrorHandler', () => {
     expect(response.message).toBe('Internal server error');
     expect(response.statusCode).toBe(500);
     expect(response.details).toBeUndefined();
+    expect(response.code).toBe('INTERNAL_ERROR');
+  });
+
+  it('gives every error a machine-readable code (#116)', () => {
+    const codeOf = (error: Error) => ErrorHandler.formatErrorResponse(error).code;
+    expect(codeOf(new ValidationError('x'))).toBe('VALIDATION_ERROR');
+    expect(codeOf(new NotFoundError('Event', 'e1'))).toBe('NOT_FOUND');
+    expect(codeOf(new CausalParadoxError('a', 'b'))).toBe('CAUSAL_PARADOX');
+    expect(codeOf(new TemporalConstraintError('x'))).toBe('TEMPORAL_CONSTRAINT');
+    expect(codeOf(new NotImplementedError('x', 'f'))).toBe('NOT_IMPLEMENTED');
+    expect(codeOf(new GraphBeingCopiedError('g'))).toBe('GRAPH_BEING_COPIED');
   });
 });

@@ -10,6 +10,7 @@ import {
   ExportJobParams,
   CreateExportJobRequest,
   CreateExportJobResponse,
+  publicJobResult,
 } from '../models/AsyncJob';
 import { JobRepository, JobFilter, JobStats } from '../repositories/JobRepository';
 import { ExportService, ExportOptions } from './ExportService';
@@ -708,7 +709,8 @@ export class JobService extends EventEmitter {
       jobId: job.id,
       type: job.type,
       status: job.status,
-      result: job.result,
+      // Where to download the file, never its path on this server (#116).
+      result: publicJobResult(job),
       error: job.error,
       completedAt: job.completedAt,
     });

@@ -79,6 +79,16 @@ export async function readRequestTime(
   edge: 'start' | 'end' = 'start'
 ): Promise<RequestTime> {
   if (value instanceof Date) return { date: value };
+  // A number is not a date the API reads (#86): `1776` was taken as 1.776
+  // seconds after 1970, and epoch milliseconds slipped past the rule that a
+  // date is text. Say which spelling to send instead.
+  if (typeof value === 'number') {
+    throw new ValidationError(
+      `${field}: a number is not read as a date; send text, ISO 8601 ("1776-07-04") or, outside a world, year-first ("1776")`,
+      field,
+      value
+    );
+  }
   if (typeof value === 'string') {
     const iso = parseIsoInstant(value.trim());
     // A date, or a date and time: the same instant in any graph.
@@ -161,8 +171,10 @@ export function queryInstant(value: unknown): Date {
  */
 export function bodyInstant(value: unknown, calendar: WorldCalendarSet | undefined, edge: 'start' | 'end' = 'start'): Date {
   if (value instanceof Date) return value;
-  // Milliseconds since 1970, as the API has always taken them.
-  if (typeof value === 'number') return toInstant(value);
+  // A number names no date, here as at the write routes (`readRequestTime`),
+  // so that a check passes exactly what a write would store (#86). It used to
+  // be read as milliseconds since 1970.
+  if (typeof value === 'number') return new Date(NaN);
   // Fields, in a world, as the event routes take them.
   if (calendar && typeof value === 'object' && value !== null && !Array.isArray(value)) {
     const read = readFields(calendar, value, edge);

@@ -48,6 +48,7 @@ import {
   requireGraphId,
   asyncHandler,
 } from '@/api/middleware';
+import { sendError } from '@/api/errorResponse';
 import {
   GRAPH_LIST_CHANNEL,
   STREAM_FEED_PERMISSION,
@@ -132,7 +133,7 @@ streamRoutes.post(
     // `requireAuth` already refused an unauthenticated request; the guard keeps
     // that invariant visible without a non-null assertion.
     if (!req.apiKey) {
-      res.status(401).json({ error: { message: 'Authentication required' } });
+      sendError(req, res, 401, 'API_KEY_REQUIRED', 'Authentication required');
       return;
     }
 

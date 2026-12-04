@@ -226,8 +226,11 @@ export class ArcHierarchyPlan {
     this.log = [];
     const id = data.id ?? `\u0000new-${this.tempIds++}`;
     const parent = namedParent(data)?.value ?? null;
+    // Without a level it sits one below its parent (wherever that is by the
+    // end), or at the top without one, as POST /api/arcs places it (#86).
+    const given = typeof data.level === 'number';
     this.put(
-      { id, name: data.name ?? id, level: typeof data.level === 'number' ? data.level : 0, parent, metaParent: parent, start: instantOf(data.start_time), end: instantOf(data.end_time) },
+      { id, name: data.name ?? id, level: given ? (data.level as number) : 0, parent, metaParent: parent, start: instantOf(data.start_time), end: instantOf(data.end_time), follows: !given && parent !== null },
       true
     );
     this.timeTouched.add(id);
@@ -588,9 +591,19 @@ export class ArcHierarchySession {
     return withParent(base, node.metaParent);
   }
 
-  async create(data: CreateArcRequest & ArcParentRequest): Promise<Arc> {
+  async create(data: Omit<CreateArcRequest, 'level'> & ArcParentRequest): Promise<Arc> {
     const named = namedParent(data);
     const request = withoutParentField(data) as CreateArcRequest;
+    if (typeof request.level !== 'number') {
+      // No level given: the one the plan settled on (a parent may come later in
+      // the batch). An arc without an id has no entry of its own in the plan,
+      // so it sits one below its parent as the plan ends with it (a parent this
+      // batch has yet to write), else as the store holds it, else at the top.
+      const planned = typeof data.id === 'string' ? this.target?.get(data.id) : undefined;
+      const plannedParent = !planned && named?.value ? this.target?.get(named.value) : null;
+      const parent = !planned && !plannedParent && named?.value ? await this.arcOf(named.value) : null;
+      request.level = planned ? planned.level : plannedParent ? plannedParent.level + 1 : parent ? parent.level + 1 : 0;
+    }
     if (named && named.value) request.metadata = withParent(request.metadata, named.value);
     // Judged by the preflight (against the end state) when there was one.
     const created = await this.repositories.arcRepository.create(request, { validated: this.target !== undefined });

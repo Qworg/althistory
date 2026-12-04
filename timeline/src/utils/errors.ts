@@ -84,6 +84,42 @@ export class NotFoundError extends AppError {
 }
 
 /**
+ * The machine-readable `code` of an application error: the class's own
+ * `code` when it names one (`SimulationRecordError` is
+ * `SIMULATION_NOT_RECORDED`, `GraphRepairFailedError` `GRAPH_REPAIR_FAILED`),
+ * else its class name in upper snake case without the `Error`
+ * (`NotFoundError` is `NOT_FOUND`, `CausalParadoxError` `CAUSAL_PARADOX`, as
+ * the batch routes already name it), except that a `ValidationError` is
+ * `VALIDATION_ERROR`, as there. Every error the handler answers carries one
+ * (#116), and the CLI exits with the same in either engine, so a client can
+ * branch on it rather than on the wording of `message`.
+ */
+export function errorCodeOf(error: AppError): string {
+  if (error instanceof ValidationError) return 'VALIDATION_ERROR';
+  // A class that names its own code (`SIMULATION_NOT_RECORDED`) is answered with it.
+  const own = (error as { code?: unknown }).code;
+  if (typeof own === 'string' && own) return own;
+  return error.constructor.name
+    .replace(/Error$/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toUpperCase();
+}
+
+/**
+ * A documented route whose work is not built (#83). It answers 501 rather
+ * than `success: true` with empty data a client would take for a real answer;
+ * the OpenAPI document marks the operation `x-not-implemented`.
+ */
+export class NotImplementedError extends AppError {
+  readonly statusCode = 501;
+  readonly isOperational = true;
+
+  constructor(public readonly feature: string, message?: string) {
+    super(message ?? `${feature} is not implemented`);
+  }
+}
+
+/**
  * A graph that a copy is still filling (#47). It is not listed and cannot be
  * opened, read or written until the copy completes; a copy that fails or is
  * cancelled is removed instead.
@@ -432,12 +468,14 @@ export class ErrorHandler {
   static formatErrorResponse(error: Error): {
     message: string;
     statusCode: number;
+    code: string;
     details?: unknown;
   } {
     if (error instanceof AppError) {
       return {
         message: error.message,
         statusCode: error.statusCode,
+        code: errorCodeOf(error),
         details: this.getErrorDetails(error),
       };
     }
@@ -446,6 +484,7 @@ export class ErrorHandler {
     return {
       message: 'Internal server error',
       statusCode: 500,
+      code: 'INTERNAL_ERROR',
     };
   }
 
@@ -474,9 +513,12 @@ export class ErrorHandler {
       details.resourceId = error.resourceId;
     } else if (error instanceof GraphBeingCopiedError) {
       details.graphId = error.graphId;
+    } else if (error instanceof NotImplementedError) {
+      details.feature = error.feature;
     } else if (error instanceof SimulationRecordError) {
-      // The code is how a client tells this error from any other 500: the
-      // envelope has no code of its own (yet), as for GraphRepairFailedError.
+      // The envelope's own code is this one too (errorCodeOf reads it); it
+      // stays in the details, where clients first found it, as for
+      // GraphRepairFailedError.
       details.code = error.code;
       details.step = error.step;
       details.kept = error.kept;

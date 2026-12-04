@@ -28,6 +28,7 @@
  */
 
 import { Router, type RequestHandler, type Response } from 'express';
+import { sendError } from '@/api/errorResponse';
 import {
   type AuthenticatedRequest,
   asyncHandler,
@@ -48,6 +49,7 @@ import type {
 } from '@/cli/types';
 import { NotFoundError, ValidationError } from '@/utils/errors';
 import type { Permission } from '@/models/ApiKey';
+import { COUNTERFACTUAL_PROMPT_LIMIT } from '@/utils/inputLimits';
 import {
   GenerationLimitError,
   type GenerationKind,
@@ -75,15 +77,7 @@ function authorizeGeneration(kind: GenerationKind): RequestHandler {
       next();
       return;
     }
-    res.status(403).json({
-      error: {
-        message:
-          `Generating needs the 'generate' permission, or all of: ${WRITES_OF[kind].join(', ')}`,
-        timestamp: new Date().toISOString(),
-        path: req.path,
-        requestId: (req as AuthenticatedRequest).requestId || 'unknown',
-      },
-    });
+    sendError(req, res, 403, 'PERMISSION_DENIED', `Generating needs the 'generate' permission, or all of: ${WRITES_OF[kind].join(', ')}`);
   };
 }
 
@@ -173,18 +167,8 @@ function start(
     res.status(202).location(`/api/generate/jobs/${job.id}`).json(job);
   } catch (error) {
     if (error instanceof GenerationLimitError) {
-      res
-        .status(429)
-        .set('Retry-After', String(error.retryAfterSeconds))
-        .json({
-          error: {
-            message: error.message,
-            retryAfter: error.retryAfterSeconds,
-            timestamp: new Date().toISOString(),
-            path: req.path,
-            requestId: req.requestId || 'unknown',
-          },
-        });
+      res.set('Retry-After', String(error.retryAfterSeconds));
+      sendError(req, res, 429, 'GENERATION_LIMITED', error.message, { retryAfter: error.retryAfterSeconds });
       return;
     }
     throw error;
@@ -244,7 +228,7 @@ generateRoutes.post(
     const sourceGraphId = requireGraphId(req);
     checkNamedGraph(body, 'sourceGraphId', sourceGraphId);
     const divergeAtEventId = readString(body, 'divergeAtEventId', 200);
-    const counterfactualPrompt = readString(body, 'counterfactualPrompt');
+    const counterfactualPrompt = readString(body, 'counterfactualPrompt', COUNTERFACTUAL_PROMPT_LIMIT);
     const branchName = readString(body, 'branchName', 200);
     if (!divergeAtEventId) throw new ValidationError('divergeAtEventId is required', 'divergeAtEventId');
     if (!counterfactualPrompt?.trim()) {
