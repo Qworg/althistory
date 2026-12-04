@@ -1111,6 +1111,22 @@ class APIClient {
             }
         },
 
+        /**
+         * A graph's events as they stood at one of its versions (`GET
+         * /graphs/:id/data?version=`): a branch's parent at its branch point
+         * is the history the branch started from. A version's events carry no
+         * created/updated times; they read as empty.
+         */
+        getEventsAt: async (id: string, version: number): Promise<Event[]> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> } }> =
+                    await this.client.get(`/graphs/${id}/data`, { params: { version } })
+                return response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event }))
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
         // Version history
         getVersions: async (id: string, limit?: number): Promise<GraphVersionWithEntities[]> => {
             try {

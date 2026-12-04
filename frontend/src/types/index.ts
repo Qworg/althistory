@@ -418,6 +418,12 @@ export interface Graph {
   updatedAt: string
   metadata: GraphMetadata
   parentGraphId?: string
+  /**
+   * A branch's parent version it was forked at (`null`: the parent had no
+   * versions then). The parent at this version is what the branch started
+   * from, so the branch's own changes are measured against it.
+   */
+  branchPoint?: number | null
   branchName?: string
   /** Present when the graph is an invented world with its own calendar. */
   calendar?: GraphCalendar
