@@ -128,6 +128,27 @@ export class SimulationRecordError extends AppError {
 }
 
 /**
+ * The startup repair of a graph's live store failed in this process, so its
+ * store may be stale: writes to it are refused until the app is restarted
+ * (and the repair runs again); reads go on. The log says why it failed.
+ */
+export class GraphRepairFailedError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'GRAPH_REPAIR_FAILED';
+  /** Reaches the client as it is through a repository's wrapping `catch` (see `rethrowCancellation`). */
+  readonly passThrough = true;
+
+  constructor(public readonly graphId: string) {
+    super(
+      `Graph '${graphId}' cannot be written to: its live store could not be repaired at startup and may be stale ` +
+        '(the server log says why, under "Could not check or rebuild a live store at startup"). Reads still work; ' +
+        'fix the cause and restart the app, which repairs it again.'
+    );
+  }
+}
+
+/**
  * An upstream service (Wikipedia, Wikidata) refused or failed a request the
  * server made on the caller's behalf. 503 when it is limiting load, so the
  * client knows to wait rather than to fix its request; 502 otherwise.
@@ -438,6 +459,9 @@ export class ErrorHandler {
       details.kept = error.kept;
       details.undone = error.undone;
       details.notVersioned = error.notVersioned;
+    } else if (error instanceof GraphRepairFailedError) {
+      details.code = error.code;
+      details.graphId = error.graphId;
     } else if (error instanceof UpstreamServiceError) {
       details.service = error.service;
       details.upstreamStatus = error.upstreamStatus;

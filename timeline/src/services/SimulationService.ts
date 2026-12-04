@@ -6,6 +6,7 @@ import { InferenceService } from './InferenceService';
 import { ValidationService } from './ValidationService';
 import type { StoredCausalRelationship } from './CausalService';
 import type { GraphScopedRepositories } from '@/container';
+import { deferLiveStoreSaves, flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 /**
  * Domains the simulation engine can evolve a timeline through.
@@ -239,7 +240,9 @@ export class SimulationService {
     request: SimulationRequest,
     onStep?: (step: SimulationStep) => Promise<void> | void
   ): Promise<SimulationResult> {
-    return this.execute(request, onStep, false);
+    // Each step's writes are saved once, before the step is reported, not
+    // after each entity (#56); the rest when the simulation ends.
+    return deferLiveStoreSaves(() => this.execute(request, onStep, false));
   }
 
   /**
@@ -383,6 +386,8 @@ export class SimulationService {
       cursorTime = event.timestamp;
       stepResults.push(step);
       if (!dryRun && onStep) {
+        // A step is reported only once it is on disk.
+        await flushDeferredLiveStoreSaves();
         await onStep(step);
       }
     }

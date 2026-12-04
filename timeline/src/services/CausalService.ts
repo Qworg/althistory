@@ -438,7 +438,6 @@ export class CausalService {
     if (loadConfig().localExecution.enabled) {
       const graphStore = this.getLocalGraphStore();
       if (!(await graphStore.deleteRelationship(link.id))) throw notFound();
-      await graphStore.save();
       await this.cacheInvalidationService.invalidateCausalCache();
       return;
     }
@@ -496,7 +495,6 @@ export class CausalService {
       const relationship = await this.findLocalLink(graphStore, causeEventId, effectEventId, linkId);
 
       await graphStore.deleteRelationship(relationship.id);
-      await graphStore.save();
 
       // Invalidate related cache entries
       await this.cacheInvalidationService.invalidateCausalCache();
@@ -606,7 +604,6 @@ export class CausalService {
       updateProps.updated_at = new Date().toISOString();
 
       const updated = await graphStore.updateRelationship(relationship.id, updateProps);
-      await graphStore.save();
 
       const properties = updated ? updated.properties : relationship.properties;
       updatedRelationship = {
@@ -1122,7 +1119,6 @@ export class CausalService {
         );
       }
 
-      await graphStore.save();
 
       return {
         id: result.id,

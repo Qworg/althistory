@@ -11,6 +11,7 @@ import { ArcHierarchyService, type PlanStep } from '@/services/ArcHierarchyServi
 import { ValidationError } from '@/utils/errors';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { ImportService } from '@/services/ImportService';
 import { importRefusal, type ImportReason } from './importRefusal';
 import type { AlthistoryExport, ExportMetadata } from '@/services/ExportService';
@@ -55,6 +56,15 @@ function linkRequest(relData: Record<string, unknown>): { link: CausalRelationsh
 
 export class GraphImporter {
   async import(
+    contentOrPath: string,
+    container: ServiceContainer,
+    options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
+  ): Promise<ImportResultDto> {
+    // The live store is saved once, when the import's writes are done, not after each entity (#56).
+    return deferLiveStoreSaves(() => this.importNow(contentOrPath, container, options));
+  }
+
+  private async importNow(
     contentOrPath: string,
     container: ServiceContainer,
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
@@ -489,7 +499,14 @@ export class GraphImporter {
       throw error;
     }
     // The session remembers every arc it wrote (and moved), and puts them back.
-    undo.push({ what: 'the arcs it wrote', run: () => hierarchy.undo() });
+    undo.push({
+      what: 'the arcs it wrote',
+      run: async () => {
+        // The session puts back what it can and names what it could not.
+        const failures = await hierarchy.undo();
+        if (failures.length > 0) throw new Error(failures.map((failure) => `arc ${failure.id}: ${failure.error}`).join('; '));
+      },
+    });
     for (const op of arcOps) {
       if (op.kind === 'create') await hierarchy.create({ id: op.id, ...op.request });
       else await hierarchy.update(op.id, op.request);

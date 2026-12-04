@@ -6,10 +6,13 @@ import { ValidationError } from '../utils/errors';
 import { TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
 import { DatabaseManager, LocalDatabaseManager, LocalSession } from '../utils/database';
+import { DuplicateNodeIdError } from '../utils/LocalGraphStore';
 import {
   graphPatternMap,
   graphPatternProperty,
-  GraphScopedRepositoryOptions
+  GraphScopedRepositoryOptions,
+  idTakenBy,
+  idTakenMessage
 } from './graphScope';
 
 type AnySession = Session | LocalSession;
@@ -158,6 +161,13 @@ function readDate(value: unknown, field: string): Date {
  */
 export interface ArcWriteOptions {
   validated?: boolean;
+  /**
+   * Written back from a stored version head (a rebuild of the live store),
+   * which may hold an event with the arc's id from before such creates were
+   * refused (#58): the head is rebuilt as it is, so the other kind is not
+   * checked (local mode's one node map still refuses it).
+   */
+  fromHead?: boolean;
 }
 
 /**
@@ -235,6 +245,11 @@ export class ArcRepository {
 
     const session = this.getSession();
     try {
+      // An event of this graph with the id: Neo4j's per-label constraint would let it through (#58).
+      if (!options.fromHead && !(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Event', arc.id, this.graphId))) {
+        throw new ValidationError(idTakenMessage('Arc', arc.id, 'Event'), 'id', arc.id);
+      }
+
       const result = await runTemporal(session, query, parameters);
 
       if (result.records.length === 0) {
@@ -244,10 +259,13 @@ export class ArcRepository {
       return arc;
     } catch (error) {
       rethrowCancellation(error);
+      if (error instanceof ValidationError) throw error;
       // The graph store holds one arc per id in a graph (a `(graphId, id)` uniqueness constraint): an id
       // another arc of this graph has is a refusal that names it, not a store failure. Another graph's arc may hold it.
+      // The local store refuses it too, naming what holds the id: an event, under the same node map.
       if ((error as { code?: string } | null)?.code === 'Neo.ClientError.Schema.ConstraintValidationFailed') {
-        throw new ValidationError(`An arc with the id "${arc.id}" already exists in this graph; a create cannot take its place`, 'id', arc.id);
+        const holder = error instanceof DuplicateNodeIdError ? error.existingLabel : undefined;
+        throw new ValidationError(idTakenMessage('Arc', arc.id, holder), 'id', arc.id);
       }
       throw new Error(`Failed to create arc: ${error}`);
     } finally {

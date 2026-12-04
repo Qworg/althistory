@@ -30,6 +30,7 @@
 import { toAxisTime } from '@althistory/calendar';
 import { GraphRepository } from '@/repositories/GraphRepository';
 import { EntityChanges, TreeSelection } from '@/repositories/VersionRepository';
+import type { VersionRef } from '@/models/Graph';
 import { EntityType } from '@/models/Graph';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
@@ -50,6 +51,13 @@ export interface GraphWriteVersioningConfig {
    * record it, so the announcement means "refetch and you will see it".
    */
   changeFeed?: { publish(graphId: string, body: ChangeBody): ChangeRecord };
+  /**
+   * Told each version this service commits. The live store already holds the
+   * write the version records, so the store can note that it holds the
+   * version too (`LocalGraphStore.advanceSyncedVersion`). A failure here is
+   * logged; the version stands.
+   */
+  onCommitted?(graphId: string, version: VersionRef): Promise<void> | void;
 }
 
 /**
@@ -300,6 +308,32 @@ function sameData(head: Record<string, unknown>, written: Record<string, unknown
 }
 
 /**
+ * Whether a live entity says something its head object does not, on the
+ * fields the live model carries (head-only fields, such as an arc's
+ * `parent_arc_id`, are not compared; instants compare as moments, not as
+ * spellings). For the startup repair of a store from before the synced
+ * record, which must not drop such an edit without saying so (#56).
+ */
+export function liveDiffersFromHead(
+  type: 'event' | 'arc' | 'relationship',
+  live: Event | Arc | StoredCausalRelationship,
+  head: Record<string, unknown>
+): boolean {
+  const data =
+    type === 'event'
+      ? eventToVersionData(live as Event)
+      : type === 'arc'
+        ? arcToVersionData(live as Arc)
+        : relationshipToVersionData(live as StoredCausalRelationship);
+  const written = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+  const held: Record<string, unknown> = {};
+  for (const key of Object.keys(written)) {
+    held[key] = ['timestamp', 'start_time', 'end_time'].includes(key) && sameInstant(head[key], written[key]) ? written[key] : head[key];
+  }
+  return !sameData(held, written);
+}
+
+/**
  * An arc's head-only `parent_arc_id`, as the edit leaves it:
  *
  *   - a parent the edit names in `metadata.parentArcId` (how the CLI, MCP
@@ -425,10 +459,12 @@ export class GraphWriteVersioningService {
   private readonly graphRepository: GraphRepository;
   private readonly logger: ILogger;
   private readonly changeFeed?: GraphWriteVersioningConfig['changeFeed'];
+  private readonly onCommitted?: GraphWriteVersioningConfig['onCommitted'];
 
   constructor(config: GraphWriteVersioningConfig) {
     this.graphRepository = config.graphRepository;
     this.changeFeed = config.changeFeed;
+    this.onCommitted = config.onCommitted;
     this.logger = config.logger ?? createLogger('GraphWriteVersioningService');
   }
 
@@ -755,7 +791,7 @@ export class GraphWriteVersioningService {
           : 'update';
 
     const empty = changes.added.length + changes.modified.length + changes.deleted.length === 0;
-    if (!empty) await this.graphRepository.commitChanges(graphId, changes, operation, summary, userId);
+    if (!empty) await this.committed(graphId, await this.graphRepository.commitChanges(graphId, changes, operation, summary, userId));
   }
 
   /**
@@ -926,7 +962,7 @@ export class GraphWriteVersioningService {
     options: WriteOptions = {}
   ): Promise<void> {
     try {
-      await this.graphRepository.commitChanges(graphId, changes, operation, description);
+      await this.committed(graphId, await this.graphRepository.commitChanges(graphId, changes, operation, description));
     } catch (error) {
       this.logger.error(`Failed to commit ${description} to graph ${graphId}`, error);
       // The live store changed before this was asked, and it is what the app
@@ -936,6 +972,19 @@ export class GraphWriteVersioningService {
       throw error;
     }
     this.announce(graphId, changes, operation, description);
+  }
+
+  /** Pass a committed version to `onCommitted`. Never fails the write: the version is recorded. */
+  private async committed(graphId: string, version: VersionRef | undefined): Promise<void> {
+    if (!this.onCommitted || !version) return;
+    try {
+      await this.onCommitted(graphId, version);
+    } catch (error) {
+      this.logger.warn('Could not note a committed version in the live store', {
+        graphId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Tell the live change feed which entities a write touched. */
