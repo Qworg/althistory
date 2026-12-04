@@ -72,6 +72,29 @@ function renderTable(props: Partial<EntityReviewTableProps> = {}) {
 }
 
 describe('EntityReviewTable', () => {
+  it('sorts dates in time order, BCE and five-digit years included (#100)', async () => {
+    const at = (tempId: string, description: string, timestamp: string): ExtractedEvent => ({
+      ...events[0]!,
+      tempId,
+      description,
+      timestamp,
+    })
+    renderTable({
+      entities: [
+        at('a', 'Hastings', '1066-10-14T00:00:00.000Z'),
+        at('b', 'Far future', '+012000-01-01T00:00:00.000Z'),
+        at('c', 'Thermopylae', '-000479-08-01T00:00:00.000Z'),
+        at('d', 'Waterloo', '1815-06-18T00:00:00.000Z'),
+      ],
+    })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Date' }))
+    const order = screen.getAllByRole('row').slice(1).map((row) => row.textContent ?? '')
+    const index = (name: string) => order.findIndex((text) => text.includes(name))
+    expect(index('Thermopylae')).toBeLessThan(index('Hastings'))
+    expect(index('Hastings')).toBeLessThan(index('Waterloo'))
+    expect(index('Waterloo')).toBeLessThan(index('Far future'))
+  })
+
   it('names relationship cause and effect events instead of bare tempIds', () => {
     renderTable({
       entityType: 'relationship',

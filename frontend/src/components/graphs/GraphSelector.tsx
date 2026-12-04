@@ -208,9 +208,14 @@ export const GraphSelector = memo(function GraphSelector({
     setNewGraphName('')
   }, [])
 
-  const handleCreate = useCallback(async () => {
-    if (!newGraphName.trim()) return
+  // A create in flight: Enter pressed again (or held, or Enter then the
+  // button) must not create a second graph before the first answers.
+  const creatingRef = useRef(false)
 
+  const handleCreate = useCallback(async () => {
+    if (!newGraphName.trim() || creatingRef.current) return
+
+    creatingRef.current = true
     try {
       const newGraph = await createGraph({ name: newGraphName.trim() })
       switchGraph(newGraph.id)
@@ -224,12 +229,16 @@ export const GraphSelector = memo(function GraphSelector({
         type: 'network',
         message: `Failed to create graph: ${error instanceof Error ? error.message : 'Unknown error'}`,
       })
+    } finally {
+      creatingRef.current = false
     }
   }, [newGraphName, createGraph, switchGraph])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter') {
-      handleCreate()
+      e.preventDefault()
+      if (!e.repeat) void handleCreate()
     } else if (e.key === 'Escape') {
       handleCancelCreate()
     }
@@ -388,10 +397,12 @@ export const GraphSelector = memo(function GraphSelector({
                   onChange={(e) => setNewGraphName(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="Graph name..."
+                  aria-label="New graph name"
                   className="flex-1 px-3 py-2 border border-line bg-card text-ink rounded text-sm focus:outline-none focus:ring-2 focus:ring-selected"
                 />
                 <button
-                  onClick={handleCreate}
+                  type="button"
+                  onClick={() => void handleCreate()}
                   disabled={!newGraphName.trim() || isCreatingGraph}
                   className="px-3 py-2 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50 disabled:cursor-not-allowed"
                 >

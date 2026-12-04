@@ -36,7 +36,7 @@ import {
 import { findDuplicateEvent, matchKnownName, type NameMatch } from './reviewMatching'
 import { PRESELECT_THRESHOLD, formatSpan, isOutsideSpan, type HistorySpan } from './reviewDefaults'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
-import { worldBoundExamples, worldDateProblem } from '@althistory/calendar'
+import { toAxisTime, worldBoundExamples, worldDateProblem } from '@althistory/calendar'
 
 export type ReviewEntity = ExtractedEvent | ExtractedArc | ExtractedRelationship
 export type ReviewEntityType = 'event' | 'arc' | 'relationship'
@@ -288,7 +288,18 @@ export function EntityReviewTable({
     if (!sortKey) return entities
     const col = columns.find((c) => c.key === sortKey)
     if (!col) return entities
+    // Dates in time order, not as text: as text, 500 BCE ("-000499-...")
+    // sorted after 1066 and a five-digit year before a four-digit one. A date
+    // that does not read goes last, either way round.
+    const byDate = (a: ReviewEntity, b: ReviewEntity): number => {
+      const atA = toAxisTime(String(col.value(a)))
+      const atB = toAxisTime(String(col.value(b)))
+      if (atA === null || atB === null) return atA === atB ? 0 : atA === null ? 1 : -1
+      const cmp = atA < atB ? -1 : atA > atB ? 1 : 0
+      return sortDir === 'asc' ? cmp : -cmp
+    }
     return [...entities].sort((a, b) => {
+      if (col.kind === 'date') return byDate(a, b)
       const valA = col.value(a)
       const valB = col.value(b)
       const cmp =

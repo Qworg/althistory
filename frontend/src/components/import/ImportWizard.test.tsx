@@ -429,4 +429,39 @@ describe('ImportWizard', () => {
       expect(screen.queryByRole('radio', { name: 'Merged into this graph' })).toBeNull()
     })
   })
+
+  describe('running the import (#100)', () => {
+    const toExecute = async () => {
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+    }
+
+    it('Back from the import step skips a Conflicts step the preview never had', async () => {
+      renderComponent()
+      await toExecute()
+      await user.click(screen.getByRole('button', { name: 'Back' }))
+      // The preview, not an empty Conflicts step.
+      expect(screen.getByText('Import Preview')).toBeInTheDocument()
+      expect(screen.queryByText('Resolve Conflicts')).not.toBeInTheDocument()
+    })
+
+    it('sends a retry once, and holds Retry while it runs', async () => {
+      let finish!: (r: ImportResult) => void
+      vi.mocked(mockExecuteMutation.mutateAsync)
+        .mockRejectedValueOnce(new Error('server busy'))
+        .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      renderComponent()
+      await toExecute()
+      await user.click(screen.getByRole('button', { name: 'Start Import' }))
+      const retry = await screen.findByRole('button', { name: 'Retry Import' })
+
+      // Two quick clicks: the second must not send the import again.
+      fireEvent.click(retry)
+      fireEvent.click(retry)
+      expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledTimes(2)
+      await act(async () => finish(successfulImportResult))
+    })
+  })
 })

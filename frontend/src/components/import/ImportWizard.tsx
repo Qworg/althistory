@@ -78,6 +78,10 @@ export function ImportWizard({
   
   // FIX #2: Track polling interval for cleanup
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  // An import is running (sent, or its job still being polled). A second
+  // Start or Retry while it runs is ignored: it used to send the import again,
+  // and the server's 409 then stopped the polling of the job that was running.
+  const executingRef = useRef(false)
   
   // FIX #2: Track mounted state to prevent state updates after unmount
   const isMountedRef = useRef(true)
@@ -266,7 +270,8 @@ export function ImportWizard({
   // Handle execute
   // FIX #2: Properly track and cleanup polling interval
   const handleExecute = useCallback(async () => {
-    if (!state.data) return
+    if (!state.data || executingRef.current) return
+    executingRef.current = true
 
     // Clear any existing poll interval
     if (pollIntervalRef.current) {
@@ -275,6 +280,9 @@ export function ImportWizard({
     }
 
     setExecuteProgress(0)
+    // A retry starts clean: the last failure is not this attempt's, and while
+    // it shows, the step offers Retry rather than reading as busy.
+    dispatch({ type: 'SET_ERROR', payload: null })
 
     try {
       const response = await executeMutation.mutateAsync({
@@ -325,6 +333,7 @@ export function ImportWizard({
               // FIX #17: Reset job tracking state
               setCurrentJobId(null)
               setIsCancelling(false)
+              executingRef.current = false
               
               if (job.status === 'completed' && job.result) {
                 dispatch({ type: 'SET_RESULT', payload: job.result as ImportResult })
@@ -363,9 +372,12 @@ export function ImportWizard({
         if (!isMountedRef.current) return
         
         setExecuteProgress(100)
+        executingRef.current = false
         dispatch({ type: 'SET_RESULT', payload: importResult as ImportResult })
       }
     } catch (error) {
+      executingRef.current = false
+      setCurrentJobId(null)
       // Clear interval on error
       if (pollIntervalRef.current) {
         clearInterval(pollIntervalRef.current)
@@ -389,7 +401,11 @@ export function ImportWizard({
 
   // Handle back navigation
   const handleBack = useCallback(() => {
-    const currentIndex = STEP_ORDER.indexOf(state.step as WizardStep)
+    // Back through the steps the user passes: Conflicts only when the preview
+    // found some (Back from Import used to land on an empty Conflicts step).
+    const hasConflictStep = (state.preview?.conflicts?.length ?? 0) > 0
+    const steps = STEP_ORDER.filter((step) => step !== 'conflicts' || hasConflictStep)
+    const currentIndex = steps.indexOf(state.step as WizardStep)
     if (currentIndex > 0) {
       // If going back from execute after completion, reset
       if (state.step === 'execute' && state.result) {
@@ -398,12 +414,12 @@ export function ImportWizard({
         checkSeq.current += 1
         return
       }
-      const prevStep = STEP_ORDER[currentIndex - 1]
+      const prevStep = steps[currentIndex - 1]
       if (prevStep) {
         dispatch({ type: 'SET_STEP', payload: prevStep })
       }
     }
-  }, [state.step, state.result])
+  }, [state.step, state.result, state.preview])
 
   // Handle error
   const handleError = useCallback((message: string) => {
@@ -433,8 +449,9 @@ export function ImportWizard({
   const currentStepIndex = visibleSteps.indexOf(state.step)
   // While an import is running, a stray Escape or backdrop click must not
   // close the wizard and orphan the job.
-  const isBusy =
-    executeMutation.isPending || (currentJobId !== null && !state.result && !state.error)
+  // A job being polled is running until it reaches an end, whatever an
+  // earlier attempt left on screen (a retry's job ran with the last error up).
+  const isBusy = executeMutation.isPending || currentJobId !== null
 
   return (
     <ModalBase
@@ -442,8 +459,7 @@ export function ImportWizard({
       onClose={onClose}
       title="Import an export file"
       size="2xl"
-      closeOnEscape={!isBusy}
-      closeOnBackdrop={!isBusy}
+      busy={isBusy}
       closeLabel="Close import"
     >
       <div className="space-y-5">

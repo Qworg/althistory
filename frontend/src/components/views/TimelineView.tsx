@@ -411,7 +411,8 @@ export function TimelineView() {
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
     try {
-      const outcome = await createEventWithCause(
+      // An offline create that had to drop its cause link says so itself.
+      await createEventWithCause(
         {
           description: eventData.description ?? '',
           actor: eventData.actor ?? '',
@@ -421,19 +422,13 @@ export function TimelineView() {
         },
         extras
       )
-      if (outcome.status === 'queued' && outcome.linkSkipped) {
-        addError({
-          type: 'network',
-          message: 'You are offline: the event is queued, but its cause link was not made. Link it once you are back online.',
-        })
-      }
       setCreateTimestamp(null)
     } catch (error) {
       reportApiError(`Failed to create event`, error)
       // Re-throw so the modal keeps itself open and shows its inline message.
       throw error
     }
-  }, [createEventWithCause, createTimestamp, addError])
+  }, [createEventWithCause, createTimestamp])
 
   // Guardrails, read through refs so the drag preview, the commit, and an
   // undo/redo issued later all judge against the current graph -- not the one

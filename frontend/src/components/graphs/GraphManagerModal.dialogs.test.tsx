@@ -199,4 +199,20 @@ describe('GraphManagerModal dialogs and keyboard', () => {
       )
     )
   })
+
+  it('shows a failed graph create, and keeps the form with its name (#100)', async () => {
+    const createGraph = vi.fn().mockRejectedValue(new Error('Name already taken'))
+    vi.mocked(useGraphManagement).mockReturnValue(management({ createGraph }))
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'New Graph' }))
+    await user.type(screen.getByLabelText(/^Name/), 'Vael')
+    await user.click(screen.getByRole('button', { name: 'Create Graph' }))
+
+    await waitFor(() =>
+      expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain('Failed to create graph: Name already taken')
+    )
+    expect(screen.getByLabelText(/^Name/)).toHaveValue('Vael')
+  })
 })
