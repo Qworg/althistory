@@ -244,10 +244,11 @@ data/
   the version store cannot read.
 - **A graph whose repair failed** (the log says why, under "Could not check or
   rebuild a live store at startup") may hold a stale live store. The process
-  serves its reads but refuses every write to it with a `503`
+  serves its reads but refuses writes to its content with a `503`
   (`details.code: GRAPH_REPAIR_FAILED`) until a restart repairs it: an entity
   write, and also a rollback, merge, import or approved ingestion, which is
-  refused before it records a version.
+  refused before it records a version. Version labels, graph metadata and
+  deleting the graph are still allowed.
 - **One repair at a time.** The app (at startup, before it listens) and the
   CLI's direct engine take `<data>/.live-store-repair.lock` for the repair;
   its holder touches it every five seconds, and one nobody touched for 30
