@@ -267,8 +267,8 @@ export class RemoteEngine implements IEngine {
 
   async getHealth(): Promise<HealthInfo> {
     try {
-      // /health answers 503 while the app's services are unbuilt, which in
-      // local mode is most of the time; that is a report, not a failure.
+      // /health answers 503 when a readiness check fails (the store, the data
+      // directory, the key store); that is a report, not a failure.
       const res = await this.client.get('/health', { validateStatus: (code) => code === 200 || code === 503 });
       const body = isRecord(res.data) ? res.data : {};
       return {

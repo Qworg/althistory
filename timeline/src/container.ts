@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import { DatabaseManager, LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
@@ -879,16 +880,44 @@ export class Container implements ServiceContainer {
   }
 
   /**
-   * Get service health status
+   * Whether the service can answer requests (`GET /health`).
+   *
+   * Readiness is what the routes actually need (#84): the database (or, in
+   * local execution, the local store) answers, Redis answers in cloud mode,
+   * the data directory is writable (graph metadata, versions, jobs and keys
+   * are files there in every mode), and the API key store loads. It used to
+   * require every lazily created singleton too, and the routes never create
+   * the global repositories (they use graph-scoped ones), so a local server
+   * answered 503 for ever. `services` still says which singletons exist, for
+   * diagnosis, but no longer decides the status.
    */
   async getHealthStatus(): Promise<{
     status: 'healthy' | 'unhealthy';
+    checks: { database: boolean; cache: boolean; dataDirectory: boolean; apiKeys: boolean };
     services: Record<string, boolean>;
     database: { neo4j: boolean; redis: boolean };
     timestamp: string;
   }> {
     const dbHealth = await this.databaseManager.healthCheck();
-    
+    const local = this.databaseManager instanceof LocalDatabaseManager;
+
+    const dataDirectory = await fs.promises
+      .access(this.config.localExecution.dataDirectory, fs.constants.W_OK)
+      .then(() => true, () => false);
+    // Idempotent once it has loaded; a key file that cannot be read fails it.
+    const apiKeys = await this.authService.initialize().then(() => true, (error: unknown) => {
+      console.error('Health check: the API key store did not load:', error);
+      return false;
+    });
+
+    const checks = {
+      database: dbHealth.neo4j,
+      // Local execution keeps its cache in process; only cloud mode needs Redis.
+      cache: local ? true : dbHealth.redis,
+      dataDirectory,
+      apiKeys,
+    };
+
     const services = {
       temporalService: !!this._temporalService,
       causalService: !!this._causalService,
@@ -912,10 +941,9 @@ export class Container implements ServiceContainer {
       apiKeyRepository: !!this._apiKeyRepository
     };
 
-    const allHealthy = dbHealth.neo4j && dbHealth.redis && Object.values(services).every(Boolean);
-
     return {
-      status: allHealthy ? 'healthy' : 'unhealthy',
+      status: Object.values(checks).every(Boolean) ? 'healthy' : 'unhealthy',
+      checks,
       services,
       database: {
         neo4j: dbHealth.neo4j,
