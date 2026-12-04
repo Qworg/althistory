@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback, useId, memo } from 'react'
 import * as d3 from 'd3'
-import { instantScale, rescaleInstantX } from '@/utils/timeScale'
+import { instantScale, rescaleInstantX, type InstantScale } from '@/utils/timeScale'
 import { Event, Arc, TimeRange } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { type ArcWithUIState, calculateArcHierarchy, processArcsWithUIState } from './arcHierarchyUtils'
@@ -218,8 +218,7 @@ function keptView(
   visible: TimeRange,
   previous: TimeRange,
   next: TimeRange,
-  innerWidth: number,
-  width: number
+  innerWidth: number
 ): { range: TimeRange; k: number; x: number } | null {
   if (nearlySameRange(previous, visible)) return null
   if (compareInstants(visible.end, next.start) <= 0 || compareInstants(next.end, visible.start) <= 0) return null
@@ -237,8 +236,8 @@ function keptView(
     range = { start, end: addInstantMs(start, span) }
   }
   const wanted = -k * (msApart(next.start, range.start) / nextSpan) * innerWidth
-  // Inside the new extent (zoomed in, the plot's width of it), and where d3 allows.
-  const x = allowedX(k > 1 ? Math.min(0, Math.max(innerWidth * (1 - k), wanted)) : wanted, k, width)
+  // Inside the new extent (zoomed in, the plot's width of it), as d3 allows.
+  const x = allowedX(wanted, k, innerWidth)
   if (x !== wanted) {
     // Moved: the stretch that transform shows.
     const start = addInstantMs(next.start, (-x / k / innerWidth) * nextSpan)
@@ -248,14 +247,52 @@ function keptView(
 }
 
 /**
- * The nearest x to `x` that d3's zoom allows at `k` (its translate and
- * viewport extents are both the SVG's `width`): zoomed in, the viewport stays
- * inside the extent; zoomed out, d3 centres the extent. A transform it does
- * not allow is moved on the next gesture, which the user sees as a jump.
+ * The nearest x to `x` (in the plot's pixels) that d3's zoom allows at `k`
+ * (its translate and viewport extents are both the plot, `innerWidth` wide):
+ * zoomed in, the viewport stays inside the extent; zoomed out, d3 centres the
+ * extent. A transform it does not allow is moved on the next gesture, which
+ * the user sees as a jump.
  */
-function allowedX(x: number, k: number, width: number): number {
-  if (k <= 1) return (width * (1 - k)) / 2
-  return Math.min(0, Math.max(width * (1 - k), x))
+function allowedX(x: number, k: number, innerWidth: number): number {
+  if (k <= 1) return (innerWidth * (1 - k)) / 2
+  return Math.min(0, Math.max(innerWidth * (1 - k), x))
+}
+
+/**
+ * d3-zoom measures the pointer in the SVG's pixels, so its transform is in
+ * them too, while the plot (and everything here that reckons a view: the
+ * extent, a kept view, a pan to the selection) starts `marginLeft` further
+ * right. A view of the plot zoomed `k` and moved `x` plot pixels is, to d3,
+ * moved `x + marginLeft * (1 - k)`. Handed to d3 in its own pixels, the time
+ * under the pointer is the time d3 keeps there, so a wheel or a pinch zooms
+ * about it rather than drifting by the margin (#128).
+ */
+function zoomTransformAt(x: number, k: number, marginLeft: number): d3.ZoomTransform {
+  return d3.zoomIdentity.translate(x + marginLeft * (1 - k), 0).scale(k)
+}
+
+/** The plot's x of d3's transform: the inverse of zoomTransformAt. */
+function plotXOf(transform: { x: number; k: number }, marginLeft: number): number {
+  return transform.x - marginLeft * (1 - transform.k)
+}
+
+/**
+ * Sets d3's transform on the SVG to match a view the timeline already shows,
+ * without the zoom handler acting on it. A fresh behaviour has no listeners
+ * (and its fixed extent spares d3 measuring the SVG), but while a gesture is
+ * under way (a wheel's last 150 ms, a drag, a pinch) d3 hands any transform
+ * set on the node to that gesture's listeners, the timeline's handler among
+ * them, which would read it with the scale of the width or margin before; so
+ * `quiet` is up while it is set, and the handler stands aside.
+ */
+function setZoomQuietly(svgEl: SVGSVGElement, transform: d3.ZoomTransform, quiet: { current: boolean }): void {
+  const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
+  quiet.current = true
+  try {
+    d3.select(svgEl).call(silent.transform, transform)
+  } finally {
+    quiet.current = false
+  }
 }
 
 /**
@@ -506,8 +543,7 @@ const Timeline = memo(function Timeline({
   // extent shows the new whole; a zoomed or panned view keeps the stretch of
   // time it showed, so data arriving (a create, a page of a larger graph) never
   // throws away the user's zoom. d3 keeps its own transform on the SVG; it is
-  // set to match, silently (a fresh behaviour has no listeners; its fixed
-  // extent spares d3 measuring the SVG), or the next wheel tick would jump.
+  // set to match, quietly (see setZoomQuietly), or the next wheel tick would jump.
   const previousExtentRef = useRef<TimeRange | null>(null)
   const visibleTimeRangeRef = useRef<TimeRange | null>(null)
   visibleTimeRangeRef.current = visibleTimeRange
@@ -519,62 +555,69 @@ const Timeline = memo(function Timeline({
   const userZoomedRef = useRef(false)
   /** The narrow canvas's opening zoom is being applied (it is not the user's). */
   const openingZoomRef = useRef(false)
-  /** The plot width d3's transform is in pixels of (see the resize effect). */
+  /**
+   * The plot width d3's transform is in pixels of, and the left margin it is
+   * offset by (see zoomTransformAt and the resize effect).
+   */
   const transformWidthRef = useRef<number | null>(null)
+  const transformMarginRef = useRef(margin.left)
+  const marginLeft = margin.left
+  /** d3's transform is being set to match the view (see setZoomQuietly): the zoom handler ignores it. */
+  const quietZoomRef = useRef(false)
+  /** The extent laid over the plot's pixels in the SVG, that d3's transform rescales (see the zoom effect). */
+  const zoomBaseScaleRef = useRef<InstantScale | null>(null)
   useEffect(() => {
     const previous = previousExtentRef.current
     previousExtentRef.current = originalExtent
-    // The transform set here is in pixels of this width, kept or not: a
-    // resize in the same commit is not the next effect's to scale again.
+    // The transform set here is in pixels of this width and margin, kept or
+    // not: a resize in the same commit is not the next effect's to scale again.
     transformWidthRef.current = innerWidth
+    transformMarginRef.current = marginLeft
     const visible = visibleTimeRangeRef.current
-    const kept = previous && visible ? keptView(visible, previous, originalExtent, innerWidth, width) : null
+    const kept = previous && visible ? keptView(visible, previous, originalExtent, innerWidth) : null
     viewKeptRef.current = kept !== null
-    const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
     if (kept) {
       shownRangeRef.current = kept.range
       setVisibleTimeRange(kept.range)
       zoomScaleRef.current = kept.k
-      if (svgRef.current) {
-        d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity.translate(kept.x, 0).scale(kept.k))
-      }
+      if (svgRef.current) setZoomQuietly(svgRef.current, zoomTransformAt(kept.x, kept.k, marginLeft), quietZoomRef)
       return
     }
     shownRangeRef.current = originalExtent
     userZoomedRef.current = false
     setVisibleTimeRange(originalExtent)
     zoomScaleRef.current = 1
-    if (svgRef.current) {
-      d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity)
-    }
-    // innerWidth is read, not watched: a resize alone is the next effect's.
+    if (svgRef.current) setZoomQuietly(svgRef.current, d3.zoomIdentity, quietZoomRef)
+    // innerWidth and the margin are read, not watched: a resize alone is the next effect's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalExtent])
 
   // A resize keeps the stretch in view, and d3 must agree: its transform is
   // in pixels of the old width, so its x is scaled to the new one (its k, a
   // ratio of spans, holds), or the first gesture after the resize would jump.
+  // A new left margin moves the plot inside the SVG, and d3's x with it.
   // Where the zoom's limits move it, the stretch shown follows.
   useEffect(() => {
     const before = transformWidthRef.current
+    const marginBefore = transformMarginRef.current
     transformWidthRef.current = innerWidth
+    transformMarginRef.current = marginLeft
     const svgEl = svgRef.current
-    if (before === null || before === innerWidth || !(before > 0) || !(innerWidth > 0) || !svgEl) return
+    if (before === null || !(before > 0) || !(innerWidth > 0) || !svgEl) return
+    if (before === innerWidth && marginBefore === marginLeft) return
     const current = d3.zoomTransform(svgEl) as d3.ZoomTransform | undefined
     if (!current || (current.x === 0 && current.k === 1)) return
-    const scaled = (current.x * innerWidth) / before
-    const x = allowedX(scaled, current.k, width)
-    const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
-    const next = d3.zoomIdentity.translate(x, current.y).scale(current.k)
-    d3.select(svgEl).call(silent.transform, next)
+    const scaled = (plotXOf(current, marginBefore) * innerWidth) / before
+    const x = allowedX(scaled, current.k, innerWidth)
+    setZoomQuietly(svgEl, zoomTransformAt(x, current.k, marginLeft), quietZoomRef)
     if (x !== scaled) {
       const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
-      const [start, end] = rescaleInstantX(next, base).domain()
+      const [start, end] = rescaleInstantX(d3.zoomIdentity.translate(x, 0).scale(current.k), base).domain()
       if (start && end) setVisibleTimeRange({ start, end })
     }
-    // Only a change of width moves it; the extent's own changes are the effect above's.
+    // Only a change of width or margin moves it; the extent's own changes are the effect above's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [innerWidth])
+  }, [innerWidth, marginLeft])
 
   // Respond to external fit-to-view trigger (from toolbar button)
   const prevTriggerRef = useRef(fitToViewTrigger)
@@ -613,7 +656,6 @@ const Timeline = memo(function Timeline({
   // are dropped, and times of day get a caption naming their day. Any other
   // set is drawn whole, as it always was. Memoised on the scale, so it is
   // fitted again when the view zooms or pans, not on every render.
-  const marginLeft = margin.left
   const marginRight = margin.right
   const { ticks: axisTickMarks, caption: axisCaption, captionFull: axisCaptionFull, captionX: axisCaptionX } = useMemo(() => {
     const maxTicks = mainAxisMaxTicks(innerWidth)
@@ -1513,7 +1555,7 @@ const Timeline = memo(function Timeline({
     d3.select(svgRef.current)
       .transition()
       .duration(reduce ? 0 : 300)
-      .call(zoomRef.current.transform, d3.zoomIdentity.translate(-base(from) * k, 0).scale(k))
+      .call(zoomRef.current.transform, zoomTransformAt(-base(from) * k, k, marginLeft))
     // Only on a new selection: panning away afterwards is the user's choice.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedEventId])
@@ -1535,16 +1577,28 @@ const Timeline = memo(function Timeline({
 
     const svg = d3.select(svgRef.current)
 
-    // Create base scale from original extent (prevents zoom compounding)
+    // Create base scale from original extent (prevents zoom compounding).
+    // d3 measures the pointer in the SVG's pixels, so the base scale lays the
+    // extent where the plot is in the SVG, and the extents d3 keeps the view
+    // inside are the plot's: a wheel or a pinch then zooms about the time
+    // under the pointer, and a pan stops at the extent's ends (#128).
+    const plotLeft = marginLeft
+    const plotRight = marginLeft + innerWidth
+    // Held in a ref: d3 hands the rest of a gesture already under way (a
+    // wheel's last 150 ms, a drag, a pinch) to the listener of the behaviour
+    // it began with, which must read today's extent, not the one it closed over.
     const baseTimeScale = instantScale()
       .domain([originalExtent.start, originalExtent.end])
-      .range([0, innerWidth])
+      .range([plotLeft, plotRight])
+    zoomBaseScaleRef.current = baseTimeScale
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
       .scaleExtent([MIN_ZOOM, MAX_ZOOM])
-      .translateExtent([[0, 0], [width, svgHeight]])
-      .extent([[0, 0], [width, svgHeight]])
+      .translateExtent([[plotLeft, 0], [plotRight, svgHeight]])
+      .extent([[plotLeft, 0], [plotRight, svgHeight]])
       .on('zoom', (event) => {
+        // A transform set to match the view already shown (see setZoomQuietly).
+        if (quietZoomRef.current) return
         const { transform } = event
         zoomScaleRef.current = transform.k
         // Every zoom but the narrow canvas's own opening one is the user's,
@@ -1555,7 +1609,7 @@ const Timeline = memo(function Timeline({
         userZoomedRef.current = !openingZoomRef.current && !(transform.k === 1 && transform.x === 0)
 
         // Calculate new domain from the ORIGINAL scale
-        const newTimeScale = rescaleInstantX(transform, baseTimeScale)
+        const newTimeScale = rescaleInstantX(transform, zoomBaseScaleRef.current ?? baseTimeScale)
         const newDomain = newTimeScale.domain()
 
         setVisibleTimeRange({
@@ -1615,7 +1669,7 @@ const Timeline = memo(function Timeline({
         }
         openingZoomRef.current = true
         try {
-          svg.call(zoom.transform, d3.zoomIdentity.translate(tx, 0).scale(k))
+          svg.call(zoom.transform, zoomTransformAt(tx, k, marginLeft))
         } finally {
           openingZoomRef.current = false
         }
@@ -1625,12 +1679,12 @@ const Timeline = memo(function Timeline({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalExtent, innerWidth, width, svgHeight, domainEventCount, divergenceTime])
+  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime])
 
   // Pan/zoom keys of the canvas (arrow keys and PageUp/PageDown pan, +/-
   // zoom, 0 resets). Returns whether the key was one of them.
   // `focus` is the inner-SVG x of a focused mark to zoom around (canvas keys
-  // zoom around the centre).
+  // zoom around the plot's centre, the centre of d3's extent).
   const handleViewportKey = useCallback((event: React.KeyboardEvent<SVGSVGElement>, focusX?: number): boolean => {
     const zoom = zoomRef.current
     if (!svgRef.current || !zoom) return false

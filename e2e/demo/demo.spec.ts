@@ -109,6 +109,67 @@ test('on a phone, a branch opens at its divergence', async ({ browser }) => {
   await context.close()
 })
 
+// #128: the wheel zooms about the pointer, so a mark under it stays under it
+// (it drifted by the plot's left margin, a little more at every step).
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`the wheel zooms about the pointer, at ${viewport.width} px`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport })
+    const page = await context.newPage()
+    await page.goto('./')
+    await expect(page.getByText(COUNTS)).toBeVisible()
+    const marks = page.locator('g[data-timeline-mark="event"]')
+    await expect(marks.first()).toBeVisible()
+    const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    // The canvas is measured after it mounts, and a narrow one then opens zoomed in: wait for the view to settle.
+    const view = () => page.evaluate(() => {
+      const svg = document.querySelector('g[data-timeline-mark="event"]')?.closest('svg') as (SVGSVGElement & { __zoom?: { k: number; x: number } }) | null
+      return `${svg?.getBoundingClientRect().width} ${svg?.__zoom?.k} ${svg?.__zoom?.x}`
+    })
+    await expect.poll(async () => {
+      const before = await view()
+      await frames()
+      return before === (await view())
+    }).toBe(true)
+
+    // The view's zoom and where a mark is drawn, read together.
+    const read = (label: string) =>
+      page.evaluate((label) => {
+        const all = [...document.querySelectorAll('g[data-timeline-mark="event"]')]
+        const svg = all[0]?.closest('svg') as (SVGSVGElement & { __zoom?: { k: number } }) | null
+        const mark = all.find((m) => m.getAttribute('aria-label') === label)
+        const shape = mark?.querySelector('circle, rect, path') ?? mark
+        const box = shape?.getBoundingClientRect()
+        return { k: svg?.__zoom?.k ?? 1, x: box ? box.left + box.width / 2 : null, y: box ? box.top + box.height / 2 : null }
+      }, label)
+
+    // A mark in the middle of those on screen.
+    const label = await marks.evaluateAll((all) => {
+      const svg = all[0]!.closest('svg')!.getBoundingClientRect()
+      const shown = all
+        .map((m) => ({ label: m.getAttribute('aria-label') ?? '', x: m.getBoundingClientRect().left }))
+        .filter((m) => m.x > svg.left + 20 && m.x < svg.right - 20)
+        .sort((a, b) => a.x - b.x)
+      return shown[Math.floor(shown.length / 2)]!.label
+    })
+    const start = await read(label)
+    expect(start.x).not.toBeNull()
+    await page.mouse.move(start.x!, start.y!)
+
+    let k = start.k
+    for (const deltaY of [-100, -100, -100, -100, -300, 300, 100, 100, 100, 100]) {
+      await page.mouse.wheel(0, deltaY)
+      await expect.poll(async () => (await read(label)).k).not.toBe(k)
+      // d3 holds the new zoom at once; the marks are drawn on React's next render.
+      await frames()
+      const now = await read(label)
+      k = now.k
+      expect(now.x, `after a wheel of ${deltaY} (zoom ${k.toFixed(2)})`).not.toBeNull()
+      expect(Math.abs(now.x! - start.x!), `after a wheel of ${deltaY} (zoom ${k.toFixed(2)})`).toBeLessThanOrEqual(2)
+    }
+    await context.close()
+  })
+}
+
 test('a link can open the demo on one event, selected', async ({ page }) => {
   // The landing page's hero cards link this way.
   await page.goto('./?start=main#/timeline?event=event_noteg')

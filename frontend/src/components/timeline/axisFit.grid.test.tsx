@@ -175,8 +175,9 @@ describe('every time axis before 1 CE and in deep time', () => {
     })
     expect(caption(), JSON.stringify(labels())).toBe('44-03-14 BCE')
     // Pan toward the later hours, a step at a time: the caption takes in midnight, then only the 15th.
+    // The wheel kept the plot's left end in place, so midnight is half the zoomed extent away.
     const seen = new Set<string | null>()
-    for (let step = 0; step < 120; step++) {
+    for (let step = 0; step < 200; step++) {
       fireEvent.keyDown(svg, { key: 'ArrowRight' })
       seen.add(caption())
     }
