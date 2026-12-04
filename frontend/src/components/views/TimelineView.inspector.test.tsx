@@ -259,6 +259,18 @@ describe('TimelineView: the selected event and why it is there', () => {
     expect(screen.getByRole('heading', { name: 'Selected arc' })).toBeInTheDocument()
   })
 
+  it('names a selected arc\'s parent, and selects it from there', async () => {
+    const user = userEvent.setup()
+    renderView()
+    select(wire)
+    await user.click(screen.getByRole('button', { name: 'Engines on the Wire' }))
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    expect(within(inspector).getByText('Parent arc')).toBeInTheDocument()
+    await user.click(within(inspector).getByRole('button', { name: 'The Calculating Offices' }))
+    // Now the parent is selected: a top-level arc.
+    expect(within(screen.getByRole('region', { name: 'Selection inspector' })).getByText('None (a top-level arc)')).toBeInTheDocument()
+  })
+
   it('omits what the record does not say, and marks arcs found by date', () => {
     renderView()
     select(lloyds)

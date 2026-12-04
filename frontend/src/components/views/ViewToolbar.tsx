@@ -16,6 +16,7 @@ import { ImportWizard } from '@/components/import'
 import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
 import { IngestionWizard } from '@/components/ingestion'
 import { useCreateArc } from '@/hooks/useAPI'
+import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { useActiveGraphId, useActiveGraph, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
 import { StreamingStatusBadge, type LiveSyncBadgeStatus } from '@/components/streaming/StreamingStatusBadge'
@@ -865,18 +866,26 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
       />
 
       {/* Create Arc Panel */}
-      <ArcDetailPanel
-        arc={null}
-        isOpen={showCreateArcPanel}
-        onClose={() => setShowCreateArcPanel(false)}
-        onSave={async () => {}}
-        onCreate={async (arcData: CreateArcRequest) => {
-          await createArcMutation.mutateAsync(arcData)
-        }}
-      />
+      {showCreateArcPanel && (
+        <CreateArcPanel
+          onClose={() => setShowCreateArcPanel(false)}
+          onCreate={async (arcData: CreateArcRequest) => {
+            await createArcMutation.mutateAsync(arcData)
+          }}
+        />
+      )}
 
     </>
   )
+}
+
+/**
+ * The toolbar's Create Arc panel, with the graph's arcs as the parents it can
+ * be put under. Mounted only while open, so the arcs are read only then.
+ */
+function CreateArcPanel({ onClose, onCreate }: { onClose: () => void; onCreate: (data: CreateArcRequest) => Promise<void> }) {
+  const { data: arcs = [] } = useArcs()
+  return <ArcDetailPanel arc={null} isOpen={true} onClose={onClose} onSave={async () => {}} onCreate={onCreate} arcs={arcs} />
 }
 
 interface GraphMenuProps {

@@ -34,6 +34,7 @@ import {
   findExcludedContainingArcs,
   findExcludedChildArcs,
   findEscapedParentArc,
+  parentArcRefusal,
 } from './timelineInteractionUtils'
 import type { UpdateArcRequest } from '@/types'
 import { formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
@@ -389,6 +390,11 @@ export function TimelineView() {
   const inspectedArc = useMemo(
     () => (selectedArc ? fetchedArcs.find((a) => a.id === selectedArc.id) ?? selectedArc : null),
     [selectedArc, fetchedArcs]
+  )
+  // The arc it sits under, named in the inspector (null for a top-level arc).
+  const inspectedArcParent = useMemo(
+    () => (inspectedArc?.parent_arc_id ? fetchedArcs.find((a) => a.id === inspectedArc.parent_arc_id) ?? null : null),
+    [inspectedArc, fetchedArcs]
   )
   const inspector = useMemo(() => {
     if (!inspectedEvent) return null
@@ -781,11 +787,13 @@ export function TimelineView() {
    * it, or null: the rule a drag or a resize is judged by (arcResizeViolation),
    * so the panel cannot accept what the canvas refuses. Judged against the arc
    * as it is now; an edge the panel did not change keeps its current time.
+   * Under the parent chosen in the panel: the parent it is leaving no longer
+   * holds it (the panel judges the new one, see parentArcRefusal).
    */
-  const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }): string | null => {
+  const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }, parentArcId: string | null): string | null => {
     if (editModal?.type !== 'arc') return null
     const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
-    return arcResizeViolation(arc, {
+    return arcResizeViolation({ ...arc, parent_arc_id: parentArcId }, {
       start: changed.start ?? toInstant(arc.start_time),
       end: changed.end ?? toInstant(arc.end_time),
     })?.reason ?? null
@@ -795,16 +803,25 @@ export function TimelineView() {
   // rename or resize made meanwhile (a drag, a live update) is not written over.
   const handleArcSave = useCallback(async (updates: UpdateArcRequest) => {
     if (editModal?.type !== 'arc') return
+    // Judged against the arc as it is now; the edge not changed keeps its time.
+    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    const parentArcId = updates.parent_arc_id !== undefined ? updates.parent_arc_id : arc.parent_arc_id
+    const bounds = {
+      start: toInstant(updates.start_time ?? arc.start_time),
+      end: toInstant(updates.end_time ?? arc.end_time),
+    }
     if (updates.start_time !== undefined || updates.end_time !== undefined) {
-      // Judged against the arc as it is now; the edge not changed keeps its time.
-      const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
-      const violation = arcResizeViolation(arc, {
-        start: toInstant(updates.start_time ?? arc.start_time),
-        end: toInstant(updates.end_time ?? arc.end_time),
-      })
+      const violation = arcResizeViolation({ ...arc, parent_arc_id: parentArcId }, bounds)
       if (violation) {
         // Thrown so the panel stays open with the user's edits, and says why.
         throw new ArcEditRefused(`Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`)
+      }
+    }
+    // A new parent must hold the arc, as a drag keeps it inside the one it has.
+    if (updates.parent_arc_id !== undefined) {
+      const reason = parentArcRefusal(arc.id, updates.parent_arc_id, bounds, fetchedArcsRef.current)
+      if (reason) {
+        throw new ArcEditRefused(`Cannot move "${arc.name}" under that parent: ${reason}. The arc was left unchanged.`)
       }
     }
     try {
@@ -1269,6 +1286,22 @@ export function TimelineView() {
                 <dt className="text-xs font-medium text-ink-muted">End</dt>
                 <dd className="font-mono-code text-ink">{formatHistoricalEnd(inspectedArc.end_time)}</dd>
               </div>
+              <div>
+                <dt className="text-xs font-medium text-ink-muted">Parent arc</dt>
+                <dd className="text-ink">
+                  {inspectedArcParent ? (
+                    <button
+                      type="button"
+                      onClick={() => handleArcSelect(inspectedArcParent)}
+                      className="rounded-sm text-ink underline decoration-line underline-offset-2 hover:decoration-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selected"
+                    >
+                      {inspectedArcParent.name}
+                    </button>
+                  ) : (
+                    <span className="text-ink-muted">None (a top-level arc)</span>
+                  )}
+                </dd>
+              </div>
             </dl>
           </div>
         )}
@@ -1378,6 +1411,7 @@ export function TimelineView() {
           onDelete={handleArcDelete}
           containedEvents={editModalArcContents.containedEvents}
           childArcs={editModalArcContents.childArcs}
+          arcs={fetchedArcs}
           validateTimeRange={editedArcBoundsViolation}
         />
       )}

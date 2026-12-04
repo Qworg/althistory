@@ -1,10 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ArcDetailPanel } from '../modals/ArcDetailPanel'
 import { ArcEditRefused } from '../modals/arcEditRefused'
-import ArcCreationModal from './ArcCreationModal'
 import EventArcAssignment from './EventArcAssignment'
 import { Timeline } from './Timeline'
 import { Event, Arc, TimeRange } from '@/types'
@@ -86,7 +84,6 @@ describe('Arc Creation and Editing', () => {
     onDelete: vi.fn(),
     containedEvents: mockEvents,
     childArcs: mockChildArcs,
-    parentArc: null
   }
 
   beforeEach(() => {
@@ -238,7 +235,7 @@ describe('Arc Creation and Editing', () => {
       expect(mockOnSave).not.toHaveBeenCalled()
       // Only the changed edge: the caller takes the other from the arc as it
       // is now, which may have moved since the panel opened.
-      expect(validateTimeRange).toHaveBeenCalledWith({ start: new Date('2023-12-01T00:00:00.000Z') })
+      expect(validateTimeRange).toHaveBeenCalledWith({ start: new Date('2023-12-01T00:00:00.000Z') }, null)
     })
 
     it('does not judge the range when no date was changed', async () => {
@@ -344,10 +341,10 @@ describe('Arc Creation and Editing', () => {
         updated_at: '2024-01-01T00:00:00Z'
       }
 
-      render(<ArcDetailPanel {...defaultProps} parentArc={parentArc} />)
-      
-      expect(screen.getByText('Parent Arc:')).toBeInTheDocument()
-      expect(screen.getByText('Parent Arc')).toBeInTheDocument()
+      render(<ArcDetailPanel {...defaultProps} arc={{ ...mockArc, parent_arc_id: 'parent1', level: 1 }} arcs={[parentArc]} />)
+
+      expect((screen.getByLabelText('Parent arc') as HTMLSelectElement).value).toBe('parent1')
+      expect(screen.getByText(/A sub-arc of “Parent Arc”/)).toBeInTheDocument()
     })
 
     it('should display contained events correctly', () => {
@@ -509,118 +506,64 @@ describe('Arc Creation and Editing', () => {
     })
   })
 
-  describe('ArcCreationModal', () => {
-    const mockTimeRange: TimeRange = {
-      start: new Date('2024-01-01T00:00:00Z'),
-      end: new Date('2024-01-31T23:59:59Z')
-    }
+  describe('ArcDetailPanel: creating an arc under a parent', () => {
+    const era: Arc = { ...mockArc, id: 'era', name: 'The Era', level: 0, parent_arc_id: null, start_time: '2023-01-01T00:00:00Z', end_time: '2025-01-01T00:00:00Z' }
+    const later: Arc = { ...mockArc, id: 'later', name: 'Later Times', level: 0, parent_arc_id: null, start_time: '2030-01-01T00:00:00Z', end_time: '2031-01-01T00:00:00Z' }
 
-    const arcCreationProps = {
-      isOpen: true,
-      onClose: vi.fn(),
-      timeRange: mockTimeRange,
-      containedEvents: mockEvents,
-      parentArcs: [mockArc],
-      onSuccess: vi.fn()
-    }
-
-    beforeEach(() => {
-      vi.clearAllMocks()
-    })
-
-    it('should render arc creation modal correctly', () => {
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-      })
-      
-      render(
-        <QueryClientProvider client={queryClient}>
-          <ArcCreationModal {...arcCreationProps} />
-        </QueryClientProvider>
-      )
-      
-      expect(screen.getByText('Create New Arc')).toBeInTheDocument()
-      expect(screen.getByText('Selected Time Range')).toBeInTheDocument()
-      expect(screen.getByText('Contains 2 events')).toBeInTheDocument()
-    })
-
-    it('should validate required fields', async () => {
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-      })
-
-      render(
-        <QueryClientProvider client={queryClient}>
-          <ArcCreationModal {...arcCreationProps} />
-        </QueryClientProvider>
-      )
-
-      // Wait for component to initialize (useEffect runs)
-      await waitFor(() => {
-        expect(screen.getByText('Selected Time Range')).toBeInTheDocument()
-      })
-
-      // Submit the form without filling in name/description
-      const form = document.querySelector('form')
-      expect(form).toBeInTheDocument()
-
-      await act(async () => {
-        fireEvent.submit(form!)
-      })
-
-      // Check that validation errors appear
-      await waitFor(() => {
-        expect(screen.getByText('Name is required')).toBeInTheDocument()
-      })
-      await waitFor(() => {
-        expect(screen.getByText('Description is required')).toBeInTheDocument()
-      })
-    })
-
-    it('should create arc with valid data', async () => {
+    it('creates the arc one level below the parent chosen, as parent_arc_id', async () => {
       const user = userEvent.setup()
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-      })
+      const onCreate = vi.fn().mockResolvedValue(undefined)
+      render(<ArcDetailPanel arc={null} isOpen={true} onClose={vi.fn()} onSave={vi.fn()} onCreate={onCreate} arcs={[era, later]} />)
 
-      mockMutateAsync.mockResolvedValue(mockArc)
+      await user.type(document.getElementById('arc-name')!, 'New Arc')
+      await user.type(document.getElementById('arc-description')!, 'New arc description')
+      fireEvent.change(document.getElementById('arc-start-time')!, { target: { value: '2024-01-01T00:00' } })
+      fireEvent.change(document.getElementById('arc-end-time')!, { target: { value: '2024-01-31T00:00' } })
 
-      render(
-        <QueryClientProvider client={queryClient}>
-          <ArcCreationModal {...arcCreationProps} />
-        </QueryClientProvider>
-      )
+      // Only the arc whose span holds the dates is offered.
+      const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
+      expect(Array.from(picker.options).map((o) => o.value)).toEqual(['', 'era'])
+      await user.selectOptions(picker, 'era')
+      expect(screen.getByText(/A sub-arc of “The Era”, at level 1/)).toBeInTheDocument()
 
-      // Wait for component to initialize (useEffect runs)
-      await waitFor(() => {
-        expect(screen.getByText('Selected Time Range')).toBeInTheDocument()
-      })
-
-      // Fill in form using ID selectors (labels have asterisks with different formatting)
-      const nameInput = document.getElementById('arc-name') as HTMLInputElement
-      const descInput = document.getElementById('arc-description') as HTMLTextAreaElement
-
-      await user.type(nameInput, 'New Arc')
-      await user.type(descInput, 'New arc description')
-
-      // Submit form
-      const form = document.querySelector('form')
-      expect(form).toBeInTheDocument()
-
-      await act(async () => {
-        fireEvent.submit(form!)
-      })
-
-      await waitFor(() => {
-        expect(mockMutateAsync).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: 'New Arc',
-            description: 'New arc description',
-            parent_arc_id: null,
-            level: 0
-          })
+      await user.click(screen.getByRole('button', { name: 'Create Arc' }))
+      await waitFor(() =>
+        expect(onCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ name: 'New Arc', parent_arc_id: 'era', level: 1 })
         )
-      })
+      )
+    })
+
+    it('creates a top-level arc at level 0 when no parent is chosen', async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn().mockResolvedValue(undefined)
+      render(<ArcDetailPanel arc={null} isOpen={true} onClose={vi.fn()} onSave={vi.fn()} onCreate={onCreate} arcs={[era]} />)
+
+      await user.type(document.getElementById('arc-name')!, 'Alone')
+      await user.type(document.getElementById('arc-description')!, 'No parent')
+      fireEvent.change(document.getElementById('arc-start-time')!, { target: { value: '2024-01-01T00:00' } })
+      fireEvent.change(document.getElementById('arc-end-time')!, { target: { value: '2024-01-31T00:00' } })
+      await user.click(screen.getByRole('button', { name: 'Create Arc' }))
+
+      await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ parent_arc_id: null, level: 0 })))
+    })
+
+    it('refuses a parent the new dates have left, and says why', async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn().mockResolvedValue(undefined)
+      render(<ArcDetailPanel arc={null} isOpen={true} onClose={vi.fn()} onSave={vi.fn()} onCreate={onCreate} arcs={[era]} />)
+
+      await user.type(document.getElementById('arc-name')!, 'Too long')
+      await user.type(document.getElementById('arc-description')!, 'Outgrows its parent')
+      fireEvent.change(document.getElementById('arc-start-time')!, { target: { value: '2024-01-01T00:00' } })
+      fireEvent.change(document.getElementById('arc-end-time')!, { target: { value: '2024-01-31T00:00' } })
+      await user.selectOptions(screen.getByLabelText('Parent arc'), 'era')
+      // The dates then move past the parent's end: the parent stays chosen, and is refused.
+      fireEvent.change(document.getElementById('arc-end-time')!, { target: { value: '2026-01-31T00:00' } })
+      await user.click(screen.getByRole('button', { name: 'Create Arc' }))
+
+      expect(await screen.findByText(/This parent cannot hold the arc: it would extend outside its parent arc "The Era"/)).toBeInTheDocument()
+      expect(onCreate).not.toHaveBeenCalled()
     })
   })
 
