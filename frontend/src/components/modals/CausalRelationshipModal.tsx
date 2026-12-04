@@ -4,6 +4,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
 import { formatEventDate } from '@/utils/historicalTime'
 import { Portal } from '@/components/ui/Portal'
+import { useDialog } from './useDialog'
 
 export interface CausalRelationshipModalProps {
   relationship: CausalRelationship | null
@@ -273,22 +274,28 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   }
 
   // Show modal if open and either in edit mode (has relationship) or create mode (has both event IDs)
-  if (!isOpen || (!relationship && !isCreateMode)) return null
+  const shown = isOpen && (Boolean(relationship) || isCreateMode)
+  // Focus in and back to the opener, Tab kept inside, Escape closing only
+  // the topmost dialog (held while a save or delete is in flight).
+  const dialogRef = useDialog(shown, onClose, { closeOnEscape: !isLoading })
+  if (!shown) return null
 
   return (
     <Portal>
       <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div role="dialog" aria-modal="true" aria-label={isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'} className="bg-card rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+        <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'} className="bg-card rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
           {/* Header */}
           <div className="flex items-center justify-between p-6 border-b border-line">
             <h2 className="text-xl font-semibold text-ink">
               {isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'}
             </h2>
             <button
+              type="button"
               onClick={onClose}
               className="text-ink-muted hover:text-ink-secondary transition-colors"
               disabled={isLoading}
               aria-label="Close modal"
+              data-modal-close
             >
               <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -332,10 +339,11 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
             <div className="space-y-4">
               {/* Weight */}
               <div>
-                <label className="block text-sm font-medium text-ink-secondary mb-2">
+                <label htmlFor="causal-weight" className="block text-sm font-medium text-ink-secondary mb-2">
                   Weight ({formData.weight.toFixed(2)})
                 </label>
                 <input
+                  id="causal-weight"
                   type="range"
                   min="0"
                   max="1"
@@ -353,10 +361,11 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
 
               {/* Confidence */}
               <div>
-                <label className="block text-sm font-medium text-ink-secondary mb-2">
+                <label htmlFor="causal-confidence" className="block text-sm font-medium text-ink-secondary mb-2">
                   Confidence ({formData.confidence.toFixed(2)})
                 </label>
                 <input
+                  id="causal-confidence"
                   type="range"
                   min="0"
                   max="1"

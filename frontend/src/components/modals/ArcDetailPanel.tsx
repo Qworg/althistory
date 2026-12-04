@@ -9,6 +9,7 @@ import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toInstant } from '@althistory/calendar'
 import { ArcEditRefused } from './arcEditRefused'
+import { useDialog } from './useDialog'
 
 export interface ArcDetailPanelProps {
   arc: Arc | null
@@ -117,17 +118,9 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     setErrors({})
   }, [arc, isOpen, toField])
 
-  // Close panel when Escape key is pressed
-  useEffect(() => {
-    if (!isOpen) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onClose])
+  // Focus in and back to the opener, Tab kept inside, Escape closing only
+  // the topmost dialog. A side panel leaves the page scrollable.
+  const dialogRef = useDialog(isOpen, onClose, { lockScroll: false })
 
   const handleInputChange = (field: keyof UpdateArcRequest, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -280,10 +273,11 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   return (
     <Portal>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="arc-panel-title"
-        className={`fixed inset-y-0 right-0 w-96 bg-card shadow-xl border-l border-line transform transition-transform duration-300 ease-in-out z-50 ${className}`}
+        className={`fixed inset-y-0 right-0 w-96 max-w-full bg-card shadow-xl border-l border-line transform transition-transform duration-300 ease-in-out z-50 ${className}`}
       >
         <div className="flex flex-col h-full">
           {/* Header */}
@@ -292,9 +286,11 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
               {isCreateMode ? 'Create Arc' : 'Arc Details'}
             </h2>
             <button
+              type="button"
               onClick={onClose}
               className="p-2 hover:bg-subtle rounded-md transition-colors"
               aria-label="Close panel"
+              data-modal-close
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

@@ -1,0 +1,202 @@
+/**
+ * The Graph Manager with the real ModalBase: its sub-dialogs keep the dialog
+ * keyboard contract (#101), its rows are reachable by keyboard and its edit
+ * form is labelled (#102), and a failed edit or delete is shown, not only
+ * logged, with the edit form kept open (#100).
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { GraphManagerModal } from './GraphManagerModal'
+import { useGraphManagement, useGraphBranches, useGraphHeadVersion } from '@/hooks/useGraphs'
+import { useGlobalStore } from '@/stores/globalStore'
+import type { Graph } from '@/types'
+
+vi.mock('@/hooks/useGraphs')
+
+const graphs: Graph[] = [
+  {
+    id: 'graph1',
+    name: 'Main Timeline',
+    description: 'Primary',
+    status: 'active',
+    version: 3,
+    createdAt: '2024-01-01T00:00:00Z',
+    updatedAt: '2024-01-15T00:00:00Z',
+    metadata: { eventCount: 1, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
+  },
+  {
+    id: 'graph2',
+    name: 'Alternative Branch',
+    description: 'What-if',
+    status: 'active',
+    version: 1,
+    createdAt: '2024-01-10T00:00:00Z',
+    updatedAt: '2024-01-14T00:00:00Z',
+    metadata: { eventCount: 1, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
+  },
+]
+
+type GraphManagement = ReturnType<typeof useGraphManagement>
+
+function management(overrides: Partial<GraphManagement> = {}): GraphManagement {
+  return {
+    activeGraphId: 'graph1',
+    activeGraph: graphs[0],
+    graphs,
+    totalGraphs: graphs.length,
+    isLoading: false,
+    isLoadingGraphs: false,
+    isLoadingActive: false,
+    error: null,
+    createGraph: vi.fn(),
+    updateGraph: vi.fn().mockResolvedValue(graphs[0]),
+    deleteGraph: vi.fn().mockResolvedValue(undefined),
+    branchGraph: vi.fn(),
+    mergeGraph: vi.fn(),
+    rollbackGraph: vi.fn(),
+    switchGraph: vi.fn(),
+    isCreating: false,
+    isUpdating: false,
+    isDeleting: false,
+    isBranching: false,
+    isMerging: false,
+    isRollingBack: false,
+    isSwitching: false,
+    switchError: null,
+    switchTargetId: null,
+    clearSwitchError: vi.fn(),
+    ...overrides,
+  } as GraphManagement
+}
+
+function Harness() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open it
+      </button>
+      <GraphManagerModal isOpen={open} onClose={() => setOpen(false)} />
+    </>
+  )
+}
+
+describe('GraphManagerModal dialogs and keyboard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useGlobalStore.getState().clearErrors()
+    vi.mocked(useGraphManagement).mockReturnValue(management())
+    vi.mocked(useGraphBranches).mockReturnValue({ data: [], isLoading: false } as unknown as ReturnType<typeof useGraphBranches>)
+    vi.mocked(useGraphHeadVersion).mockReturnValue(null)
+  })
+
+  it('Create branch: focus in, trapped, Escape closes it and not the manager, focus restored', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    const branchButton = screen.getByRole('button', { name: 'Branch this graph' })
+    await user.click(branchButton)
+
+    const dialog = screen.getByRole('dialog', { name: 'Create branch' })
+    expect(document.activeElement).toBe(screen.getByLabelText('Branch name'))
+    await user.tab({ shift: true })
+    await user.tab({ shift: true })
+    expect(dialog).toContainElement(document.activeElement as HTMLElement)
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Create branch' })).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Graph Manager' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(branchButton)
+  })
+
+  it('Delete graph: focus on Cancel, Escape closes only the confirmation, focus restored', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
+    const deleteButton = screen.getByRole('button', { name: 'Delete' })
+    await user.click(deleteButton)
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete graph' })
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Delete graph' })).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Graph Manager' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(deleteButton)
+  })
+
+  it('reaches a graph row by keyboard and opens its actions with Enter (#102)', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+
+    const rowButton = screen.getByRole('button', { name: 'Alternative Branch' })
+    expect(rowButton).toHaveAttribute('aria-expanded', 'false')
+    rowButton.focus()
+    await user.keyboard('{Enter}')
+    expect(rowButton).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Switch to Graph' })).toBeInTheDocument()
+  })
+
+  it('labels the edit form fields (#102) and keeps the form open when the save fails (#100)', async () => {
+    const updateGraph = vi.fn().mockRejectedValue(new Error('Name already taken'))
+    vi.mocked(useGraphManagement).mockReturnValue(management({ updateGraph }))
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+
+    const name = screen.getByLabelText('Graph name')
+    expect(screen.getByLabelText('Description')).toBeInTheDocument()
+    expect(screen.getByLabelText('Status')).toBeInTheDocument()
+    await user.clear(name)
+    await user.type(name, 'Renamed')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateGraph).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain(
+        `Couldn't save "Renamed": Name already taken`
+      )
+    )
+    expect(screen.getByLabelText('Graph name')).toHaveValue('Renamed')
+  })
+
+  it('closes the edit form only once the save has landed', async () => {
+    let resolve: (value: Graph) => void = () => {}
+    const updateGraph = vi.fn(() => new Promise<Graph>((r) => (resolve = r)))
+    vi.mocked(useGraphManagement).mockReturnValue(management({ updateGraph }))
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(screen.getByLabelText('Graph name')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    resolve(graphs[1]!)
+    await waitFor(() => expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument())
+    expect(updateGraph).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed delete in the notification center (#100)', async () => {
+    const deleteGraph = vi.fn().mockRejectedValue(new Error('Graph is locked'))
+    vi.mocked(useGraphManagement).mockReturnValue(management({ deleteGraph }))
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete graph' })).getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() =>
+      expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain(
+        `Couldn't delete "Alternative Branch": Graph is locked`
+      )
+    )
+  })
+})

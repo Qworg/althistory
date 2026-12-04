@@ -27,7 +27,7 @@ import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { ArcEditRefused } from '@/components/modals/arcEditRefused'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
-import { EventArcAssignment } from '@/components/timeline/EventArcAssignment'
+import { EventArcAssignmentDialog } from '@/components/timeline/EventArcAssignmentDialog'
 import {
   findContainedEvents,
   findExcludedContainedEvents,
@@ -60,7 +60,6 @@ import {
   eventConfidence,
   eventSource,
 } from '@/components/timeline/eventInspectorUtils'
-import { Portal } from '@/components/ui/Portal'
 
 /** What an event records of how much of its date is known: a month's or year's precision, and the calendar it was given in. */
 type DatePeriod = { datePrecision?: unknown; dateCalendar?: unknown }
@@ -692,6 +691,8 @@ export function TimelineView() {
       setContextMenu(null)
     }
   }, [contextMenu])
+
+  const closeAssignment = useCallback(() => setAssignmentTarget(null), [])
 
   // "Assign to arc" action from the event context menu
   const handleAssignRequest = useCallback(() => {
@@ -1336,25 +1337,17 @@ export function TimelineView() {
           The current arc is read from the event's metadata, so the modal
           opens on the assignment the event already has. */}
       {assignmentTarget && (
-        <Portal>
-          <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
-            {/* EventArcAssignment draws its own surface; this is only the dialog. */}
-            <div role="dialog" aria-modal="true" aria-label="Assign Event to Arc" className="w-full max-w-md">
-              <EventArcAssignment
-                event={assignmentTarget}
-                availableArcs={fetchedArcs}
-                currentArcId={
-                  typeof assignmentTarget.metadata?.arcId === 'string'
-                    ? assignmentTarget.metadata.arcId
-                    : null
-                }
-                onAssign={handleAssignToArc}
-                onCancel={() => setAssignmentTarget(null)}
-                className="w-full shadow-xl"
-              />
-            </div>
-          </div>
-        </Portal>
+        <EventArcAssignmentDialog
+          event={assignmentTarget}
+          availableArcs={fetchedArcs}
+          currentArcId={
+            typeof assignmentTarget.metadata?.arcId === 'string'
+              ? assignmentTarget.metadata.arcId
+              : null
+          }
+          onAssign={handleAssignToArc}
+          onCancel={closeAssignment}
+        />
       )}
 
       {/* Event Edit Modal */}
