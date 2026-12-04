@@ -808,13 +808,14 @@ export class GraphWriteVersioningService {
         else headLinksByPair.set(key, [id]);
       }
     }
-    for (const [id, link] of crossGraphLinks) {
-      liveLinkIds.add(id);
-      write('relationship', id, { ...link, id }, head.relationships[id], true);
-    }
+    // Every link the batch leaves, before any is taken for gone: a head link
+    // that moved to another pair (an import writing over it) is still on its
+    // old pair in the head, and must not be deleted there.
+    for (const id of crossGraphLinks.keys()) liveLinkIds.add(id);
+    for (const pair of state.links ?? []) for (const link of pair.live) liveLinkIds.add(link.id);
+    for (const [id, link] of crossGraphLinks) write('relationship', id, { ...link, id }, head.relationships[id], true);
     for (const pair of state.links ?? []) {
       for (const link of pair.live) {
-        liveLinkIds.add(link.id);
         write('relationship', link.id, relationshipToVersionData(link), head.relationships[link.id], state.replacedLinks?.has(link.id) === true);
       }
       for (const id of headLinksByPair.get(`${pair.cause_event_id}\u0000${pair.effect_event_id}`) ?? []) {

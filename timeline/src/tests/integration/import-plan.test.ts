@@ -403,9 +403,12 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     expect(badImport.status).toBe(400);
   });
 
-  it('a link to an event the import skips goes with it, and a new event is never renamed, in both engines (sixth review, L1)', async () => {
+  it('a link to an event the import skips goes with it, and an event written outside its arc is refused, in both engines (sixth review, L1; seventh)', async () => {
     // N is new, but sits outside the arc it names: a temporal-violation
     // conflict on an event the graph does not hold. The link E -> N joins it.
+    // Skipped, N goes and its link with it; written (overwrite, or rename,
+    // which writes a new event under its own id), it would lie outside R as
+    // the import ends, which both engines refuse.
     const seed = async (): Promise<string> => {
       const document = documentOf({ E: 1700 }, [], '') as unknown as { data: { arcs: unknown[] } };
       document.data.arcs = [{ id: 'R', name: 'R', description: 'r', start_time: Y(1800), end_time: Y(1900), level: 0 }];
@@ -420,16 +423,25 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     };
     for (const strategy of STRATEGIES) {
       const [direct, remote] = [await seed(), await seed()];
+      if (strategy !== 'skip') {
+        const outside = /Event "N" \(2000-01-01T00:00:00\.000Z\) falls outside arc "R"/;
+        await expect(new DirectEngine().importGraph(JSON.stringify(document()), { strategy, graphId: direct })).rejects.toThrow(outside);
+        const refused = await importer.executeImport(document(), { mode: 'merge', graphId: remote, conflictResolution: strategy });
+        expect(refused.errors).toEqual([expect.objectContaining({ path: '$.data.events[0].timestamp', code: 'ARC_HIERARCHY_VIOLATION', message: expect.stringMatching(outside) })]);
+        expect((await importer.checkImport(document(), { mode: 'merge', graphId: remote, conflictResolution: strategy })).valid).toBe(false);
+        for (const graphId of [direct, remote]) {
+          expect((await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export.data.events.map((event) => event.id)).toEqual(['E']);
+        }
+        continue;
+      }
       const directResult = await new DirectEngine().importGraph(JSON.stringify(document()), { strategy, graphId: direct });
       const remoteResult = await importer.executeImport(document(), { mode: 'merge', graphId: remote, conflictResolution: strategy });
       expect(remoteResult.success).toBe(true);
       for (const graphId of [direct, remote]) {
         const exported = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
-        const events = exported.data.events.map((event) => event.id).sort();
-        // Never a copy of an event the graph did not hold: N keeps its id, or is left out.
-        expect(events).toEqual(strategy === 'skip' ? ['E'] : ['E', 'N']);
-        // No link to an event the graph does not hold: its own export goes back in.
-        expect(exported.data.causalRelationships.map((link) => `${link.cause_event_id}>${link.effect_event_id}`)).toEqual(strategy === 'skip' ? [] : ['E>N']);
+        // N is left out, and no link to an event the graph does not hold is written: its own export goes back in.
+        expect(exported.data.events.map((event) => event.id).sort()).toEqual(['E']);
+        expect(exported.data.causalRelationships).toEqual([]);
         expect((await importer.checkImport(exported, { mode: 'create-new', conflictResolution: 'skip' })).errors).toEqual([]);
       }
       expect(await headLinksOf(direct)).toEqual(await headLinksOf(remote));
@@ -441,6 +453,153 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
         expect(directResult.skipped.relationships).toBe(1);
         expect(remoteResult.skipped.relationships).toBe(1);
       }
+    }
+  });
+
+  describe('the arcs and the events in them, judged on the graph the import ends with (seventh review)', () => {
+    type ArcSpec = { id: string; from: number; to: number; level: number; parent?: string };
+    const arcOf = (arc: ArcSpec) => ({ id: arc.id, name: arc.id, description: arc.id, start_time: Y(arc.from), end_time: Y(arc.to), level: arc.level, parent_arc_id: arc.parent ?? null });
+    type EventSpec = { id: string; at: number; arc?: string };
+    const docOf = (events: EventSpec[], arcs: ArcSpec[], pressures: Array<{ id: string; events: string[]; arcs: string[] }> = [], label = ' (document)'): AlthistoryExport => {
+      const doc = documentOf(Object.fromEntries(events.map((event) => [event.id, event.at])), [], label) as unknown as { data: Record<string, unknown[]> };
+      doc.data.events = (doc.data.events as Array<Record<string, unknown>>).map((event, i) => (events[i]!.arc ? { ...event, metadata: { arcId: events[i]!.arc } } : event));
+      doc.data.arcs = arcs.map(arcOf);
+      doc.data.inferredPressures = pressures.map((pressure) => ({ id: pressure.id, description: pressure.id, confidence_score: 0.5, pressure_type: 'economic', evidence_event_ids: pressure.events, affected_arc_ids: pressure.arcs }));
+      return doc as unknown as AlthistoryExport;
+    };
+    const R: ArcSpec = { id: 'R', from: 1800, to: 1900, level: 0 };
+    const seedWith = async (arcs: ArcSpec[]): Promise<string> => {
+      const created = await importer.executeImport(docOf([{ id: 'E', at: 1850 }], arcs, [], ''), { mode: 'create-new', conflictResolution: 'skip' });
+      expect(created.errors).toEqual([]);
+      return created.graphId;
+    };
+    /** The graph's version, with a renamed copy's id read as "<id>*" so two engines' copies compare equal. */
+    const headOf = async (graphId: string) => {
+      const exported = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
+      const id = (value: unknown): string => String(value).replace(/_imported_.*$/, '*');
+      return {
+        exported,
+        shape: {
+          arcs: exported.data.arcs.map((arc) => [id(arc.id), arc.start_time.slice(0, 4), arc.end_time.slice(0, 4), arc.level, arc.parent_arc_id ? id(arc.parent_arc_id) : null]).sort(),
+          events: exported.data.events.map((event) => [id(event.id), event.timestamp.slice(0, 4), id((event.metadata as Record<string, unknown> | undefined)?.arcId ?? '')]).sort(),
+          pressures: exported.data.inferredPressures.map((pressure) => [id(pressure.id), pressure.evidence_event_ids.map(id), pressure.affected_arc_ids.map(id)]),
+        },
+      };
+    };
+    const SCENARIOS: Array<{ name: string; seed: ArcSpec[]; doc: () => AlthistoryExport; expect: Record<Strategy, Verdict> }> = [
+      // P3: the document widens R and adds C inside its R; skip keeps the graph's R, which C does not fit.
+      { name: 'P3 a new child that fits only the document’s span of its parent', seed: [R], doc: () => docOf([], [{ ...R, from: 1700, to: 2000 }, { id: 'C', from: 1750, to: 1760, level: 1, parent: 'R' }]), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+      // P5: the document narrows R past the graph's child K.
+      { name: 'P5 a parent narrowed past the graph’s own child', seed: [R, { id: 'K', from: 1850, to: 1860, level: 1, parent: 'R' }], doc: () => docOf([], [{ ...R, to: 1820 }]), expect: { skip: 'accept', overwrite: 'refuse', rename: 'accept' } },
+      // P4: the document narrows R past E, which it places in R.
+      { name: 'P4 an arc narrowed past an event placed in it', seed: [R], doc: () => docOf([{ id: 'E', at: 1850, arc: 'R' }], [{ ...R, to: 1820 }]), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+      // P1: N lies outside the arc it names; skipped, a pressure naming it lets go of it.
+      { name: 'P1 a pressure naming an event the import skips', seed: [R], doc: () => docOf([{ id: 'E', at: 1850 }, { id: 'N', at: 2000, arc: 'R' }], [R], [{ id: 'P1', events: ['N', 'E'], arcs: ['R'] }]), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+      // P2: C lies outside its parent R; D sits under C and N in it.
+      { name: 'P2 an arc outside its parent, with a child and an event in it', seed: [R], doc: () => docOf([{ id: 'E', at: 1850 }, { id: 'N', at: 1750, arc: 'C' }], [R, { id: 'C', from: 1700, to: 2000, level: 1, parent: 'R' }, { id: 'D', from: 1750, to: 1760, level: 2, parent: 'C' }], [{ id: 'P2', events: ['E'], arcs: ['C'] }]), expect: { skip: 'refuse', overwrite: 'refuse', rename: 'refuse' } },
+      // A pressure left naming none of its events is left out.
+      // A pressure naming the graph's own event and arc, which the document does not hold: both engines take it.
+      { name: 'P7 a pressure naming what only the graph holds', seed: [R], doc: () => docOf([], [], [{ id: 'P7', events: ['E'], arcs: ['R'] }]), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+      // An arc under one of the graph's arcs, which the document does not hold: both engines take it.
+      { name: 'P8 an arc under an arc only the graph holds', seed: [R], doc: () => docOf([{ id: 'N', at: 1830, arc: 'C' }], [{ id: 'C', from: 1820, to: 1840, level: 1, parent: 'R' }]), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+      // The document lifts S to the top: the graph's L, under S, follows it a level up (fuzz).
+      { name: 'P9 an arc moved up, with the graph’s child under it', seed: [R, { id: 'S', from: 1800, to: 1900, level: 1, parent: 'R' }, { id: 'L', from: 1850, to: 1860, level: 2, parent: 'S' }], doc: () => docOf([], [{ id: 'S', from: 1800, to: 1900, level: 0 }]), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+      { name: 'P6 a pressure naming only an event the import skips', seed: [R], doc: () => docOf([{ id: 'N', at: 2000, arc: 'R' }], [], [{ id: 'P6', events: ['N'], arcs: [] }]), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+    ];
+    for (const scenario of SCENARIOS) {
+      for (const strategy of STRATEGIES) {
+        it(`${scenario.name}: ${strategy}`, async () => {
+          const [direct, remote] = [await seedWith(scenario.seed), await seedWith(scenario.seed)];
+          const dry = await importer.checkImport(scenario.doc(), { mode: 'merge', graphId: remote, conflictResolution: strategy });
+          const api = await importer.executeImport(scenario.doc(), { mode: 'merge', graphId: remote, conflictResolution: strategy });
+          let directVerdict: Verdict = 'accept';
+          let directWarnings: string[] = [];
+          try {
+            directWarnings = (await new DirectEngine().importGraph(JSON.stringify(scenario.doc()), { strategy, graphId: direct })).warnings ?? [];
+          } catch (error) {
+            // On the graph it ends with, or (P2) within the document itself.
+            expect(String(error)).toMatch(/ARC_HIERARCHY_VIOLATION|TEMPORAL_VIOLATION/);
+            directVerdict = 'refuse';
+          }
+          const want = scenario.expect[strategy];
+          expect({ api: api.success ? 'accept' : 'refuse', direct: directVerdict, dry: dry.valid ? 'accept' : 'refuse' }).toEqual({ api: want, direct: want, dry: want });
+          if (!api.success) expect(api.errors.map((error) => error.code)).toContainEqual(expect.stringMatching(/^(ARC_HIERARCHY|TEMPORAL)_VIOLATION$/));
+          const [heads, headsRemote] = [await headOf(direct), await headOf(remote)];
+          expect(heads.shape).toEqual(headsRemote.shape);
+          // Whatever went in, the graph's own export goes back in.
+          for (const head of [heads, headsRemote]) {
+            expect((await importer.checkImport(head.exported, { mode: 'create-new', conflictResolution: 'skip' })).errors).toEqual([]);
+          }
+          if (scenario.name.startsWith('P1') && strategy === 'skip') {
+            expect(headsRemote.shape.pressures).toEqual([['P1', ['E'], ['R']]]);
+            const said = /The pressure P1 no longer names event N/;
+            expect(api.warnings).toContainEqual(expect.objectContaining({ message: expect.stringMatching(said) }));
+            expect(directWarnings).toContainEqual(expect.stringMatching(said));
+          }
+          if (scenario.name.startsWith('P9') && strategy === 'overwrite') {
+            expect(headsRemote.shape.arcs).toEqual([['L', '1850', '1860', 1, 'S'], ['R', '1800', '1900', 0, null], ['S', '1800', '1900', 0, null]]);
+          }
+          if (scenario.name.startsWith('P6') && strategy === 'skip') {
+            expect(headsRemote.shape.pressures).toEqual([]);
+            expect(api.skipped.pressures).toBe(1);
+            expect(directWarnings).toContainEqual(expect.stringMatching(/The pressure P6 was not imported/));
+          }
+        });
+      }
+    }
+  });
+
+  it('replace refuses an event placed in an arc it drops, and the check says so (seventh review, fuzz)', async () => {
+    const created = await importer.executeImport(documentOf({ E: 1850 }, [], '') as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
+    const graphId = created.graphId;
+    const withArc = documentOf({ E: 1850 }, [], '') as unknown as { data: { arcs: unknown[] } };
+    withArc.data.arcs = [{ id: 'R', name: 'R', description: 'r', start_time: Y(1800), end_time: Y(1900), level: 0 }];
+    expect((await importer.executeImport(withArc as unknown as AlthistoryExport, { mode: 'merge', graphId, conflictResolution: 'skip' })).success).toBe(true);
+    // The document names R, but holds no arc: replaced by it, the graph would hold N in an arc it no longer has.
+    const doc = documentOf({ N: 1850 }, []);
+    (doc.data.events[0] as unknown as { metadata: unknown }).metadata = { arcId: 'R' };
+    const said = expect.objectContaining({ path: '$.data.events[0].timestamp', code: 'ARC_HIERARCHY_VIOLATION', message: expect.stringMatching(/placed in arc "R", which the graph would not hold/) });
+    expect((await importer.checkImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' })).errors).toEqual([said]);
+    expect((await importer.executeImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' })).errors).toEqual([said]);
+  });
+
+  it('the CLI writes the plan’s ids into a live store that drifted from the version (seventh review, LOW 2)', async () => {
+    const graphId = await seeded({ events: { A: 1700, B: 1800 } });
+    const scoped = await container.graphScopedRepositories(graphId);
+    // The live store holds an event N, a link x1 and an arc Q the version does not.
+    await scoped.eventRepository.create({ id: 'N', description: 'stray', actor: 'a', target: 'b', timestamp: toInstant(Y(1750)) });
+    await scoped.arcRepository.create({ id: 'Q', name: 'stray', description: 'stray', start_time: toInstant(Y(1600)), end_time: toInstant(Y(1650)), level: 0, metadata: {} } as never);
+    const [a, n] = [await scoped.eventRepository.findById('A'), await scoped.eventRepository.findById('N')];
+    await scoped.causalService.createCausalLink(a!, n!, { weight: 0.5, confidence: 0.5, evidence: 'stray', relationship_type: 'direct' }, { id: 'x1' });
+    const head = await container.graphRepository.checkout(graphId);
+    expect(Object.keys(head.events)).not.toContain('N');
+    expect(Object.keys(head.relationships)).not.toContain('x1');
+    expect(Object.keys(head.arcs)).not.toContain('Q');
+
+    // The plan, made on the version, writes N, x1 and Q as new: under those ids, over what the store held.
+    const doc = documentOf({ N: 1760 }, [ln('x1', 'N', 'B')]) as unknown as { data: { arcs: unknown[] } };
+    doc.data.arcs = [{ id: 'Q', name: 'Q (document)', description: 'q', start_time: Y(1700), end_time: Y(1800), level: 0 }];
+    await new DirectEngine().importGraph(JSON.stringify(doc), { strategy: 'skip', graphId });
+    const after = await container.graphRepository.checkout(graphId);
+    expect(after.arcs.Q).toMatchObject({ name: 'Q (document)', start_time: Y(1700) });
+    expect((await scoped.arcRepository.findById('Q'))?.name).toBe('Q (document)');
+    expect(after.events.N).toMatchObject({ description: 'N (document)' });
+    expect(after.relationships.x1).toMatchObject({ cause_event_id: 'N', effect_event_id: 'B' });
+    expect((await linksIn(graphId)).links).toEqual([`N (document)@${Y(1760)} > B@${Y(1800)}`]);
+    expect((await scoped.eventRepository.findById('N'))?.description).toBe('N (document)');
+  });
+
+  it('a link the import moves to another pair, while a new link takes its old pair, stays in the head in both engines (seventh review, fuzz)', async () => {
+    // The graph's l1 joins E -> B. The document writes l5 on E -> B and moves l1 to E -> A.
+    const doc = (): AlthistoryExport => documentOf({ E: 1700, B: 1800, A: 1850 }, [ln('l5', 'E', 'B'), ln('l1', 'E', 'A')]);
+    const seed = { events: { E: 1700, B: 1800, A: 1850 }, links: [ln('l1', 'E', 'B')] };
+    const [direct, remote] = [await seeded(seed), await seeded(seed)];
+    await new DirectEngine().importGraph(JSON.stringify(doc()), { strategy: 'overwrite', graphId: direct });
+    expect((await importer.executeImport(doc(), { mode: 'merge', graphId: remote, conflictResolution: 'overwrite' })).success).toBe(true);
+    for (const graphId of [direct, remote]) {
+      const head = await container.graphRepository.checkout(graphId);
+      const links = Object.entries(head.relationships).map(([id, link]) => `${id}:${String(link.cause_event_id)}>${String(link.effect_event_id)}`).sort();
+      expect(links).toEqual(['l1:E>A', 'l5:E>B']);
     }
   });
 

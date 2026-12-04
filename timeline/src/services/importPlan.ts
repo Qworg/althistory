@@ -29,9 +29,10 @@
  * `/validate-incremental`) make the same plan and judgement and write nothing.
  */
 
-import { toInstant } from '@althistory/calendar';
 import * as crypto from 'crypto';
+import { axisOf, compareInstants, isoOfAxisTime, toInstant } from '@althistory/calendar';
 import { type CausalPair, isSimultaneous, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
+import { type ArcNode, ArcHierarchyPlan } from './ArcHierarchyService';
 import type { AlthistoryExport, ExportedArc, ExportedEvent, ExportedPressure, ExportedRelationship } from './ExportService';
 import type { ImportError, ImportMode } from './ImportService';
 
@@ -100,6 +101,37 @@ export function leftOutMessage(link: PlannedLink): string | undefined {
   return `The link ${link.data.cause_event_id} -> ${link.data.effect_event_id} was not imported: its ${link.leftOut.end} event (${link.leftOut.eventId}) is skipped and the graph does not hold it`;
 }
 
+export interface PlannedPressure extends PlannedEntity<ExportedPressure> {
+  /**
+   * The events and arcs it named that the graph does not end with (ones the
+   * import skips that the graph does not hold): they are taken out of its
+   * `data`, and a pressure left naming none of the events, or none of the
+   * arcs, it named is left out (`skip`).
+   */
+  readonly dropped?: { readonly events: readonly string[]; readonly arcs: readonly string[] };
+}
+
+/** What the plan leaves out of what the document gives, as both importers warn of it. */
+export function planWarnings(plan: ImportPlan): Array<{ path: string; message: string }> {
+  const warnings: Array<{ path: string; message: string }> = [];
+  for (const link of plan.links) {
+    const message = leftOutMessage(link);
+    if (message) warnings.push({ path: `$.data.causalRelationships[${link.index}]`, message });
+  }
+  for (const pressure of plan.pressures) {
+    if (!pressure.dropped) continue;
+    const named = [...pressure.dropped.events.map((id) => `event ${id}`), ...pressure.dropped.arcs.map((id) => `arc ${id}`)].join(', ');
+    warnings.push({
+      path: `$.data.inferredPressures[${pressure.index}]`,
+      message:
+        pressure.action === 'skip'
+          ? `The pressure ${pressure.originalId} was not imported: it named only what the import skips and the graph does not hold (${named})`
+          : `The pressure ${pressure.originalId} no longer names ${named}: the import skips it and the graph does not hold it`,
+    });
+  }
+  return warnings;
+}
+
 export interface ImportPlan {
   readonly mode: ImportMode;
   /** The graph it goes into, or undefined for a new one. */
@@ -107,11 +139,17 @@ export interface ImportPlan {
   readonly events: readonly PlannedEvent[];
   readonly arcs: readonly PlannedEntity<ExportedArc>[];
   readonly links: readonly PlannedLink[];
-  readonly pressures: readonly PlannedEntity<ExportedPressure>[];
+  readonly pressures: readonly PlannedPressure[];
   /** The id an entity the document names ends with: its copy's when it is renamed, else its own. */
   finalId(kind: ImportEntityKind, originalId: string): string;
   /** `replace`: what the graph holds that the document does not name, deleted. */
   readonly deletes: { events: string[]; arcs: string[]; relationships: string[]; pressures: string[] };
+  /**
+   * The graph's arcs the plan does not write whose level it changes: the
+   * subtree under an arc it moves follows it, as an arc route moves it. Each
+   * is the graph's record with its new level.
+   */
+  readonly relevelled: readonly StoredRecord[];
 }
 
 export interface PlanInput {
@@ -222,12 +260,35 @@ export function planImport(input: PlanInput): ImportPlan {
     }
     return { index, originalId: entity.id, ...decide('relationship', entity.id), data: link, cause, effect };
   });
-  const pressures = entries<ExportedPressure>(data.inferredPressures).map(({ entity, index }) => ({
-    index,
-    originalId: entity.id,
-    ...decide('pressure', entity.id),
-    data: entity,
-  }));
+  // The arcs the graph ends with, as for events.
+  const presentArcs = new Set<string>(mode === 'merge' ? held.arc : []);
+  for (const arc of arcs) if (arc.action !== 'skip' && arc.id !== '') presentArcs.add(arc.id);
+  const pressures = entries<ExportedPressure>(data.inferredPressures).map(({ entity, index }): PlannedPressure => {
+    // What it names that the graph will not hold is taken out of it; named
+    // only that (of events, or of arcs), it goes with it.
+    const keep = (list: unknown, kind: 'event' | 'arc'): { kept: string[]; gone: string[] } | undefined => {
+      if (!Array.isArray(list)) return undefined;
+      const there = kind === 'event' ? present : presentArcs;
+      const kept: string[] = [];
+      const gone: string[] = [];
+      for (const id of list) (there.has(finalId(kind, String(id))) ? kept : gone).push(String(id));
+      return { kept, gone };
+    };
+    const events = keep(entity.evidence_event_ids, 'event');
+    const arcs = keep(entity.affected_arc_ids, 'arc');
+    const droppedEvents = events?.gone ?? [];
+    const droppedArcs = arcs?.gone ?? [];
+    if (droppedEvents.length === 0 && droppedArcs.length === 0) return { index, originalId: entity.id, ...decide('pressure', entity.id), data: entity };
+    const dropped = { events: droppedEvents, arcs: droppedArcs };
+    const trimmed: ExportedPressure = {
+      ...entity,
+      ...(events ? { evidence_event_ids: events.kept } : {}),
+      ...(arcs ? { affected_arc_ids: arcs.kept } : {}),
+    };
+    const emptied = (droppedEvents.length > 0 && events!.kept.length === 0) || (droppedArcs.length > 0 && arcs!.kept.length === 0);
+    if (emptied) return { index, originalId: entity.id, action: 'skip', id: entity.id, data: trimmed, dropped };
+    return { index, originalId: entity.id, ...decide('pressure', entity.id), data: trimmed, dropped };
+  });
 
   const deletes = { events: [] as string[], arcs: [] as string[], relationships: [] as string[], pressures: [] as string[] };
   if (mode === 'replace') {
@@ -241,7 +302,19 @@ export function planImport(input: PlanInput): ImportPlan {
     deletes.pressures = gone(graph.pressures, written(pressures));
   }
 
-  return { mode, graphId: target, events, arcs, links, pressures, finalId, deletes };
+  // The subtree under an arc the import moves follows it (a merge keeps the graph's arcs).
+  const relevelled: StoredRecord[] = [];
+  if (mode === 'merge' && arcs.some((arc) => arc.action !== 'skip') && graph.arcs.length > 0) {
+    const { hierarchy, written } = finalHierarchy({ mode, arcs, finalId }, graph);
+    hierarchy.problemList(); // settles the levels of arcs that follow their parent
+    for (const arc of graph.arcs) {
+      if (written.has(arc.id)) continue;
+      const node = hierarchy.get(arc.id);
+      if (node && node.level !== (typeof arc.level === 'number' ? arc.level : 0)) relevelled.push({ ...arc, level: node.level });
+    }
+  }
+
+  return { mode, graphId: target, events, arcs, links, pressures, finalId, deletes, relevelled };
 }
 
 /**
@@ -303,7 +376,148 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
     }
   }
   if (errors.length > 0) return errors;
-  return cycleErrors(plan, graph, final, redated);
+  return [...cycleErrors(plan, graph, final, redated), ...hierarchyErrors(plan, graph, final)];
+}
+
+/** The parent an arc names: its `parent_arc_id`, else its metadata's `parentArcId` (the order the export reads). */
+function parentOf(arc: Record<string, unknown>): string | null {
+  const field = arc.parent_arc_id;
+  if (typeof field === 'string' && field.trim() !== '') return field.trim();
+  const metadata = arc.metadata;
+  const recorded = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
+  return typeof recorded === 'string' && recorded.trim() !== '' ? recorded.trim() : null;
+}
+
+/** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */
+function arcsOf(metadata: unknown): string[] {
+  if (!metadata || typeof metadata !== 'object') return [];
+  const { arcId, arc_ids: arcIds } = metadata as { arcId?: unknown; arc_ids?: unknown };
+  const named = typeof arcId === 'string' && arcId !== '' ? [arcId] : [];
+  if (Array.isArray(arcIds)) for (const id of arcIds) if (typeof id === 'string' && id !== '' && !named.includes(id)) named.push(id);
+  return named;
+}
+
+/**
+ * The arc hierarchy the plan ends with, judged as every other write of an arc
+ * is (`ArcHierarchyPlan`, the rules of the arc routes and the CLI): each arc
+ * the plan writes against the parent it ends with -- one that exists, a
+ * level below it, within its span -- and the arcs the graph keeps under one
+ * whose span the plan changes; and each event against the arc it ends in:
+ * one the plan writes, or one whose arc the plan writes, outside that arc's
+ * final span is refused, and so is an event placed in an arc of the document
+ * the import leaves out. What the graph already held out of place, the plan
+ * not touching it, is left to the validator.
+ */
+function hierarchyErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyMap<string, Date>): ImportError[] {
+  const merge = plan.mode === 'merge';
+  if (plan.arcs.length === 0 && !plan.events.some((event) => arcsOf(event.data.metadata).length > 0)) return [];
+  const { hierarchy, written } = finalHierarchy(plan, graph);
+  return hierarchyProblems(plan, graph, final, hierarchy, written, merge);
+}
+
+/**
+ * The arcs as the plan leaves them: in a merge the graph's, with every arc the
+ * plan writes laid over them in order (an overwrite as an edit, a new arc or a
+ * renamed copy as a create, under the parent it ends with); otherwise the
+ * document's alone. `written` maps each arc the plan writes to its index.
+ */
+function finalHierarchy(
+  plan: Pick<ImportPlan, 'mode' | 'arcs' | 'finalId'>,
+  graph: ImportGraphState
+): { hierarchy: ArcHierarchyPlan; written: Map<string, number> } {
+  const merge = plan.mode === 'merge';
+  const nodes = new Map<string, ArcNode>();
+  if (merge) {
+    for (const arc of graph.arcs) {
+      const parent = parentOf(arc);
+      nodes.set(arc.id, {
+        id: arc.id,
+        name: typeof arc.name === 'string' ? arc.name : arc.id,
+        level: typeof arc.level === 'number' ? arc.level : 0,
+        parent,
+        metaParent: parent,
+        start: instantOf(arc.start_time),
+        end: instantOf(arc.end_time),
+      });
+    }
+  }
+  const hierarchy = new ArcHierarchyPlan(nodes);
+  const written = new Map<string, number>();
+  for (const arc of plan.arcs) {
+    if (arc.action === 'skip' || arc.id === '') continue;
+    const named = parentOf(arc.data as unknown as Record<string, unknown>);
+    const request = {
+      name: arc.data.name,
+      // Without a level it follows its parent, as an arc route places it.
+      level: typeof arc.data.level === 'number' ? arc.data.level : undefined,
+      start_time: arc.data.start_time,
+      end_time: arc.data.end_time,
+      parent_arc_id: named === null ? null : plan.finalId('arc', named),
+    };
+    if (arc.action === 'overwrite' && hierarchy.get(arc.id)) hierarchy.update(arc.id, request);
+    else hierarchy.create({ id: arc.id, ...request });
+    written.set(arc.id, arc.index);
+  }
+  return { hierarchy, written };
+}
+
+function hierarchyProblems(
+  plan: ImportPlan,
+  graph: ImportGraphState,
+  final: ReadonlyMap<string, Date>,
+  hierarchy: ArcHierarchyPlan,
+  written: ReadonlyMap<string, number>,
+  merge: boolean
+): ImportError[] {
+  const errors: ImportError[] = [];
+  const said = new Set<string>();
+  const refuse = (path: string, message: string): void => {
+    if (said.has(`${path}\u0000${message}`)) return;
+    said.add(`${path}\u0000${message}`);
+    errors.push({ path, message, code: 'ARC_HIERARCHY_VIOLATION' });
+  };
+  for (const problem of hierarchy.problemList()) {
+    const at = written.get(problem.id) ?? (problem.other !== undefined ? written.get(problem.other) : undefined);
+    refuse(at === undefined ? '$.data.arcs' : `$.data.arcs[${at}]`, problem.message);
+  }
+
+  // Each event against the arc it ends in.
+  const iso = (date: Date): string => {
+    const at = axisOf(date);
+    return at === undefined || at === null ? String(date) : isoOfAxisTime(at);
+  };
+  // An arc the document or the graph names that the graph will not end with:
+  // one the import skips that the graph does not hold, or one `replace` drops.
+  const known = new Set<string>([...graph.arcs.map((arc) => arc.id), ...plan.arcs.map((arc) => arc.originalId)]);
+  const judge = (eventId: string, time: Date | undefined, arcIds: string[], path: string): void => {
+    for (const arcId of arcIds) {
+      const arc = hierarchy.get(arcId);
+      if (!arc && known.has(arcId)) {
+        refuse(path, `Event "${eventId}" is placed in arc "${arcId}", which the graph would not hold after the import (it skips it, or replaces the graph without it)`);
+        continue;
+      }
+      if (!arc || !arc.start || !arc.end || !time) continue;
+      if (compareInstants(time, arc.start) < 0 || compareInstants(time, arc.end) > 0) {
+        refuse(path, `Event "${eventId}" (${iso(time)}) falls outside arc "${arc.name}" (${iso(arc.start)} to ${iso(arc.end)})`);
+      }
+    }
+  };
+  const planned = new Set<string>();
+  for (const event of plan.events) {
+    if (event.action === 'skip' || event.id === '') continue;
+    planned.add(event.id);
+    judge(event.originalId, event.time, arcsOf(event.data.metadata).map((id) => plan.finalId('arc', id)), `$.data.events[${event.index}].timestamp`);
+  }
+  if (merge && written.size > 0) {
+    // The graph's own events in an arc the plan writes (a new span, say).
+    for (const event of graph.events) {
+      if (planned.has(event.id)) continue;
+      const arcIds = arcsOf(event.metadata).filter((id) => written.has(id));
+      if (arcIds.length === 0) continue;
+      judge(event.id, final.get(event.id), arcIds, `$.data.arcs[${written.get(arcIds[0]!)}]`);
+    }
+  }
+  return errors;
 }
 
 /**

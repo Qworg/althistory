@@ -12,7 +12,7 @@ import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { ImportService } from '@/services/ImportService';
-import { type ImportGraphState, type ImportPlan, emptyGraphState, leftOutMessage } from '@/services/importPlan';
+import { type ImportGraphState, type ImportPlan, emptyGraphState, planWarnings } from '@/services/importPlan';
 import { randomUUID } from 'crypto';
 import { importRefusal, type ImportReason } from './importRefusal';
 import type { AlthistoryExport, ExportMetadata } from '@/services/ExportService';
@@ -353,10 +353,7 @@ export class GraphImporter {
     );
     if (!planned.ok) throw importRefusal(planned.errors);
     const { plan } = planned;
-    for (const link of plan.links) {
-      const message = leftOutMessage(link);
-      if (message) warnings.push(message);
-    }
+    for (const warning of planWarnings(plan)) warnings.push(warning.message);
     // `conflicts` counts what the document names that the graph already held.
     const held = {
       event: new Set(graph.events.map((entity) => entity.id)),
@@ -500,9 +497,16 @@ export class GraphImporter {
         level: typeof arcData.level === 'number' ? arcData.level : 0,
         metadata: arcMetadata(arcData),
       };
-      arcOps.push({ kind: planned.action === 'overwrite' ? 'update' : 'create', id: planned.id, request, data: arcData });
+      // Written under the plan's id whatever the live store holds: an arc it
+      // already has (it and the version have drifted apart) is updated, not
+      // created again, so the import ends as the API's does.
+      const live = await scoped.arcRepository.findById(planned.id);
+      arcOps.push({ kind: live ? 'update' : 'create', id: planned.id, request, data: arcData });
     }
     const hierarchy = new ArcHierarchyService(container.graphWriteVersioningService).open(targetGraphId, scoped);
+    // The plan's judgement already refused a hierarchy it would leave wrong,
+    // as the API's does; this is the arc session's own check on the live
+    // store, kept as an assertion (it reads only the arcs).
     try {
       await hierarchy.preflight(arcOps.map((op): PlanStep => (op.kind === 'create' ? { kind: 'create', data: { id: op.id, ...op.request } } : { kind: 'update', id: op.id, data: op.request })));
     } catch (error) {
@@ -545,9 +549,12 @@ export class GraphImporter {
       if (Array.isArray(meta.arc_ids)) meta.arc_ids = meta.arc_ids.map((arcId) => (typeof arcId === 'string' ? plan.finalId('arc', arcId) : arcId));
       const fields = { ...eventRequest(evtData), timestamp: instantOfAxisTime(time.time) ?? new Date(NaN), metadata: meta };
 
-      if (planned.action === 'overwrite') {
-        const before = await scoped.eventRepository.findById(id);
-        if (!before) throw new CLIError(`The event ${id} could not be overwritten: the graph's version holds it, but its live store does not`);
+      // Under the plan's id, whatever the live store holds: an event it holds
+      // (one the version does not, or the one overwritten) is updated, one it
+      // lacks is created, so a store that drifted from the version ends as the
+      // version does.
+      const before = await scoped.eventRepository.findById(id);
+      if (before) {
         undo.push({ what: `event ${id} (to put back as it was)`, run: async () => {
           await scoped.eventRepository.update(id, {
             description: before.description,
@@ -586,9 +593,11 @@ export class GraphImporter {
       const relData = planned.data as unknown as Record<string, unknown>;
       const { cause: causeId, effect: effectId } = planned;
       const { link: replacement, placeholder } = linkRequest(relData);
-      // The graph's link this one writes over, as the live store holds it (a
-      // link to another graph's event is in the version only).
-      const old = planned.action === 'overwrite' ? liveLinks.get(planned.id) : undefined;
+      // The live store's link under the plan's id: the graph's link this one
+      // writes over, or one the store holds that the version does not (they
+      // drifted apart). Either is replaced, so the link keeps the plan's id.
+      // (A link to another graph's event is in the version only.)
+      const old = planned.id !== '' ? liveLinks.get(planned.id) : undefined;
       // The old link is deleted, then its replacement made (a link has one
       // cause and one effect). If the replacement is refused, the old link is
       // put back as it was, its id too, and the import fails.
@@ -644,7 +653,7 @@ export class GraphImporter {
       let created: StoredCausalRelationship;
       try {
         // The plan's id; a link without one (a fragment's) gets a fresh one.
-        const id = planned.id !== '' && !liveLinks.has(planned.id) ? planned.id : undefined;
+        const id = planned.id !== '' ? planned.id : undefined;
         created = await scoped.causalService.createCausalLink(causeEvent, effectEvent, replacement, { storedText: true, id });
       } catch (error) {
         const notUndone: string[] = [];
@@ -664,7 +673,7 @@ export class GraphImporter {
             }
           : { what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) }
       );
-      if (planned.action === 'overwrite') {
+      if (planned.action === 'overwrite' || old) {
         // It replaces the graph's link whole: one that joined another graph's event leaves no graph id behind.
         replacedLinks.add(created.id);
         deletedLinks = true;
@@ -678,16 +687,17 @@ export class GraphImporter {
 
     // 4. Pressures. They live in the version store only, so they are written
     // with the version below, as the plan has them: under its id, naming
-    // events and arcs as it ends them (a renamed one's copy).
+    // events and arcs as it ends them (a renamed one's copy; one the import
+    // leaves out is taken out of it).
     const pressureWrites = new Map<string, Record<string, unknown>>();
     const ids = (value: unknown, kind: 'event' | 'arc'): string[] => (Array.isArray(value) ? value.map((id) => plan.finalId(kind, String(id))) : []);
     for (const planned of plan.pressures) {
-      const pressure = pressures[planned.index];
-      if (!pressure || !planned.originalId) continue;
+      if (!pressures[planned.index] || !planned.originalId) continue;
       if (planned.action === 'skip') {
         skipped.pressures++;
         continue;
       }
+      const pressure = planned.data;
       pressureWrites.set(planned.id, {
         id: planned.id,
         description: pressure.description,

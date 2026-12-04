@@ -295,7 +295,8 @@ in either mode.
    positions, before anything is written);
    every reference (`parent_arc_id`, `cause_event_id`, `effect_event_id`,
    `evidence_event_ids`, `affected_arc_ids`) must resolve within the document
-   unless it names another graph; causal order must hold.
+   (or, in a merge, the graph) unless it names another graph; causal order
+   must hold.
 2. Checks whether the document's entities collide with the target graph:
    an event, arc, link or pressure whose id the graph already holds is a
    conflict.
@@ -312,6 +313,21 @@ in either mode.
    preview lists no conflicts, and counts the shared ids in `toUpdate` and the
    graph's others in `toDelete`, as the import does them. (Steps 2 and 3 are
    for `merge`.)
+5. Judges the graph the import ends with, as the settled strategy leaves it,
+   and refuses it whole if it is wrong: a cause after its effect, a cycle it
+   closes among events at one moment, and the arc hierarchy
+   (`ARC_HIERARCHY_VIOLATION`) -- each arc it writes within the span of the
+   parent it ends with and a level below it, the graph's arcs under one it
+   re-spans still within it, each event it writes (or whose arc it writes)
+   within its arc's final span, and no event placed in an arc the import
+   skips or `replace` drops. An arc it moves takes the graph's arcs under it
+   along, one level apart. The conflict preview flags an arc outside its
+   parent as the document gives the parent or as the graph holds it, since
+   which one it ends under depends on how the parent's conflict is settled.
+   A link to an event the import skips (and the graph does not hold) is left
+   out with a warning; a pressure lets go of such an event or arc, with a
+   warning, and is left out if it is left naming none of its events, or none
+   of its arcs.
 
 `althistory import` checks a document before it writes anything. In remote
 mode the daemon does, exactly as above. In direct mode the CLI runs the same
@@ -330,11 +346,12 @@ time. Without `-g` the CLI imports into a new graph, as
 that fails, or a link the causal service refuses, undoes the others and
 removes a graph the import made, and anything that could not be undone is
 named in the error. The CLI keeps what the document says of each entity as
-the API importer does: an entity's `sourceRef`, a link's own id (unless the
-graph already has a link by that id, as a copy made under `rename` may; then
-it gets a fresh one) and the inferred pressures, checked as the server checks
+the API importer does: an entity's `sourceRef`, a link's own id (the plan's:
+an event, arc or link the live store holds under an id the plan writes is
+written over, even one the graph's version does not hold, so the CLI ends
+where the API does) and the inferred pressures, checked as the server checks
 them (a pressure's events and arcs may also be in the `-g` graph) and under
-the same conflict strategy. A link that names another graph for an end is
+the same conflict strategy. Both modes write one plan, judged as in step 5. A link that names another graph for an end is
 written as the API importer writes it: to the graph's version (and so its
 export) as a link to that graph's event, even when the target graph holds an
 event with the same id; the live store, which holds the graph's own events,

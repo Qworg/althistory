@@ -48,7 +48,7 @@ import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
-import { type ImportGraphState, type ImportPlan, type SettledConflict, type StoredRecord, emptyGraphState, judgeImportPlan, leftOutMessage, planImport } from './importPlan';
+import { type ImportGraphState, type ImportPlan, type SettledConflict, type StoredRecord, emptyGraphState, judgeImportPlan, planImport, planWarnings } from './importPlan';
 
 // ============================================================================
 // Constants
@@ -1783,15 +1783,32 @@ export class ImportService {
     const { warnings, summary } = validation;
     const refused = (errors: ImportError[]): ResolvedImport => ({ ok: false, errors, warnings, summary, conflicts });
     const held = new Set(graph.events.map((event) => event.id));
-    const links = (local as { data?: { causalRelationships?: unknown } } | null)?.data?.causalRelationships;
+    const heldArcs = new Set(graph.arcs.map((arc) => arc.id));
+    const sections = (local as { data?: { arcs?: unknown; causalRelationships?: unknown; inferredPressures?: unknown } } | null)?.data;
+    const links = sections?.causalRelationships;
+    const pressures = sections?.inferredPressures;
     const endOf = (index: string, end: string): unknown =>
       Array.isArray(links) ? (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`] : undefined;
+    const namedBy = (index: string, list: string, at: string): unknown => {
+      const named = Array.isArray(pressures) ? (pressures[Number(index)] as Record<string, unknown> | undefined)?.[list] : undefined;
+      return Array.isArray(named) ? named[Number(at)] : undefined;
+    };
     const formatErrors = validation.errors.filter((error) => {
       // A link's order is judged once, on the plan, at the dates the import ends with.
       if (error.code === 'CAUSAL_PARADOX' && /^\$\.data\.causalRelationships\[\d+\]$/.test(error.path)) return false;
-      // A merge's link may join an event the graph already holds.
+      if (error.code !== 'ORPHAN_REFERENCE' || options.mode !== 'merge') return true;
+      // A merge's link may join an event the graph already holds, an arc sit
+      // under one of its arcs, and a pressure name one of its events or arcs
+      // (as the CLI's import allows): the plan judges the graph they end in.
       const end = /^\$\.data\.causalRelationships\[(\d+)\]\.(cause|effect)_event_id$/.exec(error.path);
-      if (error.code === 'ORPHAN_REFERENCE' && end && options.mode === 'merge') return !held.has(String(endOf(end[1]!, end[2]!)));
+      if (end) return !held.has(String(endOf(end[1]!, end[2]!)));
+      const parent = /^\$\.data\.arcs\[(\d+)\]\.parent_arc_id$/.exec(error.path);
+      if (parent) {
+        const arc = Array.isArray(sections?.arcs) ? (sections.arcs[Number(parent[1])] as Record<string, unknown> | undefined) : undefined;
+        return !heldArcs.has(String(arc?.parent_arc_id));
+      }
+      const named = /^\$\.data\.inferredPressures\[(\d+)\]\.(evidence_event_ids|affected_arc_ids)\[(\d+)\]$/.exec(error.path);
+      if (named) return !(named[2] === 'evidence_event_ids' ? held : heldArcs).has(String(namedBy(named[1]!, named[2]!, named[3]!)));
       return true;
     });
     if (formatErrors.length > 0) return refused(formatErrors);
@@ -1814,11 +1831,9 @@ export class ImportService {
     const planned = await this.planDocument(document, options, graph);
     conflicts = planned.conflicts;
     if (!planned.ok) return refused(planned.errors);
-    // A link left out with an event the import skips is said, not dropped silently.
-    const leftOut = planned.plan.links.flatMap((link): ImportWarning[] => {
-      const message = leftOutMessage(link);
-      return message ? [{ path: `$.data.causalRelationships[${link.index}]`, message, code: 'LINK_LEFT_OUT' }] : [];
-    });
+    // A link or a pressure left out with an event the import skips (or a
+    // pressure's event or arc taken out of it) is said, not dropped silently.
+    const leftOut = planWarnings(planned.plan).map((warning): ImportWarning => ({ ...warning, code: 'LINK_LEFT_OUT' }));
     return { ok: true, plan: planned.plan, document, warnings: [...warnings, ...leftOut], summary, conflicts };
   }
 
@@ -2195,8 +2210,16 @@ export class ImportService {
       }
       incomingArcs.forEach((incoming, arcId) => {
         const parentId = parentOf(incoming.raw);
-        const parentSpan = parentId ? (incomingArcs.get(parentId) ?? (existingArcsMap.get(parentId) ? { start: existingArcsMap.get(parentId)!.startTime, end: existingArcsMap.get(parentId)!.endTime } : undefined)) : undefined;
-        if (parentId && parentSpan && outside(incoming, parentSpan)) {
+        // The parent's span as the document gives it and as the graph holds
+        // it: which one the import ends with depends on how the parent's own
+        // conflict is settled (skip keeps the graph's), so it is flagged when
+        // it lies outside either. The import judges the span it ends with.
+        const held = parentId ? existingArcsMap.get(parentId) : undefined;
+        const parentSpans = [
+          ...(parentId && incomingArcs.has(parentId) ? [incomingArcs.get(parentId)!] : []),
+          ...(held ? [{ start: held.startTime, end: held.endTime }] : []),
+        ];
+        if (parentId && parentSpans.some((span) => outside(incoming, span))) {
           addConflict({
             id: `conflict-temporal-arc-${arcId}`,
             type: 'temporal-violation',
@@ -2981,6 +3004,10 @@ export class ImportService {
         },
       });
     });
+    // The graph's arcs under one the plan moves follow it, one level apart, as
+    // an arc route (and the CLI's import) moves a subtree: each as the graph
+    // holds it, at its new level.
+    for (const arc of plan.relevelled) changes.added.push({ type: 'arc', id: arc.id, data: { ...arc } });
 
     relationshipsToImport.forEach(({ id, data }) => {
       changes.added.push({
