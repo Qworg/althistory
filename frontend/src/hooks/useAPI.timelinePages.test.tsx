@@ -11,6 +11,7 @@ import { patchTimelineEvents, queryKeys, useCreateEvent, useDeleteEvent, useUpda
 import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { apiClient } from '@/services/api'
 import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
+import { resetPatchedForTests, wasPatched } from '@/services/timelinePages'
 import type { Event } from '@/types'
 
 vi.mock('@/offline/offlineSync', () => ({
@@ -38,13 +39,14 @@ function seeded() {
 
 beforeEach(() => {
   resetTabGraphForTests()
+  resetPatchedForTests()
   setTabGraphId('g1')
 })
 
 describe('patchTimelineEvents', () => {
   it('adds a created event to the windows that hold its date, and counts it', () => {
     const client = seeded()
-    patchTimelineEvents(client, { kind: 'create', event: ev('new', '1853-06-01T00:00:00Z') })
+    patchTimelineEvents(client, { kind: 'create', event: ev('new', '1853-06-01T00:00:00Z') }, 'g1')
     expect(client.getQueryData<TimelineWindow>(windowKey)).toEqual({
       events: [ev('w1', '1855-01-01T00:00:00Z'), ev('new', '1853-06-01T00:00:00Z')],
       inView: { total: 2002, loaded: 1001 },
@@ -53,16 +55,28 @@ describe('patchTimelineEvents', () => {
     // Only the open graph's pages.
     expect(client.getQueryData<TimelineSample>(otherGraphSample)?.total).toBe(7000)
 
-    patchTimelineEvents(client, { kind: 'create', event: ev('far', '1700-01-01T00:00:00Z') })
+    patchTimelineEvents(client, { kind: 'create', event: ev('far', '1700-01-01T00:00:00Z') }, 'g1')
     expect(client.getQueryData<TimelineWindow>(windowKey)?.events.map((e) => e.id)).toEqual(['w1', 'new'])
+  })
+
+  it('adds a created event to the overview, so it is drawn with the whole history in view', () => {
+    const client = seeded()
+    patchTimelineEvents(client, { kind: 'create', event: ev('far', '1950-06-01T00:00:00Z') }, 'g1')
+    expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual({
+      events: [ev('s1', '1900-01-01T00:00:00Z'), ev('far', '1950-06-01T00:00:00Z')],
+      total: 5001,
+    })
+    // Noted, so the live feed's echo of it leaves the pages be.
+    expect(wasPatched('g1', 'far')).toBe(true)
+    expect(wasPatched('g2', 'far')).toBe(false)
   })
 
   it('replaces an edited event where it is held, and drops a deleted one', () => {
     const client = seeded()
-    patchTimelineEvents(client, { kind: 'update', event: ev('w1', '1856-01-01T00:00:00Z') })
+    patchTimelineEvents(client, { kind: 'update', event: ev('w1', '1856-01-01T00:00:00Z') }, 'g1')
     expect(client.getQueryData<TimelineWindow>(windowKey)?.events[0]?.timestamp).toBe('1856-01-01T00:00:00Z')
 
-    patchTimelineEvents(client, { kind: 'delete', id: 's1' })
+    patchTimelineEvents(client, { kind: 'delete', id: 's1' }, 'g1')
     expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual({ events: [], total: 4999 })
   })
 })
@@ -95,5 +109,25 @@ describe('event writes leave the timeline pages to the patch', () => {
     })
     expect(invalidate).toHaveBeenCalled()
     expect(pagesRefetched(invalidate, client)).toBe(false)
+  })
+
+  it("patches the pages of the graph a write went to, not of one opened while it was on its way", async () => {
+    let answer: (created: Event) => void = () => {}
+    vi.spyOn(apiClient.events, 'create').mockImplementation(() => new Promise<Event>((resolve) => { answer = resolve }))
+    const client = seeded()
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result } = renderHook(() => useCreateEvent(), { wrapper })
+    let done: Promise<unknown> = Promise.resolve()
+    act(() => {
+      done = result.current.mutateAsync({ description: 'x', actor: 'a', target: 'b', timestamp: '1950-01-01T00:00:00Z' })
+    })
+    await vi.waitFor(() => expect(apiClient.events.create).toHaveBeenCalled())
+    setTabGraphId('g2')
+    await act(async () => {
+      answer(ev('late', '1950-01-01T00:00:00Z'))
+      await done
+    })
+    expect(client.getQueryData<TimelineSample>(sampleKey)?.events.map((e) => e.id)).toContain('late')
+    expect(client.getQueryData<TimelineSample>(otherGraphSample)).toEqual({ events: [], total: 7000 })
   })
 })

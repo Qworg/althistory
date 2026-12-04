@@ -5,10 +5,11 @@ import {
   UseQueryOptions,
   UseMutationOptions
 } from '@tanstack/react-query'
-import type { Query, QueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { compareInstants, toInstant } from '@althistory/calendar'
 import { apiClient, APIError, type EventSpan } from '@/services/api'
 import { getTabGraphId } from '@/services/activeGraph'
+import { notePatchedEvent, outsideTimelinePages } from '@/services/timelinePages'
 import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { useActiveGraphId, graphKeys } from './useGraphs'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
@@ -154,11 +155,13 @@ const between = (event: Event, start: string, end: string) => {
  * The timeline's pages past the first (its overview and windows, see
  * useTimelineEvents) take the app's own event writes in place: refetching
  * every one of them for one write cost a dozen requests (#106). A created
- * event joins the windows whose stretch holds it; an edited one is replaced
- * where it is held; a deleted one leaves. Only the open graph's pages.
+ * event joins the overview (so it is drawn at any zoom, the whole history
+ * included) and the windows whose stretch holds it; an edited one is
+ * replaced where it is held; a deleted one leaves. Only the pages of the
+ * graph the write went to, which may no longer be the one open.
  */
-export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEventChange): void {
-  const graph = graphPart(getTabGraphId())
+export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEventChange, graphId: string | null): void {
+  const graph = graphPart(graphId)
   const id = change.kind === 'delete' ? change.id : change.event.id
   const replaced = (events: Event[]) =>
     change.kind === 'delete'
@@ -168,7 +171,10 @@ export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEv
   for (const [key, sample] of queryClient.getQueriesData<TimelineSample>({ queryKey: [...queryKeys.events.all, 'sample', graph] })) {
     if (!sample) continue
     const total = sample.total + (change.kind === 'create' ? 1 : change.kind === 'delete' ? -1 : 0)
-    queryClient.setQueryData<TimelineSample>(key, { events: replaced(sample.events), total })
+    const events = change.kind === 'create'
+      ? [...sample.events.filter((e) => e.id !== id), change.event]
+      : replaced(sample.events)
+    queryClient.setQueryData<TimelineSample>(key, { events, total })
   }
 
   for (const [key, window] of queryClient.getQueriesData<TimelineWindow>({ queryKey: [...queryKeys.events.all, 'window', graph] })) {
@@ -189,10 +195,22 @@ export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEv
       : window.inView
     queryClient.setQueryData<TimelineWindow>(key, { events: replaced(window.events), inView })
   }
+  // The live feed's echo of this write need not refetch the pages again.
+  if (graphId) notePatchedEvent(graphId, id)
 }
 
-/** Every events query but the timeline's pages that patchTimelineEvents keeps. */
-const outsideTimelinePages = (query: Query) => query.queryKey[1] !== 'sample' && query.queryKey[1] !== 'window'
+/**
+ * The graph each event write went to, by its outcome: the pages patched are
+ * that graph's, even if another was opened while the write was on its way.
+ */
+const graphOfWrite = new WeakMap<object, string | null>()
+async function sentTo<T extends object>(write: () => Promise<T>): Promise<T> {
+  const graphId = getTabGraphId()
+  const outcome = await write()
+  graphOfWrite.set(outcome, graphId)
+  return outcome
+}
+const writtenGraph = (outcome: object) => (graphOfWrite.has(outcome) ? graphOfWrite.get(outcome) ?? null : getTabGraphId())
 
 export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, CreateEventRequest>) {
   const queryClient = useQueryClient()
@@ -203,9 +221,11 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
     // durable queue and replayed on reconnect, instead of being lost. See
     // src/offline/README.md.
     mutationFn: (data: CreateEventRequest) =>
-      submitMutation<Event>(
-        { method: 'POST', url: '/events', body: data },
-        { send: () => apiClient.events.create(data) },
+      sentTo(() =>
+        submitMutation<Event>(
+          { method: 'POST', url: '/events', body: data },
+          { send: () => apiClient.events.create(data) },
+        ),
       ),
     onSuccess: (outcome) => {
       // A queued write has no server entity yet: it must not be pushed into
@@ -216,7 +236,7 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       addEvent(outcome.value)
       
       // Invalidate and refetch related queries
-      patchTimelineEvents(queryClient, { kind: 'create', event: outcome.value })
+      patchTimelineEvents(queryClient, { kind: 'create', event: outcome.value }, writtenGraph(outcome))
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
@@ -232,9 +252,11 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
   
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateEventRequest }) =>
-      submitMutation<Event>(
-        { method: 'PUT', url: `/events/${id}`, body: data, entityKey: `event:${id}` },
-        { send: () => apiClient.events.update(id, data) },
+      sentTo(() =>
+        submitMutation<Event>(
+          { method: 'PUT', url: `/events/${id}`, body: data, entityKey: `event:${id}` },
+          { send: () => apiClient.events.update(id, data) },
+        ),
       ),
     onSuccess: (outcome, { id }) => {
       if (outcome.delivery === 'queued') return
@@ -243,7 +265,7 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       updateEvent(id, outcome.value)
       
       // Invalidate and refetch related queries
-      patchTimelineEvents(queryClient, { kind: 'update', event: outcome.value })
+      patchTimelineEvents(queryClient, { kind: 'update', event: outcome.value }, writtenGraph(outcome))
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
 
@@ -261,9 +283,11 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
   
   return useMutation({
     mutationFn: (id: string) =>
-      submitMutation<void>(
-        { method: 'DELETE', url: `/events/${id}`, entityKey: `event:${id}` },
-        { send: () => apiClient.events.delete(id) },
+      sentTo(() =>
+        submitMutation<void>(
+          { method: 'DELETE', url: `/events/${id}`, entityKey: `event:${id}` },
+          { send: () => apiClient.events.delete(id) },
+        ),
       ),
     onSuccess: (outcome, id) => {
       if (outcome.delivery === 'queued') return
@@ -272,7 +296,7 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       deleteEvent(id)
       
       // Invalidate and refetch related queries
-      patchTimelineEvents(queryClient, { kind: 'delete', id })
+      patchTimelineEvents(queryClient, { kind: 'delete', id }, writtenGraph(outcome))
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
 

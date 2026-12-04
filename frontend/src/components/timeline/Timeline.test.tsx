@@ -198,6 +198,8 @@ vi.mock('d3', () => {
     timeYear: mockTimeInterval,
     zoom: vi.fn(() => mockZoom),
     zoomIdentity: { k: 1, x: 0, y: 0 },
+    // The transform d3 holds: the identity, as no gesture reaches the mock.
+    zoomTransform: vi.fn(() => ({ k: 1, x: 0, y: 0 })),
     drag: vi.fn(() => mockDrag),
     pointer: vi.fn(() => [100, 100] as [number, number]),
     easeElastic: vi.fn(),

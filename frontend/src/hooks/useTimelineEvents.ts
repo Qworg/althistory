@@ -18,13 +18,15 @@
  *   the axis). None is fetched while the whole span is in view: that is the
  *   overview's. A stretch that holds more than a page is read as small pages
  *   spread evenly across it, from its first event in view to its last, and
- *   the timeline says how many of its events it draws;
+ *   the timeline says how many of its events it draws (all it has loaded in
+ *   that stretch: the overview's and the first page's count too);
  * - one wanted event (linked with `?event=`, or selected in another view)
  *   that none of those hold, fetched by its id.
  *
  * The app's own event writes patch the overview and windows in place
- * (`patchTimelineEvents`, in useAPI); anything else that invalidates the
- * events refetches them. The route takes no text search and one actor at a
+ * (`patchTimelineEvents`, in useAPI; a created event joins the overview, so
+ * it is drawn at any zoom); anything else that invalidates the events
+ * refetches them. The route takes no text search and one actor at a
  * time, so the filters still apply to what is loaded, as before.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -42,6 +44,8 @@ export const WINDOW_SETTLE_MS = 300
 export const SAMPLE_PAGES = 4
 /** Pages a crowded stretch in view is sampled with: small, and evenly spread. */
 export const CROWDED_PAGES = 10
+/** The size of each of them: together, a page's worth. */
+export const CROWDED_PAGE_SIZE = Math.ceil(VIEW_EVENT_LIMIT / CROWDED_PAGES)
 /** A window's events are dropped this soon after the view leaves it. */
 const WINDOW_GC_MS = 30_000
 
@@ -63,7 +67,7 @@ export interface TimelineEventsCoverage {
   total: number
   /** The events loaded (and so drawn, before the filters). */
   loaded: number
-  /** The stretch in view, when it holds more events than were read of it. */
+  /** The stretch in view, when it holds more events than were read of it: its events, those drawn, and whether the timeline zooms in further. */
   window: { total: number; loaded: number; atMaxZoom: boolean } | null
 }
 
@@ -115,7 +119,8 @@ async function readSample(graphId: string | null, signal: AbortSignal | undefine
 /**
  * The events of a window: the padded stretch whole when it holds a page or
  * less; else the stretch in view whole when it does; else small pages spread
- * evenly across the stretch in view.
+ * evenly across the stretch in view. The stretch in view is first read as
+ * the small page a crowded stretch starts with, so nothing read is dropped.
  */
 async function readWindow(
   graphId: string | null,
@@ -126,10 +131,18 @@ async function readWindow(
   const scope = { graphId: graphId ?? undefined, signal }
   const around = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...boundsOf(padded) }, scope)
   if (around.total <= around.events.length) return { events: around.events, inView: null }
-  const inView = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...boundsOf(view) }, scope)
-  if (inView.total <= inView.events.length) return { events: [...around.events, ...inView.events], inView: null }
-  const events = await pagesAcross(graphId, boundsOf(view), 0, inView.total, CROWDED_PAGES, VIEW_EVENT_LIMIT, signal, inView.events)
-  return { events, inView: { total: inView.total, loaded: events.length } }
+  const bounds = boundsOf(view)
+  const head = await apiClient.events.getPage({ limit: CROWDED_PAGE_SIZE, offset: 0, ...bounds }, scope)
+  if (head.total <= head.events.length) return { events: [...around.events, ...head.events], inView: null }
+  if (head.total <= VIEW_EVENT_LIMIT) {
+    const rest = await apiClient.events.getPage(
+      { limit: head.total - head.events.length, offset: head.events.length, ...bounds },
+      scope
+    )
+    return { events: [...around.events, ...head.events, ...rest.events], inView: null }
+  }
+  const events = await pagesAcross(graphId, bounds, 0, head.total, CROWDED_PAGES, VIEW_EVENT_LIMIT, signal, head.events)
+  return { events, inView: { total: head.total, loaded: events.length } }
 }
 
 /** The visible range with half its width either side, kept inside what an instant can be. */
@@ -279,11 +292,17 @@ export function useTimelineEvents(wantedEventId: string | null) {
 
   const coverage: TimelineEventsCoverage | null = useMemo(() => {
     if (!beyond || !sample) return null
-    return {
-      total: sample.total,
-      loaded: events?.length ?? 0,
-      window: windowData?.inView && request ? { ...windowData.inView, atMaxZoom: request.atMaxZoom } : null,
+    let window: TimelineEventsCoverage['window'] = null
+    if (windowData?.inView && request) {
+      // Every loaded event of the stretch is drawn, not only the window's.
+      let drawn = 0
+      for (const event of events ?? []) {
+        const at = toInstant(event.timestamp)
+        if (compareInstants(request.view.start, at) <= 0 && compareInstants(at, request.view.end) <= 0) drawn++
+      }
+      window = { total: Math.max(windowData.inView.total, drawn), loaded: drawn, atMaxZoom: request.atMaxZoom }
     }
+    return { total: sample.total, loaded: events?.length ?? 0, window }
   }, [beyond, sample, events, windowData, request])
 
   return {

@@ -432,6 +432,10 @@ const translateX = (el: Element): number => {
   return Number(match[1])
 }
 const spanOf = (range: { start: Date; end: Date }) => range.end.getTime() - range.start.getTime()
+const zoomTransform = (): { k: number; x: number } => {
+  const host = canvas() as SVGSVGElement & { __zoom?: { k: number; x: number } }
+  return host.__zoom ?? { k: 1, x: 0 }
+}
 
 // #69: the extent was memoised on the identity of the arrays, so any refetch,
 // edit or live update reset the view to the whole history, while d3 kept its
@@ -477,6 +481,45 @@ describe('Timeline viewport across data changes', () => {
     expect(spanOf(next) / spanOf(kept)).toBeCloseTo(1 / 1.25, 2)
     const centre = (r: { start: Date; end: Date }) => (r.start.getTime() + r.end.getTime()) / 2
     expect(Math.abs(centre(next) - centre(kept)) / spanOf(kept)).toBeLessThan(0.01)
+  })
+
+  it('keeps a view zoomed in all the way, at an edge, inside the new extent and where d3 allows', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 16; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBe(20)
+    for (let i = 0; i < 60; i++) fireEvent.keyDown(canvas(), { key: 'PageUp' })
+    expect(zoomTransform().x).toBe(0)
+
+    // The extent grows tenfold: the same stretch would be 200x, so it is 20x
+    // about the same centre, which would start before the new extent does.
+    const longer = [...events, { ...events[0]!, id: 'far', timestamp: '2034-06-01T00:00:00Z' }]
+    rerender(<Timeline events={longer} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    expect(zoomK()).toBe(20)
+    expect(zoomTransform().x).toBeLessThanOrEqual(0)
+    const kept = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+
+    // d3 holds what is shown: a step towards the edge it is already at moves nothing.
+    fireEvent.keyDown(canvas(), { key: 'PageUp' })
+    const after = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    expect(Math.abs(after.start.getTime() - kept.start.getTime())).toBeLessThan(spanOf(kept) / 1000)
+  })
+
+  it('keeps the stretch in view across a resize, with d3 matching it', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    fireEvent.keyDown(canvas(), { key: 'PageDown' })
+    const before = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+
+    rerender(<Timeline events={events} arcs={arcs} width={1200} onTimeRangeChange={onTimeRangeChange} />)
+
+    // The next zoom starts from the stretch that was in view, about its centre.
+    fireEvent.keyDown(canvas(), { key: '+' })
+    const next = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    const centre = (r: { start: Date; end: Date }) => (r.start.getTime() + r.end.getTime()) / 2
+    expect(spanOf(next) / spanOf(before)).toBeCloseTo(1 / 1.25, 2)
+    expect(Math.abs(centre(next) - centre(before)) / spanOf(before)).toBeLessThan(0.01)
   })
 
   it('shows the new whole extent when the view was the whole extent', () => {

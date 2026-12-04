@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import type { LiveChange } from '@/types'
 import { changesGraphCounts, describeChanges, freshIdsOf, generationNotice, queryRootsFor, rebuildNotice } from './liveChanges'
 import { GRAPH_LIST_CHANNEL } from './liveFeedClient'
+import { outsideTimelinePages, wasPatched } from './timelinePages'
 
 /** What the applier writes to the screen's state; the live store satisfies it. */
 export interface LiveChangeSink {
@@ -103,7 +104,13 @@ export interface LiveChangeApplierOptions {
  *
  * A change this tab made itself is applied but not announced or highlighted:
  * announcing your own edit back to you is noise. It still refreshes the data,
- * because the tag that says it is this tab's is one any writer can send.
+ * because the tag that says it is this tab's is one any writer can send. The
+ * one exception is the timeline's pages past its first (its overview and
+ * windows): the write itself patched them in place, so the echo of an event
+ * write this tab made, to an event whose pages it patched, leaves them be
+ * rather than refetch them all (#106). A writer borrowing the tag would also
+ * have to name an event this tab has just written, and would only keep its
+ * change out of those pages until their next refresh.
  *
  * Data refetches are throttled per root (`DATA_REFRESH_MS`, slower for the
  * derived pressures) and across roots (a token bucket, `DATA_REFRESH_TOKEN_MS`), because
@@ -119,7 +126,13 @@ export class LiveChangeApplier {
   /** The same for each data root: when it was last invalidated, and its pending trailing refresh. */
   private readonly roots = new Map<
     string,
-    { at: number; timer: ReturnType<typeof setTimeout> | undefined; pending: PendingFresh[] }
+    {
+      at: number
+      timer: ReturnType<typeof setTimeout> | undefined
+      pending: PendingFresh[]
+      /** A change waiting for this refresh needs the timeline's pages refetched too. */
+      pages: boolean
+    }
   >()
   private disposed = false
   /** The refetch budget: tokens held, and when they were last topped up. */
@@ -188,9 +201,11 @@ export class LiveChangeApplier {
     const roots = queryRootsFor(batch, active).map((queryKey) => queryKey[0])
     // A root with items to highlight is refetched even if no rule named it.
     for (const root of freshByRoot.keys()) if (!roots.includes(root)) roots.push(root)
+    // Only this tab's own event writes, whose pages it patched: those pages stay.
+    const pagesTookIt = active !== null && batch.every((change) => this.pagesTook(change, active))
     for (const root of roots) {
       if (root === 'graphs') this.invalidateGraphs()
-      else this.invalidateData(root, freshByRoot.get(root))
+      else this.invalidateData(root, freshByRoot.get(root), root === 'events' && pagesTookIt)
     }
     if (changesGraphCounts(batch)) this.scheduleGraphCounts()
 
@@ -214,11 +229,29 @@ export class LiveChangeApplier {
     }
   }
 
-  /** Refetch a data root now if the root's interval and the minute's budget allow, else when they do. */
-  private invalidateData(root: string, fresh?: PendingFresh): void {
-    const held = this.roots.get(root) ?? { at: Number.NEGATIVE_INFINITY, timer: undefined, pending: [] }
+  /**
+   * Whether the timeline's pages of the graph on screen already hold this
+   * change: a change to another graph (it does not touch them), one with no
+   * event in it, or this tab's own write to events whose pages it patched.
+   */
+  private pagesTook(change: LiveChange, active: string): boolean {
+    if (change.graphId !== active) return true
+    if (change.kind !== 'entities') return false
+    const events = change.entities.filter((entity) => entity.type === 'event')
+    if (events.length === 0) return true
+    return this.own.has(change) && events.every((entity) => wasPatched(active, entity.id))
+  }
+
+  /**
+   * Refetch a data root now if the root's interval and the minute's budget
+   * allow, else when they do. `pagesKept`: the timeline's pages already hold
+   * this change (see `pagesTook`), so the refetch may leave them out.
+   */
+  private invalidateData(root: string, fresh?: PendingFresh, pagesKept = false): void {
+    const held = this.roots.get(root) ?? { at: Number.NEGATIVE_INFINITY, timer: undefined, pending: [], pages: false }
     this.roots.set(root, held)
     if (fresh) held.pending.push(fresh)
+    if (!pagesKept) held.pages = true
     if (held.timer !== undefined) return
     const interval = DERIVED_ROOTS.has(root) ? DERIVED_REFRESH_MS : DATA_REFRESH_MS
     const attempt = (): void => {
@@ -235,8 +268,12 @@ export class LiveChangeApplier {
       if (costs) this.tokens -= 1
       const delivering = held.pending
       held.pending = []
+      const pages = held.pages
+      held.pages = false
       const delivered = (): void => this.highlight(delivering)
-      void this.options.queryClient.invalidateQueries({ queryKey: [root] }).then(delivered, delivered)
+      void this.options.queryClient
+        .invalidateQueries({ queryKey: [root], ...(pages ? {} : { predicate: outsideTimelinePages }) })
+        .then(delivered, delivered)
     }
     attempt()
   }
