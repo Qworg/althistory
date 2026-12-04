@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from 'react'
 import { ChunkLoadError } from '@/utils/lazyChunk'
-import { retryChunkLoad } from '@/utils/chunkReload'
+import { canReloadApp, retryChunkLoad } from '@/utils/chunkReload'
 
 export interface ChunkLoadBoundaryProps {
   children: ReactNode
@@ -24,10 +24,11 @@ interface ChunkLoadBoundaryState {
 /**
  * Around a code-split dialog or panel (#103): when its chunk cannot be
  * fetched, says so where it was opened, instead of letting the failure take
- * down the header or the whole app. Online, Try again reloads the page, the
- * one way to load a chunk the browser has seen fail (utils/lazyChunk);
- * offline, it says this part needs a connection the first time. Any other
- * error goes on to the boundary above.
+ * down the header or the whole app. Try again reloads the page, the one way
+ * to load a chunk the browser has seen fail (utils/lazyChunk): online, or
+ * offline when the service worker can answer the reload with its cached
+ * build. Offline without one, it says this part needs a connection the first
+ * time. Any other error goes on to the boundary above.
  */
 export class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLoadBoundaryState> {
   state: ChunkLoadBoundaryState = { error: null }
@@ -64,7 +65,8 @@ export class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLo
     if (!(error instanceof ChunkLoadError)) throw error
     if (!open) return null
 
-    const offline = typeof navigator !== 'undefined' && !navigator.onLine
+    // Offline with no service worker to answer a reload.
+    const offline = !canReloadApp()
     const floating = placement === 'floating'
     const button =
       'rounded-md border border-line bg-card px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected'

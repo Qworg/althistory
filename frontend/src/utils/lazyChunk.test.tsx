@@ -33,7 +33,12 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  Reflect.deleteProperty(navigator, 'serviceWorker')
 })
+
+/** The service worker controls the page: offline, it answers a reload with its cached build. */
+const controlledByServiceWorker = () =>
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, get: () => ({ controller: {} }) })
 
 const floatingDialog = (Dialog: ReturnType<typeof lazyChunk>, onClose?: () => void, open = true) => (
   <ChunkLoadBoundary what="the dialog" placement="floating" onClose={onClose} open={open}>
@@ -79,6 +84,18 @@ describe('lazyChunk with ChunkLoadBoundary', () => {
       window.dispatchEvent(new Event('online'))
     })
     expect(screen.getByRole('alert')).toHaveTextContent('Try again reloads the page.')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('offline under the service worker, reloads on Try again (a tab left on the build before a deploy)', async () => {
+    setOnline(false)
+    controlledByServiceWorker()
+    const Dialog = lazyChunk(failedImport(), (m) => m.Dialog)
+    render(floatingDialog(Dialog))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again reloads the page.')
+    expect(screen.queryByText(/needs a connection/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(reload).toHaveBeenCalledTimes(1)
   })
@@ -171,6 +188,41 @@ describe('the view boundary’s Try again', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(reload).not.toHaveBeenCalled()
     expect(screen.getByText('This view could not be shown')).toBeInTheDocument()
+  })
+
+  it('updates its offline note when the connection comes back', async () => {
+    setOnline(false)
+    failedView()
+    expect(await screen.findByText(/this view needs a connection/)).toBeInTheDocument()
+    setOnline(true)
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(screen.queryByText(/needs a connection/)).not.toBeInTheDocument()
+  })
+
+  it('says “this part of the app”, not “this view”, around the whole app', async () => {
+    setOnline(false)
+    const View = lazyChunk(failedImport(), (m) => m.Dialog)
+    render(
+      <ErrorBoundary>
+        <Suspense fallback={null}>
+          <View />
+        </Suspense>
+      </ErrorBoundary>
+    )
+    expect(await screen.findByText(/this part of the app needs a connection/)).toBeInTheDocument()
+    expect(screen.queryByText(/this view needs/)).not.toBeInTheDocument()
+  })
+
+  it('offline under the service worker, reloads the page for a failed view', async () => {
+    setOnline(false)
+    controlledByServiceWorker()
+    failedView()
+    await screen.findByText('This view could not be shown')
+    expect(screen.queryByText(/needs a connection/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 
   it('renders again, without a reload, after an error that is not a chunk’s', async () => {

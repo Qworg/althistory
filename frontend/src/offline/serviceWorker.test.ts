@@ -288,12 +288,49 @@ describe('app-shell service worker', () => {
     await expect(response?.text()).resolves.toBe('/* /assets/NewDialog-2.js */')
   })
 
+  it('keeps a file this build lists but could not fetch at install, from the old build’s cache', async () => {
+    const deploy1 = ['assets/index-1.js', 'assets/TimelineView-1.js']
+    const deploy2 = ['assets/index-2.js', 'assets/TimelineView-1.js']
+    const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1))
+    const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2))
+    const asset = (url: string) => new Response(`/* ${url} */`, { status: 200, headers: { 'content-type': 'text/javascript' } })
+
+    const first = loadServiceWorker(
+      async (input) => (String(input) === '/precache-manifest.json' ? Response.json(deploy1) : asset(String(input))),
+      { source: worker1 },
+    )
+    await Promise.all(installWork(first))
+    await Promise.all(activateWork(first))
+
+    // Deploy 2's install loses the connection before TimelineView-1.js,
+    // a file it shares with deploy 1.
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const second = loadServiceWorker(
+      async (input) => {
+        const url = String(input)
+        if (url === '/precache-manifest.json') return Response.json(deploy2)
+        if (url === '/assets/TimelineView-1.js') throw new Error('offline')
+        return asset(url)
+      },
+      { source: worker2, store: first.store },
+    )
+    await Promise.all(installWork(second))
+    await Promise.all(activateWork(second))
+
+    expect([...first.store.keys()]).toEqual([`althistory-shell-v3-${buildIdOf(deploy2)}`])
+    const entries = [...first.store.values()][0]!
+    await expect(entries.get('/assets/TimelineView-1.js')?.text()).resolves.toBe('/* /assets/TimelineView-1.js */')
+    // Only what this build lists comes across.
+    expect(entries.has('/assets/index-1.js')).toBe(false)
+  })
+
   it('leaves caches that are not the app shell’s alone on activation', async () => {
     const sandbox = loadServiceWorker(async () => new Response('ok', { status: 200 }))
     await sandbox.caches.open('someone-else')
     await sandbox.caches.open('althistory-shell-v2')
     await Promise.all(activateWork(sandbox))
-    expect([...sandbox.store.keys()]).toEqual(['someone-else'])
+    expect([...sandbox.store.keys()]).toContain('someone-else')
+    expect([...sandbox.store.keys()]).not.toContain('althistory-shell-v2')
   })
 
   it('ignores Vary only for the built files under /assets/', async () => {

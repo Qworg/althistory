@@ -6,15 +6,27 @@
  * answers every path with the page) cannot reload the tab for ever: past that,
  * the failure reaches the boundary around the part that needed the chunk,
  * which offers to try again.
+ *
+ * Offline, a reload helps only when the service worker controls the page: it
+ * answers the reload with the build it has cached, every chunk of it (a tab
+ * still running the build before a deploy gets the new one that way). With no
+ * worker, an offline reload would fail the same way, so none is made.
  */
 
 const RELOADED_AT_KEY = 'althistory:chunk-reload-at'
 const MIN_RELOAD_INTERVAL_MS = 60_000
 
+/** Whether a reload can load the app now: online, or offline with the service worker's cached build. */
+export function canReloadApp(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return navigator.onLine || Boolean(navigator.serviceWorker?.controller)
+}
+
 export interface ChunkReloadEnvironment {
   reload: () => void
   now: () => number
-  online: () => boolean
+  /** Online, or controlled by the service worker (`canReloadApp`). */
+  canReload: () => boolean
   storage: Pick<Storage, 'getItem' | 'setItem'>
 }
 
@@ -26,14 +38,14 @@ export const page = {
 const browser = (): ChunkReloadEnvironment => ({
   reload: () => page.reload(),
   now: () => Date.now(),
-  online: () => navigator.onLine,
+  canReload: canReloadApp,
   storage: window.sessionStorage,
 })
 
 /** Reload for a `vite:preloadError`, once a minute at most; true when it did. */
 export function reloadForMissingChunk(event: Event, env: ChunkReloadEnvironment = browser()): boolean {
-  // Offline, a reload would fail the same way: leave it to the boundary.
-  if (!env.online()) return false
+  // A reload that would fail the same way is left to the boundary.
+  if (!env.canReload()) return false
   let last = Number.NaN
   try {
     last = Number(env.storage.getItem(RELOADED_AT_KEY))
@@ -58,10 +70,11 @@ export function reloadForMissingChunk(event: Event, env: ChunkReloadEnvironment 
 /**
  * "Try again" after a chunk failed to load: a new page, the only way to load
  * it (see utils/lazyChunk), with no once-a-minute guard since the user asked.
- * Offline it would fail the same way, so nothing happens: false.
+ * When a reload cannot load the app (offline, no service worker), nothing
+ * happens: false.
  */
-export function retryChunkLoad(online: boolean = navigator.onLine): boolean {
-  if (!online) return false
+export function retryChunkLoad(canReload: boolean = canReloadApp()): boolean {
+  if (!canReload) return false
   page.reload()
   return true
 }

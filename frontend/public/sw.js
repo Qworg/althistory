@@ -79,15 +79,52 @@ async function addIgnoringFailure(cache, url) {
 }
 
 /** The build's own list of its assets, as absolute paths; empty when there is none. */
-async function manifestAssetUrls() {
+async function manifestAssetUrls(cache) {
   try {
-    const response = await fetch('/precache-manifest.json', { cache: 'reload' })
+    const response = await fetch(MANIFEST_URL, { cache: 'reload' })
     if (!response.ok) return []
-    const files = await response.json()
-    return Array.isArray(files) ? files.filter((file) => typeof file === 'string').map((file) => `/${file.replace(/^\/+/, '')}`) : []
+    // Kept with the build's files, for the activation to read (carryOver).
+    await cache.put(MANIFEST_URL, response.clone())
+    return assetUrlsOf(await response.json())
   } catch (error) {
     console.error('Service worker could not read the precache manifest:', error)
     return []
+  }
+}
+
+const MANIFEST_URL = '/precache-manifest.json'
+
+/** The manifest's file names as absolute paths. */
+function assetUrlsOf(files) {
+  return Array.isArray(files) ? files.filter((file) => typeof file === 'string').map((file) => `/${file.replace(/^\/+/, '')}`) : []
+}
+
+/**
+ * Before the old caches go: a file of this build that the install could not
+ * fetch (the connection dropped) but an older build's cache holds under the
+ * same name is copied across. A built file's name changes with its content,
+ * so the same name is the same file.
+ */
+async function carryOver(oldNames) {
+  const current = await caches.open(CACHE_NAME)
+  const manifest = await current.match(MANIFEST_URL)
+  if (!manifest) return
+  let urls
+  try {
+    urls = assetUrlsOf(await manifest.clone().json())
+  } catch {
+    return
+  }
+  const olds = await Promise.all(oldNames.map((name) => caches.open(name)))
+  for (const url of urls) {
+    if (await current.match(url)) continue
+    for (const old of olds) {
+      const kept = await old.match(url)
+      if (kept) {
+        await current.put(url, kept)
+        break
+      }
+    }
   }
 }
 
@@ -98,7 +135,7 @@ async function manifestAssetUrls() {
  */
 async function precacheShell(cache) {
   await Promise.all(SHELL_URLS.map((url) => addIgnoringFailure(cache, url)))
-  const assets = new Set([...(await manifestAssetUrls()), ...(await precacheDocument(cache))])
+  const assets = new Set([...(await manifestAssetUrls(cache)), ...(await precacheDocument(cache))])
   await Promise.all([...assets].map((url) => addIgnoringFailure(cache, url)))
 }
 
@@ -134,11 +171,11 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(
-          keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key)),
-        ),
-      )
+      .then(async (keys) => {
+        const old = keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+        await carryOver(old)
+        await Promise.all(old.map((key) => caches.delete(key)))
+      })
       .then(() => self.clients.claim()),
   )
 })

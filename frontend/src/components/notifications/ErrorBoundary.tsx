@@ -2,7 +2,7 @@ import { Component, ErrorInfo, ReactNode } from 'react'
 import { recordBoundaryError } from '@/components/feedback/diagnostics'
 import { ViewCrashNote } from './ViewCrashNote'
 import { ChunkLoadError } from '@/utils/lazyChunk'
-import { retryChunkLoad } from '@/utils/chunkReload'
+import { canReloadApp, retryChunkLoad } from '@/utils/chunkReload'
 
 export interface ErrorBoundaryProps {
   children: ReactNode
@@ -47,6 +47,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return { hasError: true, error }
   }
 
+  componentDidMount(): void {
+    window.addEventListener('online', this.onConnectivity)
+    window.addEventListener('offline', this.onConnectivity)
+  }
+
+  componentWillUnmount(): void {
+    window.removeEventListener('online', this.onConnectivity)
+    window.removeEventListener('offline', this.onConnectivity)
+  }
+
+  /** A chunk's failure says whether the app can be reloaded: re-read it when the connection changes. */
+  private onConnectivity = (): void => {
+    if (this.state.error instanceof ChunkLoadError) this.forceUpdate()
+  }
+
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
     // Keep the original stack visible for debugging; React only forwards it here.
     console.error('ErrorBoundary caught an error:', error, errorInfo)
@@ -66,7 +81,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   private handleRetry = (): void => {
     // A view whose chunk failed to load needs a new page (utils/lazyChunk):
-    // rendering again would fail again. Offline, the message says why not.
+    // rendering again would fail again. When a reload cannot load the app
+    // (offline, no service worker), the message says why not.
     if (this.state.error instanceof ChunkLoadError) {
       if (!retryChunkLoad()) this.forceUpdate()
       return
@@ -126,9 +142,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   </p>
                 </>
               )}
-              {error instanceof ChunkLoadError && typeof navigator !== 'undefined' && !navigator.onLine && (
+              {error instanceof ChunkLoadError && !canReloadApp() && (
                 <p className="mt-1 text-sm text-ink-secondary">
-                  You’re offline, and this view needs a connection the first time it opens.
+                  You’re offline, and {isView ? 'this view' : 'this part of the app'} needs a connection the first
+                  time it opens.
                 </p>
               )}
               {error?.message && (

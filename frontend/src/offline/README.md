@@ -135,7 +135,10 @@ installs a new worker when the worker's bytes change, so without the stamp a
 deploy would never install one: its new chunks would not be cached for
 offline, and the old build's files would stay in the cache for ever. With it,
 each deploy's worker caches that deploy's files, and its activation deletes
-the previous build's cache (only caches named `althistory-shell-*`).
+the previous build's cache (only caches named `althistory-shell-*`). Before it
+does, a file the new build lists that its install could not fetch, but the
+old cache holds under the same name, is copied across (a built file's name
+changes with its content, so the same name is the same file).
 
 A tab open across a deploy may still ask for a removed chunk: Vite's
 `vite:preloadError` reloads the page once a minute at most
@@ -143,8 +146,12 @@ A tab open across a deploy may still ask for a removed chunk: Vite's
 could not load (`utils/lazyChunk.ts`, `ChunkLoadBoundary`, the view's
 `ErrorBoundary`). Its Try again reloads the page: Chromium keeps a failed
 dynamic `import()` for the life of the page, so importing the chunk again in
-the same page fails at once. Offline it says this part needs a connection the
-first time it opens. For the same reason no view is imported ahead of being
+the same page fails at once. Both reloads are made offline too when the
+service worker controls the page, since it answers the reload with the build
+it has cached, all of it: a tab still running the build before a deploy, whose
+worker the deploy's worker replaced, gets the new build that way. Only offline
+with no worker in control does it say this part needs a connection the first
+time it opens. For the same reason no view is imported ahead of being
 opened.
 
 Its behaviour is tested by evaluating the script in a sandbox with fake
@@ -157,6 +164,12 @@ opened before. Registration is production-only (`import.meta.env.PROD`) so
 
 Limits: a deploy reaches an open tab's cache when the browser next checks for
 a new worker (on a navigation, and at most a day apart); until then, offline,
-the tab has the build it last cached. A file of the build that could not be
-fetched during the install (the connection dropped) is not cached, and the
-rest of the install goes on. The cache holds the app, not its data.
+the tab has the build it last cached. A tab still on the build before the
+deploy, once the new worker controls it, recovers a chunk it cannot load by
+reloading into the new build, online or offline. A file of the build that
+could not be fetched during the install (the connection dropped), and that no
+older cache holds, is not cached; the rest of the install goes on. On the
+very first visit the worker does not control the page until it has
+installed, so that visit's first view (and anything opened before the
+install ends) is fetched from the network as usual, not from the cache. The
+cache holds the app, not its data.
