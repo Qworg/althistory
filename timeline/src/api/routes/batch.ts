@@ -27,6 +27,7 @@ import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
 import { overTextLimits } from '@/utils/inputLimits';
 import { errorBody, requestPath } from '@/api/errorResponse';
 import { createLogger } from '@/utils/logger';
+import { deferLiveStoreSaves, flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { ArcHierarchyService, type ArcHierarchySession, type PlanStep } from '@/services/ArcHierarchyService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 
@@ -88,6 +89,10 @@ async function versionBatch(
 ): Promise<void> {
   const graphId = requireGraphId(req);
   const versioning = req.container.graphWriteVersioningService;
+  // A batch saves its live store once, when its handler is done and before
+  // it is answered (see `batchHandler`); the version it records first names
+  // only writes the live store holds by then, and a crash between the two
+  // leaves a store behind its head, which startup rebuilds.
   let state: BatchLiveState;
   try {
     state = await readBack(live, touched);
@@ -155,6 +160,7 @@ async function undoUnversioned<T>(
       left.push({ operation: 'create', type, id });
     }
   }
+  await flushDeferredLiveStoreSaves();
   req.container.graphWriteVersioningService.announceBatch(requireGraphId(req), left.reverse(), { notVersioned: true });
 }
 
@@ -351,9 +357,34 @@ interface TransactionResult {
   success: boolean;
   results: Array<{ index: number; type: string; id?: string; success: boolean; error?: string; warning?: string }>;
   rollbackPerformed?: boolean;
+  /** What an atomic rollback could not undo (it is versioned as it stands). */
+  rollbackFailures?: Array<{ type: string; id: string; error: string }>;
 }
 
 const MAX_BATCH_SIZE = 1000;
+
+/**
+ * A batch handler, run with its live-store saves held back until it is done
+ * (`deferLiveStoreSaves`: one save, not one per entity), and answered only
+ * once they are on disk (#56). The answer it gives is held and sent after
+ * the save; a save that fails turns it into an error.
+ */
+function batchHandler(handler: (req: AuthenticatedRequest, res: Response) => Promise<unknown>): RequestHandler {
+  return asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const send = res.json;
+    let answer: { body: unknown } | undefined;
+    res.json = ((body: unknown) => {
+      answer = { body };
+      return res;
+    }) as Response['json'];
+    try {
+      await deferLiveStoreSaves(() => handler(req, res));
+    } finally {
+      res.json = send;
+    }
+    if (answer) res.json(answer.body);
+  }) as RequestHandler;
+}
 
 /**
  * The most items one batch may carry for this request's key: its own
@@ -411,7 +442,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  batchHandler(async (req: AuthenticatedRequest, res: Response) => {
     const request = req.body as BatchEventRequest;
 
     // Validate request
@@ -514,7 +545,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  batchHandler(async (req: AuthenticatedRequest, res: Response) => {
     const request = req.body as BatchArcRequest;
 
     // Validate request
@@ -652,7 +683,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  batchHandler(async (req: AuthenticatedRequest, res: Response) => {
     const request = req.body as BatchRelationshipRequest;
 
     // Validate request
@@ -842,7 +873,7 @@ batchRoutes.post(
   rateLimit() as RequestHandler,
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  batchHandler(async (req: AuthenticatedRequest, res: Response) => {
     const request = req.body as BatchTransactionRequest;
     const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(
       requireGraphId(req)
@@ -1068,27 +1099,12 @@ batchRoutes.post(
         if (atomic) {
           // Rollback all created entities
           const rolledBack = new Set<string>();
-          // The arcs go back as they were, whatever the transaction did to them
-          // (created, moved, lifted, deleted), so nothing of them lands.
-          const arcIds = arcSession.arcIds();
-          arcIds.forEach((id) => touched.arcs.add(id));
-          let arcsRestored = false;
-          try {
-            const made = arcSession.createdArcIds();
-            await arcSession.undo();
-            arcsRestored = true;
-            // An event a step of this transaction put in an arc that is now gone no longer names it.
-            await arcSession.clearReferences(made, arcRefsWrittenBy(operations, result.results));
-            arcSession.clearedEventIds().forEach((id) => touched.events.add(id));
-          } catch (rollbackError) {
-            logger.error('Rollback of the arc hierarchy failed', rollbackError);
-          }
-          if (arcsRestored) {
-            for (const step of result.results) if (/_arc$/.test(step.type) && step.id !== undefined) rolledBack.add(step.id);
-            arcIds.forEach((id) => rolledBack.add(id));
-          }
-          for (const created of createdIds.reverse()) {
-            if (created.type === 'arc' && arcsRestored) continue;
+          const failures: Array<{ type: string; id: string; error: string }> = [];
+          const failed = (type: string, id: string, rollbackError: unknown): void => {
+            logger.error('Rollback failed', rollbackError, { type, id });
+            failures.push({ type, id, error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError) });
+          };
+          const removeCreated = async (created: (typeof createdIds)[number]): Promise<void> => {
             try {
               switch (created.type) {
                 case 'event':
@@ -1105,11 +1121,44 @@ batchRoutes.post(
               }
               rolledBack.add(created.id);
             } catch (rollbackError) {
-              logger.error('Rollback failed', rollbackError, { type: created.type, id: created.id });
+              failed(created.type, created.id, rollbackError);
+            }
+          };
+          // The links and events the transaction created go first: an arc it
+          // deleted comes back with its id, which an event it created may hold.
+          const createdNewestFirst = [...createdIds].reverse();
+          for (const created of createdNewestFirst) {
+            if (created.type !== 'arc') await removeCreated(created);
+          }
+          // The arcs go back as they were, whatever the transaction did to them
+          // (created, moved, lifted, deleted), so nothing of them lands.
+          const arcIds = arcSession.arcIds();
+          arcIds.forEach((id) => touched.arcs.add(id));
+          let arcsRestored = false;
+          try {
+            const made = arcSession.createdArcIds();
+            const arcFailures = await arcSession.undo();
+            arcFailures.forEach(({ id, error }) => failures.push({ type: 'arc', id, error }));
+            arcsRestored = arcFailures.length === 0;
+            // An event a step of this transaction put in an arc that is now gone no longer names it.
+            await arcSession.clearReferences(made, arcRefsWrittenBy(operations, result.results));
+            arcSession.clearedEventIds().forEach((id) => touched.events.add(id));
+          } catch (rollbackError) {
+            failed('arc', '*', rollbackError);
+          }
+          if (arcsRestored) {
+            for (const step of result.results) if (/_arc$/.test(step.type) && step.id !== undefined) rolledBack.add(step.id);
+            arcIds.forEach((id) => rolledBack.add(id));
+          } else {
+            for (const created of createdNewestFirst) {
+              if (created.type === 'arc') await removeCreated(created);
             }
           }
 
-          result.rollbackPerformed = true;
+          // Whether everything the transaction created was undone: what was
+          // not is listed, versioned as it stands, and announced.
+          result.rollbackPerformed = failures.length === 0;
+          if (failures.length > 0) result.rollbackFailures = failures;
 
           // A step that stays (an update_event) and put an event in an arc that is gone says so; an
           // event the rollback has just deleted (made earlier in this transaction) is not one that stays.

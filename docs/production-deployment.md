@@ -190,6 +190,15 @@ Graph, export and job repositories are file-backed **even in cloud mode** —
 there is no Neo4j-backed implementation of them — so the `api` service mounts
 `/data` as a named volume. Deleting that volume loses timelines.
 
+Graph metadata, jobs, the version store (head, versions, objects, packs) and
+the local live stores are replaced atomically (written to a temporary file,
+`fsync`ed, renamed), so a crash or an OOM kill leaves each of those files whole. Keep
+`STORAGE_FSYNC` unset (or `true`) in production; `false` trades the flush for
+speed and can lose the last writes to a power cut. In local mode the per-graph
+live stores are saved before each write is answered and are repaired from the
+version head at startup; see the durability notes in
+[`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
+
 ### Container hardening
 
 The `api` container runs as the unprivileged `node` user, with a read-only
