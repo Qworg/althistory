@@ -381,9 +381,14 @@ export class RateLimitService {
     const start = Math.floor(now / HOUR_MS) * HOUR_MS;
     const cutoff = historyCutoff(now);
     const buckets = (state.hourly ?? []).filter((bucket) => bucket.start > cutoff);
-    const last = buckets[buckets.length - 1];
-    if (last && last.start === start) last.count++;
-    else buckets.push({ start, count: 1 });
+    // The hour's bucket wherever it is: after the clock steps back, the
+    // current hour is no longer the last one.
+    const bucket = buckets.find((candidate) => candidate.start === start);
+    if (bucket) bucket.count++;
+    else {
+      buckets.push({ start, count: 1 });
+      buckets.sort((a, b) => a.start - b.start);
+    }
     state.hourly = buckets;
   }
 

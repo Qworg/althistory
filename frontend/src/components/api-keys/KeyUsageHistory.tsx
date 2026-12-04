@@ -4,12 +4,12 @@
  *
  * One series, so one color and no legend: the heading names it. Each bar is a
  * clock hour, oldest on the left and the current hour on the right; hovering
- * or focusing one says its hour and count, and the same numbers are in a table
- * for a screen reader. The hours are wall-clock time, shown in the viewer's
- * own time zone.
+ * or focusing one (Tab, then the arrow keys) says its hour and count, and the
+ * same numbers are in a table for a screen reader. The hours are wall-clock
+ * time, shown in the viewer's own time zone.
  */
 
-import React, { useId, useState } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import type { ApiKeyUsageBucket } from '@/types'
 
 export interface KeyUsageHistoryProps {
@@ -19,9 +19,10 @@ export interface KeyUsageHistoryProps {
 
 const HOUR_MS = 60 * 60 * 1000
 
+const clockTime = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+
 function hourLabel(start: number): string {
-  const time = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-  return `${time(start)}–${time(start + HOUR_MS)}`
+  return `${clockTime(start)}–${clockTime(start + HOUR_MS)}`
 }
 
 const requests = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'request' : 'requests'}`
@@ -29,29 +30,66 @@ const requests = (count: number) => `${count.toLocaleString()} ${count === 1 ? '
 export const KeyUsageHistory: React.FC<KeyUsageHistoryProps> = ({ history }) => {
   const headingId = useId()
   const [hovered, setHovered] = useState<number | null>(null)
+  // The bars are one tab stop: the arrow keys move between hours.
+  const [focusable, setFocusable] = useState(() => Math.max(0, history.length - 1))
+  const bars = useRef<(HTMLDivElement | null)[]>([])
   if (history.length === 0) return null
 
   const total = history.reduce((sum, bucket) => sum + bucket.count, 0)
   const peak = Math.max(...history.map((bucket) => bucket.count))
   const shown = hovered === null ? null : history[hovered]
+  const current = Math.min(focusable, history.length - 1)
+
+  const moveTo = (index: number) => {
+    const next = Math.max(0, Math.min(history.length - 1, index))
+    setFocusable(next)
+    setHovered(next)
+    bars.current[next]?.focus()
+  }
+  const onKeyDown = (event: React.KeyboardEvent, index: number) => {
+    const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: history.length - 1 }[event.key]
+    if (target === undefined) return
+    event.preventDefault()
+    moveTo(target)
+  }
 
   return (
     <figure className="mt-3" aria-labelledby={headingId}>
-      <figcaption id={headingId} className="flex items-baseline justify-between gap-3 text-xs">
-        <span className="font-medium text-ink-secondary">Requests, last 24 hours</span>
-        <span className="font-mono-code text-ink-muted" aria-live="polite">
-          {shown ? `${hourLabel(shown.start)}: ${requests(shown.count)}` : `${requests(total)} in all`}
-        </span>
+      <figcaption id={headingId} className="text-xs font-medium text-ink-secondary">
+        Requests, last 24 hours
       </figcaption>
+      {/* One line, always: what the pointer or focus is on, else the total,
+          so the bars below do not move as it changes. */}
+      <p className="h-4 truncate text-xs leading-4 font-mono-code text-ink-muted" data-testid="usage-readout">
+        {shown ? `${hourLabel(shown.start)}: ${requests(shown.count)}` : `${requests(total)} in all`}
+      </p>
 
-      {/* The bars: presentational; the table below carries the numbers. */}
-      <div className="mt-1.5 flex h-12 items-end gap-0.5 border-b border-line" aria-hidden="true" onMouseLeave={() => setHovered(null)}>
+      {/* Each bar names its hour and count when focused; the table below
+          holds every number for a screen reader's reading of the page. */}
+      <div
+        role="group"
+        aria-label="Requests in each hour"
+        className="mt-1 flex h-12 items-end gap-0.5 border-b border-line"
+        onMouseLeave={() => setHovered(null)}
+      >
         {history.map((bucket, index) => (
           <div
             key={bucket.start}
-            className="flex h-full flex-1 items-end"
+            ref={(element) => {
+              bars.current[index] = element
+            }}
+            role="img"
+            aria-label={`${hourLabel(bucket.start)}: ${requests(bucket.count)}`}
+            tabIndex={index === current ? 0 : -1}
+            className="flex h-full flex-1 items-end rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-selected"
             title={`${hourLabel(bucket.start)}: ${requests(bucket.count)}`}
             onMouseEnter={() => setHovered(index)}
+            onFocus={() => {
+              setFocusable(index)
+              setHovered(index)
+            }}
+            onBlur={() => setHovered(null)}
+            onKeyDown={(event) => onKeyDown(event, index)}
             data-testid="usage-hour"
           >
             {bucket.count > 0 && (
@@ -65,7 +103,7 @@ export const KeyUsageHistory: React.FC<KeyUsageHistoryProps> = ({ history }) => 
         ))}
       </div>
       <div className="mt-1 flex justify-between text-[11px] text-ink-muted" aria-hidden="true">
-        <span>24 h ago</span>
+        <span>{clockTime(history[0]!.start)}</span>
         <span>now</span>
       </div>
 

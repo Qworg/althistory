@@ -1,30 +1,27 @@
-import type { CopyOperation } from '@/types'
-
-/** Below this much elapsed time, or this much progress, a rate says nothing yet. */
+/** Below this much time watched, or this much progress made, a rate says nothing yet. */
 const MIN_ELAPSED_MS = 2000
 const MIN_PROGRESS = 1
 
+/** A copy's progress (percent) as this browser saw it, at a time on this browser's clock. */
+export interface CopyObservation {
+  progress: number
+  at: number
+}
+
 /**
  * How long a running copy has left, in ms, or null while that cannot be told
- * (Req 11.3). The server's own estimate when it sends one; otherwise the
- * rate so far: the time taken for the progress made, for the progress left.
- * Copy times are wall-clock times (when the copy was made), not historical
- * dates.
+ * (Req 11.3): the rate seen since this browser first saw the copy, for the
+ * progress left. Both times are this browser's, so a server clock that runs
+ * ahead or behind (the copy's `created_at`) does not skew it.
  */
-export function copyTimeLeft(
-  operation: Pick<CopyOperation, 'progress' | 'created_at' | 'estimated_completion'>,
-  now: number
-): number | null {
-  if (operation.estimated_completion) {
-    const at = new Date(operation.estimated_completion).getTime()
-    if (Number.isFinite(at)) return Math.max(0, at - now)
-  }
-  const progress = operation.progress
-  if (!Number.isFinite(progress) || progress < MIN_PROGRESS || progress >= 100) return null
-  const started = new Date(operation.created_at).getTime()
-  const elapsed = now - started
+export function copyTimeLeft(first: CopyObservation, latest: CopyObservation): number | null {
+  const progress = latest.progress
+  if (!Number.isFinite(progress) || progress >= 100) return null
+  const made = progress - first.progress
+  const elapsed = latest.at - first.at
+  if (!Number.isFinite(made) || made < MIN_PROGRESS) return null
   if (!Number.isFinite(elapsed) || elapsed < MIN_ELAPSED_MS) return null
-  return (elapsed * (100 - progress)) / progress
+  return (elapsed * (100 - progress)) / made
 }
 
 /** "about 40 s left", "about 3 min left", "about 2 h left". */

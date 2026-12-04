@@ -282,6 +282,24 @@ describe('RateLimitService', () => {
       }
     });
 
+    it('counts into the hour already there when the clock steps back', () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 2, 12, 5) });
+      try {
+        rateLimitService.recordRequest('key-back', defaultRateLimit);
+        vi.setSystemTime(Date.UTC(2026, 0, 2, 13, 5));
+        rateLimitService.recordRequest('key-back', defaultRateLimit);
+        vi.setSystemTime(Date.UTC(2026, 0, 2, 12, 30));
+        rateLimitService.recordRequest('key-back', defaultRateLimit);
+
+        expect(rateLimitService.getHistory('key-back', Date.UTC(2026, 0, 2, 13, 30)).slice(-2)).toEqual([
+          { start: Date.UTC(2026, 0, 2, 12), count: 2 },
+          { start: Date.UTC(2026, 0, 2, 13), count: 1 },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('reads all zeros for a key never used', () => {
       expect(rateLimitService.getHistory('never', 30 * HOUR).map((bucket) => bucket.count)).toEqual(new Array(24).fill(0));
     });

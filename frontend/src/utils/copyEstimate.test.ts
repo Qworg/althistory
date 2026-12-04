@@ -1,29 +1,27 @@
 import { describe, it, expect } from 'vitest'
 import { copyTimeLeft, formatTimeLeft } from './copyEstimate'
 
-const start = new Date('2026-11-30T00:00:00Z').getTime()
-const copy = (progress: number, estimated_completion?: string) => ({
-  progress,
-  created_at: '2026-11-30T00:00:00Z',
-  ...(estimated_completion ? { estimated_completion } : {}),
-})
+const seen = (progress: number, at: number) => ({ progress, at })
 
 describe('copyTimeLeft (Req 11.3)', () => {
-  it('extrapolates the rate so far', () => {
-    expect(copyTimeLeft(copy(25), start + 10_000)).toBe(30_000)
-    expect(copyTimeLeft(copy(50), start + 60_000)).toBe(60_000)
+  it('extrapolates the rate seen since this browser first saw the copy', () => {
+    expect(copyTimeLeft(seen(0, 1_000), seen(25, 11_000))).toBe(30_000)
+    // First seen half way: only the progress made since counts.
+    expect(copyTimeLeft(seen(50, 0), seen(75, 30_000))).toBe(30_000)
   })
 
-  it('prefers the server’s estimate when it sends one', () => {
-    expect(copyTimeLeft(copy(10, '2026-11-30T00:01:00Z'), start + 15_000)).toBe(45_000)
-    expect(copyTimeLeft(copy(10, '2026-11-30T00:01:00Z'), start + 90_000)).toBe(0)
+  it('goes by this browser’s clock alone, whatever the server’s', () => {
+    // A server clock an hour ahead would have made `created_at` an hour in
+    // the future; there is no server time in the sum.
+    expect(copyTimeLeft(seen(10, 5_000), seen(20, 15_000))).toBe(80_000)
   })
 
   it('says nothing before there is a rate to go by', () => {
-    expect(copyTimeLeft(copy(0), start + 30_000)).toBeNull()
-    expect(copyTimeLeft(copy(40), start + 500)).toBeNull()
-    expect(copyTimeLeft(copy(100), start + 30_000)).toBeNull()
-    expect(copyTimeLeft({ progress: 40, created_at: 'not a time' }, start + 30_000)).toBeNull()
+    expect(copyTimeLeft(seen(0, 0), seen(0, 30_000))).toBeNull()
+    expect(copyTimeLeft(seen(40, 0), seen(40, 30_000))).toBeNull()
+    expect(copyTimeLeft(seen(10, 0), seen(40, 500))).toBeNull()
+    expect(copyTimeLeft(seen(10, 0), seen(100, 30_000))).toBeNull()
+    expect(copyTimeLeft(seen(10, 0), seen(Number.NaN, 30_000))).toBeNull()
   })
 })
 

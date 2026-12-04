@@ -30,6 +30,11 @@ export function viewModeForPath(pathname: string): ViewMode {
   return VIEW_SHORTCUT_CONFIGS.find((c) => c.path === pathname)?.mode ?? 'timeline'
 }
 
+/** Whether a view lives at the path (`/` is the timeline's); any other path is the not-found page. */
+export function isViewPath(pathname: string): boolean {
+  return pathname === '/' || VIEW_SHORTCUT_CONFIGS.some((c) => c.path === pathname)
+}
+
 /**
  * Hook to register global Alt+1/2/3 keyboard shortcuts for view switching.
  * Should be used at the layout level so shortcuts work regardless of layout mode.

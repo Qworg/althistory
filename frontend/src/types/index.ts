@@ -878,6 +878,11 @@ export interface ApiKeyUsageBucket {
 export interface ApiKeyUsage {
   keyId: string
   rateLimit: ApiKeyRateLimit
+  /**
+   * True for the app's own key (ADMIN_API_KEY): the rate limiter does not
+   * count it, so its windows and history are always empty.
+   */
+  rateLimitExempt?: boolean
   currentUsage: {
     minute: ApiKeyUsageWindow
     hour: ApiKeyUsageWindow
