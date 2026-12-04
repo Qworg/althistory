@@ -15,6 +15,11 @@ export class PersistenceManager {
     this.config = config
   }
 
+  /** The localStorage key it reads and writes (a `storage` event names it). */
+  get key(): string {
+    return this.config.key
+  }
+
   save<T>(state: T): void {
     try {
       const serializedState = JSON.stringify({

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
+import { sessionDataPersistence } from '@/utils/persistence'
 
 /**
  * Hook to initialize the global store with persisted data
@@ -39,5 +40,17 @@ export function useStoreInitialization() {
       clearTimeout(preferencesTimer)
       clearTimeout(sessionTimer)
     }
+  }, [])
+
+  // Another tab saved the session: take its changes in now (#126), so this
+  // tab shows them (a graph arranged there opens arranged here) and its own
+  // next save starts from them. The save merges too, for a write that lands
+  // before this event arrives.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === sessionDataPersistence.key) useGlobalStore.getState().syncSessionFromStorage()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
   }, [])
 }

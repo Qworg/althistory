@@ -13,6 +13,7 @@ import {
   UIState
 } from '@/types'
 import { userPreferencesPersistence, sessionDataPersistence } from '@/utils/persistence'
+import { mergeSessionRecords, sameJson } from '@/utils/sessionMerge'
 
 interface GlobalState {
   // Data state
@@ -115,6 +116,8 @@ interface GlobalState {
   loadPreferences: () => void
   saveSessionData: () => void
   loadSessionData: () => void
+  /** Take in what another tab saved to the session, keeping this tab's unsaved changes (#126). */
+  syncSessionFromStorage: () => void
   clearPersistedData: () => void
 }
 
@@ -166,6 +169,19 @@ const initialSessionData: SessionData = {
       nodePositions: {},
     },
   },
+}
+
+/**
+ * The session record as this tab last read it from storage or wrote it there:
+ * the base of the three-way merge that keeps another tab's changes (#126,
+ * utils/sessionMerge.ts).
+ */
+let sessionBase: SessionData = initialSessionData
+
+/** A stored record, filled out as `loadSessionData` fills it. */
+const storedSession = (): SessionData | null => {
+  const saved = sessionDataPersistence.load<SessionData>()
+  return saved ? { ...initialSessionData, ...saved } : null
 }
 
 const initialUIState: UIState = {
@@ -420,15 +436,33 @@ export const useGlobalStore = create<GlobalState>()(
       },
       
       saveSessionData: () => {
-        const { sessionData } = get()
-        sessionDataPersistence.save(sessionData)
+        // Another tab may have saved since this one read the record: merge,
+        // so its changes are kept rather than written over (#126).
+        const ours = get().sessionData
+        const theirs = storedSession()
+        const merged = theirs ? mergeSessionRecords(sessionBase, ours, theirs) : ours
+        // Nothing to write when storage already holds it (as after taking in
+        // another tab's save), so two tabs do not answer each other's writes.
+        if (!theirs || !sameJson(merged, theirs)) sessionDataPersistence.save(merged)
+        sessionBase = merged
+        if (!sameJson(merged, ours)) set({ sessionData: merged })
+      },
+
+      syncSessionFromStorage: () => {
+        const theirs = storedSession()
+        if (!theirs) return
+        const ours = get().sessionData
+        const merged = mergeSessionRecords(sessionBase, ours, theirs)
+        sessionBase = theirs
+        if (!sameJson(merged, ours)) set({ sessionData: merged })
       },
       
       loadSessionData: () => {
         const savedSessionData = sessionDataPersistence.load<SessionData>()
         if (savedSessionData) {
+          sessionBase = { ...initialSessionData, ...savedSessionData }
           set({ 
-            sessionData: { ...initialSessionData, ...savedSessionData },
+            sessionData: sessionBase,
             activeFilters: savedSessionData.lastActiveFilters || initialFilters,
             viewMode: savedSessionData.lastViewMode || 'timeline',
             selectedEvents: savedSessionData.lastSelectedEvents || [],
@@ -440,6 +474,7 @@ export const useGlobalStore = create<GlobalState>()(
       clearPersistedData: () => {
         userPreferencesPersistence.clear()
         sessionDataPersistence.clear()
+        sessionBase = initialSessionData
         set((state) => ({
           userPreferences: initialUserPreferences,
           sessionData: initialSessionData,
