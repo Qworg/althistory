@@ -466,7 +466,8 @@ export class TimelineGenerator {
         effectId: `evt-dry-${l.effectIndex}`,
         weight: l.weight,
         type: l.type,
-        reasoning: l.reasoning,
+        // As the real run writes it, so the preview shows what would be stored.
+        reasoning: fitText(l.reasoning, 'evidence'),
         confidence: 0.9,
       }));
 
@@ -857,7 +858,7 @@ export class TimelineGenerator {
         effectIndex: idx + 1,
         weight: 0.85,
         type: 'direct',
-        reasoning: `Divergent cascade from ${intermediateEvents[idx].description}`,
+        reasoning: fitText(`Divergent cascade from ${intermediateEvents[idx].description}`, 'evidence'),
       }));
       const relationships: CausalRelationshipDto[] = [
         ...(events.length > 0
@@ -869,7 +870,7 @@ export class TimelineGenerator {
                 effectId: events[0].id,
                 weight: 0.95,
                 type: 'direct',
-                reasoning: `Counterfactual branch point: ${options.counterfactualPrompt}`,
+                reasoning: fitText(`Counterfactual branch point: ${options.counterfactualPrompt}`, 'evidence'),
                 confidence: 0.95,
               },
             ]

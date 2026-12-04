@@ -28,6 +28,13 @@ import { initializeContainer, cleanupContainer, getContainer, Container } from '
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
 import { overTextLimits } from '@/utils/inputLimits';
 
+/** The graph an ingest writes into: the one `-g` named, or a new one it makes once the text is read and checked. */
+interface IngestTarget {
+  graphId?: string;
+  graphName?: string;
+  fallbackName: string;
+}
+
 /** Refuse text over its length limit, as the HTTP routes do (#86). */
 function refuseOverTextLimits(data: Record<string, unknown>, fields: readonly ('name' | 'description' | 'actor' | 'target' | 'evidence')[]): void {
   const problems = overTextLimits(data, fields);
@@ -707,7 +714,7 @@ export class DirectEngine implements IEngine {
 
   /** Every entity an ingest makes is saved to the live store once, when it is done (#56). */
   private persistExtractedEntities(
-    targetGraphId: string,
+    target: IngestTarget,
     extracted: ExtractionResult,
     options: {
       groupArcs?: boolean;
@@ -716,11 +723,11 @@ export class DirectEngine implements IEngine {
       dryRun?: boolean;
     }
   ): Promise<IngestResultDto> {
-    return deferLiveStoreSaves(() => this.persistExtractedEntitiesNow(targetGraphId, extracted, options));
+    return deferLiveStoreSaves(() => this.persistExtractedEntitiesNow(target, extracted, options));
   }
 
   private async persistExtractedEntitiesNow(
-    targetGraphId: string,
+    target: IngestTarget,
     extracted: ExtractionResult,
     options: {
       groupArcs?: boolean;
@@ -739,7 +746,8 @@ export class DirectEngine implements IEngine {
     let arcs = [...extracted.arcs];
     const relationships = [...extracted.relationships];
     // A world's days are its own length: the arcs below are padded, and the links' windows counted, in them.
-    const calendar = await this.calendarOf(targetGraphId);
+    // A graph the ingest is to make has no calendar yet.
+    const calendar = target.graphId ? await this.calendarOf(target.graphId) : undefined;
     const dayMs = calendar ? calendarIn(calendar).dayMs : 24 * 60 * 60 * 1000;
 
     // Group into arcs if requested and not already present
@@ -778,13 +786,18 @@ export class DirectEngine implements IEngine {
     // review reports them: an event or an arc over one is refused before
     // anything is written, in a dry run too. (A link over its limit is skipped,
     // as any link the causal service refuses is.)
+    // Each event is named by its place in the extraction, before --min-confidence filtered it.
     const overLimits = [
-      ...events.flatMap((e, i) => overTextLimits({ ...e }, ['description', 'actor', 'target'], `events[${i}].`)),
+      ...events.flatMap((e) => overTextLimits({ ...e }, ['description', 'actor', 'target'], `events[${extracted.events.indexOf(e)}].`)),
       ...arcs.flatMap((a, i) => overTextLimits({ ...a }, ['name', 'description'], `arcs[${i}].`)),
     ];
     if (overLimits.length > 0) {
-      throw new ValidationErrorCLI(`The extraction holds text over its limit, so no event, arc or link was written: ${overLimits.join('; ')}`);
+      throw new ValidationErrorCLI(`The extraction holds text over its limit, so nothing was written: ${overLimits.join('; ')}`);
     }
+
+    // Only now, with the text read and checked, is a new graph made: a failed
+    // extraction or a refusal above leaves no empty graph behind.
+    const targetGraphId = await this.resolveTargetGraph(target.graphId, target.graphName, target.fallbackName, options.dryRun);
 
     if (options.dryRun) {
       // The dry run has to count what the real run would create, or the two
@@ -1060,35 +1073,27 @@ export class DirectEngine implements IEngine {
   }
 
   async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {
-    const targetGraphId = await this.resolveTargetGraph(
-      graphId,
-      options.graphName,
-      'Ingested Text History',
-      options.dryRun
-    );
+    // The graph is made (without -g) only once the text has been read and checked.
+    const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Ingested Text History' };
     const llmClient = options.mode !== 'pattern' ? createLLMClient({ provider: options.provider, model: options.model, temperature: options.temperature }) : null;
     const extractor = new TextExtractor({ llmClient });
     const extractionResult = await this.extractText(
       text,
       extractor,
       options.mode || 'hybrid',
-      await this.calendarOf(targetGraphId)
+      // A new graph has no calendar yet.
+      graphId ? await this.calendarOf(graphId) : undefined
     );
     // A provider asked for by name whose key is not set: the patterns read
     // the text alone, and the result says so rather than nothing.
     if (!llmClient && options.provider && options.mode !== 'pattern' && !extractionResult.llmError) {
       extractionResult.llmError = missingKey(options.provider, 'the text was read by pattern only');
     }
-    return this.persistExtractedEntities(targetGraphId, extractionResult, options);
+    return this.persistExtractedEntities(target, extractionResult, options);
   }
 
   async ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto> {
-    const targetGraphId = await this.resolveTargetGraph(
-      graphId,
-      options.graphName,
-      'Web Document Ingestion',
-      options.dryRun
-    );
+    const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Web Document Ingestion' };
     const llmClient = createLLMClient({ provider: options.provider, model: options.model, temperature: options.temperature });
     const extractionResult = isWikipediaUrl(url)
       ? await new WikipediaExtractor({ httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()) }).extract({
@@ -1108,16 +1113,11 @@ export class DirectEngine implements IEngine {
     if (!llmClient && options.provider && !isWikipediaUrl(url) && !extractionResult.llmError) {
       extractionResult.llmError = missingKey(options.provider, 'the page was read by pattern only');
     }
-    return this.persistExtractedEntities(targetGraphId, extractionResult, options);
+    return this.persistExtractedEntities(target, extractionResult, options);
   }
 
   async ingestWikidata(graphId: string | undefined, options: IngestWikidataOptions): Promise<IngestResultDto> {
-    const targetGraphId = await this.resolveTargetGraph(
-      graphId,
-      options.graphName,
-      'Wikidata Ingestion',
-      options.dryRun
-    );
+    const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Wikidata Ingestion' };
     const extractor = new WikidataExtractor({ httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()) });
     const queryType = options.sparql
       ? 'custom'
@@ -1129,7 +1129,7 @@ export class DirectEngine implements IEngine {
       customQuery: options.sparql,
       limit: options.limit,
     });
-    return this.persistExtractedEntities(targetGraphId, extractionResult, options);
+    return this.persistExtractedEntities(target, extractionResult, options);
   }
 
   async generateTimeline(options: GenerateTimelineOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {

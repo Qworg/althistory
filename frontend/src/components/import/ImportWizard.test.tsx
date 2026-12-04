@@ -325,6 +325,29 @@ describe('ImportWizard', () => {
     })
   })
 
+  describe('a refused import', () => {
+    it("lists each problem the server gave, not only the first, up to a cap", async () => {
+      const { APIError: RealAPIError } = await vi.importActual<typeof import('@/services/api')>('@/services/api')
+      const errors = Array.from({ length: 25 }, (_, i) => ({ path: `$.data.events[${i}]`, code: 'MISSING_FIELD', message: `description is required (${i})` }))
+      vi.mocked(mockExecuteMutation.mutateAsync).mockRejectedValueOnce(
+        new RealAPIError('The import was refused: description is required (0) (and 24 more)', 400, 'IMPORT_REFUSED', { errors })
+      )
+      renderComponent()
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+
+      const list = await screen.findByRole('list', { name: 'Why the import was refused' })
+      const items = within(list).getAllByRole('listitem')
+      expect(items).toHaveLength(21)
+      expect(items[0]).toHaveTextContent('$.data.events[0]: description is required (0)')
+      expect(items[19]).toHaveTextContent('$.data.events[19]: description is required (19)')
+      expect(items[20]).toHaveTextContent('and 5 more')
+    })
+  })
+
   describe('Integration Flow', () => {
     it('should render upload step initially', () => {
       renderComponent()

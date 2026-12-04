@@ -151,6 +151,12 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
       expect(link.reasoning!.length).toBeLessThanOrEqual(10_000);
       expect(link.reasoning!.endsWith('…')).toBe(true);
     }
+
+    // A dry run previews the same evidence the real run writes.
+    const preview = await generator.generateBranch({ ...options, dryRun: true, counterfactualPrompt: 'The Crown concedes' }, container);
+    const previewed = preview.relationships.filter((link) => link.reasoning?.startsWith('Divergent cascade from'));
+    expect(previewed.length).toBeGreaterThan(0);
+    expect(previewed.map((link) => link.reasoning)).toEqual(cascade.slice(0, previewed.length).map((link) => link.reasoning));
   });
 
   it('interpolates sub-events using generateExpand', async () => {

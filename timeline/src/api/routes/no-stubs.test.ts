@@ -251,4 +251,14 @@ describe('routes that used to be stubs (#83)', () => {
     expect(a.body.data.eventCount).toBe(3);
     expect(b.body.data.eventCount).toBe(3);
   });
+
+  it('refuses a body time range whose start is not before its end, as the query forms do', async () => {
+    const same = '1900-01-08T00:00:00Z';
+    for (const route of ['/api/inference/analyze-clusters', '/api/inference/detect-patterns']) {
+      for (const timeRange of [{ startTime: '1900-01-31T00:00:00Z', endTime: '1900-01-01T00:00:00Z' }, { start: same, end: same }]) {
+        const refused = await request(app).post(route).send({ timeRange }).expect(400);
+        expect(refused.body.error.message, route).toMatch(/startTime must be before endTime/);
+      }
+    }
+  });
 });

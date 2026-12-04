@@ -61,6 +61,10 @@ function bodyRange(value: unknown, field: string): TimeRange {
   if (isNaN(start.getTime()) || isNaN(end.getTime())) {
     throw new ValidationError(`Invalid date format in ${field}: give ISO 8601 startTime and endTime (or start and end)`, field, value);
   }
+  // As GET /api/events and the query forms judge a range: the start before the end.
+  if (compareInstants(start, end) >= 0) {
+    throw new ValidationError(`${field}: startTime must be before endTime`, field, value);
+  }
   return { start, end };
 }
 
@@ -81,12 +85,7 @@ function queryRange(query: Request['query']): { start?: Date; end?: Date } | und
       throw new ValidationError('timeRange must be a JSON object with startTime and endTime; or send startTime and endTime as parameters', 'timeRange', query.timeRange);
     }
   }
-  const range = bodyRange(parsed, 'timeRange');
-  // As GET /api/events and the startTime/endTime form judge a range: the start before the end.
-  if (compareInstants(range.start, range.end) >= 0) {
-    throw new ValidationError('timeRange: startTime must be before endTime', 'timeRange', parsed);
-  }
-  return range;
+  return bodyRange(parsed, 'timeRange');
 }
 
 /**

@@ -42,7 +42,14 @@ export function overTextLimits(data: Record<string, unknown>, fields: readonly L
  */
 export function fitText(value: string, field: LimitedField): string {
   const limit = TEXT_LIMITS[field];
-  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+  if (value.length <= limit) return value;
+  // Counted in UTF-16 code units, as the limits are: a cut between the two
+  // halves of a surrogate pair (an emoji, say) backs off one, so it never
+  // leaves half a character.
+  let cut = limit - 1;
+  const last = value.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return `${value.slice(0, cut)}…`;
 }
 
 /** The most characters a counterfactual's prompt may hold, at every door (the route, the CLI, MCP). */

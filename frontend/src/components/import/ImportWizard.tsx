@@ -23,6 +23,7 @@ import { ImportExecuteStep } from './ImportExecuteStep'
 import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, SyncImportResponse } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
+import { MAX_LISTED_IMPORT_ERRORS, refusalErrorsOf } from './importRefusal'
 import { ModalBase } from '@/components/modals/ModalBase'
 
 /** FIX #19: Default polling interval for async imports (500ms) */
@@ -74,6 +75,8 @@ export function ImportWizard({
   const shownMode = useRef<ImportMode>(state.mode)
   // FIX #17: Track current async job for cancellation
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
+  /** Each problem of a refused import, shown under the error so none is hidden behind the first. */
+  const [refusalErrors, setRefusalErrors] = useState<string[]>([])
   const [isCancelling, setIsCancelling] = useState(false)
   
   // FIX #2: Track polling interval for cleanup
@@ -267,6 +270,7 @@ export function ImportWizard({
   // FIX #2: Properly track and cleanup polling interval
   const handleExecute = useCallback(async () => {
     if (!state.data) return
+    setRefusalErrors([])
 
     // Clear any existing poll interval
     if (pollIntervalRef.current) {
@@ -372,6 +376,7 @@ export function ImportWizard({
         pollIntervalRef.current = null
       }
       setExecuteProgress(0)
+      setRefusalErrors(refusalErrorsOf(error))
       dispatch({
         type: 'SET_ERROR',
         payload: error instanceof Error ? error.message : 'Import failed',
@@ -502,6 +507,16 @@ export function ImportWizard({
             className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800"
           >
             {state.error}
+            {refusalErrors.length > 0 && (
+              <ul className="mt-2 list-disc space-y-0.5 pl-5" aria-label="Why the import was refused">
+                {refusalErrors.slice(0, MAX_LISTED_IMPORT_ERRORS).map((line, index) => (
+                  <li key={index}>{line}</li>
+                ))}
+                {refusalErrors.length > MAX_LISTED_IMPORT_ERRORS && (
+                  <li>and {refusalErrors.length - MAX_LISTED_IMPORT_ERRORS} more</li>
+                )}
+              </ul>
+            )}
           </div>
         )}
 

@@ -395,6 +395,12 @@ write would store:
     holds, and the validator's repair turns a stored link round with its
     evidence as it is. Nor to the events and arcs a generation or a simulation
     writes (model output, which the server bounds by how much it asks for).
+
+  **Import is not subject to the text limits at all.** A key with the `import`
+  permission can write events, arcs and links of any length through
+  `POST /api/import` (or `althistory import`); the only bound is the request
+  body's size cap, which the import routes state (`PAYLOAD_TOO_LARGE`, `413`).
+  Grant `import` with that in mind.
 - **A date is text.** A number (`"timestamp": 1776`) is a `400`: it used to be
   read as milliseconds since 1970, so `1776` was 1.776 seconds into 1970. Send
   `"1776"` or `"1776-07-04"` (see [Dates](#dates)). The checking routes

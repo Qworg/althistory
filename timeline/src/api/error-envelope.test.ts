@@ -13,11 +13,18 @@ import * as path from 'path';
  * So no response body outside that module may spell out an `error` key: this
  * scans the sources that answer HTTP requests for a `.json({ ... error ... })`
  * or `.send({ ... })` literal, or a `JSON.stringify({ error ... })` one
- * (`error: x`, or the shorthand `error`). A body built elsewhere and passed by
- * name cannot be read here, so every `res.status(4xx|5xx)` that answers with
- * `.json(...)` or `.send(...)` must build its body with `errorBody` (or
- * batch's `createBatchError`, which writes the same shape) in the call: a best
- * effort, since a status held in a variable is not seen.
+ * (`error: x`, `'error': x`, or the shorthand `error`). A body built elsewhere
+ * and passed by name cannot be read here, so every `res.status(4xx|5xx)` that
+ * answers, with `.set(...)` (or `.header`, `.type`) chained between or not,
+ * must build its body with `errorBody` (or batch's `createBatchError`, which
+ * writes the same shape) in the call; and `.status(4xx|5xx).end()` and
+ * `sendStatus(4xx|5xx)`, which send no envelope at all, are refused.
+ *
+ * What it cannot see, and is left to review:
+ * - a status set in one statement and the body sent in another
+ *   (`res.status(400); ...; res.json(body)`), or a status held in a variable;
+ * - an `errorBody(...)` that is in the call but not the body's own envelope
+ *   (nested inside some other object, say).
  */
 const SOURCE_ROOT = path.resolve(__dirname, '..');
 const SCANNED = [path.join(SOURCE_ROOT, 'api'), path.join(SOURCE_ROOT, 'websocket'), path.join(SOURCE_ROOT, 'index.ts')];
@@ -29,12 +36,28 @@ function sourcesIn(entry: string): string[] {
   return fs.readdirSync(entry).flatMap((name) => sourcesIn(path.join(entry, name)));
 }
 
-/** The text of the bracketed span that opens at `start` (a `{` or a `(`), brackets balanced. */
+/** The index just past the string literal that opens at `start` (a quote or a backtick). */
+function pastString(text: string, start: number): number {
+  const quote = text[start];
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === quote) return i + 1;
+  }
+  return text.length;
+}
+
+const QUOTES = new Set(["'", '"', '`']);
+
+/** The text of the bracketed span that opens at `start` (a `{` or a `(`), brackets balanced and strings skipped. */
 function literalAt(text: string, start: number): string {
   const open = text[start] === '(' ? '(' : '{';
   const close = open === '(' ? ')' : '}';
   let depth = 0;
   for (let i = start; i < text.length; i++) {
+    if (QUOTES.has(text[i]!)) {
+      i = pastString(text, i) - 1;
+      continue;
+    }
     if (text[i] === open) depth++;
     else if (text[i] === close) {
       depth--;
@@ -44,16 +67,37 @@ function literalAt(text: string, start: number): string {
   return text.slice(start);
 }
 
-/** Whether the literal has an `error` key of its own (not one inside a nested object), written out or as shorthand. */
+/**
+ * Whether the literal has an `error` key of its own (not one inside a nested
+ * object): written out, quoted, or as shorthand. Text inside strings is not a key.
+ */
 function hasOwnErrorKey(literal: string): boolean {
   let depth = 0;
   for (let i = 0; i < literal.length; i++) {
-    const char = literal[i];
+    const char = literal[i]!;
+    if (QUOTES.has(char)) {
+      const end = pastString(literal, i);
+      // A quoted key: `'error':` or `"error":`, at the literal's own depth.
+      if (depth === 1 && /^\s*:/.test(literal.slice(end)) && literal.slice(i + 1, end - 1) === 'error' && char !== '`') return true;
+      i = end - 1;
+      continue;
+    }
     if (char === '{' || char === '[' || char === '(') depth++;
     else if (char === '}' || char === ']' || char === ')') depth--;
     else if (depth === 1 && /^error\s*(?::|,|\})/.test(literal.slice(i)) && !/[\w$.]/.test(literal[i - 1] ?? '')) return true;
   }
   return false;
+}
+
+/** The index past any `.set(...)`, `.header(...)` or `.type(...)` calls chained at `from`. */
+function pastChainedSetters(text: string, from: number): number {
+  let at = from;
+  for (;;) {
+    const setter = /^\s*\.(?:set|header|type)\(/.exec(text.slice(at));
+    if (!setter) return at;
+    const open = at + setter[0].length - 1;
+    at = open + literalAt(text, open).length;
+  }
 }
 
 /** The offsets in `text` where a body spells out an error by hand, or an error status answers without the helper. */
@@ -63,10 +107,14 @@ function handWrittenIn(text: string): number[] {
     const open = (match.index ?? 0) + match[0].length - 1;
     if (hasOwnErrorKey(literalAt(text, open))) offsets.push(open);
   }
-  for (const match of text.matchAll(/\.status\(\s*[45]\d\d\s*\)\s*\.(?:json|send)\(/g)) {
-    const open = (match.index ?? 0) + match[0].length - 1;
-    if (!/\b(?:errorBody|createBatchError)\(/.test(literalAt(text, open))) offsets.push(open);
+  for (const match of text.matchAll(/\.status\(\s*[45]\d\d\s*\)/g)) {
+    const after = pastChainedSetters(text, (match.index ?? 0) + match[0].length);
+    const answer = /^\s*\.(json|send|end)\(/.exec(text.slice(after));
+    if (!answer) continue;
+    const open = after + answer[0].length - 1;
+    if (answer[1] === 'end' || !/\b(?:errorBody|createBatchError)\(/.test(literalAt(text, open))) offsets.push(match.index ?? 0);
   }
+  for (const match of text.matchAll(/\.sendStatus\(\s*[45]\d\d\s*\)/g)) offsets.push(match.index ?? 0);
   return offsets;
 }
 
@@ -99,5 +147,23 @@ describe('the error envelope', () => {
     expect(handWrittenIn("res.status(400).json(createBatchError(req, 'X', 'y'))")).toHaveLength(0);
     expect(handWrittenIn("res.status(503).json({ status: 'unhealthy', ...errorBody(where, code, message) })")).toHaveLength(0);
     expect(handWrittenIn('res.status(201).json(response)')).toHaveLength(0);
+  });
+
+  it('notices quoted keys, chained setters, an empty error answer, and is not fooled by strings', () => {
+    // Quoted keys.
+    expect(handWrittenIn("res.json({ 'error': 'Conflict' })")).toHaveLength(1);
+    expect(handWrittenIn('res.json({ "error": { message } })')).toHaveLength(1);
+    // Setters chained between the status and the body.
+    expect(handWrittenIn("res.status(429).set('Retry-After', '5').json({ message: 'slow' })")).toHaveLength(1);
+    expect(handWrittenIn("res.status(429).set('Retry-After', String(n)).header('X', 'y').json(errorBody(where, c, m))")).toHaveLength(0);
+    // An error status with no body at all.
+    expect(handWrittenIn('res.sendStatus(404)')).toHaveLength(1);
+    expect(handWrittenIn('res.status(500).end()')).toHaveLength(1);
+    expect(handWrittenIn('res.sendStatus(204)')).toHaveLength(0);
+    // Braces and keys inside strings are text: neither ends the literal early nor counts as a key.
+    expect(hasOwnErrorKey(literalAt("{ message: 'a } error: b', ok: true }", 0))).toBe(false);
+    expect(hasOwnErrorKey(literalAt("{ message: 'a } b', error: x }", 0))).toBe(true);
+    expect(hasOwnErrorKey(literalAt('{ note: `error: ${x}` }', 0))).toBe(false);
+    expect(handWrittenIn("res.status(400).json(sendLater('(', body))")).toHaveLength(1);
   });
 });
