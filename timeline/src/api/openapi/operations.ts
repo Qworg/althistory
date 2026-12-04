@@ -1160,7 +1160,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'level that does not fit, dates outside the parent\'s span) is a `400` before any step runs, whatever ' +
       'the order of the steps. `delete_arc` lifts the arc\'s children. The arc steps land or fail together: if ' +
       'one fails when carried out, every arc write is put back (atomic or not) and the arc steps that had ' +
-      'succeeded report "not applied: another arc step in this batch failed".',
+      'succeeded report "not applied: another arc step in this batch failed". Causal order is judged step ' +
+      'by step, atomic or not: an `update_event` with a new date is held to the graph as that step finds it, ' +
+      'as `PUT /api/events/:id` is, and fails if it would put a cause after its effect ("Causal paradox ' +
+      'detected"). A cause and its effect that both move later go effect first; both earlier, cause first.',
     request: 'BatchTransactionRequest',
     requestRequired: true,
     response: 'BatchTransactionResult',

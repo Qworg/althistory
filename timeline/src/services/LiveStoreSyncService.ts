@@ -36,6 +36,13 @@ import { detachedFromRequest, rethrowCancellation } from '@/utils/requestBudget'
 
 /** How long after a failed retry of a graph's rebuild the next may start. */
 export const RETRY_INTERVAL_MS = 10_000;
+/**
+ * After this many failed rebuilds of a graph in a row, it is no longer retried
+ * on its own: a head that cannot be rebuilt would otherwise be cleared and
+ * written again every `RETRY_INTERVAL_MS` for good. A successful rebuild (a
+ * rollback's or a re-import's) or a restart starts the count again.
+ */
+export const MAX_REBUILD_ATTEMPTS = 5;
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
@@ -165,6 +172,8 @@ export class LiveStoreSyncService {
   private readonly retrying = new Map<string, Promise<void>>();
   /** When each graph's last retry failed: another waits `RETRY_INTERVAL_MS`. */
   private readonly lastFailure = new Map<string, number>();
+  /** How many rebuilds of each graph have failed in a row (see `MAX_REBUILD_ATTEMPTS`). */
+  private readonly failures = new Map<string, number>();
 
   constructor(config: LiveStoreSyncConfig) {
     this.config = config;
@@ -215,11 +224,23 @@ export class LiveStoreSyncService {
       });
       this.unfinished.delete(graphId);
       this.lastFailure.delete(graphId);
+      this.failures.delete(graphId);
       return result;
     } catch (error) {
       // Cloud mode: the graph's live data may now be half cleared. It is not
       // served as it is: its next request rebuilds it first (`ensureLive`).
-      if (this.config.markers) this.unfinished.set(graphId, reason);
+      if (this.config.markers) {
+        this.unfinished.set(graphId, reason);
+        const failures = (this.failures.get(graphId) ?? 0) + 1;
+        this.failures.set(graphId, failures);
+        if (failures === MAX_REBUILD_ATTEMPTS) {
+          this.logger.error(
+            `GRAPH UNAVAILABLE: rebuilding the live store of graph ${graphId} from its head has failed ${failures} times in a row ` +
+              'and is no longer retried. Its requests are refused (503) until it is rolled back or re-imported, or the server restarts.',
+            { graphId, reason, error: reasonOf(error) }
+          );
+        }
+      }
       throw error;
     }
   }
@@ -231,14 +252,17 @@ export class LiveStoreSyncService {
    * -- and a rebuild is started in the background, if none is running and
    * the last failed at least `RETRY_INTERVAL_MS` ago. The rebuild runs on a
    * budget of its own, not the request's: a large head may take far longer
-   * than a request may wait. A graph with no failed rebuild costs a map
-   * lookup.
+   * than a request may wait. After `MAX_REBUILD_ATTEMPTS` failures in a row
+   * no rebuild is started: the request is still refused, with a message that
+   * says a rollback or a re-import will repair the graph. A graph with no
+   * failed rebuild costs a map lookup.
    */
   async ensureLive(graphId: string): Promise<void> {
     const reason = this.unfinished.get(graphId);
     if (reason === undefined) return;
-    this.retryInBackground(graphId, reason);
-    throw new LiveStoreRebuildPendingError(graphId);
+    const stopped = (this.failures.get(graphId) ?? 0) >= MAX_REBUILD_ATTEMPTS;
+    if (!stopped) this.retryInBackground(graphId, reason);
+    throw new LiveStoreRebuildPendingError(graphId, stopped);
   }
 
   /** The background rebuild of a graph under way, if any (settles, never rejects); for tests and shutdown. */

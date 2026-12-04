@@ -211,10 +211,13 @@ describe('althistory import (direct)', () => {
         // An end in neither the document nor anywhere else: an orphan, as for a link that names no graph.
         const orphan = await service.executeImport(naming((link) => (link.cause_event_id = 'nowhere')) as never, options);
         expect(orphan.errors.map((error) => error.code)).toContain('ORPHAN_REFERENCE');
-        // A cause after its effect: a paradox.
+        // A cause after its effect: a paradox. (Overwriting, so the document's
+        // dates are the ones the import ends with: under `skip` the graph's
+        // events keep theirs, and the link is judged there, as the direct
+        // engine judges it.)
         const paradox = naming(() => undefined);
         paradox.data.events[0]!.timestamp = '1950-01-01T00:00:00.000Z';
-        const refused = await service.executeImport(paradox as never, options);
+        const refused = await service.executeImport(paradox as never, { ...options, conflictResolution: 'overwrite' });
         expect(refused.errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
         // The route's dry check agrees.
         expect((await service.validateFormat(withoutOwnGraphIds(paradox, graphId))).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');

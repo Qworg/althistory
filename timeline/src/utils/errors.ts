@@ -68,6 +68,21 @@ export class ValidationError extends AppError {
 }
 
 /**
+ * Build a model, reporting what its constructor refuses as the data error it
+ * is. The models (`Event`, `Arc`) throw a plain `Error` ("Event validation
+ * failed: ..."); a repository that let it through made a rebuild of the live
+ * store from a head holding such a row fail outright instead of skipping it.
+ */
+export function buildModel<T>(build: () => T): T {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof AppError || !(error instanceof Error)) throw error;
+    throw Object.assign(new ValidationError(error.message), { cause: error });
+  }
+}
+
+/**
  * Resource not found error
  */
 export class NotFoundError extends AppError {
@@ -197,10 +212,23 @@ export class LiveStoreRebuildPendingError extends AppError {
   /** Reaches the client as it is through a repository's wrapping `catch` (see `rethrowCancellation`). */
   readonly passThrough = true;
 
-  constructor(public readonly graphId: string) {
+  /**
+   * `stopped`: the rebuild has failed so many times in a row that it is no
+   * longer retried on its own (see `LiveStoreSyncService`); what repairs the
+   * graph is a new head -- a rollback or a re-import -- or a restart.
+   */
+  constructor(
+    public readonly graphId: string,
+    public readonly stopped = false
+  ) {
     super(
-      `Graph '${graphId}' is unavailable: rebuilding its live data from its version head failed and is being retried ` +
-        '(the server log says why). Try again shortly.'
+      stopped
+        ? `Graph '${graphId}' is unavailable: rebuilding its live data from its version head failed repeatedly and is ` +
+            'no longer retried (the server log says why). Rolling the graph back to an earlier version ' +
+            `(POST /api/graphs/${graphId}/rollback/:version) or re-importing it (POST /api/import with mode "replace") ` +
+            'will repair it; a restart of the server tries the rebuild again.'
+        : `Graph '${graphId}' is unavailable: rebuilding its live data from its version head failed and is being retried ` +
+            '(the server log says why). Try again shortly.'
     );
   }
 }
@@ -530,6 +558,8 @@ export class ErrorHandler {
     } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;
       details.graphId = error.graphId;
+      // Whether the server still retries the rebuild, or waits for a rollback or a re-import.
+      details.retrying = !error.stopped;
     } else if (error instanceof UpstreamServiceError) {
       details.service = error.service;
       details.upstreamStatus = error.upstreamStatus;

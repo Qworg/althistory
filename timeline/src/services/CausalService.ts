@@ -37,16 +37,6 @@ const logger = createLogger('CausalService');
  */
 const CYCLE_ROW_LIMIT = MAX_CAUSAL_WALK_RESULTS * 2 + 1;
 
-/** What a change does to the graph besides re-dating events (see `assertRedatingKeepsCausalOrder`). */
-export interface RedatingChange {
-  /** Events it deletes: their links go with them. */
-  gone?: ReadonlySet<string>;
-  /** Links it makes, judged at the dates it ends with. */
-  added?: Iterable<CausalPair>;
-  /** Links it removes, not judged. */
-  removed?: Iterable<CausalPair>;
-}
-
 /** The most hops a cached chain or cycle answer holds; a bigger one is computed again. */
 const MAX_CACHED_WALK_HOPS = 20_000;
 
@@ -1184,104 +1174,44 @@ export class CausalService {
   }
 
   /**
-   * {@link assertRetimingKeepsCausalOrder} for several events at once, judged
-   * at the state the change ends with: `newTimes` for the events it re-dates
-   * (or creates), the stored dates for the rest, and the graph's links as the
-   * change leaves them (`change`). A batch that moves a cause and then its
-   * effect is judged once, at the end, so the order of its steps does not
-   * matter; a link it makes is judged at the dates it ends with, and a link it
-   * removes is not judged.
+   * {@link assertRetimingKeepsCausalOrder} for several events at once: the
+   * stored links judged at `newTimes` for the events it names and the stored
+   * dates for the rest. Each path that re-dates through the API judges one
+   * event at a time, against the graph as it stands (a batch included, step
+   * by step); the importers judge a document's dates together.
    */
-  async assertRedatingKeepsCausalOrder(newTimes: ReadonlyMap<string, Date>, change: RedatingChange = {}): Promise<void> {
-    const [first] = await this.findRedatingInversions(newTimes, change);
+  async assertRedatingKeepsCausalOrder(newTimes: ReadonlyMap<string, Date>): Promise<void> {
+    const [first] = await this.findRedatingInversions(newTimes);
     if (first) {
       this.preventTemporalParadox({ id: first.cause_event_id, timestamp: first.causeTime }, { id: first.effect_event_id, timestamp: first.effectTime });
     }
   }
 
   /**
-   * The links that `newTimes` and `change` would leave out of order, with the
-   * times each would end at (see {@link assertRedatingKeepsCausalOrder}): a
-   * stored link only if the change newly inverts it, a link the change makes
-   * whenever it ends inverted.
+   * The stored links that `newTimes` would newly put out of order, with the
+   * times each would end at (see {@link assertRedatingKeepsCausalOrder}).
    */
   async findRedatingInversions(
-    newTimes: ReadonlyMap<string, Date>,
-    change: RedatingChange = {}
+    newTimes: ReadonlyMap<string, Date>
   ): Promise<Array<{ cause_event_id: string; effect_event_id: string; causeTime: Date; effectTime: Date }>> {
-    const gone = change.gone ?? new Set<string>();
     const key = (link: CausalPair): string => `${link.cause_event_id}\u0000${link.effect_event_id}`;
-    const added = new Map<string, CausalPair>();
-    for (const link of change.added ?? []) added.set(key(link), link);
-    const removed = new Set<string>();
-    for (const link of change.removed ?? []) removed.add(key(link));
-
     const stored = new Map<string, Date | null>();
     const links = new Map<string, CausalPair>();
     for (const eventId of newTimes.keys()) {
-      if (gone.has(eventId)) continue;
       for (const link of await this.linksWithTimes(eventId)) {
-        if (gone.has(link.causeId) || gone.has(link.effectId)) continue;
         stored.set(link.causeId, link.causeTime);
         stored.set(link.effectId, link.effectTime);
-        const pair = { cause_event_id: link.causeId, effect_event_id: link.effectId };
         // One answer per pair: every link between two events has their times.
-        // A pair the change removes, or makes anew, is judged as it ends.
-        if (!removed.has(key(pair)) && !added.has(key(pair))) links.set(key(pair), pair);
-      }
-    }
-    const made = [...added.values()].filter((link) => !gone.has(link.cause_event_id) && !gone.has(link.effect_event_id));
-    for (const link of made) {
-      for (const id of [link.cause_event_id, link.effect_event_id]) {
-        if (!stored.has(id) && !newTimes.has(id)) stored.set(id, await this.storedEventTime(id));
+        const pair = { cause_event_id: link.causeId, effect_event_id: link.effectId };
+        links.set(key(pair), pair);
       }
     }
     const after = (id: string): Date | null => newTimes.get(id) ?? stored.get(id) ?? null;
-    const withTimes = (link: CausalPair) => ({
+    return newlyInvertedLinks(links.values(), (id) => stored.get(id), after).map((link) => ({
       ...link,
       causeTime: after(link.cause_event_id)!,
       effectTime: after(link.effect_event_id)!,
-    });
-    return [
-      ...newlyInvertedLinks(links.values(), (id) => stored.get(id), after).map(withTimes),
-      // A link the change makes has no order before it: inverted at the end is inverted.
-      ...made
-        .filter((link) => {
-          const [cause, effect] = [after(link.cause_event_id), after(link.effect_event_id)];
-          return cause !== null && effect !== null && isTemporalInversion(cause, effect);
-        })
-        .map(withTimes),
-    ];
-  }
-
-  /** An event's stored time in this graph, or null when it has none or is not an event here. */
-  private async storedEventTime(eventId: string): Promise<Date | null> {
-    const timeOf = (value: unknown): Date | null => {
-      if (value === undefined || value === null) return null;
-      try {
-        return readInstantValue(value, 'timestamp');
-      } catch {
-        return null;
-      }
-    };
-    if (this.isLocalExecution()) {
-      const node = await this.getLocalGraphStore().getNode(eventId);
-      return node && node.labels.includes('Event') ? timeOf(node.properties.timestamp) : null;
-    }
-    const session = getDatabaseManager().getNeo4jSession();
-    const parameters: Record<string, unknown> = { eventId };
-    try {
-      const result = await session.run(
-        `MATCH (e:Event {id: $eventId${graphPatternProperty(parameters, this.cloudGraphId())}}) RETURN e.timestamp AS time LIMIT 1`,
-        parameters
-      );
-      return result.records.length > 0 ? timeOf(result.records[0]!.get('time')) : null;
-    } catch (error) {
-      rethrowCancellation(error);
-      throw new DatabaseError('Failed to read the time of an event', 'storedEventTime', error as Error);
-    } finally {
-      await session.close();
-    }
+    }));
   }
 
   /** Every link to or from an event, with the times of both of its events. */

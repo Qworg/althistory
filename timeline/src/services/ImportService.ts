@@ -175,6 +175,11 @@ export interface ImportOptions {
   userId?: string;
 }
 
+/** A required text field as the models take it: a string with something besides whitespace. */
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 /**
  * Whether `requestedBy` may see a job recorded for `owner`. A caller that names
  * no requester (in-process callers, tests with auth disabled) sees every job; a
@@ -907,7 +912,7 @@ export class ImportService {
         seenIds.add(e.id);
       }
 
-      if (!e.description || typeof e.description !== 'string') {
+      if (!isText(e.description)) {
         errors.push({
           path: `${path}.description`,
           message: 'Event description is required',
@@ -915,7 +920,7 @@ export class ImportService {
         });
       }
 
-      if (!e.actor || typeof e.actor !== 'string') {
+      if (!isText(e.actor)) {
         errors.push({
           path: `${path}.actor`,
           message: 'Event actor is required',
@@ -923,7 +928,7 @@ export class ImportService {
         });
       }
 
-      if (!e.target || typeof e.target !== 'string') {
+      if (!isText(e.target)) {
         errors.push({
           path: `${path}.target`,
           message: 'Event target is required',
@@ -1066,7 +1071,7 @@ export class ImportService {
         seenIds.add(a.id);
       }
 
-      if (!a.name || typeof a.name !== 'string') {
+      if (!isText(a.name)) {
         errors.push({ path: `${path}.name`, message: 'Arc name is required', code: 'MISSING_FIELD' });
       }
 
@@ -1102,10 +1107,18 @@ export class ImportService {
       if (a.start_time && a.end_time) {
         const start = toInstant(readImportedTime(a.start_time, world, 'start')?.iso ?? NaN);
         const end = toInstant(readImportedTime(a.end_time, world, 'end')?.iso ?? NaN);
-        if (!isNaN(start.getTime()) && !isNaN(end.getTime()) && compareInstants(start, end) > 0) {
+        const order = !isNaN(start.getTime()) && !isNaN(end.getTime()) ? compareInstants(start, end) : -1;
+        if (order > 0) {
           errors.push({
             path: `${path}`,
             message: `Arc start_time (${a.start_time}) is after end_time (${a.end_time})`,
+            code: 'TEMPORAL_VIOLATION',
+          });
+        } else if (order === 0) {
+          // The Arc model refuses one that does not last, so the live store could not hold it.
+          errors.push({
+            path: `${path}`,
+            message: `Arc start_time and end_time are the same instant (${a.start_time}): an arc must end after it starts`,
             code: 'TEMPORAL_VIOLATION',
           });
         }
@@ -1120,10 +1133,10 @@ export class ImportService {
       }
 
       // Validate level
-      if (typeof a.level !== 'number' || a.level < 0) {
+      if (typeof a.level !== 'number' || !Number.isInteger(a.level) || a.level < 0) {
         errors.push({
           path: `${path}.level`,
-          message: 'Arc level must be a non-negative number',
+          message: 'Arc level must be a non-negative integer',
           code: 'INVALID_VALUE',
         });
       }
@@ -1714,6 +1727,42 @@ export class ImportService {
    * repository's read path for the latest version (the same one GraphService.getGraphData
    * uses) and yields an empty graph when the graph has no versions.
    */
+  /**
+   * `validateFormat` for a document going into an existing graph (`merge`),
+   * as the direct engine's importer reads it: a link may join an event the
+   * graph already holds, so that is no orphan reference; and under `skip`, a
+   * link with an end the graph holds is judged at that end's stored date
+   * (`detectConflicts`), not the document's, so the format check's judgment
+   * of it at the document's dates does not count.
+   */
+  async validateFormatInto(
+    data: unknown,
+    calendar: WorldCalendarSet | null | undefined,
+    target: Pick<ImportOptions, 'graphId' | 'mode' | 'conflictResolution'>
+  ): Promise<ImportValidationResult> {
+    const validation = await this.validateFormat(data, calendar);
+    if (target.mode !== 'merge' || !target.graphId || validation.errors.length === 0) return validation;
+    const links = (data as { data?: { causalRelationships?: unknown } } | null)?.data?.causalRelationships;
+    if (!Array.isArray(links)) return validation;
+    let held: Set<string>;
+    try {
+      held = new Set((await this.loadExistingGraph(target.graphId)).events.map((event) => event.id));
+    } catch {
+      return validation;
+    }
+    const endOf = (index: string, end: string): unknown => (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`];
+    const errors = validation.errors.filter((error) => {
+      const end = /^\$\.data\.causalRelationships\[(\d+)\]\.(cause|effect)_event_id$/.exec(error.path);
+      if (error.code === 'ORPHAN_REFERENCE' && end) return !held.has(String(endOf(end[1]!, end[2]!)));
+      const link = /^\$\.data\.causalRelationships\[(\d+)\]$/.exec(error.path);
+      if (error.code === 'CAUSAL_PARADOX' && link && target.conflictResolution === 'skip') {
+        return !held.has(String(endOf(link[1]!, 'cause'))) && !held.has(String(endOf(link[1]!, 'effect')));
+      }
+      return true;
+    });
+    return { ...validation, errors, valid: errors.length === 0 };
+  }
+
   private async loadExistingGraph(graphId: string): Promise<ExistingGraphData> {
     const data = await this.graphRepository.checkout(graphId);
     return {
@@ -2507,7 +2556,11 @@ export class ImportService {
     await this.updateJobProgress(jobId, 5, 'Validating format...');
     // Dates are read with the calendars of the graph they go into.
     const calendar = await this.targetCalendar(importData, options);
-    const validation = await this.validateFormat(withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId), calendar ?? null);
+    const validation = await this.validateFormatInto(
+      withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId),
+      calendar ?? null,
+      options
+    );
     if (!validation.valid) {
       return {
         ...emptyResult(),
@@ -2583,8 +2636,12 @@ export class ImportService {
           warnings: validation.warnings,
         };
       }
-    } else if (options.conflictResolution !== 'skip' && errorConflicts.length > 0) {
-      // For non-skip resolutions, still report unresolved paradoxes
+    } else if (errorConflicts.length > 0) {
+      // A link out of order at the dates the import ends with is refused, not
+      // dropped: under `skip` an event the graph holds keeps its date, and a
+      // link of the document's to it is judged there, as the direct engine
+      // judges it. (`rename` makes new events, at the document's dates, which
+      // the format check judged.)
       const paradoxes = errorConflicts.filter((c) => c.type === 'causal-paradox');
       if (paradoxes.length > 0 && options.conflictResolution !== 'rename') {
         return {

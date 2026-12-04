@@ -22,8 +22,7 @@ import { IEvent } from '@/models/Event';
 import { IArc } from '@/models/Arc';
 import type { EventRepository } from '@/repositories/EventRepository';
 import type { ArcRepository } from '@/repositories/ArcRepository';
-import { CausalService, StoredCausalRelationship, type RedatingChange } from '@/services/CausalService';
-import type { CausalPair } from '@/utils/causalOrder';
+import { CausalService, StoredCausalRelationship } from '@/services/CausalService';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
 import { overTextLimits } from '@/utils/inputLimits';
 import { errorBody, requestPath } from '@/api/errorResponse';
@@ -422,50 +421,6 @@ interface BatchErrorResponse {
  * A batch error in the envelope every route answers with (#116): batch's own
  * `details` (the failing index, what was rolled back) kept inside it.
  */
-/**
- * The state a transaction ends in, as far as causal order goes: the dates of
- * the events it re-dates or creates (the last one given wins), the events it
- * deletes (whose links go with them), and the links it makes and removes (the
- * last step on a pair decides whether it ends linked). A date that does not
- * read is left to its step, which reports it.
- */
-async function batchRedating(
-  operations: BatchOperation[],
-  calendarOf: ReturnType<typeof calendarLookup>
-): Promise<{ dates: Map<string, Date>; change: Required<RedatingChange> }> {
-  const dates = new Map<string, Date>();
-  const gone = new Set<string>();
-  const links = new Map<string, { pair: CausalPair; linked: boolean }>();
-  for (const op of operations) {
-    if (op.type === 'create_relationship' || op.type === 'delete_relationship') {
-      const data = op.data as Partial<CausalPair> | undefined;
-      if (typeof data?.cause_event_id !== 'string' || typeof data.effect_event_id !== 'string') continue;
-      const pair = { cause_event_id: data.cause_event_id, effect_event_id: data.effect_event_id };
-      links.set(`${pair.cause_event_id}\u0000${pair.effect_event_id}`, { pair, linked: op.type === 'create_relationship' });
-      continue;
-    }
-    const data = op.data as { id?: unknown; timestamp?: unknown } | undefined;
-    if (typeof data?.id !== 'string') continue;
-    if (op.type === 'delete_event') gone.add(data.id);
-    if ((op.type !== 'update_event' && op.type !== 'create_event') || data.timestamp === undefined) continue;
-    try {
-      const dated = await readStepDates({ timestamp: data.timestamp }, calendarOf, 'event', { metadata: {} });
-      if (typeof dated.timestamp === 'string') dates.set(data.id, toInstant(dated.timestamp));
-    } catch {
-      // The step reads it again and fails with the reason.
-    }
-  }
-  const ending = [...links.values()];
-  return {
-    dates,
-    change: {
-      gone,
-      added: ending.filter((link) => link.linked).map((link) => link.pair),
-      removed: ending.filter((link) => !link.linked).map((link) => link.pair),
-    },
-  };
-}
-
 function createBatchError(
   req: Request,
   code: string,
@@ -1014,16 +969,6 @@ batchRoutes.post(
       throw error;
     }
 
-    // So are new dates and links (#59): judged at the dates and links the
-    // transaction ends with, so a cause and its effect may both move, in
-    // either order, and a link it makes is judged at its events' final dates.
-    // A refusal (CausalParadoxError) refuses it whole, before any step. An
-    // atomic transaction that fails partway rolls back, so that is enough for
-    // it; a non-atomic one may stop short of the end state that was judged,
-    // so each of its steps is also held to the order as it runs.
-    const redating = await batchRedating(operations, calendarOf);
-    await causalService.assertRedatingKeepsCausalOrder(redating.dates, redating.change);
-
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
       let opResult: { success: boolean; id?: string; error?: string } = { success: false };
@@ -1054,11 +999,13 @@ batchRoutes.post(
             const { id: eventId, ...eventUpdates } = op.data as { id: string } & Record<string, unknown>;
             // A new date keeps the event's other metadata, replacing only its date's precision (as PUT does).
             const current = eventUpdates.timestamp !== undefined ? await eventRepository.findById(eventId) : null;
-            // Its new date was judged with the transaction's others, before the first step.
             const dated = await readStepDates(eventUpdates, calendarOf, 'event', current ? { metadata: current.metadata } : { metadata: {} });
-            // Not atomic: the end state may never come, so the graph as it is
-            // now must stay in order too (link creation checks its own step).
-            if (!atomic && current && typeof dated.timestamp === 'string') {
+            // A new date is judged as PUT judges it, against the graph as this
+            // step finds it (#59), atomic or not: the rollback does not undo an
+            // update, so no step may leave a link out of order. A cause and its
+            // effect that both move later go effect first. (Link creation
+            // checks its own step.)
+            if (current && typeof dated.timestamp === 'string') {
               await causalService.assertRetimingKeepsCausalOrder(current, toInstant(dated.timestamp));
             }
             const updatedEvent = await eventRepository.update(eventId, dated);

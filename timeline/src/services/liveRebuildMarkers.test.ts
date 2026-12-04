@@ -8,7 +8,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { FileLiveRebuildMarkers } from './liveRebuildMarkers';
-import { LiveStoreSyncService, RETRY_INTERVAL_MS } from './LiveStoreSyncService';
+import { LiveStoreSyncService, MAX_REBUILD_ATTEMPTS, RETRY_INTERVAL_MS } from './LiveStoreSyncService';
 import { LiveStoreRebuildPendingError, ValidationError } from '@/utils/errors';
 import { RequestBudget, checkpoint, runWithBudget } from '@/utils/requestBudget';
 import type { GraphScopedRepositories } from '@/container';
@@ -253,5 +253,49 @@ describe('live-store rebuild markers (#87)', () => {
     expect(restored).toEqual([]);
     expect(await markers.list()).toEqual([]);
     await sync.ensureLive('g1');
+  });
+
+  it(`stops retrying a rebuild after ${MAX_REBUILD_ATTEMPTS} failures in a row, until one succeeds (third review)`, async () => {
+    let clears = 0;
+    let refuse = true;
+    const { sync } = service(async () => {
+      clears += 1;
+      if (refuse) throw new Error('Neo4j refused the transaction');
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await expect(sync.materialize('g1', 'merge')).rejects.toThrow(/refused/);
+      // The first failure and the retries after it.
+      for (let attempt = 2; attempt <= MAX_REBUILD_ATTEMPTS; attempt += 1) {
+        vi.setSystemTime(Date.now() + RETRY_INTERVAL_MS);
+        const refused = await sync.ensureLive('g1').catch((error: unknown) => error);
+        expect(refused).toBeInstanceOf(LiveStoreRebuildPendingError);
+        expect((refused as LiveStoreRebuildPendingError).stopped).toBe(false);
+        await sync.retryOf('g1');
+      }
+      expect(clears).toBe(MAX_REBUILD_ATTEMPTS);
+
+      // No more: the graph is still refused, with a message that says what repairs it, and nothing is retried.
+      vi.setSystemTime(Date.now() + 100 * RETRY_INTERVAL_MS);
+      const stopped = await sync.ensureLive('g1').catch((error: unknown) => error);
+      expect(stopped).toBeInstanceOf(LiveStoreRebuildPendingError);
+      expect((stopped as LiveStoreRebuildPendingError).stopped).toBe(true);
+      expect((stopped as Error).message).toMatch(/no longer retried.*roll.*back.*re-import/i);
+      expect(sync.retryOf('g1')).toBeUndefined();
+      expect(clears).toBe(MAX_REBUILD_ATTEMPTS);
+
+      // A rebuild that succeeds (a rollback's, a re-import's) serves the graph again and starts the count afresh.
+      refuse = false;
+      await sync.materialize('g1', 'rollback');
+      await sync.ensureLive('g1');
+      refuse = true;
+      await expect(sync.materialize('g1', 'merge')).rejects.toThrow(/refused/);
+      vi.setSystemTime(Date.now() + RETRY_INTERVAL_MS);
+      const again = await sync.ensureLive('g1').catch((error: unknown) => error);
+      expect((again as LiveStoreRebuildPendingError).stopped).toBe(false);
+      await sync.retryOf('g1');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

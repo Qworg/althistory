@@ -309,6 +309,24 @@ describe('GraphCopyService Unit Tests', () => {
       expect(result.success).toBe(true);
     });
 
+    it('counts and joins a copy that drops ids by what it holds, not by an id it does not have (third review)', async () => {
+      // As the store answers a copy without ids: nothing of it has an `id`.
+      (mockSession.run as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (query: unknown) => {
+        const q = String(query);
+        if (q.includes('datetime($startTime)')) return { records: [{ get: () => 'e1' }, { get: () => 'e2' }] } as never;
+        if (q.includes('RETURN id(r) as relId')) return { records: [{ get: () => Integer.fromNumber(7) }] } as never;
+        if (q.includes('apoc.create.relationship')) return count(q.includes('n.id IS NOT NULL') ? 0 : 1);
+        if (q.includes('count(r) AS total')) return count(q.includes('n.id IS NOT NULL') ? 0 : 1);
+        if (q.includes('count(n) AS total')) return count(q.includes('n.id IS NOT NULL') ? 0 : 2);
+        if (q.includes('orphan')) return { records: [] } as never;
+        return count(1);
+      });
+      const result = await graphCopyService.copyByTimeRange('src', range, 'dst', { preserveIds: false });
+      expect(result.errors).toEqual([]);
+      expect(result.success).toBe(true);
+      expect(queries().find((q) => q.includes('apoc.create.relationship'))).toContain('n._sourceNodeId = id(source)');
+    });
+
     it('fails a partial copy that holds more relationships than it selected', async () => {
       script({ nodes: 6, relationships: 3 });
       const result = await graphCopyService.copyByTimeRange('src', range, 'dst');

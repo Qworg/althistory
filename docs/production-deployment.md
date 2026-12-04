@@ -214,7 +214,13 @@ that fails while the server runs, or fails again at startup, leaves its graph
 refused: its requests get a 503 (`LIVE_STORE_REBUILD_PENDING`) at once rather
 than its half-cleared data, and a request starts the rebuild again in the
 background -- one at a time, at most once every 10 seconds, on no request's
-time budget -- until one succeeds. A key that may not use the graph gets its
+time budget -- until one succeeds. After five failures in a row the server
+stops retrying that graph and logs an error that starts `GRAPH UNAVAILABLE`;
+its requests still get the 503, whose message (and `details.retrying: false`)
+says that rolling the graph back (`POST /api/graphs/:id/rollback/:version`) or
+re-importing it (`POST /api/import`, `mode: "replace"`) repairs it. Either
+writes a new head and rebuilds from it, and a success starts the count again,
+as does a restart. A key that may not use the graph gets its
 403 and starts nothing. The one moment no marker
 covers is between the version commit and the start of the rebuild, in the same
 process: a crash exactly there leaves the graph as it was before the operation,

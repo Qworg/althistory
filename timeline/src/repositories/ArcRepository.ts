@@ -2,7 +2,7 @@ import { rethrowCancellation } from '@/utils/requestBudget';
 import { Session, Integer } from 'neo4j-driver';
 import { Arc, CreateArcRequest, UpdateArcRequest } from '../models/Arc';
 import { compareInstants } from '@althistory/calendar';
-import { ValidationError } from '../utils/errors';
+import { ValidationError, buildModel } from '../utils/errors';
 import { TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
 import { DatabaseManager, LocalDatabaseManager, LocalSession } from '../utils/database';
@@ -212,7 +212,7 @@ export class ArcRepository {
    * Create a new arc with temporal boundary validation
    */
   async create(arcData: CreateArcRequest, options: ArcWriteOptions = {}): Promise<Arc> {
-    const arc = new Arc(arcData);
+    const arc = buildModel(() => new Arc(arcData));
 
     // An arc lies within its parent's time span (the hierarchy has judged it
     // already when it passes `validated`, or when a stored head is rebuilt).
@@ -547,7 +547,7 @@ export class ArcRepository {
     }
 
     // Create updated arc to validate
-    let updatedArc = existingArc.update(updates);
+    let updatedArc = buildModel(() => existingArc.update(updates));
 
     // An arc moved to the top level (0) has no parent. The CLI, MCP and the
     // generator record the parent in `metadata.parentArcId`, which the export
@@ -564,7 +564,7 @@ export class ArcRepository {
       const parentId = updatedArc.metadata?.parentArcId;
       if (parentId !== undefined) {
         const { parentArcId: _promoted, ...metadata } = updatedArc.metadata ?? {};
-        updatedArc = updatedArc.update({ metadata });
+        updatedArc = buildModel(() => updatedArc.update({ metadata }));
       }
     }
 
@@ -690,8 +690,9 @@ export class ArcRepository {
     const parameters: Record<string, unknown> = {};
     const graphMap = graphPatternMap(parameters, this.graphId);
 
+    // The predicate `findAll` seeks with, so the total counts the rows its pages list.
     const query = `
-      MATCH (a:Arc${graphMap})${graphIndexSeek('a', 'id', this.graphId)}
+      MATCH (a:Arc${graphMap})${graphIndexSeek('a', 'level', this.graphId)}
       RETURN count(a) as total
     `;
 

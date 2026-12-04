@@ -6,6 +6,8 @@ import { Container } from '@/container';
 import { LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { AppConfig } from '@/utils/config';
+import { LiveStoreSyncService } from './LiveStoreSyncService';
+import { SilentLogger } from '@/utils/logger';
 
 /**
  * Branch, rollback, merge and import write only a graph's version tree, while
@@ -220,5 +222,35 @@ describe('LiveStoreSyncService (via the container)', () => {
     const head = await container.graphRepository.checkout(branch.id);
     expect(Object.keys(head.events)).toHaveLength(2);
     expect(head.events[first.id]?.description).toBe('The engine is finished, at last');
+  });
+
+  it('skips a row of the head that the models refuse, rather than failing the rebuild (third review)', async () => {
+    const graph = await container.graphService.createGraph({ name: 'Odd head' });
+    const span = (name: string, start: string, end: string) => ({ name, start_time: start, end_time: end, level: 0 });
+    const sync = new LiveStoreSyncService({
+      checkout: async () => ({
+        events: {
+          blank: { description: '   ', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' },
+          fine: { description: 'Fine', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' },
+        },
+        arcs: {
+          instant: span('Instant', '1700-01-01T00:00:00.000Z', '1700-01-01T00:00:00.000Z'),
+          unnamed: span('  ', '1700-01-01T00:00:00.000Z', '1701-01-01T00:00:00.000Z'),
+          era: span('Era', '1700-01-01T00:00:00.000Z', '1701-01-01T00:00:00.000Z'),
+        },
+        relationships: {},
+        pressures: {},
+      }),
+      scopedRepositories: (graphId) => container.graphScopedRepositories(graphId),
+      clearLiveStore: async () => undefined,
+      logger: new SilentLogger(),
+    });
+
+    const result = await sync.materialize(graph.id, 'rollback');
+
+    expect(result.events).toBe(1);
+    expect(result.arcs).toBe(1);
+    expect(result.skipped.map((entry) => entry.id).sort()).toEqual(['blank', 'instant', 'unnamed']);
+    expect(result.skipped.every((entry) => /validation failed/.test(entry.reason))).toBe(true);
   });
 });

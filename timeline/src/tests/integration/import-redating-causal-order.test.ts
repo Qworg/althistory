@@ -64,12 +64,7 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     const config = loadConfig();
     container = initializeContainer(initializeDatabaseManager(config.database), config);
     await container.initialize();
-    const key = (
-      await container.authService.createApiKey({
-        name: 'Import',
-        permissions: ['read:graphs', 'write:graphs', 'read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'export', 'import'],
-      })
-    ).key;
+    const key = await newKey();
     const { apiRouter } = await import('@/api/routes');
     const app = express();
     app.use(express.json({ limit: '10mb' }));
@@ -89,6 +84,16 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     direct = new DirectEngine();
     remote = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, key);
   });
+
+  /** A key of its own: `POST /api/import` takes ten requests a minute from each. */
+  async function newKey(): Promise<string> {
+    return (
+      await container.authService.createApiKey({
+        name: 'Import',
+        permissions: ['read:graphs', 'write:graphs', 'read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'export', 'import'],
+      })
+    ).key;
+  }
 
   afterAll(async () => {
     await importer.destroy();
@@ -167,6 +172,83 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
 
       expect(await timesIn(graphId)).toEqual({ E: '1900-01-01T00:00:00.000Z', X: '1950-01-01T00:00:00.000Z' });
       expect(await exportErrors(graphId)).toEqual([]);
+    });
+
+    it(`${engineName}: under skip, judges the document's link at the date of the event it keeps, and refuses it (third review, I5)`, async () => {
+      // The graph holds E (2000). The document gives E at 1900 (skipped: the
+      // graph keeps 2000), a new N at 1950, and E -> N: in order at the
+      // document's dates, out of order at the dates the import ends with.
+      const created = await importer.executeImport(JSON.parse(documentOf([{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }])) as AlthistoryExport, {
+        mode: 'create-new',
+        conflictResolution: 'skip',
+      });
+      const graphId = created.graphId;
+
+      await expect(
+        engine().importGraph(
+          documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }, { id: 'N', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'N' }]),
+          { strategy: 'skip', graphId }
+        )
+      ).rejects.toThrow(/Causal paradox/);
+      expect(await timesIn(graphId)).toEqual({ E: '2000-01-01T00:00:00.000Z' });
+    });
+
+    it(`${engineName}: under skip, takes a document's link that is in order at the kept date, though not at the document's (third review)`, async () => {
+      const created = await importer.executeImport(JSON.parse(documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }])) as AlthistoryExport, {
+        mode: 'create-new',
+        conflictResolution: 'skip',
+      });
+      const graphId = created.graphId;
+
+      await engine().importGraph(
+        documentOf([{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }, { id: 'N', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'N' }]),
+        { strategy: 'skip', graphId }
+      );
+      expect(await timesIn(graphId)).toEqual({ E: '1900-01-01T00:00:00.000Z', N: '1950-01-01T00:00:00.000Z' });
+      expect(await exportErrors(graphId)).toEqual([]);
+    });
+
+    it(`${engineName}: takes a document's link to an event only the graph holds, and judges it at that event's date (third review, I7)`, async () => {
+      // The graph holds C (1650), A (1700) and B (1710). The document adds D
+      // and links C -> D; C is not in the document.
+      const created = await importer.executeImport(JSON.parse(documentOf([
+        { id: 'C', timestamp: '1650-01-01T00:00:00.000Z' },
+        { id: 'A', timestamp: '1700-01-01T00:00:00.000Z' },
+      ])) as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
+      const graphId = created.graphId;
+
+      await engine().importGraph(
+        documentOf([{ id: 'D', timestamp: '1660-01-01T00:00:00.000Z' }], [{ id: 'cd', cause: 'C', effect: 'D' }]),
+        { strategy: 'overwrite', graphId }
+      );
+      expect((await timesIn(graphId)).D).toBe('1660-01-01T00:00:00.000Z');
+      const links = await (await container.graphScopedRepositories(graphId)).causalService.getAllRelationships();
+      expect(links.map((link) => `${link.cause_event_id}>${link.effect_event_id}`)).toEqual(['C>D']);
+
+      // Out of order at C's date: the same refusal from either engine.
+      await expect(
+        engine().importGraph(documentOf([{ id: 'F', timestamp: '1600-01-01T00:00:00.000Z' }], [{ id: 'cf', cause: 'C', effect: 'F' }]), { strategy: 'overwrite', graphId })
+      ).rejects.toThrow(/Causal paradox/);
+    });
+
+    it(`${engineName}: refuses what the models refuse: a blank description or name, and an arc that does not last (third review)`, async () => {
+      const importing = engineName === 'direct' ? direct : new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, await newKey());
+      const document = (data: { events?: unknown[]; arcs?: unknown[] }) =>
+        JSON.stringify({
+          version: '1.0',
+          metadata: { graphId: 'doc', graphName: 'doc', description: '', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 0, checksum: '' },
+          data: { events: [], arcs: [], causalRelationships: [], inferredPressures: [], ...data },
+        });
+      const event = { id: 'W', description: 'W', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' };
+      const arc = { id: 'R', name: 'R', start_time: '1700-01-01T00:00:00.000Z', end_time: '1701-01-01T00:00:00.000Z', level: 0 };
+      const before = (await container.graphRepository.findAll()).total;
+
+      await expect(importing.importGraph(document({ events: [{ ...event, description: '   ' }] }), { strategy: 'skip' })).rejects.toThrow(/description is required/);
+      await expect(importing.importGraph(document({ events: [{ ...event, actor: ' ' }] }), { strategy: 'skip' })).rejects.toThrow(/actor is required/);
+      await expect(importing.importGraph(document({ arcs: [{ ...arc, name: '  ' }] }), { strategy: 'skip' })).rejects.toThrow(/name is required/);
+      await expect(importing.importGraph(document({ arcs: [{ ...arc, end_time: arc.start_time }] }), { strategy: 'skip' })).rejects.toThrow(/same instant/);
+      // Nothing was made.
+      expect((await container.graphRepository.findAll()).total).toBe(before);
     });
   }
 });

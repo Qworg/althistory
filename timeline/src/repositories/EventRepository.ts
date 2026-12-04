@@ -2,7 +2,7 @@ import { rethrowCancellation } from '@/utils/requestBudget';
 import { Session, Integer } from 'neo4j-driver';
 import { Event, CreateEventRequest, UpdateEventRequest, TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
-import { ValidationError } from '../utils/errors';
+import { ValidationError, buildModel } from '../utils/errors';
 import { DatabaseManager, LocalDatabaseManager, LocalSession } from '../utils/database';
 import { DuplicateNodeIdError } from '../utils/LocalGraphStore';
 import {
@@ -230,7 +230,7 @@ export class EventRepository {
    * the other kind is not checked (local mode's one node map still refuses it).
    */
   async create(eventData: CreateEventRequest, options: { fromHead?: boolean } = {}): Promise<Event> {
-    const event = new Event(eventData);
+    const event = buildModel(() => new Event(eventData));
 
     const parameters: Record<string, unknown> = {
       id: event.id,
@@ -572,7 +572,7 @@ export class EventRepository {
     }
 
     // Create updated event to validate
-    const updatedEvent = existingEvent.update(updates);
+    const updatedEvent = buildModel(() => existingEvent.update(updates));
 
     const parameters: Record<string, unknown> = {
       id,
@@ -656,8 +656,9 @@ export class EventRepository {
     const parameters: Record<string, unknown> = {};
     const graphMap = graphPatternMap(parameters, this.graphId);
 
+    // The predicate `findAll` seeks with, so the total counts the rows its pages list.
     const query = `
-      MATCH (e:Event${graphMap})${graphIndexSeek('e', 'id', this.graphId)}
+      MATCH (e:Event${graphMap})${graphIndexSeek('e', 'timestamp', this.graphId)}
       RETURN count(e) as total
     `;
 
