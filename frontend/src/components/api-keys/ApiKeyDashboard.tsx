@@ -24,6 +24,8 @@ import { useGraphs } from '@/hooks/useGraphs'
 import { useApiKeyDashboard } from './useApiKeyDashboard'
 import { CreateKeyModal } from './CreateKeyModal'
 import { KeyForm } from './KeyForm'
+import { useApiKeyUsage } from '@/hooks/useApiKeys'
+import { ownKeyRisks } from './ownKeyRisks'
 import { KeyListItem } from './KeyListItem'
 import { KeyCountSummary } from './KeyCountSummary'
 import type { ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, UpdateApiKeyRequest } from '@/types'
@@ -112,6 +114,16 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     setView('list')
   }, [])
 
+  const sendUpdate = useCallback(async (key: ApiKey, request: UpdateApiKeyRequest) => {
+    // A failure keeps the form open, with the changes in it.
+    if (await updateKey(key.id, request)) backToList()
+  }, [updateKey, backToList])
+
+  // A change that could shut this browser out: taking admin from the key it
+  // is using (then it cannot manage keys) or narrowing that key's graphs
+  // (then the open graph may refuse it). Asked again before it is sent.
+  const [riskyUpdate, setRiskyUpdate] = useState<{ key: ApiKey; request: UpdateApiKeyRequest; risks: string[] } | null>(null)
+
   const handleUpdate = useCallback(async (request: UpdateApiKeyRequest) => {
     if (!editingKey) return
     // Nothing changed: nothing to send.
@@ -119,9 +131,23 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
       backToList()
       return
     }
-    // A failure keeps the form open, with the changes in it.
-    if (await updateKey(editingKey.id, request)) backToList()
-  }, [editingKey, updateKey, backToList])
+    const risks = ownKeyRisks(editingKey, request)
+    if (risks.length > 0) {
+      setRiskyUpdate({ key: editingKey, request, risks })
+      return
+    }
+    await sendUpdate(editingKey, request)
+  }, [editingKey, backToList, sendUpdate])
+
+  const confirmRiskyUpdate = useCallback(async () => {
+    if (!riskyUpdate) return
+    await sendUpdate(riskyUpdate.key, riskyUpdate.request)
+    setRiskyUpdate(null)
+  }, [riskyUpdate, sendUpdate])
+
+  // The server's own key (ADMIN_API_KEY) is exempt from rate limits; its
+  // usage says so.
+  const { data: editingUsage } = useApiKeyUsage(view === 'edit' && editingKey ? editingKey.id : '')
 
   // Show new key response
   if (newKeyResponse) {
@@ -239,6 +265,7 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
             graphs={graphs}
             onSubmit={handleUpdate}
             isLoading={isUpdating}
+            rateLimitExempt={editingUsage?.rateLimitExempt === true}
           />
         </div>
       ) : (
@@ -268,6 +295,22 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         onConfirm={handleConfirm}
         onCancel={() => setPending(null)}
         isLoading={isRevoking || isDeleting}
+      />
+
+      <ConfirmDialog
+        isOpen={riskyUpdate !== null}
+        variant="warning"
+        title="Change the key this browser uses?"
+        message={
+          riskyUpdate
+            ? `“${riskyUpdate.key.name}” is the key this browser is signed in with. ${riskyUpdate.risks.join(' ')} Save anyway?`
+            : ''
+        }
+        confirmLabel="Save anyway"
+        loadingLabel="Saving…"
+        onConfirm={confirmRiskyUpdate}
+        onCancel={() => setRiskyUpdate(null)}
+        isLoading={isUpdating}
       />
     </ModalBase>
   )

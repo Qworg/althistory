@@ -5,7 +5,8 @@ import { renderWithProviders } from '@/test/utils'
 import { ApiKeyDashboard } from './ApiKeyDashboard'
 import type { ApiKey } from '@/types'
 
-const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete, mockUpdate, mockGraphs } = vi.hoisted(() => ({
+const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete, mockUpdate, mockGraphs, mockUsage } = vi.hoisted(() => ({
+  mockUsage: vi.fn(),
   mockUpdate: vi.fn(),
   mockGraphs: vi.fn(),
   mockGetAll: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('@/services/api', () => ({
       revoke: mockRevoke,
       delete: mockDelete,
       update: mockUpdate,
+      getUsage: mockUsage,
     },
     graphs: {
       getAll: mockGraphs,
@@ -78,10 +80,12 @@ describe('ApiKeyDashboard', () => {
     })
     mockRevoke.mockResolvedValue(undefined)
     mockDelete.mockResolvedValue(undefined)
+    mockUsage.mockResolvedValue({ keyId: 'key-1', rateLimit, currentUsage: { minute: { count: 0, resetAt: null }, hour: { count: 0, resetAt: null }, day: { count: 0, resetAt: null } } })
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
+    localStorage.removeItem('api_key')
   })
 
   function renderDashboard() {
@@ -270,5 +274,92 @@ describe('ApiKeyDashboard', () => {
       expect(screen.queryByRole('button', { name: 'Create API Key' })).not.toBeInTheDocument()
     })
     expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  // The browser's own key, by its prefix: 'alth_abc123' is the listed key's.
+  describe("changing the key this browser uses (review)", () => {
+    const adminKey = () => makeKey({ permissions: ['admin'] })
+
+    it('asks before taking admin from it, and sends nothing if declined', async () => {
+      localStorage.setItem('api_key', 'alth_abc123_rest_of_the_secret')
+      mockGetAll.mockResolvedValue({ keys: [adminKey()], total: 1 })
+      mockUpdate.mockResolvedValue(makeKey())
+      const user = userEvent.setup()
+      renderDashboard()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      await user.selectOptions(screen.getByLabelText('Permission set'), 'full')
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+      const warning = screen.getByRole('dialog', { name: 'Change the key this browser uses?' })
+      expect(warning).toHaveAccessibleDescription(/can no longer manage keys/)
+      await user.click(within(warning).getByRole('button', { name: 'Cancel' }))
+      expect(mockUpdate).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+      await user.click(within(screen.getByRole('dialog', { name: 'Change the key this browser uses?' })).getByRole('button', { name: 'Save anyway' }))
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    })
+
+    it('asks before narrowing its graphs', async () => {
+      localStorage.setItem('api_key', 'alth_abc123_rest_of_the_secret')
+      const user = userEvent.setup()
+      renderDashboard()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      await user.click(screen.getByLabelText('Only the graphs chosen below'))
+      await user.click(await screen.findByLabelText('Vael'))
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+      expect(screen.getByRole('dialog', { name: 'Change the key this browser uses?' })).toHaveAccessibleDescription(/no longer reach every graph/)
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('does not ask about another key', async () => {
+      localStorage.setItem('api_key', 'alth_zzz999_another_secret')
+      mockGetAll.mockResolvedValue({ keys: [adminKey()], total: 1 })
+      mockUpdate.mockResolvedValue(makeKey())
+      const user = userEvent.setup()
+      renderDashboard()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      await user.selectOptions(screen.getByLabelText('Permission set'), 'full')
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+      expect(screen.queryByRole('dialog', { name: 'Change the key this browser uses?' })).not.toBeInTheDocument()
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    })
+  })
+
+  it("says the server's own key is exempt from rate limits (review)", async () => {
+    mockUsage.mockResolvedValue({ keyId: 'key-1', rateLimit, rateLimitExempt: true, currentUsage: { minute: { count: 0, resetAt: null }, hour: { count: 0, resetAt: null }, day: { count: 0, resetAt: null } } })
+    const user = userEvent.setup()
+    renderDashboard()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+    await waitFor(() => expect(screen.getByLabelText('Requests per minute')).toHaveAccessibleDescription(/exempt from rate limits/))
+  })
+
+  it('opens a key stored with a limit of 0 and one graph as a string, and saves it unchanged (review)', async () => {
+    const legacy = makeKey({
+      rateLimit: { ...rateLimit, requestsPerMinute: 0 },
+      allowedGraphs: 'g1' as unknown as string[],
+    })
+    mockGetAll.mockResolvedValue({ keys: [legacy], total: 1 })
+    const user = userEvent.setup()
+    renderDashboard()
+
+    await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+    const perMinute = screen.getByLabelText('Requests per minute')
+    expect(perMinute).toHaveValue('')
+    expect(perMinute).toHaveAccessibleDescription(/Stored as 0, which refuses every request/)
+    expect(perMinute).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText('Only the graphs chosen below')).toBeChecked()
+    expect(await screen.findByLabelText('The Engine Age')).toBeChecked()
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    // Nothing changed: nothing sent, back to the list.
+    expect(await screen.findByRole('button', { name: 'Create New Key' })).toBeInTheDocument()
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })

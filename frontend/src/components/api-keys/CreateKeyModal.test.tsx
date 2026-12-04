@@ -21,16 +21,39 @@ describe('CreateKeyModal', () => {
     expect(screen.getByLabelText('Expiration (optional)')).toHaveAccessibleDescription(/Leave empty for no expiration/)
   })
 
-  it('keeps the submit button disabled until a name is entered', async () => {
+  // Save is never disabled for a problem: a disabled button cannot say why
+  // (review). The problem is said, by the field, and focus goes to it.
+  it('says a name is needed, at the field, and creates nothing without one', async () => {
     const user = userEvent.setup()
-    renderModal()
+    const { onCreate } = renderModal()
 
     const submit = screen.getByRole('button', { name: 'Create API Key' })
-    expect(submit).toBeDisabled()
-
-    await user.type(screen.getByPlaceholderText('e.g., Production API Key'), 'Production API Key')
-
     expect(submit).toBeEnabled()
+    expect(screen.queryByText('Give the key a name.')).not.toBeInTheDocument()
+    await user.click(submit)
+
+    expect(onCreate).not.toHaveBeenCalled()
+    const name = screen.getByLabelText(/Key name/)
+    expect(name).toHaveAccessibleDescription('Give the key a name.')
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(document.activeElement).toBe(name)
+
+    await user.type(name, 'Production API Key')
+    expect(screen.queryByText('Give the key a name.')).not.toBeInTheDocument()
+  })
+
+  it('says a name is needed once the field is left empty', async () => {
+    const user = userEvent.setup()
+    renderModal()
+    await user.click(screen.getByLabelText(/Key name/))
+    await user.tab()
+    expect(screen.getByText('Give the key a name.')).toBeInTheDocument()
+  })
+
+  it('says, in the hint, that no preset includes admin', () => {
+    renderModal()
+    expect(screen.getByLabelText('Permission set')).toHaveAccessibleDescription(/No preset includes Admin/)
+    expect(screen.getByRole('option', { name: 'Full access, without admin' })).toBeInTheDocument()
   })
 
   it('submits the read only preset by default', async () => {
@@ -56,13 +79,13 @@ describe('CreateKeyModal', () => {
 
     await user.type(screen.getByPlaceholderText('e.g., Production API Key'), 'Production API Key')
     await user.selectOptions(screen.getByRole('combobox'), 'custom')
-
-    const submit = screen.getByRole('button', { name: 'Create API Key' })
-    expect(submit).toBeDisabled()
+    // Unticking the last one says so at once.
+    await user.click(screen.getByLabelText('Read Events'))
+    await user.click(screen.getByLabelText('Read Events'))
+    expect(screen.getByText('Choose at least one permission.')).toBeInTheDocument()
 
     await user.click(screen.getByLabelText('Read Events'))
-
-    expect(submit).toBeEnabled()
+    expect(screen.queryByText('Choose at least one permission.')).not.toBeInTheDocument()
   })
 
   it('submits the permissions picked in the custom preset', async () => {
@@ -117,8 +140,10 @@ describe('CreateKeyModal', () => {
 
     await user.type(screen.getByLabelText(/Key name/), 'Scoped')
     await user.click(screen.getByLabelText('Only the graphs chosen below'))
-    // None chosen yet: not sendable.
-    expect(screen.getByRole('button', { name: 'Create API Key' })).toBeDisabled()
+    // None chosen yet: not sent, and said why.
+    await user.click(screen.getByRole('button', { name: 'Create API Key' }))
+    expect(onCreate).not.toHaveBeenCalled()
+    expect(screen.getByRole('group', { name: 'Graphs' })).toHaveAccessibleDescription('Choose at least one graph, or allow all graphs.')
     await user.click(screen.getByLabelText('Vael'))
     await user.type(screen.getByLabelText('Requests per minute'), '0')
     expect(screen.getByText('Give a whole number above 0.')).toBeInTheDocument()

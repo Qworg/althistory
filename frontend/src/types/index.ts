@@ -860,6 +860,8 @@ export interface ApiKeyUsageWindow {
 export interface ApiKeyUsage {
   keyId: string
   rateLimit: ApiKeyRateLimit
+  /** True for the server's own key (ADMIN_API_KEY): no rate limit applies to it. */
+  rateLimitExempt?: boolean
   currentUsage: {
     minute: ApiKeyUsageWindow
     hour: ApiKeyUsageWindow

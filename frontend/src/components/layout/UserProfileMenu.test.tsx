@@ -14,6 +14,7 @@ vi.mock('@/hooks/useApiKeys', () => ({
   useRevokeApiKey: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteApiKey: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateApiKey: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useApiKeyUsage: () => ({ data: undefined }),
 }))
 
 describe('UserProfileMenu API key entry point', () => {
