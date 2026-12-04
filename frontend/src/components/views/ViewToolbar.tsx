@@ -151,6 +151,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     copiedName: string
     /** The copy's graph id: the graph the comparison is against. */
     copiedGraphId: string
+    /** The graph it was copied from, when the copy recorded it. */
+    sourceGraphId?: string
   } | null>(null)
 
   const moreSheetOpen = useMoreSheetStore((state) => state.isOpen)
@@ -786,11 +788,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           handleSwitchToGraph(graphName)
           setShowHistoryPanel(false)
         }}
-        onCompareGraphs={(originalName, copiedName, copiedGraphId) => {
+        onCompareGraphs={(originalName, copiedName, copiedGraphId, sourceGraphId) => {
           // The copy's id is passed all the way through: without it the
           // comparison falls back to "the first graph that is not the active
           // one", which is not necessarily the copy that was clicked.
-          setComparisonData({ originalName, copiedName, copiedGraphId })
+          setComparisonData({ originalName, copiedName, copiedGraphId, sourceGraphId })
           setShowComparisonModal(true)
           setShowHistoryPanel(false)
         }}
@@ -804,7 +806,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           setShowComparisonModal(false)
           setComparisonData(null)
         }}
-        initialBaselineGraphId={activeGraphId ?? undefined}
+        // The original is the graph copied, not the one open now (#111);
+        // a copy recorded before its source was kept falls back to the open one.
+        initialBaselineGraphId={comparisonData?.sourceGraphId ?? activeGraphId ?? undefined}
         initialCounterfactualGraphId={comparisonData?.copiedGraphId}
         originalGraphName={comparisonData?.originalName || ''}
         copiedGraphName={comparisonData?.copiedName || ''}

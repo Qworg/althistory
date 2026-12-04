@@ -53,6 +53,17 @@ describe('GraphCopyProgressPanel', () => {
     expect(vi.mocked(useGraphCopy).mock.results[0]!.value.cancelCopy).toHaveBeenCalledWith('graph-copy-1')
   })
 
+  it('says how long a running copy has left, from its rate so far (Req 11.3)', () => {
+    // 40% in 20 s: 30 s for the other 60%.
+    vi.useFakeTimers({ now: new Date('2026-11-30T00:00:20Z') })
+    try {
+      render(<GraphCopyProgressPanel isOpen onClose={vi.fn()} />)
+      expect(screen.getByText(/Copying/)).toHaveTextContent('Copying… 40% · about 30 s left')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reads Cancelling… until the server says the copy stopped, and offers no second cancel', () => {
     vi.mocked(useGraphCopy).mockReturnValue({
       ...vi.mocked(useGraphCopy)(),

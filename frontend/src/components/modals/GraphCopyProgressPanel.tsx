@@ -15,7 +15,14 @@ import { formatHistoricalRange } from '@/utils/historicalTime'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { CopyOperation } from '@/types'
 import { COPY_TYPE_LABELS } from './copyTypeLabels'
+import { copyTimeLeft, formatTimeLeft } from '@/utils/copyEstimate'
 import { CopyStatusBadge } from './CopyStatusBadge'
+
+/** A running copy's time left, re-read at each status poll (every 2 s). */
+function timeLeftText(operation: CopyOperation): string {
+  const left = copyTimeLeft(operation, Date.now())
+  return left === null ? 'estimating the time left' : formatTimeLeft(left)
+}
 
 interface GraphCopyProgressPanelProps {
   isOpen: boolean
@@ -124,6 +131,11 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
           ) : (
             <>
               Copying… <span className="font-mono-code">{Math.round(operation.progress ?? 0)}%</span>
+              {/* Req 11.3: how long it has left, once there is a rate to tell it by. */}
+              {' '}
+              <span className="text-ink-muted">
+                · {timeLeftText(operation)}
+              </span>
             </>
           )}
         </p>

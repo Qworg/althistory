@@ -4,6 +4,7 @@ import { renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useGraphCopy } from './useGraphCopy'
 import { apiClient } from '@/services/api'
+import { setTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useCopyStore } from '@/stores/copyStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
@@ -229,6 +230,28 @@ describe('useGraphCopy', () => {
     const operation = [...result.current.copyState.activeOperations, ...result.current.copyState.completedOperations][0]
     // Read as the calendar set it stands for.
     expect(operation?.sourceCalendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }))
+  })
+
+  it('records the graph copied, for Compare with the original (#111)', async () => {
+    setTabGraphId('graph-source')
+    vi.mocked(apiClient.graph.copyFull).mockResolvedValue({
+      id: 'copy-of-source',
+      name: 'Source copy',
+      status: 'pending',
+      progress: 0,
+      created_at: '2023-01-01T00:00:00Z',
+    })
+    const { result } = renderHook(() => useGraphCopy(), { wrapper: createWrapper() })
+    act(() => {
+      result.current.setCopyName('Source copy')
+    })
+    await act(async () => {
+      await result.current.createFullCopy()
+    })
+    // Opening another graph afterwards does not change what was copied.
+    setTabGraphId('graph-other')
+    expect(result.current.copyState.activeOperations[0]?.sourceGraphId).toBe('graph-source')
+    setTabGraphId(null)
   })
 
   it('should create time range copy successfully', async () => {

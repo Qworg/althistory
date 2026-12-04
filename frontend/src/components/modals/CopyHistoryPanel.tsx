@@ -18,7 +18,7 @@ interface CopyHistoryPanelProps {
    * copied from. The id is what makes the comparison the one that was asked
    * for: names are labels, and several copies can share one.
    */
-  onCompareGraphs?: (originalName: string, copiedName: string, copiedGraphId: string) => void
+  onCompareGraphs?: (originalName: string, copiedName: string, copiedGraphId: string, sourceGraphId?: string) => void
   onDeleteCopy?: (copyId: string) => void
 }
 
@@ -342,7 +342,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
                       {operation.status === 'completed' && onCompareGraphs && (
                         <button
                           type="button"
-                          onClick={() => onCompareGraphs('Original', operation.name, operation.id)}
+                          onClick={() => onCompareGraphs('Original', operation.name, operation.id, operation.sourceGraphId)}
                           className={`${linkButton} text-ink-secondary hover:text-ink`}
                           title="Compare with the original"
                         >

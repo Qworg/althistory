@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
+import { getTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { reportApiError } from '@/services/rateLimitNotice'
@@ -225,7 +226,9 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         removeLoadingOperation('create-copy')
       }
     },
-    onSuccess: (result, variables) => {
+    // The graph the request copies: the tab's, named on the request.
+    onMutate: () => ({ sourceGraphId: getTabGraphId() }),
+    onSuccess: (result, variables, context) => {
       const operation: CopyOperation = {
         id: result.id,
         name: result.name,
@@ -242,6 +245,7 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         },
         // A copy is of the open graph, so its calendar is the source's.
         sourceCalendar: getActiveCalendar(),
+        ...(context?.sourceGraphId ? { sourceGraphId: context.sourceGraphId } : {}),
       }
 
       addOperation(operation)

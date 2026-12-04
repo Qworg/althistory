@@ -246,6 +246,11 @@ export interface CopyOperation {
    * graph is open when the notice or the history is read.
    */
   sourceCalendar?: GraphCalendar | null
+  /**
+   * The graph copied: "Compare with the original" compares the copy with it,
+   * whichever graph is open then. Absent for a copy recorded before it was kept.
+   */
+  sourceGraphId?: string
 }
 
 export interface GraphCopyState {
