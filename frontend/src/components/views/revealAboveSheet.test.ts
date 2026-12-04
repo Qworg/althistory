@@ -237,6 +237,172 @@ describe('useRevealSelectionAboveSheet', () => {
     expect(scrollBy.mock.calls.length).toBeLessThanOrEqual(2)
   })
 
+  /**
+   * The page is `height` px tall in a viewport whose client area is `view` px
+   * tall, and its scroll is at `y` (jsdom lays nothing out). Set before the
+   * reveal scrolls, so it knows how far the page could scroll then.
+   */
+  const restores: Array<() => void> = []
+  function pageAt(y: number, height = 3000, view = 700) {
+    const own = Object.getOwnPropertyDescriptor(window, 'scrollY')
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
+    Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: height })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: view })
+    restores.push(() => {
+      if (own) Object.defineProperty(window, 'scrollY', own)
+      else delete (window as { scrollY?: number }).scrollY
+      delete (document.documentElement as { scrollHeight?: number }).scrollHeight
+      delete (document.documentElement as { clientHeight?: number }).clientHeight
+    })
+  }
+  afterEach(() => {
+    while (restores.length > 0) restores.pop()!()
+  })
+
+  it('checks once more when its own scroll comes to rest, though the target is the one in flight', async () => {
+    // A smooth scroll re-aimed on the way stopped short: at rest the mark still
+    // needs the same scroll it was given, which the in-flight guard would skip.
+    pageAt(0)
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    expect(revealSelectedMark('e1')).toBe(false) // the guard: same target, still in flight
+    // It was headed for 142 and stopped a pixel and a half short.
+    pageAt(140.5)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(2)
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: 142, behavior: 'smooth' })
+  })
+
+  it('leaves a scroll the person made mid-flight with a key or the scrollbar where they took it', async () => {
+    pageAt(0)
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    let notify: () => void = () => {}
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          notify = cb
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    // Headed for 142, the page was sent home (Home): its one scrollend comes at 0.
+    pageAt(0)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+    // And it stays theirs: a later check (the sheet resizing) does not take it back.
+    notify()
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a scroll aimed past the end of the page, and stopped there, as its own', async () => {
+    // Headed for 142 on a page that scrolls only 100px: it rests at its end, not where the person took it.
+    pageAt(0, 800)
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    pageAt(100, 800)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts a scroll held to the end the page had when it started, though the page grew while it ran', async () => {
+    // The page scrolled 100px when the reveal set off for 142; the browser held
+    // the scroll to that end, and the page then grew (the sheet's content loaded).
+    pageAt(0, 800)
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    pageAt(100, 3000)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(2)
+  })
+
+  it('measures the end of the page by its client area, which a horizontal scrollbar takes from the window', async () => {
+    // 852px of page in a 768px window whose 16px horizontal scrollbar leaves a
+    // 752px client area: it scrolls 100px, not 84.
+    expect(window.innerHeight).toBe(768)
+    pageAt(0, 852, 752)
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    pageAt(100, 852, 752)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes a scroll that ends long after its own as not its own (its own could not move the page, so never ended)', async () => {
+    pageAt(0)
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    const later = Date.now() + 10_000
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    // Some scroll ends where the reveal was going, ten seconds on.
+    pageAt(142)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks again when the scroll it started in a scrolling element comes to rest there', async () => {
+    document.body.innerHTML = `
+      <header></header>
+      <div id="pane" style="overflow-y:auto"><svg data-timeline-canvas><g data-timeline-mark="event" data-event-id="e1"></g></svg></div>
+      <aside aria-label="Selection" style="position:fixed"></aside>`
+    const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON() {} }) as DOMRect
+    vi.spyOn(document.querySelector('header')!, 'getBoundingClientRect').mockReturnValue(rect(0, 100))
+    Object.defineProperty(document.querySelector('header')!, 'offsetHeight', { value: 100, configurable: true })
+    vi.spyOn(document.querySelector('aside')!, 'getBoundingClientRect').mockReturnValue(rect(500, 800))
+    vi.spyOn(document.querySelector('g')!, 'getBoundingClientRect').mockReturnValue(rect(600, 630))
+    const pane = document.getElementById('pane')!
+    Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 3000 })
+    Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 600 })
+    const paneScroll = vi.fn()
+    pane.scrollBy = paneScroll as unknown as typeof pane.scrollBy
+    const pageScroll = vi.fn()
+    window.scrollBy = pageScroll as unknown as typeof window.scrollBy
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(paneScroll).toHaveBeenCalledTimes(1))
+    expect(pageScroll).not.toHaveBeenCalled()
+    // The page's scrollend is not the pane's.
+    document.dispatchEvent(new Event('scrollend'))
+    expect(paneScroll).toHaveBeenCalledTimes(1)
+    // The pane's (it does not bubble) comes to rest near where it was sent: check again.
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, value: 141 })
+    pane.dispatchEvent(new Event('scrollend'))
+    expect(paneScroll).toHaveBeenCalledTimes(2)
+    expect(pageScroll).not.toHaveBeenCalled()
+  })
+
+  it('does not act on a scroll it did not start', async () => {
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    // An element's scroll (the sheet's own list) ending is not the page's.
+    document.querySelector('aside')!.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+    // The page's scroll ends with the mark in view: nothing more to do...
+    vi.spyOn(document.querySelector('g')!, 'getBoundingClientRect').mockReturnValue({ top: 300, bottom: 330, left: 0, right: 0, width: 0, height: 30, x: 0, y: 300, toJSON() {} } as DOMRect)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+    // ...and a scroll the person makes later, with the mark covered again, is theirs.
+    vi.spyOn(document.querySelector('g')!, 'getBoundingClientRect').mockReturnValue({ top: 600, bottom: 630, left: 0, right: 0, width: 0, height: 30, x: 0, y: 600, toJSON() {} } as DOMRect)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+  })
+
   it('clears the reserved room when the selection ends', () => {
     dock(600)
     document.documentElement.style.setProperty('--inspector-sheet-h', '300px')
