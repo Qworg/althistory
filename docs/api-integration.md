@@ -122,10 +122,11 @@ it creates a key (name, permissions, the graphs it may use, request limits and
 an expiry, which is sent as the UTC instant of the local time entered) and
 edits an active key's name, permissions, graphs and request limits through
 `PUT /api/keys/:id`, sending only the fields that changed. None of its
-permission presets includes `admin` ("Full Access" is everything else); admin
-is chosen under Custom. Before it saves a change that takes `admin` from the
+permission presets includes `admin` ("Full access, without admin" is
+everything else); admin is chosen under Custom. Before it saves a change that takes `admin` from the
 key the browser itself is using, or narrows the graphs that key may use, it
-says so and asks again.
+says so and asks again. The server's own key (`ADMIN_API_KEY`) is exempt from
+rate limits, and its form says so.
 
 **The last admin key is kept.** A key cannot revoke or delete itself (`400`).
 An update, revoke or delete that would leave no active, unexpired key with
