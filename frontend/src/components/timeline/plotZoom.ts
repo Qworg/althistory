@@ -7,6 +7,18 @@ import * as d3 from 'd3'
  */
 
 /**
+ * The nearest x to `x` (in the plot's pixels) that d3's zoom allows at `k`
+ * (its translate and viewport extents are both the plot, `innerWidth` wide):
+ * zoomed in, the viewport stays inside the extent; zoomed out, d3 centres the
+ * extent. A transform it does not allow is moved on the next gesture, which
+ * the user sees as a jump.
+ */
+export function allowedX(x: number, k: number, innerWidth: number): number {
+  if (k <= 1) return (innerWidth * (1 - k)) / 2
+  return Math.min(0, Math.max(innerWidth * (1 - k), x))
+}
+
+/**
  * d3-zoom measures the pointer in the SVG's pixels, so its transform is in
  * them too, while the plot (and anything a chart reckons in the plot's
  * pixels: a kept view, a pan to the selection) starts `marginLeft` further

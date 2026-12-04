@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback, useId, memo } from 'react'
 import * as d3 from 'd3'
 import { instantScale, rescaleInstantX, type InstantScale } from '@/utils/timeScale'
-import { plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
+import { allowedX, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { type ArcWithUIState, calculateArcHierarchy, processArcsWithUIState } from './arcHierarchyUtils'
@@ -245,18 +245,6 @@ function keptView(
     range = { start, end: addInstantMs(start, span) }
   }
   return { range, k, x }
-}
-
-/**
- * The nearest x to `x` (in the plot's pixels) that d3's zoom allows at `k`
- * (its translate and viewport extents are both the plot, `innerWidth` wide):
- * zoomed in, the viewport stays inside the extent; zoomed out, d3 centres the
- * extent. A transform it does not allow is moved on the next gesture, which
- * the user sees as a jump.
- */
-function allowedX(x: number, k: number, innerWidth: number): number {
-  if (k <= 1) return (innerWidth * (1 - k)) / 2
-  return Math.min(0, Math.max(innerWidth * (1 - k), x))
 }
 
 /**

@@ -102,6 +102,32 @@ describe('actor timeline wheel zoom about the pointer (#128)', () => {
     expect(zoomScale()).toBeCloseTo(1, 6)
   })
 
+  it('keeps the stretch in view across a resize, and the next wheel about the pointer', () => {
+    const chart = (width: number) => (
+      <ActorTimeline actor="U.S." layoutMode="chronological" events={events} arcs={[]} width={width} height={400} />
+    )
+    const { rerender } = render(chart(WIDTH))
+    for (let i = 0; i < 3; i++) wheel(markX('c')! - 60, -300)
+    const plotX = markX('c')! - LEFT
+    const inner = (width: number) => width - LEFT - DEFAULT_ACTOR_MARGIN.right
+
+    rerender(chart(1000))
+    // The same stretch, over the wider plot.
+    expect(markX('c')! - LEFT).toBeCloseTo((plotX * inner(1000)) / inner(WIDTH), 6)
+    // And d3 agrees: the first gesture after the resize does not jump.
+    const x = markX('c')!
+    for (const deltaY of [-100, 100, 100]) {
+      wheel(x, deltaY)
+      expect(Math.abs(markX('c')! - x), `after a wheel of ${deltaY}`).toBeLessThan(1)
+    }
+  })
+
+  it('zooms out no further than half the extent, as the timeline does', () => {
+    render(<ActorTimeline actor="U.S." layoutMode="chronological" events={events} arcs={[]} width={WIDTH} height={400} />)
+    for (let i = 0; i < 6; i++) wheel(markX('c')!, 500)
+    expect(zoomScale()).toBeCloseTo(0.5, 6)
+  })
+
   it("stops a pan at the extent's ends, which meet the plot's edges", () => {
     const onTimeRangeChange = vi.fn()
     render(

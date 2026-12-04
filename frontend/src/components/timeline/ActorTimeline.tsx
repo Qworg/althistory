@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
 import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks, type InstantScale } from '@/utils/timeScale'
-import { setZoomQuietly } from './plotZoom'
+import { allowedX, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { axisTicks, fitAxis, formatTimeAxisTickSet, getTimeAxisInterval } from '@/utils/d3Calculations'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
@@ -114,6 +114,9 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   const quietZoomRef = useRef(false)
   /** The extent laid over the plot's pixels in the SVG, that d3's transform rescales (see the zoom effect). */
   const zoomBaseScaleRef = useRef<InstantScale | null>(null)
+  /** The plot width and left margin d3's transform is in pixels of (see the resize effect). */
+  const transformWidthRef = useRef<number | null>(null)
+  const transformMarginRef = useRef(marginProp.left)
 
   // Calculate original time extent from events (memoized, doesn't change with zoom)
   const originalTimeExtent = useMemo(() => {
@@ -168,11 +171,45 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
       zoomLevel: 1
     }))
     zoomTransformRef.current = d3.zoomIdentity
+    // The identity is the same at any width and margin (see the resize effect).
+    transformWidthRef.current = innerWidth
+    transformMarginRef.current = margin.left
 
     // Reset the stored zoom transform on the SVG quietly, so the next
     // gesture starts from identity.
     if (svgRef.current) setZoomQuietly(svgRef.current, d3.zoomIdentity, quietZoomRef)
+    // The width and margin are read, not watched: a resize alone is the next effect's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalTimeExtent])
+
+  // A resize keeps the stretch in view (the visible range is state), and d3
+  // must agree: its transform is in pixels of the old width and margin, so it
+  // is moved to the new ones (its k, a ratio of spans, holds), or the first
+  // gesture after the resize would jump. Where the zoom's limits move it, the
+  // stretch shown follows. As the timeline's (Timeline.tsx).
+  useEffect(() => {
+    const before = transformWidthRef.current
+    const marginBefore = transformMarginRef.current
+    transformWidthRef.current = innerWidth
+    transformMarginRef.current = margin.left
+    const svgEl = svgRef.current
+    if (before === null || !(before > 0) || !(innerWidth > 0) || !svgEl) return
+    if (before === innerWidth && marginBefore === margin.left) return
+    const current = d3.zoomTransform(svgEl) as d3.ZoomTransform | undefined
+    if (!current || (current.x === 0 && current.k === 1)) return
+    const scaled = (plotXOf(current, marginBefore) * innerWidth) / before
+    const x = allowedX(scaled, current.k, innerWidth)
+    const next = zoomTransformAt(x, current.k, margin.left)
+    setZoomQuietly(svgEl, next, quietZoomRef)
+    zoomTransformRef.current = next
+    if (x !== scaled) {
+      const base = instantScale().domain([originalTimeExtent.start, originalTimeExtent.end]).range([0, innerWidth])
+      const [start, end] = rescaleInstantX(d3.zoomIdentity.translate(x, 0).scale(current.k), base).domain()
+      if (start && end) setState((prev) => ({ ...prev, visibleTimeRange: { start, end } }))
+    }
+    // Only a change of width or margin moves it; the extent's own changes are the effect above's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [innerWidth, margin.left])
 
   // Time scale over the visible (zoomed) range
   const timeScale = useMemo(
@@ -460,7 +497,8 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     zoomBaseScaleRef.current = baseTimeScale
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.1, 10])
+      // Out to half the extent, as the timeline: past that a view is mostly empty.
+      .scaleExtent([0.5, 10])
       .extent([[plotLeft, 0], [plotRight, height]])
       .translateExtent([[plotLeft, 0], [plotRight, height]])
       .on('zoom', (event) => {
