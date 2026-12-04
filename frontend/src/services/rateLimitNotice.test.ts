@@ -135,6 +135,16 @@ describe('noticeRateLimited', () => {
     expect(useGlobalStore.getState().errors[1]).toMatchObject({ message: 'plain', type: 'validation' })
   })
 
+  it('does not call a refused request a network error (review)', async () => {
+    const { APIError } = await import('./api')
+    const add = vi.fn()
+    reportApiError('Failed to save the API key', new APIError('This change would leave no lasting admin key', 409, 'LAST_ADMIN_KEY'), 'network', add)
+    reportApiError(null, new APIError('Bad field', 400), 'network', add)
+    reportApiError(null, new APIError('Network error - please check your connection', 0, 'NETWORK_ERROR'), 'network', add)
+    reportApiError(null, new APIError('Internal error', 500), 'network', add)
+    expect(add.mock.calls.map(([e]) => e.type)).toEqual(['request', 'validation', 'network', 'network'])
+  })
+
   it('never merges text into a notice: addError only adds', () => {
     noticeRateLimited(refused({}, { error: { retryAfter: 12 } }), { method: 'post', url: '/events' })
     const notice = useGlobalStore.getState().errors[0]!

@@ -3,9 +3,11 @@ import React from 'react'
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useApiKeyDashboard } from './useApiKeyDashboard'
+import { useGlobalStore } from '@/stores/globalStore'
 import type { ApiKey, ApiKeyStats, CreateApiKeyRequest, CreateApiKeyResponse } from '@/types'
 
-const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete } = vi.hoisted(() => ({
+const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete, mockUpdate } = vi.hoisted(() => ({
+  mockUpdate: vi.fn(),
   mockGetAll: vi.fn(),
   mockGetStats: vi.fn(),
   mockCreate: vi.fn(),
@@ -21,6 +23,7 @@ vi.mock('@/services/api', () => ({
       create: mockCreate,
       revoke: mockRevoke,
       delete: mockDelete,
+      update: mockUpdate,
     },
   },
 }))
@@ -141,8 +144,8 @@ describe('useApiKeyDashboard', () => {
     })
   })
 
-  it('returns null and logs when the create request fails', async () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('returns null and shows the failure when the create request fails (#100)', async () => {
+    useGlobalStore.getState().clearErrors()
     mockCreate.mockRejectedValue(new Error('nope'))
 
     const { result } = renderHook(() => useApiKeyDashboard(), { wrapper: createWrapper() })
@@ -153,8 +156,28 @@ describe('useApiKeyDashboard', () => {
     })
 
     expect(response).toBeNull()
-    expect(errorSpy).toHaveBeenCalledWith('Failed to create API key:', expect.any(Error))
-    errorSpy.mockRestore()
+    expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain('Failed to create API key: nope')
+  })
+
+  it('updates a key, and shows a failed update (#110)', async () => {
+    useGlobalStore.getState().clearErrors()
+    mockUpdate.mockResolvedValueOnce({ ...createdKey }).mockRejectedValueOnce(new Error('rateLimit.requestsPerMinute must be a positive integer'))
+    const { result } = renderHook(() => useApiKeyDashboard(), { wrapper: createWrapper() })
+
+    let saved: boolean | undefined
+    await act(async () => {
+      saved = await result.current.updateKey('key-1', { allowedGraphs: ['g1'] })
+    })
+    expect(saved).toBe(true)
+    expect(mockUpdate).toHaveBeenCalledWith('key-1', { allowedGraphs: ['g1'] })
+
+    await act(async () => {
+      saved = await result.current.updateKey('key-1', { rateLimit: { requestsPerMinute: 5 } })
+    })
+    expect(saved).toBe(false)
+    expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain(
+      'Failed to save the API key: rateLimit.requestsPerMinute must be a positive integer'
+    )
   })
 
   it('revokes a key', async () => {
@@ -177,8 +200,8 @@ describe('useApiKeyDashboard', () => {
     expect(mockDelete).toHaveBeenCalledWith('key-1')
   })
 
-  it('logs and swallows revoke and delete failures', async () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('shows, and swallows, revoke and delete failures (#100)', async () => {
+    useGlobalStore.getState().clearErrors()
     mockRevoke.mockRejectedValue(new Error('revoke failed'))
     mockDelete.mockRejectedValue(new Error('delete failed'))
 
@@ -191,8 +214,8 @@ describe('useApiKeyDashboard', () => {
       await expect(result.current.deleteKey('key-1')).resolves.toBeUndefined()
     })
 
-    expect(errorSpy).toHaveBeenCalledWith('Failed to revoke API key:', expect.any(Error))
-    expect(errorSpy).toHaveBeenCalledWith('Failed to delete API key:', expect.any(Error))
-    errorSpy.mockRestore()
+    const messages = useGlobalStore.getState().errors.map((e) => e.message)
+    expect(messages).toContain('Failed to revoke API key: revoke failed')
+    expect(messages).toContain('Failed to delete API key: delete failed')
   })
 })

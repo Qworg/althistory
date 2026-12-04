@@ -10,6 +10,7 @@ import { ModalBase } from '@/components/modals/ModalBase'
 import { CreateGraphRequest } from '@/types'
 import { WorldCalendarFields } from './WorldCalendarFields'
 import { useCalendarDraft } from './useCalendarDraft'
+import { reportApiError } from '@/services/rateLimitNotice'
 
 interface CreateGraphModalProps {
   /** Whether the modal is open */
@@ -75,6 +76,8 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   // Handle form submission
   const handleSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault()
+    // Enter pressed again while the first create is in flight sends nothing.
+    if (isCreating) return
     
     setTouched({ name: true })
     
@@ -93,9 +96,10 @@ export const CreateGraphModal = memo(function CreateGraphModal({
       })
       onClose()
     } catch (error) {
-      console.error('Failed to create graph:', error)
+      // The form stays open with what was typed; the reason is shown.
+      reportApiError('Failed to create graph', error)
     }
-  }, [name, description, validate, calendarDraft, onCreate, onClose])
+  }, [name, description, validate, calendarDraft, onCreate, onClose, isCreating])
 
   const handleCancel = useCallback(() => {
     onClose()
@@ -159,7 +163,10 @@ export const CreateGraphModal = memo(function CreateGraphModal({
               ${touched.name && errors.name ? 'border-red-300 bg-red-50' : 'border-line'}
             `}
             disabled={isCreating}
-            autoFocus
+            // Not autoFocus: that focuses before the dialog records its
+            // opener, which was then this field, and focus fell to <body>
+            // on close.
+            data-autofocus
           />
           {touched.name && errors.name && (
             <p className="mt-1 text-xs text-red-600">{errors.name}</p>
@@ -188,16 +195,16 @@ export const CreateGraphModal = memo(function CreateGraphModal({
         <WorldCalendarFields state={calendarDraft} idPrefix="create-graph" disabled={isCreating} />
 
         {/* Info Box */}
-        <div className="bg-blue-50 border border-blue-100 rounded-lg p-3">
+        <div className="bg-baseline/10 border border-baseline/30 rounded-lg p-3">
           <div className="flex gap-2">
-            <svg className="w-5 h-5 text-blue-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-5 h-5 text-baseline flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
                 d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" 
               />
             </svg>
-            <div className="text-sm text-blue-700">
+            <div className="text-sm text-ink">
               <p className="font-medium">Creating a new graph</p>
-              <p className="text-baseline mt-1">
+              <p className="text-ink-secondary mt-1">
                 This will create an empty graph. You can add events, arcs, and relationships after creation.
               </p>
             </div>

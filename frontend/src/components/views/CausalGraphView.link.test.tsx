@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
+import userEvent from '@testing-library/user-event'
 import { CausalGraphView } from '@/components/views/CausalGraphView'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateCausalLink } from '@/hooks/useAPI'
 import { apiClient } from '@/services/api'
@@ -20,10 +21,16 @@ vi.mock('@/hooks/useAPI', () => ({
 }))
 vi.mock('@/services/api')
 vi.mock('@/components/causal-graph', () => ({
-  CausalGraphComponent: ({ causalRelationships, onRelationshipContextMenu }: CausalGraphComponentProps) => (
+  CausalGraphComponent: ({ events, causalRelationships, onRelationshipContextMenu, onEdgeClick, onNodeClick }: CausalGraphComponentProps) => (
     <div>
       {causalRelationships?.map((r) => (
         <button key={r.id} data-testid={`ctx-${r.id}`} onClick={() => onRelationshipContextMenu?.(r, { x: 1, y: 1 })}>menu</button>
+      ))}
+      {causalRelationships?.map((r) => (
+        <button key={`pick-${r.id}`} data-testid={`pick-${r.id}`} onClick={() => onEdgeClick?.(r)}>pick</button>
+      ))}
+      {events?.map((e) => (
+        <button key={`node-${e.id}`} data-testid={`node-${e.id}`} onClick={() => onNodeClick?.(e)}>node</button>
       ))}
     </div>
   ),
@@ -73,6 +80,7 @@ describe('Causal graph view acts on the link the user picked', () => {
     fireEvent.click(screen.getByTestId('ctx-link_new'))
     fireEvent.click(screen.getByText('Edit'))
     fireEvent.click(await screen.findByText('Delete Relationship'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete link' }))
     await waitFor(() => expect(apiClient.causal.deleteLink).toHaveBeenCalledTimes(1))
     expect(apiClient.causal.deleteLink).toHaveBeenCalledWith('e1', 'e2', 'link_new')
     await waitFor(() => expect(screen.queryByText('Delete Relationship')).not.toBeInTheDocument())
@@ -105,5 +113,121 @@ describe('Causal graph view acts on the link the user picked', () => {
     } finally {
       events[1] = { ...events[1]!, actor: 'A', target: 'B' }
     }
+  })
+
+  // The graph's links take no focus; their actions are reachable without
+  // the pointer from the inspector and the selected-link bar (#102).
+  it("lists the selected event's links in the inspector, each with Edit and Delete by its id", async () => {
+    renderView()
+    fireEvent.click(screen.getByTestId('node-e2'))
+    const inspector = screen.getByTestId('causal-inspector')
+    const edits = within(inspector).getAllByRole('button', { name: /^Edit the link from “One”/ })
+    expect(edits).toHaveLength(2)
+    fireEvent.click(edits[1]!)
+    fireEvent.click(await screen.findByText('Save Changes'))
+    await waitFor(() => expect(apiClient.causal.updateLink).toHaveBeenCalledWith('e1', 'e2', expect.anything(), 'link_new'))
+
+    fireEvent.click(within(screen.getByTestId('causal-inspector')).getAllByRole('button', { name: /^Delete the link from “One”/ })[1]!)
+    const confirm = await screen.findByRole('dialog', { name: 'Delete link' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' }))
+  })
+
+  it('edits and deletes the selected link from the selected-link bar', async () => {
+    renderView()
+    fireEvent.click(screen.getByTestId('pick-link_new'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the selected link' }))
+    expect(await screen.findByText('Save Changes')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('NEW')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Cancel'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the selected link' }))
+    const confirm = await screen.findByRole('dialog', { name: 'Delete link' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' }))
+  })
+
+  it('the selected-link bar reads the link as it is now, so a second edit starts from the first (review)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
+    const { rerender } = render(tree())
+    fireEvent.click(screen.getByTestId('pick-link_new'))
+    expect(screen.getByText('0.90')).toBeInTheDocument()
+
+    // The first edit saved weight 0.4; the query now holds it.
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[0]!, { ...rels[1]!, weight: 0.4 }], isLoading: false, error: null } as never)
+    rerender(tree())
+    expect(screen.getByText('0.40')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the selected link' }))
+    await screen.findByText('Save Changes')
+    expect(screen.getByLabelText(/Weight/)).toHaveValue('0.4')
+    fireEvent.click(screen.getByText('Cancel'))
+
+    // Deleted elsewhere: the bar goes.
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[0]!], isLoading: false, error: null } as never)
+    rerender(tree())
+    expect(screen.queryByRole('button', { name: 'Edit the selected link' })).not.toBeInTheDocument()
+  })
+
+  it("the inspector's link list says what the hover readout says: confidence, evidence, cross-graph", () => {
+    vi.mocked(useCausalRelationships).mockReturnValue({
+      data: [rels[0]!, { ...rels[1]!, effectGraphId: 'graph-elsewhere-123' }],
+      isLoading: false,
+      error: null,
+    } as never)
+    renderView()
+    fireEvent.click(screen.getByTestId('node-e1'))
+    const inspector = screen.getByTestId('causal-inspector')
+    expect(within(inspector).getAllByText('0.90').length).toBeGreaterThan(1)
+    expect(within(inspector).getByText('OLD')).toBeInTheDocument()
+    expect(within(inspector).getByText('Cross-graph (graph-el)')).toBeInTheDocument()
+  })
+
+  it('moves focus to the link now in its place when one is deleted from the inspector (review)', async () => {
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
+    const { rerender } = render(tree())
+    await user.click(screen.getByTestId('node-e1'))
+    const inspector = screen.getByTestId('causal-inspector')
+    await user.click(within(inspector).getAllByRole('button', { name: /^Delete the link to/ })[0]!)
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_old' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument())
+
+    // The refetch drops it.
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[1]!], isLoading: false, error: null } as never)
+    rerender(tree())
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Edit the link to/ }))
+    )
+
+    // And the last one: to the heading.
+    await user.click(screen.getByRole('button', { name: /^Delete the link to/ }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument())
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [], isLoading: false, error: null } as never)
+    rerender(tree())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Selected event' })))
+  })
+
+  it('forgets a delete that was cancelled, so focus does not move on its own later (review)', async () => {
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
+    const { rerender } = render(tree())
+    await user.click(screen.getByTestId('node-e1'))
+    const inspector = screen.getByTestId('causal-inspector')
+    await user.click(within(inspector).getAllByRole('button', { name: /^Delete the link to/ })[0]!)
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument())
+    expect(deleteMutate).not.toHaveBeenCalled()
+
+    // Focus leaves the list; later the link goes some other way.
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[1]!], isLoading: false, error: null } as never)
+    rerender(tree())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.activeElement).toBe(document.body)
   })
 })

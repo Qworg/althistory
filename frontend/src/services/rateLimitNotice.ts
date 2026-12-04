@@ -106,10 +106,23 @@ export function isRefusal(error: unknown): boolean {
 }
 
 /**
+ * The kind of notice an API failure is. A response the server refused as it
+ * stands (a 4xx) is not a network error, whatever the caller expected: a
+ * malformed request (400, 422) is a validation error, any other 4xx (401,
+ * 403, 404, 409...) a refused request. Anything else keeps `fallback`.
+ */
+export function apiErrorType(error: unknown, fallback: ErrorState['type']): ErrorState['type'] {
+  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined
+  if (typeof status !== 'number' || status < 400 || status >= 500) return fallback
+  return status === 400 || status === 422 ? 'validation' : 'request'
+}
+
+/**
  * Report an API failure from a caller that has its own context ("Failed to save
  * event"). A refusal for load (429) is already on screen as the retry notice,
  * which says what was refused and counts the wait down, so the caller adds
- * nothing; anything else is shown as `context: message`.
+ * nothing; anything else is shown as `context: message`, under the heading
+ * its status calls for ({@link apiErrorType}; `type` when it has none).
  */
 export function reportApiError(
   context: string | null,
@@ -120,7 +133,7 @@ export function reportApiError(
 ): void {
   if (isRefusal(error)) return
   const detail = error instanceof Error && error.message ? error.message : 'Unknown error'
-  add({ type, message: context ? `${context}: ${detail}` : detail })
+  add({ type: apiErrorType(error, type), message: context ? `${context}: ${detail}` : detail })
 }
 
 /** A notice goes away a little after the wait has passed. */

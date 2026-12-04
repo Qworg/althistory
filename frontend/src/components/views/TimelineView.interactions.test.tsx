@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/components/timeline/Timeline', () => ({
   Timeline: (props: TimelineProps) => {
     mocks.timelineProps.current = props
-    return <div data-testid="timeline" />
+    return <div data-testid="timeline" data-timeline-canvas="" tabIndex={-1} />
   },
 }))
 
@@ -298,6 +298,21 @@ describe('TimelineView direct-manipulation handlers', () => {
 
     await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(1))
     expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { description: 'William takes the crown' } })
+  })
+
+  it('puts focus on the timeline after an arc is deleted, not on the page body (review)', async () => {
+    const user = userEvent.setup()
+    mocks.deleteArc.mockResolvedValue(undefined)
+    renderView()
+    act(() => currentTimelineProps().onArcSelect?.(normanArc))
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    await user.click(within(inspector).getByRole('button', { name: 'Edit' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Arc Details' })).getByRole('button', { name: 'Delete Arc' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete arc' })).getByRole('button', { name: 'Delete arc' }))
+
+    await waitFor(() => expect(mocks.deleteArc).toHaveBeenCalledWith('a1'))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Arc Details' })).not.toBeInTheDocument())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('timeline')))
   })
 
   // #96: the panel judged containment by `metadata.arcId` and skipped the

@@ -863,6 +863,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             timestamp: eventData.timestamp || new Date().toISOString(),
             ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
           }
+          // An offline create that had to drop its cause link says so itself.
           await createEventWithCause(createData, extras)
         }}
       />
