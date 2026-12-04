@@ -10,7 +10,7 @@ import type { Event, Arc } from '@/types'
 // captured so its filter can be asserted.
 const d3Control = vi.hoisted(() => ({
   filter: null as
-    | ((event: { target: EventTarget | null; type: string; ctrlKey?: boolean; button?: number }) => boolean)
+    | ((event: { target: EventTarget | null; type: string; ctrlKey?: boolean; shiftKey?: boolean; button?: number }) => boolean)
     | null,
   selectionOn: [] as unknown[][],
   zoomConstructed: false
@@ -226,6 +226,64 @@ describe('Timeline drag preview', () => {
     fireEvent.mouseUp(window, { clientX: 500 })
   })
 })
+
+describe('Timeline: Shift+drag on empty space creates an arc', () => {
+  const canvas = () => screen.getByRole('application', { name: /timeline with/i })
+
+  it('draws the span while dragging and hands it to onArcCreate on release, earliest first', () => {
+    const onArcCreate = vi.fn()
+    render(<Timeline events={events} arcs={[]} onArcCreate={onArcCreate} width={800} height={400} />)
+
+    // Dragged right to left: the span is still start before end.
+    fireEvent.mouseDown(canvas(), { button: 0, shiftKey: true, clientX: 420 })
+    moveTo(200)
+    expect(screen.getByTestId('timeline-range-preview')).toBeInTheDocument()
+    expect(screen.getByTestId('timeline-range-readout')).toHaveTextContent(/New arc:/)
+    fireEvent.mouseUp(window, { clientX: 200 })
+
+    expect(screen.queryByTestId('timeline-range-preview')).not.toBeInTheDocument()
+    expect(onArcCreate).toHaveBeenCalledTimes(1)
+    const range = onArcCreate.mock.calls[0]![0] as { start: Date; end: Date }
+    expect(range.start.toISOString()).toBe(expectedDateAtClientX(200).toISOString())
+    expect(range.end.toISOString()).toBe(expectedDateAtClientX(420).toISOString())
+  })
+
+  it('does nothing without Shift, on a mark, for a click, or once Escape cancels', () => {
+    const onArcCreate = vi.fn()
+    render(<Timeline events={events} arcs={[]} onArcCreate={onArcCreate} width={800} height={400} />)
+
+    fireEvent.mouseDown(canvas(), { button: 0, clientX: 300 })
+    moveTo(500)
+    fireEvent.mouseUp(window, { clientX: 500 })
+
+    fireEvent.mouseDown(document.querySelector('[data-event-id="e1"]')!, { button: 0, shiftKey: true, clientX: 56 })
+    fireEvent.mouseUp(window, { clientX: 56 })
+
+    fireEvent.mouseDown(canvas(), { button: 0, shiftKey: true, clientX: 300 })
+    fireEvent.mouseUp(window, { clientX: 300 })
+
+    fireEvent.mouseDown(canvas(), { button: 0, shiftKey: true, clientX: 300 })
+    moveTo(500)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('timeline-range-preview')).not.toBeInTheDocument()
+    fireEvent.mouseUp(window, { clientX: 500 })
+
+    expect(onArcCreate).not.toHaveBeenCalled()
+  })
+
+  it('keeps Shift+mousedown from starting a pan only when arcs can be created', () => {
+    const shiftDown = { target: canvasTarget(), type: 'mousedown', shiftKey: true, button: 0 }
+    const { unmount } = render(<Timeline events={events} arcs={[]} onArcCreate={vi.fn()} width={800} height={400} />)
+    expect(d3Control.filter?.(shiftDown)).toBe(false)
+    unmount()
+    render(<Timeline events={events} arcs={[]} width={800} height={400} />)
+    expect(d3Control.filter?.(shiftDown)).toBe(true)
+  })
+})
+
+function canvasTarget(): EventTarget {
+  return document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+}
 
 describe('Timeline event labels', () => {
   it('labels unselected events that have room', () => {

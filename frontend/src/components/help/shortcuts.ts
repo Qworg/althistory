@@ -213,6 +213,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     combos: [['Escape']],
     description: 'Cancel a drag or resize in progress',
   },
+  {
+    id: 'timeline-drag-arc',
+    scope: 'timeline',
+    combos: [['Shift', 'Drag']],
+    description: 'Drag across empty space on the timeline to create an arc over that span',
+    note: 'With a mouse; Esc cancels',
+  },
 
   // ── Timeline canvas ───────────────────────────────────────────────────
   {
@@ -442,6 +449,7 @@ const KEY_DISPLAY: Record<string, { label: string; spoken: string }> = {
   PageUp: { label: 'PgUp', spoken: 'Page up' },
   PageDown: { label: 'PgDn', spoken: 'Page down' },
   ContextMenu: { label: 'Menu', spoken: 'Context menu key' },
+  Drag: { label: 'drag', spoken: 'drag' },
   '[': { label: '[', spoken: 'Left bracket' },
   ']': { label: ']', spoken: 'Right bracket' },
   Cmd: { label: '⌘', spoken: 'Command' },

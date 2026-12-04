@@ -257,6 +257,7 @@ const Timeline = memo(function Timeline({
   onEventDrag,
   onArcExpand,
   onArcCollapse,
+  onArcCreate,
   onArcResize,
   getEventDragViolation,
   getArcResizeViolation,
@@ -292,6 +293,8 @@ const Timeline = memo(function Timeline({
   const [hovered, setHovered] = useState<HoveredElement | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null)
+  // A span being dragged out with Shift on empty plot space: a new arc's dates.
+  const [rangePreview, setRangePreview] = useState<{ x1: number; x2: number; start: Date; end: Date } | null>(null)
 
   // Arc hierarchy and levels.
   //
@@ -495,6 +498,8 @@ const Timeline = memo(function Timeline({
   onEventDragRef.current = onEventDrag
   const onArcResizeRef = useRef(onArcResize)
   onArcResizeRef.current = onArcResize
+  const onArcCreateRef = useRef(onArcCreate)
+  onArcCreateRef.current = onArcCreate
   const getEventDragViolationRef = useRef(getEventDragViolation)
   getEventDragViolationRef.current = getEventDragViolation
   const getArcResizeViolationRef = useRef(getArcResizeViolation)
@@ -1035,6 +1040,81 @@ const Timeline = memo(function Timeline({
     dragCleanupRef.current = cleanup
   }, [clientXToDate, draggedTime])
 
+  // Shift+drag across empty plot space draws the span of a new arc; on
+  // release the parent opens the arc form with both dates filled in. Escape,
+  // a lost button or leaving the window abandons it, as a drag does.
+  const beginRangeSelect = useCallback((startClientX: number) => {
+    const startDate = clientXToDate(startClientX)
+    if (!startDate) return
+    let moved = false
+    let lastClientX = startClientX
+    let frame: number | null = null
+    let cleanup = () => {}
+
+    const spanTo = (clientX: number) => {
+      const scale = xScaleRef.current
+      const other = clientXToDate(clientX)
+      if (!other) return null
+      const [start, end] = compareInstants(other, startDate) < 0 ? [other, startDate] : [startDate, other]
+      return { x1: scale(start), x2: scale(end), start, end }
+    }
+    const flush = () => {
+      frame = null
+      setRangePreview(spanTo(lastClientX))
+    }
+    const handleMouseMove = (native: MouseEvent) => {
+      if ((native.buttons & 1) === 0) {
+        cleanup()
+        return
+      }
+      if (!moved && Math.abs(native.clientX - startClientX) < DRAG_THRESHOLD_PX) return
+      moved = true
+      lastClientX = native.clientX
+      if (typeof window.requestAnimationFrame !== 'function') flush()
+      else if (frame === null) frame = window.requestAnimationFrame(flush)
+    }
+    const handleMouseUp = (native: MouseEvent) => {
+      const wasMoved = moved
+      cleanup()
+      if (!wasMoved) return
+      const span = spanTo(native.clientX)
+      if (span && compareInstants(span.start, span.end) < 0) onArcCreateRef.current?.({ start: span.start, end: span.end })
+    }
+    const handleKeyDown = (native: KeyboardEvent) => {
+      if (native.key !== 'Escape') return
+      native.preventDefault()
+      native.stopPropagation()
+      cleanup()
+    }
+    const handleBlur = () => cleanup()
+    cleanup = () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+      window.removeEventListener('keydown', handleKeyDown, true)
+      window.removeEventListener('blur', handleBlur)
+      if (frame !== null && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
+      frame = null
+      dragCleanupRef.current = null
+      setRangePreview(null)
+    }
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+    window.addEventListener('keydown', handleKeyDown, true)
+    window.addEventListener('blur', handleBlur)
+    dragCleanupRef.current = cleanup
+  }, [clientXToDate])
+
+  const handleSvgMouseDown = useCallback((native: React.MouseEvent<SVGSVGElement>) => {
+    if (!native.shiftKey || native.button !== 0 || !onArcCreateRef.current) return
+    const target = native.target
+    if (target instanceof Element && target.closest('[data-timeline-mark]')) return
+    // Only on the plot: not in the margins or on the axis below it.
+    const innerX = clientXToInnerX(native.clientX)
+    if (innerX === null || innerX < 0 || innerX > innerWidthRef.current) return
+    native.preventDefault()
+    beginRangeSelect(native.clientX)
+  }, [beginRangeSelect, clientXToInnerX])
+
   const handleEventDragStart = useCallback((event: Event, native: React.MouseEvent) => {
     if (native.button !== 0) return
     beginDrag({ type: 'event', event }, native.clientX, native.currentTarget)
@@ -1143,6 +1223,9 @@ const Timeline = memo(function Timeline({
       const onMark =
         event.target instanceof Element && event.target.closest('[data-timeline-mark]') !== null
       if (onMark && event.type !== 'wheel') return false
+      // Shift+drag on the plot draws a new arc's span (see beginRangeSelect),
+      // when the parent takes one; it does not pan.
+      if (event.type === 'mousedown' && event.shiftKey && onArcCreateRef.current) return false
       return (!event.ctrlKey || event.type === 'wheel') && !event.button
     })
 
@@ -1527,6 +1610,7 @@ const Timeline = memo(function Timeline({
         onFocus={handleFocusCapture}
         onBlur={handleBlur}
         onDoubleClick={handleSvgDoubleClickGuarded}
+        onMouseDown={handleSvgMouseDown}
         // Chrome colours are theme tokens so the canvas follows html.dark. No
         // inline outline: the global :focus-visible ring (index.css) marks
         // keyboard focus on the canvas itself.
@@ -1962,6 +2046,22 @@ const Timeline = memo(function Timeline({
               />
             )}
 
+            {/* A new arc's span, while Shift+drag draws it */}
+            {rangePreview && (
+              <g className="timeline-range-preview" data-testid="timeline-range-preview" pointerEvents="none">
+                <rect
+                  x={rangePreview.x1}
+                  y={0}
+                  width={Math.max(0, rangePreview.x2 - rangePreview.x1)}
+                  height={axisY}
+                  style={{ fill: 'var(--accent-selected)', stroke: 'var(--accent-selected)' }}
+                  fillOpacity={0.12}
+                  strokeWidth={1}
+                  strokeDasharray="4 3"
+                />
+              </g>
+            )}
+
             {/* Drag preview ghost: where the mark would land on release */}
             {dragPreview && (
               <g
@@ -2060,6 +2160,22 @@ const Timeline = memo(function Timeline({
         </g>
       </svg>
 
+      {rangePreview && (
+        <div
+          data-testid="timeline-range-readout"
+          className="pointer-events-none absolute z-20 w-max max-w-md -translate-x-1/2 rounded-md border border-line bg-card px-2 py-1 text-xs text-ink shadow-sm"
+          style={{
+            left: Math.min(Math.max(margin.left + (rangePreview.x1 + rangePreview.x2) / 2, 80), width - 80),
+            top: margin.top,
+          }}
+        >
+          <div className="font-mono-code whitespace-nowrap">
+            New arc: {formatHistoricalTimestamp(rangePreview.start)} – {formatHistoricalEnd(rangePreview.end)}
+          </div>
+          <div className="mt-0.5 text-ink-muted">Release to name it · Esc to cancel</div>
+        </div>
+      )}
+
       {/* Hover/focus tooltip (Tier 1: React owns the DOM per ADR-001). An
           inverse surface in a fixed colour: the gray scale is inverted under
           html.dark, so bg-gray-900 would turn light there. */}
@@ -2099,7 +2215,7 @@ const Timeline = memo(function Timeline({
         )
       })()}
 
-      {hovered && !dragPreview && (
+      {hovered && !dragPreview && !rangePreview && (
         <div
           role="tooltip"
           // The same readout as the causal graph's: a card on the theme's

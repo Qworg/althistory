@@ -17,11 +17,12 @@ import {
   useUpdateEvent,
   useDeleteArc,
   useUpdateArc,
+  useCreateArc,
   useCausalRelationships,
 } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
 import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
-import { Event, Arc } from '@/types'
+import { Event, Arc, type CreateArcRequest, type TimeRange } from '@/types'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
@@ -167,6 +168,8 @@ export function TimelineView() {
   // descendants enter the rendered hierarchy), so this view keeps no mirror of
   // it -- a second copy here would be state nothing reads.
   const [createTimestamp, setCreateTimestamp] = useState<Date | null>(null)
+  // A span dragged out with Shift on the canvas: the arc form opens on it.
+  const [createArcRange, setCreateArcRange] = useState<TimeRange | null>(null)
 
   // On a branch, the baseline it was forked from is drawn behind it (the
   // Timeline's `ghost`), and the point of divergence is named under the title.
@@ -255,6 +258,7 @@ export function TimelineView() {
   const createEventWithCause = useCreateEventWithCause()
   const deleteArcMutation = useDeleteArc()
   const updateArcMutation = useUpdateArc()
+  const createArcMutation = useCreateArc()
 
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
@@ -415,6 +419,19 @@ export function TimelineView() {
   const handleEventCreate = useCallback((timestamp: Date) => {
     setCreateTimestamp(timestamp)
   }, [])
+
+  const handleArcCreateFromRange = useCallback((range: TimeRange) => {
+    setCreateArcRange(range)
+  }, [])
+
+  const handleCreateArcSave = useCallback(async (data: CreateArcRequest) => {
+    try {
+      await createArcMutation.mutateAsync(data)
+    } catch (error) {
+      reportApiError('Failed to create arc', error)
+      throw error
+    }
+  }, [createArcMutation])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
     try {
@@ -1002,6 +1019,7 @@ export function TimelineView() {
             onEventSelect={handleEventSelect}
             onArcSelect={handleArcSelect}
             onEventCreate={handleEventCreate}
+            onArcCreate={handleArcCreateFromRange}
             onEventDrag={handleEventDrag}
             onArcResize={handleArcResize}
             getEventDragViolation={previewEventDragViolation}
@@ -1434,6 +1452,19 @@ export function TimelineView() {
         isOpen={branchFromEvent !== null}
         onClose={() => setBranchFromEvent(null)}
       />
+
+      {/* Create Arc panel, opened on the span Shift+drag drew on the canvas */}
+      {createArcRange && (
+        <ArcDetailPanel
+          arc={null}
+          isOpen={true}
+          initialRange={createArcRange}
+          arcs={fetchedArcs}
+          onClose={() => setCreateArcRange(null)}
+          onSave={async () => {}}
+          onCreate={handleCreateArcSave}
+        />
+      )}
 
       {/* Create Event Modal (opened by double-clicking the timeline) */}
       {createTimestamp && (

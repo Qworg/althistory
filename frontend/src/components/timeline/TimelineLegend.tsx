@@ -183,7 +183,7 @@ export const TimelineLegend = memo(function TimelineLegend({
           </ul>
         )}
         <p className="hidden [@media(pointer:fine)]:block">
-          Double-click to add an event · Drag to retime (Esc cancels, {undoKey} undoes) · Right-click for actions
+          Double-click to add an event · Drag to retime (Esc cancels, {undoKey} undoes) · Shift+drag to make an arc · Right-click for actions
         </p>
       </div>
       {truncatedAt !== undefined && (

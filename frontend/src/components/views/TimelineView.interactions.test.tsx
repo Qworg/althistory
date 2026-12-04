@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   updateEvent: vi.fn(),
   updateArc: vi.fn(),
   createEvent: vi.fn(),
+  createArc: vi.fn(),
   deleteEvent: vi.fn(),
   deleteArc: vi.fn(),
 }))
@@ -47,6 +48,7 @@ vi.mock('@/hooks/useAPI', async (importOriginal) => {
     useUpdateEvent: () => ({ mutateAsync: mocks.updateEvent, isPending: false }),
     useUpdateArc: () => ({ mutateAsync: mocks.updateArc, isPending: false }),
     useCreateEvent: () => ({ mutateAsync: mocks.createEvent, isPending: false }),
+    useCreateArc: () => ({ mutateAsync: mocks.createArc, isPending: false }),
     useDeleteEvent: () => ({ mutateAsync: mocks.deleteEvent, isPending: false }),
     useDeleteArc: () => ({ mutateAsync: mocks.deleteArc, isPending: false }),
     // No server: the inspector's causal links come back empty, not refused.
@@ -479,6 +481,44 @@ describe('TimelineView direct-manipulation handlers', () => {
         expect.objectContaining({ timestamp: '2020-06-01T10:00:00.000Z' })
       )
     })
+  })
+
+  it('opens the arc form on a span dragged out with Shift, and creates the arc under the parent chosen', async () => {
+    const user = userEvent.setup()
+    mocks.createArc.mockResolvedValue({ outcome: 'sent' })
+    renderView()
+
+    await act(async () => {
+      currentTimelineProps().onArcCreate?.({
+        start: new Date('1066-10-01T00:00:00.000Z'),
+        end: new Date('1066-11-01T00:00:00.000Z'),
+      })
+    })
+
+    expect(screen.getByRole('heading', { name: /create arc/i })).toBeInTheDocument()
+    expect(screen.getByLabelText(/start time/i)).toHaveValue('1066-10-01T00:00')
+    expect(screen.getByLabelText(/end time/i)).toHaveValue('1066-11-01T00:00')
+    // Only the arc whose span holds the dragged span is offered.
+    const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
+    expect(Array.from(picker.options).map((o) => o.value)).toEqual(['', 'a1'])
+
+    await user.type(screen.getByLabelText(/^name/i), 'Hastings campaign')
+    await user.type(screen.getByLabelText(/^description/i), 'The march south')
+    await user.selectOptions(picker, 'a1')
+    await user.click(screen.getByRole('button', { name: 'Create Arc' }))
+
+    await waitFor(() =>
+      expect(mocks.createArc).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Hastings campaign',
+          start_time: '1066-10-01T00:00:00.000Z',
+          end_time: '1066-11-01T00:00:00.000Z',
+          parent_arc_id: 'a1',
+          level: 1,
+        })
+      )
+    )
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /create arc/i })).not.toBeInTheDocument())
   })
 
   it('surfaces a failed create request to the user', async () => {
