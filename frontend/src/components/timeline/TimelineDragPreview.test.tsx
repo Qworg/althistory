@@ -464,6 +464,69 @@ describe('Timeline: touch drags a mark after a hold, and pans or pinches otherwi
     expect(bounds.end.toISOString()).toBe(expectedDateAtClientX(500).toISOString())
   })
 
+  it('moves a pen\'s mark once: by its mouse events, with no hold of its own', () => {
+    const onEventDrag = vi.fn()
+    render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
+
+    // A pen sends pointer events and, at once, mouse events too.
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56, pointerType: 'pen' })
+    fireEvent.mouseDown(eventMark('e1'), { button: 0, clientX: 56 })
+    hold()
+    pointer(window, 'pointermove', { clientX: 420, pointerType: 'pen' })
+    moveTo(420)
+    pointer(window, 'pointerup', { clientX: 420, pointerType: 'pen' })
+    fireEvent.mouseUp(window, { clientX: 420 })
+
+    expect(onEventDrag).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the next click through after a held drag, and swallows only a stray one where a still hold lifted', () => {
+    const clicks = vi.fn()
+    document.body.addEventListener('click', clicks)
+    render(<Timeline events={events} arcs={[]} onEventDrag={vi.fn()} onEventContextMenu={vi.fn()} width={800} height={400} />)
+
+    // Held and dragged: the next tap anywhere is the user's.
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    hold()
+    fingerTo(420)
+    pointer(window, 'pointerup', { clientX: 420 })
+    fireEvent.click(document.body, { clientX: 700, clientY: 20 })
+    expect(clicks).toHaveBeenCalledTimes(1)
+
+    // Held and lifted still: the click the browser may send there is dropped,
+    // one elsewhere is not.
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    hold()
+    pointer(window, 'pointerup', { clientX: 56 })
+    fireEvent.click(document.body, { clientX: 700, clientY: 20 })
+    expect(clicks).toHaveBeenCalledTimes(2)
+    fireEvent.click(document.body, { clientX: 56, clientY: 100 })
+    expect(clicks).toHaveBeenCalledTimes(2)
+    document.body.removeEventListener('click', clicks)
+  })
+
+  it('hands the held finger back to the canvas where it is when a second finger comes down', () => {
+    render(<Timeline events={events} arcs={[]} onEventDrag={vi.fn()} width={800} height={400} />)
+    const canvas = screen.getByRole('application', { name: /timeline with/i })
+    const seen: Array<{ type: string; at: number | undefined }> = []
+    for (const type of ['touchend', 'touchstart']) {
+      canvas.addEventListener(type, (event) => {
+        const touches = (event as unknown as { changedTouches: Array<{ clientX: number }> }).changedTouches
+        seen.push({ type, at: touches?.[0]?.clientX })
+      })
+    }
+
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    hold()
+    const move = new window.Event('touchmove', { bubbles: true, cancelable: true })
+    Object.defineProperty(move, 'touches', { value: [{ identifier: 3, clientX: 300, clientY: 100 }] })
+    eventMark('e1').dispatchEvent(move)
+    expect(seen).toEqual([])
+
+    pointer(window, 'pointerdown', { clientX: 500, pointerId: 8, isPrimary: false })
+    expect(seen).toEqual([{ type: 'touchend', at: 300 }, { type: 'touchstart', at: 300 }])
+  })
+
   it('leaves a mouse to its own press-and-drag, without a hold', () => {
     render(<Timeline events={events} arcs={[]} onEventDrag={vi.fn()} width={800} height={400} />)
     pointer(eventMark('e1'), 'pointerdown', { clientX: 56, pointerType: 'mouse' })

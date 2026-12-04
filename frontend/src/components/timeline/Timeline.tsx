@@ -64,6 +64,7 @@ import {
   type NavMove,
 } from './timelineNavigation'
 import { addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
+import { restartTouch, type TouchPoint } from './touchRestart'
 
 /**
  * A branch's baseline, drawn as a ghosted lane under the active events.
@@ -186,7 +187,7 @@ const TOUCH_SPACING_PX = 44
 const DRAG_THRESHOLD_PX = 3
 
 /**
- * A finger (or pen) on a mark picks it up once it has been held this long
+ * A finger on a mark picks it up once it has been held this long
  * without moving; moving sooner pans the timeline, and a second finger
  * pinches. Shorter than a browser's own long press (about 500 ms), so the
  * hold arms before the browser would open its context menu.
@@ -198,11 +199,14 @@ const TOUCH_SLOP_PX = 10
 const TOUCH_CLICK_ECHO_MS = 500
 
 /**
- * Swallow the click a browser may still send once a held finger lifts: it
- * would select the mark under it, or close the menu the hold just opened.
+ * Swallow the click a browser may still send where a held finger lifted
+ * without moving: it would select the mark under it, or close the menu the
+ * hold just opened. A click anywhere else, or after TOUCH_CLICK_ECHO_MS, is
+ * the user's own and goes through.
  */
-function swallowNextClick() {
+function swallowClickAt(clientX: number, clientY: number) {
   const swallow = (event: MouseEvent) => {
+    if (Math.hypot(event.clientX - clientX, event.clientY - clientY) > TOUCH_SLOP_PX) return
     event.preventDefault()
     event.stopPropagation()
     done()
@@ -960,7 +964,7 @@ const Timeline = memo(function Timeline({
   // While dragging, a ghost preview shows where the mark would land (updated at
   // most once per animation frame), and Escape abandons the gesture unsaved.
   //
-  // `touch` is a finger or pen that a hold has already picked the mark up with
+  // `touch` is a finger that a hold has already picked the mark up with
   // (see beginTouchHold): the gesture follows that pointer's events instead of
   // the mouse's, keeps d3 from panning under it, ends without saving if a
   // second finger comes down, and, lifted without moving, opens the mark's
@@ -971,6 +975,9 @@ const Timeline = memo(function Timeline({
     source: Element | null,
     touch?: { pointerId: number; clientY: number }
   ) => {
+    // One gesture at a time: a pen sends both a pointerdown and a mousedown,
+    // and only one of them may move the mark.
+    dragCleanupRef.current?.()
     let moved = false
     let lastClientX = startClientX
     let frame: number | null = null
@@ -1062,14 +1069,15 @@ const Timeline = memo(function Timeline({
     const handlePointerUp = (native: PointerEvent) => {
       if (native.pointerId !== touch?.pointerId) return
       const wasMoved = moved
+      fingerDown = false
       cleanup()
-      swallowNextClick()
       if (wasMoved) {
         commit(native.clientX)
         return
       }
       // Held and lifted where it was: the mark's actions, as a right-click
       // (or a long press anywhere else) would open them.
+      swallowClickAt(native.clientX, native.clientY)
       source?.dispatchEvent(
         new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: startClientX, clientY: touch.clientY })
       )
@@ -1078,7 +1086,10 @@ const Timeline = memo(function Timeline({
     // The browser took the pointer over (a system gesture), or a second
     // finger came down to pinch: either way this is no longer a drag.
     const handlePointerCancel = (native: PointerEvent) => {
-      if (native.pointerId === touch?.pointerId) cleanup()
+      if (native.pointerId !== touch?.pointerId) return
+      // The browser has the finger now, and tells d3 so (touchcancel).
+      fingerDown = false
+      cleanup()
     }
     const handleOtherPointerDown = (native: PointerEvent) => {
       if (native.pointerId !== touch?.pointerId) cleanup()
@@ -1087,10 +1098,15 @@ const Timeline = memo(function Timeline({
     // d3-zoom took the touch when it began (so that a pan or pinch can start
     // on a mark). While the mark is held its moves are the drag's, not a pan:
     // stop them on the way down, before they reach the canvas. The browser's
-    // own long-press menu is held back too.
+    // own long-press menu is held back too. Where the finger is now is kept,
+    // to hand it back to d3 if the hold lets go with the finger still down.
+    let fingerDown = true
+    let heldTouch: TouchPoint | null = null
     const blockTouchMove = (native: TouchEvent) => {
       if (native.cancelable) native.preventDefault()
       native.stopPropagation()
+      const finger = native.touches?.[0]
+      if (finger) heldTouch = { identifier: finger.identifier, clientX: finger.clientX, clientY: finger.clientY }
     }
     const blockContextMenu = (native: MouseEvent) => {
       native.preventDefault()
@@ -1130,6 +1146,9 @@ const Timeline = memo(function Timeline({
       dragCleanupRef.current = null
       setDragPreview(null)
       restoreMark()
+      // Let go with the finger still down (a second finger, Escape): d3 takes
+      // it from where it is now, not from where the hold began.
+      if (touch && fingerDown && heldTouch && svgRef.current) restartTouch(svgRef.current, heldTouch)
     }
 
     if (touch) {
@@ -1148,13 +1167,14 @@ const Timeline = memo(function Timeline({
     dragCleanupRef.current = cleanup
   }, [clientXToDate, draggedTime])
 
-  // A finger or pen on a mark: held still for TOUCH_HOLD_MS it picks the mark
-  // up (beginDrag in touch mode); moved sooner, lifted sooner or joined by a
+  // A finger on a mark: held still for TOUCH_HOLD_MS it picks the mark up
+  // (beginDrag in touch mode); moved sooner, lifted sooner or joined by a
   // second finger, it lets go, and d3-zoom (which the zoom filter let take the
-  // touch) pans or pinches as from anywhere else on the canvas. A mouse never
-  // comes this way: it drags on mousedown, as before.
+  // touch) pans or pinches as from anywhere else on the canvas. A mouse or a
+  // pen never comes this way: it drags on mousedown, as before.
   const beginTouchHold = useCallback((drag: TimelineDrag, native: React.PointerEvent) => {
-    if (native.pointerType === 'mouse' || native.isPrimary === false) return
+    // A finger only: a pen, like a mouse, drags at once (its mousedown).
+    if (native.pointerType !== 'touch' || native.isPrimary === false) return
     const { pointerId, clientX: startX, clientY: startY } = native
     const source = native.currentTarget
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -1204,6 +1224,7 @@ const Timeline = memo(function Timeline({
   // release the parent opens the arc form with both dates filled in. Escape,
   // a lost button or leaving the window abandons it, as a drag does.
   const beginRangeSelect = useCallback((startClientX: number) => {
+    dragCleanupRef.current?.()
     const startDate = clientXToDate(startClientX)
     if (!startDate) return
     let moved = false

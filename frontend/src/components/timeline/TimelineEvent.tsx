@@ -83,7 +83,7 @@ export interface TimelineEventProps {
    * new timestamp via the shared d3 time scale.
    */
   onDragStart?: (event: Event, native: React.MouseEvent) => void
-  /** A finger or pen came down on the mark: Timeline picks it up if it is held. */
+  /** A finger came down on the mark: Timeline picks it up if it is held. */
   onTouchDragStart?: (event: Event, native: React.PointerEvent) => void
   /**
    * Called when the event mark is hovered or focused. `position` is the mark's
@@ -142,9 +142,9 @@ export const TimelineEvent = memo(function TimelineEvent({
     onDragStart?.(event, e)
   }, [onDragStart, event])
 
-  // A touch or pen drags after a hold (a mouse goes by mousedown, above).
+  // A finger drags after a hold (a mouse or a pen goes by mousedown, above).
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
-    if (e.pointerType !== 'mouse') onTouchDragStart?.(event, e)
+    if (e.pointerType === 'touch') onTouchDragStart?.(event, e)
   }, [onTouchDragStart, event])
 
   const handleHoverEnter = useCallback(() => {

@@ -33,7 +33,7 @@ export interface TimelineArcProps {
   onToggleExpand?: (arc: ArcWithUIState) => void
   /** Begins a horizontal resize gesture for one edge of the arc (pointer only; the keyboard resizes through Timeline). */
   onResizeStart?: (arc: ArcWithUIState, edge: ArcResizeEdge, native: React.MouseEvent) => void
-  /** A finger or pen came down on an edge handle: Timeline resizes if it is held. */
+  /** A finger came down on an edge handle: Timeline resizes if it is held. */
   onResizeTouchStart?: (arc: ArcWithUIState, edge: ArcResizeEdge, native: React.PointerEvent) => void
   /**
    * Called when the arc is hovered or focused. `position` is the arc's inner-SVG
@@ -134,13 +134,13 @@ export const TimelineArc = memo(function TimelineArc({
     onResizeStart?.(arc, 'end', e)
   }, [onResizeStart, arc])
 
-  // A touch or pen resizes after a hold (a mouse goes by mousedown, above).
+  // A finger resizes after a hold (a mouse or a pen goes by mousedown, above).
   const handleStartResizePointerDown = useCallback((e: React.PointerEvent) => {
-    if (e.pointerType !== 'mouse') onResizeTouchStart?.(arc, 'start', e)
+    if (e.pointerType === 'touch') onResizeTouchStart?.(arc, 'start', e)
   }, [onResizeTouchStart, arc])
 
   const handleEndResizePointerDown = useCallback((e: React.PointerEvent) => {
-    if (e.pointerType !== 'mouse') onResizeTouchStart?.(arc, 'end', e)
+    if (e.pointerType === 'touch') onResizeTouchStart?.(arc, 'end', e)
   }, [onResizeTouchStart, arc])
 
   // Anchored at the visible start of the bar, so an arc panned partly off the
