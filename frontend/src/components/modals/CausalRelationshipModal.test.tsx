@@ -451,10 +451,9 @@ describe('CausalRelationshipModal', () => {
   })
 
   it('should delete relationship when delete button is clicked and confirmed', async () => {
-    // Mock window.confirm
-    const originalConfirm = window.confirm
-    window.confirm = vi.fn(() => true)
-    
+    // Asked in the app's own dialog, not window.confirm.
+    const confirmSpy = vi.spyOn(window, 'confirm')
+
     render(
       <CausalRelationshipModal
         eventPool={mockEvents}
@@ -464,10 +463,14 @@ describe('CausalRelationshipModal', () => {
         onDelete={mockOnDelete}
       />
     )
-    
+
     const deleteButton = screen.getByText('Delete Relationship')
     await user.click(deleteButton)
-    
+    expect(apiClient.causal.deleteLink).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Delete link' }))
+    expect(confirmSpy).not.toHaveBeenCalled()
+    confirmSpy.mockRestore()
+
     await waitFor(() => {
       expect(apiClient.causal.deleteLink).toHaveBeenCalledWith('event1', 'event2', 'rel1')
     })
@@ -475,16 +478,9 @@ describe('CausalRelationshipModal', () => {
     expect(mockGlobalStore.deleteCausalRelationship).toHaveBeenCalledWith('rel1')
     expect(mockOnDelete).toHaveBeenCalledWith('rel1')
     expect(mockOnClose).toHaveBeenCalled()
-    
-    // Restore window.confirm
-    window.confirm = originalConfirm
   })
 
   it('should not delete relationship when delete is not confirmed', async () => {
-    // Mock window.confirm to return false
-    const originalConfirm = window.confirm
-    window.confirm = vi.fn(() => false)
-    
     render(
       <CausalRelationshipModal
         eventPool={mockEvents}
@@ -497,21 +493,19 @@ describe('CausalRelationshipModal', () => {
     
     const deleteButton = screen.getByText('Delete Relationship')
     await user.click(deleteButton)
-    
+    // Escape closes only the confirmation; the form stays.
+    await user.keyboard('{Escape}')
+
+    expect(screen.queryByRole('button', { name: 'Delete link' })).not.toBeInTheDocument()
+    expect(screen.getByText('Delete Relationship')).toBeInTheDocument()
     expect(apiClient.causal.deleteLink).not.toHaveBeenCalled()
     expect(mockGlobalStore.deleteCausalRelationship).not.toHaveBeenCalled()
     expect(mockOnDelete).not.toHaveBeenCalled()
-    
-    // Restore window.confirm
-    window.confirm = originalConfirm
+    expect(mockOnClose).not.toHaveBeenCalled()
   })
 
   it('should handle API errors during delete', async () => {
     vi.mocked(apiClient.causal.deleteLink).mockRejectedValue(new Error('Network error'))
-    
-    // Mock window.confirm
-    const originalConfirm = window.confirm
-    window.confirm = vi.fn(() => true)
     
     render(
       <CausalRelationshipModal
@@ -521,19 +515,17 @@ describe('CausalRelationshipModal', () => {
         onClose={mockOnClose}
       />
     )
-    
+
     const deleteButton = screen.getByText('Delete Relationship')
     await user.click(deleteButton)
-    
+    await user.click(screen.getByRole('button', { name: 'Delete link' }))
+
     await waitFor(() => {
       expect(mockGlobalStore.addError).toHaveBeenCalledWith({
         message: 'Failed to delete causal relationship',
         type: 'network'
       })
     })
-    
-    // Restore window.confirm
-    window.confirm = originalConfirm
   })
 
   it('should show loading state during save operation', async () => {

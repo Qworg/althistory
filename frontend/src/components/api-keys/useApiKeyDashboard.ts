@@ -20,8 +20,10 @@ import {
   useCreateApiKey as useCreateApiKeyMutation,
   useRevokeApiKey as useRevokeApiKeyMutation,
   useDeleteApiKey as useDeleteApiKeyMutation,
+  useUpdateApiKey as useUpdateApiKeyMutation,
 } from '@/hooks/useApiKeys'
-import type { ApiKey, ApiKeyStats, CreateApiKeyRequest, CreateApiKeyResponse } from '@/types'
+import { reportApiError } from '@/services/rateLimitNotice'
+import type { ApiKey, ApiKeyStats, CreateApiKeyRequest, CreateApiKeyResponse, UpdateApiKeyRequest } from '@/types'
 
 export interface UseApiKeyDashboardResult {
   /** The API keys known to the server. */
@@ -38,14 +40,22 @@ export interface UseApiKeyDashboardResult {
   readonly isRevoking: boolean
   /** Whether a delete request is in flight. */
   readonly isDeleting: boolean
+  /** Whether an update request is in flight. */
+  readonly isUpdating: boolean
   /**
    * Creates a key. Resolves with the created key -- whose secret is only
-   * returned once -- or null when the request failed.
+   * returned once -- or null when the request failed (the failure is shown
+   * in the notification center).
    */
   readonly createKey: (request: CreateApiKeyRequest) => Promise<CreateApiKeyResponse | null>
-  /** Revokes a key. Failures are logged, not thrown. */
+  /**
+   * Changes a key's name, permissions, graphs or rate limits. Resolves true
+   * once saved, false when the request failed (shown in the notification center).
+   */
+  readonly updateKey: (id: string, request: UpdateApiKeyRequest) => Promise<boolean>
+  /** Revokes a key. A failure is shown in the notification center, not thrown. */
   readonly revokeKey: (id: string) => Promise<void>
-  /** Deletes a key. Failures are logged, not thrown. */
+  /** Deletes a key. A failure is shown in the notification center, not thrown. */
   readonly deleteKey: (id: string) => Promise<void>
 }
 
@@ -59,6 +69,7 @@ export function useApiKeyDashboard(): UseApiKeyDashboardResult {
   const createMutation = useCreateApiKeyMutation()
   const revokeMutation = useRevokeApiKeyMutation()
   const deleteMutation = useDeleteApiKeyMutation()
+  const updateMutation = useUpdateApiKeyMutation()
 
   // The dependencies are the mutation's stable members, not the mutation
   // object: `useMutation` returns a new object on every render, so depending
@@ -67,21 +78,32 @@ export function useApiKeyDashboard(): UseApiKeyDashboardResult {
   const { mutateAsync: createAsync } = createMutation
   const { mutateAsync: revokeAsync } = revokeMutation
   const { mutateAsync: deleteAsync } = deleteMutation
+  const { mutateAsync: updateAsync } = updateMutation
 
   const createKey = useCallback(async (request: CreateApiKeyRequest): Promise<CreateApiKeyResponse | null> => {
     try {
       return await createAsync(request)
     } catch (err) {
-      console.error('Failed to create API key:', err)
+      reportApiError('Failed to create API key', err)
       return null
     }
   }, [createAsync])
+
+  const updateKey = useCallback(async (id: string, request: UpdateApiKeyRequest): Promise<boolean> => {
+    try {
+      await updateAsync({ id, data: request })
+      return true
+    } catch (err) {
+      reportApiError('Failed to save the API key', err)
+      return false
+    }
+  }, [updateAsync])
 
   const revokeKey = useCallback(async (id: string): Promise<void> => {
     try {
       await revokeAsync(id)
     } catch (err) {
-      console.error('Failed to revoke API key:', err)
+      reportApiError('Failed to revoke API key', err)
     }
   }, [revokeAsync])
 
@@ -89,7 +111,7 @@ export function useApiKeyDashboard(): UseApiKeyDashboardResult {
     try {
       await deleteAsync(id)
     } catch (err) {
-      console.error('Failed to delete API key:', err)
+      reportApiError('Failed to delete API key', err)
     }
   }, [deleteAsync])
 
@@ -101,7 +123,9 @@ export function useApiKeyDashboard(): UseApiKeyDashboardResult {
     isCreating: createMutation.isPending,
     isRevoking: revokeMutation.isPending,
     isDeleting: deleteMutation.isPending,
+    isUpdating: updateMutation.isPending,
     createKey,
+    updateKey,
     revokeKey,
     deleteKey,
   }

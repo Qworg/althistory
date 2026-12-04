@@ -1,55 +1,6 @@
-import React, { useEffect, useId, useCallback, useRef } from 'react'
-import { useStackedDialogKeys } from './useStackedDialogKeys'
+import React, { useId, useCallback } from 'react'
+import { useDialog } from './useDialog'
 import { Portal } from '@/components/ui/Portal'
-
-const FOCUSABLE_SELECTOR =
-  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-
-/**
- * Moves focus into the dialog when it opens and back to the opener when it
- * closes. Keeping focus inside (Tab wrapping) is useStackedDialogKeys' job.
- */
-function useFocusTrap(isOpen: boolean) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
-
-  useEffect(() => {
-    if (!isOpen) return
-
-    // Store the previously focused element
-    previouslyFocusedRef.current = document.activeElement as HTMLElement
-
-    // Focus where the dialog's work starts: an element marked
-    // [data-autofocus], else the first control that is not the header's close
-    // button (landing on × made "close" the first thing a keyboard user could
-    // do), else the close button, else the container.
-    const container = containerRef.current
-    if (container) {
-      const focusable = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-      const target =
-        container.querySelector<HTMLElement>('[data-autofocus]') ??
-        focusable.find((element) => !element.hasAttribute('data-modal-close')) ??
-        focusable[0]
-      if (target) {
-        target.focus()
-      } else {
-        container.focus()
-      }
-    }
-
-    // Restore focus when closing
-    return () => {
-      if (previouslyFocusedRef.current && typeof previouslyFocusedRef.current.focus === 'function') {
-        previouslyFocusedRef.current.focus()
-      }
-    }
-  }, [isOpen])
-
-  // Tab wrapping (and Escape) is handled by useStackedDialogKeys, which acts
-  // only for the topmost dialog, so stacked dialogs do not fight over focus.
-
-  return containerRef
-}
 
 /**
  * Desktop widths. Below `lg` every size is a full-screen sheet, so the caps
@@ -90,6 +41,12 @@ export interface ModalBaseProps {
   showCloseButton?: boolean
   /** Accessible name of the header's close button */
   closeLabel?: string
+  /**
+   * A write is in flight that closing would abandon: Escape is swallowed,
+   * the backdrop ignored and the header's × disabled, all three -- a guard
+   * on Escape alone left × as a way round it.
+   */
+  busy?: boolean
 }
 
 /**
@@ -111,33 +68,20 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
   className = '',
   footer,
   showCloseButton = true,
-  closeLabel = 'Close modal'
+  closeLabel = 'Close modal',
+  busy = false
 }) => {
   const titleId = useId()
-  const focusTrapRef = useFocusTrap(isOpen)
-
-  // Escape closes only the topmost dialog, and Tab stays inside it. With
-  // closeOnEscape false, Escape is swallowed while this dialog is on top
-  // rather than falling through to whatever is underneath.
-  useStackedDialogKeys(focusTrapRef, isOpen, onClose, closeOnEscape)
-
-  // Prevent body scroll when modal is open
-  useEffect(() => {
-    if (isOpen) {
-      const originalOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-      return () => {
-        document.body.style.overflow = originalOverflow
-      }
-    }
-  }, [isOpen])
+  // Focus in and back out, Tab kept inside, Escape closing only the topmost
+  // dialog (swallowed while closeOnEscape is false), and the page held still.
+  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy })
 
   // Handle backdrop click
   const handleBackdropClick = useCallback((e: React.MouseEvent) => {
-    if (e.target === e.currentTarget && closeOnBackdrop) {
+    if (e.target === e.currentTarget && closeOnBackdrop && !busy) {
       onClose()
     }
-  }, [closeOnBackdrop, onClose])
+  }, [closeOnBackdrop, busy, onClose])
 
   if (!isOpen) return null
 
@@ -171,9 +115,10 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
               <button
                 type="button"
                 onClick={onClose}
+                disabled={busy}
                 aria-label={closeLabel}
                 data-modal-close
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center lg:h-auto lg:w-auto lg:p-2 hover:bg-subtle rounded-md transition-colors text-ink-muted hover:text-ink"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center lg:h-auto lg:w-auto lg:p-2 hover:bg-subtle rounded-md transition-colors text-ink-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -236,12 +181,8 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
   footer
 }) => {
   const titleId = useId()
-  const focusTrapRef = useFocusTrap(isOpen)
-
-  // Escape closes only the topmost dialog, and Tab stays inside it. With
-  // closeOnEscape false, Escape is swallowed while this dialog is on top
-  // rather than falling through to whatever is underneath.
-  useStackedDialogKeys(focusTrapRef, isOpen, onClose, closeOnEscape)
+  // A side panel leaves the page scrollable; otherwise as ModalBase.
+  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape, lockScroll: false })
 
   if (!isOpen) return null
 
@@ -267,6 +208,7 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close panel"
+              data-modal-close
               className="inline-flex h-11 w-11 shrink-0 items-center justify-center lg:h-auto lg:w-auto lg:p-2 hover:bg-subtle rounded-md transition-colors text-ink-muted hover:text-ink"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

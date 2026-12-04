@@ -178,4 +178,18 @@ describe('PanelBase layout', () => {
 
     expect(screen.getByRole('dialog', { name: 'Side' })).toHaveClass('max-w-full')
   })
+
+  it('while busy, Escape, the backdrop and the header × all stand down (#100)', () => {
+    const onClose = vi.fn()
+    render(
+      <ModalBase isOpen onClose={onClose} title="Importing" busy>
+        <button type="button">Work</button>
+      </ModalBase>
+    )
+    const close = screen.getByRole('button', { name: 'Close modal' })
+    expect(close).toBeDisabled()
+    fireEvent.click(close)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

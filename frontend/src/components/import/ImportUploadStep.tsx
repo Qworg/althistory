@@ -103,6 +103,9 @@ export function ImportUploadStep({
       }
 
       setFileName(file.name)
+      // Cleared at once, so picking the same file again (after fixing it on
+      // disk) is a change the input reports.
+      event.target.value = ''
       const reader = new FileReader()
       reader.onload = (e) => {
         const content = e.target?.result as string
@@ -182,7 +185,7 @@ export function ImportUploadStep({
       <div
         className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
           dragActive
-            ? 'border-baseline bg-blue-50'
+            ? 'border-baseline bg-baseline/10'
             : 'border-line hover:border-ink-muted'
         } ${isLoading ? 'opacity-50 pointer-events-none' : ''}`}
         onDragEnter={handleDrag}
@@ -214,26 +217,25 @@ export function ImportUploadStep({
         </svg>
         
         <div className="mt-4">
-          {fileName ? (
-            <p className="text-sm text-ink-secondary">
-              Selected: <span className="font-medium">{fileName}</span>
+          {/* The browse button stays after a file is chosen: a file that
+              turns out to be wrong is replaced from here. */}
+          {fileName && (
+            <p className="mb-2 text-sm text-ink-secondary">
+              Selected: <span className="font-medium text-ink">{fileName}</span>
             </p>
-          ) : (
-            <>
-              <p className="text-sm text-ink-secondary">
-                <button
-                  type="button"
-                  onClick={handleBrowseClick}
-                  className="text-baseline hover:underline font-medium"
-                  disabled={isLoading}
-                >
-                  Click to browse
-                </button>
-                {' or drag and drop'}
-              </p>
-              <p className="text-xs text-ink-muted mt-1">JSON files only</p>
-            </>
           )}
+          <p className="text-sm text-ink-secondary">
+            <button
+              type="button"
+              onClick={handleBrowseClick}
+              className="text-baseline hover:underline font-medium"
+              disabled={isLoading}
+            >
+              {fileName ? 'Choose another file' : 'Click to browse'}
+            </button>
+            {' or drag and drop'}
+          </p>
+          <p className="text-xs text-ink-muted mt-1">JSON files only</p>
         </div>
       </div>
 

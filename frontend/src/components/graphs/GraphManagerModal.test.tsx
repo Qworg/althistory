@@ -15,12 +15,13 @@ import { Graph, GraphVersion } from '@/types'
 // Mock dependencies
 vi.mock('@/hooks/useGraphs')
 vi.mock('@/components/modals/ModalBase', () => ({
-  ModalBase: ({ isOpen, onClose, title, children }: ModalBaseProps) => (
+  ModalBase: ({ isOpen, onClose, title, children, footer }: ModalBaseProps) => (
     isOpen ? (
-      <div data-testid="modal" role="dialog">
+      <div data-testid="modal" role="dialog" aria-label={title}>
         <h2>{title}</h2>
         <button onClick={onClose} data-testid="modal-close">Close</button>
         {children}
+        {footer}
       </div>
     ) : null
   )

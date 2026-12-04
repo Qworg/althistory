@@ -6,6 +6,8 @@ import { EntityReviewTable } from './EntityReviewTable'
 import type { EntityReviewTableProps } from './EntityReviewTable'
 import { buildEventLookup, reviewRowId } from './reviewLabels'
 import type { ExtractedEvent, ExtractedRelationship } from '@/types'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
 const source = { type: 'text', extractedAt: '2024-01-01T00:00:00Z' } as const
 
@@ -72,6 +74,63 @@ function renderTable(props: Partial<EntityReviewTableProps> = {}) {
 }
 
 describe('EntityReviewTable', () => {
+  it('sorts dates in time order, BCE and five-digit years included (#100)', async () => {
+    const at = (tempId: string, description: string, timestamp: string): ExtractedEvent => ({
+      ...events[0]!,
+      tempId,
+      description,
+      timestamp,
+    })
+    renderTable({
+      entities: [
+        at('a', 'Hastings', '1066-10-14T00:00:00.000Z'),
+        at('b', 'Far future', '+012000-01-01T00:00:00.000Z'),
+        at('c', 'Thermopylae', '-000479-08-01T00:00:00.000Z'),
+        at('d', 'Waterloo', '1815-06-18T00:00:00.000Z'),
+      ],
+    })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Date' }))
+    const order = screen.getAllByRole('row').slice(1).map((row) => row.textContent ?? '')
+    const index = (name: string) => order.findIndex((text) => text.includes(name))
+    expect(index('Thermopylae')).toBeLessThan(index('Hastings'))
+    expect(index('Hastings')).toBeLessThan(index('Waterloo'))
+    expect(index('Waterloo')).toBeLessThan(index('Far future'))
+  })
+
+  it('sorts dates as the cells read them: prose goes last, not into place (review)', async () => {
+    const at = (tempId: string, description: string, timestamp: string): ExtractedEvent => ({ ...events[0]!, tempId, description, timestamp })
+    renderTable({
+      entities: [at('a', 'Nineteen hundred', '1900-01-01'), at('b', 'Prose date', 'Feb 14 1870'), at('c', 'Eighteen hundred', '1800-01-01')],
+    })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Date' }))
+    const order = screen.getAllByRole('row').slice(1).map((row) => row.textContent ?? '')
+    const index = (name: string) => order.findIndex((text) => text.includes(name))
+    expect(index('Eighteen hundred')).toBeLessThan(index('Nineteen hundred'))
+    // The cell says "Not a date"; the sort agrees, and puts it last.
+    expect(index('Nineteen hundred')).toBeLessThan(index('Prose date'))
+  })
+
+  it("sorts a world's dates, written in its own notation, in time order (review)", async () => {
+    useWorldCalendarStore.getState().setCalendar(VAEL)
+    try {
+      const at = (tempId: string, description: string, timestamp: string): ExtractedEvent => ({ ...events[0]!, tempId, description, timestamp })
+      renderTable({
+        entities: [
+          at('a', 'Later', 'Greywater 4, 312 AR'),
+          at('b', 'Middle', vael(311, 1, 1).toISOString()),
+          at('c', 'Earlier', 'Greywater 1, 310 AR'),
+        ],
+      })
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Date' }))
+      const order = screen.getAllByRole('row').slice(1).map((row) => row.textContent ?? '')
+      const index = (name: string) => order.findIndex((text) => text.includes(name))
+      expect(index('Earlier')).toBeLessThan(index('Middle'))
+      expect(index('Middle')).toBeLessThan(index('Later'))
+    } finally {
+      useWorldCalendarStore.getState().setCalendar(null)
+    }
+  })
+
   it('names relationship cause and effect events instead of bare tempIds', () => {
     renderTable({
       entityType: 'relationship',

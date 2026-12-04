@@ -1,5 +1,6 @@
 import axios from 'axios'
 import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
+import { currentApiKey } from './currentApiKey'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
@@ -99,12 +100,6 @@ import {
 
 // API client configuration
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api'
-
-/**
- * Average Gregorian month in milliseconds. Matches the backend CLI's documented
- * 30.4-day month, so a hop expressed in months means the same span everywhere.
- */
-const MS_PER_MONTH = 30.4 * 24 * 60 * 60 * 1000
 
 // Shape of the error bodies the API returns alongside a non-2xx status.
 // `data` is `any` on an AxiosResponse, so it is narrowed to this shape here.
@@ -447,10 +442,7 @@ class APIClient {
         this.client.interceptors.request.use(
             (config) => {
                 // Add auth token / API key if available
-                const token =
-                    localStorage.getItem('api_key') ||
-                    localStorage.getItem('auth_token') ||
-                    (typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_API_KEY as string | undefined) : undefined)
+                const token = currentApiKey()
                 if (token) {
                     config.headers.Authorization = `Bearer ${token}`
                     config.headers['X-API-Key'] = token
@@ -964,9 +956,9 @@ class APIClient {
         /**
          * Evolve a graph forward with the backend simulation engine.
          *
-         * `timeAdvanceMonths` is translated to the engine's millisecond step so
-         * the caller can express a hop either way; an explicit `stepDurationMs`
-         * always wins.
+         * `timeAdvanceMonths` is sent as months, which the engine steps in the
+         * graph's own calendar (a world's months are not 30.4 days); an
+         * explicit `stepDurationMs` wins.
          */
         simulate: async (
             graphId: string,
@@ -975,15 +967,14 @@ class APIClient {
         ): Promise<SimulationResult> => {
             try {
                 const stepDurationMs = options.stepDurationMs
-                    ?? (options.timeAdvanceMonths !== undefined
-                        ? options.timeAdvanceMonths * MS_PER_MONTH
-                        : undefined)
+                const timeAdvanceMonths = stepDurationMs === undefined ? options.timeAdvanceMonths : undefined
 
                 const response: AxiosResponse<{ success: boolean; data: SimulationResult }> = await this.client.post(
                     '/inference/simulate',
                     {
                         steps: options.steps,
                         stepDurationMs,
+                        timeAdvanceMonths,
                         anchorEventId: options.anchorEventId,
                         domain: options.domain,
                         aggressiveness: options.aggressiveness,

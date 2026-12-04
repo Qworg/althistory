@@ -569,10 +569,28 @@ export function IngestionWizard({
             only the rows you select.
           </p>
 
+          {/* Roving tabindex: Tab reaches the selected source, and the
+              arrow keys (and Home / End) move between sources. */}
           <div
             role="tablist"
             aria-label="Ingestion sources"
             className="flex gap-1 border-b border-line"
+            onKeyDown={(event) => {
+              const index = SOURCE_TABS.findIndex((tab) => tab.id === activeTab)
+              const last = SOURCE_TABS.length - 1
+              const next =
+                event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
+                : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+                : event.key === 'Home' ? 0
+                : event.key === 'End' ? last
+                : null
+              if (next === null) return
+              event.preventDefault()
+              const tab = SOURCE_TABS[next]
+              if (!tab) return
+              setActiveTab(tab.id)
+              document.getElementById(`ingest-tab-${tab.id}`)?.focus()
+            }}
           >
             {SOURCE_TABS.map((tab) => (
               <button
@@ -586,7 +604,7 @@ export function IngestionWizard({
                 onClick={() => setActiveTab(tab.id)}
                 className={`rounded-t-md px-4 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-selected ${
                   activeTab === tab.id
-                    ? 'border-b-2 border-baseline text-blue-700'
+                    ? 'border-b-2 border-baseline text-ink'
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >

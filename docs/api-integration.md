@@ -117,6 +117,26 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
+In the app, the profile menu's **API Keys** does the same with an `admin` key:
+it creates a key (name, permissions, the graphs it may use, request limits and
+an expiry, which is sent as the UTC instant of the local time entered) and
+edits an active key's name, permissions, graphs and request limits through
+`PUT /api/keys/:id`, sending only the fields that changed. None of its
+permission presets includes `admin` ("Full access, without admin" is
+everything else); admin is chosen under Custom. Before it saves a change that takes `admin` from the
+key the browser itself is using, or narrows the graphs that key may use, it
+says so and asks again. The server's own key (`ADMIN_API_KEY`) is exempt from
+rate limits, and its form says so.
+
+**The last admin key is kept.** A key cannot revoke or delete itself (`400`).
+An update, revoke or delete that would leave no active key with `admin` that
+lasts (one that expires within the hour does not count: it would leave none
+an hour later) is refused with `409` and
+`{"error": {"code": "LAST_ADMIN_KEY", "message": "...", "requestId": "..."}}`,
+and nothing is changed: no key could manage keys any more, and only a restart
+(which generates an admin key, or re-enables `ADMIN_API_KEY`) would recover.
+Give another key `admin` first.
+
 The fields are checked before anything is stored, on create and on
 `PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
 non-empty list of the permissions below; `allowedGraphs` is `"*"` (the
@@ -252,6 +272,17 @@ takes its target from the body's `targetGraphId`, and creates a new graph when
 that is omitted. A key restricted to some graphs gets `403` for a
 `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
+
+**What an import's `mode` does.** `create-new` makes a new graph from the
+document. `merge` adds the document to `targetGraphId`: an id the graph already
+holds is a conflict, settled by `conflictResolution` (`skip` keeps the graph's
+own, `overwrite` takes the document's, `rename` imports the document's under a
+new id, `manual` asks). `replace` makes `targetGraphId` the document: an id the
+two share is the document's version, whatever `conflictResolution` says, so
+there are no conflicts to settle (the preview lists none), and everything the
+graph holds that the document does not name is deleted. The preview's
+`toUpdate` counts the shared ids, `toCreate` the new ones and `toDelete` the
+graph's others, exactly as the import does them.
 
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
 reads `X-Graph-Id` to find the graph the text is for (its world calendars tell

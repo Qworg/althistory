@@ -396,8 +396,11 @@ describe('deep time', () => {
       const pivot = await engine.createEvent(graph.id, { description: 'A reef forms', timestamp: at, actor: 'Coral', target: 'Sea' });
 
       const simulated = await engine.generateSimulate({ graphId: graph.id, steps: 2, timeAdvanceMonths: 12, dryRun: true });
-      const advance = BigInt(Math.trunc(12 * 30.4 * 24 * 60 * 60 * 1000));
-      expect(simulated.events.map((event) => toAxisTime(event.timestamp)!)).toEqual([toAxisTime(at)! + advance, toAxisTime(at)! + 2n * advance]);
+      // Twelve months of the graph's calendar (Gregorian here): the same day a year on, to the millisecond.
+      expect(simulated.events.map((event) => toAxisTime(event.timestamp)!)).toEqual([
+        toAxisTime('-199999999-01-01T00:00:00.001Z')!,
+        toAxisTime('-199999998-01-01T00:00:00.001Z')!,
+      ]);
 
       const branch = await engine.generateBranch({
         sourceGraphId: graph.id,

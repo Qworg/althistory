@@ -13,6 +13,7 @@ import {
 } from '../middleware';
 import { CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError } from '@/models/ApiKey';
 import { createLogger } from '@/utils/logger';
+import { LastAdminKeyError } from '@/repositories/ApiKeyRepository';
 import { currentUsageWindow } from '@/services/RateLimitService';
 
 const logger = createLogger('KeyRoutes');
@@ -329,6 +330,7 @@ keyRoutes.put(
       // Return updated key without the hash
       res.json(key.toJSON());
     } catch (error) {
+      if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
       logger.error('Error updating key', error);
       res.status(500).json({
         error: { message: 'Failed to update API key' },
@@ -336,6 +338,13 @@ keyRoutes.put(
     }
   })
 );
+
+/** 409: the change would leave no working admin key (see LastAdminKeyError). */
+function lastAdminRefusal(req: AuthenticatedRequest, res: Response, error: LastAdminKeyError) {
+  return res.status(409).json({
+    error: { code: error.code, message: error.message, requestId: req.requestId },
+  });
+}
 
 /**
  * A key that is gone must not keep writing through a generation job it started:
@@ -386,6 +395,7 @@ keyRoutes.post(
 
       res.json({ success: true, message: 'API key revoked' });
     } catch (error) {
+      if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
       logger.error('Error revoking key', error);
       res.status(500).json({
         error: { message: 'Failed to revoke API key' },
@@ -430,6 +440,7 @@ keyRoutes.delete(
 
       res.json({ success: true, message: 'API key deleted' });
     } catch (error) {
+      if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
       logger.error('Error deleting key', error);
       res.status(500).json({
         error: { message: 'Failed to delete API key' },

@@ -1,12 +1,12 @@
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Event, Arc } from '@/models';
 import { ExportFormat, ExportResultDto } from '../types';
 import { type DatePrecision, type WorldCalendarSet, compareInstants, dateCalendarOf, datePrecisionOf, describeCalendarSet, formatDateEntry } from '@althistory/calendar';
-import { exportVersionOf } from '@/utils/exportVersion';
 import { formatTypedDate } from '@/utils/historicalDate';
 import { resolveUserPath } from '../utils/userPath';
+import { ValidationErrorCLI } from '../utils/exitCodes';
+import { parseExportDocument } from './exportDocument';
 
 /** The formats an export can be rendered in. */
 export type { ExportFormat };
@@ -39,124 +39,87 @@ function markdownDate(
   return `${formatDateEntry(date, precision, calendar, edge, calendarId)} (${date.toISOString()})`;
 }
 
+/**
+ * The export document rendered in the format asked for: the document itself
+ * for `json` (as the server wrote it, so both engines write the same bytes),
+ * else a rendering of it. Both engines render from the document, so a
+ * Markdown, DOT or GraphML export is the same whichever engine made it.
+ */
+export function renderExport(document: string, format: ExportFormat): string {
+  // Read for every format: something that is not an export document must not
+  // be written to a file as if it were one. It is read from a parse of its
+  // own, so nothing done here can reach the text.
+  const parsed = parseExportDocument(JSON.parse(document));
+  if (format === 'json') {
+    // The document exactly as it was made (by the daemon, or by the server's
+    // ExportService in process), so its checksum still verifies.
+    return document;
+  }
+  const exporter = new GraphExporter();
+  // Every format with the document's calendars, so a world's dates are its own.
+  switch (format) {
+    case 'markdown':
+      return exporter.generateMarkdown(parsed.graphId, parsed.graphName, parsed.description, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
+    case 'dot':
+      return exporter.generateDot(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
+    case 'graphml':
+      return exporter.generateGraphML(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
+    default:
+      throw new ValidationErrorCLI(`Unknown export format: ${String(format)} (json, markdown, dot or graphml)`);
+  }
+}
+
+/** An export as the CLI answers it, written to `outputPath` (read against the caller's directory) when one is given. */
+export async function exportResult(graphId: string, format: ExportFormat, content: string, outputPath?: string): Promise<ExportResultDto> {
+  const resolvedPath = outputPath ? resolveUserPath(outputPath) : undefined;
+  if (resolvedPath) {
+    await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
+    await fs.promises.writeFile(resolvedPath, content, 'utf8');
+  }
+  return {
+    graphId,
+    format,
+    content,
+    outputPath: resolvedPath,
+    bytesWritten: Buffer.byteLength(content, 'utf8'),
+  };
+}
+
+/** Line breaks of every kind, which end a Markdown table row or list item. */
+const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029]/g;
+
+/**
+ * Text as one cell of a Markdown table. A `|` would end the cell and a line
+ * break the row, so a description, an actor or a name read from a page could
+ * shift the columns an agent reads the ids from. The pipe is escaped and line
+ * breaks become spaces; a backslash is escaped first, so one the text already
+ * holds cannot cancel the pipe's escape.
+ */
+export function markdownCell(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(LINE_BREAKS, ' ');
+}
+
+/**
+ * An id inside a code span. A backtick in the id would end the span, so the
+ * span is fenced with one more backtick than the longest run the id holds. In
+ * a table cell a pipe is escaped as in any cell (GFM splits the row before it
+ * reads code spans).
+ */
+export function markdownCode(text: string, { inTable = true }: { inTable?: boolean } = {}): string {
+  const line = text.replace(LINE_BREAKS, ' ');
+  const cell = inTable ? line.replace(/\|/g, '\\|') : line;
+  const longest = Math.max(0, ...(cell.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = longest > 0 || cell.startsWith('`') || cell.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${cell}${pad}${fence}`;
+}
+
+/** Text on one line of a Markdown list item: one line, whatever it held. */
+function markdownLine(text: string): string {
+  return text.replace(LINE_BREAKS, ' ');
+}
+
 export class GraphExporter {
-  async export(
-    graphId: string,
-    graphName: string,
-    description: string | undefined,
-    events: Event[],
-    arcs: Arc[],
-    relationships: ExportRelationship[],
-    format: ExportFormat = 'json',
-    outputPath?: string,
-    calendar?: WorldCalendarSet
-  ): Promise<ExportResultDto> {
-    let content = '';
-
-    switch (format) {
-      case 'json':
-        content = this.generateJson(graphId, graphName, description, events, arcs, relationships, calendar);
-        break;
-      case 'markdown':
-        content = this.generateMarkdown(graphId, graphName, description, events, arcs, relationships, calendar);
-        break;
-      case 'dot':
-        content = this.generateDot(graphId, graphName, events, arcs, relationships, calendar);
-        break;
-      case 'graphml':
-        content = this.generateGraphML(graphId, graphName, events, arcs, relationships, calendar);
-        break;
-      default:
-        content = this.generateJson(graphId, graphName, description, events, arcs, relationships, calendar);
-        break;
-    }
-
-    let bytesWritten: number | undefined;
-
-    if (outputPath) {
-      const resolvedPath = resolveUserPath(outputPath);
-      await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
-      await fs.promises.writeFile(resolvedPath, content, 'utf8');
-      bytesWritten = Buffer.byteLength(content, 'utf8');
-    }
-
-    return {
-      graphId,
-      format,
-      content,
-      outputPath: outputPath ? resolveUserPath(outputPath) : undefined,
-      bytesWritten,
-    };
-  }
-
-  generateJson(
-    graphId: string,
-    graphName: string,
-    description: string | undefined,
-    events: Event[],
-    arcs: Arc[],
-    relationships: ExportRelationship[],
-    calendar?: WorldCalendarSet
-  ): string {
-    const dataSection = {
-      events: events.map((e) => ({
-        id: e.id,
-        description: e.description,
-        actor: e.actor,
-        target: e.target,
-        timestamp: e.timestamp.toISOString(),
-        metadata: e.metadata,
-      })),
-      arcs: arcs.map((a) => ({
-        id: a.id,
-        name: a.name,
-        description: a.description || '',
-        start_time: a.start_time.toISOString(),
-        end_time: a.end_time.toISOString(),
-        level: a.level,
-        parent_arc_id: typeof a.metadata?.parentArcId === 'string' ? a.metadata.parentArcId : null,
-        metadata: a.metadata,
-      })),
-      causalRelationships: relationships.map((r) => ({
-        id: r.id,
-        cause_event_id: r.cause_event_id,
-        effect_event_id: r.effect_event_id,
-        weight: r.weight,
-        confidence: r.confidence,
-        evidence: r.evidence,
-        relationship_type: r.relationship_type,
-      })),
-      inferredPressures: [],
-    };
-
-    const checksum = crypto
-      .createHash('sha256')
-      .update(JSON.stringify(dataSection))
-      .digest('hex');
-
-    const exportPayload = {
-      version: exportVersionOf({ events: dataSection.events, arcs: dataSection.arcs }),
-      metadata: {
-        graphId,
-        graphName: graphName || graphId,
-        description: description || '',
-        exportedAt: new Date().toISOString(),
-        sourceVersion: '1.0.0',
-        graphVersion: 1,
-        checksum,
-        stats: {
-          events: events.length,
-          arcs: arcs.length,
-          relationships: relationships.length,
-        },
-        ...(calendar ? { calendar } : {}),
-      },
-      data: dataSection,
-    };
-
-    return JSON.stringify(exportPayload, null, 2);
-  }
-
   generateMarkdown(
     graphId: string,
     graphName: string,
@@ -170,16 +133,20 @@ export class GraphExporter {
     const sortedArcs = [...arcs].sort((a, b) => compareInstants(a.start_time, b.start_time));
     const eventMap = new Map<string, Event>(events.map((e) => [e.id, e]));
 
-    let md = `# Timeline Context: ${graphName || graphId}\n\n`;
-    md += `> **Graph ID:** \`${graphId}\` | **Exported:** ${new Date().toISOString()} | **Events:** ${events.length} | **Arcs:** ${arcs.length} | **Causal Links:** ${relationships.length}\n\n`;
+    // Every piece of text below came from a page, a model or a person: it is
+    // kept to its cell or its line, so it cannot add a row, a column or a
+    // heading to what an agent reads.
+    let md = `# Timeline Context: ${markdownLine(graphName || graphId)}\n\n`;
+    md += `> **Graph ID:** ${markdownCode(graphId)} | **Exported:** ${new Date().toISOString()} | **Events:** ${events.length} | **Arcs:** ${arcs.length} | **Causal Links:** ${relationships.length}\n\n`;
 
     if (calendar) {
-      md += `> **Calendar:** ${describeCalendarSet(calendar).split('\n').join('; ')}. Each date below is the world's date, then its place on the timeline in brackets; `;
+      md += `> **Calendar:** ${markdownLine(describeCalendarSet(calendar).split('\n').join('; '))}. Each date below is the world's date, then its place on the timeline in brackets; `;
       md += `tools take a date in the world's notation (as written here) or a timeline timestamp.\n\n`;
     }
 
     if (description) {
-      md += `### Description\n${description}\n\n`;
+      // Quoted, line by line, so it cannot start a section of its own.
+      md += `### Description\n${description.split(LINE_BREAKS).map((line) => `> ${line}`).join('\n')}\n\n`;
     }
 
     if (sortedArcs.length > 0) {
@@ -189,25 +156,32 @@ export class GraphExporter {
       for (const a of sortedArcs) {
         const start = markdownDate(a.start_time, calendar);
         const end = markdownDate(a.end_time, calendar, 'day', 'end');
-        md += `| \`${a.id}\` | **${a.name}** | ${start} to ${end} | ${a.level} | ${a.description || '-'} |\n`;
+        md += `| ${markdownCode(a.id)} | **${markdownCell(a.name)}** | ${markdownCell(`${start} to ${end}`)} | ${a.level} | ${a.description ? markdownCell(a.description) : '-'} |\n`;
       }
       md += `\n`;
     }
 
     md += `## Chronological Events\n`;
     const arcNames = new Map<string, string>(arcs.map((a) => [a.id, a.name]));
+    // Each event's outgoing links, gathered once rather than searched for per event.
+    const leadsTo = new Map<string, ExportRelationship[]>();
+    for (const r of relationships) {
+      const list = leadsTo.get(r.cause_event_id);
+      if (list) list.push(r);
+      else leadsTo.set(r.cause_event_id, [r]);
+    }
     md += `| Date | Event ID | Actor | Target | Description | Arc | Leads to |\n`;
     md += `|:---|:---|:---|:---|:---|:---|:---|\n`;
 
     for (const e of sortedEvents) {
       const dateStr = markdownDate(e.timestamp, calendar, datePrecisionOf(e.metadata), 'start', dateCalendarOf(e.metadata));
-      const causes = relationships
-        .filter((r) => r.cause_event_id === e.id)
-        .map((r) => `\`${r.effect_event_id}\` (${r.relationship_type})`)
+      const causes = (leadsTo.get(e.id) ?? [])
+        .map((r) => `${markdownCode(r.effect_event_id)} (${markdownCell(r.relationship_type)})`)
         .join(', ');
       const arcId = typeof e.metadata?.arcId === 'string' ? e.metadata.arcId : undefined;
-      const arcCell = arcId ? arcNames.get(arcId) ?? `\`${arcId}\`` : '-';
-      md += `| ${dateStr} | \`${e.id}\` | ${e.actor} | ${e.target} | ${e.description} | ${arcCell} | ${causes || '-'} |\n`;
+      const arcName = arcId !== undefined ? arcNames.get(arcId) : undefined;
+      const arcCell = arcId === undefined ? '-' : arcName !== undefined ? markdownCell(arcName) : markdownCode(arcId);
+      md += `| ${markdownCell(dateStr)} | ${markdownCode(e.id)} | ${markdownCell(e.actor)} | ${markdownCell(e.target)} | ${markdownCell(e.description)} | ${arcCell} | ${causes || '-'} |\n`;
     }
     md += `\n`;
 
@@ -218,10 +192,10 @@ export class GraphExporter {
         const effect = eventMap.get(r.effect_event_id);
         const causeName = cause ? cause.description : r.cause_event_id;
         const effectName = effect ? effect.description : r.effect_event_id;
-        md += `- **\`${r.cause_event_id}\`** ("${causeName}") ➔ **\`${r.effect_event_id}\`** ("${effectName}")\n`;
-        md += `  - *Type:* ${r.relationship_type} | *Weight:* ${r.weight} | *Confidence:* ${r.confidence}\n`;
+        md += `- **${markdownCode(r.cause_event_id, { inTable: false })}** ("${markdownLine(causeName)}") ➔ **${markdownCode(r.effect_event_id, { inTable: false })}** ("${markdownLine(effectName)}")\n`;
+        md += `  - *Type:* ${markdownLine(r.relationship_type)} | *Weight:* ${r.weight} | *Confidence:* ${r.confidence}\n`;
         if (r.evidence) {
-          md += `  - *Evidence:* "${r.evidence}"\n`;
+          md += `  - *Evidence:* "${markdownLine(r.evidence)}"\n`;
         }
       }
       md += `\n`;

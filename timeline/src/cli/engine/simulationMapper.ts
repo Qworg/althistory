@@ -17,13 +17,6 @@ import type {
   ValidationReportDto,
 } from '../types';
 
-/**
- * Average Gregorian month in milliseconds. The CLI documents a month as 30.4
- * days, so a `timeAdvanceMonths` value converts to the same step duration
- * whether the run executes directly or over HTTP.
- */
-export const MS_PER_MONTH = 30.4 * 24 * 60 * 60 * 1000;
-
 function toEventDto(event: Event, graphId: string): EventDto {
   const rawImportance = event.metadata?.['importance'];
   const importance = typeof rawImportance === 'number' ? rawImportance : undefined;
