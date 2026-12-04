@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect } from 'react'
 import { useSearchParams } from 'react-router'
 import { ActorTimeline } from '@/components/timeline/ActorTimeline'
 import { ActorSelector } from '@/components/actor/ActorSelector'
@@ -97,35 +97,36 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     setSelectedEvents(event ? [event.id] : [])
     if (event) setSelectedArcs([])
   }, [setSelectedEvents, setSelectedArcs])
-  const timelineContainerRef = useRef<HTMLDivElement>(null)
+  // The chart's card, kept in state through a callback ref: it mounts only
+  // once the data has loaded, which may be after the actor is chosen (an
+  // actor from the URL is chosen before the first render), so the measuring
+  // effect waits for the card itself rather than for the actor.
+  const [timelineContainer, setTimelineContainer] = useState<HTMLDivElement | null>(null)
   const [timelineWidth, setTimelineWidth] = useState<number>(800)
 
   const layoutMode = sessionData?.viewportState?.actorPerspective?.layout ?? localLayoutMode
   const showStats = sessionData?.viewportState?.actorPerspective?.showStats ?? true
 
   useEffect(() => {
+    const container = timelineContainer
+    if (!container) return
     const measure = () => {
-      const container = timelineContainerRef.current
-      if (container) {
-        const rect = container.getBoundingClientRect()
-        if (rect.width > 0) {
-          // The card's padding changes with the breakpoint, so read it.
-          const style = window.getComputedStyle(container)
-          const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
-          setTimelineWidth(Math.max(300, Math.floor(rect.width - padding)))
-        }
+      const rect = container.getBoundingClientRect()
+      if (rect.width > 0) {
+        // The card's padding changes with the breakpoint, so read it.
+        const style = window.getComputedStyle(container)
+        const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+        setTimelineWidth(Math.max(300, Math.floor(rect.width - padding)))
       }
     }
     const timeoutId = setTimeout(measure, 0)
     const observer = new ResizeObserver(measure)
-    if (timelineContainerRef.current) {
-      observer.observe(timelineContainerRef.current)
-    }
+    observer.observe(container)
     return () => {
       clearTimeout(timeoutId)
       observer.disconnect()
     }
-  }, [selectedActor])
+  }, [timelineContainer])
 
   /**
    * The event that was selected under each actor.
@@ -395,7 +396,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
       {/* Actor timeline visualization */}
       {selectedActor && actorEvents.length > 0 && (
-        <div ref={timelineContainerRef} className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
+        <div ref={setTimelineContainer} className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
           <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 mb-4">
             <h3 className="font-display text-xl font-semibold text-ink">
               Timeline for {selectedActor}
