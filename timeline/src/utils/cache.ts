@@ -274,9 +274,11 @@ export class LocalCacheStore implements CacheManager {
   private cleanupTimer?: NodeJS.Timeout;
   private memoryUsage: number = 0;
   private readonly maxMemoryBytes: number;
+  private readonly maxEntries: number;
 
   constructor() {
     this.maxMemoryBytes = this.config.localExecution.maxMemoryUsage * 1024 * 1024; // Convert MB to bytes
+    this.maxEntries = this.config.localExecution.cacheSize;
     this.startPersistenceTimer();
     this.startCleanupTimer();
   }
@@ -318,6 +320,13 @@ export class LocalCacheStore implements CacheManager {
     // Check memory usage before adding
     const itemSize = this.estimateItemSize(key, item);
     if (this.memoryUsage + itemSize > this.maxMemoryBytes) {
+      await this.evictLeastRecentlyUsed();
+    }
+
+    // And the entry count: LOCAL_CACHE_SIZE caps how many keys the cache
+    // holds, so a stream of small entries cannot grow it (and the full scan
+    // `updateMemoryUsage` makes on every write) without bound.
+    if (!this.cache.has(key) && this.cache.size >= this.maxEntries) {
       await this.evictLeastRecentlyUsed();
     }
     

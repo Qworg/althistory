@@ -60,6 +60,7 @@ export interface LocalExecutionConfig {
   enabled: boolean;
   dataDirectory: string;
   graphFile: string;
+  /** Most entries the local cache (`LocalCacheStore`) holds; the least recently used go first. */
   cacheSize: number;
   persistenceInterval: number;
   backupEnabled: boolean;

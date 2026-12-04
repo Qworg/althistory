@@ -185,6 +185,33 @@ describe('LocalCacheStore', () => {
       // Item should still be accessible (access time updated)
       expect(await cache.get('access-test')).not.toBeNull();
     });
+
+    it('holds at most LOCAL_CACHE_SIZE entries, evicting the least recently used', async () => {
+      process.env.LOCAL_CACHE_SIZE = '4';
+      const small = new LocalCacheStore();
+      try {
+        for (let i = 0; i < 4; i++) {
+          await small.set(`k${i}`, { i });
+          await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        // Reading k0 makes k1 the least recently used.
+        await small.get('k0');
+        // Rewriting a key already held is not a new entry: nothing is evicted.
+        await small.set('k3', { i: 33 });
+        expect(small.getMetrics().cacheSize).toBe(4);
+
+        // A fifth key makes room by evicting k1.
+        await small.set('k4', { i: 4 });
+        expect(small.getMetrics().cacheSize).toBe(4);
+        expect(await small.get('k1')).toBeNull();
+        expect(await small.get('k0')).toEqual({ i: 0 });
+        expect(await small.get('k3')).toEqual({ i: 33 });
+        expect(await small.get('k4')).toEqual({ i: 4 });
+      } finally {
+        await small.shutdown();
+        delete process.env.LOCAL_CACHE_SIZE;
+      }
+    });
   });
 
   describe('Persistence', () => {
