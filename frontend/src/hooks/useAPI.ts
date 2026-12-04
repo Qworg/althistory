@@ -223,6 +223,11 @@ function windowWith(
 export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEventChange, graphId: string | null): void {
   const graph = graphPart(graphId)
   const id = change.kind === 'delete' ? change.id : change.event.id
+  // This write is the event's latest: one re-applied later must still be.
+  const seq = ++writeCount
+  const writeKey = `${graph}\u0000${id}`
+  latestWrite.set(writeKey, seq)
+  const isLatest = () => latestWrite.get(writeKey) === seq
   const cache = queryClient.getQueryCache()
   const pages = cache.findAll({ queryKey: queryKeys.events.all, predicate: (q) => isTimelinePage(q) && q.queryKey[2] === graph })
 
@@ -263,7 +268,7 @@ export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEv
       if (next) queryClient.setQueryData(key, next)
       continue
     }
-    rereads.push(rereadWith(queryClient, key, heldBefore, applied))
+    rereads.push(rereadWith(queryClient, key, () => applied(key, query.state.data, false, heldBefore), () => applied(key, query.state.data, true, heldBefore), isLatest))
   }
 
   // The live feed's echo of this write need not refetch the pages again.
@@ -277,21 +282,31 @@ export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEv
   })
 }
 
+/** Each event's latest write the pages took, by graph and id: an older one is never applied over it. */
+const latestWrite = new Map<string, number>()
+let writeCount = 0
+
 /**
  * Read a page again, after the write: the read under way (begun, perhaps,
- * before the write) is called off and the page as it was is patched, then,
- * once a read succeeds, the write is applied to what it read, counts as
- * read. True once applied; false if the read failed or the page went.
+ * before the write) is called off and the page as it was is patched
+ * (`meanwhile`), then, once a read succeeds, the write is applied to what it
+ * read, counts as read (`settle`). True once applied. False if the read
+ * failed, was called off with none after it (the timeline closed, another
+ * graph opened), or the page went; or if a later write to the event came
+ * first, which is then the one the page holds and the one noted.
  */
 async function rereadWith(
   queryClient: QueryClient,
   key: readonly unknown[],
-  heldBefore: boolean,
-  applied: (key: readonly unknown[], data: unknown, counted: boolean, heldBefore: boolean) => unknown
+  settle: () => unknown,
+  meanwhile: () => unknown,
+  isLatest: () => boolean
 ): Promise<boolean> {
   const cache = queryClient.getQueryCache()
   const query = cache.find({ queryKey: key, exact: true })
   if (!query) return false
+  await queryClient.cancelQueries({ queryKey: key, exact: true })
+  if (!isLatest()) return false
   // Whatever read succeeds from here on began after the write.
   const settled = new Promise<boolean>((resolve) => {
     const stop = cache.subscribe((event) => {
@@ -299,22 +314,29 @@ async function rereadWith(
       if (event.type === 'removed') {
         stop()
         resolve(false)
-      } else if (event.type === 'updated' && (event.action.type === 'success' || event.action.type === 'error')) {
-        if (event.action.type === 'success' && event.action.manual) return
+        return
+      }
+      if (event.type !== 'updated') return
+      const { action } = event
+      if (action.type === 'success' && !action.manual) {
         stop()
-        if (event.action.type === 'error') {
+        if (!isLatest()) {
           resolve(false)
           return
         }
-        const next = applied(key, query.state.data, false, heldBefore)
+        const next = settle()
         if (next) queryClient.setQueryData(key, next)
         resolve(true)
+      } else if (action.type === 'error' || (action.type === 'setState' && query.state.fetchStatus === 'idle')) {
+        // Failed, or called off with no read after it: a read much later
+        // must not bring this write back over whatever came since.
+        stop()
+        resolve(false)
       }
     })
   })
-  await queryClient.cancelQueries({ queryKey: key, exact: true })
-  const meanwhile = applied(key, query.state.data, true, heldBefore)
-  if (meanwhile) queryClient.setQueryData(key, meanwhile)
+  const now = meanwhile()
+  if (now) queryClient.setQueryData(key, now)
   void queryClient.refetchQueries({ queryKey: key, exact: true, type: 'all' })
   return settled
 }

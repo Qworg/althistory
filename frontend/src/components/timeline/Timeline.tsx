@@ -1548,8 +1548,10 @@ const Timeline = memo(function Timeline({
         const { transform } = event
         zoomScaleRef.current = transform.k
         // Every zoom but the narrow canvas's own opening one is the user's,
-        // unless it shows the whole extent again (Fit to View, '0', or
-        // zoomed back out), as an extent change does.
+        // unless it lands exactly on the whole extent again, as an extent
+        // change does: Fit to View, '0', or keyboard '+'/'-' steps that land
+        // back on 1x. The wheel does not stop at 1x (it overshoots, to 0.5x
+        // at the most), and a view zoomed out past the whole is the user's own.
         userZoomedRef.current = !openingZoomRef.current && !(transform.k === 1 && transform.x === 0)
 
         // Calculate new domain from the ORIGINAL scale

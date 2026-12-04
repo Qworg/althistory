@@ -5,9 +5,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { patchTimelineEvents, queryKeys, useCreateEvent, useDeleteEvent, useUpdateEvent } from './useAPI'
+import { patchTimelineEvents, queryKeys, useCreateEvent, useDeleteEvent, useUpdateEvent, type TimelineEventChange } from './useAPI'
 import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { apiClient } from '@/services/api'
 import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
@@ -186,6 +186,63 @@ describe('patchTimelineEvents, as pages are read and events move', () => {
     patchTimelineEvents(client, { kind: 'create', event: ev('new', '1853-06-01T00:00:00Z') }, 'g1')
     expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual({ events: [ev('new', '1853-06-01T00:00:00Z')], total: 5001 })
     expect(client.getQueryData<TimelineWindow>(windowKey)).toEqual({ events: [ev('new', '1853-06-01T00:00:00Z')], inView: { total: 2002, loaded: 1001 } })
+  })
+})
+
+describe('a write re-read across the timeline closing', () => {
+  /**
+   * The overview read while the timeline shows it, then closed mid-read (its
+   * read called off), then opened again and the same event written again.
+   */
+  async function closedMidRead(second: TimelineEventChange, after: TimelineSample) {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60 * 1000, retry: false } } })
+    let server: TimelineSample = { events: [ev('A', '1900-01-01T00:00:00Z')], total: 5000 }
+    const pending: Array<() => void> = []
+    const queryFn = ({ signal }: { signal: AbortSignal }) => {
+      void signal // a read the timeline's closing can call off
+      const answer = server
+      return new Promise<TimelineSample>((resolve) => pending.push(() => resolve(answer)))
+    }
+    client.setQueryData(sampleKey, server)
+    const first = new QueryObserver(client, { queryKey: sampleKey, queryFn })
+    const closeFirst = first.subscribe(() => {})
+    void client.invalidateQueries({ queryKey: sampleKey })
+    await vi.waitFor(() => expect(client.getQueryState(sampleKey)?.fetchStatus).toBe('fetching'))
+
+    // A moves to 1950 while the overview is read; the sample read after it does not hold it.
+    server = { events: [], total: 5000 }
+    patchTimelineEvents(client, { kind: 'update', event: ev('A', '1950-01-01T00:00:00Z') }, 'g1')
+    await vi.waitFor(() => expect(client.getQueryData<TimelineSample>(sampleKey)?.events[0]?.timestamp).toBe('1950-01-01T00:00:00Z'))
+    await vi.waitFor(() => expect(client.getQueryState(sampleKey)?.fetchStatus).toBe('fetching'))
+    // The timeline closes before that read ends.
+    closeFirst()
+    await vi.waitFor(() => expect(client.getQueryState(sampleKey)?.fetchStatus).toBe('idle'))
+
+    // It opens again (nothing read: the page is fresh), and A is written again.
+    const closeSecond = new QueryObserver(client, { queryKey: sampleKey, queryFn }).subscribe(() => {})
+    server = after
+    patchTimelineEvents(client, second, 'g1')
+    // Later, a read of the overview for any reason.
+    void client.invalidateQueries({ queryKey: sampleKey })
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0))
+    for (const finish of pending.splice(0)) finish()
+    await vi.waitFor(() => expect(client.getQueryState(sampleKey)?.fetchStatus).toBe('idle'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    closeSecond()
+    return client.getQueryData<TimelineSample>(sampleKey)
+  }
+
+  it('does not bring an older move back over a later one', async () => {
+    const page = await closedMidRead(
+      { kind: 'update', event: ev('A', '1999-01-01T00:00:00Z') },
+      { events: [ev('A', '1999-01-01T00:00:00Z')], total: 5000 }
+    )
+    expect(page?.events.map((e) => e.timestamp)).toEqual(['1999-01-01T00:00:00Z'])
+  })
+
+  it('does not bring a deleted event back', async () => {
+    const page = await closedMidRead({ kind: 'delete', id: 'A' }, { events: [], total: 4999 })
+    expect(page).toEqual({ events: [], total: 4999 })
   })
 })
 
