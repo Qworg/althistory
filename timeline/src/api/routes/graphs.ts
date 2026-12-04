@@ -93,9 +93,9 @@ function mayAccessGraph(req: RequestWithContainer, graphId: string): boolean {
 }
 
 /**
- * Request body accepted by POST /graphs/copy. `sourceGraphId` is optional: the
- * copy modal copies the graph the user is currently looking at and does not
- * send a source id, so the active graph is used when it is omitted.
+ * Request body accepted by POST /graphs/copy. `sourceGraphId` names the graph
+ * to copy (the app's copy modal sends the graph the user is looking at); a
+ * client that leaves it out copies the active graph.
  */
 interface CopyGraphRequest {
   targetName?: string;

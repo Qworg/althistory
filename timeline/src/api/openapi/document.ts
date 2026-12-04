@@ -262,10 +262,20 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   CopyGraphRequest: {
     type: 'object',
     properties: {
-      targetName: { type: 'string' },
-      copyType: { type: 'string', enum: ['full', 'time_range', 'filtered'] },
-      timeRange: { type: 'object' },
-      filter: { type: 'object' },
+      targetName: { type: 'string', description: 'The name of the new graph.' },
+      description: { type: 'string' },
+      sourceGraphId: {
+        type: 'string',
+        description: 'The graph to copy. Without it the active graph is copied. The key must be allowed to read it.',
+      },
+      copyType: { type: 'string', enum: ['full', 'time_range', 'filtered'], description: '`full` by default.' },
+      timeRange: {
+        type: 'object',
+        description: 'Required for a `time_range` copy: the range to keep, read with the source graph\'s calendars; an end without a time is the last moment it names.',
+        properties: { start: { type: 'string' }, end: { type: 'string' } },
+        required: ['start', 'end'],
+      },
+      filter: { type: 'object', description: 'Required for a `filtered` copy: which entities to keep.' },
     },
     required: ['targetName'],
   },
