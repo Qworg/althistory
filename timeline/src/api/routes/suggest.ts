@@ -120,13 +120,15 @@ suggestRoutes.post(
       // The filtering and the mapping live in InferenceService; the route
       // passes the options through and returns the result, which is the
       // response body.
-      const suggestions = req.container.inferenceService.suggestRelationships(
+      // `truncated`: the graph is dense enough that the scan stopped at its
+      // pair budget, so better suggestions may lie among the pairs it skipped.
+      const { suggestions, truncated } = req.container.inferenceService.rankRelationships(
         events,
         options,
         calendar
       );
 
-      res.json({ suggestions });
+      res.json({ suggestions, truncated });
     } catch (error) {
       // A date that names no instant is the caller's to fix (400), not a failure here.
       if (error instanceof ValidationError) throw error;

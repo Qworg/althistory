@@ -9,6 +9,13 @@ import { createLogger } from '@/utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import { LINK_TYPE_MESSAGE, checkTextLimits, overTextLimits, readLinkType } from '@/utils/inputLimits';
+import { requestCalendar } from '@/api/worldDates';
+import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
+import {
+  isSuggestionRating,
+  SUGGESTION_FEEDBACK_TEXT_LIMIT,
+  SUGGESTION_RATINGS,
+} from '@/repositories/SuggestionFeedbackRepository';
 
 const logger = createLogger('CausalRoutes');
 
@@ -279,20 +286,54 @@ causalRoutes.get('/cycles', ...entityPermission('read:relationships'), async (re
   }
 });
 
+/** The id of the event the suggestions are for, from `eventId` (or `event_id`, the client's older spelling). */
+function readSuggestionEventId(query: Request['query']): string | undefined {
+  const value = query.eventId ?? query.event_id;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ValidationError('eventId must be the id of an event, as a non-empty string', 'eventId', value);
+  }
+  return value;
+}
+
 /**
- * GET /causal/suggestions - Get causal relationship suggestions
+ * How deep a page of suggestions can reach (`offset + limit`). Every
+ * suggestion above the page is held while the graph is scanned, so a deep
+ * page would hold that many.
+ */
+export const SUGGESTION_PAGE_DEPTH = 1000;
+
+/** The key of an ordered pair of events. */
+const pairOf = (causeEventId: string, effectEventId: string): string => `${causeEventId}\u0000${effectEventId}`;
+
+/**
+ * GET /causal/suggestions - The causal links the graph suggests but does not have
+ *
+ * With `eventId`, only the links that event would be in (as cause or effect).
+ * Every event of the graph is a candidate, not a sample of it; a pair the graph
+ * already links and a pair someone rejected through
+ * `POST /causal/suggestions/feedback` are left out, either way round. The
+ * filters run before the page is cut, so `total` is the number there are.
+ *
+ * Only pairs at most 30 days apart (in the world's own days) are considered.
+ * Without `eventId` the scan evaluates at most {@link SUGGESTION_PAIR_BUDGET}
+ * pairs; a graph dense enough to have more has an even sample of them, spread
+ * over its whole timeline, evaluated, answers `truncated: true`, and `total`
+ * counts what the scan reached. Only the suggestions down to the page asked
+ * for are held, and a page reaches no deeper than {@link SUGGESTION_PAGE_DEPTH}.
  */
 causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { 
+    const {
       minConfidence = '0.5',
       limit = '20',
       offset = '0'
     } = req.query;
-    
+
     const parsedMinConfidence = parseFloat(minConfidence as string);
     const parsedLimit = parseInt(limit as string, 10);
     const parsedOffset = parseInt(offset as string, 10);
+    const eventId = readSuggestionEventId(req.query);
 
     if (isNaN(parsedMinConfidence) || parsedMinConfidence < 0 || parsedMinConfidence > 1) {
       throw new ValidationError('Min confidence must be a number between 0 and 1', 'minConfidence', minConfidence);
@@ -301,35 +342,215 @@ causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), asyn
     if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
       throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
     }
-    
+
     if (isNaN(parsedOffset) || parsedOffset < 0) {
       throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
     }
 
-    const inferenceService = req.container.inferenceService;
-    // Get all events first, then use inference service to suggest causal links
-    const eventRepository = await graphScopedEventRepository(req);
-    const events = await eventRepository.findAll(100); // Get sample of this graph's events
-    // Confidence lives on the suggested relationship, not on the suggestion wrapper.
-    const suggestions = inferenceService.suggestCausalLinks(events).filter(
-      s => s.suggested_relationship.confidence >= parsedMinConfidence
-    );
+    if (parsedOffset + parsedLimit > SUGGESTION_PAGE_DEPTH) {
+      throw new ValidationError(
+        `offset + limit must be at most ${SUGGESTION_PAGE_DEPTH}: the suggestions above a page are held while the graph ` +
+          'is scanned. Narrow them instead, with eventId or a higher minConfidence.',
+        'offset',
+        offset
+      );
+    }
 
-    // Apply pagination
-    const paginatedSuggestions = suggestions.slice(parsedOffset, parsedOffset + parsedLimit);
+    const graphId = requireGraphId(req);
+    const eventRepository = await graphScopedEventRepository(req);
+    if (eventId !== undefined && !(await eventRepository.findById(eventId))) {
+      throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+    }
+    const events = await eventRepository.findAll();
+
+    // The pairs to leave out: those the graph links already, and those rejected.
+    const causalService = await graphScopedCausalService(req);
+    const linked = new Set<string>();
+    for (const link of await causalService.getAllRelationships()) {
+      linked.add(pairOf(link.cause_event_id, link.effect_event_id));
+      linked.add(pairOf(link.effect_event_id, link.cause_event_id));
+    }
+    const rejected = await req.container.suggestionFeedbackRepository.rejectedPairs(graphId);
+
+    // One event's pairs are as many as the events at most; every pair of the
+    // graph can be millions, so that scan has a budget.
+    const ranking = req.container.inferenceService.rankCausalLinks(events, await requestCalendar(req), {
+      focusEventId: eventId,
+      minConfidence: parsedMinConfidence,
+      exclude: (cause, effect) => linked.has(pairOf(cause, effect)) || rejected(cause, effect),
+      limit: parsedOffset + parsedLimit,
+      ...(eventId === undefined ? { maxPairs: SUGGESTION_PAIR_BUDGET } : {}),
+    });
 
     res.json({
       success: true,
-      data: paginatedSuggestions,
+      data: ranking.suggestions.slice(parsedOffset, parsedOffset + parsedLimit),
       pagination: {
         limit: parsedLimit,
         offset: parsedOffset,
-        total: suggestions.length,
-        hasMore: parsedOffset + parsedLimit < suggestions.length
+        total: ranking.total,
+        hasMore: parsedOffset + parsedLimit < ranking.total
       },
+      truncated: ranking.truncated,
       filters: {
-        minConfidence: parsedMinConfidence
+        minConfidence: parsedMinConfidence,
+        ...(eventId !== undefined ? { eventId } : {})
       },
+      requestId: req.requestId
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** An optional feedback text: a string of at most the kept length, or nothing. */
+function readFeedbackText(body: Record<string, unknown>, field: 'comment' | 'improvementSuggestion'): string | undefined {
+  const value = body[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a string`, field, value);
+  }
+  if (value.length > SUGGESTION_FEEDBACK_TEXT_LIMIT) {
+    throw new ValidationError(`${field} must be at most ${SUGGESTION_FEEDBACK_TEXT_LIMIT} characters`, field, value.length);
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** A required event id from the request body. */
+function readFeedbackEventId(body: Record<string, unknown>, field: 'causeEventId' | 'effectEventId'): string {
+  const value = body[field];
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ValidationError(`${field} must be the id of an event, as a non-empty string`, field, value);
+  }
+  return value;
+}
+
+/**
+ * POST /causal/suggestions/feedback - Say what you think of a suggested link
+ *
+ * `rejected: true` keeps the pair out of the graph's suggestions from then on;
+ * a `rating` and its notes are kept with the pair. Either is required. Both
+ * events must be in the request's graph.
+ */
+causalRoutes.post('/suggestions/feedback', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const body: Record<string, unknown> =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const causeEventId = readFeedbackEventId(body, 'causeEventId');
+    const effectEventId = readFeedbackEventId(body, 'effectEventId');
+    const { rejected, rating } = body;
+
+    if (rejected !== undefined && typeof rejected !== 'boolean') {
+      throw new ValidationError('rejected must be true or false', 'rejected', rejected);
+    }
+    if (rating !== undefined && !isSuggestionRating(rating)) {
+      throw new ValidationError(`rating must be one of ${SUGGESTION_RATINGS.join(', ')}`, 'rating', rating);
+    }
+    if (rejected !== true && rating === undefined) {
+      throw new ValidationError('Feedback needs rejected: true, a rating, or both', 'rating', rating);
+    }
+    const comment = readFeedbackText(body, 'comment');
+    const improvementSuggestion = readFeedbackText(body, 'improvementSuggestion');
+
+    const eventRepository = await graphScopedEventRepository(req);
+    for (const id of [causeEventId, effectEventId]) {
+      if (!(await eventRepository.findById(id))) {
+        throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
+      }
+    }
+
+    const record = await req.container.suggestionFeedbackRepository.record(requireGraphId(req), {
+      causeEventId,
+      effectEventId,
+      ...(rejected !== undefined ? { rejected } : {}),
+      ...(rating !== undefined ? { rating } : {}),
+      ...(comment !== undefined ? { comment } : {}),
+      ...(improvementSuggestion !== undefined ? { improvementSuggestion } : {}),
+    });
+
+    res.status(201).json({
+      success: true,
+      data: record,
+      requestId: req.requestId
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /causal/suggestions/feedback - The feedback kept in the graph
+ *
+ * One record per pair, the most recently changed first, a page at a time.
+ */
+causalRoutes.get('/suggestions/feedback', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { limit = '100', offset = '0' } = req.query;
+    const parsedLimit = parseInt(limit as string, 10);
+    const parsedOffset = parseInt(offset as string, 10);
+    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
+      throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
+    }
+    if (isNaN(parsedOffset) || parsedOffset < 0) {
+      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+    }
+
+    const records = (await req.container.suggestionFeedbackRepository.list(requireGraphId(req))).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.json({
+      success: true,
+      data: records.slice(parsedOffset, parsedOffset + parsedLimit),
+      pagination: {
+        limit: parsedLimit,
+        offset: parsedOffset,
+        total: records.length,
+        hasMore: parsedOffset + parsedLimit < records.length
+      },
+      requestId: req.requestId
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * DELETE /causal/suggestions/feedback - Take back the feedback on one pair
+ *
+ * `causeEventId` and `effectEventId` in the query, either way round (both
+ * records, if the pair was given feedback both ways). `what=rejection` (the
+ * default) takes back the rejection: the pair can be suggested again, and its
+ * rating and comments stay. `what=all` forgets the pair. The events need not
+ * exist any more.
+ */
+causalRoutes.delete('/suggestions/feedback', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const query = req.query as Record<string, unknown>;
+    const causeEventId = readFeedbackEventId(query, 'causeEventId');
+    const effectEventId = readFeedbackEventId(query, 'effectEventId');
+    const what = query.what ?? 'rejection';
+    if (what !== 'rejection' && what !== 'all') {
+      throw new ValidationError('what must be rejection or all', 'what', what);
+    }
+    const { changed, remaining } = await req.container.suggestionFeedbackRepository.remove(
+      requireGraphId(req),
+      causeEventId,
+      effectEventId,
+      what
+    );
+    if (!changed) {
+      throw new NotFoundError(
+        what === 'all'
+          ? `No feedback on the pair ${causeEventId} and ${effectEventId}`
+          : `The pair ${causeEventId} and ${effectEventId} is not rejected`,
+        'SuggestionFeedback',
+        `${causeEventId}->${effectEventId}`
+      );
+    }
+    res.json({
+      success: true,
+      data: { causeEventId, effectEventId, remaining },
       requestId: req.requestId
     });
   } catch (error) {

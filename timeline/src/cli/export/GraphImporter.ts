@@ -106,6 +106,7 @@ export class GraphImporter {
     const events = (dataObj.events as Array<Record<string, unknown>> | undefined) || [];
     const arcs = (dataObj.arcs as Array<Record<string, unknown>> | undefined) || [];
     const listedRels = (dataObj.causalRelationships as Array<Record<string, unknown>> | undefined) || [];
+    const pressures = (dataObj.inferredPressures as Array<Record<string, unknown>> | undefined) || [];
 
     // The dates are read with the calendars of the graph they go into (an
     // existing one's, or the one a new graph takes from the document), all of
@@ -204,7 +205,7 @@ export class GraphImporter {
     //
     // A document without a `version` is a fragment (a `data` section, say, to
     // merge with -g), and is not asked for what only a whole export has: the
-    // version, the rest of `metadata`, and its links' own ids (the CLI gives a
+    // version, the rest of `metadata`, and its links' own ids (the CLI gives such a
     // link a fresh id). For any document, a link's event or an arc's parent
     // may be in the -g graph rather than in the document (one in neither is
     // refused), and a link with an end in the graph is checked for a cause
@@ -234,14 +235,29 @@ export class GraphImporter {
       version: parsed.version,
       metadata: metadataObj && typeof metadataObj === 'object' ? { ...metadataObj, checksum: undefined } : metadataObj,
       provenance: parsed.provenance,
-      // Pressures are not imported by the CLI (said in a warning below), so they are not checked.
-      data: { ...dataObj, events, arcs: arcsAsRead, causalRelationships: rels, inferredPressures: [] },
+      data: { ...dataObj, events, arcs: arcsAsRead, causalRelationships: rels, inferredPressures: pressures },
     };
     const targetScope = existingTarget ? await container.graphScopedRepositories(existingTarget.id) : undefined;
     const inTarget = async (kind: 'event' | 'arc', id: string): Promise<boolean> =>
       targetScope !== undefined && (await (kind === 'event' ? targetScope.eventRepository : targetScope.arcRepository).findById(id)) !== null;
     const validation = await service.validateFormat(asRead, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
     const fragment = parsed.version === undefined;
+    // What the server's check warns of, as the daemon reports it in remote
+    // mode -- except what this importer says in words of its own (a calendar
+    // the graph does not keep, links without evidence), and the checksum,
+    // which was checked above on the document as written (`asRead` leaves it
+    // out). A fragment is not an export, so it is not told it lacks what an
+    // export carries: a checksum, provenance, or (when it adds only arcs, say)
+    // events.
+    for (const warning of validation.warnings) {
+      if (warning.code === 'CALENDAR_MISMATCH' || warning.code === 'MISSING_EVIDENCE' || warning.code === 'MISSING_CHECKSUM') continue;
+      if (fragment && (warning.code === 'MISSING_PROVENANCE' || warning.code === 'EMPTY_COLLECTION')) continue;
+      warnings.push(warning.message);
+    }
+    if (!carriesChecksum && !fragment) {
+      const missing = validation.warnings.find((warning) => warning.code === 'MISSING_CHECKSUM');
+      if (missing) warnings.push(missing.message);
+    }
     // Under `skip`, an event the graph already holds keeps its own time: a
     // link to it is checked against that, not the document's.
     const skippedEvents = new Set<string>();
@@ -263,13 +279,20 @@ export class GraphImporter {
         // Judged below with the stored time of the end that is skipped.
         if (link && (skippedEvents.has(String(link.cause_event_id)) || skippedEvents.has(String(link.effect_event_id)))) continue;
       }
-      // The CLI keys a link by its events and gives it a fresh id, so a fragment's link may leave its id out.
+      // The CLI keys a link by its events and gives one without an id a fresh id, so a fragment's link may leave its id out.
       if (fragment && error.code === 'MISSING_FIELD' && /^\$\.data\.causalRelationships\[\d+\]\.id$/.test(error.path)) continue;
       if (error.code === 'ORPHAN_REFERENCE') {
         const link = /^\$\.data\.causalRelationships\[(\d+)\]\.(cause|effect)_event_id$/.exec(error.path);
         if (link && (await inTarget('event', String(rels[Number(link[1])]?.[`${link[2]}_event_id`])))) continue;
         const parent = /^\$\.data\.arcs\[(\d+)\]\.parent_arc_id$/.exec(error.path);
         if (parent && (await inTarget('arc', String(arcsAsRead[Number(parent[1])]?.parent_arc_id)))) continue;
+        // A pressure's event or arc, as a link's: in the document or the -g graph.
+        const named = /^\$\.data\.inferredPressures\[(\d+)\]\.(evidence_event_ids|affected_arc_ids)\[(\d+)\]$/.exec(error.path);
+        if (named) {
+          const list = pressures[Number(named[1])]?.[named[2]!];
+          const id = Array.isArray(list) ? list[Number(named[3])] : undefined;
+          if (await inTarget(named[2] === 'evidence_event_ids' ? 'event' : 'arc', String(id))) continue;
+        }
       }
       refusals.push(error);
     }
@@ -305,12 +328,6 @@ export class GraphImporter {
     });
     const documentErrors = [...service.validateTemporalConstraints(readDocument), ...(await service.validateCrossGraphReferences(readDocument))];
     if (documentErrors.length > 0) throw importRefusal(documentErrors);
-    const pressures = Array.isArray(dataObj.inferredPressures) ? dataObj.inferredPressures.length : 0;
-    if (pressures > 0) {
-      warnings.push(
-        `The document's ${pressures} inferred ${pressures === 1 ? 'pressure was' : 'pressures were'} not imported: the CLI importer does not write pressures (POST /api/import, or the CLI in remote mode, does)`
-      );
-    }
 
     // Everything below is undone if any of it fails (Req 6.5: an import is
     // all or nothing), and a graph this import made is removed.
@@ -347,7 +364,7 @@ export class GraphImporter {
     }
 
     try {
-      return await this.write(targetGraphId, container, strategy, { arcs, events, rels, arcTimes, eventTimes, warnings }, undo);
+      return await this.write(targetGraphId, container, strategy, { arcs, events, rels, pressures, arcTimes, eventTimes, warnings }, undo);
     } catch (error) {
       const left = [...((error as { notUndone?: string[] }).notUndone ?? []), ...(await rollBack())];
       if (left.length === 0) throw error;
@@ -365,13 +382,14 @@ export class GraphImporter {
       arcs: Array<Record<string, unknown>>;
       events: Array<Record<string, unknown>>;
       rels: Array<Record<string, unknown>>;
+      pressures: Array<Record<string, unknown>>;
       arcTimes: ReadonlyMap<Record<string, unknown>, { start: ImportedTime; end: ImportedTime }>;
       eventTimes: ReadonlyMap<Record<string, unknown>, ImportedTime>;
       warnings: string[];
     },
     undo: UndoStep[]
   ): Promise<ImportResultDto> {
-    const { arcs, events, rels, arcTimes, eventTimes, warnings } = document;
+    const { arcs, events, rels, pressures, arcTimes, eventTimes, warnings } = document;
     const scoped = await container.graphScopedRepositories(targetGraphId);
 
     // The same refusal for an id the target graph already uses for the other kind.
@@ -389,8 +407,14 @@ export class GraphImporter {
     }
     const idMap = new Map<string, string>();
 
-    const imported = { events: 0, arcs: 0, relationships: 0 };
-    const skipped = { events: 0, arcs: 0, relationships: 0 };
+    const imported = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
+    const skipped = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
+    // What the live models do not carry and the version keeps (a `sourceRef`),
+    // by `type:id`, laid over the version this import records.
+    const versionOnly = new Map<string, Record<string, unknown>>();
+    const keepSource = (type: 'event' | 'arc' | 'relationship', id: string, data: Record<string, unknown>): void => {
+      if (typeof data.sourceRef === 'string' && data.sourceRef !== '') versionOnly.set(`${type}:${id}`, { sourceRef: data.sourceRef });
+    };
     let conflicts = 0;
 
     // What the import wrote, to record as one version once it is done.
@@ -443,7 +467,7 @@ export class GraphImporter {
       level: number;
       metadata: Record<string, unknown>;
     };
-    const arcOps: Array<{ kind: 'create' | 'update'; id: string; request: ArcRequest }> = [];
+    const arcOps: Array<{ kind: 'create' | 'update'; id: string; request: ArcRequest; data: Record<string, unknown> }> = [];
     for (const arcData of arcs) {
       const origId = String(arcData.id || '');
       if (!origId) continue;
@@ -458,16 +482,16 @@ export class GraphImporter {
 
       const existing = await scoped.arcRepository.findById(origId);
       if (!existing) {
-        arcOps.push({ kind: 'create', id: origId, request: request() });
+        arcOps.push({ kind: 'create', id: origId, request: request(), data: arcData });
         continue;
       }
       conflicts++;
       if (strategy === 'skip') {
         skipped.arcs++;
       } else if (strategy === 'overwrite') {
-        arcOps.push({ kind: 'update', id: origId, request: request() });
+        arcOps.push({ kind: 'update', id: origId, request: request(), data: arcData });
       } else if (strategy === 'rename') {
-        arcOps.push({ kind: 'create', id: idMap.get(origId)!, request: request() });
+        arcOps.push({ kind: 'create', id: idMap.get(origId)!, request: request(), data: arcData });
       }
     }
     const hierarchy = new ArcHierarchyService(container.graphWriteVersioningService).open(targetGraphId, scoped);
@@ -489,6 +513,7 @@ export class GraphImporter {
     for (const op of arcOps) {
       if (op.kind === 'create') await hierarchy.create({ id: op.id, ...op.request });
       else await hierarchy.update(op.id, op.request);
+      keepSource('arc', op.id, op.data);
       wrote('arc', op.id, op.kind);
       imported.arcs++;
     }
@@ -529,6 +554,7 @@ export class GraphImporter {
             timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
             metadata: meta,
           });
+          keepSource('event', origId, evtData);
           wrote('event', origId, 'update');
           imported.events++;
           continue;
@@ -542,6 +568,7 @@ export class GraphImporter {
             timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
             metadata: meta,
           });
+          keepSource('event', newId, evtData);
           wrote('event', newId, 'create');
           imported.events++;
           continue;
@@ -554,6 +581,7 @@ export class GraphImporter {
           timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
           metadata: meta,
         });
+        keepSource('event', origId, evtData);
         wrote('event', origId, 'create');
         imported.events++;
       }
@@ -561,6 +589,13 @@ export class GraphImporter {
 
     // 3. Process Causal Relationships
     const existingRels = await scoped.causalService.getAllRelationships();
+    // A link keeps the document's id unless the graph already has a link by it
+    // (a copy made under `rename`, say); one without an id gets a fresh one.
+    const usedLinkIds = new Set((existingRels as StoredCausalRelationship[]).map((link) => link.id));
+    const linkId = (relData: Record<string, unknown>, freed?: string): string | undefined => {
+      const id = relData.id;
+      return typeof id === 'string' && id !== '' && (id === freed || !usedLinkIds.has(id)) ? id : undefined;
+    };
     // Links the export holds without evidence (an old export): kept, with a
     // placeholder, and counted in one warning rather than failing the import.
     let linksWithoutEvidence = 0;
@@ -619,7 +654,7 @@ export class GraphImporter {
           await scoped.causalService.deleteCausalLinkById(old);
           let created: StoredCausalRelationship;
           try {
-            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true });
+            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true, id: linkId(relData, old.id) });
           } catch (error) {
             const notUndone: string[] = [];
             await scoped.causalService.restoreCausalLink(old).catch((restoreError: unknown) => {
@@ -637,6 +672,8 @@ export class GraphImporter {
             },
           });
           deletedLinks = true;
+          usedLinkIds.add(created.id);
+          keepSource('relationship', created.id, relData);
           wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
           steps.push({ operation: 'update', type: 'relationship', id: `${causeId}_${effectId}` });
           imported.relationships++;
@@ -648,16 +685,47 @@ export class GraphImporter {
       } else {
         let created: StoredCausalRelationship;
         try {
-          created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true });
+          created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true, id: linkId(relData) });
         } catch (error) {
           throw refused(error);
         }
+        usedLinkIds.add(created.id);
+        keepSource('relationship', created.id, relData);
         undo.push({ what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) });
         wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
         steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
         imported.relationships++;
         if (placeholder) linksWithoutEvidence++;
       }
+    }
+
+    // 4. Pressures. They live in the version store only, so they are written
+    // with the version below; the conflict strategy applies to them as to the
+    // rest, and their events and arcs follow a rename.
+    const headPressures = new Set(pressures.length > 0 ? await container.graphRepository.getHeadIds(targetGraphId, 'pressure') : []);
+    const pressureWrites = new Map<string, Record<string, unknown>>();
+    const ids = (value: unknown): string[] => (Array.isArray(value) ? value.map((id) => idMap.get(String(id)) ?? String(id)) : []);
+    for (const pressure of pressures) {
+      const origId = String(pressure?.id || '');
+      if (!origId) continue;
+      let id = origId;
+      if (headPressures.has(origId)) {
+        conflicts++;
+        if (strategy === 'skip') {
+          skipped.pressures++;
+          continue;
+        }
+        if (strategy === 'rename') id = `pressure_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+      }
+      pressureWrites.set(id, {
+        id,
+        description: pressure.description,
+        confidence_score: pressure.confidence_score,
+        pressure_type: pressure.pressure_type,
+        evidence_event_ids: ids(pressure.evidence_event_ids),
+        affected_arc_ids: ids(pressure.affected_arc_ids),
+      });
+      imported.pressures++;
     }
 
     if (linksWithoutEvidence > 0) {
@@ -670,8 +738,8 @@ export class GraphImporter {
     // head and every export stayed as they were, and a rollback, merge or
     // branch (which rebuild the live store from the head) lost the import.
     // What is recorded is what the live store now holds of what was written.
-    if (steps.length > 0 || deletedLinks) {
-      const state: BatchLiveState = { deletesLinks: deletedLinks, parents: hierarchy.parents() };
+    if (steps.length > 0 || deletedLinks || pressureWrites.size > 0) {
+      const state: BatchLiveState = { deletesLinks: deletedLinks, parents: hierarchy.parents(), versionOnly, pressures: pressureWrites };
       if (wroteArcs.size > 0) {
         state.arcs = new Map();
         for (const id of wroteArcs) state.arcs.set(id, await scoped.arcRepository.findById(id));

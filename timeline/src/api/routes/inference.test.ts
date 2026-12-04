@@ -9,7 +9,7 @@ import { inferenceRoutes } from './inference';
 import { errorHandler } from '@/api/middleware';
 import { Event } from '@/models';
 import type { SimulationResult } from '@/services/SimulationService';
-import { ValidationError } from '@/utils/errors';
+import { SimulationRecordError, ValidationError } from '@/utils/errors';
 
 /** The middleware augmentation adds `isAuthenticated`; the test sets it by hand. */
 type AuthRequest = Request & { isAuthenticated?: boolean };
@@ -129,6 +129,107 @@ describe('Inference simulation route', () => {
     expect(simulationService.simulate).toHaveBeenCalledWith(
       expect.objectContaining({ graphId: 'graph-42', steps: 2, domain: 'military' })
     );
+  });
+
+  it("reads timeAdvanceMonths as months of the graph's own calendar (#93)", async () => {
+    await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .set('X-Graph-Id', 'graph-42')
+      .send({ steps: 2, timeAdvanceMonths: 6 })
+      .expect(200);
+
+    expect(simulationService.simulate).toHaveBeenCalledWith(
+      expect.objectContaining({ graphId: 'graph-42', step: { unit: 'month', count: 6 } })
+    );
+    const [request0] = simulationService.simulate.mock.calls[0] as [Record<string, unknown>];
+    expect(request0.stepDurationMs).toBeUndefined();
+  });
+
+  it('refuses a timeAdvanceMonths that is not a number, rather than running the default year', async () => {
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .send({ steps: 2, timeAdvanceMonths: '6' })
+      .expect(400);
+    expect(response.body.error.message).toContain('timeAdvanceMonths');
+    expect(simulationService.simulate).not.toHaveBeenCalled();
+  });
+
+  it('refuses steps or stepDurationMs that are not numbers, rather than running the defaults', async () => {
+    for (const body of [{ steps: 'abc' }, { steps: null }, { steps: '3' }, { stepDurationMs: '1000' }, { stepDurationMs: null }]) {
+      const response = await request(app)
+        .post('/api/inference/simulate')
+        .set('X-API-Key', 'valid-read-key')
+        .send(body)
+        .expect(400);
+      expect(response.body.error.message).toContain(Object.keys(body)[0]);
+    }
+    expect(simulationService.simulate).not.toHaveBeenCalled();
+  });
+
+  it('refuses an aggressiveness that is not a number, and a dryRun or stream that is not a boolean', async () => {
+    // dryRun "true" once ran, and persisted, the simulation it meant to preview.
+    for (const body of [{ aggressiveness: null }, { aggressiveness: '0.5' }, { dryRun: 'true' }, { dryRun: 1 }, { stream: 'yes' }]) {
+      const response = await request(app)
+        .post('/api/inference/simulate')
+        .set('X-API-Key', 'valid-read-key')
+        .send(body)
+        .expect(400);
+      expect(response.body.error.message).toContain(Object.keys(body)[0]);
+    }
+    expect(simulationService.simulate).not.toHaveBeenCalled();
+    expect(simulationService.preview).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stream that is not a boolean in a preview too', async () => {
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .send({ dryRun: true, stream: 'yes' })
+      .expect(400);
+    expect(response.body.error.message).toContain('stream');
+    expect(simulationService.preview).not.toHaveBeenCalled();
+  });
+
+  it('answers a step that could not be versioned with what was kept and undone, not a bare 500', async () => {
+    simulationService.simulate.mockRejectedValue(
+      new SimulationRecordError(
+        'Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there',
+        2,
+        { events: ['sim-1'], relationships: ['rel-1'] },
+        { events: ['sim-2'], relationships: [] },
+        { events: [], relationships: [] }
+      )
+    );
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .send({ steps: 3 })
+      .expect(500);
+    expect(response.body.error.message).toContain('Simulation step 2: its milestone could not be recorded as a version');
+    // The code tells a client this 500 from any other: the envelope's own, and the details'.
+    expect(response.body.error.code).toBe('SIMULATION_NOT_RECORDED');
+    expect(response.body.error.details).toEqual({
+      code: 'SIMULATION_NOT_RECORDED',
+      step: 2,
+      kept: { events: ['sim-1'], relationships: ['rel-1'] },
+      undone: { events: ['sim-2'], relationships: [] },
+      notVersioned: { events: [], relationships: [] },
+    });
+
+    // And on the stream, in its error frame.
+    const streamed = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .set('Accept', 'text/event-stream')
+      .send({ steps: 3 })
+      .expect(200);
+    expect(streamed.text).toContain('event: simulation_error');
+    expect(streamed.text).toContain('"undone":{"events":["sim-2"],"relationships":[]}');
+    const frame = /event: simulation_error\ndata: (.*)\n/.exec(streamed.text)?.[1];
+    expect(JSON.parse(frame!)).toMatchObject({ code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2 } });
+    expect(JSON.parse(frame!).requestId).toEqual(expect.any(String));
   });
 
   it('routes a dry run through preview instead of simulate', async () => {

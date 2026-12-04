@@ -108,7 +108,8 @@ export type ImportWarningCode =
   | 'DEPRECATED_FIELD'
   | 'EMPTY_COLLECTION'
   | 'INVALID_VALUE'
-  | 'CALENDAR_MISMATCH';
+  | 'CALENDAR_MISMATCH'
+  | 'MISSING_CHECKSUM';
 
 export interface ImportSummary {
   eventCount: number;
@@ -600,6 +601,14 @@ export class ImportService {
       if (checksumError) {
         errors.push(checksumError);
       }
+    } else {
+      // Nothing to verify the data against: imported as it reads, and said so,
+      // so a document edited or truncated on its way here is not taken as checked.
+      warnings.push({
+        path: '$.metadata.checksum',
+        message: 'The document carries no checksum, so its data could not be verified against the export it came from',
+        code: 'MISSING_CHECKSUM',
+      });
     }
 
     // Validate events. An invented world's timeline has no "now": its dates
@@ -1766,8 +1775,13 @@ export class ImportService {
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
 
-    if (mode === 'create-new') {
-      // No conflicts possible when creating new graph
+    // No conflicts possible when creating a new graph. Nor in `replace`: the
+    // graph becomes the document, so an id it shares with the graph is the
+    // document's version (an overwrite, whatever the resolution says) and
+    // what the graph holds is no measure of it. Keeping the graph's own copy
+    // (`skip`) left it pointing at entities the same import deleted, and
+    // `rename` kept both copies.
+    if (mode === 'create-new' || mode === 'replace') {
       return conflicts;
     }
 
@@ -1791,14 +1805,14 @@ export class ImportService {
           addConflict({
             id: `conflict-event-${event.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'event',
             entityId: event.id,
             existingEntity: existing,
             // SAFETY: ExportedEvent has no index signature, but every field is
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: event as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Event with ID "${event.id}" already exists`,
           });
         }
@@ -1812,14 +1826,14 @@ export class ImportService {
           addConflict({
             id: `conflict-arc-${arc.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'arc',
             entityId: arc.id,
             existingEntity: existing,
             // SAFETY: ExportedArc has no index signature, but every field is
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: arc as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Arc with ID "${arc.id}" already exists`,
           });
         }
@@ -1852,15 +1866,37 @@ export class ImportService {
           addConflict({
             id: `conflict-rel-${rel.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'relationship',
             entityId: rel.id,
             existingEntity: existing,
             // SAFETY: ExportedRelationship has no index signature, but every field
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: rel as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Relationship with ID "${rel.id}" already exists`,
+          });
+        }
+      });
+
+      // Check for duplicate pressure IDs: without a conflict, a pressure the
+      // graph already holds was replaced under every resolution, `skip` too.
+      const existingPressureIds = new Set(graphData.pressures.map((p) => p.id));
+      (exportData.inferredPressures || []).forEach((pressure) => {
+        if (existingPressureIds.has(pressure.id)) {
+          const existing = graphData.pressures.find((p) => p.id === pressure.id);
+          addConflict({
+            id: `conflict-pressure-${pressure.id}`,
+            type: 'duplicate-id',
+            severity: 'error',
+            entityType: 'pressure',
+            entityId: pressure.id,
+            existingEntity: existing,
+            // SAFETY: ExportedPressure has no index signature, but every field
+            // is JSON-serialisable and this payload is only serialised for the client.
+            incomingEntity: pressure as unknown as Record<string, unknown>,
+            suggestedResolution: 'skip',
+            message: `Pressure with ID "${pressure.id}" already exists`,
           });
         }
       });
@@ -2764,19 +2800,36 @@ export class ImportService {
       }));
     };
 
-    // Process events first to build ID remap
+    // A renamed arc's new id is settled before any event is read, so an event
+    // in it follows it to the copy: left naming the old id, the copy of an
+    // event sat in the *original* arc.
+    const arcIds = new Map<string, string>();
+    (exportData.arcs || []).forEach((arc) => {
+      if (!shouldSkip('arc', arc.id)) arcIds.set(arc.id, getEntityId('arc', arc.id));
+    });
+    // The arc an event's metadata names (`arcId`, and the older `arc_ids`), remapped.
+    const remappedArcMembership = (metadata: Record<string, unknown>): Record<string, unknown> => {
+      const remapped: Record<string, unknown> = {};
+      if (typeof metadata.arcId === 'string') remapped.arcId = getRemappedId('arc', metadata.arcId);
+      if (Array.isArray(metadata.arc_ids)) {
+        remapped.arc_ids = metadata.arc_ids.map((id) => (typeof id === 'string' ? getRemappedId('arc', id) : id));
+      }
+      return remapped;
+    };
+
+    // Process events
     (exportData.events || []).forEach((event) => {
       if (shouldSkip('event', event.id)) {
         skipped.events++;
       } else {
         const newId = getEntityId('event', event.id);
         const sanitizedEvent = this.sanitizeObject(event);
-        
+
         // FIX B#26, B#29: Preserve original metadata and created_at
         const originalMetadata = sanitizedEvent.metadata || {};
         const originalCreatedAt = (originalMetadata as Record<string, unknown>).created_at;
         const storedCrossRefs = storedCrossRefsFor('event', event.id);
-        
+
         eventsToImport.push({
           id: newId,
           data: {
@@ -2784,6 +2837,7 @@ export class ImportService {
             id: newId,
             metadata: {
               ...originalMetadata,
+              ...remappedArcMembership(originalMetadata as Record<string, unknown>),
               ...provenanceData,
               originalId: event.id !== newId ? event.id : undefined,
               // FIX B#29: Preserve original created_at if it exists
@@ -2801,7 +2855,7 @@ export class ImportService {
       if (shouldSkip('arc', arc.id)) {
         skipped.arcs++;
       } else {
-        const newId = getEntityId('arc', arc.id);
+        const newId = arcIds.get(arc.id) ?? arc.id;
         const sanitizedArc = this.sanitizeObject(arc);
         const parentId = arc.parent_arc_id ? getRemappedId('arc', arc.parent_arc_id) : null;
         
@@ -2906,6 +2960,10 @@ export class ImportService {
     if (mode === 'replace') {
       try {
         const graphData = await this.loadExistingGraph(graphId);
+        // The graph becomes the document: every entity it names is written
+        // (replace mode has no conflicts to skip or rename, see
+        // `detectConflicts`), and everything else goes. The preview counts
+        // the same way.
         const incomingEventIds = new Set(eventsToImport.map((e) => e.id));
         const incomingArcIds = new Set(arcsToImport.map((a) => a.id));
         const incomingRelIds = new Set(relationshipsToImport.map((r) => r.id));

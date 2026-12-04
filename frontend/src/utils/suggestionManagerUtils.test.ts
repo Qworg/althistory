@@ -46,6 +46,7 @@ const createSuggestion = (overrides: Partial<CausalSuggestion> = {}): CausalSugg
   effect_event_id: 'event-2',
   suggested_weight: 0.7,
   confidence: 0.8,
+  relationship_type: 'direct',
   reasoning: 'AI-generated reasoning',
   ...overrides
 })

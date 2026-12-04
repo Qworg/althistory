@@ -363,6 +363,8 @@ export function CausalGraphView() {
             onEdgeClick={handleEdgeClick}
             onNodeContextMenu={handleNodeContextMenu}
             onRelationshipContextMenu={handleRelationshipContextMenu}
+            // An accepted suggestion is a new link: read the graph's links again.
+            onSuggestionAccept={refreshLinks}
           />
         )}
       </div>

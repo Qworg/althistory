@@ -93,6 +93,9 @@ export class NotFoundError extends AppError {
  */
 export function errorCodeOf(error: AppError): string {
   if (error instanceof ValidationError) return 'VALIDATION_ERROR';
+  // A class that names its own code (`SIMULATION_NOT_RECORDED`) is answered with it.
+  const own = (error as { code?: unknown }).code;
+  if (typeof own === 'string' && own) return own;
   return error.constructor.name
     .replace(/Error$/, '')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -124,6 +127,36 @@ export class GraphBeingCopiedError extends AppError {
 
   constructor(public readonly graphId: string) {
     super(`Graph '${graphId}' is still being copied; it can be used once the copy completes`);
+  }
+}
+
+/** Entity ids by kind, as a simulation error reports them. */
+export interface SimulationEntityIds {
+  events: string[];
+  relationships: string[];
+}
+
+/**
+ * A simulation milestone or link was written but could not be recorded as a
+ * version; the run stopped there. A server fault (500), but reported with what
+ * happened: which step, what the run wrote and versioned before it (`kept`),
+ * what it undid because it could not be versioned (`undone`), and anything it
+ * could neither version nor undo (`notVersioned`: in the live store only).
+ */
+export class SimulationRecordError extends AppError {
+  readonly statusCode = 500;
+  readonly isOperational = true;
+  readonly code = 'SIMULATION_NOT_RECORDED';
+
+  constructor(
+    message: string,
+    public readonly step: number,
+    public readonly kept: SimulationEntityIds,
+    public readonly undone: SimulationEntityIds,
+    public readonly notVersioned: SimulationEntityIds,
+    cause?: Error
+  ) {
+    super(message, cause);
   }
 }
 
@@ -458,6 +491,15 @@ export class ErrorHandler {
       details.graphId = error.graphId;
     } else if (error instanceof NotImplementedError) {
       details.feature = error.feature;
+    } else if (error instanceof SimulationRecordError) {
+      // The envelope's own code is this one too (errorCodeOf reads it); it
+      // stays in the details, where clients first found it, as for
+      // GraphRepairFailedError.
+      details.code = error.code;
+      details.step = error.step;
+      details.kept = error.kept;
+      details.undone = error.undone;
+      details.notVersioned = error.notVersioned;
     } else if (error instanceof GraphRepairFailedError) {
       details.code = error.code;
       details.graphId = error.graphId;

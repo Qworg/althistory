@@ -31,6 +31,19 @@ import { ExtractedEvent } from '../services/ingestion/types';
 
 const CALENDAR = { epochYear: 1000, eraLabel: 'AR', name: 'the Reckoning' };
 
+/** What the real-history template writes, and a world's chronicle must not. */
+const REAL_HISTORY_TEMPLATE = /1914|Divergent|counterfactual|Point of Divergence/i;
+
+/**
+ * A generation result's text without its ids: every `id` and `…Id` field is
+ * left out. A dry run's graph id is `dry-<Date.now()>`, which can hold "1914"
+ * by chance, so a guard on the whole result would fail on the clock rather
+ * than on the text the template wrote.
+ */
+function writtenText(result: unknown): string {
+  return JSON.stringify(result, (key, value) => (key === 'id' || /Id$/.test(key) ? undefined : value));
+}
+
 /** Call one MCP tool and return its parsed output, or throw with its error text. */
 async function callTool(server: McpServer, name: string, args: Record<string, unknown>): Promise<any> {
   const raw = await server.handleMessage(
@@ -299,10 +312,25 @@ describe('invented worlds', () => {
       const previewArcs = new Set(result.arcs.map((arc) => arc.id));
       for (const event of result.events) expect(previewArcs.has(event.metadata?.arcId as string)).toBe(true);
       // Nothing of the real-history template leaks in.
-      const text = JSON.stringify(result);
-      expect(text).not.toMatch(/1914|Divergent|counterfactual|Point of Divergence/i);
+      expect(writtenText(result)).not.toMatch(REAL_HISTORY_TEMPLATE);
       // The arcs are named in the world's years.
       expect(result.arcs.some((arc) => / AR/.test(arc.name))).toBe(true);
+    });
+
+    it('judges the template guard on the written text, not on a graph id the clock made', async () => {
+      // A clock whose milliseconds hold "1914", as dry-1796339931914 did.
+      vi.spyOn(Date, 'now').mockReturnValue(1796339931914);
+      try {
+        const world = await engine.generateTimeline({ world: 'A drowned archipelago', calendar: { eraLabel: 'AR' }, eventCount: 5, dryRun: true });
+        expect(world.graphId).toContain('1914');
+        expect(JSON.stringify(world)).toMatch(REAL_HISTORY_TEMPLATE);
+        expect(writtenText(world)).not.toMatch(REAL_HISTORY_TEMPLATE);
+        // And the guard still catches the real-history template's own text.
+        const alternate = await engine.generateTimeline({ premise: 'The archduke survives', divergencePoint: 'Sarajevo', eventCount: 5, dryRun: true });
+        expect(writtenText(alternate)).toMatch(REAL_HISTORY_TEMPLATE);
+      } finally {
+        vi.restoreAllMocks();
+      }
     });
 
     it('reads its start and end dates as ISO 8601, refusing prose rather than reading it in the host zone', async () => {

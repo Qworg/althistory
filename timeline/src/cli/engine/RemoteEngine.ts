@@ -32,12 +32,11 @@ import {
   CLIError,
   ExitCode,
 } from '../utils/exitCodes';
-import { MS_PER_MONTH, toGenerationResultDto } from './simulationMapper';
+import { toGenerationResultDto } from './simulationMapper';
 import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../validation/GraphValidator';
-import { GraphExporter } from '../export/GraphExporter';
+import { exportResult, renderExport } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
-import { parseExportDocument } from '../export/exportDocument';
-import { readDocumentArgument, resolveUserPath } from '../utils/userPath';
+import { readDocumentArgument } from '../utils/userPath';
 import { importRefusal } from '../export/importRefusal';
 import { DEFAULT_STALE_JOB_THRESHOLD_MS } from '@/services/ImportService';
 import { Event } from '@/models/Event';
@@ -55,6 +54,18 @@ import type { SimulationResult } from '@/services/SimulationService';
  */
 export /** How long the export download may take: a large graph is a large file. */
 const DOWNLOAD_TIMEOUT_MS = 120000;
+
+/** Request options that leave a response body as the text the daemon sent. */
+const AS_TEXT = { responseType: 'text' as const, transformResponse: [(data: unknown) => data] };
+
+/** JSON text read as a value, or the text itself when it is not JSON. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
 
 const GRAPH_ID_HEADER = 'X-Graph-Id';
 
@@ -201,7 +212,8 @@ export class RemoteEngine implements IEngine {
         throw new ConnectionErrorCLI(`Cannot connect to Althistory daemon at ${this.baseUrl} (${error.message})`);
       }
       const status = error.response?.status;
-      const body = error.response?.data;
+      // A request made with AS_TEXT has its error body as text too.
+      const body = typeof error.response?.data === 'string' ? parseJson(error.response.data) : error.response?.data;
       const message =
         (isRecord(body) && isRecord(body.error) ? readString(body.error.message) : '') ||
         (isRecord(body) ? readString(body.message) : '') ||
@@ -221,7 +233,14 @@ export class RemoteEngine implements IEngine {
       if (status === 400 || status === 422) {
         throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, body);
       }
-      throw new CLIError(`Remote request failed (${status || 'unknown'}): ${message}`, ExitCode.GENERAL_ERROR);
+      // The daemon's code and details, when it sends them (a simulation step
+      // that could not be versioned says what was kept), as direct mode gives
+      // them: the envelope's code where it has one, else the code in its
+      // details (as the daemon sends it today).
+      const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+      const detailCode = isRecord(failure?.details) ? failure.details.code : undefined;
+      const code = typeof failure?.code === 'string' ? failure.code : typeof detailCode === 'string' ? detailCode : 'CLI_ERROR';
+      throw new CLIError(`Remote request failed (${status || 'unknown'}): ${message}`, ExitCode.GENERAL_ERROR, code, failure?.details);
     }
     throw error as Error;
   }
@@ -1245,10 +1264,8 @@ export class RemoteEngine implements IEngine {
         '/api/inference/simulate',
         {
           steps: options.steps,
-          stepDurationMs:
-            options.timeAdvanceMonths !== undefined
-              ? options.timeAdvanceMonths * MS_PER_MONTH
-              : undefined,
+          // The daemon steps these in the graph's own calendar, as the direct engine does.
+          timeAdvanceMonths: options.timeAdvanceMonths,
           anchorEventId: options.anchorEventId,
           domain: options.domain,
           aggressiveness: options.aggressiveness,
@@ -1528,8 +1545,12 @@ export class RemoteEngine implements IEngine {
     outputPath?: string
   ): Promise<ExportResultDto> {
     try {
-      const res = await this.client.get('/api/export', {
+      // As text: the document is written out exactly as the daemon sent it,
+      // since its checksum covers that text and a parse-and-restringify could
+      // not promise to keep it.
+      const res = await this.client.get<string>('/api/export', {
         headers: this.graphHeaders(graphId),
+        ...AS_TEXT,
       });
 
       // A graph above the daemon's entity threshold is exported as a job
@@ -1538,43 +1559,11 @@ export class RemoteEngine implements IEngine {
       // answer as a document would write a well-formed, empty graph and
       // report success.
       const document =
-        res.status === 202 ? await this.awaitExportJob(res.data, graphId) : res.data;
+        res.status === 202 ? await this.awaitExportJob(parseJson(res.data), graphId) : res.data;
 
-      let content: string;
-      if (format === 'json') {
-        // Validated for every format: a document that is not an export
-        // document must not be written to a file as if it were one.
-        parseExportDocument(document);
-        // Compact: a large export is already held whole, and indenting it
-        // doubles that again for no benefit to a machine-read file.
-        content = typeof document === 'string' ? document : JSON.stringify(document);
-      } else {
-        const parsed = parseExportDocument(document);
-        const exporter = new GraphExporter();
-        // Every format with the document's calendars, so a world's dates are its own, as the direct engine writes them.
-        content =
-          format === 'markdown'
-            ? exporter.generateMarkdown(parsed.graphId, parsed.graphName, parsed.description, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar)
-            : format === 'dot'
-              ? exporter.generateDot(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar)
-              : exporter.generateGraphML(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
-      }
-
-      if (outputPath) {
-        const fs = await import('fs');
-        const path = await import('path');
-        const resolvedPath = resolveUserPath(outputPath);
-        await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
-        await fs.promises.writeFile(resolvedPath, content, 'utf8');
-      }
-
-      return {
-        graphId,
-        format,
-        content,
-        outputPath: outputPath ? resolveUserPath(outputPath) : undefined,
-        bytesWritten: Buffer.byteLength(content, 'utf8'),
-      };
+      // The document as the daemon wrote it for `json`, else rendered from it,
+      // exactly as the direct engine renders its own (`renderExport`).
+      return await exportResult(graphId, format, renderExport(document, format), outputPath);
     } catch (err) {
       return this.handleError(err, 'exporting graph');
     }
@@ -1587,7 +1576,7 @@ export class RemoteEngine implements IEngine {
    * too large to render synchronously. The job's status is polled until it
    * finishes, and the finished export is downloaded.
    */
-  private async awaitExportJob(answer: unknown, graphId: string): Promise<unknown> {
+  private async awaitExportJob(answer: unknown, graphId: string): Promise<string> {
     const jobId = isRecord(answer) && isRecord(answer.data)
       ? answer.data.jobId ?? answer.data.id
       : undefined;
@@ -1619,9 +1608,10 @@ export class RemoteEngine implements IEngine {
       if (jobStatus === 'completed') {
         // The download is the whole document, which is the reason the job
         // ran: the default request timeout would cut a large export off.
-        const download = await this.client.get(`/api/export/jobs/${jobId}/download`, {
+        const download = await this.client.get<string>(`/api/export/jobs/${jobId}/download`, {
           headers: this.graphHeaders(graphId),
           timeout: DOWNLOAD_TIMEOUT_MS,
+          ...AS_TEXT,
         });
         return download.data;
       }
@@ -1864,18 +1854,20 @@ function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename')
   const skippedEvents = readNumber(skipped.events, 0);
   const skippedArcs = readNumber(skipped.arcs, 0);
   const skippedLinks = readNumber(skipped.relationships, 0);
+  const skippedPressures = readNumber(skipped.pressures, 0);
   return {
     graphId,
     imported: {
       events: readNumber(imported.events, 0),
       arcs: readNumber(imported.arcs, 0),
       relationships: readNumber(imported.relationships, 0),
+      pressures: readNumber(imported.pressures, 0),
     },
-    skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks },
+    skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks, pressures: skippedPressures },
     // The daemon's result counts what it skipped, not what it overwrote or
     // renamed: under `skip` this is every conflict, as in direct mode; under
     // `overwrite` and `rename` it is 0 (ImportResultDto.conflicts says so).
-    conflicts: skippedEvents + skippedArcs + skippedLinks,
+    conflicts: skippedEvents + skippedArcs + skippedLinks + skippedPressures,
     strategy,
     // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
     ...(Array.isArray(body.warnings) && body.warnings.length > 0

@@ -303,13 +303,19 @@ export class CausalService {
    * Create a causal link between two events
    * Validates the relationship and prevents temporal paradoxes
    */
+  /**
+   * @param options `storedText` for a link that carries text a graph already
+   * held (an import, a repair); `id`, the id to give the link, for an importer
+   * that keeps a document's: the caller makes sure the graph has no link by
+   * that id. Left out, the link gets a fresh one.
+   */
   async createCausalLink(
     cause: Event,
     effect: Event,
     relationship: CausalRelationship,
-    /** `storedText` for a link that carries text a graph already held (an import, a repair). */
-    options: LinkTextOptions = {}
+    options: LinkTextOptions & { id?: string } = {}
   ): Promise<StoredCausalRelationship> {
+    const { id } = options;
     // Validate the causal relationship
     const validation = this.validateCausalRelationship(cause, effect, relationship, options);
     if (!validation.isValid) {
@@ -355,7 +361,7 @@ export class CausalService {
     }
 
     // Create the relationship in the database
-    const storedRelationship = await this.storeCausalRelationship(cause.id, effect.id, relationship);
+    const storedRelationship = await this.storeCausalRelationship(cause.id, effect.id, relationship, id);
 
     // Invalidate related cache entries
     await this.cacheInvalidationService.invalidateCausalCache();

@@ -21,4 +21,9 @@ DIR="$(cd "$(dirname "$REAL_SOURCE")/.." && pwd)"
 export ALTHISTORY_CWD="$PWD"
 cd "$DIR/timeline"
 
+# Transpile only: type-checking every run took most of its four seconds, and
+# the types are checked where they belong (`npm run build`, `tsc`, CI). Set
+# TS_NODE_TRANSPILE_ONLY=false to have ts-node check them as it runs.
+export TS_NODE_TRANSPILE_ONLY="${TS_NODE_TRANSPILE_ONLY:-true}"
+
 exec npx ts-node -r tsconfig-paths/register src/cli/index.ts "$@"

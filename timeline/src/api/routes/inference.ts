@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { AppError, ValidationError, NotFoundError, NotImplementedError, errorCodeOf } from '@/utils/errors';
+import { AppError, ValidationError, NotFoundError, NotImplementedError, ErrorHandler, errorCodeOf } from '@/utils/errors';
 import { createLogger } from '@/utils/logger';
 import { compareInstants } from '@althistory/calendar';
 import { readTimeBounds } from './events';
@@ -18,6 +18,7 @@ import {
   SimulationStep,
 } from '@/services/SimulationService';
 import type { StoredCausalRelationship } from '@/services/CausalService';
+import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import { requestCalendar, queryInstant } from '../worldDates';
 
 export const inferenceRoutes = Router();
@@ -189,14 +190,19 @@ inferenceRoutes.post('/detect-patterns', ...entityPermission('read:events'), asy
     // Use existing inference service to analyze clusters and suggest causal links
     const inferenceService = req.container.inferenceService;
     const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-    const causalSuggestions = inferenceService.suggestCausalLinks(events, await requestCalendar(req));
-    
-    // Confidence lives on the suggested relationship, not on the suggestion wrapper.
+    // The ten most confident of those at least `minConfidence` sure: the cut
+    // comes after the filter, so a high bar still finds ten when there are ten.
+    // A dense graph stops at the pair budget, and says so.
+    const ranking = inferenceService.rankCausalLinks(events, await requestCalendar(req), {
+      minConfidence,
+      limit: 10,
+      maxPairs: SUGGESTION_PAIR_BUDGET,
+    });
+
     const patterns = {
       pressures: pressures.map(p => p.toJSON()),
-      causalSuggestions: causalSuggestions.filter(
-        s => s.suggested_relationship.confidence >= minConfidence
-      ),
+      causalSuggestions: ranking.suggestions,
+      causalSuggestionsTruncated: ranking.truncated,
       eventCount: events.length,
       parameters: { minClusterSize, minConfidence }
     };
@@ -503,8 +509,13 @@ inferenceRoutes.post('/simulate', ...entityPermission('write:events', 'write:rel
     const graphId = requireGraphId(req);
     const body = isUnknownRecord(req.body) ? req.body : {};
     const request = parseSimulationRequest(graphId, body);
+    // Both read before either is acted on, so neither is refused only some of
+    // the time. A dryRun that is not a boolean (the string "true") is refused:
+    // read as false, it would write the run it was meant only to preview.
+    const dryRun = readRequestBoolean(body, 'dryRun') === true;
+    const stream = wantsEventStream(req, body);
 
-    if (readOptionalBoolean(body, 'dryRun') === true) {
+    if (dryRun) {
       const preview = await req.container.simulationService.preview(request);
       res.json({
         success: true,
@@ -514,7 +525,7 @@ inferenceRoutes.post('/simulate', ...entityPermission('write:events', 'write:rel
       return;
     }
 
-    if (wantsEventStream(req, body)) {
+    if (stream) {
       await streamSimulation(req, res, request);
       return;
     }
@@ -540,13 +551,20 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
   const seedContext = readOptionalString(body, 'seedContext');
   if (seedContext !== undefined) request.seedContext = seedContext;
 
-  const steps = readOptionalNumber(body, 'steps');
+  // A value that is not a number (the string "6", or null for a NaN) is
+  // refused, not ignored: running the default instead would look like success.
+  const steps = readRequestNumber(body, 'steps', 'steps must be a whole number from 1 to 10');
   if (steps !== undefined) request.steps = steps;
 
-  const stepDurationMs = readOptionalNumber(body, 'stepDurationMs');
+  const stepDurationMs = readRequestNumber(body, 'stepDurationMs', 'stepDurationMs must be a positive number of milliseconds');
   if (stepDurationMs !== undefined) request.stepDurationMs = stepDurationMs;
 
-  const aggressiveness = readOptionalNumber(body, 'aggressiveness');
+  // Months of the graph's own calendar (a world's, when it has one), stepped
+  // there: not 30.4-day spans. The service refuses it beside stepDurationMs.
+  const timeAdvanceMonths = readRequestNumber(body, 'timeAdvanceMonths', 'timeAdvanceMonths must be a whole number of months, at least 1');
+  if (timeAdvanceMonths !== undefined) request.step = { unit: 'month', count: timeAdvanceMonths };
+
+  const aggressiveness = readRequestNumber(body, 'aggressiveness', 'aggressiveness must be a number from 0 to 1');
   if (aggressiveness !== undefined) request.aggressiveness = aggressiveness;
 
   const domain = readOptionalString(body, 'domain');
@@ -565,7 +583,7 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
 }
 
 function wantsEventStream(req: Request, body: Record<string, unknown>): boolean {
-  if (readOptionalBoolean(body, 'stream') === true) {
+  if (readRequestBoolean(body, 'stream') === true) {
     return true;
   }
   const accept = req.get('Accept');
@@ -606,15 +624,19 @@ async function streamSimulation(
     writeFrame('simulation_complete', serializeSimulation(result));
   } catch (error) {
     // The error envelope's fields (#116). An application error says what was
-    // wrong; anything else is the server's own failure, whose text is logged,
-    // not sent.
+    // wrong, with the details the error handler would have sent (a step that
+    // could not be versioned says what was kept and what was undone);
+    // anything else is the server's own failure, whose text is logged, not
+    // sent.
     if (!(error instanceof AppError)) {
       // Under the requestId the frame gives, so a client can quote it (docs/autonomous-simulation-engine.md).
       logger.error('Simulation stream failed', error, { requestId: req.requestId || 'unknown' });
     }
+    const details = error instanceof AppError ? ErrorHandler.formatErrorResponse(error).details : undefined;
     writeFrame('simulation_error', {
       code: error instanceof AppError ? errorCodeOf(error) : 'INTERNAL_ERROR',
       message: error instanceof AppError ? error.message : 'The simulation failed',
+      ...(details ? { details } : {}),
       requestId: req.requestId || 'unknown'
     });
   } finally {
@@ -683,6 +705,7 @@ function serializeSimulation(result: SimulationResult): Record<string, unknown> 
     domain: result.domain,
     steps: result.steps,
     stepDurationMs: result.stepDurationMs,
+    ...(result.step ? { step: result.step } : {}),
     aggressiveness: result.aggressiveness,
     dryRun: result.dryRun,
     events: result.events.map(serializeEvent),
@@ -700,12 +723,17 @@ function readOptionalString(body: Record<string, unknown>, key: string): string 
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function readOptionalNumber(body: Record<string, unknown>, key: string): number | undefined {
+/** A number the request gives, or undefined when it gives none; anything else is a 400. */
+function readRequestNumber(body: Record<string, unknown>, key: string, message: string): number | undefined {
   const value = body[key];
-  return typeof value === 'number' ? value : undefined;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number') throw new ValidationError(message, key, value);
+  return value;
 }
 
-function readOptionalBoolean(body: Record<string, unknown>, key: string): boolean | undefined {
+function readRequestBoolean(body: Record<string, unknown>, key: string): boolean | undefined {
   const value = body[key];
-  return typeof value === 'boolean' ? value : undefined;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw new ValidationError(`${key} must be true or false`, key, value);
+  return value;
 }

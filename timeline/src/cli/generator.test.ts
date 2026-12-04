@@ -7,7 +7,8 @@ import { DirectEngine } from './engine/DirectEngine';
 import { TimelineGenerator, eraYearLabel, parseTimeWindow } from './generator/TimelineGenerator';
 import { LLMClient } from '../services/llm/LLMClient';
 import { ExtractedEvent } from '../services/ingestion/types';
-import { toAxisTime } from '@althistory/calendar';
+import { axisOf, formatInWorld, storedCalendarSet, toAxisTime, toInstant } from '@althistory/calendar';
+import { createProgram } from './index';
 import type { GenerationResultDto } from './types';
 
 function createMockLLM(events: ExtractedEvent[]): LLMClient {
@@ -405,6 +406,37 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
     expect(simulated.eventCount).toBe(3);
     const allEvents = await engine.listEvents(base.graphId);
     expect(allEvents.length).toBe(6); // 3 base + 3 simulated
+  });
+
+  it("simulates a world graph in the world's own months, not 30.4-day spans (#93)", async () => {
+    const world = {
+      version: 2,
+      dayLength: 30 * 3600,
+      primary: 'reckoning',
+      calendars: [
+        {
+          id: 'reckoning',
+          name: 'the Reckoning',
+          parts: ['Lowtide', 'Greywater', 'Thaw', 'Seedtide'].map((name) => ({ name, days: 40 })),
+          epoch: 0,
+          eras: [{ label: 'AR', from: 1 }],
+        },
+      ],
+    };
+    const graph = await engine.createGraph('Vael', undefined, world as never);
+    await engine.createEvent(graph.id, { description: 'The thaw council', timestamp: 'Thaw 4, 312 AR', actor: 'Council', target: 'Isles' });
+    const simulated = await engine.generateSimulate({ graphId: graph.id, steps: 3, timeAdvanceMonths: 1, dryRun: true });
+    const dates = simulated.events.map((event) => formatInWorld(storedCalendarSet(world)!, axisOf(toInstant(event.timestamp)) ?? 0n));
+    expect(dates).toEqual(['Seedtide 4, 312 AR', 'Lowtide 4, 313 AR', 'Greywater 4, 313 AR']);
+    await engine.deleteGraph(graph.id);
+  });
+
+  it('offers no --provider or --model on generate simulate, which never calls a model (#93)', () => {
+    const simulate = createProgram().commands.find((command) => command.name() === 'generate')!.commands.find((command) => command.name() === 'simulate')!;
+    const flags = simulate.options.map((option) => option.long);
+    expect(flags).toContain('--months');
+    expect(flags).not.toContain('--provider');
+    expect(flags).not.toContain('--model');
   });
 
   it('integrates mocked LLMClient when provided', async () => {

@@ -93,6 +93,18 @@ describe('the OpenAPI description', () => {
     }
   })
 
+  it('lists the values a query parameter takes, where it takes only some', () => {
+    const remove = document.paths['/api/causal/suggestions/feedback']!.delete as {
+      parameters: Array<{ name: string; schema: { type: string; enum?: string[] } }>
+    }
+    expect(remove.parameters.find((parameter) => parameter.name === 'what')?.schema).toEqual({
+      type: 'string',
+      enum: ['rejection', 'all'],
+    })
+    const list = document.paths['/api/causal/suggestions']!.get as { parameters: Array<{ name: string; schema: object }> }
+    expect(list.parameters.find((parameter) => parameter.name === 'limit')?.schema).toEqual({ type: 'integer' })
+  })
+
   it('is a valid OpenAPI 3 document', () => {
     expect(document.openapi).toMatch(/^3\.\d+\.\d+$/)
     expect(document.info.title).toBeTruthy()

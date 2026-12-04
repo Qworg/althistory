@@ -53,6 +53,17 @@ describe('SimulationLauncherPanel', () => {
     expect(screen.getByText(/Select a graph before running/)).toBeInTheDocument()
   })
 
+  it("sends no months by default, so a step is a year of the graph's own calendar", async () => {
+    simulateMock.mockResolvedValue(makeResult({ dryRun: true }))
+    renderWithProviders(<SimulationLauncherPanel graphId="graph-1" graphName="Prime Timeline" />)
+
+    expect(screen.getByLabelText(/Months per step \(default: one year\)/)).toHaveValue(null)
+    fireEvent.click(screen.getByRole('button', { name: /Preview simulation/ }))
+
+    await screen.findByTestId('simulated-milestones')
+    expect(simulateMock).toHaveBeenCalledWith('graph-1', { steps: 3, aggressiveness: 0.5, dryRun: true })
+  })
+
   it('previews with the selected options and writes nothing', async () => {
     simulateMock.mockResolvedValue(makeResult({ dryRun: true }))
     const onSimulated = vi.fn()
