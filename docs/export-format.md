@@ -40,8 +40,11 @@ Three versions are in play and they mean different things:
   them: `0000` is 1 BCE, so `-499999` is 500,000 BCE. See
   [docs/specs/deep-time.md](specs/deep-time.md), which also says how far the
   timeline reaches (±9 × 10¹⁸ ms, about ±285 million years).
-- `metadata.graphVersion` — the graph's own committed version number, or `0`
-  when the graph has no committed version (the head).
+- `metadata.graphVersion` — the number of the graph's committed version the
+  data was read from: the latest, unless `version` pinned another. Versions
+  count from `0`, so a graph's first commit (an import's, say) is `0`; a graph
+  with no committed version at all also reads `0`, so `0` alone does not say
+  which.
 - `metadata.sourceVersion` — the version of the Althistory build that wrote
   the file (`"1.0.0"` unless configured otherwise).
 
@@ -54,8 +57,8 @@ Three versions are in play and they mean different things:
 | `description` | string? | Its description, omitted when empty. |
 | `exportedAt` | string (ISO 8601) | When the export ran. |
 | `sourceVersion` | string | The exporting build, as above. |
-| `graphVersion` | number | The committed version exported, or `0` for the head. |
-| `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. |
+| `graphVersion` | number | The committed version exported (the latest unless `version` pinned one). Versions count from `0`; a graph with no committed version also reads `0`. |
+| `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. Import verifies it when present; a document without one is imported with a `MISSING_CHECKSUM` warning, since nothing could be verified. |
 | `filters` | object? | Present **only** when `scope=filtered`; records the filters that were applied, so a reader can tell a partial export from a full one. |
 | `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning (the CLI, in `warnings`). |
 
@@ -224,6 +227,12 @@ althistory export <graph-id> --format graphml       # GraphML for graph tools
 ```
 
 Only `json` is this format. The others are renderings of the same data.
+Both CLI engines write the same document: in remote mode it is the daemon's,
+and in direct mode the CLI builds it with the server's own code
+(`ExportService`, in memory up to the entity threshold and streamed above
+it), so the two differ only in `exportedAt`. Both render the other formats
+from that document. A graph that does not exist is refused with exit code `4`
+in either mode.
 
 ## Importing
 
@@ -236,16 +245,29 @@ Only `json` is this format. The others are renderings of the same data.
    every reference (`parent_arc_id`, `cause_event_id`, `effect_event_id`,
    `evidence_event_ids`, `affected_arc_ids`) must resolve within the document
    unless it names another graph; causal order must hold.
-2. Checks whether the document's entities collide with the target graph.
+2. Checks whether the document's entities collide with the target graph:
+   an event, arc, link or pressure whose id the graph already holds is a
+   conflict.
 3. Applies the conflict strategy (`skip`, `overwrite`, `rename`, or `manual`
-   to review them), and attaches cross-graph references to their entities.
+   to review them) to every kind alike, and attaches cross-graph references to
+   their entities. Under `rename` the arcs' new ids are settled first, and
+   every reference to a renamed entity follows it: an arc's parent, an event's
+   arc (`metadata.arcId` and `metadata.arc_ids`), a link's events and a
+   pressure's events and arcs.
+4. In `replace` mode, the graph becomes the document. An id the two share
+   is not a conflict: the document's version is written, whatever the
+   strategy, so a kept entity never points at one the same import deletes.
+   Everything the graph holds that the document does not name is deleted. The
+   preview lists no conflicts, and counts the shared ids in `toUpdate` and the
+   graph's others in `toDelete`, as the import does them. (Steps 2 and 3 are
+   for `merge`.)
 
 `althistory import` checks a document before it writes anything. In remote
 mode the daemon does, exactly as above. In direct mode the CLI runs the same
 checks, by the server importer's own code, with three allowances for a
 document without a `version` -- a fragment, such as a `data` section merged
 into a graph with `-g`: it need not state a version, carry the rest of
-`metadata` (a field it gives must have the right type), or give its links ids (the CLI gives each link a fresh one). For
+`metadata` (a field it gives must have the right type), or give its links ids (the CLI gives such a link a fresh one). For
 any document, a link's event or an arc's parent may be in the `-g` graph
 rather than in the document (one in neither is refused, not skipped), and a
 link with an end in the graph -- or an end `skip` leaves as the graph holds
@@ -254,9 +276,14 @@ time. Without `-g` the CLI imports into a new graph, as
 `POST /api/import` does by default. A CLI import is all or nothing: a write
 that fails, or a link the causal service refuses, undoes the others and
 removes a graph the import made, and anything that could not be undone is
-named in the error. The CLI does not write inferred pressures or a link that
-names another graph for an end (even when the target graph holds events with
-the same ids); it says so in a warning for each. A `data` section whose
+named in the error. The CLI keeps what the document says of each entity as
+the API importer does: an entity's `sourceRef`, a link's own id (unless the
+graph already has a link by that id, as a copy made under `rename` may; then
+it gets a fresh one) and the inferred pressures, checked as the server checks
+them (a pressure's events and arcs may also be in the `-g` graph) and under
+the same conflict strategy. It does not write a link that names another graph
+for an end (even when the target graph holds events with the same ids); it
+says so in a warning for each. A `data` section whose
 `events`, `arcs`, `causalRelationships` or `inferredPressures` is not a list
 is refused with `INVALID_TYPE`, by the API and the CLI alike.
 

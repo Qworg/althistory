@@ -105,7 +105,32 @@ export class ExecutionContext {
     return undefined;
   }
 
+  /**
+   * The mode of the engine this process last chose, for an error raised after
+   * the choice (a client-side check in the remote engine, say), whose envelope
+   * must name the mode the command ran in.
+   */
+  static lastMode: 'direct' | 'remote' | undefined;
+
+  /**
+   * The mode this context runs in, or would: the engine's when one was chosen,
+   * else what the flags say, else whether the app answers. For an error raised
+   * before an engine was chosen (a flag the CLI refuses itself).
+   */
+  async plannedMode(): Promise<'direct' | 'remote'> {
+    if (this.engine) return this.engine.mode;
+    if (this.options.direct) return 'direct';
+    if (this.options.url) return 'remote';
+    return (await this.findApp()) ? 'remote' : 'direct';
+  }
+
   async getEngine(): Promise<IEngine> {
+    const engine = await this.pickEngine();
+    ExecutionContext.lastMode = engine.mode;
+    return engine;
+  }
+
+  private async pickEngine(): Promise<IEngine> {
     if (this.engine) {
       return this.engine;
     }

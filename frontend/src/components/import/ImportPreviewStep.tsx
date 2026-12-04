@@ -61,7 +61,7 @@ function CountCard({
 const MODE_OPTIONS: ReadonlyArray<{ value: ImportMode; label: string; hint: string }> = [
   { value: 'create-new', label: 'Create New Graph', hint: 'Import into a brand new graph (no conflicts possible)' },
   { value: 'merge', label: 'Merge into Current Graph', hint: 'Add new entities, skip existing ones with same IDs' },
-  { value: 'replace', label: 'Replace Current Graph', hint: 'Replace existing entities with imported data' },
+  { value: 'replace', label: 'Replace Current Graph', hint: 'The graph becomes the document: whatever the document does not name is deleted' },
 ]
 
 /** The keys that move between (and select) radios in a group. */
