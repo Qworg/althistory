@@ -406,8 +406,10 @@ cloud mode the database enforces uniqueness only within each kind; the other
 kind is checked just before the create, so two requests that create an event
 and an arc with one new id at the same moment can still both land. A graph that
 already holds an event and an arc with one id (written before this check) keeps
-both in its version history; a rebuild of its live store (a rollback, branch or
-merge) keeps the first it reads, and logs the id of the one it leaves out.
+both in its version history. A rebuild of its live store (a rollback, branch,
+copy or merge) writes back what the history holds: in cloud mode both, and in
+local mode, whose store holds one node per id, the first it reads, logging the
+id of the one it leaves out.
 
 **A step that does not apply is a failed step**, whatever its type: an `update_*`
 or `delete_*` of an id that is not there fails with the reason ("Not found: …"),

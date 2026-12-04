@@ -188,9 +188,12 @@ export class EventRepository {
   }
 
   /**
-   * Create a new event
+   * Create a new event. `fromHead`: it is written back from a stored version
+   * head (a rebuild of the live store), which may hold an arc with its id from
+   * before such creates were refused (#58): the head is rebuilt as it is, so
+   * the other kind is not checked (local mode's one node map still refuses it).
    */
-  async create(eventData: CreateEventRequest): Promise<Event> {
+  async create(eventData: CreateEventRequest, options: { fromHead?: boolean } = {}): Promise<Event> {
     const event = new Event(eventData);
 
     const parameters: Record<string, unknown> = {
@@ -220,7 +223,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       // An arc of this graph with the id: Neo4j's per-label constraint would let it through (#58).
-      if (!(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Arc', event.id, this.graphId))) {
+      if (!options.fromHead && !(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Arc', event.id, this.graphId))) {
         throw new ValidationError(idTakenMessage('Event', event.id, 'Arc'), 'id', event.id);
       }
 

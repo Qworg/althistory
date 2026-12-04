@@ -202,7 +202,7 @@ export class LiveStoreSyncService {
           end_time: end,
           level: asNumber(data.level, 1),
           metadata: asRecord(data.metadata),
-        }, { validated: true });
+        }, { validated: true, fromHead: true });
         spans.set(id, { name, start, end, parent: asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null) });
         result.arcs += 1;
       } catch (error) {
@@ -229,7 +229,7 @@ export class LiveStoreSyncService {
         continue;
       }
       try {
-        await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) });
+        await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) }, { fromHead: true });
         result.events += 1;
       } catch (error) {
         result.skipped.push({ type: 'event', id, reason: reasonOf(error) });

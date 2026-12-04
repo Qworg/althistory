@@ -161,6 +161,13 @@ function readDate(value: unknown, field: string): Date {
  */
 export interface ArcWriteOptions {
   validated?: boolean;
+  /**
+   * Written back from a stored version head (a rebuild of the live store),
+   * which may hold an event with the arc's id from before such creates were
+   * refused (#58): the head is rebuilt as it is, so the other kind is not
+   * checked (local mode's one node map still refuses it).
+   */
+  fromHead?: boolean;
 }
 
 /**
@@ -239,7 +246,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       // An event of this graph with the id: Neo4j's per-label constraint would let it through (#58).
-      if (!(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Event', arc.id, this.graphId))) {
+      if (!options.fromHead && !(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Event', arc.id, this.graphId))) {
         throw new ValidationError(idTakenMessage('Arc', arc.id, 'Event'), 'id', arc.id);
       }
 
