@@ -312,11 +312,9 @@ keyRoutes.put(
   })
 );
 
-/** 409: the change would leave no working admin key (see LastAdminKeyError). */
+/** 409: the change would leave no working admin key (see LastAdminKeyError), in the one error envelope (#116). */
 function lastAdminRefusal(req: AuthenticatedRequest, res: Response, error: LastAdminKeyError) {
-  return res.status(409).json({
-    error: { code: error.code, message: error.message, requestId: req.requestId },
-  });
+  return sendError(req, res, 409, error.code, error.message);
 }
 
 /**

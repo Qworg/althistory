@@ -514,6 +514,8 @@ describe('Keys Routes', () => {
       expect(response.body.error).toMatchObject({
         code: "LAST_ADMIN_KEY",
         requestId: "test-request-id",
+        path: "/api/keys/test-key-id",
+        timestamp: expect.any(String),
       });
       expect(response.body.error.message).toMatch(/no lasting admin key/);
     });
