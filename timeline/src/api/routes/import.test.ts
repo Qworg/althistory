@@ -620,8 +620,8 @@ describe('Import API Routes', () => {
         .send(validExport)
         .expect(401);
 
-      expect(response.body.error).toBe('Unauthorized');
-      expect(response.body.message).toContain('API key required');
+      expect(response.body.error.code).toBe('API_KEY_REQUIRED');
+      expect(response.body.error.message).toContain('API key required');
     });
 
     it('should reject requests with invalid API key', async () => {
@@ -633,8 +633,8 @@ describe('Import API Routes', () => {
         .send(validExport)
         .expect(401);
 
-      expect(response.body.error).toBe('Unauthorized');
-      expect(response.body.message).toContain('Invalid API key');
+      expect(response.body.error.code).toBe('KEY_INVALID');
+      expect(response.body.error.message).toContain('Invalid API key');
     });
 
     it('should accept requests with valid API key via X-API-Key header', async () => {
@@ -744,7 +744,7 @@ describe('Import API Routes', () => {
         .get('/api/import/jobs/non-existent-job-id')
         .expect(404);
 
-      expect(response.body.error).toBe('Not found');
+      expect(response.body.error.code).toBe('IMPORT_JOB_NOT_FOUND');
     });
 
     it('should return progress information', async () => {
@@ -814,7 +814,7 @@ describe('Import API Routes', () => {
         .post('/api/import/jobs/non-existent-job/cancel')
         .expect(404);
 
-      expect(response.body.error).toBe('Not found');
+      expect(response.body.error.code).toBe('IMPORT_JOB_NOT_FOUND');
     });
   });
 
@@ -870,8 +870,8 @@ describe('Import API Routes', () => {
         })
         .expect(403);
 
-      expect(response.body.error).toBe('Forbidden');
-      expect(response.body.message).toContain('CSRF');
+      expect(response.body.error.code).toBe('CSRF_TOKEN_REQUIRED');
+      expect(response.body.error.message).toContain('CSRF');
     });
 
     it('should reject POST /api/import with invalid CSRF token', async () => {
@@ -886,7 +886,7 @@ describe('Import API Routes', () => {
         })
         .expect(403);
 
-      expect(response.body.error).toBe('Forbidden');
+      expect(response.body.error.code).toBe('CSRF_TOKEN_INVALID');
     });
 
     it('should accept POST /api/import with valid CSRF token', async () => {
@@ -992,8 +992,9 @@ describe('Import API Routes', () => {
         .send(validExport)
         .expect(429);
 
-      expect(response.body.error).toBe('Too many requests');
-      expect(response.body.retryAfter).toBeGreaterThan(0);
+      expect(response.body.error.code).toBe('RATE_LIMITED');
+      expect(response.body.error.requestId).toBeDefined();
+      expect(response.body.error.retryAfter).toBeGreaterThan(0);
       expect(Number(response.headers['retry-after'])).toBeGreaterThan(0);
     });
 

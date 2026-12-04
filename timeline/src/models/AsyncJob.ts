@@ -364,6 +364,19 @@ export interface CreateExportJobResponse {
   estimatedTime?: number;
 }
 
+/**
+ * A job's result as a client is shown it: where to download the file, never
+ * where it lies on the server's disk (#116: `outputPath` was the absolute path).
+ */
+export type PublicJobResult = Omit<JobResult, 'outputPath'> & { downloadUrl?: string };
+
+/** A job's result with its file's download URL in place of the file's path, for a response or a webhook. */
+export function publicJobResult(job: { id: string; result?: JobResult }): PublicJobResult | undefined {
+  if (!job.result) return undefined;
+  const { outputPath, ...rest } = job.result;
+  return outputPath ? { ...rest, downloadUrl: `/api/export/jobs/${encodeURIComponent(job.id)}/download` } : rest;
+}
+
 export interface JobStatusResponse {
   id: string;
   type: JobType;
@@ -372,6 +385,6 @@ export interface JobStatusResponse {
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
-  result?: JobResult;
+  result?: PublicJobResult;
   error?: string;
 }

@@ -3,6 +3,7 @@
  */
 
 import { Router, Response, RequestHandler } from 'express';
+import { sendError } from '@/api/errorResponse';
 import {
   AuthenticatedRequest,
   authenticate,
@@ -130,9 +131,7 @@ suggestRoutes.post(
       // A date that names no instant is the caller's to fix (400), not a failure here.
       if (error instanceof ValidationError) throw error;
       console.error('[Suggest] Error getting relationship suggestions:', error);
-      res.status(500).json({
-        error: { message: 'Failed to get relationship suggestions' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get relationship suggestions');
     }
   })
 );
@@ -201,9 +200,7 @@ suggestRoutes.post(
       // A date that names no instant is the caller's to fix (400), not a failure here.
       if (error instanceof ValidationError) throw error;
       console.error('[Suggest] Error getting arc suggestions:', error);
-      res.status(500).json({
-        error: { message: 'Failed to get arc suggestions' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get arc suggestions');
     }
   })
 );
@@ -281,9 +278,7 @@ suggestRoutes.post(
       // A date that names no instant is the caller's to fix (400), not a failure here.
       if (error instanceof ValidationError) throw error;
       console.error('[Suggest] Error analyzing completeness:', error);
-      res.status(500).json({
-        error: { message: 'Failed to analyze completeness' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to analyze completeness');
     }
   })
 );
@@ -362,9 +357,7 @@ suggestRoutes.post(
       // A date that names no instant is the caller's to fix (400), not a failure here.
       if (error instanceof ValidationError) throw error;
       console.error('[Suggest] Error analyzing pressures:', error);
-      res.status(500).json({
-        error: { message: 'Failed to analyze pressures' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to analyze pressures');
     }
   })
 );

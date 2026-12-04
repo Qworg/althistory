@@ -86,7 +86,7 @@ const mockCompletedJob: ExportJob = {
   startedAt: '2024-01-14T10:00:01Z',
   completedAt: '2024-01-14T10:05:00Z',
   result: {
-    outputPath: '/exports/job2.json'
+    downloadUrl: '/api/export/jobs/job2/download'
   }
 }
 

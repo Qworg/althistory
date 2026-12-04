@@ -348,6 +348,14 @@ states its own. Responses give each date's place on the
 timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
 the temporal and inference routes take those ISO instants.
 
+**A time range is spelled one way.** In a body it is an object with
+`startTime` and `endTime` (`start` and `end` are read as the same thing), as
+`timeRange` on `POST /api/inference/analyze-clusters` and `/detect-patterns`;
+in a query string it is two parameters, `startTime` and `endTime`, as on
+`GET /api/events` and `GET /api/inference/actor-relationships`. The JSON
+`timeRange` that `actor-relationships` took inside its query string is still
+read, but is deprecated. The OpenAPI document names the body form `TimeRange`.
+
 ## What a write is checked for
 
 Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
@@ -511,7 +519,7 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 ```json
 {
   "error": {
-    "code": "CAUSAL_PARADOX_ERROR",
+    "code": "CAUSAL_PARADOX",
     "message": "Causal paradox: cause event (evt-2) occurs after effect event (evt-1)",
     "details": { "...": "..." },
     "timestamp": "2026-01-01T00:00:00.000Z",
@@ -521,19 +529,39 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 }
 ```
 
-`code` is the machine-readable kind of error: branch on it rather than on the
-wording of `message`. An error a route raises carries its class in upper snake
-case (`VALIDATION_ERROR`, `NOT_FOUND_ERROR`, `GRAPH_BEING_COPIED_ERROR`,
-`NOT_IMPLEMENTED_ERROR`, ...); an unexpected failure is `INTERNAL_ERROR`. A
-body the server cannot read is `INVALID_JSON` (`400`: not JSON, or not an
-object or array — `null` included), `PAYLOAD_TOO_LARGE` (`413`: over 10 MB) or
-`UNSUPPORTED_ENCODING` (`415`), each with a message that says so and a
-`requestId`, even though the body was refused before the request was routed.
+Every route answers an error in this shape, the import and key routes
+included (they used to answer `{ "error": "Conflict", "message": ... }` and a
+bare `{ "error": { "message" } }`). `code` is the machine-readable kind of
+error: branch on it rather than on the wording of `message`, and quote
+`requestId` when reporting one. The codes you will meet most:
+
+| `code` | Status | Meaning |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | `400` | The request failed validation; `message` says which field. |
+| `INVALID_JSON` | `400` | The body is not JSON, or not an object or array (`null` included). |
+| `API_KEY_REQUIRED` | `401` | No key was sent. |
+| `KEY_INVALID` | `401` | A key was sent and refused: revoked, expired or unknown ("Invalid or expired API key"). |
+| `PERMISSION_DENIED` | `403` | The key lacks the permission the route needs. |
+| `GRAPH_ACCESS_DENIED` | `403` | The key may not touch that graph. |
+| `NOT_FOUND` | `404` | The entity, graph or job does not exist (`KEY_NOT_FOUND`, `IMPORT_JOB_NOT_FOUND` for those). |
+| `CAUSAL_PARADOX`, `TEMPORAL_CONSTRAINT` | `400` | A link whose cause follows its effect; a date outside what its arc allows. |
+| `IMPORT_IN_PROGRESS`, `IDEMPOTENCY_CONFLICT` | `409` | An import is already running for that graph; that idempotency key is in use. |
+| `PAYLOAD_TOO_LARGE` | `413` | The body is over the limit (10 MB; the import routes say theirs). |
+| `RATE_LIMITED`, `TOO_MANY_KEY_ATTEMPTS` | `429` | See [Rate limits](#rate-limits); `retryAfter` is in the body too. |
+| `REQUEST_TIMEOUT` | `408` | See below. |
+| `NOT_IMPLEMENTED` | `501` | See the table. |
+| `INTERNAL_ERROR` | `500` | The server failed. |
+
+An error a route raises is named after its class (`NotFoundError` is
+`NOT_FOUND`, `GraphBeingCopiedError` `GRAPH_BEING_COPIED`), so the list can
+grow; treat a code you do not know by its status. A body refused before the
+request was routed (`INVALID_JSON`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_ENCODING`)
+still gets a `requestId`.
 
 | Status | Meaning |
 | --- | --- |
 | `400` | The request was malformed, or failed validation. `message` says which field. |
-| `401` | No key, or an unusable one. |
+| `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or an import already running for that graph (or an idempotency key reused). |
@@ -582,11 +610,16 @@ never higher.
 Responses carry the state:
 
 ```http
-X-RateLimit-Limit: 60
+X-RateLimit-Limit: 60          # requests in the window, a number
+X-RateLimit-Window: minute     # minute, hour or day
 X-RateLimit-Remaining: 57
-X-RateLimit-Reset: 1767225600
-Retry-After: 12          # only on 429
+X-RateLimit-Reset: 1767225600  # when the window resets, in seconds since 1970
+Retry-After: 12                # only on 429
 ```
+
+The headers describe the minute window until a longer window is the one that
+refuses, and then that one (`X-RateLimit-Window: hour`). (`X-RateLimit-Limit`
+used to read `60/minute`, which no client could parse as the number it is.)
 
 A window that has already reset reads as unused; the reset timestamps are
 per-window, so the minute and the hour can be in different states.
@@ -647,7 +680,10 @@ DELETE /api/export/jobs/:id         # cancel
 ```
 
 Poll the status, then download. `status` is one of `pending`, `processing`,
-`completed`, `failed`, `cancelled`. **Do not poll faster than about once a
+`completed`, `failed`, `cancelled`. A completed export job's
+`result.downloadUrl` is the download route for it
+(`/api/export/jobs/:id/download`), in the status and in the webhook; the
+server's own path to the file is not shown (it was, as `outputPath`). **Do not poll faster than about once a
 second**: the status route counts against your rate limit like any other, and
 a tight loop will be turned away before a large export finishes.
 

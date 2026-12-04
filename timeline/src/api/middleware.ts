@@ -12,6 +12,7 @@ import type { RequestContainer } from '@/container';
 import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
 import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
+import { sendError } from '@/api/errorResponse';
 
 /**
  * The container-injection and request-timing middleware run before every route,
@@ -446,15 +447,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
 
       console.warn('Request timeout:', JSON.stringify(timeoutLog, null, 2));
 
-      res.status(408).json({
-        error: {
-          message: 'Request timeout',
-          timeout: budgetMs,
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budgetMs });
       // Whatever still runs for this request (a rate limiter that was waiting,
       // a route that does not check the signal) must not write to the response
       // that has gone.
@@ -519,14 +512,7 @@ export function validateJsonRequest(req: RequestWithContainer, res: Response, ne
 
       console.warn('Validation error:', JSON.stringify(validationLog, null, 2));
 
-      res.status(400).json({
-        error: {
-          message: 'Content-Type must be application/json',
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 400, 'UNSUPPORTED_CONTENT_TYPE', 'Content-Type must be application/json');
       return;
     }
   }
@@ -585,7 +571,6 @@ export function extractApiKeyFromRequest(req: Request): string | undefined {
  * Authentication middleware - validates API key from X-API-Key or Authorization header
  */
 export function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const requestId = req.requestId || 'unknown';
 
   // The application mounts this globally (`index.ts`) and a router-level guard
   // may mount it again (`api/entityAuth.ts`). Verifying twice would hash the
@@ -655,15 +640,7 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
       } else if (result.retryAfterSeconds !== undefined) {
         console.warn(`[Auth] Too many failed API key attempts from ${clientAddressOf(req)} for ${req.method} ${req.path}`);
         res.setHeader('Retry-After', String(result.retryAfterSeconds));
-        res.status(429).json({
-          error: {
-            message: 'Too many failed API key attempts',
-            retryAfter: result.retryAfterSeconds,
-            timestamp: new Date().toISOString(),
-            path: req.path,
-            requestId
-          }
-        });
+        sendError(req, res, 429, 'TOO_MANY_KEY_ATTEMPTS', 'Too many failed API key attempts', { retryAfter: result.retryAfterSeconds });
         return;
       } else {
         console.warn(`[Auth] Invalid API key attempted for ${req.method} ${req.path}: ${result.error}`);
@@ -672,14 +649,7 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
     })
     .catch((error) => {
       console.error(`[Auth] Authentication error for ${req.method} ${req.path}:`, error);
-      res.status(500).json({
-        error: {
-          message: 'Authentication service error',
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Authentication service error');
     });
 }
 
@@ -711,20 +681,27 @@ export function refuseUntrustedKeylessWrites(req: Request, res: Response, next: 
 }
 
 /**
+ * The 401 for a request no key has authenticated. One that sent no key is told
+ * a key is needed (`noKeyMessage`, which differs between `requireAuth` and
+ * `authorize` so a test can tell the guards apart); one that sent a key the
+ * server refused -- revoked, expired, made up -- is told so, not that a key
+ * is required (#116).
+ */
+function refuseUnauthenticated(req: Request, res: Response, noKeyMessage: string): void {
+  if (extractApiKeyFromRequest(req) !== undefined) {
+    sendError(req, res, 401, 'KEY_INVALID', 'Invalid or expired API key');
+  } else {
+    sendError(req, res, 401, 'API_KEY_REQUIRED', noKeyMessage);
+  }
+}
+
+/**
  * Require authentication middleware - must be used after authenticate()
  */
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const requestId = req.requestId || 'unknown';
 
   if (!req.isAuthenticated || !req.apiKey) {
-    res.status(401).json({
-      error: {
-        message: 'API key is required',
-        timestamp: new Date().toISOString(),
-        path: req.path,
-        requestId
-      }
-    });
+    refuseUnauthenticated(req, res, 'API key is required');
     return;
   }
 
@@ -736,17 +713,9 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
  */
 export function authorize(...permissions: Permission[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    const requestId = req.requestId || 'unknown';
 
     if (!req.isAuthenticated || !req.apiKey) {
-      res.status(401).json({
-        error: {
-          message: 'Authentication required',
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      refuseUnauthenticated(req, res, 'Authentication required');
       return;
     }
 
@@ -758,14 +727,7 @@ export function authorize(...permissions: Permission[]) {
         `[Auth] Key ${req.apiKey.keyPrefix}... missing permissions: ${missingPermissions.join(', ')} for ${req.method} ${req.path}`
       );
 
-      res.status(403).json({
-        error: {
-          message: `Missing required permissions: ${missingPermissions.join(', ')}`,
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 403, 'PERMISSION_DENIED', `Missing required permissions: ${missingPermissions.join(', ')}`);
       return;
     }
 
@@ -778,17 +740,9 @@ export function authorize(...permissions: Permission[]) {
  */
 export function authorizeAny(...permissions: Permission[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    const requestId = req.requestId || 'unknown';
 
     if (!req.isAuthenticated || !req.apiKey) {
-      res.status(401).json({
-        error: {
-          message: 'Authentication required',
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      refuseUnauthenticated(req, res, 'Authentication required');
       return;
     }
 
@@ -798,14 +752,7 @@ export function authorizeAny(...permissions: Permission[]) {
         `[Auth] Key ${req.apiKey.keyPrefix}... requires one of: ${permissions.join(', ')} for ${req.method} ${req.path}`
       );
 
-      res.status(403).json({
-        error: {
-          message: `Requires at least one permission: ${permissions.join(', ')}`,
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 403, 'PERMISSION_DENIED', `Requires at least one permission: ${permissions.join(', ')}`);
       return;
     }
 
@@ -818,17 +765,9 @@ export function authorizeAny(...permissions: Permission[]) {
  */
 export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => string | undefined) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    const requestId = req.requestId || 'unknown';
 
     if (!req.isAuthenticated || !req.apiKey) {
-      res.status(401).json({
-        error: {
-          message: 'Authentication required',
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      refuseUnauthenticated(req, res, 'Authentication required');
       return;
     }
 
@@ -843,14 +782,7 @@ export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => 
         `[Auth] Key ${req.apiKey.keyPrefix}... denied access to graph ${graphId} for ${req.method} ${req.path}`
       );
 
-      res.status(403).json({
-        error: {
-          message: `Access to graph '${graphId}' is not allowed`,
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 403, 'GRAPH_ACCESS_DENIED', `Access to graph '${graphId}' is not allowed`);
       return;
     }
 
@@ -863,7 +795,6 @@ export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => 
  */
 export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    const requestId = req.requestId || 'unknown';
 
     // Get rate limit service from container
     let rateLimitService;
@@ -918,15 +849,7 @@ export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
         `[RateLimit] Key ${req.apiKey.keyPrefix}... exceeded ${result.limit} for ${req.method} ${req.path}`
       );
 
-      res.status(429).json({
-        error: {
-          message: `Rate limit exceeded: ${result.limit}`,
-          retryAfter: result.retryAfter,
-          timestamp: new Date().toISOString(),
-          path: req.path,
-          requestId
-        }
-      });
+      sendError(req, res, 429, 'RATE_LIMITED', `Rate limit exceeded: ${result.limit}`, { retryAfter: result.retryAfter });
       return;
     }
 

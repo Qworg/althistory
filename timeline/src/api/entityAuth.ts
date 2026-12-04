@@ -41,6 +41,7 @@ import {
 import { isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 import type { Permission } from '@/models/ApiKey';
 import { loadConfig } from '@/utils/config';
+import { sendError } from '@/api/errorResponse';
 
 /** The one decision, memoised. `undefined` means "not asked yet". */
 let entityAuthRequired: boolean | undefined;
@@ -80,14 +81,7 @@ export function entityOperationAuth(): 'required' | 'optional' {
  */
 function refuseUnacceptedKey(req: Request, res: Response, next: NextFunction): void {
   if (extractApiKeyFromRequest(req) !== undefined && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
-    res.status(401).json({
-      error: {
-        message: 'Invalid or expired API key',
-        timestamp: new Date().toISOString(),
-        path: req.path,
-        requestId: req.requestId || 'unknown',
-      },
-    });
+    sendError(req, res, 401, 'KEY_INVALID', 'Invalid or expired API key');
     return;
   }
   next();

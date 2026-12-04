@@ -61,6 +61,9 @@ describe('Export routes (request-level)', () => {
     const keyResponse = await container.authService.createApiKey({
       name: 'Export Routes Key',
       permissions: ['read:graphs', 'write:graphs', 'export'],
+      // The suite makes more requests with this key than the default 60 a
+      // minute, and no test here is about the limit.
+      rateLimit: { requestsPerMinute: 1000 },
     });
     exportKey = keyResponse.key;
 
@@ -636,8 +639,20 @@ describe('Export routes (request-level)', () => {
       // operation, use the async export job you just created".
       expect(job?.status).toBe('completed');
 
+      // The status names where to download the file, not where it lies on
+      // the server's disk (#116).
+      const status = await request(app)
+        .get(`/api/export/jobs/${jobId}`)
+        .set('X-API-Key', exportKey)
+        .expect(200);
+      expect(status.body.data.result.downloadUrl).toBe(`/api/export/jobs/${jobId}/download`);
+      expect(status.body.data.result).not.toHaveProperty('outputPath');
+      expect(JSON.stringify(status.body)).not.toContain(testDataDir);
+      const listed = await request(app).get('/api/export/jobs').set('X-API-Key', exportKey).expect(200);
+      expect(JSON.stringify(listed.body)).not.toContain('outputPath');
+
       const download = await request(app)
-        .get(`/api/export/jobs/${jobId}/download`)
+        .get(status.body.data.result.downloadUrl)
         .set('X-API-Key', exportKey)
         .expect(200);
 

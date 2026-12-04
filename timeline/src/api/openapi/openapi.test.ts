@@ -68,6 +68,13 @@ describe('the OpenAPI description', () => {
     expect(described.size).toBe(mounted.length)
   })
 
+  it('gives every request body a schema of its own, not an untyped object (#116)', () => {
+    const untyped = Object.entries(OPERATIONS)
+      .filter(([, spec]) => spec.request === 'GenericObject')
+      .map(([key]) => key)
+    expect(untyped).toEqual([])
+  })
+
   it('refuses to build a document for a route it has no description of', () => {
     const extra = [...routes, { method: 'GET', path: '/api/graphs/:id/export-csv' }]
 

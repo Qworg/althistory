@@ -422,6 +422,7 @@ graphRoutes.post(
               job.status === 'pending' || job.status === 'processing'
                 ? 'The copy is already ending (finishing, or being removed after a failure) and can no longer be cancelled'
                 : `The copy has already ended (${toCopyResponse(target, job).status})`,
+            code: 'COPY_NOT_RUNNING',
             timestamp: new Date().toISOString(),
             path: req.path,
             requestId: req.requestId || 'unknown',

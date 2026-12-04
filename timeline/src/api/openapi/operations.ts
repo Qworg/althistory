@@ -488,7 +488,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/causal/validate': {
     summary: 'Check one proposed causal link for a temporal paradox and for problems with its own fields.',
-    request: 'GenericObject',
+    request: 'CausalLinkRequest',
     response: 'ValidationReport',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -551,14 +551,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/temporal/validate-event': {
     summary: 'Check one event against the temporal constraints.',
-    request: 'GenericObject',
+    request: 'EventPlacementCheckRequest',
     response: 'ValidationReport',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'POST /api/temporal/validate-arc-nesting': {
     summary: 'Check that the arcs nest correctly.',
-    request: 'GenericObject',
+    request: 'ArcNestingCheckRequest',
     response: 'ValidationReport',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -567,14 +567,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   // --- inference -----------------------------------------------------------
   'POST /api/inference/analyze-clusters': {
     summary: 'Cluster the events of the graph.',
-    request: 'GenericObject',
+    request: 'ClusterAnalysisRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'POST /api/inference/detect-patterns': {
     summary: 'Find the patterns the graph contains.',
-    request: 'GenericObject',
+    request: 'PatternDetectionRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -616,7 +616,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/inference/similarity': {
     summary: 'How similar two events are.',
-    request: 'GenericObject',
+    request: 'SimilarityRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -638,7 +638,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/inference/simulate': {
     summary: 'Simulate a historical scenario. The answer may be streamed as server-sent events.',
-    request: 'GenericObject',
+    request: 'SimulationRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -647,7 +647,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   // --- suggest -------------------------------------------------------------
   'POST /api/suggest/relationships': {
     summary: 'Relationships the graph suggests.',
-    request: 'GenericObject',
+    request: 'RelationshipSuggestionRequest',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -655,7 +655,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/arcs': {
     summary: 'Arcs the graph suggests, from the events that cluster together.',
-    request: 'GenericObject',
+    request: 'ArcSuggestionRequest',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -663,7 +663,6 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/completeness': {
     summary: 'What the graph is missing: gaps in time, actors and causes.',
-    request: 'GenericObject',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -671,7 +670,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/pressures': {
     summary: 'The pressures the graph suggests.',
-    request: 'GenericObject',
+    request: 'PressureSuggestionRequest',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -681,7 +680,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   // --- validate ------------------------------------------------------------
   'POST /api/validate/graph': {
     summary: 'Validate a whole graph.',
-    request: 'GenericObject',
+    request: 'GraphValidationRequest',
     response: 'ValidationReport',
     envelope: 'bare',
     auth: 'required',
@@ -900,7 +899,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/ingest/jobs/:id/approve': {
     summary: 'Approve the entities an extraction found, so they are imported.',
-    request: 'GenericObject',
+    request: 'IngestApproveRequest',
     response: 'GenericObject',
     envelope: 'bare',
     auth: 'required',

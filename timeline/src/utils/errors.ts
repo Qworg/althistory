@@ -85,12 +85,18 @@ export class NotFoundError extends AppError {
 
 /**
  * The machine-readable `code` of an application error: its class name in
- * upper snake case (`ValidationError` is `VALIDATION_ERROR`, `NotFoundError`
- * `NOT_FOUND_ERROR`). Every error the handler answers carries one (#116), so a
- * client can branch on it rather than on the wording of `message`.
+ * upper snake case without the `Error` (`NotFoundError` is `NOT_FOUND`,
+ * `CausalParadoxError` `CAUSAL_PARADOX`, as the batch routes already name it),
+ * except that a `ValidationError` is `VALIDATION_ERROR`, as there. Every error the
+ * handler answers carries one (#116), so a client can branch on it rather
+ * than on the wording of `message`.
  */
 export function errorCodeOf(error: AppError): string {
-  return error.constructor.name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+  if (error instanceof ValidationError) return 'VALIDATION_ERROR';
+  return error.constructor.name
+    .replace(/Error$/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toUpperCase();
 }
 
 /**

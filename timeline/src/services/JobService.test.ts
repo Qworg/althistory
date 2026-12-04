@@ -1312,6 +1312,11 @@ describe('JobService', () => {
           headers: { 'Content-Type': 'application/json' },
         })
       );
+      // The receiver is told where to download the file, not where it lies on
+      // this server's disk (#116).
+      const sent = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+      expect(sent.result.downloadUrl).toBe(`/api/export/jobs/${mockJob.id}/download`);
+      expect(JSON.stringify(sent)).not.toContain('/path/to/export.json');
     });
 
     it('should send webhook on job failure', async () => {

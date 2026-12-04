@@ -27,6 +27,7 @@ import { IEvent } from '@/models/Event';
 import { IArc } from '@/models/Arc';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { ValidationError } from '@/utils/errors';
+import { sendError } from '@/api/errorResponse';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
 import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 
@@ -405,9 +406,7 @@ validateRoutes.post(
       res.json(response);
     } catch (error) {
       console.error('[Validate] Error validating graph:', error);
-      res.status(500).json({
-        error: { message: 'Failed to validate graph' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to validate graph');
     }
   })
 );
@@ -656,9 +655,7 @@ validateRoutes.post(
       res.json(response);
     } catch (error) {
       console.error('[Validate] Error validating incremental:', error);
-      res.status(500).json({
-        error: { message: 'Failed to validate incremental additions' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to validate incremental additions');
     }
   })
 );

@@ -469,13 +469,19 @@ describe('Keys Routes', () => {
       expect(mockAuthService.getApiKey).toHaveBeenCalledWith('test-key-id');
     });
 
-    it('should return 404 for non-existent key', async () => {
+    it('should return 404 for non-existent key, in the shape every route answers with (#116)', async () => {
       mockAuthService.getApiKey.mockResolvedValue(null);
 
-      await request(app)
+      const response = await request(app)
         .get('/api/keys/non-existent')
         .set('X-API-Key', 'valid-admin-key')
         .expect(404);
+      expect(response.body.error).toMatchObject({
+        code: 'KEY_NOT_FOUND',
+        message: 'API key not found: non-existent',
+        path: '/non-existent',
+        requestId: 'test-request-id',
+      });
     });
   });
 

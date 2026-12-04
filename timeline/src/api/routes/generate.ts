@@ -28,6 +28,7 @@
  */
 
 import { Router, type RequestHandler, type Response } from 'express';
+import { sendError } from '@/api/errorResponse';
 import {
   type AuthenticatedRequest,
   asyncHandler,
@@ -75,15 +76,7 @@ function authorizeGeneration(kind: GenerationKind): RequestHandler {
       next();
       return;
     }
-    res.status(403).json({
-      error: {
-        message:
-          `Generating needs the 'generate' permission, or all of: ${WRITES_OF[kind].join(', ')}`,
-        timestamp: new Date().toISOString(),
-        path: req.path,
-        requestId: (req as AuthenticatedRequest).requestId || 'unknown',
-      },
-    });
+    sendError(req, res, 403, 'PERMISSION_DENIED', `Generating needs the 'generate' permission, or all of: ${WRITES_OF[kind].join(', ')}`);
   };
 }
 

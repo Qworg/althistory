@@ -750,7 +750,16 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       progress: { type: 'number' },
       createdAt: { type: 'string', format: 'date-time' },
-      result: { type: 'object' },
+      result: {
+        type: 'object',
+        description: "What the job made. An export's file is fetched from `downloadUrl` once the job has completed.",
+        properties: {
+          downloadUrl: { type: 'string', description: 'The path of the file, as `/api/export/jobs/{jobId}/download`.' },
+          summary: { type: 'object' },
+          errors: { type: 'array', items: {} },
+          warnings: { type: 'array', items: {} },
+        },
+      },
       error: { type: 'string' },
     },
   },
@@ -816,28 +825,204 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   Error: {
     type: 'object',
-    description:
-      'The shape the error handler answers with. The import routes answer a ' +
-      'variant in which `error` is a string.',
+    description: 'The shape every route answers an error with (docs/api-integration.md, "Errors").',
     properties: {
       error: {
-        description: 'The error itself: an object for most routes, a string for the import routes.',
-        oneOf: [
-          {
-            type: 'object',
-            properties: {
-              message: { type: 'string' },
-              code: { type: 'string' },
-              details: { type: 'object' },
-              timestamp: { type: 'string', format: 'date-time' },
-              path: { type: 'string' },
-              requestId: { type: 'string' },
-            },
+        type: 'object',
+        properties: {
+          code: {
+            type: 'string',
+            description:
+              'What kind of error, for a program to branch on: VALIDATION_ERROR, NOT_FOUND, API_KEY_REQUIRED, ' +
+              'KEY_INVALID, PERMISSION_DENIED, RATE_LIMITED, INVALID_JSON, INTERNAL_ERROR, ...',
           },
-          { type: 'string' },
-        ],
+          message: { type: 'string' },
+          details: { type: 'object' },
+          retryAfter: { type: 'integer', description: 'Seconds to wait, on a 429.' },
+          timestamp: { type: 'string', format: 'date-time' },
+          path: { type: 'string' },
+          requestId: { type: 'string', description: 'Quote it when reporting the error; the server logs it.' },
+        },
+        required: ['code', 'message'],
       },
       message: { type: 'string' },
+    },
+  },
+  TimeRange: {
+    type: 'object',
+    description:
+      'A span of time in a body. Every route that takes one takes `startTime`/`endTime`, and `start`/`end` as the ' +
+      'same thing; a query string takes `startTime` and `endTime` as two parameters. Each bound is read as a ' +
+      "date is everywhere (the graph's notation, then ISO 8601).",
+    properties: {
+      startTime: { $ref: '#/components/schemas/WorldDate' },
+      endTime: { $ref: '#/components/schemas/WorldDate' },
+      start: { $ref: '#/components/schemas/WorldDate', description: 'Alias of `startTime`.' },
+      end: { $ref: '#/components/schemas/WorldDate', description: 'Alias of `endTime`.' },
+    },
+  },
+  EventPlacementCheckRequest: {
+    type: 'object',
+    properties: {
+      eventId: { type: 'string' },
+      arcIds: { type: 'array', items: { type: 'string' }, description: 'The arcs the event should fall within.' },
+    },
+    required: ['eventId', 'arcIds'],
+  },
+  ArcNestingCheckRequest: {
+    type: 'object',
+    properties: {
+      parentArcId: { type: 'string' },
+      childArcId: { type: 'string' },
+    },
+    required: ['parentArcId', 'childArcId'],
+  },
+  ClusterAnalysisRequest: {
+    type: 'object',
+    description: 'The events to cluster: by id, or those within a time range. One of the two is required.',
+    properties: {
+      eventIds: { type: 'array', items: { type: 'string' } },
+      timeRange: { $ref: '#/components/schemas/TimeRange' },
+    },
+  },
+  PatternDetectionRequest: {
+    type: 'object',
+    properties: {
+      timeRange: { $ref: '#/components/schemas/TimeRange' },
+      actors: { type: 'array', items: { type: 'string' }, description: 'Only events with one of these actors.' },
+      targets: { type: 'array', items: { type: 'string' }, description: 'Only events with one of these targets.' },
+      minClusterSize: { type: 'integer', minimum: 1, default: 2 },
+      minConfidence: { type: 'number', minimum: 0, maximum: 1, default: 0.3 },
+    },
+    required: ['timeRange'],
+  },
+  SimilarityRequest: {
+    type: 'object',
+    properties: {
+      eventId: { type: 'string' },
+      threshold: { type: 'number', minimum: 0, maximum: 1, default: 0.5 },
+      limit: { type: 'integer', minimum: 1, default: 10 },
+    },
+    required: ['eventId'],
+  },
+  SimulationRequest: {
+    type: 'object',
+    properties: {
+      anchorEventId: { type: 'string', description: 'The event the simulation continues from.' },
+      seedContext: { type: 'string', description: 'What to steer the simulation by, in words.' },
+      steps: { type: 'integer', minimum: 1 },
+      stepDurationMs: { type: 'integer', minimum: 1, description: 'The time between steps, in milliseconds.' },
+      aggressiveness: { type: 'number', minimum: 0, maximum: 1 },
+      domain: { type: 'string', enum: ['political', 'military', 'economic', 'scientific', 'social', 'environmental'] },
+      dryRun: { type: 'boolean', description: 'Answer the plan without writing anything.' },
+      stream: { type: 'boolean', description: 'Answer each milestone as a server-sent event (as does `Accept: text/event-stream`).' },
+    },
+  },
+  SuggestionEvent: {
+    type: 'object',
+    description: 'An event to suggest from, in place of the graph\'s own.',
+    properties: {
+      id: { type: 'string' },
+      description: { type: 'string' },
+      actor: { type: 'string' },
+      target: { type: 'string' },
+      timestamp: { $ref: '#/components/schemas/WorldDate' },
+    },
+    required: ['id', 'description', 'actor', 'target', 'timestamp'],
+  },
+  RelationshipSuggestionRequest: {
+    type: 'object',
+    description: "Without `events`, the graph's own events.",
+    properties: {
+      events: { type: 'array', items: { $ref: '#/components/schemas/SuggestionEvent' } },
+      options: {
+        type: 'object',
+        properties: {
+          minConfidence: { type: 'number', minimum: 0, maximum: 1 },
+          maxSuggestions: { type: 'integer', minimum: 1 },
+          includeIndirect: { type: 'boolean' },
+        },
+      },
+    },
+  },
+  ArcSuggestionRequest: {
+    type: 'object',
+    description: "Without `events`, the graph's own events.",
+    properties: {
+      events: { type: 'array', items: { $ref: '#/components/schemas/SuggestionEvent' } },
+      options: {
+        type: 'object',
+        properties: {
+          minClusterSize: { type: 'integer', minimum: 1 },
+          temporalWindow: { type: 'string', description: "An ISO 8601 duration, such as 'P30D'." },
+        },
+      },
+    },
+  },
+  PressureSuggestionRequest: {
+    type: 'object',
+    description: "Without `events`, the graph's own events.",
+    properties: {
+      events: { type: 'array', items: { $ref: '#/components/schemas/SuggestionEvent' } },
+    },
+  },
+  GraphValidationRequest: {
+    type: 'object',
+    description: 'A graph to check, given whole in the body; nothing is read from or written to a stored graph.',
+    properties: {
+      events: { type: 'array', items: { $ref: '#/components/schemas/EventRequest' } },
+      arcs: { type: 'array', items: { $ref: '#/components/schemas/ArcRequest' } },
+      relationships: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            cause_event_id: { type: 'string' },
+            effect_event_id: { type: 'string' },
+            weight: { type: 'number', minimum: 0, maximum: 1 },
+            confidence: { type: 'number', minimum: 0, maximum: 1 },
+            relationship_type: { type: 'string', enum: ['direct', 'indirect', 'contributory'] },
+          },
+          required: ['cause_event_id', 'effect_event_id'],
+        },
+      },
+      checks: {
+        type: 'array',
+        items: { type: 'string', enum: ['temporal', 'causal', 'referential', 'all'] },
+        description: "Which checks to run; `['all']` when left out.",
+      },
+    },
+  },
+  IngestApproveRequest: {
+    type: 'object',
+    description: 'What to keep of a reviewed ingestion, and where to put it.',
+    properties: {
+      approvedEventIds: { type: 'array', items: { type: 'string' } },
+      approvedArcIds: { type: 'array', items: { type: 'string' } },
+      approvedRelationshipIds: { type: 'array', items: { type: 'string' } },
+      edits: {
+        type: 'object',
+        description: 'Changes to extracted items before they are kept, by their temporary id.',
+        additionalProperties: {
+          type: 'object',
+          properties: {
+            description: { type: 'string' },
+            actor: { type: 'string' },
+            target: { type: 'string' },
+            timestamp: { type: 'string' },
+            name: { type: 'string' },
+            start_time: { type: 'string' },
+            end_time: { type: 'string' },
+            level: { type: 'integer' },
+            confidence: { type: 'number' },
+            selected: { type: 'boolean' },
+          },
+        },
+      },
+      targetGraphId: { type: 'string' },
+      mode: { type: 'string', enum: ['merge', 'replace', 'create-new'] },
+      conflictResolution: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
     },
   },
   Suggestions: {

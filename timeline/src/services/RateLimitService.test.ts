@@ -187,7 +187,9 @@ describe('RateLimitService', () => {
       const result = rateLimitService.recordRequest('key-headers', defaultRateLimit);
       const headers = rateLimitService.getHeaders(result);
 
-      expect(headers['X-RateLimit-Limit']).toBe('60/minute');
+      // A number a client can parse, with its window apart (#116).
+      expect(headers['X-RateLimit-Limit']).toBe('60');
+      expect(headers['X-RateLimit-Window']).toBe('minute');
       expect(headers['X-RateLimit-Remaining']).toBe('59');
       expect(headers['X-RateLimit-Reset']).toBeDefined();
       expect(headers['Retry-After']).toBeUndefined();
@@ -208,6 +210,8 @@ describe('RateLimitService', () => {
 
       expect(headers['Retry-After']).toBeDefined();
       expect(parseInt(headers['Retry-After']!)).toBeGreaterThan(0);
+      expect(headers['X-RateLimit-Limit']).toBe('1');
+      expect(headers['X-RateLimit-Window']).toBe('minute');
     });
   });
 
