@@ -121,7 +121,9 @@ vi.mock('@/hooks/useCausalPathExploration', () => ({
     nextPath: vi.fn(),
     previousPath: vi.fn(),
     toggleAutoAdvance: vi.fn(),
-    setAutoAdvanceInterval: vi.fn()
+    setAutoAdvanceInterval: vi.fn(),
+    explorationOptions: { maxDepth: 3, minConfidence: 0.1, minWeight: 0.1, includeIndirect: true },
+    updateExplorationOptions: vi.fn()
   })
 }))
 
@@ -132,6 +134,8 @@ vi.mock('@/hooks/useCausalSuggestions', () => ({
     loadSuggestions: vi.fn(),
     acceptSuggestion: vi.fn(),
     rejectSuggestion: vi.fn(),
+    hideSuggestion: vi.fn(),
+    showAllSuggestions: vi.fn(),
     addFeedback: vi.fn()
   })
 }))

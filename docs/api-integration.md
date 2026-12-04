@@ -980,6 +980,63 @@ the live feed, and any further edge between the same two events takes a new
 `link_<uuid>`; the version history is then updated so it holds each of them
 under its own id. Both id forms are accepted wherever an id is.
 
+### Suggested links
+
+`GET /api/causal/suggestions` lists the links the graph suggests but does not
+have, the most confident first (`read:relationships`). With `eventId`, only the
+links that event would be in, as cause or effect. Only pairs at most **30 days**
+apart are considered, counted in the graph's own days: a world calendar with
+30-hour days has a longer window. A pair the graph already links, or one
+someone rejected, is left out either way round.
+
+```bash
+curl -s "http://localhost:3000/api/causal/suggestions?eventId=$EVENT&minConfidence=0.6&limit=20" \
+  -H "X-Graph-Id: $GRAPH" -H "X-API-Key: $KEY"
+```
+
+`pagination.total` counts every suggestion that passed the filters. A page
+reaches at most **1,000** deep: `offset + limit` past that is a `400`, because
+every suggestion above the page is held while the graph is scanned. Narrow the
+suggestions with `eventId` or a higher `minConfidence` instead. Suggestions of
+equal confidence are ordered by their events (time, then id), so consecutive
+pages join up.
+
+Without `eventId` the server evaluates at most **500,000 pairs** in one
+request. A graph with more pairs inside the window (thousands of events within
+a month of one another) has an even sample of them evaluated, spread over its
+whole timeline rather than its earliest events, and answers `truncated: true`.
+`total` then counts only the pairs evaluated. Narrow it with `eventId` to see
+every pair of one event. `POST /api/suggest/relationships` has the same budget
+and the same `truncated` flag.
+
+A suggestion is not in the link's shape. To accept one, create the link:
+
+| `POST /api/causal/link` | From the suggestion |
+| --- | --- |
+| `causeEventId` | `cause_event_id` |
+| `effectEventId` | `effect_event_id` |
+| `relationship.type` | `suggested_relationship.relationship_type` |
+| `relationship.strength` | `suggested_relationship.weight` |
+| `relationship.confidence` | `suggested_relationship.confidence` |
+| `relationship.evidence` | `reasoning` (or your own words; it is required) |
+
+To decline one, `POST /api/causal/suggestions/feedback` with
+`{ causeEventId, effectEventId, rejected: true }` (`write:relationships`).
+The pair is not suggested again in that graph. A `rating` (`helpful`,
+`not_helpful`, `needs_improvement`) with an optional `comment` and
+`improvementSuggestion` (500 characters each) is kept with the pair and
+hides nothing. `GET /api/causal/suggestions/feedback` lists what is kept, the
+most recent first. `DELETE /api/causal/suggestions/feedback?causeEventId=…&effectEventId=…`
+takes back a rejection, either way round: the pair can be suggested again, and
+its rating and comments stay. Add `what=all` to forget the pair altogether. A
+graph keeps feedback on at most 10,000 pairs; past that, new feedback is a
+`409` until some is forgotten.
+
+The feedback stays with the graph's files (`suggestion-feedback/` under the
+data directory). A branch and a full copy of the graph take it with them,
+because their events keep their ids. A partial copy, an export and an import
+do not. Deleting the graph for good removes it.
+
 ## What this API does not offer
 
 - **No long-lived webhook subscriptions** — webhooks are per job (above).

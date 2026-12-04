@@ -41,6 +41,7 @@ type CopyContainer = Pick<
   | 'liveStoreSyncService'
   | 'clearLiveStore'
   | 'graphService'
+  | 'suggestionFeedbackRepository'
 >;
 
 /** What `POST /graphs/copy` has checked and made before the copy runs. */
@@ -323,6 +324,17 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
       }
     } catch (error) {
       result = { ...result, success: false, errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`] };
+    }
+  }
+  // A full copy keeps the events' ids, so the suggestions rejected in the
+  // source stay rejected in the copy, as in a branch. A partial copy starts
+  // without any: its pairs are a different set. Best effort: the copy's data
+  // is written, and losing its feedback does not fail it.
+  if (result.success && copyType === 'full' && !state.cancelRequested) {
+    try {
+      await container.suggestionFeedbackRepository.copyTo(sourceGraphId, target.id);
+    } catch (error) {
+      console.warn(`[GraphCopy] ${target.id} was copied without the suggestion feedback of ${sourceGraphId}:`, error);
     }
   }
   return result;

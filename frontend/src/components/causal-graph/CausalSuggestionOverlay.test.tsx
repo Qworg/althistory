@@ -43,6 +43,7 @@ const suggestion: CausalSuggestion = {
   effect_event_id: 'b',
   suggested_weight: 0.6,
   confidence: 0.7,
+  relationship_type: 'direct',
   reasoning: 'Shared actors'
 }
 
@@ -228,3 +229,87 @@ describe('CausalSuggestionOverlay on a changing graph', () => {
   })
 })
 
+
+describe('CausalSuggestionOverlay with real Cytoscape (#65, Req 12.2)', () => {
+  const graph = () => cytoscape({
+    headless: true,
+    elements: [{ data: { id: 'a' } }, { data: { id: 'b' } }, { data: { id: 'c' } }]
+  })
+
+  it('draws a suggestion named twice once, rather than throwing on the second id', () => {
+    const cy = graph()
+    const other: CausalSuggestion = { ...suggestion, id: 's2', effect_event_id: 'c' }
+    expect(() =>
+      render(
+        <CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[suggestion, suggestion, other]} animateSuggestions={false} />
+      )
+    ).not.toThrow()
+    expect(cy.edges().map(edge => edge.id()).sort()).toEqual(['suggestion-s1', 'suggestion-s2'])
+  })
+
+  it('says which suggestion the pointer is over, and where its edge is', () => {
+    const cy = graph()
+    // Headless Cytoscape has no renderer to place an edge's middle.
+    const midpoint = vi
+      .spyOn(Object.getPrototypeOf(cy.collection()) as { renderedMidpoint: () => { x: number; y: number } }, 'renderedMidpoint')
+      .mockReturnValue({ x: 10, y: 20 })
+    const onSuggestionHover = vi.fn()
+    render(
+      <CausalSuggestionOverlay
+        cytoscapeInstance={cy}
+        suggestions={[suggestion]}
+        animateSuggestions={false}
+        onSuggestionHover={onSuggestionHover}
+      />
+    )
+    const edge = cy.getElementById('suggestion-s1')
+    edge.emit('mouseover')
+    expect(onSuggestionHover).toHaveBeenLastCalledWith(suggestion, { x: 10, y: 20 })
+    edge.emit('mouseout')
+    expect(onSuggestionHover).toHaveBeenLastCalledWith(null)
+    midpoint.mockRestore()
+  })
+
+  it('takes the readout down when the view pans or zooms, or the edge under the pointer goes', () => {
+    const cy = graph()
+    const midpoint = vi
+      .spyOn(Object.getPrototypeOf(cy.collection()) as { renderedMidpoint: () => { x: number; y: number } }, 'renderedMidpoint')
+      .mockReturnValue({ x: 10, y: 20 })
+    const onSuggestionHover = vi.fn()
+    const other: CausalSuggestion = { ...suggestion, id: 's2', effect_event_id: 'c' }
+    const { rerender } = render(
+      <CausalSuggestionOverlay
+        cytoscapeInstance={cy}
+        suggestions={[suggestion, other]}
+        animateSuggestions={false}
+        onSuggestionHover={onSuggestionHover}
+      />
+    )
+
+    // A pan moves the edge from under its readout.
+    cy.getElementById('suggestion-s1').emit('mouseover')
+    onSuggestionHover.mockClear()
+    cy.pan({ x: 40, y: 0 })
+    expect(onSuggestionHover).toHaveBeenLastCalledWith(null)
+
+    // A zoom does too; with nothing hovered, it says nothing.
+    onSuggestionHover.mockClear()
+    cy.zoom(2)
+    expect(onSuggestionHover).not.toHaveBeenCalled()
+
+    // The edge removed with its node (a filter, a refetch).
+    cy.getElementById('suggestion-s2').emit('mouseover')
+    onSuggestionHover.mockClear()
+    cy.getElementById('c').remove()
+    expect(onSuggestionHover).toHaveBeenLastCalledWith(null)
+
+    // The suggestion itself gone (accepted, rejected or hidden).
+    cy.getElementById('suggestion-s1').emit('mouseover')
+    onSuggestionHover.mockClear()
+    rerender(
+      <CausalSuggestionOverlay cytoscapeInstance={cy} suggestions={[]} animateSuggestions={false} onSuggestionHover={onSuggestionHover} />
+    )
+    expect(onSuggestionHover).toHaveBeenLastCalledWith(null)
+    midpoint.mockRestore()
+  })
+})

@@ -96,13 +96,28 @@ const hookSpies = vi.hoisted(() => ({
   nextPath: vi.fn(),
   previousPath: vi.fn(),
   toggleAutoAdvance: vi.fn(),
+  updateExplorationOptions: vi.fn(),
+  suggestionGraph: vi.fn(),
+  acceptSuggestion: vi.fn(),
+  rejectSuggestion: vi.fn(),
+  undoRejection: vi.fn(),
+  // What the suggestions hook answers (each test sets it)
+  suggestions: { list: [] as unknown[], recentlyRejected: null as unknown },
   // Whether a chain is being explored (the Explore Paths navigation)
   chain: { isNavigating: false }
 }))
 
-// Mock hooks
-vi.mock('@/hooks/useCausalPathExploration', () => ({
-  default: () => ({
+// Mock hooks. The chain depth is real state, so choosing one re-renders.
+vi.mock('@/hooks/useCausalPathExploration', async () => {
+  const { useState } = await import('react')
+  const useMockPathExploration = (initial?: { maxDepth?: number }) => {
+    const [maxDepth, setMaxDepth] = useState(initial?.maxDepth ?? 3)
+    return {
+    explorationOptions: { maxDepth, minConfidence: 0.1, minWeight: 0.1, includeIndirect: true },
+    updateExplorationOptions: (updates: { maxDepth?: number }) => {
+      hookSpies.updateExplorationOptions(updates)
+      if (updates.maxDepth !== undefined) setMaxDepth(updates.maxDepth)
+    },
     availablePaths: [],
     currentHighlight: null,
     navigationState: { isNavigating: hookSpies.chain.isNavigating, currentPathIndex: 0, currentStepIndex: 0, autoAdvance: false, autoAdvanceInterval: 2000 },
@@ -117,18 +132,27 @@ vi.mock('@/hooks/useCausalPathExploration', () => ({
     previousPath: hookSpies.previousPath,
     toggleAutoAdvance: hookSpies.toggleAutoAdvance,
     setAutoAdvanceInterval: vi.fn()
-  })
-}))
+    }
+  }
+  return { default: useMockPathExploration }
+})
 
 vi.mock('@/hooks/useCausalSuggestions', () => ({
-  default: () => ({
-    suggestions: [],
-    isLoading: false,
-    loadSuggestions: hookSpies.loadSuggestions,
-    acceptSuggestion: vi.fn(),
-    rejectSuggestion: vi.fn(),
-    addFeedback: vi.fn()
-  })
+  default: (graph: unknown) => {
+    hookSpies.suggestionGraph(graph)
+    return {
+      suggestions: hookSpies.suggestions.list,
+      isLoading: false,
+      loadSuggestions: hookSpies.loadSuggestions,
+      acceptSuggestion: hookSpies.acceptSuggestion,
+      rejectSuggestion: hookSpies.rejectSuggestion,
+      undoRejection: hookSpies.undoRejection,
+      recentlyRejected: hookSpies.suggestions.recentlyRejected,
+      hideSuggestion: vi.fn(),
+      showAllSuggestions: vi.fn(),
+      addFeedback: vi.fn()
+    }
+  }
 }))
 
 // Mock child components
@@ -138,11 +162,34 @@ vi.mock('./CausalPathHighlighter', () => ({
 vi.mock('./CausalChainNavigationControls', () => ({
   default: () => null
 }))
+// The panel's props, as the component last rendered it.
+const managerProps = vi.hoisted(() => ({
+  last: undefined as undefined | {
+    events: unknown
+    suggestions: unknown
+    recentlyRejected: unknown
+    onSuggestionAccept: (suggestion: unknown) => Promise<unknown>
+    onUndoReject: (suggestion: unknown) => unknown
+  }
+}))
 vi.mock('./CausalSuggestionManager', () => ({
-  default: () => null
+  default: (props: typeof managerProps.last) => {
+    managerProps.last = props
+    return null
+  }
+}))
+// The overlay's props, as the component last rendered it.
+const overlayProps = vi.hoisted(() => ({
+  last: undefined as undefined | {
+    suggestions: unknown
+    onSuggestionHover: (suggestion: unknown, position?: { x: number; y: number }) => void
+  }
 }))
 vi.mock('./CausalSuggestionOverlay', () => ({
-  default: () => null
+  default: (props: typeof overlayProps.last) => {
+    overlayProps.last = props
+    return null
+  }
 }))
 vi.mock('./CausalGraphLayoutManager', () => ({
   CausalGraphLayoutManager: () => null
@@ -1304,6 +1351,116 @@ describe('CausalGraphComponent', () => {
 
       fireEvent.click(suggest)
       expect(suggest).toHaveAttribute('aria-pressed', 'false')
+    })
+
+    it('lets the reader choose how far Explore Paths follows a chain, and explores again (Req 10.2)', async () => {
+      render(<CausalGraphComponent />)
+      await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+      await tapNode(mockEvents[1]!)
+      fireEvent.click(screen.getByRole('button', { name: 'Explore Paths' }))
+      await waitFor(() => expect(hookSpies.startExploration).toHaveBeenCalledTimes(1))
+
+      const depth = screen.getByLabelText('Follow chains up to') as HTMLSelectElement
+      expect(depth.value).toBe('3')
+      expect([...depth.options].map(o => o.value)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'])
+
+      fireEvent.change(depth, { target: { value: '6' } })
+      expect(hookSpies.updateExplorationOptions).toHaveBeenCalledWith({ maxDepth: 6 })
+      expect((screen.getByLabelText('Follow chains up to') as HTMLSelectElement).value).toBe('6')
+      await waitFor(() => expect(hookSpies.startExploration).toHaveBeenCalledTimes(2))
+      expect(hookSpies.startExploration).toHaveBeenLastCalledWith('2')
+    })
+
+    it('gives the suggestions the graph it draws, and accepts through the hook alone', async () => {
+      const onSuggestionAccept = vi.fn()
+      const suggestion = {
+        id: '1->2', cause_event_id: '1', effect_event_id: '2', suggested_weight: 0.6, confidence: 0.7,
+        relationship_type: 'direct', reasoning: 'Close in time', isVisible: true, isProcessing: false
+      }
+      hookSpies.suggestions.list = [suggestion]
+      hookSpies.acceptSuggestion.mockResolvedValue({ id: 'link' })
+      try {
+        render(<CausalGraphComponent events={mockEvents} causalRelationships={[]} onSuggestionAccept={onSuggestionAccept} />)
+        expect(hookSpies.suggestionGraph).toHaveBeenLastCalledWith({ events: mockEvents, causalRelationships: [] })
+
+        await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+        await tapNode(mockEvents[0]!)
+        fireEvent.click(screen.getByRole('button', { name: 'Suggest Links' }))
+        await waitFor(() => expect(managerProps.last).toBeDefined())
+        expect(managerProps.last!.events).toBe(mockEvents)
+        expect(managerProps.last!.suggestions).toEqual([suggestion])
+
+        await act(async () => {
+          await managerProps.last!.onSuggestionAccept(suggestion)
+        })
+        expect(hookSpies.acceptSuggestion).toHaveBeenCalledTimes(1)
+        expect(onSuggestionAccept).toHaveBeenCalledWith(suggestion)
+      } finally {
+        hookSpies.suggestions.list = []
+        managerProps.last = undefined
+      }
+    })
+
+    it('loads the suggestions again when another graph opens with the same event (a branch)', async () => {
+      render(<CausalGraphComponent />)
+      await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+      await tapNode(mockEvents[1]!)
+      fireEvent.click(screen.getByRole('button', { name: 'Suggest Links' }))
+      await waitFor(() => expect(hookSpies.loadSuggestions).toHaveBeenCalledTimes(1))
+
+      act(() => setTabGraphId('the-branch'))
+      await waitFor(() => expect(hookSpies.loadSuggestions).toHaveBeenCalledTimes(2))
+      expect(hookSpies.loadSuggestions).toHaveBeenLastCalledWith('2')
+    })
+
+    it('offers the last rejection back, even when no suggestion is left to list', async () => {
+      const rejected = {
+        id: '1->2', cause_event_id: '1', effect_event_id: '2', suggested_weight: 0.6, confidence: 0.7,
+        relationship_type: 'direct', reasoning: 'Close in time', isVisible: false, isProcessing: false, isRejected: true
+      }
+      hookSpies.suggestions.recentlyRejected = rejected
+      try {
+        render(<CausalGraphComponent events={mockEvents} causalRelationships={[]} />)
+        await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+        await tapNode(mockEvents[0]!)
+        fireEvent.click(screen.getByRole('button', { name: 'Suggest Links' }))
+        await waitFor(() => expect(managerProps.last).toBeDefined())
+        expect(screen.queryByText('No suggested links for this event.')).not.toBeInTheDocument()
+        expect(managerProps.last!.recentlyRejected).toBe(rejected)
+        managerProps.last!.onUndoReject(rejected)
+        expect(hookSpies.undoRejection).toHaveBeenCalledWith(rejected)
+      } finally {
+        hookSpies.suggestions.recentlyRejected = null
+        managerProps.last = undefined
+      }
+    })
+
+    it('shows a suggested link\'s reasoning on hover, hidden from assistive technology, and takes it down with the suggestion', async () => {
+      const suggestion = {
+        id: '1->2', cause_event_id: '1', effect_event_id: '2', suggested_weight: 0.6, confidence: 0.7,
+        relationship_type: 'contributory', reasoning: 'Close in time', isVisible: true, isProcessing: false
+      }
+      hookSpies.suggestions.list = [suggestion]
+      try {
+        const { rerender } = render(<CausalGraphComponent events={mockEvents} causalRelationships={[]} />)
+        await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+        await tapNode(mockEvents[0]!)
+        fireEvent.click(screen.getByRole('button', { name: 'Suggest Links' }))
+        await waitFor(() => expect(overlayProps.last?.suggestions).toEqual([suggestion]))
+
+        act(() => overlayProps.last!.onSuggestionHover(suggestion, { x: 40, y: 40 }))
+        const readout = screen.getByTestId('suggestion-hover')
+        expect(readout).toHaveAttribute('aria-hidden', 'true')
+        expect(readout).toHaveTextContent('Close in time')
+        expect(readout).toHaveTextContent('contributory')
+
+        // Accepted, rejected or hidden: it leaves the list, and the readout goes with it.
+        hookSpies.suggestions.list = []
+        rerender(<CausalGraphComponent events={mockEvents} causalRelationships={[]} />)
+        await waitFor(() => expect(screen.queryByTestId('suggestion-hover')).not.toBeInTheDocument())
+      } finally {
+        hookSpies.suggestions.list = []
+      }
     })
 
     it('respects enablePathExploration and enableSuggestions', () => {
