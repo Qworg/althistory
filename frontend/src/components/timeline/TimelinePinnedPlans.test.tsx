@@ -61,6 +61,27 @@ const event = (id: string, timestamp: string, description: string): Event => ({
 const crowd = (count: number): Event[] =>
   Array.from({ length: count }, (_, i) => event(`e${String(i).padStart(2, '0')}`, new Date(Date.UTC(2024, 0, 1, i)).toISOString(), `A rather long title for crowded event number ${i}`))
 
+type TimelineProps = React.ComponentProps<typeof Timeline>
+
+/**
+ * One timeline, mounted with nothing selected, whose selection the tests move
+ * from event to event as a person clicking from mark to mark does. Mounting a
+ * fresh timeline for each selection plans the same plate (the same inputs, the
+ * same drawing) at several times the cost, and the tests that walk forty or
+ * eighty selections that way ran past vitest's 5 s on a loaded runner.
+ */
+function selecting(props: TimelineProps) {
+  const view = render(<Timeline {...props} selectedEventId={null} />)
+  return {
+    view,
+    /** Select `id`, with `more` over the props mounted, after forgetting the plans so far. */
+    select(id: string, more: Partial<TimelineProps> = {}) {
+      selectionInputs.length = 0
+      view.rerender(<Timeline {...props} {...more} selectedEventId={id} />)
+    },
+  }
+}
+
 beforeEach(() => {
   widthPerChar.value = 6.72
   planned.length = 0
@@ -75,9 +96,9 @@ afterEach(() => cleanup())
 describe('the selection plate is planned over the full name and its shorter forms', () => {
   it('on the main timeline: 32, 24, 18 and 14 characters, longest first', () => {
     const events = crowd(40)
+    const { select } = selecting({ events, arcs: [], width: 1000, height: 500 })
     for (const ev of events) {
-      render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
-      cleanup()
+      select(ev.id)
       if (planned.length > 0) break
     }
     expect(planned.length).toBeGreaterThan(0)
@@ -116,15 +137,15 @@ describe('the plate follows the fonts', () => {
     let id: string | null = null
     let container: HTMLElement | null = null
     let rerendered: (() => number) | null = null
+    const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500 })
     for (const ev of events) {
-      const view = render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
+      select(ev.id)
       if (view.container.querySelector('[data-pinned-label-for]')) {
         id = ev.id
         container = view.container
         rerendered = () => Number(view.container.querySelector('rect.event-label-plate')!.getAttribute('width'))
         break
       }
-      cleanup()
     }
     expect(id, 'a selection that gets a plate').not.toBeNull()
     expect(container).not.toBeNull()
@@ -157,20 +178,19 @@ describe('the plate is planned again when the links change', () => {
     const linkA = { id: 'l1', causeId: 'e00', effectId: 'e05', type: 'direct' as const, weight: 0.5 }
     const linkB = { ...linkA, effectId: 'e30' }
     let replanned = 0
+    const { select } = selecting({ events, arcs: [], links: [linkA], width: 1000, height: 500 })
     for (const ev of events) {
-      selectionInputs.length = 0
-      const view = render(<Timeline events={events} arcs={[]} links={[linkA]} width={1000} height={500} selectedEventId={ev.id} />)
+      select(ev.id)
       if (selectionInputs.length > 0) {
         const calls = selectionInputs.length
         const before = selectionInputs[calls - 1]!.links[0]!.x2
-        view.rerender(<Timeline events={events} arcs={[]} links={[linkB]} width={1000} height={500} selectedEventId={ev.id} />)
+        select(ev.id, { links: [linkB] })
         // Where the selection is still unnamed in place, the plate is planned again, over the new link.
-        if (selectionInputs.length > calls) {
+        if (selectionInputs.length > 0) {
           replanned++
           expect(selectionInputs[selectionInputs.length - 1]!.links[0]!.x2).not.toBe(before)
         }
       }
-      view.unmount()
     }
     expect(replanned, 'a selection planned again after the link changed').toBeGreaterThan(0)
   })
@@ -180,11 +200,14 @@ describe('the rows the plate is offered', () => {
   const arc = { id: 'a', name: 'An arc', description: '', start_time: '2024-01-01T00:00:00Z', end_time: '2024-01-02T00:00:00Z', level: 0, parent_arc_id: null, created_at: 'x', updated_at: 'x' }
   const firstPlanned = (links: Array<{ id: string; causeId: string; effectId: string; type: 'direct'; weight: number }>, arcs = [arc], ghost?: { label: string; events: Event[]; divergence: Date }) => {
     const events = crowd(40)
-    for (const ev of events) {
-      selectionInputs.length = 0
-      const view = render(<Timeline events={events} arcs={arcs} links={links} ghost={ghost} width={1000} height={500} selectedEventId={ev.id} />)
+    const { view, select } = selecting({ events, arcs, links, ghost, width: 1000, height: 500 })
+    try {
+      for (const ev of events) {
+        select(ev.id)
+        if (selectionInputs.length > 0) return selectionInputs[0]!
+      }
+    } finally {
       view.unmount()
-      if (selectionInputs.length > 0) return selectionInputs[0]!
     }
     throw new Error('no selection was planned')
   }
@@ -207,11 +230,9 @@ describe('the rows the plate is offered', () => {
     expect(firstPlanned([], [arc], ghost).plateOnlyRows).toEqual([-75])
     // A margin too small for the plate to rise into it (no arcs, no band) takes the row away.
     const events = crowd(40)
-    selectionInputs.length = 0
+    const { select } = selecting({ events, arcs: [], margin: { top: 4, right: 16, bottom: 40, left: 56 }, width: 1000, height: 500 })
     for (const ev of events) {
-      selectionInputs.length = 0
-      const view = render(<Timeline events={events} arcs={[]} margin={{ top: 4, right: 16, bottom: 40, left: 56 }} width={1000} height={500} selectedEventId={ev.id} />)
-      view.unmount()
+      select(ev.id)
       if (selectionInputs.length > 0) break
     }
     expect(selectionInputs[0]!.plateOnlyRows).toEqual([])
@@ -246,12 +267,12 @@ describe('the point of divergence event', () => {
     const divergence = new Date(at(0))
     const protectedAmong = (divergenceEventId: string | null) => {
       const seen: Record<string, boolean | undefined> = {}
+      const { view, select } = selecting({ events, arcs: [], ghost: { label: 'Baseline', events: [], divergence, divergenceEventId }, width: 1000, height: 500 })
       for (const ev of events) {
-        selectionInputs.length = 0
-        const view = render(<Timeline events={events} arcs={[]} ghost={{ label: 'Baseline', events: [], divergence, divergenceEventId }} width={1000} height={500} selectedEventId={ev.id} />)
-        view.unmount()
+        select(ev.id)
         for (const label of selectionInputs[0]?.labels ?? []) if (label.id === 'e10' || label.id === 'e11') seen[label.id] = label.protectedLabel
       }
+      view.unmount()
       return seen
     }
     const withEvent = protectedAmong('e10')
@@ -262,8 +283,7 @@ describe('the point of divergence event', () => {
     expect(Object.keys(without).length).toBeGreaterThan(0)
     expect(without.e10).toBeFalsy()
     expect(without.e11).toBeFalsy()
-    // 84 full timeline renders: about 5 s alone, past vitest's 5 s default under a loaded runner.
-  }, 20_000)
+  })
 })
 
 describe('the links the plate is planned over', () => {
@@ -277,10 +297,9 @@ describe('the links the plate is planned over', () => {
     ]
     let traced = 0
     let untraced = 0
+    const { select } = selecting({ events, arcs: [], links, width: 1000, height: 500 })
     for (const ev of events) {
-      selectionInputs.length = 0
-      const view = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} selectedEventId={ev.id} />)
-      view.unmount()
+      select(ev.id)
       const input = selectionInputs[0]
       if (!input) continue
       const ripple = computeRipple(ev.id, links)
@@ -299,9 +318,10 @@ describe('arc bars as obstacles', () => {
   const arcOf = (id: string, start: string, end: string, level = 0) => ({ id, name: id, description: '', start_time: start, end_time: end, level, parent_arc_id: null, created_at: 'x', updated_at: 'x' })
   const planned = (arcs: ReturnType<typeof arcOf>[]) => {
     const events = crowd(40)
+    const { view, select } = selecting({ events, arcs, width: 1000, height: 500 })
     for (const ev of events) {
-      selectionInputs.length = 0
-      const view = render(<Timeline events={events} arcs={arcs} width={1000} height={500} selectedEventId={ev.id} />)
+      select(ev.id)
+      if (selectionInputs.length === 0) continue
       const bars = new Map(
         arcs.map((arc) => {
           const ring = view.container.querySelector(`[data-arc-id="${arc.id}"] rect.arc-focus-ring`)
@@ -309,7 +329,7 @@ describe('arc bars as obstacles', () => {
         })
       )
       view.unmount()
-      if (selectionInputs.length > 0) return { soft: selectionInputs[0]!.softObstacles ?? [], bars }
+      return { soft: selectionInputs[0]!.softObstacles ?? [], bars }
     }
     throw new Error('no selection was planned')
   }
@@ -354,20 +374,17 @@ describe('the plate is planned again when what it depends on changes', () => {
    */
   const afterChange = (first: Partial<React.ComponentProps<typeof Timeline>>, second: Partial<React.ComponentProps<typeof Timeline>>) => {
     const events = crowd(40)
-    for (const ev of events) {
-      selectionInputs.length = 0
-      const props = { events, arcs: [], width: 1000, height: 500, selectedEventId: ev.id }
-      const view = render(<Timeline {...props} {...first} />)
-      const calls = selectionInputs.length
-      if (calls > 0) {
-        const before = selectionInputs[calls - 1]!
-        view.rerender(<Timeline {...props} {...second} />)
-        if (selectionInputs.length > calls) {
-          const result = { before, after: selectionInputs[selectionInputs.length - 1]! }
-          view.unmount()
-          return result
+    const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500, ...first })
+    try {
+      for (const ev of events) {
+        select(ev.id)
+        if (selectionInputs.length > 0) {
+          const before = selectionInputs[selectionInputs.length - 1]!
+          select(ev.id, second)
+          if (selectionInputs.length > 0) return { before, after: selectionInputs[selectionInputs.length - 1]! }
         }
       }
+    } finally {
       view.unmount()
     }
     throw new Error('no selection was planned again')
@@ -404,9 +421,9 @@ describe('the divergence band\'s landmarks, as obstacles', () => {
   type Obstacle = { id: string; left: number; right: number; top: number; bottom: number; protectedLabel?: boolean; obstacle?: boolean }
   const planned = (props: Partial<React.ComponentProps<typeof Timeline>>) => {
     const events = crowd(40)
+    const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500, ...props })
     for (const ev of events) {
-      selectionInputs.length = 0
-      const view = render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} {...props} />)
+      select(ev.id)
       if (selectionInputs.length > 0) {
         const captured = selectionInputs[0]!
         const centre = (selector: string) => Number(/M ([-\d.e]+)/.exec(view.container.querySelector(selector)!.getAttribute('d')!)![1])
@@ -414,8 +431,8 @@ describe('the divergence band\'s landmarks, as obstacles', () => {
         view.unmount()
         return out
       }
-      view.unmount()
     }
+    view.unmount()
     throw new Error('no selection was planned')
   }
   const events = crowd(40)
@@ -464,15 +481,12 @@ describe('the band\'s label sides differ between 60% and 70% of the width', () =
     widthPerChar.value = 9
     const events = crowd(40)
     const planned = (props: Partial<React.ComponentProps<typeof Timeline>>) => {
+      const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500, ...props })
       for (const ev of events) {
-        selectionInputs.length = 0
-        const view = render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} {...props} />)
-        if (selectionInputs.length > 0) {
-          const out = { labels: selectionInputs[0]!.labels, view }
-          return out
-        }
-        view.unmount()
+        select(ev.id)
+        if (selectionInputs.length > 0) return { labels: selectionInputs[0]!.labels, view }
       }
+      view.unmount()
       throw new Error('no selection was planned')
     }
     // Find the event whose x lies between 60% and 70% of the plot (928px).
@@ -503,19 +517,17 @@ describe('the band\'s label sides differ between 60% and 70% of the width', () =
 describe('the plate is planned again when the band changes', () => {
   const afterChange = (first: Partial<React.ComponentProps<typeof Timeline>>, second: Partial<React.ComponentProps<typeof Timeline>>) => {
     const events = crowd(40)
-    for (const ev of events) {
-      selectionInputs.length = 0
-      const props = { events, arcs: [], width: 1000, height: 500, selectedEventId: ev.id }
-      const view = render(<Timeline {...props} {...first} />)
-      const calls = selectionInputs.length
-      if (calls > 0) {
-        view.rerender(<Timeline {...props} {...second} />)
-        if (selectionInputs.length > calls) {
-          const out = { before: selectionInputs[calls - 1]!, after: selectionInputs[selectionInputs.length - 1]! }
-          view.unmount()
-          return out
+    const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500, ...first })
+    try {
+      for (const ev of events) {
+        select(ev.id)
+        if (selectionInputs.length > 0) {
+          const before = selectionInputs[selectionInputs.length - 1]!
+          select(ev.id, second)
+          if (selectionInputs.length > 0) return { before, after: selectionInputs[selectionInputs.length - 1]! }
         }
       }
+    } finally {
       view.unmount()
     }
     throw new Error('no selection was planned again')
@@ -540,11 +552,12 @@ describe('the plate is planned again when the band changes', () => {
 
 describe('the sizes and short forms the plate is offered (#41, #42)', () => {
   const selectAll = (events: Event[], until: (container: HTMLElement) => boolean) => {
+    const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500 })
     for (const ev of events) {
-      const view = render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
+      select(ev.id)
       if (until(view.container)) return view.container
-      cleanup()
     }
+    view.unmount()
     return null
   }
   const accented = (count: number): Event[] =>
@@ -593,11 +606,14 @@ describe('the sizes and short forms the plate is offered (#41, #42)', () => {
         event(`e${String(i).padStart(2, '0')}`, new Date(Date.UTC(2024, 0, 1, i)).toISOString(), i % 2 === 0 ? `Ångström reforms the engine office number ${i}` : `Typing begins at the engine office number ${i}`)
       )
     const firstInput = (events: Event[], highlighted?: Set<string>) => {
-      for (const ev of events) {
-        selectionInputs.length = 0
-        render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} highlightedEventIds={highlighted} />)
-        cleanup()
-        if (selectionInputs.length > 0) return selectionInputs[0]!
+      const { view, select } = selecting({ events, arcs: [], width: 1000, height: 500, highlightedEventIds: highlighted })
+      try {
+        for (const ev of events) {
+          select(ev.id)
+          if (selectionInputs.length > 0) return selectionInputs[0]!
+        }
+      } finally {
+        view.unmount()
       }
       return null
     }

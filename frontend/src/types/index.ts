@@ -268,6 +268,11 @@ export interface CopyOperation {
    * graph is open when the notice or the history is read.
    */
   sourceCalendar?: GraphCalendar | null
+  /**
+   * The graph copied: "Compare with the original" compares the copy with it,
+   * whichever graph is open then. Absent for a copy recorded before it was kept.
+   */
+  sourceGraphId?: string
 }
 
 export interface GraphCopyState {
@@ -439,6 +444,12 @@ export interface Graph {
   updatedAt: string
   metadata: GraphMetadata
   parentGraphId?: string
+  /**
+   * A branch's parent version it was forked at (`null`: the parent had no
+   * versions then). The parent at this version is what the branch started
+   * from, so the branch's own changes are measured against it.
+   */
+  branchPoint?: number | null
   branchName?: string
   /** Present when the graph is an invented world with its own calendar. */
   calendar?: GraphCalendar
@@ -879,6 +890,13 @@ export interface ApiKeyUsageWindow {
   resetAt: number | null
 }
 
+/** The requests one API key made in one clock hour. */
+export interface ApiKeyUsageBucket {
+  /** When the hour starts (epoch ms). */
+  start: number
+  count: number
+}
+
 /**
  * The current usage of one API key.
  *
@@ -887,13 +905,22 @@ export interface ApiKeyUsageWindow {
 export interface ApiKeyUsage {
   keyId: string
   rateLimit: ApiKeyRateLimit
-  /** True for the server's own key (ADMIN_API_KEY): no rate limit applies to it. */
+  /**
+   * True for the server's own key (ADMIN_API_KEY): no rate limit applies to
+   * it, and the rate limiter does not count it, so its windows and history
+   * are always empty.
+   */
   rateLimitExempt?: boolean
   currentUsage: {
     minute: ApiKeyUsageWindow
     hour: ApiKeyUsageWindow
     day: ApiKeyUsageWindow
   }
+  /**
+   * The requests in each clock hour of the last 24, oldest first (Req 20.4).
+   * Absent from a server that does not keep it.
+   */
+  history?: ApiKeyUsageBucket[]
 }
 
 // Web Ingestion Types (Req 19). Mirrors the shapes returned by

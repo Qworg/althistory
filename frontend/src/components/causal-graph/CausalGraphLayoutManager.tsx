@@ -3,6 +3,7 @@ import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { Keycap } from '@/components/help/Keycap'
 import type { Core, Layouts, NodeSingular } from 'cytoscape'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { eventPositions } from './causalGraphSync'
 import { NO_GRAPH_KEY, layoutNameOf, withPositions, withSavedLayout } from './causalGraphSavedLayouts'
 import {
@@ -133,7 +134,7 @@ export function CausalGraphLayoutManager({
   persistPositions = true,
   layoutKey = NO_GRAPH_KEY
 }: CausalGraphLayoutManagerProps) {
-  const { sessionData, updateSessionData } = useGlobalStore()
+  const { sessionData, updateSessionData } = useGlobalStore(useShallow((state) => ({ sessionData: state.sessionData, updateSessionData: state.updateSessionData })))
   const [isTransitioning, setIsTransitioning] = useState(false)
   const [previewLayout, setPreviewLayout] = useState<string | null>(null)
 

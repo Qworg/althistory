@@ -1,0 +1,48 @@
+/**
+ * What a branch's own changes are measured against (#111).
+ *
+ * A branch departs where it first differs from the history it started from:
+ * its parent at the branch point (`Graph.branchPoint`), not the parent as it
+ * is now. Measured against the parent now, an event added to the baseline
+ * after the branch was made read as the branch's divergence ("diverges
+ * 44 BC" for a branch whose own edits were in 1776 and 1800).
+ */
+
+import type { UseQueryOptions } from '@tanstack/react-query'
+import { apiClient, type APIError } from '@/services/api'
+import type { Event, Graph } from '@/types'
+
+/** A version does not change, so it is fetched once; it is not under `'events'`, which every write refreshes. */
+export const branchStartKey = (parentId: string, branchPoint: number) => ['branch-start', parentId, branchPoint] as const
+
+export function branchStartQuery(
+  parentId: string,
+  branchPoint: number
+): UseQueryOptions<Event[], APIError, Event[], ReturnType<typeof branchStartKey>> {
+  return {
+    queryKey: branchStartKey(parentId, branchPoint),
+    queryFn: () => apiClient.graphs.getEventsAt(parentId, branchPoint),
+    staleTime: Infinity,
+    retry: false,
+  }
+}
+
+/** The parent version a branch was forked at, when it was recorded. */
+export function branchPointOf(branch: Pick<Graph, 'branchPoint'> | null | undefined): number | null {
+  const point = branch?.branchPoint
+  return typeof point === 'number' && Number.isInteger(point) && point >= 0 ? point : null
+}
+
+/**
+ * The events to measure the branch against: the parent at the branch point
+ * once read; the parent now when no branch point was recorded or it cannot be
+ * read (a branch made before versions, an older server); null while waiting.
+ */
+export function divergenceBase(
+  branchPoint: number | null,
+  start: { data?: Event[]; isError: boolean },
+  parentNow: readonly Event[] | undefined
+): readonly Event[] | null {
+  if (branchPoint === null || start.isError) return parentNow ?? null
+  return start.data ?? null
+}

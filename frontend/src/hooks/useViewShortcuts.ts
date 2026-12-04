@@ -2,6 +2,7 @@ import { useEffect, useCallback } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useNavigate, useLocation } from 'react-router'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode } from '@/types'
 
 export interface ViewShortcutConfig {
@@ -26,7 +27,19 @@ export const VIEW_SHORTCUT_CONFIGS: readonly ViewShortcutConfig[] = [
  * mode: `/` renders the timeline, and so does any path no view claims.
  */
 export function viewModeForPath(pathname: string): ViewMode {
-  return VIEW_SHORTCUT_CONFIGS.find((c) => c.path === pathname)?.mode ?? 'timeline'
+  const path = withoutTrailingSlash(pathname)
+  return VIEW_SHORTCUT_CONFIGS.find((c) => c.path === path)?.mode ?? 'timeline'
+}
+
+/** `/timeline/` is `/timeline`, as the router matches it. */
+function withoutTrailingSlash(pathname: string): string {
+  return pathname.replace(/\/+$/, '') || '/'
+}
+
+/** Whether a view lives at the path (`/` is the timeline's); any other path is the not-found page. */
+export function isViewPath(pathname: string): boolean {
+  const path = withoutTrailingSlash(pathname)
+  return path === '/' || VIEW_SHORTCUT_CONFIGS.some((c) => c.path === path)
 }
 
 /**
@@ -36,7 +49,7 @@ export function viewModeForPath(pathname: string): ViewMode {
 export function useViewShortcuts() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { updateSessionData, viewMode, selectedEvents, selectedArcs, activeFilters } = useGlobalStore()
+  const { updateSessionData, viewMode, selectedEvents, selectedArcs, activeFilters } = useGlobalStore(useShallow((state) => ({ updateSessionData: state.updateSessionData, viewMode: state.viewMode, selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters })))
 
   // Save current view state before switching
   const saveCurrentViewState = useCallback(() => {

@@ -5,8 +5,10 @@
  * (the ghost lane) or the comparison modal; on the baseline itself nothing
  * said "a what-if splits off here". This lists the open graph's direct
  * branches with their point of divergence, measured by the same
- * `analyzeEventDivergence` the ghost lane and the comparison use, so all three
- * agree on the date.
+ * `analyzeEventDivergence` the ghost lane uses, against the same base: the
+ * open graph as each branch found it, at its branch point
+ * (`hooks/branchStart.ts`), so an event added here after the fork is not read
+ * as the branch's divergence (#111).
  *
  * Each branch's events are one `GET /events` scoped by `X-Graph-Id`, keyed
  * under `'events'` like the ghost's, so writes and graph switches refresh them.
@@ -20,6 +22,7 @@ import { useQueries } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { useActiveGraphId, useGraphs } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, type PointOfDivergence } from '@/utils/divergenceAnalysis'
+import { branchPointOf, branchStartQuery, divergenceBase } from './branchStart'
 import { branchLabel } from '@/components/graphs/graphTree'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
@@ -61,14 +64,24 @@ export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDi
     })),
   })
 
+  // The open graph at each branch's branch point (none for a branch that did not record one).
+  const starts = useQueries({
+    queries: branches.map((branch) => ({
+      ...branchStartQuery(activeGraphId ?? '', branchPointOf(branch) ?? 0),
+      enabled: !!activeGraphId && branchPointOf(branch) !== null,
+    })),
+  })
+
   // `results` is a new array every render; when its data last changed is what matters.
-  const dataKey = results.map((result) => result.dataUpdatedAt).join('|')
+  const dataKey = [...results, ...starts].map((result) => `${result.dataUpdatedAt}:${result.errorUpdatedAt}`).join('|')
 
   return useMemo(
     () =>
       branches.map((branch, index) => {
         const events = results[index]?.data
-        const point = events ? analyzeEventDivergence([...baselineEvents], events).metrics.pointOfDivergence : null
+        const start = starts[index]
+        const base = start ? divergenceBase(branchPointOf(branch), start, baselineEvents) : baselineEvents
+        const point = events && base ? analyzeEventDivergence([...base], events).metrics.pointOfDivergence : null
         return {
           branch,
           label: active ? branchLabel(branch, active) : branch.name,

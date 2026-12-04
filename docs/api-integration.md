@@ -164,7 +164,9 @@ version does not know (a newer version's) are kept in the file, until an update
 sets `rateLimit`.
 
 `GET /api/keys/me` returns what the current key is and may do.
-`GET /api/keys/:id/usage` returns how much of its rate limits it has spent.
+`GET /api/keys/:id/usage` returns how much of its rate limits it has spent, and
+`history`: its requests in each clock hour (UTC) of the last 24, oldest first,
+kept with the rate-limit counters (the dashboard draws it as a bar per hour).
 
 ### Getting a key into the bundled UI
 
@@ -764,8 +766,8 @@ permission: an admin key minted through `/api/keys`, and every scoped key given
 to an agent, keeps the limits above. Unsetting or changing `ADMIN_API_KEY`
 withdraws it. Costs that are not request rates still apply to it, such as the
 generation-job caps below. For an exempt key `GET /api/keys/:id/usage` answers
-`"rateLimitExempt": true` and empty `currentUsage` windows (its requests are not
-counted); `rateLimit` still shows the stored numbers, which are not applied.
+`"rateLimitExempt": true`, empty `currentUsage` windows and an all-zero
+`history` (its requests are not counted); `rateLimit` still shows the stored numbers, which are not applied.
 The same holds for the import routes' own limiter (10 a minute per key, per IP
 when there is no key; polling
 `GET /api/import/jobs/:id` has a separate 600 a minute), which skips the app key,

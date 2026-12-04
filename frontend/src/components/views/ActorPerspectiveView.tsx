@@ -9,6 +9,7 @@ import { EmptyGraphState } from './EmptyGraphState'
 import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { historicalYear, formatEventDate } from '@/utils/historicalTime'
@@ -52,7 +53,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     void arcsQuery.refetch()
   }
   const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
-  const { activeFilters, sessionData, updateSessionData } = useGlobalStore()
+  const { activeFilters, sessionData, updateSessionData } = useGlobalStore(useShallow((state) => ({ activeFilters: state.activeFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData })))
 
   // Apply the global filters client-side (see filterUtils for why). The actor
   // list is derived from the unfiltered events so filters do not remove the

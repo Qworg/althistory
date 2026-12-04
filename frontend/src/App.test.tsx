@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from './test/utils'
 import App from './App'
@@ -22,11 +22,13 @@ describe('App', () => {
     expect(header).toBeInTheDocument()
   })
 
-  it('leaves no modal dialog in the DOM at rest, so keyboard shortcuts stay live', () => {
+  it('leaves no modal dialog in the DOM at rest, so keyboard shortcuts stay live', async () => {
     // Every app shortcut stands aside while an [aria-modal] element exists
     // (utils/keyboardShortcuts.ts); a closed dialog that stayed mounted with
     // that attribute would silently switch them all off.
     renderWithProviders(<App />, { withRouter: false })
+    // The view is loaded on demand (#103): check once it is in.
+    await vi.dynamicImportSettled()
 
     expect(document.querySelector('[aria-modal="true"]')).toBeNull()
   })

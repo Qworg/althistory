@@ -114,19 +114,81 @@ Nothing drains the queue while the device is offline.
 
 ## Service worker status
 
-`public/sw.js` is a static asset; Vite copies `public/` into `dist/` verbatim,
-so no Vite plugin is required to ship it. Because it is copied verbatim it
-contains no build-time precache manifest, so at install it fetches
-`/index.html`, parses the asset URLs out of it, and precaches those alongside
-`/`, `/index.html` and `/favicon.svg`. Without that step an offline reload would
-have the document but none of the hashed bundles — a blank page. Static assets
-are also cached on first fetch. A navigation response is only written to the
-cache when `response.ok`, so a 404/500 page cannot replace the cached shell.
+`public/sw.js` is a static asset; Vite copies `public/` into `dist/`
+verbatim. The build also writes `precache-manifest.json` (the
+`precache-manifest` plugin in `vite.config.ts`): every script, stylesheet and
+font it made. At install the worker caches all of them, with `/`,
+`/index.html`, `/favicon.svg` and the assets `index.html` references. The
+manifest, `/` and `/index.html` are required: if any of them cannot be fetched
+(a network error, or an error status), the install fails, the partial cache
+it created is deleted (never a cache that was there before it), and the
+browser keeps the worker it has with its whole cache, rather than activate one
+that could not answer an offline reload. `/index.html` is fetched once, and
+the cached page is the one whose asset list was read. A single chunk that
+fails is tolerated (see the copy-across below). The
+whole list matters because each view and dialog is a chunk of its own (#103),
+fetched only when opened, and the first view's chunk is fetched before the
+worker controls the page: from the document alone, an offline reload could
+not show the view or open a dialog. Static assets are also cached on first
+fetch; the built files under `/assets/` are matched ignoring `Vary` (their
+names change with their content). Navigations are network-first, falling
+back to the cached `/index.html`, and a navigation's response is never written
+to the cache: the shell is the one the install cached with its own build's
+files, so a 404/500 page cannot replace it, nor can a newer deploy's document
+whose chunks this cache lacks. A page served in place of a script, stylesheet
+or font (a server's SPA fallback for a chunk a deploy removed) is never cached
+as that file.
+
+The same plugin stamps the copied `sw.js` with an id of the build's files and
+of the worker's own source (`serviceWorkerBuild.ts`), which is part of the
+cache's name. The source counts so that a deploy changing only `sw.js` still
+gets a cache of its own: a new worker installs into the cache the current
+one serves from in practice never (the id is a 32-bit hash), and if it did, a
+failed install would leave that cache alone. A browser only
+installs a new worker when the worker's bytes change, so without the stamp a
+deploy would never install one: its new chunks would not be cached for
+offline, and the old build's files would stay in the cache for ever. With it,
+each deploy's worker caches that deploy's files, and its activation deletes
+the previous build's cache (only caches named `althistory-shell-*`). Before it
+does, a file the new build lists that its install could not fetch, but the
+old cache holds under the same name, is copied across (a built file's name
+changes with its content, so the same name is the same file; like the fetch
+handler, it matches built files ignoring `Vary`).
+
+A tab open across a deploy may still ask for a removed chunk: Vite's
+`vite:preloadError` reloads the page once a minute at most
+(`utils/chunkReload.ts`), and past that the part that needed the chunk says it
+could not load (`utils/lazyChunk.ts`, `ChunkLoadBoundary`, the view's
+`ErrorBoundary`). Its Try again reloads the page: Chromium keeps a failed
+dynamic `import()` for the life of the page, so importing the chunk again in
+the same page fails at once. Both reloads are made offline too when the
+service worker controls the page, since it answers the reload with the build
+it has cached: a worker is only activated once its install has the manifest
+and the shell, so it holds its build, short of a chunk it could not fetch and
+no older cache had. A tab still running the build before a deploy, whose
+worker the deploy's worker replaced, gets the new build that way. Offline with
+no worker in control, it says this part needs a connection the first time it
+opens; offline within a minute of a reload for a chunk (the guard is the
+tab's, not one chunk's), Try again makes no other reload and says to try again
+when back online. For the
+same reason no view is imported ahead of being opened.
 
 Its behaviour is tested by evaluating the script in a sandbox with fake
 `caches`/`fetch` (`serviceWorker.test.ts`): install-time precache, the
-`response.ok` guard, the offline fallback, and pass-through for non-GET/API
-requests. That is not a browser test: no real service worker install, activation,
-scope or eviction behaviour is exercised, and registration is production-only
-(`import.meta.env.PROD`) so `vite dev` never runs it. Cache invalidation is the
-manual `CACHE_NAME` version bump; there is no revision hash per asset.
+failed install that keeps the current worker, navigations that never write to
+the cache, the offline fallback, and pass-through for non-GET/API requests. That is not a browser test; `e2e/tests/offline-shell.spec.ts` is:
+it lets the real worker install, goes offline, reloads, and opens a dialog not
+opened before. Registration is production-only (`import.meta.env.PROD`) so
+`vite dev` never runs it.
+
+Limits: a deploy reaches an open tab's cache when the browser next checks for
+a new worker (on a navigation, and at most a day apart); until then, offline,
+the tab has the build it last cached. A tab still on the build before the
+deploy, once the new worker controls it, recovers a chunk it cannot load by
+reloading into the new build, online or offline. A file of the build that
+could not be fetched during the install (the connection dropped), and that no
+older cache holds, is not cached; the rest of the install goes on. On the
+very first visit the worker does not control the page until it has
+installed, so that visit's first view (and anything opened before the
+install ends) is fetched from the network as usual, not from the cache. The
+cache holds the app, not its data.

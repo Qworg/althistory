@@ -148,16 +148,49 @@ export function revealSelectedMark(eventId: string): boolean {
   if (inFlight && inFlight.scroller === (parent ?? window) && now - inFlight.at < IN_FLIGHT_MS && Math.abs(inFlight.target - target) < SAME_TARGET_PX) {
     return false
   }
-  inFlight = { scroller: parent ?? window, target, at: now }
+  const scroller = parent ?? window
+  inFlight = { scroller, target, at: now, maxAtStart: maxScroll(scroller) }
   if (parent) parent.scrollBy({ top: delta, behavior })
   else window.scrollBy({ top: delta, behavior })
   return true
 }
 
-/** A scroll started a moment ago, and where it is headed. */
-let inFlight: { scroller: Window | HTMLElement; target: number; at: number } | null = null
+/**
+ * A scroll started a moment ago, where it is headed, and how far its scroller
+ * could scroll when it started (a smooth scroll is held to that end, even if
+ * the content grows while it runs).
+ */
+let inFlight: { scroller: Window | HTMLElement; target: number; at: number; maxAtStart: number } | null = null
 const IN_FLIGHT_MS = 1000
 const SAME_TARGET_PX = 1
+/** How long after it starts a reveal's scroll is still expected to come to rest. */
+const REST_WITHIN_MS = 3000
+/** How far from its target a reveal's scroll may stop (a re-aimed smooth scroll stops a pixel or two off) and still be the reveal's. */
+const REST_TOLERANCE_PX = 4
+
+function restingOffset(scroller: Window | HTMLElement): number {
+  return scroller === window ? window.scrollY : (scroller as HTMLElement).scrollTop
+}
+
+/** How far the scroller can scroll: the viewport's client height, so a horizontal scrollbar does not count as room. */
+function maxScroll(scroller: Window | HTMLElement): number {
+  const max =
+    scroller === window
+      ? document.documentElement.scrollHeight - document.documentElement.clientHeight
+      : (scroller as HTMLElement).scrollHeight - (scroller as HTMLElement).clientHeight
+  return Math.max(0, max)
+}
+
+/**
+ * Whether a scroll that came to rest at `offset` stopped where the reveal sent
+ * it: at its target, or, aimed past the end, at the end. Either end counts:
+ * the one it was held to when it started (the page may have grown since) and
+ * the one there is now.
+ */
+function restedOnTarget(flight: NonNullable<typeof inFlight>, offset: number): boolean {
+  const clamp = (max: number) => Math.min(Math.max(0, flight.target), max)
+  return [flight.maxAtStart, maxScroll(flight.scroller)].some((max) => Math.abs(offset - clamp(max)) <= REST_TOLERANCE_PX)
+}
 
 /** Forget a scroll in flight (tests, and when a selection ends). */
 export function resetRevealInFlight(): void {
@@ -169,7 +202,9 @@ export function resetRevealInFlight(): void {
  * settles after the selection renders (its content loads), so the check runs
  * again while the sheet resizes during a short window; it scrolls only if the
  * mark is still covered, so it never fights the person who has started to
- * scroll on their own.
+ * scroll on their own. When a scroll it started comes to rest where it was
+ * sent, it checks once more, so the trace ends where the still page says it
+ * should; one that comes to rest elsewhere was taken over by the person.
  */
 export function useRevealSelectionAboveSheet(selectedEventId: string | null): void {
   // The room kept for the sheet goes when the view does.
@@ -192,6 +227,37 @@ export function useRevealSelectionAboveSheet(selectedEventId: string | null): vo
     const frame = requestAnimationFrame(run)
     window.addEventListener('wheel', stop, { passive: true })
     window.addEventListener('touchstart', stop, { passive: true })
+
+    // The checks made while a smooth scroll is under way (the canvas redraws
+    // its curves on every frame of the pan to the selection) measure the rects
+    // on the move, and each re-aims the scroll a pixel or two off where the
+    // still page would put it. The last one can stop a pixel short, a curve's
+    // foot left under the sheet, and a check at rest then falls within the
+    // in-flight guard of that target and is skipped as the same place. So
+    // once the scroll this reveal started comes to rest, check once more,
+    // past the guard. Only that scroll: one the person makes later starts
+    // nothing.
+    const onScrollEnd = (event: Event) => {
+      const flight = inFlight
+      if (!flight) return
+      const ended = flight.scroller === window ? event.target === document || event.target === window : event.target === flight.scroller
+      if (!ended) return
+      inFlight = null
+      // A scroll that could not move the page (it was at its end already)
+      // fires no scrollend, and its record would wait for whatever scroll
+      // ends next: one this long after is not the reveal's.
+      if (Date.now() - flight.at > REST_WITHIN_MS) return
+      // The person can take the page elsewhere mid-flight without a wheel or a
+      // touch (a key, the scrollbar): the one scrollend then comes where they
+      // left it, not where the reveal was going. That is their scroll; leave it.
+      if (!restedOnTarget(flight, restingOffset(flight.scroller))) {
+        userMoved = true
+        return
+      }
+      run()
+    }
+    // Capture: an element's scrollend does not bubble.
+    window.addEventListener('scrollend', onScrollEnd, true)
 
     // The sheet's height and the trace (its link curves are drawn once the
     // relationships arrive) settle after the selection renders: check again as
@@ -235,6 +301,7 @@ export function useRevealSelectionAboveSheet(selectedEventId: string | null): vo
       mutations?.disconnect()
       window.removeEventListener('wheel', stop)
       window.removeEventListener('touchstart', stop)
+      window.removeEventListener('scrollend', onScrollEnd, true)
     }
   }, [selectedEventId])
 }

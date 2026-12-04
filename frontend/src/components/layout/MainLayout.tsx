@@ -6,6 +6,7 @@ import { MobileBottomBar } from './MobileBottomBar'
 import { useViewStateManager } from '@/hooks/useViewStateManager'
 import { useViewShortcuts } from '@/hooks/useViewShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ActiveFiltersBar, FilterPanelContainer } from '@/components/filters/FilterPanelContainer'
 import { CopyCompletionNotifier } from '@/components/notifications/CopyCompletionNotifier'
 import { LiveChangeNotices } from '@/components/notifications/LiveChangeNotices'
@@ -30,7 +31,7 @@ export const MAIN_VIEW_ID = 'main-view'
 
 export function MainLayout({ children }: MainLayoutProps) {
   const [isMobile, setIsMobile] = useState(false)
-  const { userPreferences, uiState } = useGlobalStore()
+  const { userPreferences, uiState } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, uiState: state.uiState })))
   const { layoutMode } = userPreferences
 
   // Initialize view state management
