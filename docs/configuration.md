@@ -132,7 +132,7 @@ and cloud mode (Neo4j and Redis).
 | `ALTHISTORY_TEST_PROJECT` | the one kept test stack | `scripts/run-cloud-tests-fast.sh` | Which kept test stack to run against, when there are several. |
 | `TAIL_LINES` | `80` | `scripts/run-cloud-tests-fast.sh` | How many lines of the suites' output to show. |
 | `CLOUD_TESTS_IMAGE` | set by `scripts/run-cloud-tests.sh` | `docker-compose.test.yml` | Name of the image the cloud suites run in. |
-| `FC_SCALE` | `1` | calendar tests | Multiplies the property tests' runs (`FC_SCALE=20 npm test` is the soak). |
+| `FC_SCALE` | `1` | calendar tests | Runs every test project this many times, each with fresh inputs (`FC_SCALE=20 npm test` is the soak). |
 | `FC_SEED` | random | calendar tests | Replays the property tests with the seed a failure printed. |
 | `TZ` | set per project | calendar tests | The time zone each of the five test projects runs in. |
 | `E2E_PORT` | `4173` (app), `4174` (demo), `4176` (site) | e2e | Port of the preview server a Playwright suite starts. |

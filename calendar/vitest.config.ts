@@ -16,25 +16,36 @@ import { defineConfig } from 'vitest/config'
  */
 export const ZONES = ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Asia/Kathmandu']
 
-/** FC_SCALE (src/test/setup.ts) lengthens every property, so it lengthens their time limit too. */
-const scale = Math.max(1, Number(process.env.FC_SCALE) || 1)
+/**
+ * FC_SCALE=20 is the soak: twenty times the property runs. It repeats every
+ * project twenty times rather than lengthening every property twenty-fold,
+ * because a property runs synchronously and holds its worker's event loop for
+ * as long as it runs: one that runs past a minute (the worker's RPC timeout)
+ * reports "Timeout calling onTaskUpdate" whatever its result, and twenty-fold
+ * properties ran for up to four minutes. Each repetition draws fresh inputs (a
+ * fresh seed), so the soak searches twenty times as much of the input space
+ * with every test its usual length.
+ */
+const repeats = Math.max(1, Math.round(Number(process.env.FC_SCALE) || 1))
 
 export default defineConfig({
   test: {
-    projects: ZONES.map((zone) => ({
-      test: {
-        name: zone,
-        include: ['src/**/*.test.ts'],
-        setupFiles: ['src/test/setup.ts'],
-        // Per project: projects do not inherit the root's test options.
-        // The five projects run side by side, each file's properties generate
-        // world calendars (the slowest thing here), and a property that takes
-        // 20 s alone takes twice that when every core is busy: 60 s is for
-        // that contention, not for a hang, which the worker's own timeout
-        // still catches.
-        testTimeout: 60_000 * scale,
-        env: { TZ: zone },
-      },
-    })),
+    projects: ZONES.flatMap((zone) =>
+      Array.from({ length: repeats }, (_, i) => ({
+        test: {
+          name: repeats === 1 ? zone : `${zone} (${i + 1} of ${repeats})`,
+          include: ['src/**/*.test.ts'],
+          setupFiles: ['src/test/setup.ts'],
+          // Per project: projects do not inherit the root's test options.
+          // The projects run side by side, each file's properties generate
+          // world calendars (the slowest thing here), and a property that takes
+          // 20 s alone takes twice that when every core is busy: 60 s is for
+          // that contention, not for a hang, which the worker's own timeout
+          // still catches.
+          testTimeout: 60_000,
+          env: { TZ: zone },
+        },
+      }))
+    ),
   },
 })
