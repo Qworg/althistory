@@ -273,6 +273,8 @@ export function EntityReviewTable({
   )
   const [sortKey, setSortKey] = useState<string | null>(null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  // Dates sort as the cells read them: in the graph's calendars, then ISO.
+  const sortCalendar = useWorldCalendar()
   const [thresholdInput, setThresholdInput] = useState(DEFAULT_CONFIDENCE_THRESHOLD)
 
   const handleSort = (key: string) => {
@@ -289,11 +291,17 @@ export function EntityReviewTable({
     const col = columns.find((c) => c.key === sortKey)
     if (!col) return entities
     // Dates in time order, not as text: as text, 500 BCE ("-000499-...")
-    // sorted after 1066 and a five-digit year before a four-digit one. A date
-    // that does not read goes last, either way round.
+    // sorted after 1066 and a five-digit year before a four-digit one. Read
+    // as the cell reads them (readReviewDate: the world's notation, then ISO
+    // 8601), so a world date is in its place and text the cell calls "Not a
+    // date" goes last, either way round.
+    const timeOf = (entity: ReviewEntity): bigint | null => {
+      const reading = readReviewDate(String(col.value(entity)), sortCalendar)
+      return reading ? toAxisTime(reading.iso) : null
+    }
     const byDate = (a: ReviewEntity, b: ReviewEntity): number => {
-      const atA = toAxisTime(String(col.value(a)))
-      const atB = toAxisTime(String(col.value(b)))
+      const atA = timeOf(a)
+      const atB = timeOf(b)
       if (atA === null || atB === null) return atA === atB ? 0 : atA === null ? 1 : -1
       const cmp = atA < atB ? -1 : atA > atB ? 1 : 0
       return sortDir === 'asc' ? cmp : -cmp
@@ -308,7 +316,7 @@ export function EntityReviewTable({
           : String(valA).localeCompare(String(valB))
       return sortDir === 'asc' ? cmp : -cmp
     })
-  }, [entities, columns, sortKey, sortDir])
+  }, [entities, columns, sortKey, sortDir, sortCalendar])
 
   const issuesByEntity = useMemo(() => {
     const grouped = new Map<string, IngestionValidationIssue[]>()
