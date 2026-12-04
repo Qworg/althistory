@@ -487,12 +487,15 @@ export function TimelineView() {
 
   const handleCreateArcSave = useCallback(async (data: CreateArcRequest) => {
     try {
-      await createArcMutation.mutateAsync(data)
+      const outcome = await createArcMutation.mutateAsync(data)
+      // Select the new arc: the inspector shows it, and the canvas opens the
+      // arcs above a sub-arc rather than leave it folded under its parent.
+      if (outcome.delivery === 'sent') setSelectedArc(outcome.value)
     } catch (error) {
       reportApiError('Failed to create arc', error)
       throw error
     }
-  }, [createArcMutation])
+  }, [createArcMutation, setSelectedArc])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
     try {
@@ -1073,6 +1076,7 @@ export function TimelineView() {
             showPressureIndicators={visualConfig.showIndicators}
             highlightedEventIds={highlightedEventIds}
             selectedEventId={selectedEvent?.id ?? null}
+            selectedArcId={selectedArcId}
             onPressureSelect={handlePressureSelect}
             width={dimensions.width}
             height={dynamicHeight}

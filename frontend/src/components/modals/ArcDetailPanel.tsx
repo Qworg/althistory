@@ -194,6 +194,9 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arcId, arcs, spanKey, chosenParentId])
   const chosenParent = chosenParentId ? arcs.find((candidate) => candidate.id === chosenParentId) ?? null : null
+  // The arc names a parent the graph no longer has: shown as it is, not as
+  // "None" over an id the form still holds (the arcs, once read, hold this one).
+  const missingParentId = chosenParentId && !chosenParent && arcs.length > 0 ? chosenParentId : null
 
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {}
@@ -495,6 +498,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
                   }`}
                 >
                   <option value="">None (a top-level arc)</option>
+                  {missingParentId && <option value={missingParentId}>(missing arc {missingParentId})</option>}
                   {parentChoices.map((candidate) => (
                     <option key={candidate.id} value={candidate.id}>
                       {'\u00a0\u00a0'.repeat(Math.max(0, candidate.level))}
@@ -505,6 +509,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
                 <p id="arc-parent-hint" className="mt-1 text-xs text-ink-muted">
                   {chosenParent
                     ? `A sub-arc of “${chosenParent.name}”, at level ${chosenParent.level + 1}.`
+                    : missingParentId
+                    ? 'Its parent is no longer an arc of this graph. Choose another, or None.'
                     : span
                       ? 'Only arcs whose span holds these dates are listed.'
                       : 'Give the dates to list only the arcs that can hold them.'}

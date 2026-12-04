@@ -485,7 +485,12 @@ describe('TimelineView direct-manipulation handlers', () => {
 
   it('opens the arc form on a span dragged out with Shift, and creates the arc under the parent chosen', async () => {
     const user = userEvent.setup()
-    mocks.createArc.mockResolvedValue({ outcome: 'sent' })
+    const created = {
+      id: 'a-new', name: 'Hastings campaign', description: 'The march south',
+      start_time: '1066-10-01T00:00:00.000Z', end_time: '1066-11-01T00:00:00.000Z',
+      level: 1, parent_arc_id: 'a1', created_at: '', updated_at: '',
+    }
+    mocks.createArc.mockResolvedValue({ delivery: 'sent', value: created })
     renderView()
 
     await act(async () => {
@@ -519,6 +524,10 @@ describe('TimelineView direct-manipulation handlers', () => {
       )
     )
     await waitFor(() => expect(screen.queryByRole('heading', { name: /create arc/i })).not.toBeInTheDocument())
+    // The new arc is selected, so the canvas opens its parent to show it.
+    expect(useGlobalStore.getState().selectedArcs).toEqual(['a-new'])
+    expect(currentTimelineProps().selectedArcId).toBe('a-new')
+    expect(screen.getByRole('heading', { name: 'Selected arc' })).toBeInTheDocument()
   })
 
   it('surfaces a failed create request to the user', async () => {

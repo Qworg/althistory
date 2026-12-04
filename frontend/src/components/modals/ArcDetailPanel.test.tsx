@@ -391,6 +391,23 @@ describe('ArcDetailPanel', () => {
       await waitFor(() => expect(onSave).toHaveBeenCalledWith({ parent_arc_id: null }))
     })
 
+    it('names a parent the graph no longer has, rather than show None over it', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const arc = createMockArc({ parent_arc_id: 'gone', level: 1 })
+      renderWithProviders(<ArcDetailPanel {...defaultProps} onSave={onSave} arc={arc} arcs={[arc]} isOpen={true} />)
+
+      const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
+      expect(picker.value).toBe('gone')
+      expect(picker.selectedOptions[0]).toHaveTextContent('(missing arc gone)')
+      expect(screen.getByText(/no longer an arc of this graph/)).toBeInTheDocument()
+
+      // Choosing None clears it, as asked.
+      await user.selectOptions(picker, '')
+      await user.click(screen.getByRole('button', { name: /save changes/i }))
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ parent_arc_id: null }))
+    })
+
     it('never offers one of the arc\'s own sub-arcs as its parent', () => {
       const arc = createMockArc({ id: 'top', start_time: '1000-01-01T00:00:00Z', end_time: '3000-01-01T00:00:00Z' })
       const child = createMockArc({ id: 'child', parent_arc_id: 'top', level: 1 })

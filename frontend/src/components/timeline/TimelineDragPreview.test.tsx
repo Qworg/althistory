@@ -534,3 +534,21 @@ describe('Timeline: touch drags a mark after a hold, and pans or pinches otherwi
     expect(isHighlighted(eventMark('e1'))).toBe(false)
   })
 })
+
+describe('Timeline: an arc selected from outside is revealed', () => {
+  const child: Arc = { ...parentArc, id: 'child', name: 'Child Arc', start_time: '2024-01-02T00:00:00Z', end_time: '2024-01-03T00:00:00Z', level: 1, parent_arc_id: 'parent' }
+
+  it('opens the collapsed parent of a sub-arc selected (or just created) elsewhere, once', () => {
+    const { rerender } = render(<Timeline events={[]} arcs={[parentArc, child]} selectedArcId={null} width={800} height={400} />)
+    expect(document.querySelector('[data-arc-id="child"]')).toBeNull()
+
+    rerender(<Timeline events={[]} arcs={[parentArc, child]} selectedArcId="child" width={800} height={400} />)
+    expect(document.querySelector('[data-arc-id="child"]')).not.toBeNull()
+
+    // Collapsing the parent afterwards is the user's to do: a refetch does not reopen it.
+    fireEvent.click(document.querySelector('[data-arc-toggle="parent"]')!)
+    expect(document.querySelector('[data-arc-id="child"]')).toBeNull()
+    rerender(<Timeline events={[]} arcs={[{ ...parentArc }, { ...child }]} selectedArcId="child" width={800} height={400} />)
+    expect(document.querySelector('[data-arc-id="child"]')).toBeNull()
+  })
+})

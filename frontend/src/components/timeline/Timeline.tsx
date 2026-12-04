@@ -127,6 +127,12 @@ export interface TimelineProps {
    */
   highlightedEventIds?: Set<string>
   selectedEventId?: string | null
+  /**
+   * The arc selected outside the canvas (the inspector, or an arc just
+   * created). When it changes the canvas highlights it and opens every arc
+   * above it, so a sub-arc is not left folded away under a collapsed parent.
+   */
+  selectedArcId?: string | null
   showPressureIndicators?: boolean
   /** When the active graph is a branch: its baseline, ghosted beneath (see TimelineGhost). */
   ghost?: TimelineGhost
@@ -300,6 +306,7 @@ const Timeline = memo(function Timeline({
   onArcContextMenu,
   highlightedEventIds,
   selectedEventId = null,
+  selectedArcId,
   showPressureIndicators = true,
   ghost,
   branchMarks,
@@ -897,6 +904,31 @@ const Timeline = memo(function Timeline({
       onArcCollapseRef.current?.(arc)
     }
   }, [])
+
+  // An arc selected from outside: highlight it, and open the arcs above it,
+  // once (when it is first among the arcs drawn), so collapsing its parent
+  // afterwards is the user's to do.
+  const revealedArcIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (selectedArcId === undefined) return
+    if (selectedArcId === null) {
+      revealedArcIdRef.current = null
+      setSelectedArcIds(prev => (prev.size === 0 ? prev : new Set()))
+      return
+    }
+    if (revealedArcIdRef.current === selectedArcId) return
+    const byId = new Map(arcs.map(a => [a.id, a]))
+    if (!byId.has(selectedArcId)) return
+    revealedArcIdRef.current = selectedArcId
+    const above: string[] = []
+    let parentId = byId.get(selectedArcId)?.parent_arc_id ?? null
+    while (parentId && byId.has(parentId) && !above.includes(parentId)) {
+      above.push(parentId)
+      parentId = byId.get(parentId)?.parent_arc_id ?? null
+    }
+    setExpandedArcIds(prev => (above.every(id => prev.has(id)) ? prev : new Set([...prev, ...above])))
+    setSelectedArcIds(prev => (prev.size === 1 && prev.has(selectedArcId) ? prev : new Set([selectedArcId])))
+  }, [selectedArcId, arcs])
 
   // Arc selection also feeds the selectedElements set consumed by
   // processArcsWithUIState (the arc highlight), not just the outward callback.

@@ -112,6 +112,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     selectedArcs, 
     activeFilters,
     clearSelection,
+    setSelectedArcs,
+    setSelectedEvents,
     clearFilters,
     sessionData,
     updateSessionData,
@@ -870,7 +872,13 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         <CreateArcPanel
           onClose={() => setShowCreateArcPanel(false)}
           onCreate={async (arcData: CreateArcRequest) => {
-            await createArcMutation.mutateAsync(arcData)
+            const outcome = await createArcMutation.mutateAsync(arcData)
+            // Select the new arc (the timeline then opens the arcs above a
+            // sub-arc, rather than leave it folded under its parent).
+            if (outcome.delivery === 'sent') {
+              setSelectedEvents([])
+              setSelectedArcs([outcome.value.id])
+            }
           }}
         />
       )}
