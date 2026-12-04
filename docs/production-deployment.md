@@ -97,8 +97,10 @@ throwaway one of their own (`docker-compose.test.yml`, see §6).
 
 ## 3. Configuration
 
-All configuration is environment-driven; see `.env.production.example` for the
-full list. The values that matter most:
+All configuration is environment-driven. [configuration.md](configuration.md)
+lists every variable, with its default and what reads it;
+`.env.production.example` holds the ones this stack sets. The values that
+matter most:
 
 - `NEO4J_PASSWORD` — required; compose refuses to start without it.
 - `REDIS_PASSWORD` — optional; blank means no auth (private networks only).
@@ -470,6 +472,14 @@ count rather than trusting one written here):
 | `src/tests/integration/graph-scoped-storage.test.ts` | No graph can read or change another's rows. |
 | `src/repositories/DeepTime.neo4j.test.ts` | Moments beyond a `Date` through `datetime({epochMillis})`. |
 | `src/tests/integration/cloud-live-feed.test.ts` | The real app in cloud mode: a write (and a batch) announced on the live feed and versioned, stream tokens minted, used once and bound to their graph, and a generation job that completes and whose graph reads back from Neo4j. |
+| `src/tests/integration/cloud-link-migration.test.ts` | The startup migration that names id-less causal links, including 300,000 edges on a 1 GB heap (`LINK_MIGRATION_SINGLES` and `LINK_MIGRATION_PAIRS` shrink it). |
+| `src/tests/integration/cloud-graph-scoped-ids.test.ts` | An id is unique within a graph, so a branch holds its parent's ids. |
+| `src/tests/integration/cloud-graph-id-constraint-migration.test.ts` | The migration that scopes the event and arc id constraints to a graph. |
+| `src/tests/integration/cloud-startup-migration.test.ts` | The same migration, run by the real app's startup on a database an older release created. |
+| `src/tests/integration/cloud-request-timeout.test.ts` | A request answered 408 saved nothing: its Neo4j transaction is rolled back. |
+
+`timeline/src/tests/configuration-doc.test.ts` fails if a suite
+`vitest.cloud.config.ts` runs is missing from this table.
 
 Previously identified failure modes have been resolved:
 
@@ -491,10 +501,13 @@ real deployment; they are fixed here:
   `node dist/index.js` failed with `Cannot find module '@/utils'`.
   `timeline/tsconfig.runtime.json` rebases the aliases on `dist/`, and `start`
   / the container set `TS_NODE_PROJECT` to it.
-- **Environment overrides leaked into images.** `config.ts` loads `.env.local`
+- **Environment overrides leaked into images.** `config.ts` loaded `.env.local`
   with `override: true`, so a baked-in `timeline/.env.local`
   (`LOCAL_EXECUTION_ENABLED=true`) silently forced local mode inside the
-  containers. `.dockerignore` now excludes every `.env*` file at any depth.
+  containers. Two fixes: the process environment now beats `.env.local`,
+  which beats `.env` (`loadDotEnvFiles` in `config.ts`), so a container's
+  settings win over any file; and `.dockerignore` excludes every `.env*` file
+  at any depth, so no file is there to disagree.
 - **The cloud schema was invalid and never created.** The constraint list used
   property-range constraints (`REQUIRE x >= 0 AND x <= 1`) that are not valid
   Cypher on Neo4j 5, and nothing called `initializeSchema()` outside tests, so

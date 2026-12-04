@@ -246,26 +246,18 @@ else: not your data, your ports, or `frontend/dist`. See
 
 ## Configuration
 
-Frequently used variables; the full set with defaults and validation lives in
-`timeline/src/utils/config.ts`.
+Everything is set with environment variables.
+[`docs/configuration.md`](docs/configuration.md) lists every one the code
+reads, with its default, what reads it and what it does; a test keeps that
+table complete. The ones most installs touch are `LOCAL_EXECUTION_ENABLED`
+(local JSON store or Neo4j/Redis), `ADMIN_API_KEY`, `API_AUTH_REQUIRED`,
+`LOCAL_DATA_DIR`, the `NEO4J_*` and `REDIS_*` connection settings and
+`CLOUD_SINGLE_REPLICA_STATE` in cloud mode, and a model key
+(`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) for model extraction.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `LOCAL_EXECUTION_ENABLED` | `false` | Use the local JSON store instead of Neo4j/Redis |
-| `HOST` | `127.0.0.1` in local mode, else `0.0.0.0` | Interface the API listens on. `TAILSCALE=true` no longer changes it; `start-local.sh --tailscale` keeps the API on `127.0.0.1` and serves only the UI on the Tailscale IP |
-| `API_AUTH_REQUIRED` | `true`; `false` in local mode | Whether the entity routes (`/api/events`, `/api/arcs`, …) need an API key |
-| `ADMIN_API_KEY` | generated | Admin key, registered on any start where the key store does not already hold it. The API refuses to start on a `CHANGE_ME…` placeholder, as it does for `NEO4J_PASSWORD` and `REDIS_PASSWORD` |
-| `TRUST_PROXY` | `false` | Express `trust proxy` (`1` = one reverse-proxy hop). Set only when every request comes through that proxy; the compose stack sets `1` |
-| `LOCAL_DATA_DIR` | `./data` | Where local graphs, versions, jobs and exports live |
-| `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` | — | Cloud-mode graph store |
-| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | `localhost:6379` | Cloud-mode cache and rate-limit snapshot |
-| `CLOUD_SINGLE_REPLICA_STATE` | — | **Required in cloud mode.** Confirms the deployment is one replica with a persistent volume; the API refuses to start without it |
-| `LOCAL_MAX_MEMORY_MB` | `512` | Local store memory ceiling (minimum 64) |
-| `WIKIMEDIA_CONTACT` | — | Your email or `User:Name`, added to the User-Agent sent to Wikipedia and Wikidata (Wikimedia asks for a contact) |
-| `INGEST_TIMEOUT_MS` | `300000` | Request budget for `/api/ingest`; everything else keeps `QUERY_TIMEOUT_MS` (2 s) |
-| `LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD` | `10000` | Entity count above which an export becomes an async job |
-| `FEEDBACK_ENABLED` | `true` | `false` turns in-app feedback off: no button, no reports ([docs/feedback.md](docs/feedback.md#turning-it-off)) |
-| `FEEDBACK_GITHUB_REPO`, `FEEDBACK_GITHUB_TOKEN` | — | Where in-app feedback goes, and the token the API files it with; without the token the app opens GitHub's prefilled form ([docs/feedback.md](docs/feedback.md)) |
+**`LOCAL_DEV_AUTH_BYPASS=true` makes every request without a key act as the
+admin key.** It is refused outside local execution and under
+`NODE_ENV=production`; never set it on a machine others can reach.
 
 ## API description
 
@@ -292,6 +284,7 @@ builder refuses to describe a route that has no entry there.
 - [`docs/branch-merge-resolver.md`](docs/branch-merge-resolver.md) — combining two graphs and the anomalies the merge checks.
 - [`docs/mcp-agent-guide.md`](docs/mcp-agent-guide.md) — MCP server tools and agent workflow guide.
 - [`docs/autonomous-simulation-engine.md`](docs/autonomous-simulation-engine.md) — autonomous multi-step timeline simulation engine.
+- [`docs/configuration.md`](docs/configuration.md) — every environment variable, its default and what reads it.
 - [`docs/production-deployment.md`](docs/production-deployment.md) — container, cloud stack, and operational procedures.
 - [`docs/adr-001-d3-react-integration.md`](docs/adr-001-d3-react-integration.md) — which timeline components React renders and which D3 owns.
 - [`docs/specs/`](docs/specs/) — feature requirements; the `Req N` numbers in code comments refer to these.

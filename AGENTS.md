@@ -17,7 +17,8 @@ Start with [`docs/`](docs/) for what the system does:
 [`ingestion.md`](docs/ingestion.md),
 [`api-integration.md`](docs/api-integration.md),
 [`branch-merge-resolver.md`](docs/branch-merge-resolver.md),
-[`production-deployment.md`](docs/production-deployment.md).
+[`production-deployment.md`](docs/production-deployment.md),
+[`configuration.md`](docs/configuration.md) (every environment variable).
 `GET /api/openapi.json` is the authoritative route list.
 
 ## Build/Lint/Test Commands
@@ -200,9 +201,13 @@ CRITICAL: Follow "React owns the DOM" pattern:
 - Never use D3 `.append()`, `.select()` for DOM manipulation
 
 ```typescript
-// Good - D3 for calculations only
-const xScale = useMemo(() => 
-  d3.scaleTime().domain(xDomain).range([0, width]),
+// Good - the scale is a calculation, React renders the marks.
+// The time axis is `instantScale` (frontend/src/utils/timeScale.ts), never
+// `d3.scaleTime`: a history's moments can lie beyond a Date's range (pitfall 14).
+import { instantScale } from '@/utils/timeScale'
+
+const xScale = useMemo(
+  () => instantScale().domain(xDomain).range([0, width]),
   [xDomain, width]
 )
 
@@ -248,7 +253,7 @@ describe('EventRepository', () => {
 2. **D3 + React conflicts**: Never let D3 manipulate DOM - causes infinite loops
 3. **Missing memoization**: Always memoize D3 scales and event handlers
 4. **Zustand selector cascades**: Use granular selectors to prevent re-renders
-5. **Integration tests excluded**: Require Neo4j/Redis - excluded by default in vitest config
+5. **Integration tests run by default; the cloud suites do not**: `npm test` in `timeline/` runs `src/tests/integration/` and `src/tests/e2e/` in local mode, in process. `timeline/vitest.config.ts` excludes only the suites that need a real Neo4j/Redis (the list in `vitest.cloud.config.ts`; `npm run test:cloud`, which deletes data in the database it is pointed at) and the `*.load.test.ts` load tests
 6. **Test timeouts**: Database tests have 30s timeout configured
 7. **No skipped tests**: neither package contains `it.skip`/`describe.skip`. If a change needs to disable one, record the reason and the issue that will remove it next to the skip instead of leaving it silent.
 8. **Graph scoping is a header, with one exception**: most graph-scoped routes read the graph from `X-Graph-Id` and nothing else — a `graphId` in a body or query is not the scope, and must agree with the header when present. `POST /api/import` is different: it takes `targetGraphId` from the body and does not read the header.
@@ -262,8 +267,21 @@ describe('EventRepository', () => {
    its operation entry must not hand-write `auth`.
 10. **One causal-order rule**: `timeline/src/utils/causalOrder.ts`. A cause may happen at the *same moment* as its effect; only a cause strictly after it is an error. Both packages have a drift test that fails if any file compares a cause with its effect on its own.
 11. **Dependencies are injected**: reach services through `getContainer()`; a service that constructs its own collaborator cannot be swapped in a test.
+12. **Environment variables are documented**: [`docs/configuration.md`](docs/configuration.md) lists every one the code reads. `timeline/src/tests/configuration-doc.test.ts` fails when code reads one the table does not list, so a new variable goes into the table in the same change.
+
+The next three are CLAUDE.md's pitfalls 7-9; that file has the full text.
+
+13. **Theme tokens, not raw grays**: frontend surfaces use the semantic utilities in `frontend/src/index.css` (`bg-canvas`, `bg-card`, `bg-subtle`, `border-line`, `text-ink`, `text-ink-secondary`, `text-ink-muted`; accents `baseline`/`divergence`/`selected`; `.font-display` for headings, `.font-mono-code` for timestamps and numbers). Dark mode is the `html.dark` class; under it the raw gray/slate scale is inverted only as a fallback for unmigrated components, so `bg-gray-900 text-white` turns light-on-white. Tailwind v4 has no `bg-opacity-*`: write `bg-black/50`.
+14. **Dates go through `@althistory/calendar`**: anything that reads, checks or shows a historical date or a world calendar belongs in `calendar/`, with a property test. Never read date text with `new Date(text)` or `Date.parse`: use `toInstant` (stored or sent text), `readDateField` (a form field) or `readTimestamp` (text given for the first time). A moment is an `AxisTime` (a `bigint` of ms, ±285 million years), not a `Date`: never order or subtract moments with `getTime()` where they may be deep (use `compareInstants`, `msApart`, `addInstantMs`), never write `new Date(ms)` for a historical moment (`instantOfAxisTime`, or `instantOfMs` in the frontend), and the axis is `instantScale`, not `d3.scaleTime`. A graph with world calendars is not Gregorian underneath: never take its year from `getUTCFullYear()` or step its axis with d3's intervals; use the `historicalTime` formatters, `formatInWorld`, `historicalYear`, `axisTicks`, and `readDateEntry` / `readDateBound` / `readWorldTimestamp` for input.
+15. **Keyboard shortcuts are bare keys or Shift+key**: Ctrl/⌘ combinations belong to the browser and OS; the only ones the app takes are undo/redo. Every shortcut is listed in `frontend/src/components/help/shortcuts.ts`, and every document-level handler starts with `shouldIgnoreAppShortcut(event)` (`frontend/src/utils/keyboardShortcuts.ts`), so overlays must carry `role="dialog" aria-modal="true"` and must not stay mounted with it when closed.
 
 ## Environment Variables
+
+Every variable, its default and what reads it: [`docs/configuration.md`](docs/configuration.md).
+
+> **`LOCAL_DEV_AUTH_BYPASS=true` makes every request without a key act as the
+> admin key.** The server refuses it outside local execution and under
+> `NODE_ENV=production`; never set it on a machine others can reach.
 
 Precedence, strongest first: the **process environment**, then `.env.local`,
 then `.env`. `.env.local` is a developer override and beats `.env`, but it does
