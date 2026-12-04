@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router'
 import { ActorPerspectiveView } from './ActorPerspectiveView'
@@ -32,10 +32,11 @@ vi.mock('@/hooks/useArcs')
 
 // Mock the child components
 vi.mock('@/components/timeline/ActorTimeline', () => ({
-  ActorTimeline: ({ events, actor, onEventSelect }: ActorTimelineProps) => (
+  ActorTimeline: ({ events, actor, onEventSelect, width }: ActorTimelineProps) => (
     <div data-testid="actor-timeline">
       <div data-testid="timeline-actor">{actor}</div>
       <div data-testid="timeline-events-count">{events.length}</div>
+      <div data-testid="timeline-width">{width}</div>
       {events.map((event: ActorEventData) => (
         <button
           key={event.id}
@@ -426,6 +427,34 @@ describe('ActorPerspectiveView', () => {
       renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Charlie')
       expect(screen.getByTestId('timeline-actor')).toHaveTextContent('Charlie')
       expect(screen.getByTestId('timeline-events-count')).toHaveTextContent('2')
+    })
+
+    it('sizes the chart to its card when the actor comes from the address and the data after it', async () => {
+      // The card is 560 px wide, and jsdom applies no padding.
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 560, 400))
+      try {
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: undefined, isLoading: true, error: null }))
+        const client = new QueryClient()
+        // A new element each time, or React would skip the second render.
+        const tree = () => (
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={['/actor-perspective?actor=Charlie']}>
+              <ActorPerspectiveView />
+            </MemoryRouter>
+          </QueryClientProvider>
+        )
+        const { rerender } = render(tree())
+        expect(screen.queryByTestId('actor-timeline')).toBeNull()
+        // The data takes a while: the first measurement has come and gone.
+        await act(() => new Promise((done) => setTimeout(done, 20)))
+
+        // The data arrives: the card mounts with the actor already chosen.
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: mockEvents, isLoading: false, error: null }))
+        rerender(tree())
+        await waitFor(() => expect(screen.getByTestId('timeline-width')).toHaveTextContent('560'))
+      } finally {
+        rect.mockRestore()
+      }
     })
 
     it('writes the actor picked into the address', async () => {

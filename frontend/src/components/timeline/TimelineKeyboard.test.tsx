@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { Timeline } from './Timeline'
+import { DEFAULT_TIMELINE_MARGIN } from './timelineLayout'
 import type { Arc, Event } from '@/types'
 
 /**
@@ -436,6 +437,11 @@ const zoomTransform = (): { k: number; x: number } => {
   const host = canvas() as SVGSVGElement & { __zoom?: { k: number; x: number } }
   return host.__zoom ?? { k: 1, x: 0 }
 }
+/** d3's x in the plot's pixels: its own are the SVG's, the plot a margin to the right. */
+const plotX = (): number => {
+  const { k, x } = zoomTransform()
+  return x - DEFAULT_TIMELINE_MARGIN.left * (1 - k)
+}
 
 // #69: the extent was memoised on the identity of the arrays, so any refetch,
 // edit or live update reset the view to the whole history, while d3 kept its
@@ -489,14 +495,14 @@ describe('Timeline viewport across data changes', () => {
     for (let i = 0; i < 16; i++) fireEvent.keyDown(canvas(), { key: '+' })
     expect(zoomK()).toBe(20)
     for (let i = 0; i < 60; i++) fireEvent.keyDown(canvas(), { key: 'PageUp' })
-    expect(zoomTransform().x).toBe(0)
+    expect(plotX()).toBeCloseTo(0, 6)
 
     // The extent grows tenfold: the same stretch would be 200x, so it is 20x
     // about the same centre, which would start before the new extent does.
     const longer = [...events, { ...events[0]!, id: 'far', timestamp: '2034-06-01T00:00:00Z' }]
     rerender(<Timeline events={longer} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
     expect(zoomK()).toBe(20)
-    expect(zoomTransform().x).toBeLessThanOrEqual(0)
+    expect(plotX()).toBeLessThanOrEqual(0)
     const kept = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
 
     // d3 holds what is shown: a step towards the edge it is already at moves nothing.

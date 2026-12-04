@@ -224,7 +224,7 @@ describe('zooming out of a history a Date can hold', () => {
     expect(axisLabels().length).toBeGreaterThan(2)
   })
 
-  it('keeps an ActorTimeline finite at its widest zoom, a tenth', () => {
+  it('keeps an ActorTimeline finite at its widest zoom, a half', () => {
     const actorEvents: ActorEventData[] = [event('a', '-100000-01-01T00:00:00.000Z'), event('b', '+100000-01-01T00:00:00.000Z')].map((e) => ({
       ...e,
       actor: 'Actor',
@@ -234,7 +234,7 @@ describe('zooming out of a history a Date can hold', () => {
     const { container } = render(<ActorTimeline events={actorEvents} arcs={[]} actor="Actor" layoutMode="chronological" width={900} height={400} />)
     const svg = container.querySelector('svg[role="group"]') as SVGSVGElement
     wheelZoom(svg, 400)
-    expect(zoomOf(svg)).toBeCloseTo(0.1, 5)
+    expect(zoomOf(svg)).toBeCloseTo(0.5, 5)
     expect(container.innerHTML).not.toContain('NaN')
     expect(container.innerHTML).not.toContain('Invalid')
     expect(container.querySelectorAll('.actor-event').length).toBe(2)
@@ -263,12 +263,12 @@ describe('a history past what a Date holds, at the zoom a person starts at', () 
     expect(container.innerHTML).not.toContain('Invalid')
   })
 
-  it('keeps an ActorTimeline of plus and minus 30 million years finite when zoomed out to a tenth', () => {
+  it('keeps an ActorTimeline of plus and minus 30 million years finite when zoomed out to its widest, a half', () => {
     const stamps = [iso(-30_000_000), iso(0), iso(30_000_000)]
     const { container } = render(<ActorTimeline events={actorEvents(stamps)} arcs={[]} actor="Actor" layoutMode="chronological" width={900} height={400} />)
     const svg = container.querySelector('svg[role="group"]') as SVGSVGElement
     wheelZoom(svg, 400)
-    expect(zoomOf(svg)).toBeCloseTo(0.1, 5)
+    expect(zoomOf(svg)).toBeCloseTo(0.5, 5)
     expect(container.innerHTML).not.toContain('NaN')
     expect(container.innerHTML).not.toContain('Invalid')
     expect(container.querySelectorAll('.actor-event')).toHaveLength(3)
