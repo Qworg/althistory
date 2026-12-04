@@ -27,6 +27,7 @@ import type { Container } from '../container';
 import type { IGraph } from '../models/Graph';
 import type { AsyncJob, CopyJobParams } from '../models/AsyncJob';
 import { detachedFromRequest } from '../utils/requestBudget';
+import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import { versionCopyFromHead } from './CopyVersioning';
 import type { CopyPlan, CopyProgress, CopyResult, EntityFilter } from './GraphCopyService';
 
@@ -196,7 +197,9 @@ export function runningCopies(): Promise<void>[] {
 async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: AsyncJob, state: CopyRun): Promise<void> {
   const { sourceGraphId, target } = plan;
   try {
-    const result = await copyInto(container, plan, job, state);
+    // The copy writes the target's live store entity by entity; it is saved
+    // once at the end, before the job is marked complete (#56).
+    const result = await deferLiveStoreSaves(() => copyInto(container, plan, job, state));
     // Checked and marked in one step: a cancel asked for after this is refused, not lost.
     if (state.cancelRequested) {
       await cancelCopy(container, job, target.id);

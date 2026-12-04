@@ -26,6 +26,8 @@ describe('VersionRepository pack lookups', () => {
         'create',
         `Added e${i}`
       );
+      // Packing runs in the background; each pack is in place before the next commit.
+      await repository.waitForPacking('g1');
     }
   });
 

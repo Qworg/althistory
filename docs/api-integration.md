@@ -397,6 +397,20 @@ delete and a create of one id included), is refused with a `400` that names the
 id, before any step runs: a create never takes the place of another arc. Use an
 update, or another id.
 
+The same holds for every create, in cloud and local mode alike: an event or an
+arc (`POST /api/events`, `POST /api/arcs`, a batch create) whose id an event
+**or an arc** in the graph already has is refused with a `400`
+(`VALIDATION_ERROR`) that names the id and what holds it. In local mode the
+check and the create are one step, so an event and an arc never share an id. In
+cloud mode the database enforces uniqueness only within each kind; the other
+kind is checked just before the create, so two requests that create an event
+and an arc with one new id at the same moment can still both land. A graph that
+already holds an event and an arc with one id (written before this check) keeps
+both in its version history. A rebuild of its live store (a rollback, branch,
+copy or merge) writes back what the history holds: in cloud mode both, and in
+local mode, whose store holds one node per id, the first it reads, logging the
+id of the one it leaves out.
+
 **A step that does not apply is a failed step**, whatever its type: an `update_*`
 or `delete_*` of an id that is not there fails with the reason ("Not found: …"),
 as a step that throws does.
@@ -408,10 +422,24 @@ as a step that throws does.
   `update_event`, `delete_event` or link change made before the failing step; those
   stay in the graph (and are versioned), except that an `update_event` that put an
   event in an arc the failure undid loses that arc reference (with a `warning` on
-  its step). It is not a database transaction.
+  its step). It is not a database transaction. If the rollback itself cannot
+  undo something (an arc another request has since made again with the id it
+  deleted, say), `rollbackPerformed` is `false` and `result.rollbackFailures`
+  lists each entity (`type`, `id`, `error`); what was not undone stays in the
+  graph and is versioned.
 - Without it, the other steps carry on, and a transaction with any failed step
   answers `207` with `success: false` (before, a step that did not apply left it a
   `200`).
+
+**A batch answered `500` may have landed.** In local mode a batch (and a
+transaction) records its version, and then saves the graph's live store once
+before it answers. If that save fails (a full disk, say), the answer is a `500`
+although the entities are in the graph and in its version history (the next
+successful save, or the next start, puts them in the live store too). Do not
+send a batch of creates again because it failed with a `500`: read the graph
+first (`GET /api/events`, say) and send only what is missing, or give the
+entities ids of your own, so a repeat is refused as a duplicate instead of
+making them twice. There are no idempotency keys for batches.
 
 **The arc steps of a batch land or fail together.** If any arc step fails when it
 is carried out (a create the store refuses, say), every arc write the batch made

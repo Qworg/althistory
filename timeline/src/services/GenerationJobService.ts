@@ -58,6 +58,7 @@ import type {
 import { runWithChangeContext } from '@/utils/ChangeContext';
 import { createLogger, type ILogger } from '@/utils/logger';
 import type { ChangeFeedService, GenerationStatus } from './ChangeFeedService';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 export type GenerationKind = 'timeline' | 'branch' | 'expand';
 
@@ -377,14 +378,13 @@ export class GenerationJobService {
             signal: record.controller.signal,
             onProgress: (progress: GenerationProgress) => this.onProgress(record, progress),
           };
-          let result: GenerationResultDto;
-          if (request.kind === 'timeline') {
-            result = await generator.generateTimeline(request.options, container, hooks);
-          } else if (request.kind === 'branch') {
-            result = await generator.generateBranch(request.options, container, hooks);
-          } else {
-            result = await generator.generateExpand(request.options, container, hooks);
-          }
+          // Everything the job writes is saved to the live store once, when it
+          // ends, before the job is reported done (#56): not after each entity.
+          const result: GenerationResultDto = await deferLiveStoreSaves(() => {
+            if (request.kind === 'timeline') return generator.generateTimeline(request.options, container, hooks);
+            if (request.kind === 'branch') return generator.generateBranch(request.options, container, hooks);
+            return generator.generateExpand(request.options, container, hooks);
+          });
           if (record.view.status !== 'running') {
             // Cancelled while the last write finished: the graph holds all of it.
             if (record.view.status === 'cancelled') {
