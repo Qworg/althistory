@@ -81,6 +81,80 @@ describe('patchTimelineEvents', () => {
   })
 })
 
+describe('patchTimelineEvents, as pages are read and events move', () => {
+  const WHOLE = ['1854-01-01T00:00:00.000Z', '1857-01-01T00:00:00.000Z', '1855-01-01T00:00:00.000Z', '1856-01-01T00:00:00.000Z'].join('/')
+  const wholeKey = queryKeys.events.window('g1', WHOLE)
+
+  it('does not patch a page being read as the write lands: it is read again, and the echo is not skipped', async () => {
+    const client = seeded()
+    let server: TimelineSample = { events: [ev('s1', '1900-01-01T00:00:00Z')], total: 5000 }
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let reads = 0
+    const queryFn = async () => {
+      reads++
+      const answer = server
+      if (reads === 1) await gate
+      return answer
+    }
+    // A read of the overview begins, then the write lands on the server.
+    client.fetchQuery({ queryKey: sampleKey, queryFn }).catch(() => {})
+    server = { events: [...server.events, ev('late', '1950-01-01T00:00:00Z')], total: 5001 }
+    patchTimelineEvents(client, { kind: 'create', event: ev('late', '1950-01-01T00:00:00Z') }, 'g1')
+    expect(wasPatched('g1', 'late')).toBe(false)
+
+    release()
+    await vi.waitFor(() => expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual(server))
+    expect(reads).toBe(2)
+  })
+
+  it('does not note a write while a window with nothing in it yet is loading', () => {
+    const client = seeded()
+    const loading = queryKeys.events.window('g1', 'a/b/c/d')
+    client.fetchQuery({ queryKey: loading, queryFn: () => new Promise<TimelineWindow>(() => {}) }).catch(() => {})
+    patchTimelineEvents(client, { kind: 'update', event: ev('w1', '1855-06-01T00:00:00Z') }, 'g1')
+    expect(wasPatched('g1', 'w1')).toBe(false)
+  })
+
+  it('moves an edited event out of the windows it leaves, and into those it enters', () => {
+    const client = seeded()
+    client.setQueryData<TimelineWindow>(wholeKey, { events: [ev('w1', '1855-01-01T00:00:00Z')], inView: null })
+    const otherKey = queryKeys.events.window('g1', ['1900-01-01T00:00:00.000Z', '1910-01-01T00:00:00.000Z', '1902-01-01T00:00:00.000Z', '1908-01-01T00:00:00.000Z'].join('/'))
+    client.setQueryData<TimelineWindow>(otherKey, { events: [], inView: null })
+
+    patchTimelineEvents(client, { kind: 'update', event: ev('w1', '1905-01-01T00:00:00Z') }, 'g1')
+    expect(client.getQueryData<TimelineWindow>(wholeKey)?.events).toEqual([])
+    expect(client.getQueryData<TimelineWindow>(otherKey)?.events).toEqual([ev('w1', '1905-01-01T00:00:00Z')])
+    // The crowded window counted it in view, and it has left the view.
+    expect(client.getQueryData<TimelineWindow>(windowKey)).toEqual({ events: [], inView: { total: 2000, loaded: 999 } })
+    expect(wasPatched('g1', 'w1')).toBe(true)
+  })
+
+  it("counts a move into a crowded window's view, from where another page held it", () => {
+    const client = seeded()
+    // s1 is the overview's, at 1900; moved into the crowded view (1852–1858).
+    patchTimelineEvents(client, { kind: 'update', event: ev('s1', '1853-01-01T00:00:00Z') }, 'g1')
+    expect(client.getQueryData<TimelineWindow>(windowKey)?.inView).toEqual({ total: 2002, loaded: 1001 })
+  })
+
+  it('reads a crowded window again when nothing says where an edited event it never loaded was', () => {
+    const client = seeded()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    patchTimelineEvents(client, { kind: 'delete', id: 'unknown' }, 'g1')
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: windowKey, exact: true }))
+    expect(wasPatched('g1', 'unknown')).toBe(false)
+  })
+
+  it('counts a created event once, even where a read got there first', () => {
+    const client = seeded()
+    client.setQueryData<TimelineSample>(sampleKey, { events: [ev('new', '1853-06-01T00:00:00Z')], total: 5001 })
+    client.setQueryData<TimelineWindow>(windowKey, { events: [ev('new', '1853-06-01T00:00:00Z')], inView: { total: 2002, loaded: 1001 } })
+    patchTimelineEvents(client, { kind: 'create', event: ev('new', '1853-06-01T00:00:00Z') }, 'g1')
+    expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual({ events: [ev('new', '1853-06-01T00:00:00Z')], total: 5001 })
+    expect(client.getQueryData<TimelineWindow>(windowKey)).toEqual({ events: [ev('new', '1853-06-01T00:00:00Z')], inView: { total: 2002, loaded: 1001 } })
+  })
+})
+
 describe('event writes leave the timeline pages to the patch', () => {
   /** The three hooks' common face, for one table of cases. */
   type Mutation = { mutateAsync: (variables: never) => Promise<unknown> }

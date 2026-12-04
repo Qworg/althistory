@@ -157,46 +157,95 @@ const between = (event: Event, start: string, end: string) => {
  * every one of them for one write cost a dozen requests (#106). A created
  * event joins the overview (so it is drawn at any zoom, the whole history
  * included) and the windows whose stretch holds it; an edited one is
- * replaced where it is held; a deleted one leaves. Only the pages of the
- * graph the write went to, which may no longer be the one open.
+ * replaced where it is held, and leaves or joins a window its new date takes
+ * it out of or into; a deleted one leaves. A page already holding a created
+ * event (a refetch got there first) is not counted twice. Only the pages of
+ * the graph the write went to, which may no longer be the one open.
+ *
+ * A page being read as the write lands is not patched: that read may have
+ * started before the write and would overwrite the patch. It is read again
+ * instead, and the live feed's echo of the write is left to refetch every
+ * page (as it is when a crowded window cannot tell where an event it never
+ * loaded was). Only a write every page took in place is noted, so that its
+ * echo leaves them be.
  */
 export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEventChange, graphId: string | null): void {
   const graph = graphPart(graphId)
   const id = change.kind === 'delete' ? change.id : change.event.id
-  const replaced = (events: Event[]) =>
-    change.kind === 'delete'
-      ? events.filter((e) => e.id !== id)
-      : events.map((e) => (e.id === id ? change.event : e))
-
-  for (const [key, sample] of queryClient.getQueriesData<TimelineSample>({ queryKey: [...queryKeys.events.all, 'sample', graph] })) {
-    if (!sample) continue
-    const total = sample.total + (change.kind === 'create' ? 1 : change.kind === 'delete' ? -1 : 0)
-    const events = change.kind === 'create'
-      ? [...sample.events.filter((e) => e.id !== id), change.event]
-      : replaced(sample.events)
-    queryClient.setQueryData<TimelineSample>(key, { events, total })
+  const after = change.kind === 'delete' ? null : change.event
+  const cache = queryClient.getQueryCache()
+  const pages = (part: 'sample' | 'window') => cache.findAll({ queryKey: [...queryKeys.events.all, part, graph] })
+  let tookAll = true
+  /** A page that cannot take the write in place: read it again. */
+  const reread = (queryKey: readonly unknown[]) => {
+    tookAll = false
+    // Its read now is called off, even with nothing on screen showing it.
+    void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'all' })
   }
 
-  for (const [key, window] of queryClient.getQueriesData<TimelineWindow>({ queryKey: [...queryKeys.events.all, 'window', graph] })) {
-    if (!window) continue
-    // The key's last part is the stretch read: padded start/end, then the view's.
-    const [paddedStart, paddedEnd, viewStart, viewEnd] = String(key[3] ?? '').split('/')
-    if (change.kind === 'create') {
-      if (!paddedStart || !paddedEnd || !between(change.event, paddedStart, paddedEnd)) continue
-      const inView = window.inView && viewStart && viewEnd && between(change.event, viewStart, viewEnd)
-        ? { total: window.inView.total + 1, loaded: window.inView.loaded + 1 }
-        : window.inView
-      queryClient.setQueryData<TimelineWindow>(key, { events: [...window.events, change.event], inView })
+  // Where the event was before the write, for a window that did not load it.
+  let before: Event | undefined
+  if (change.kind !== 'create') {
+    for (const query of cache.findAll({ queryKey: queryKeys.events.all })) {
+      if (query.queryKey[2] !== graph) continue
+      const data = query.state.data as Event | Event[] | TimelineSample | TimelineWindow | undefined
+      const list = Array.isArray(data)
+        ? data
+        : !data || typeof data !== 'object'
+          ? undefined
+          : 'events' in data
+            ? data.events
+            : [data as Event]
+      before = list?.find((e) => e.id === id)
+      if (before) break
+    }
+  }
+
+  for (const query of pages('sample')) {
+    if (query.state.fetchStatus !== 'idle') {
+      reread(query.queryKey)
       continue
     }
-    if (!window.events.some((e) => e.id === id)) continue
-    const inView = window.inView && change.kind === 'delete'
-      ? { total: window.inView.total - 1, loaded: window.inView.loaded - 1 }
-      : window.inView
-    queryClient.setQueryData<TimelineWindow>(key, { events: replaced(window.events), inView })
+    const sample = query.state.data as TimelineSample | undefined
+    if (!sample) continue
+    const held = sample.events.some((e) => e.id === id)
+    const rest = sample.events.filter((e) => e.id !== id)
+    const events = after && (held || change.kind === 'create') ? [...rest, after] : rest
+    const total = sample.total + (change.kind === 'create' && !held ? 1 : change.kind === 'delete' ? -1 : 0)
+    queryClient.setQueryData<TimelineSample>(query.queryKey, { events, total })
+  }
+
+  for (const query of pages('window')) {
+    if (query.state.fetchStatus !== 'idle') {
+      reread(query.queryKey)
+      continue
+    }
+    const window = query.state.data as TimelineWindow | undefined
+    if (!window) continue
+    // The key's last part is the stretch read: padded start/end, then the view's.
+    const [paddedStart, paddedEnd, viewStart, viewEnd] = String(query.queryKey[3] ?? '').split('/')
+    if (!paddedStart || !paddedEnd) continue
+    const inStretch = (e: Event | null | undefined) => !!e && between(e, paddedStart, paddedEnd)
+    const inView = (e: Event | null | undefined) => !!e && !!viewStart && !!viewEnd && between(e, viewStart, viewEnd)
+    const heldCopy = window.events.find((e) => e.id === id)
+    // Where it was: as held here; else, for a created event, nowhere yet.
+    const was = heldCopy ?? (change.kind === 'create' ? null : before)
+    if (window.inView && was === undefined) {
+      // A crowded window that did not load it, and nothing says where it was:
+      // its count of the stretch in view may be off.
+      reread(query.queryKey)
+      continue
+    }
+    const joins = inStretch(after)
+    const shift = window.inView ? (inView(after) ? 1 : 0) - (inView(was) ? 1 : 0) : 0
+    if (!heldCopy && !joins && shift === 0) continue
+    const events = [...window.events.filter((e) => e.id !== id), ...(joins && after ? [after] : [])]
+    const loadedShift = (joins && inView(after) ? 1 : 0) - (inView(heldCopy) ? 1 : 0)
+    const counted = window.inView && { total: window.inView.total + shift, loaded: window.inView.loaded + loadedShift }
+    queryClient.setQueryData<TimelineWindow>(query.queryKey, { events, inView: counted })
   }
   // The live feed's echo of this write need not refetch the pages again.
-  if (graphId) notePatchedEvent(graphId, id)
+  if (graphId && tookAll) notePatchedEvent(graphId, id)
 }
 
 /**

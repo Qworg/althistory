@@ -522,6 +522,37 @@ describe('Timeline viewport across data changes', () => {
     expect(Math.abs(centre(next) - centre(before)) / spanOf(before)).toBeLessThan(0.01)
   })
 
+  it('keeps the stretch in view when the extent and the width change together', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    fireEvent.keyDown(canvas(), { key: 'PageDown' })
+
+    const later = [...events, { ...events[0]!, id: 'new', timestamp: '2025-06-01T00:00:00Z' }]
+    rerender(<Timeline events={later} arcs={arcs} width={1200} onTimeRangeChange={onTimeRangeChange} />)
+    const kept = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+
+    // d3 holds that stretch at the new width (its transform scaled once, not twice).
+    fireEvent.keyDown(canvas(), { key: '+' })
+    const next = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    const centre = (r: { start: Date; end: Date }) => (r.start.getTime() + r.end.getTime()) / 2
+    expect(spanOf(next) / spanOf(kept)).toBeCloseTo(1 / 1.25, 2)
+    expect(Math.abs(centre(next) - centre(kept)) / spanOf(kept)).toBeLessThan(0.01)
+  })
+
+  it('keeps a zoomed view when a resize makes the canvas narrow', () => {
+    const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
+    const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} />)
+    expect(zoomK()).toBe(1)
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    const k = zoomK()
+    expect(k).toBeCloseTo(1.5625)
+
+    // Narrow, a canvas opens zoomed to a touch target per event: not over the user's zoom.
+    rerender(<Timeline events={many} arcs={[]} width={500} />)
+    expect(zoomK()).toBe(k)
+  })
+
   it('shows the new whole extent when the view was the whole extent', () => {
     const onTimeRangeChange = vi.fn()
     const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)

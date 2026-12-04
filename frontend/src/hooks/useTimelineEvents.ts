@@ -141,6 +141,9 @@ async function readWindow(
     )
     return { events: [...around.events, ...head.events, ...rest.events], inView: null }
   }
+  // The padded read is not reused here: it is the oldest thousand of the
+  // padded stretch, so what of it falls in view is one clump at the view's
+  // start, the very thing the evenly spread pages are there to avoid.
   const events = await pagesAcross(graphId, bounds, 0, head.total, CROWDED_PAGES, VIEW_EVENT_LIMIT, signal, head.events)
   return { events, inView: { total: head.total, loaded: events.length } }
 }

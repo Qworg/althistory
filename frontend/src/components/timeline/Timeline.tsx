@@ -515,11 +515,18 @@ const Timeline = memo(function Timeline({
   const viewKeptRef = useRef(false)
   /** The range shown once the extent changed, to report upwards. */
   const shownRangeRef = useRef<TimeRange | null>(null)
+  /** The user has zoomed or panned since the view last showed the whole extent. */
+  const userZoomedRef = useRef(false)
+  /** The narrow canvas's opening zoom is being applied (it is not the user's). */
+  const openingZoomRef = useRef(false)
   /** The plot width d3's transform is in pixels of (see the resize effect). */
   const transformWidthRef = useRef<number | null>(null)
   useEffect(() => {
     const previous = previousExtentRef.current
     previousExtentRef.current = originalExtent
+    // The transform set here is in pixels of this width, kept or not: a
+    // resize in the same commit is not the next effect's to scale again.
+    transformWidthRef.current = innerWidth
     const visible = visibleTimeRangeRef.current
     const kept = previous && visible ? keptView(visible, previous, originalExtent, innerWidth, width) : null
     viewKeptRef.current = kept !== null
@@ -534,13 +541,13 @@ const Timeline = memo(function Timeline({
       return
     }
     shownRangeRef.current = originalExtent
+    userZoomedRef.current = false
     setVisibleTimeRange(originalExtent)
     zoomScaleRef.current = 1
     if (svgRef.current) {
       d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity)
     }
-    // innerWidth is read, not watched: a resize is the next effect's.
-    transformWidthRef.current = innerWidth
+    // innerWidth is read, not watched: a resize alone is the next effect's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalExtent])
 
@@ -1540,6 +1547,8 @@ const Timeline = memo(function Timeline({
       .on('zoom', (event) => {
         const { transform } = event
         zoomScaleRef.current = transform.k
+        // Every zoom but the narrow canvas's own opening one is the user's.
+        userZoomedRef.current = !openingZoomRef.current
 
         // Calculate new domain from the ORIGINAL scale
         const newTimeScale = rescaleInstantX(transform, baseTimeScale)
@@ -1590,8 +1599,9 @@ const Timeline = memo(function Timeline({
     if (innerWidth < NARROW_CANVAS_PX && narrowZoomAppliedRef.current !== extentKey) {
       narrowZoomAppliedRef.current = extentKey
       const k = Math.min(MAX_ZOOM, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
-      // Not over a view the user zoomed or panned to, which the extent change kept.
-      if (k > 1.2 && !viewKeptRef.current) {
+      // Not over a view the user zoomed or panned to: one the extent change
+      // kept, or one zoomed on a wide canvas that a resize has made narrow.
+      if (k > 1.2 && !viewKeptRef.current && !userZoomedRef.current) {
         let tx = 0
         const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
         if (divergenceAt) {
@@ -1599,7 +1609,12 @@ const Timeline = memo(function Timeline({
           const wanted = -base(divergenceAt) * k + innerWidth / 3
           tx = Math.min(0, Math.max(innerWidth - innerWidth * k, wanted))
         }
-        svg.call(zoom.transform, d3.zoomIdentity.translate(tx, 0).scale(k))
+        openingZoomRef.current = true
+        try {
+          svg.call(zoom.transform, d3.zoomIdentity.translate(tx, 0).scale(k))
+        } finally {
+          openingZoomRef.current = false
+        }
       }
     }
 
