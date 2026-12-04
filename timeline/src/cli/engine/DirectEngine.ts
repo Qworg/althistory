@@ -55,6 +55,8 @@ import type { CalendarInput } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import type { IGraph } from '@/models/Graph';
 import { validateCausalRelationshipFields } from '@/services/CausalService';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
+import { RepairLockHeldError } from '@/services/liveStoreRepair';
 
 export interface DirectEngineOptions {
   /**
@@ -131,7 +133,18 @@ export class DirectEngine implements IEngine {
           const config = loadConfig();
           const databaseManager = await initializeDatabaseManager(config.database);
           const container = initializeContainer(databaseManager, config);
-          await container.initialize();
+          // The live stores are repaired under a lock on the data directory.
+          // An app starting on it repairs them before it listens, so a CLI
+          // that found no app may meet that repair: it then writes nothing,
+          // rather than writing to stores being rebuilt under it.
+          try {
+            await container.initialize({ whenRepairLocked: 'fail' });
+          } catch (error) {
+            if (error instanceof RepairLockHeldError) {
+              throw new CLIError(error.message, ExitCode.GENERAL_ERROR, 'REPAIR_IN_PROGRESS');
+            }
+            throw error;
+          }
           return container;
         }
       })();
@@ -144,11 +157,12 @@ export class DirectEngine implements IEngine {
   }
 
   /**
-   * Save every live store without evicting it. Repositories write in memory and
-   * save only on eviction or shutdown, so a second reader of the files (the app,
-   * starting while this process works) would otherwise read a graph without what
-   * this process has written since. Does nothing before the first call has
-   * opened a container.
+   * Save every live store without evicting it. Each write is saved before it
+   * returns, but a multi-entity command saves once when it ends (see
+   * `deferLiveStoreSaves`); this saves whatever one still running has written,
+   * so a second reader of the files (the app, starting while this process
+   * works) reads it too. Does nothing before the first call has opened a
+   * container.
    */
   async flush(): Promise<void> {
     if (!this.containerPromise) return;
@@ -681,7 +695,21 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  private async persistExtractedEntities(
+  /** Every entity an ingest makes is saved to the live store once, when it is done (#56). */
+  private persistExtractedEntities(
+    targetGraphId: string,
+    extracted: ExtractionResult,
+    options: {
+      groupArcs?: boolean;
+      inferCauses?: boolean;
+      minConfidence?: number;
+      dryRun?: boolean;
+    }
+  ): Promise<IngestResultDto> {
+    return deferLiveStoreSaves(() => this.persistExtractedEntitiesNow(targetGraphId, extracted, options));
+  }
+
+  private async persistExtractedEntitiesNow(
     targetGraphId: string,
     extracted: ExtractionResult,
     options: {
@@ -1090,7 +1118,8 @@ export class DirectEngine implements IEngine {
       temperature: options.temperature,
     });
     const generator = new TimelineGenerator({ llmClient });
-    return withMissingKey(await generator.generateTimeline(options, container, toGeneratorHooks(hooks)), llmClient, options.provider);
+    // Saved to the live store once, when the generation is done (#56).
+    return withMissingKey(await deferLiveStoreSaves(() => generator.generateTimeline(options, container, toGeneratorHooks(hooks))), llmClient, options.provider);
   }
 
   async generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
@@ -1100,7 +1129,8 @@ export class DirectEngine implements IEngine {
       model: options.model,
     });
     const generator = new TimelineGenerator({ llmClient });
-    return withMissingKey(await generator.generateBranch(options, container, toGeneratorHooks(hooks)), llmClient, options.provider);
+    // Saved to the live store once, when the generation is done (#56).
+    return withMissingKey(await deferLiveStoreSaves(() => generator.generateBranch(options, container, toGeneratorHooks(hooks))), llmClient, options.provider);
   }
 
   async generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
@@ -1110,7 +1140,8 @@ export class DirectEngine implements IEngine {
       model: options.model,
     });
     const generator = new TimelineGenerator({ llmClient });
-    return withMissingKey(await generator.generateExpand(options, container, toGeneratorHooks(hooks)), llmClient, options.provider);
+    // Saved to the live store once, when the generation is done (#56).
+    return withMissingKey(await deferLiveStoreSaves(() => generator.generateExpand(options, container, toGeneratorHooks(hooks))), llmClient, options.provider);
   }
 
   async generateSimulate(options: GenerateSimulateOptions): Promise<GenerationResultDto> {
@@ -1142,11 +1173,13 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     const validator = new GraphValidator();
-    return validator.validate(graphId, scoped, {
+    const calendar = await this.calendarOf(graphId);
+    // An auto-repair writes many entities: saved once, when it is done (#56).
+    return deferLiveStoreSaves(() => validator.validate(graphId, scoped, {
       strict,
       autoRepair,
       crossGraphLookup: this.createCrossGraphLookup(graphId),
-      calendar: await this.calendarOf(graphId),
+      calendar,
       // A repair of an arc's dates is judged and versioned like any edit of it.
       writeArc: (id, updates) =>
         new ArcHierarchyService(container.graphWriteVersioningService).updateArc(
@@ -1155,7 +1188,7 @@ export class DirectEngine implements IEngine {
           id,
           updates
         ),
-    });
+    }));
   }
 
   /**
@@ -1247,6 +1280,7 @@ export class DirectEngine implements IEngine {
   ): Promise<ImportResultDto> {
     const container = await this.getInitializedContainer();
     const importer = new GraphImporter();
-    return importer.import(contentOrPath, container, options);
+    // Saved to the live store once, when the import is done (#56).
+    return deferLiveStoreSaves(() => importer.import(contentOrPath, container, options));
   }
 }

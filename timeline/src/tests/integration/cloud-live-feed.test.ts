@@ -838,10 +838,20 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       graphsMade.push(unversioned);
       const live = await container.graphScopedRepositories(unversioned);
       await live.eventRepository.create({ id: 'W2', description: 'An event named W2', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1760, 0, 1)) });
-      await live.arcRepository.create(
-        { id: 'W2', name: 'An arc named W2', description: 'W2', start_time: new Date(Date.UTC(1750, 0, 1)), end_time: new Date(Date.UTC(1850, 0, 1)), level: 1 },
-        { validated: true }
-      );
+      // A create of an arc with the event's id is refused now (#58); a graph
+      // written before that can still hold both. The arc is written as such a
+      // graph holds it, straight into Neo4j, past the create's refusal.
+      const session = getDatabaseManager().getNeo4jSession();
+      try {
+        await session.run(
+          `CREATE (:Arc {id: 'W2', name: 'An arc named W2', description: 'W2', start_time: datetime('1750-01-01T00:00:00.000Z'),
+             end_time: datetime('1850-01-01T00:00:00.000Z'), level: 1, metadata: '{}', graphId: $graphId})`,
+          { graphId: unversioned }
+        );
+      } finally {
+        await session.close();
+      }
+      expect((await live.arcRepository.findAll()).map((arc) => arc.id)).toEqual(['W2']);
       expect(await container.graphRepository.getLatestVersion(unversioned)).toBeNull();
 
       for (const source of [versioned, unversioned]) {

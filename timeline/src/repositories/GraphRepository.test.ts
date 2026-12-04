@@ -163,7 +163,7 @@ describe('GraphRepository Unit Tests', () => {
       expect(fs.promises.writeFile).toHaveBeenCalledWith(
         expect.stringMatching(/index\.json\..*\.tmp$/),
         JSON.stringify({ graphs: [], activeGraphId: null }, null, 2),
-        'utf-8'
+        expect.objectContaining({ encoding: 'utf-8' })
       );
       expect(fs.promises.rename).toHaveBeenCalledWith(expect.stringMatching(/index\.json\..*\.tmp$/), indexPath);
     });
@@ -214,7 +214,7 @@ describe('GraphRepository Unit Tests', () => {
       expect(fs.promises.writeFile).toHaveBeenCalledWith(
         expect.stringMatching(/index\.json\..*\.tmp$/),
         expect.stringContaining(graph.id),
-        'utf-8'
+        expect.objectContaining({ encoding: 'utf-8' })
       );
       expect(fs.promises.rename).toHaveBeenCalledWith(
         expect.stringMatching(/index\.json\..*\.tmp$/),

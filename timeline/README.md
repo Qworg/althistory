@@ -145,7 +145,6 @@ Perfect for development, testing, or when you don't have access to Neo4j/Redis i
    # Optional: Backup settings
    LOCAL_BACKUP_ENABLED=true
    LOCAL_BACKUP_INTERVAL=300000
-   LOCAL_PERSISTENCE_INTERVAL=30000
    
    # Application settings
    PORT=3000
@@ -163,18 +162,164 @@ Perfect for development, testing, or when you don't have access to Neo4j/Redis i
 - **File-based Storage**: All data stored in JSON files in `LOCAL_DATA_DIR`
 - **Automatic Backups**: Configurable backup creation with retention
 - **Memory Management**: LRU eviction when memory limits are reached
-- **Persistence**: Data automatically saved at regular intervals
+- **Persistence**: Every write is on disk before it is answered, so a crash or
+  `kill -9` loses nothing that was acknowledged (see below)
 - **Offline Capable**: Works completely without internet connection
 
 ### Local Data Structure
 ```
 data/
-├── graph.json          # Main graph database file
-├── cache.json          # Cached query results
-└── backups/           # Automatic backups
-    ├── graph_backup_2024-01-01T10-00-00.json
+├── graphs/
+│   ├── index.json                    # Graph metadata
+│   └── <graphId>/                    # A graph's metadata and version store
+│       ├── current.json              # The head tree
+│       ├── versions/<n>.json         # Recent versions
+│       ├── objects/                  # Content-addressed entities and trees
+│       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed
+├── graphs-live/
+│   └── <graphId>.json                # A graph's live store
+└── backups/                          # Automatic backups, one series per graph
+    ├── <graphId>_backup_2024-01-01T10-00-00-000Z.json
     └── ...
 ```
+
+### Durability in local mode
+
+- **Writes are saved before they are answered.** A graph's live store is
+  written to disk after every change (writes that arrive together share one
+  save). A command that writes many entities saves once at its end, before it
+  answers or reports done: a batch, an import, a generation job, a simulation
+  (once per step, before the step is reported), an ingest, a validator's
+  auto-repair, an arc move or delete. Saves to one file never overlap, so an
+  older snapshot can never land after a newer one. A save that fails (a full
+  disk) fails the write with a `500`, but the change stays in memory, where
+  reads see it and the next successful save writes it; to drop it, restart
+  the app before another write. A batch's save comes after its version is
+  recorded, so a batch answered `500` this way is in the version history (see
+  `docs/api-integration.md` before sending it again).
+- **The live store can be ahead of its head.** A write lands in the live store,
+  is saved, and then is versioned: a process killed between the two leaves a
+  change the live store holds and no version does. Startup does not undo it
+  (the store records the head it held before, which is still the head), so
+  the change stays in the graph unversioned until a later edit of that entity
+  versions it; a rollback or a branch does not include it.
+- **Every file is replaced atomically**: written whole to a temporary file,
+  flushed to the disk (`fsync`), then renamed over the old one. A crash
+  mid-save leaves the previous complete file, never a torn one. The version
+  store's files (`current.json`, version records, objects, trees, packs) are
+  written the same way. `STORAGE_FSYNC=false` skips the `fsync` (faster, but a
+  power cut may then lose the last writes); the test suite sets it.
+- **Startup repair.** Each live-store file records the version-store head it
+  holds (the number is in the file; after a commit that needed no save of its
+  own it is in a small sidecar, `<graphId>.json.synced`, that names the
+  snapshot it is for). At startup a live store that is behind its head (the
+  process was killed between a write's two saves, or mid-rebuild after a
+  rollback, branch or merge) is first copied to
+  `backups/<graphId>_before-repair_<time>.json` (with a `repair` note of what
+  was found; the newest three of each graph are kept, and a store already
+  marked as rebuilding is not copied again, so a rebuild that keeps failing
+  cannot push the first copy out), marked as rebuilding (so a rebuild that
+  fails is done again at the next start) and rebuilt from the head.
+  A file from an older release, which has no record, is compared with the
+  graph's whole history and its head:
+  - every event, arc and link in it that **no version of the graph ever
+    held** is committed as a new version first (a link whose event is in
+    neither the head nor that commit is left out);
+  - it is then rebuilt if it **lacks anything the head holds**, holds an
+    entity a version deleted (which is not brought back), holds an entity
+    **whose content differs from the head's**, holds a link left out, or was
+    last saved before the head's latest version (allowing 50 ms for the file
+    clock). A rebuild drops what only the file said: an edit an older release
+    made to the live store alone is gone from the graph, and its id is listed
+    (`differsFromHead`) in the log and in the copy, which keeps the edited
+    entity; the copy's note also lists the links left out (`leftOut`).
+    Nothing is merged automatically;
+  - otherwise it holds exactly the head, and records it.
+
+  Until a repair settles such a file it stays "unknown": a commit never marks
+  it current, and a save keeps the time the older release last saved it. A
+  graph with no version at all has its live store committed as its first
+  version. Rebuilding skips an event or arc whose id the other kind already
+  took (the log names it), and reports, rather than drops silently, an object
+  the version store cannot read.
+- **A graph whose repair failed** (the log says why, under "Could not check or
+  rebuild a live store at startup") may hold a stale live store. The process
+  serves its reads but refuses writes to its content with a `503`
+  (`details.code: GRAPH_REPAIR_FAILED`) until a restart repairs it: an entity
+  write, and also a rollback, merge, import or approved ingestion, which is
+  refused before it records a version. Version labels, graph metadata and
+  deleting the graph are still allowed.
+- **One repair at a time.** The app (at startup, before it listens) and the
+  CLI's direct engine take `<data>/.live-store-repair.lock` for the repair;
+  its holder touches it every five seconds, and one nobody touched for 30
+  seconds is taken over, whatever process it names (the pid and host in it
+  are for messages). The app waits for it; the direct engine, meeting an app
+  that is starting, stops with `REPAIR_IN_PROGRESS` and writes nothing. The
+  lock covers the repair only: running the direct engine beside a running
+  app stays unsupported (the CLI refuses `--direct` when it finds the app),
+  and a CLI that started first goes on writing while the app repairs after
+  it. Two limits:
+  - A lock's age is the lock file's time against the reading host's clock,
+    so a data directory on a volume shared by several hosts needs their
+    clocks in step (NTP): with more than 30 seconds between them, one host
+    can take a lock another still holds, or wait on one nobody holds.
+  - When three or more processes take over one stale lock at once, the
+    race can leave behind a lock file that nobody holds; a process starting
+    after it waits until that file is 30 seconds old. A start can be delayed
+    by up to 30 seconds this way.
+- **Backups** are taken from a fresh save of the live store, are named after
+  the graph (`<graphId>_backup_<time>.json`), and are not repeated for a graph
+  that has not changed; the last 10 of each graph are kept (found by their names
+  in `backups/`, so one a crash left unlisted is pruned too). To restore one,
+  stop the app and copy it over `data/graphs-live/<graphId>.json`. Startup
+  repair then treats it by its record: a backup that records an older version than the head is rebuilt
+  from the head, which undoes the restore. To go back in time use a rollback
+  instead; a backup is for a live store lost or damaged.
+- **Packing.** Every 100 versions, the versions older than the last 100 that
+  are not yet packed are written to one new pack, in the background (the write
+  that set it off is not held up, and other writes carry on), and their loose
+  files are removed. A version that cannot be read is left loose and logged,
+  and the runs of readable versions on either side of it are packed. A pack is
+  never rewritten, and versions a pack already holds are never packed again:
+  their own files, left by a crash before they were removed, are removed by
+  the next pack (only a file that is the very record the pack holds, and never
+  the head's: a version an older release numbered over a packed one is kept,
+  and logged). Older releases packed from version 0 every time, each pack
+  holding the one before it; when the next pack is written, every such pack
+  that another covers is removed, keeping the widest. The version history
+  lists packed versions as well as loose ones. A garbage collection
+  (`POST /api/graphs/:id/gc`) removes the loose copies of objects a pack holds
+  that the head does not name, and temporary files a crash left behind.
+- **One lock per data directory.** Every part of the app that writes versions
+  (entity writes, rollback, merge, import, GC) takes the same per-graph commit
+  lock, so a collection can never run between a commit's object writes and its
+  version record, and two commits never take one version number.
+- **A version that cannot be read** is never taken for "not there", which
+  could let a commit number itself over it or a collection delete what it
+  names. The error and the log say which file it is and why:
+  - **Damaged** (torn by a crash before writes were atomic, or corrupted on
+    disk). If it is the newest version, the graph records no new version
+    (each write still lands in the live store); stop the app and move
+    `graphs/<graphId>/versions/<n>.json` out of the data directory, and the
+    next write records version `n` again; the writes made while versions were
+    not recorded stay in the live store but never reach the history (a later
+    edit of each such entity versions it). If it is an older one, versions are
+    still recorded and packing leaves it loose, but garbage collection
+    refuses to run; moving it out leaves a gap at `n` in the history
+    (checking `n` out fails) and lets collection run again.
+  - **Not readable** (`EACCES`, `EMFILE`, `EIO`): the file may be intact, so
+    do not move it; fix the permissions, the open-file limit or the disk, and
+    carry on. A version left loose this way while packing passed it stays
+    loose once it is readable again (harmless: it is read from its own file).
+  - **Vanished** (listed, then gone): an operation running at the same time
+    moved it; retry.
+- **Ids are never overwritten.** Creating an event or arc whose id is already
+  taken in the graph, by an event or an arc, is refused with a `400`.
+- **A failed atomic transaction** (`POST /api/batch/transaction` with
+  `atomic: true`) undoes its steps newest first: what it created is deleted
+  before what it deleted is put back, so an id it reused is free again. A step
+  it could not undo is listed in `rollbackFailures`, and `rollbackPerformed` is
+  then `false`.
 
 ## ☁️ Cloud Execution Mode (Production)
 
@@ -280,7 +425,7 @@ npm run format
 | `LOCAL_CACHE_SIZE` | `1000` | Maximum cache entries |
 | `LOCAL_BACKUP_ENABLED` | `true` | Enable automatic backups |
 | `LOCAL_BACKUP_INTERVAL` | `300000` | Backup interval in milliseconds |
-| `LOCAL_PERSISTENCE_INTERVAL` | `30000` | Data save interval in milliseconds |
+| `STORAGE_FSYNC` | `true` | `false` skips flushing each saved file to the disk (faster; a power cut may lose the last writes) |
 
 #### Cloud Infrastructure Settings
 | Variable | Required | Description |
@@ -446,8 +591,6 @@ df -h ./data
 # Verify backup directory permissions
 ls -la ./data/backups/
 
-# Manually trigger backup for testing
-curl -X POST http://localhost:3000/api/admin/backup
 ```
 
 **Data Corruption Recovery**
@@ -455,9 +598,9 @@ curl -X POST http://localhost:3000/api/admin/backup
 # List available backups
 ls -la ./data/backups/
 
-# Restore from latest backup
+# Restore a graph's live store from its latest backup
 # Stop the application first, then:
-cp ./data/backups/graph_backup_[latest].json ./data/graph.json
+cp ./data/backups/<graphId>_backup_[latest].json ./data/graphs-live/<graphId>.json
 
 # Clear corrupted cache
 rm -f ./data/cache.json

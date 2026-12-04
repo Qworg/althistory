@@ -3,7 +3,9 @@ import { isWriteQuery } from './cypherWrites';
 import { inDateRange, isoOfAxisTime, toAxisTime } from '@althistory/calendar';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig } from './config';
+import { writeFileAtomically } from './atomicWrite';
 
 /**
  * A value the local store persists in a property bag or receives as a Cypher
@@ -109,6 +111,26 @@ export interface LocalQueryResult {
 }
 
 /**
+ * A create that names an id another node of the store already has (#58).
+ *
+ * Every label shares one node map here, so an arc cannot take an event's id
+ * either. It carries the code Neo4j gives a uniqueness violation, so the
+ * repositories refuse it as they refuse Neo4j's, and the label of the node
+ * that holds the id, so the refusal can say which kind of thing that is.
+ */
+export class DuplicateNodeIdError extends Error {
+  readonly code = 'Neo.ClientError.Schema.ConstraintValidationFailed';
+  constructor(
+    public readonly id: string,
+    /** The label of the node that already has the id. */
+    public readonly existingLabel: string | undefined
+  ) {
+    super(`A node with the id "${id}" already exists${existingLabel ? ` (${existingLabel})` : ''}`);
+    this.name = 'DuplicateNodeIdError';
+  }
+}
+
+/**
  * Basic Cypher query parser for local execution
  */
 /** An ISO 8601 timestamp as the stores hold one: a four-digit year, or an expanded signed one. */
@@ -188,9 +210,14 @@ export class CypherQueryParser {
         labels: [label],
         properties: props
       };
-      
+
+      // A create never takes the place of a node that is there (#58): that
+      // replaced it silently, links and all, under any label.
+      const existing = graphData.nodes.get(node.id);
+      if (existing) throw new DuplicateNodeIdError(node.id, existing.labels[0]);
+
       graphData.nodes.set(node.id, node);
-      
+
       if (!graphData.nodesByLabel.has(label)) {
         graphData.nodesByLabel.set(label, new Set());
       }
@@ -1231,6 +1258,74 @@ export class CypherQueryParser {
 }
 
 /**
+ * The stores written inside one `deferLiveStoreSaves` scope. `closed` once the
+ * scope has ended: a write that still carries the scope (work it started and
+ * did not wait for) is saved as any other write is.
+ */
+interface DeferredSaves {
+  readonly stores: Set<LocalGraphStore>;
+  closed: boolean;
+}
+
+const deferredSaves = new AsyncLocalStorage<DeferredSaves>();
+
+/**
+ * Run `work` with the live-store saves of its writes held back, and save every
+ * store it wrote once, when it ends -- whether it succeeded or failed, since a
+ * failed step leaves its earlier writes in memory all the same.
+ *
+ * A write normally reaches the disk before it returns (`LocalGraphStore`
+ * saves after every change). A rebuild or a batch writes thousands of
+ * entities, and saving the whole store after each would cost the square of its
+ * size; inside this scope the store is saved once at the end instead. The
+ * scope's caller is the one that answers, so it still answers only once the
+ * writes are on disk. Nested scopes fold into the outermost.
+ */
+export async function deferLiveStoreSaves<T>(work: () => Promise<T>): Promise<T> {
+  if (deferredSaves.getStore()?.closed === false) return work();
+  const scope: DeferredSaves = { stores: new Set(), closed: false };
+  let result: T;
+  try {
+    result = await deferredSaves.run(scope, work);
+  } catch (error) {
+    scope.closed = true;
+    await flushStores(scope.stores).catch((saveError: unknown) => {
+      console.error('Failed to save a live store after a failed operation:', saveError);
+    });
+    throw error;
+  }
+  scope.closed = true;
+  await flushStores(scope.stores);
+  return result;
+}
+
+/**
+ * Save now what the enclosing `deferLiveStoreSaves` scope has written so far
+ * (nothing outside a scope: there every write is already saved). For a scope
+ * whose work answers a request itself: called before the answer, so the
+ * answer never acknowledges a write that is not yet on disk.
+ */
+export async function flushDeferredLiveStoreSaves(): Promise<void> {
+  const scope = deferredSaves.getStore();
+  if (!scope || scope.closed) return;
+  await flushStores(scope.stores);
+}
+
+async function flushStores(stores: Iterable<LocalGraphStore>): Promise<void> {
+  const results = await Promise.allSettled([...stores].map((store) => store.flush()));
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
+/**
+ * The version of the graph's version store a live store is known to hold:
+ * a version number; `null` for a graph with no version yet; `-1` for a store
+ * that is being (or was being) rebuilt and holds no version for certain.
+ * Absent (`undefined`) for a file written before stores recorded it.
+ */
+export type SyncedVersion = number | null | undefined;
+
+/**
  * Additive construction options for `LocalGraphStore`.
  *
  * `dataFile` lets a caller bind a store to one specific file (for example the
@@ -1251,6 +1346,49 @@ export class LocalGraphStore {
   private graphData: GraphData;
   private dataFile: string;
   private backupTimer?: NodeJS.Timeout;
+
+  /**
+   * Counts every change to what `save` writes. A save records the count its
+   * snapshot was taken at, so `flush` knows whether the file already holds a
+   * change without writing it again.
+   */
+  private generation = 0;
+  /** The generation the file on disk holds. */
+  private savedGeneration = 0;
+  /** A save queued behind the one writing, whose snapshot is not taken yet: a new caller joins it. */
+  private pendingSave?: Promise<void>;
+  /** The save writing now, and the generation of its snapshot. */
+  private writingSave?: { generation: number; done: Promise<void> };
+  /** Saves run one after another, so an older snapshot can never land after a newer one (#56). */
+  private saveChain: Promise<void> = Promise.resolve();
+  /** The generation the last backup was taken at; an unchanged store is not backed up again. */
+  private backedUpGeneration = -1;
+  /** See `SyncedVersion`. A store with no file yet holds a graph with no versions. */
+  private syncedVersion: SyncedVersion = null;
+  /**
+   * For a file from before the record (`syncedVersion` unknown): when it was
+   * last saved by a process that recorded nothing. Kept in the file until the
+   * startup repair settles the store, so a write made meanwhile (by a process
+   * that did not repair it) cannot make a stale file look new to that repair.
+   */
+  private legacySavedAt: number | undefined;
+  /** Set when writes to this store are refused (see `refuseWrites`). */
+  private writesRefused: Error | undefined;
+
+  /**
+   * Refuse every write to this store from now on with `error` (reads go on):
+   * for a graph whose startup repair failed, whose store may be stale, so a
+   * write would build on what the head no longer holds (#56).
+   */
+  refuseWrites(error: Error): void {
+    this.writesRefused = error;
+  }
+
+  private assertWritable(): void {
+    if (this.writesRefused) throw this.writesRefused;
+  }
+  /** The id of the snapshot the file holds (written with it), for the synced-version sidecar. */
+  private lastSaveId: string | undefined;
   /**
    * The in-flight `shutdown`, if one is running. Two owners can ask for the same
    * instance's shutdown at once — a retirement whose shutdown overlaps a revival,
@@ -1287,18 +1425,21 @@ export class LocalGraphStore {
    * Create a new node
    */
   async createNode(labels: string[], properties: GraphProperties): Promise<GraphNode> {
+    this.assertWritable();
     beginCommit();
     // Only a string id can address a node; anything else falls back to a
     // generated id, as a non-string id could never be looked up again.
     const id = typeof properties.id === 'string' ? properties.id : this.generateId();
+    const existing = this.graphData.nodes.get(id);
+    if (existing) throw new DuplicateNodeIdError(id, existing.labels[0]);
     const node: GraphNode = {
       id,
       labels,
       properties: { ...properties, id }
     };
-    
+
     this.graphData.nodes.set(id, node);
-    
+
     // Update label index
     for (const label of labels) {
       if (!this.graphData.nodesByLabel.has(label)) {
@@ -1306,7 +1447,8 @@ export class LocalGraphStore {
       }
       this.graphData.nodesByLabel.get(label)!.add(id);
     }
-    
+
+    await this.persist();
     return node;
   }
 
@@ -1321,6 +1463,7 @@ export class LocalGraphStore {
    * Update a node's properties
    */
   async updateNode(id: string, properties: GraphProperties): Promise<GraphNode | null> {
+    this.assertWritable();
     beginCommit();
     const node = this.graphData.nodes.get(id);
     if (!node) {
@@ -1331,8 +1474,9 @@ export class LocalGraphStore {
       ...node,
       properties: { ...node.properties, ...properties }
     };
-    
+
     this.graphData.nodes.set(id, updatedNode);
+    await this.persist();
     return updatedNode;
   }
 
@@ -1340,6 +1484,7 @@ export class LocalGraphStore {
    * Delete a node and all its relationships
    */
   async deleteNode(id: string): Promise<boolean> {
+    this.assertWritable();
     beginCommit();
     const node = this.graphData.nodes.get(id);
     if (!node) {
@@ -1355,16 +1500,17 @@ export class LocalGraphStore {
     }
     
     for (const relId of relationshipsToDelete) {
-      await this.deleteRelationship(relId);
+      this.removeRelationship(relId);
     }
-    
+
     // Remove from label indices
     for (const label of node.labels) {
       this.graphData.nodesByLabel.get(label)?.delete(id);
     }
-    
+
     // Delete the node
     this.graphData.nodes.delete(id);
+    await this.persist();
     return true;
   }
 
@@ -1379,6 +1525,7 @@ export class LocalGraphStore {
     /** Keep this id (restoring a stored relationship); otherwise one is generated. */
     id: string = this.generateId()
   ): Promise<GraphRelationship | null> {
+    this.assertWritable();
     beginCommit();
     // Verify both nodes exist
     if (!this.graphData.nodes.has(startNodeId) || !this.graphData.nodes.has(endNodeId)) {
@@ -1400,7 +1547,8 @@ export class LocalGraphStore {
       this.graphData.relationshipsByType.set(type, new Set());
     }
     this.graphData.relationshipsByType.get(type)!.add(id);
-    
+
+    await this.persist();
     return relationship;
   }
 
@@ -1428,15 +1576,21 @@ export class LocalGraphStore {
    * Delete a relationship
    */
   async deleteRelationship(id: string): Promise<boolean> {
+    this.assertWritable();
     beginCommit();
+    if (!this.removeRelationship(id)) return false;
+    await this.persist();
+    return true;
+  }
+
+  /** Remove a relationship from memory; false when there is none with the id. */
+  private removeRelationship(id: string): boolean {
     const relationship = this.graphData.relationships.get(id);
     if (!relationship) {
       return false;
     }
-    
     this.graphData.relationships.delete(id);
     this.graphData.relationshipsByType.get(relationship.type)?.delete(id);
-    
     return true;
   }
 
@@ -1446,13 +1600,22 @@ export class LocalGraphStore {
   async executeQuery(query: string, parameters: GraphParameters = {}): Promise<LocalQueryResult> {
     // A parsed write mutates `graphData` below without going through the
     // mutators above: it is the point of no return too, whichever path wrote.
-    if (isWriteQuery(query)) beginCommit();
+    const writes = isWriteQuery(query);
+    if (writes) {
+      this.assertWritable();
+      beginCommit();
+    }
+    let result: LocalQueryResult;
     try {
       const read = readEpochMillis(query, parameters);
-      return CypherQueryParser.execute(read.query, read.parameters, this.graphData);
+      result = CypherQueryParser.execute(read.query, read.parameters, this.graphData);
     } catch (error) {
+      // A refused id passes through as itself: the repositories turn it into a 400.
+      if (error instanceof DuplicateNodeIdError) throw error;
       throw new Error(`Query execution failed: ${error}`);
     }
+    if (writes) await this.persist();
+    return result;
   }
 
   /**
@@ -1520,6 +1683,7 @@ export class LocalGraphStore {
    * Update a relationship's properties
    */
   async updateRelationship(id: string, properties: GraphProperties): Promise<GraphRelationship | null> {
+    this.assertWritable();
     beginCommit();
     const relationship = this.graphData.relationships.get(id);
     if (!relationship) {
@@ -1532,6 +1696,7 @@ export class LocalGraphStore {
     };
 
     this.graphData.relationships.set(id, updatedRelationship);
+    await this.persist();
     return updatedRelationship;
   }
 
@@ -1554,38 +1719,175 @@ export class LocalGraphStore {
   }
 
   /**
-   * Save graph data to file atomically using a temporary file and rename
+   * Record that the store changed, and save it -- unless the caller runs in a
+   * `deferLiveStoreSaves` scope, which saves it once when the scope ends.
+   *
+   * Every mutator awaits this before it returns, so a write is on disk when
+   * the request that made it is answered (#56): before, a write lived only in
+   * memory until an eviction or a clean shutdown, and a killed process lost it
+   * while the version store, written on every commit, kept it.
    */
-  async save(): Promise<void> {
+  private async persist(): Promise<void> {
+    this.generation += 1;
+    const scope = deferredSaves.getStore();
+    if (scope && !scope.closed) {
+      scope.stores.add(this);
+      return;
+    }
+    await this.flush();
+  }
+
+  /**
+   * Save the store if it holds a change the file does not, and wait until the
+   * file holds every change made before the call. A save already writing a
+   * snapshot that includes them is waited for, not repeated.
+   */
+  async flush(): Promise<void> {
+    const target = this.generation;
+    if (this.savedGeneration >= target) return;
+    const writing = this.writingSave;
+    if (writing && writing.generation >= target) return writing.done;
+    return this.save();
+  }
+
+  /**
+   * Save graph data to file atomically: a temporary file, flushed to disk,
+   * renamed into place.
+   *
+   * Saves are serialised: one writes at a time, and a call made while one is
+   * writing queues a single save behind it that every later caller joins
+   * (its snapshot is taken when it starts, so it includes all of their
+   * changes). Two overlapping saves can therefore never land an older snapshot
+   * after a newer one (#56).
+   */
+  save(): Promise<void> {
+    if (this.pendingSave) return this.pendingSave;
+    const pending: Promise<void> = this.saveChain
+      .catch(() => undefined)
+      .then(() => this.writeSnapshot(pending));
+    this.pendingSave = pending;
+    this.saveChain = pending;
+    return pending;
+  }
+
+  private async writeSnapshot(own: Promise<void>): Promise<void> {
     try {
-      const dataDir = path.dirname(this.dataFile);
-      await fs.mkdir(dataDir, { recursive: true });
-      
-      // Convert Maps to Objects for JSON serialization
-      const serializableData = {
-        nodes: Object.fromEntries(this.graphData.nodes),
-        relationships: Object.fromEntries(this.graphData.relationships),
-        nodesByLabel: Object.fromEntries(
-          Array.from(this.graphData.nodesByLabel.entries()).map(([k, v]) => [k, Array.from(v)])
-        ),
-        relationshipsByType: Object.fromEntries(
-          Array.from(this.graphData.relationshipsByType.entries()).map(([k, v]) => [k, Array.from(v)])
-        ),
-        backups: this.graphData.backups
-      };
-      
-      const tempFile = `${this.dataFile}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      try {
-        await fs.writeFile(tempFile, JSON.stringify(serializableData, null, 2), 'utf8');
-        await fs.rename(tempFile, this.dataFile);
-      } catch (writeErr) {
-        await fs.unlink(tempFile).catch(() => {});
-        throw writeErr;
-      }
+      await fs.mkdir(path.dirname(this.dataFile), { recursive: true });
+      // The snapshot is taken here, in one synchronous step: a change made
+      // from now on needs a save of its own.
+      if (this.pendingSave === own) this.pendingSave = undefined;
+      const generation = this.generation;
+      const saveId = newSaveId();
+      const content = JSON.stringify(this.toSerializable(saveId), null, 2);
+      this.writingSave = { generation, done: own };
+      await writeFileAtomically(this.dataFile, content);
+      this.lastSaveId = saveId;
+      if (generation > this.savedGeneration) this.savedGeneration = generation;
     } catch (error) {
       console.error('Failed to save graph data:', error);
       throw error;
+    } finally {
+      if (this.pendingSave === own) this.pendingSave = undefined;
+      if (this.writingSave?.done === own) this.writingSave = undefined;
     }
+  }
+
+  /**
+   * The store as its file holds it. `syncedVersion` and `saveId` come first,
+   * so `readSyncedVersion` reads only the head of the file.
+   */
+  private toSerializable(saveId?: string): Record<string, unknown> {
+    return {
+      ...(this.syncedVersion !== undefined ? { syncedVersion: this.syncedVersion } : {}),
+      ...(saveId !== undefined ? { saveId } : {}),
+      ...(this.syncedVersion === undefined && this.legacySavedAt !== undefined ? { legacySavedAt: this.legacySavedAt } : {}),
+      nodes: Object.fromEntries(this.graphData.nodes),
+      relationships: Object.fromEntries(this.graphData.relationships),
+      nodesByLabel: Object.fromEntries(
+        Array.from(this.graphData.nodesByLabel.entries()).map(([k, v]) => [k, Array.from(v)])
+      ),
+      relationshipsByType: Object.fromEntries(
+        Array.from(this.graphData.relationshipsByType.entries()).map(([k, v]) => [k, Array.from(v)])
+      ),
+      backups: this.graphData.backups
+    };
+  }
+
+  /** The version of the version store this store is known to hold (see `SyncedVersion`). */
+  getSyncedVersion(): SyncedVersion {
+    return this.syncedVersion;
+  }
+
+  /**
+   * Record which version of the version store the store holds: after it was
+   * rebuilt from that version, or found to hold it. Saved with the next save.
+   */
+  setSyncedVersion(version: number | null): void {
+    if (this.syncedVersion === version) return;
+    this.syncedVersion = version;
+    this.legacySavedAt = undefined;
+    this.generation += 1;
+  }
+
+  /**
+   * A write this store already holds was committed as `version` on top of
+   * `parentVersion`. The store holds `version` too only if it held its parent;
+   * otherwise what it holds stays unknown to it, and the startup check rebuilds
+   * it from the version store. Saved with the next save: a crash before then
+   * leaves the older number, which only costs a rebuild that changes nothing.
+   * Whether it advanced.
+   */
+  advanceSyncedVersion(parentVersion: number | null, version: number): boolean {
+    // Unknown (a file from before the record that no startup repair has
+    // settled yet) stays unknown: the store may be missing versions before
+    // this one, and taking it for current would keep it from being rebuilt.
+    if (this.syncedVersion === undefined || this.syncedVersion !== parentVersion) return false;
+    this.setSyncedVersion(version);
+    return true;
+  }
+
+  /**
+   * A write this store holds was committed as `version` on top of
+   * `parentVersion`: record that the store holds it (see `advanceSyncedVersion`),
+   * without a second save of the whole store for it (#56, review 1).
+   *
+   * - Inside a `deferLiveStoreSaves` scope, the scope's save carries it.
+   * - With changes not yet on disk (a save is pending or due), that save does.
+   * - Otherwise the file already holds every change, the write included, and
+   *   only a small sidecar is written: "the snapshot `saveId` holds `version`".
+   *   A later save writes the number into the file itself, with a new
+   *   `saveId`, so the sidecar no longer applies.
+   *
+   * A crash before the sidecar lands (or a power cut that loses it; it is not
+   * flushed to disk) leaves the older number, which costs a rebuild from the
+   * version store that changes nothing.
+   */
+  async recordCommitted(parentVersion: number | null, version: number): Promise<void> {
+    const before = this.generation;
+    if (!this.advanceSyncedVersion(parentVersion, version)) return;
+    const scope = deferredSaves.getStore();
+    if (scope && !scope.closed) {
+      scope.stores.add(this);
+      return;
+    }
+    const holdsAll = this.savedGeneration >= before && !this.pendingSave && !this.writingSave && this.lastSaveId !== undefined;
+    if (!holdsAll) {
+      await this.flush();
+      return;
+    }
+    // The number is in memory and in the sidecar; the file need not be saved for it.
+    this.generation = before;
+    const saveId = this.lastSaveId!;
+    const sidecar: Promise<void> = this.saveChain
+      .catch(() => undefined)
+      .then(() =>
+        // Not flushed to disk: lost to a power cut, it only costs that rebuild.
+        // It is written after the snapshot it names and the version it records
+        // are both on disk, so it never claims more than they hold.
+        writeFileAtomically(syncedSidecarPath(this.dataFile), JSON.stringify({ saveId, syncedVersion: version }), { durable: false })
+      );
+    this.saveChain = sidecar;
+    await sidecar;
   }
 
   /**
@@ -1607,12 +1909,27 @@ export class LocalGraphStore {
         Object.entries(parsed.relationshipsByType || {}).map(([type, ids]) => [type, new Set(this.toIdList(ids))])
       );
       this.graphData.backups = parsed.backups || [];
+      // A file from before stores recorded it holds a version nobody knows.
+      this.syncedVersion = parseSyncedVersion(parsed.syncedVersion);
+      if (this.syncedVersion === undefined) {
+        this.legacySavedAt =
+          typeof parsed.legacySavedAt === 'number' && Number.isFinite(parsed.legacySavedAt)
+            ? parsed.legacySavedAt
+            : (await fs.stat(this.dataFile)).mtimeMs;
+      }
+      this.lastSaveId = typeof parsed.saveId === 'string' ? parsed.saveId : undefined;
+      const sidecar = await readSidecar(this.dataFile);
+      if (sidecar && this.lastSaveId !== undefined && sidecar.saveId === this.lastSaveId) {
+        this.syncedVersion = sidecar.syncedVersion;
+      }
     } catch (error) {
       if (!isFileNotFoundError(error)) {
         console.error('Failed to load graph data:', error);
       }
       // File might not exist on first run, which is fine
     }
+    // What was just read is what the file holds.
+    this.savedGeneration = this.generation;
   }
 
   /**
@@ -1628,38 +1945,58 @@ export class LocalGraphStore {
   }
 
   /**
-   * Create a backup of the current graph data
+   * Create a backup of the current graph data.
+   *
+   * The store is saved first, so the backup holds what the store holds now,
+   * not what its file held at the last save (#56); and the backup is named
+   * after the store's own file (`<graphId>_backup_<time>.json` for a graph's
+   * live store), so one graph's backup can never be taken for another's. A
+   * store that has not changed since its last backup is not backed up again,
+   * so an idle graph keeps its history instead of rotating it away.
    */
   async createBackup(): Promise<void> {
     if (!this.config.localExecution.backupEnabled) {
       return;
     }
-    
+    if (this.backedUpGeneration === this.generation) {
+      return;
+    }
+
     try {
+      await this.flush();
+      if (!(await fs.stat(this.dataFile).catch(() => null))) {
+        // Nothing was ever written: there is nothing to back up.
+        return;
+      }
       const timestamp = new Date();
-      const backupFilename = `graph_backup_${timestamp.toISOString().replace(/[:.]/g, '-')}.json`;
-      const backupPath = path.join(this.config.localExecution.dataDirectory, 'backups', backupFilename);
-      
-      await fs.mkdir(path.dirname(backupPath), { recursive: true });
-      await fs.copyFile(this.dataFile, backupPath);
-      
+      const stem = path.basename(this.dataFile, path.extname(this.dataFile));
+      const backupFilename = `${stem}_backup_${timestamp.toISOString().replace(/[:.]/g, '-')}.json`;
+      const backupDirectory = path.join(this.config.localExecution.dataDirectory, 'backups');
+      const backupPath = path.join(backupDirectory, backupFilename);
+
+      await fs.mkdir(backupDirectory, { recursive: true });
+      // Copied whole into a temporary file first: a backup is complete or absent.
+      await writeFileAtomically(backupPath, await fs.readFile(this.dataFile, 'utf8'));
+
       const stats = await fs.stat(backupPath);
       const backup: GraphBackup = {
         timestamp,
         filename: backupFilename,
         size: stats.size
       };
-      
+
       this.graphData.backups.push(backup);
-      
-      // Keep only the last 10 backups
-      if (this.graphData.backups.length > 10) {
-        const oldBackup = this.graphData.backups.shift();
-        if (oldBackup) {
-          const oldBackupPath = path.join(this.config.localExecution.dataDirectory, 'backups', oldBackup.filename);
-          await fs.unlink(oldBackupPath).catch(() => {}); // Ignore errors
-        }
+      if (this.graphData.backups.length > MAX_BACKUPS) this.graphData.backups.splice(0, this.graphData.backups.length - MAX_BACKUPS);
+
+      // Keep only the last 10 backups of this store, found by their names on
+      // disk (the times in them sort), not by a list a kill could lose.
+      const ours = (await fs.readdir(backupDirectory))
+        .filter((name) => name.startsWith(`${stem}_backup_`) && name.endsWith('.json'))
+        .sort();
+      for (const old of ours.slice(0, Math.max(0, ours.length - MAX_BACKUPS))) {
+        await fs.unlink(path.join(backupDirectory, old)).catch(() => {}); // Ignore errors
       }
+      this.backedUpGeneration = this.generation;
     } catch (error) {
       console.error('Failed to create backup:', error);
     }
@@ -1681,11 +2018,16 @@ export class LocalGraphStore {
    * Clear all graph data
    */
   async clear(): Promise<void> {
+    this.assertWritable();
     beginCommit();
     this.graphData.nodes.clear();
     this.graphData.relationships.clear();
     this.graphData.nodesByLabel.clear();
     this.graphData.relationshipsByType.clear();
+    // A cleared store is about to be rebuilt; until whoever rebuilds it says
+    // which version it then holds, it holds none for certain.
+    this.syncedVersion = -1;
+    await this.persist();
   }
 
   /**
@@ -1750,6 +2092,73 @@ export class LocalGraphStore {
     return `local_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
   }
 }
+/** A stored `syncedVersion`, or undefined when the file has none (or an unusable one). */
+function parseSyncedVersion(value: unknown): SyncedVersion {
+  if (value === null) return null;
+  return typeof value === 'number' && Number.isInteger(value) && value >= -1 ? value : undefined;
+}
+
+/** How many backups of one store are kept. */
+const MAX_BACKUPS = 10;
+
+function newSaveId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** The sidecar that records which version the live-store file's snapshot holds (see `recordCommitted`). */
+export function syncedSidecarPath(dataFile: string): string {
+  return `${dataFile}.synced`;
+}
+
+async function readSidecar(dataFile: string): Promise<{ saveId: string; syncedVersion: SyncedVersion } | null> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(syncedSidecarPath(dataFile), 'utf8')) as { saveId?: unknown; syncedVersion?: unknown };
+    if (typeof parsed.saveId !== 'string') return null;
+    const syncedVersion = parseSyncedVersion(parsed.syncedVersion);
+    return syncedVersion === undefined ? null : { saveId: parsed.saveId, syncedVersion };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The `syncedVersion` a live-store file holds, and when the file was last
+ * written, read without loading the store: the number and the snapshot's
+ * `saveId` are the first fields of the file (see `toSerializable`), and the
+ * sidecar's number wins when it names that snapshot. For a file from before
+ * the record, `mtimeMs` is its `legacySavedAt` when it has one (see
+ * `LocalGraphStore`). `exists: false` when there is no file.
+ */
+export async function readSyncedVersion(dataFile: string): Promise<{ exists: boolean; syncedVersion: SyncedVersion; mtimeMs: number }> {
+  let handle: fs.FileHandle;
+  try {
+    handle = await fs.open(dataFile, 'r');
+  } catch (error) {
+    if (isFileNotFoundError(error)) return { exists: false, syncedVersion: undefined, mtimeMs: 0 };
+    throw error;
+  }
+  let syncedVersion: SyncedVersion;
+  let saveId: string | undefined;
+  let mtimeMs: number;
+  try {
+    ({ mtimeMs } = await handle.stat());
+    const head = Buffer.alloc(256);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    const text = head.subarray(0, bytesRead).toString('utf8');
+    const match =
+      /^\{\s*(?:"syncedVersion":\s*(null|-?\d+)\s*(?:,|(?=\})))?\s*(?:"saveId":\s*"([^"\\]*)"\s*(?:,|(?=\})))?\s*(?:"legacySavedAt":\s*(\d+(?:\.\d+)?))?/.exec(text);
+    syncedVersion = match?.[1] !== undefined ? parseSyncedVersion(JSON.parse(match[1])) : undefined;
+    saveId = match?.[2];
+    // A file from before the record is judged by when it was saved by a process that recorded nothing.
+    if (syncedVersion === undefined && match?.[3] !== undefined) mtimeMs = Number(match[3]);
+  } finally {
+    await handle.close();
+  }
+  const sidecar = await readSidecar(dataFile);
+  if (sidecar && saveId !== undefined && sidecar.saveId === saveId) syncedVersion = sidecar.syncedVersion;
+  return { exists: true, syncedVersion, mtimeMs };
+}
+
 /**
  * `true` when the rejection came from the filesystem because the path does not
  * exist, which is the expected "first run" case when loading persisted state.

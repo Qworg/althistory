@@ -141,3 +141,47 @@ export function causalRelationshipPattern(graphId: string | undefined, length: s
   }
   return `[:CAUSES*${length} {${GRAPH_ID_PROPERTY}: $${GRAPH_ID_PARAMETER}}]`;
 }
+
+/** The two kinds of entity that share one id space within a graph. */
+export type EntityLabel = 'Event' | 'Arc';
+
+/**
+ * Whether a node of `label` in this graph already has `id`.
+ *
+ * Cloud mode's uniqueness constraints are per label (`(graphId, id)` on
+ * `:Event` and on `:Arc`), so nothing in the database stops an arc taking an
+ * event's id. A graph holding both cannot be exported and imported again (the
+ * importer refuses the duplicate, #58), so a create asks first. The local
+ * store needs no question: all of its labels share one node map, and it
+ * refuses such a create itself.
+ */
+export async function idTakenBy(
+  session: { run(query: string, parameters: Record<string, string>): Promise<{ records: readonly unknown[] }> },
+  label: EntityLabel,
+  id: string,
+  graphId: string | undefined
+): Promise<boolean> {
+  const parameters: Record<string, string> = { id };
+  const graphProperty = graphPatternProperty(parameters, graphId);
+  const result = await session.run(
+    `MATCH (other:${label} {id: $id${graphProperty}}) RETURN other.id AS conflictId LIMIT 1`,
+    parameters
+  );
+  return result.records.length > 0;
+}
+
+/**
+ * What a create is told when the graph already has an entity with the id it
+ * asked for: of the same kind (`holder` absent or equal), or of the other.
+ */
+export function idTakenMessage(creating: EntityLabel, id: string, holder?: string): string {
+  const named = (label: string): string =>
+    label === 'Arc' ? 'arc' : label === 'Event' ? 'event' : label.toLowerCase();
+  const article = (noun: string): string => (/^[aeiou]/.test(noun) ? `an ${noun}` : `a ${noun}`);
+  const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+  const holding = holder ?? creating;
+  if (holding === creating) {
+    return `${capital(article(named(creating)))} with the id "${id}" already exists in this graph; a create cannot take its place`;
+  }
+  return `${capital(article(named(holding)))} with the id "${id}" already exists in this graph; ${article(named(creating))} cannot take its id`;
+}
