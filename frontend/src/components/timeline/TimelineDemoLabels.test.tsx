@@ -185,9 +185,12 @@ describe.each(Object.keys(HISTORIES))('selecting each event of %s', (name) => {
     for (const width of [600, 800, 1300]) {
       const base = render(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} />)
       const before = labelBoxes(base.container)
-      cleanup()
+      // Each selection is made on this timeline, as a click would make it: a
+      // fresh mount per selection draws the same, at several times the cost,
+      // and ran past vitest's 5 s on a loaded runner.
+      const { container } = base
       for (const event of events) {
-        const { container } = render(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} selectedEventId={event.id} />)
+        base.rerender(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} selectedEventId={event.id} />)
         const ripple = computeRipple(event.id, links)
         // The plate never covers a link of the selection's own trace.
         const covered = expectPlateClean(container, event.id, before, [...ripple.causes, ...ripple.effects.keys()], width, [...ripple.links.keys()])
@@ -198,8 +201,8 @@ describe.each(Object.keys(HISTORIES))('selecting each event of %s', (name) => {
         // (An event beyond the plot's right edge, which jsdom's unfitted view leaves off screen, has no mark to name.)
         const markX = Number(/translate\(\s*([-\d.e]+)/.exec(container.querySelector(`[data-event-id="${event.id}"]`)?.getAttribute('transform') ?? '')?.[1])
         if (!named && markX >= 0 && markX <= width - 72) unnamed.push(`${event.id} at ${width}px`)
-        cleanup()
       }
+      cleanup()
     }
     // (Vael's labels fit in place at these widths: no selection there needs a plate.)
     if (name !== 'Vael') expect(plates, 'a plate is drawn for some selection').toBeGreaterThan(0)
