@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
 import userEvent from '@testing-library/user-event'
 import { CausalGraphView } from '@/components/views/CausalGraphView'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateCausalLink } from '@/hooks/useAPI'
@@ -47,7 +48,7 @@ const rels: CausalRelationship[] = [
 
 function renderView() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>)
+  return render(<QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>)
 }
 
 describe('Causal graph view acts on the link the user picked', () => {
@@ -148,7 +149,7 @@ describe('Causal graph view acts on the link the user picked', () => {
 
   it('the selected-link bar reads the link as it is now, so a second edit starts from the first (review)', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const tree = () => <QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
     const { rerender } = render(tree())
     fireEvent.click(screen.getByTestId('pick-link_new'))
     expect(screen.getByText('0.90')).toBeInTheDocument()
@@ -185,7 +186,7 @@ describe('Causal graph view acts on the link the user picked', () => {
   it('moves focus to the link now in its place when one is deleted from the inspector (review)', async () => {
     const user = userEvent.setup()
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const tree = () => <QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
     const { rerender } = render(tree())
     await user.click(screen.getByTestId('node-e1'))
     const inspector = screen.getByTestId('causal-inspector')
@@ -213,7 +214,7 @@ describe('Causal graph view acts on the link the user picked', () => {
   it('forgets a delete that was cancelled, so focus does not move on its own later (review)', async () => {
     const user = userEvent.setup()
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const tree = () => <QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
     const { rerender } = render(tree())
     await user.click(screen.getByTestId('node-e1'))
     const inspector = screen.getByTestId('causal-inspector')

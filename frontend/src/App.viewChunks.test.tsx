@@ -1,0 +1,39 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { screen } from '@testing-library/react'
+import { renderWithProviders } from './test/utils'
+import App from './App'
+
+// Which view modules the app imports. A failed import() stays failed in
+// Chromium for the life of the page, so a view fetched in the background
+// that failed (a dropped connection) would fail again when opened (#103).
+const imported = vi.hoisted(() => ({ causal: 0, actor: 0 }))
+vi.mock('@/components/views/CausalGraphView', () => {
+  imported.causal += 1
+  return { CausalGraphView: () => <p>Causal view</p> }
+})
+vi.mock('@/components/views/ActorPerspectiveView', () => {
+  imported.actor += 1
+  return { ActorPerspectiveView: () => <p>Actor view</p> }
+})
+
+describe('App view chunks', () => {
+  const idle = window.requestIdleCallback
+  afterEach(() => {
+    window.requestIdleCallback = idle
+  })
+
+  it('imports no view before it is opened, even once the browser is idle', async () => {
+    // Idle at once, so anything waiting for idle time runs now.
+    window.requestIdleCallback = ((callback: IdleRequestCallback) => {
+      callback({ didTimeout: false, timeRemaining: () => 50 })
+      return 1
+    }) as typeof window.requestIdleCallback
+    renderWithProviders(<App />, { withRouter: false })
+    expect(screen.getByText('althistory')).toBeInTheDocument()
+    await vi.dynamicImportSettled()
+    await new Promise((resolve) => setTimeout(resolve, 2100))
+    await vi.dynamicImportSettled()
+
+    expect(imported).toEqual({ causal: 0, actor: 0 })
+  })
+})

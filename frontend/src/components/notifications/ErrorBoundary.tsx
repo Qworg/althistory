@@ -1,6 +1,8 @@
 import { Component, ErrorInfo, ReactNode } from 'react'
 import { recordBoundaryError } from '@/components/feedback/diagnostics'
 import { ViewCrashNote } from './ViewCrashNote'
+import { ChunkLoadError } from '@/utils/lazyChunk'
+import { chunkRetry, retryChunkLoad } from '@/utils/chunkReload'
 
 export interface ErrorBoundaryProps {
   children: ReactNode
@@ -35,13 +37,29 @@ interface ErrorBoundaryState {
  * around the routed view (keyed on the route and the graph, so moving to
  * either starts it afresh) and App keeps an `app` one around everything as
  * the last resort. The default fallback has a "Reload page" affordance and a
- * "Try again" reset that retries rendering without a full navigation.
+ * "Try again" reset that retries rendering without a full navigation (for a
+ * view whose chunk failed to load, a reload: see utils/lazyChunk).
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { hasError: false, error: null }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { hasError: true, error }
+  }
+
+  componentDidMount(): void {
+    window.addEventListener('online', this.onConnectivity)
+    window.addEventListener('offline', this.onConnectivity)
+  }
+
+  componentWillUnmount(): void {
+    window.removeEventListener('online', this.onConnectivity)
+    window.removeEventListener('offline', this.onConnectivity)
+  }
+
+  /** A chunk's failure says whether the app can be reloaded: re-read it when the connection changes. */
+  private onConnectivity = (): void => {
+    if (this.state.error instanceof ChunkLoadError) this.forceUpdate()
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
@@ -62,6 +80,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleRetry = (): void => {
+    // A view whose chunk failed to load needs a new page (utils/lazyChunk):
+    // rendering again would fail again. When a reload cannot load the app
+    // (offline, no service worker), the message says why not.
+    if (this.state.error instanceof ChunkLoadError) {
+      if (!retryChunkLoad()) this.forceUpdate()
+      return
+    }
     this.setState({ hasError: false, error: null })
   }
 
@@ -116,6 +141,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                     An unexpected error stopped this part of the interface from rendering.
                   </p>
                 </>
+              )}
+              {error instanceof ChunkLoadError && chunkRetry() === 'needs-connection' && (
+                <p className="mt-1 text-sm text-ink-secondary">
+                  You’re offline, and {isView ? 'this view' : 'this part of the app'} needs a connection the first
+                  time it opens.
+                </p>
+              )}
+              {error instanceof ChunkLoadError && chunkRetry() === 'when-online' && (
+                <p className="mt-1 text-sm text-ink-secondary">
+                  You’re offline, and the page reloaded a moment ago. Try again when you’re back online.
+                </p>
               )}
               {error?.message && (
                 <pre className="font-mono-code mt-3 overflow-x-auto rounded bg-subtle p-2 text-xs text-ink-secondary">

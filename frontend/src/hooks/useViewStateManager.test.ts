@@ -127,6 +127,19 @@ describe('useViewStateManager', () => {
     expect(mockStore.setFilters).toHaveBeenCalledWith(mockStore.activeFilters)
   })
 
+  it('keeps the shared selection when asked to, restoring the rest', () => {
+    const { result } = renderHook(() => useViewStateManager())
+    act(() => {
+      result.current.saveCurrentViewState()
+    })
+    act(() => {
+      expect(result.current.restoreViewState('timeline', { preserveCurrentSelection: true })).toBe(true)
+    })
+    expect(mockStore.setSelectedEvents).not.toHaveBeenCalled()
+    expect(mockStore.setSelectedArcs).not.toHaveBeenCalled()
+    expect(mockStore.setFilters).toHaveBeenCalledWith(mockStore.activeFilters)
+  })
+
   it('restores view state from session storage when not in memory', () => {
     const savedState = {
       selectedEvents: ['event2'],

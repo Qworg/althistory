@@ -47,4 +47,42 @@ describe('useStoreInitialization (mounted at the app root)', () => {
     const persisted = userPreferencesPersistence.load<UserPreferences>()
     expect(persisted?.theme).toBe('dark')
   })
+
+  it('writes a burst of session changes once, after they stop (#103)', () => {
+    vi.useFakeTimers()
+    renderHook(() => useStoreInitialization())
+    const save = vi.spyOn(sessionDataPersistence, 'save')
+
+    act(() => {
+      // Changes made with setState directly, as the subscriber exists to catch.
+      for (let zoom = 1; zoom <= 5; zoom++) {
+        const { sessionData } = useGlobalStore.getState()
+        useGlobalStore.setState({
+          sessionData: { ...sessionData, viewportState: { ...sessionData.viewportState, timeline: { ...sessionData.viewportState.timeline, zoomLevel: zoom } } },
+        })
+        vi.advanceTimersByTime(200)
+      }
+    })
+    expect(save).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(sessionDataPersistence.load<typeof originalSessionData>()?.viewportState.timeline.zoomLevel).toBe(5)
+    save.mockRestore()
+  })
+
+  it('leaves no save pending once unmounted', () => {
+    vi.useFakeTimers()
+    const { unmount } = renderHook(() => useStoreInitialization())
+    const save = vi.spyOn(sessionDataPersistence, 'save')
+    act(() => {
+      useGlobalStore.setState({ sessionData: { ...useGlobalStore.getState().sessionData, recentSearches: ['x'] } })
+    })
+    unmount()
+    vi.advanceTimersByTime(2000)
+    expect(save).not.toHaveBeenCalled()
+    save.mockRestore()
+  })
 })

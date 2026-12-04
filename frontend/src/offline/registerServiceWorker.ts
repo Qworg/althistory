@@ -3,10 +3,8 @@
  *
  * The worker file is a static asset at `public/sw.js` (served from the site
  * root, so its scope is the whole app). Vite copies `public/` into `dist/`
- * verbatim, so no extra Vite plugin is needed to ship it. If the project later
- * wants build-time precache manifests or revision hashing, `vite-plugin-pwa`
- * would be the dependency to add; this implementation deliberately does not add
- * one.
+ * verbatim; the list of build assets it precaches is written by a small plugin
+ * in vite.config.ts (`precache-manifest.json`), not by `vite-plugin-pwa`.
  *
  * Registration is production-only: in `vite dev` the module graph is served
  * unbundled and a cache-first worker would serve stale transformed modules

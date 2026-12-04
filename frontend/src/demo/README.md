@@ -23,8 +23,10 @@ The recording holds four graphs:
 | `deep` | `graph_deep_time` | Since the Great Dying: real history from the end-Permian extinction, 252 million years ago, to the first people. Most of it is beyond a JavaScript `Date` (±275,760 years), so the axis and every date go through `AxisTime` (`docs/specs/deep-time.md`). |
 
 A link can also open on one event: `?start=main#/timeline?event=<id>`. The
-app itself handles `?event=` on the timeline (it selects the event and drops
-the parameter), so this works outside the demo too.
+app itself handles `?event=` on the timeline and the causal graph (it selects
+the event and drops the parameter), so this works outside the demo too. The
+actor view keeps its actor in the address (`#/actor-perspective?actor=<name>`),
+and the selected event is shared by the three views.
 
 Two other things change in the demo build: `App.tsx` uses hash URLs, because
 Pages serves files and cannot answer `/causal-graph` with the app, and

@@ -700,6 +700,18 @@ describe('EventDetailModal: what the form records', () => {
     expect(screen.getByLabelText(/why it caused this/i)).toBeRequired()
   })
 
+  it('tells the event’s evidence from the link’s once a cause is picked (#111)', async () => {
+    withClient(<EventDetailModal event={null} isOpen onClose={vi.fn()} onSave={vi.fn()} />)
+    await userEvent.setup().selectOptions(screen.getByLabelText(/caused by/i), 'e1')
+    const forEvent = screen.getByLabelText('Evidence for the event')
+    const forLink = screen.getByLabelText(/^evidence for the link/i)
+    expect(forEvent).not.toBe(forLink)
+    // Not side by side: the event's comes first, the link's sits under the cause it explains.
+    const cause = screen.getByLabelText(/caused by/i)
+    expect(forEvent.compareDocumentPosition(cause) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(cause.compareDocumentPosition(forLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it.each([['empty', ''], ['whitespace', '   ']])(
     'blocks the save when a cause is picked with %s evidence, with an inline error, and creates nothing',
     async (_name, typed) => {

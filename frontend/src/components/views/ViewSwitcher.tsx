@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react'
 import { useNavigate, useLocation } from 'react-router'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, FilterState, SessionData } from '@/types'
 import { ActorViewIcon, CausalGraphViewIcon, TimelineViewIcon } from '@/components/layout/viewIcons'
 import { viewModeForPath } from '@/hooks/useViewShortcuts'
@@ -79,7 +80,7 @@ export function ViewSwitcher({
     activeFilters,
     sessionData,
     updateSessionData 
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ viewMode: state.viewMode, selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData })))
 
   // The view on screen comes from the URL. The store's `viewMode` is derived
   // from the route once, in `useViewStateManager` (always mounted by

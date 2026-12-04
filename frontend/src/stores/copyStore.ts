@@ -88,7 +88,7 @@ function restoreOperation(value: unknown): CopyOperation | null {
         : {}),
     },
   }
-  for (const key of ['estimated_completion', 'error_message', 'completed_at'] as const) {
+  for (const key of ['estimated_completion', 'error_message', 'completed_at', 'sourceGraphId'] as const) {
     const text = textOr(op[key])
     if (text !== undefined) restored[key] = text
   }

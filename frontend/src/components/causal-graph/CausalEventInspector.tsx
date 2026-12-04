@@ -4,6 +4,7 @@ import { formatEventDate } from '@/utils/historicalTime'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { causesAndEffects, eventConfidence } from '@/components/timeline/eventInspectorUtils'
 import { computeRipple, RIPPLE_DEPTH } from '@/components/timeline/timelineLinks'
+import { ActorLink } from '@/components/views/ActorLink'
 import { formatActorTarget, truncateLabel } from './causalGraphPresentation'
 
 export interface CausalEventInspectorProps {
@@ -149,7 +150,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
         <div>
           <dt className="text-xs font-medium text-ink-muted">Actor → target</dt>
           <dd>
-            {event.actor} → {event.target}
+            <ActorLink name={event.actor} /> → <ActorLink name={event.target} />
           </dd>
         </div>
         <div className="flex gap-6">

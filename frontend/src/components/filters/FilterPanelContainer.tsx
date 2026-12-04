@@ -12,6 +12,7 @@ import {
 import { useEvents, VIEW_EVENT_LIMIT } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { type AxisTime, compareAxisTime, isoOfAxisTime, toAxisTime } from '@althistory/calendar'
 import { dateFieldValue } from '@/utils/dateField'
@@ -36,7 +37,7 @@ export function FilterPanelContainer() {
     activeFilters,
     setFilters,
     setFilterPanelOpen
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ activeFilters: state.activeFilters, setFilters: state.setFilters, setFilterPanelOpen: state.setFilterPanelOpen })))
 
   const { data: events = [] } = useEvents({ limit: VIEW_EVENT_LIMIT })
   const { data: arcs = [] } = useArcs()
@@ -152,7 +153,7 @@ export function ActiveFiltersBar({ className = '' }: { className?: string }) {
     activeFilters,
     updateFilters,
     clearFilters
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ activeFilters: state.activeFilters, updateFilters: state.updateFilters, clearFilters: state.clearFilters })))
 
   const calendar = useWorldCalendar()
   const panelFilters = useMemo(

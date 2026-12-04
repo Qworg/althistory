@@ -17,6 +17,8 @@ Vitest setup.
 | `tests/create-event.spec.ts` | Create an event through the real UI | The modal opens, the typed payload is POSTed, the modal closes, the event list refetches, and the new mark appears on the timeline |
 | `tests/ingestion.spec.ts` | Open the Req 19 ingestion wizard and reach the review table | The wizard opens from the toolbar, `POST /api/ingest/url` is sent, the editable review table renders the extraction, and approving imports the selection (`POST /api/ingest/jobs/:id/approve`) |
 | `tests/offline.spec.ts` | Go offline | The `offline-indicator` appears with `data-online="false"` while the browser is offline and disappears on reconnect |
+| `tests/offline-shell.spec.ts` | Reload offline after one online visit, with the service worker running; and, offline, a chunk the page cannot load | The timeline renders from the worker's cache, and a dialog never opened before (its own chunk) opens. A chunk the page cannot load offline reloads the page by itself from the worker, after which the dialog opens; if that reload lands on the same failure, Try again waits for a connection (it makes no reload offline within a minute of the last), then reloads and the dialog opens |
+| `tests/chunk-retry.spec.ts` | A dialog's chunk fails to load (route abort), then the network comes back | The failure stays in the dialog's message with the toolbar still there, and Try again (a reload) ends with the wizard open |
 | `tests/live-sync.spec.ts` | The live sync badge over a real browser WebSocket (`page.routeWebSocket` speaks the stream protocol) | A refused feed offers Retry and does not retry by itself; Retry reconnects and the badge says "Live sync on". After the open graph's access is revoked, the app reconnects with a graph-list token, watches only `*`, and the badge says "Live sync: not watching this graph" |
 | `tests/visual.spec.ts` | Visual regression (`@visual`) | `toHaveScreenshot` for two views only: the timeline SVG and the ingestion review dialog |
 
@@ -27,7 +29,7 @@ backend and no external network are required. The stub is stateful, so a write
 followed by a refetch observes the write.
 
 - `GET /api/events` (list), `POST /api/events` (create),
-  `GET|PUT|DELETE /api/events/:id`, `GET /api/events/search`
+  `GET|PUT|DELETE /api/events/:id`
 - `GET /api/arcs`, `POST /api/arcs`, `PUT|DELETE /api/arcs/:id`
 - `GET /api/graphs` (the header's graph selector fetches this on every page),
   `GET /api/graphs/active` (the app reconciles its active graph with the
@@ -45,7 +47,9 @@ test instead of silently drifting.
 The app is built with `VITE_API_BASE_URL=/api` by `playwright.config.ts`, so
 the calls are same-origin and the stub needs no CORS/preflight handling. The
 app-shell service worker is blocked (`serviceWorkers: 'block'`) so it cannot
-serve a cached response around the route interception.
+serve a cached response around the route interception, except in
+`offline-shell.spec.ts`, which tests the worker itself (it never intercepts
+`/api`, so the stub still answers).
 
 ## Prerequisites and commands
 

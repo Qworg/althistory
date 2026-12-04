@@ -64,6 +64,7 @@ import {
   type NavMove,
 } from './timelineNavigation'
 import { addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
+import { restartTouch, type TouchPoint } from './touchRestart'
 
 /**
  * A branch's baseline, drawn as a ghosted lane under the active events.
@@ -101,7 +102,11 @@ export interface TimelineProps {
   onArcSelect?: (arc: Arc) => void
   onPressureSelect?: (pressure: PressureWithContext) => void
   onPressureHover?: (pressure: PressureWithContext | null) => void
-  onTimeRangeChange?: (range: TimeRange) => void
+  /**
+   * The stretch of time in view, as zooming and panning change it (and when
+   * the extent does). `atMaxZoom`: the timeline cannot zoom in further.
+   */
+  onTimeRangeChange?: (range: TimeRange, view?: { atMaxZoom: boolean }) => void
   onEventCreate?: (timestamp: Date) => void
   onEventDrag?: (event: Event, newTimestamp: Date) => void
   onArcExpand?: (arc: Arc) => void
@@ -126,6 +131,12 @@ export interface TimelineProps {
    */
   highlightedEventIds?: Set<string>
   selectedEventId?: string | null
+  /**
+   * The arc selected outside the canvas (the inspector, or an arc just
+   * created). When it changes the canvas highlights it and opens every arc
+   * above it, so a sub-arc is not left folded away under a collapsed parent.
+   */
+  selectedArcId?: string | null
   showPressureIndicators?: boolean
   /** When the active graph is a branch: its baseline, ghosted beneath (see TimelineGhost). */
   ghost?: TimelineGhost
@@ -177,13 +188,108 @@ function resizedBounds(arc: Arc, edge: ArcResizeEdge, timestamp: Date): { start:
   return resizedArcBounds(arc.start_time, arc.end_time, edge, timestamp)
 }
 
-/** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 /** Below this canvas width the timeline opens zoomed in rather than fitted. */
 const NARROW_CANVAS_PX = 600
 /** The spacing per event that zoom aims for on a narrow canvas: a touch target. */
 const TOUCH_SPACING_PX = 44
 
+/** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 3
+
+/** How far the timeline zooms out and in, from the whole extent (1). */
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 20
+
+/** Two ranges within a thousandth of the first's span of each other, at both ends. */
+function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
+  const slack = Math.abs(msApart(a.start, a.end)) / 1000
+  return Math.abs(msApart(a.start, b.start)) <= slack && Math.abs(msApart(a.end, b.end)) <= slack
+}
+
+/**
+ * The view to keep when the extent changes under a zoomed or panned
+ * timeline: the same stretch of time, now `k` times the new extent, at the
+ * transform (`k`, `x`) that shows it. Where the zoom's limits do not allow
+ * that transform (too far in, or past the new extent's edge), the nearest
+ * they allow. Null when the view was the whole extent (it follows the new
+ * one) or the stretch no longer meets the extent.
+ */
+function keptView(
+  visible: TimeRange,
+  previous: TimeRange,
+  next: TimeRange,
+  innerWidth: number,
+  width: number
+): { range: TimeRange; k: number; x: number } | null {
+  if (nearlySameRange(previous, visible)) return null
+  if (compareInstants(visible.end, next.start) <= 0 || compareInstants(next.end, visible.start) <= 0) return null
+  const nextSpan = msApart(next.start, next.end)
+  let span = msApart(visible.start, visible.end)
+  if (!(nextSpan > 0) || !(span > 0) || !(innerWidth > 0)) return null
+  let range = visible
+  let k = nextSpan / span
+  if (k > MAX_ZOOM || k < MIN_ZOOM) {
+    // Past what the zoom allows on the new extent: the nearest it allows, about the same centre.
+    k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k))
+    const centre = addInstantMs(visible.start, span / 2)
+    span = nextSpan / k
+    const start = addInstantMs(centre, -span / 2)
+    range = { start, end: addInstantMs(start, span) }
+  }
+  const wanted = -k * (msApart(next.start, range.start) / nextSpan) * innerWidth
+  // Inside the new extent (zoomed in, the plot's width of it), and where d3 allows.
+  const x = allowedX(k > 1 ? Math.min(0, Math.max(innerWidth * (1 - k), wanted)) : wanted, k, width)
+  if (x !== wanted) {
+    // Moved: the stretch that transform shows.
+    const start = addInstantMs(next.start, (-x / k / innerWidth) * nextSpan)
+    range = { start, end: addInstantMs(start, span) }
+  }
+  return { range, k, x }
+}
+
+/**
+ * The nearest x to `x` that d3's zoom allows at `k` (its translate and
+ * viewport extents are both the SVG's `width`): zoomed in, the viewport stays
+ * inside the extent; zoomed out, d3 centres the extent. A transform it does
+ * not allow is moved on the next gesture, which the user sees as a jump.
+ */
+function allowedX(x: number, k: number, width: number): number {
+  if (k <= 1) return (width * (1 - k)) / 2
+  return Math.min(0, Math.max(width * (1 - k), x))
+}
+
+/**
+ * A finger on a mark picks it up once it has been held this long
+ * without moving; moving sooner pans the timeline, and a second finger
+ * pinches. Shorter than a browser's own long press (about 500 ms), so the
+ * hold arms before the browser would open its context menu.
+ */
+const TOUCH_HOLD_MS = 350
+/** Finger travel (px) that turns a hold into a pan (d3-zoom's own tap distance). */
+const TOUCH_SLOP_PX = 10
+/** How long after lifting a held finger its stray click is swallowed. */
+const TOUCH_CLICK_ECHO_MS = 500
+
+/**
+ * Swallow the click a browser may still send where a held finger lifted
+ * without moving: it would select the mark under it, or close the menu the
+ * hold just opened. A click anywhere else, or after TOUCH_CLICK_ECHO_MS, is
+ * the user's own and goes through.
+ */
+function swallowClickAt(clientX: number, clientY: number) {
+  const swallow = (event: MouseEvent) => {
+    if (Math.hypot(event.clientX - clientX, event.clientY - clientY) > TOUCH_SLOP_PX) return
+    event.preventDefault()
+    event.stopPropagation()
+    done()
+  }
+  const timer = setTimeout(done, TOUCH_CLICK_ECHO_MS)
+  function done() {
+    clearTimeout(timer)
+    window.removeEventListener('click', swallow, true)
+  }
+  window.addEventListener('click', swallow, true)
+}
 
 /** Inline-style highlight applied to the mark being dragged (see beginDrag). */
 const DRAG_HIGHLIGHT_FILTER = 'drop-shadow(0 0 4px rgba(37, 99, 235, 0.95))'
@@ -257,6 +363,7 @@ const Timeline = memo(function Timeline({
   onEventDrag,
   onArcExpand,
   onArcCollapse,
+  onArcCreate,
   onArcResize,
   getEventDragViolation,
   getArcResizeViolation,
@@ -265,6 +372,7 @@ const Timeline = memo(function Timeline({
   onArcContextMenu,
   highlightedEventIds,
   selectedEventId = null,
+  selectedArcId,
   showPressureIndicators = true,
   ghost,
   branchMarks,
@@ -292,6 +400,8 @@ const Timeline = memo(function Timeline({
   const [hovered, setHovered] = useState<HoveredElement | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null)
+  // A span being dragged out with Shift on empty plot space: a new arc's dates.
+  const [rangePreview, setRangePreview] = useState<{ x1: number; x2: number; start: Date; end: Date } | null>(null)
 
   // Arc hierarchy and levels.
   //
@@ -391,19 +501,80 @@ const Timeline = memo(function Timeline({
   // steps are divided by it, so they are the same distance on screen at any zoom.
   const zoomScaleRef = useRef(1)
 
-  // Reset visible range when original extent changes (it is keyed on the
-  // extent's values, so a refetch or an edit inside it does not). d3 keeps its
-  // own transform on the SVG; reset that too, silently (a fresh behaviour has
-  // no listeners; its fixed extent spares d3 measuring the SVG), or the next
-  // wheel tick would jump back to the old zoom.
+  // When the extent changes (it is keyed on the extent's values, so a refetch
+  // or an edit inside it does not change it): a view that showed the whole
+  // extent shows the new whole; a zoomed or panned view keeps the stretch of
+  // time it showed, so data arriving (a create, a page of a larger graph) never
+  // throws away the user's zoom. d3 keeps its own transform on the SVG; it is
+  // set to match, silently (a fresh behaviour has no listeners; its fixed
+  // extent spares d3 measuring the SVG), or the next wheel tick would jump.
+  const previousExtentRef = useRef<TimeRange | null>(null)
+  const visibleTimeRangeRef = useRef<TimeRange | null>(null)
+  visibleTimeRangeRef.current = visibleTimeRange
+  /** The view was kept across the latest extent change (the narrow-canvas zoom then stays out). */
+  const viewKeptRef = useRef(false)
+  /** The range shown once the extent changed, to report upwards. */
+  const shownRangeRef = useRef<TimeRange | null>(null)
+  /** The user has zoomed or panned since the view last showed the whole extent. */
+  const userZoomedRef = useRef(false)
+  /** The narrow canvas's opening zoom is being applied (it is not the user's). */
+  const openingZoomRef = useRef(false)
+  /** The plot width d3's transform is in pixels of (see the resize effect). */
+  const transformWidthRef = useRef<number | null>(null)
   useEffect(() => {
+    const previous = previousExtentRef.current
+    previousExtentRef.current = originalExtent
+    // The transform set here is in pixels of this width, kept or not: a
+    // resize in the same commit is not the next effect's to scale again.
+    transformWidthRef.current = innerWidth
+    const visible = visibleTimeRangeRef.current
+    const kept = previous && visible ? keptView(visible, previous, originalExtent, innerWidth, width) : null
+    viewKeptRef.current = kept !== null
+    const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
+    if (kept) {
+      shownRangeRef.current = kept.range
+      setVisibleTimeRange(kept.range)
+      zoomScaleRef.current = kept.k
+      if (svgRef.current) {
+        d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity.translate(kept.x, 0).scale(kept.k))
+      }
+      return
+    }
+    shownRangeRef.current = originalExtent
+    userZoomedRef.current = false
     setVisibleTimeRange(originalExtent)
     zoomScaleRef.current = 1
     if (svgRef.current) {
-      const reset = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
-      d3.select(svgRef.current).call(reset.transform, d3.zoomIdentity)
+      d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity)
     }
+    // innerWidth is read, not watched: a resize alone is the next effect's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalExtent])
+
+  // A resize keeps the stretch in view, and d3 must agree: its transform is
+  // in pixels of the old width, so its x is scaled to the new one (its k, a
+  // ratio of spans, holds), or the first gesture after the resize would jump.
+  // Where the zoom's limits move it, the stretch shown follows.
+  useEffect(() => {
+    const before = transformWidthRef.current
+    transformWidthRef.current = innerWidth
+    const svgEl = svgRef.current
+    if (before === null || before === innerWidth || !(before > 0) || !(innerWidth > 0) || !svgEl) return
+    const current = d3.zoomTransform(svgEl) as d3.ZoomTransform | undefined
+    if (!current || (current.x === 0 && current.k === 1)) return
+    const scaled = (current.x * innerWidth) / before
+    const x = allowedX(scaled, current.k, width)
+    const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
+    const next = d3.zoomIdentity.translate(x, current.y).scale(current.k)
+    d3.select(svgEl).call(silent.transform, next)
+    if (x !== scaled) {
+      const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
+      const [start, end] = rescaleInstantX(next, base).domain()
+      if (start && end) setVisibleTimeRange({ start, end })
+    }
+    // Only a change of width moves it; the extent's own changes are the effect above's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [innerWidth])
 
   // Respond to external fit-to-view trigger (from toolbar button)
   const prevTriggerRef = useRef(fitToViewTrigger)
@@ -475,9 +646,11 @@ const Timeline = memo(function Timeline({
   const startDomain = xDomain[0]
   const endDomain = xDomain[1]
 
-  // Expose time range upwards - callback NOT in dependencies to prevent infinite loops
+  // Expose time range upwards - callback NOT in dependencies to prevent infinite loops.
+  // When the extent changes this is the range shown (kept, or the new whole).
   useEffect(() => {
-    onTimeRangeChangeRef.current?.({ start: startDomain, end: endDomain })
+    const shown = shownRangeRef.current ?? { start: startDomain, end: endDomain }
+    onTimeRangeChangeRef.current?.(shown, { atMaxZoom: zoomScaleRef.current >= MAX_ZOOM * 0.999 })
   }, [startDomain, endDomain])
 
   // Refs keep pointer handlers stable across renders so the memoized mark
@@ -495,6 +668,8 @@ const Timeline = memo(function Timeline({
   onEventDragRef.current = onEventDrag
   const onArcResizeRef = useRef(onArcResize)
   onArcResizeRef.current = onArcResize
+  const onArcCreateRef = useRef(onArcCreate)
+  onArcCreateRef.current = onArcCreate
   const getEventDragViolationRef = useRef(getEventDragViolation)
   getEventDragViolationRef.current = getEventDragViolation
   const getArcResizeViolationRef = useRef(getArcResizeViolation)
@@ -859,6 +1034,31 @@ const Timeline = memo(function Timeline({
     }
   }, [])
 
+  // An arc selected from outside: highlight it, and open the arcs above it,
+  // once (when it is first among the arcs drawn), so collapsing its parent
+  // afterwards is the user's to do.
+  const revealedArcIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (selectedArcId === undefined) return
+    if (selectedArcId === null) {
+      revealedArcIdRef.current = null
+      setSelectedArcIds(prev => (prev.size === 0 ? prev : new Set()))
+      return
+    }
+    if (revealedArcIdRef.current === selectedArcId) return
+    const byId = new Map(arcs.map(a => [a.id, a]))
+    if (!byId.has(selectedArcId)) return
+    revealedArcIdRef.current = selectedArcId
+    const above: string[] = []
+    let parentId = byId.get(selectedArcId)?.parent_arc_id ?? null
+    while (parentId && byId.has(parentId) && !above.includes(parentId)) {
+      above.push(parentId)
+      parentId = byId.get(parentId)?.parent_arc_id ?? null
+    }
+    setExpandedArcIds(prev => (above.every(id => prev.has(id)) ? prev : new Set([...prev, ...above])))
+    setSelectedArcIds(prev => (prev.size === 1 && prev.has(selectedArcId) ? prev : new Set([selectedArcId])))
+  }, [selectedArcId, arcs])
+
   // Arc selection also feeds the selectedElements set consumed by
   // processArcsWithUIState (the arc highlight), not just the outward callback.
   const handleArcClickWithSelection = useCallback((arc: ArcWithUIState) => {
@@ -924,7 +1124,21 @@ const Timeline = memo(function Timeline({
   // element the gesture started on; its mark gets the transient drag highlight.
   // While dragging, a ghost preview shows where the mark would land (updated at
   // most once per animation frame), and Escape abandons the gesture unsaved.
-  const beginDrag = useCallback((drag: TimelineDrag, startClientX: number, source: Element | null) => {
+  //
+  // `touch` is a finger that a hold has already picked the mark up with
+  // (see beginTouchHold): the gesture follows that pointer's events instead of
+  // the mouse's, keeps d3 from panning under it, ends without saving if a
+  // second finger comes down, and, lifted without moving, opens the mark's
+  // actions as a right-click does.
+  const beginDrag = useCallback((
+    drag: TimelineDrag,
+    startClientX: number,
+    source: Element | null,
+    touch?: { pointerId: number; clientY: number }
+  ) => {
+    // One gesture at a time: a pen sends both a pointerdown and a mousedown,
+    // and only one of them may move the mark.
+    dragCleanupRef.current?.()
     let moved = false
     let lastClientX = startClientX
     let frame: number | null = null
@@ -966,6 +1180,32 @@ const Timeline = memo(function Timeline({
       setDragPreview(computePreview(lastClientX))
     }
 
+    const track = (clientX: number) => {
+      if (!moved && Math.abs(clientX - startClientX) < DRAG_THRESHOLD_PX) return
+      moved = true
+      lastClientX = clientX
+      if (typeof window.requestAnimationFrame !== 'function') {
+        flushPreview()
+      } else if (frame === null) {
+        frame = window.requestAnimationFrame(flushPreview)
+      }
+    }
+
+    const commit = (clientX: number) => {
+      if (drag.type === 'event') {
+        const timestamp = draggedTime(drag.event, startClientX, clientX)
+        if (!timestamp) return
+        // Move away and back lands on the original timestamp; that write would
+        // change nothing, so it is skipped rather than sent to the API.
+        if (compareInstants(timestamp, toInstant(drag.event.timestamp)) === 0) return
+        onEventDragRef.current?.(drag.event, timestamp)
+        return
+      }
+      const timestamp = clientXToDate(clientX)
+      if (!timestamp) return
+      onArcResizeRef.current?.(drag.arc, resizedBounds(drag.arc, drag.edge, timestamp))
+    }
+
     const handleMouseMove = (native: MouseEvent) => {
       // The button is no longer held: its mouseup was lost (released outside
       // the window, or over another app after Alt+Tab). Cancel, or the next
@@ -974,32 +1214,64 @@ const Timeline = memo(function Timeline({
         cleanup()
         return
       }
-      if (!moved && Math.abs(native.clientX - startClientX) < DRAG_THRESHOLD_PX) return
-      moved = true
-      lastClientX = native.clientX
-      if (typeof window.requestAnimationFrame !== 'function') {
-        flushPreview()
-      } else if (frame === null) {
-        frame = window.requestAnimationFrame(flushPreview)
-      }
+      track(native.clientX)
     }
 
     const handleMouseUp = (native: MouseEvent) => {
       const wasMoved = moved
       cleanup()
-      if (!wasMoved) return
-      if (drag.type === 'event') {
-        const timestamp = draggedTime(drag.event, startClientX, native.clientX)
-        if (!timestamp) return
-        // Move away and back lands on the original timestamp; that write would
-        // change nothing, so it is skipped rather than sent to the API.
-        if (compareInstants(timestamp, toInstant(drag.event.timestamp)) === 0) return
-        onEventDragRef.current?.(drag.event, timestamp)
+      if (wasMoved) commit(native.clientX)
+    }
+
+    const handlePointerMove = (native: PointerEvent) => {
+      if (native.pointerId === touch?.pointerId) track(native.clientX)
+    }
+
+    const handlePointerUp = (native: PointerEvent) => {
+      if (native.pointerId !== touch?.pointerId) return
+      const wasMoved = moved
+      fingerDown = false
+      cleanup()
+      if (wasMoved) {
+        commit(native.clientX)
         return
       }
-      const timestamp = clientXToDate(native.clientX)
-      if (!timestamp) return
-      onArcResizeRef.current?.(drag.arc, resizedBounds(drag.arc, drag.edge, timestamp))
+      // Held and lifted where it was: the mark's actions, as a right-click
+      // (or a long press anywhere else) would open them.
+      swallowClickAt(native.clientX, native.clientY)
+      source?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: startClientX, clientY: touch.clientY })
+      )
+    }
+
+    // The browser took the pointer over (a system gesture), or a second
+    // finger came down to pinch: either way this is no longer a drag.
+    const handlePointerCancel = (native: PointerEvent) => {
+      if (native.pointerId !== touch?.pointerId) return
+      // The browser has the finger now, and tells d3 so (touchcancel).
+      fingerDown = false
+      cleanup()
+    }
+    const handleOtherPointerDown = (native: PointerEvent) => {
+      if (native.pointerId !== touch?.pointerId) cleanup()
+    }
+
+    // d3-zoom took the touch when it began (so that a pan or pinch can start
+    // on a mark). While the mark is held its moves are the drag's, not a pan:
+    // stop them on the way down, before they reach the canvas. The browser's
+    // own long-press menu is held back too. Where the finger is now is kept,
+    // to hand it back to d3 if the hold lets go with the finger still down.
+    let fingerDown = true
+    let heldTouch: TouchPoint | null = null
+    const blockTouchMove = (native: TouchEvent) => {
+      if (native.cancelable) native.preventDefault()
+      native.stopPropagation()
+      const finger = native.touches?.[0]
+      if (finger) heldTouch = { identifier: finger.identifier, clientX: finger.clientX, clientY: finger.clientY }
+    }
+    const blockContextMenu = (native: MouseEvent) => {
+      native.preventDefault()
+      native.stopPropagation()
     }
 
     // Capture phase, so the toolbar's document-level Escape (clear selection)
@@ -1015,8 +1287,17 @@ const Timeline = memo(function Timeline({
     const handleBlur = () => cleanup()
 
     cleanup = () => {
-      window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
+      if (touch) {
+        window.removeEventListener('pointermove', handlePointerMove)
+        window.removeEventListener('pointerup', handlePointerUp)
+        window.removeEventListener('pointercancel', handlePointerCancel)
+        window.removeEventListener('pointerdown', handleOtherPointerDown, true)
+        window.removeEventListener('touchmove', blockTouchMove, true)
+        window.removeEventListener('contextmenu', blockContextMenu, true)
+      } else {
+        window.removeEventListener('mousemove', handleMouseMove)
+        window.removeEventListener('mouseup', handleMouseUp)
+      }
       window.removeEventListener('keydown', handleKeyDown, true)
       window.removeEventListener('blur', handleBlur)
       if (frame !== null && typeof window.cancelAnimationFrame === 'function') {
@@ -1026,14 +1307,155 @@ const Timeline = memo(function Timeline({
       dragCleanupRef.current = null
       setDragPreview(null)
       restoreMark()
+      // Let go with the finger still down (a second finger, Escape): d3 takes
+      // it from where it is now, not from where the hold began.
+      if (touch && fingerDown && heldTouch && svgRef.current) restartTouch(svgRef.current, heldTouch)
     }
 
+    if (touch) {
+      window.addEventListener('pointermove', handlePointerMove)
+      window.addEventListener('pointerup', handlePointerUp)
+      window.addEventListener('pointercancel', handlePointerCancel)
+      window.addEventListener('pointerdown', handleOtherPointerDown, true)
+      window.addEventListener('touchmove', blockTouchMove, { capture: true, passive: false })
+      window.addEventListener('contextmenu', blockContextMenu, true)
+    } else {
+      window.addEventListener('mousemove', handleMouseMove)
+      window.addEventListener('mouseup', handleMouseUp)
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    window.addEventListener('blur', handleBlur)
+    dragCleanupRef.current = cleanup
+  }, [clientXToDate, draggedTime])
+
+  // A finger on a mark: held still for TOUCH_HOLD_MS it picks the mark up
+  // (beginDrag in touch mode); moved sooner, lifted sooner or joined by a
+  // second finger, it lets go, and d3-zoom (which the zoom filter let take the
+  // touch) pans or pinches as from anywhere else on the canvas. A mouse or a
+  // pen never comes this way: it drags on mousedown, as before.
+  const beginTouchHold = useCallback((drag: TimelineDrag, native: React.PointerEvent) => {
+    // A finger only: a pen, like a mouse, drags at once (its mousedown).
+    if (native.pointerType !== 'touch' || native.isPrimary === false) return
+    const { pointerId, clientX: startX, clientY: startY } = native
+    const source = native.currentTarget
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const handleMove = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > TOUCH_SLOP_PX) release()
+    }
+    const handleEnd = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) release()
+    }
+    const handleOtherDown = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) release()
+    }
+    // A browser whose long press came first: take it as the hold.
+    const handleContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      arm()
+    }
+    function release() {
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', handleEnd)
+      window.removeEventListener('pointercancel', handleEnd)
+      window.removeEventListener('pointerdown', handleOtherDown, true)
+      window.removeEventListener('contextmenu', handleContextMenu, true)
+      if (dragCleanupRef.current === release) dragCleanupRef.current = null
+    }
+    function arm() {
+      release()
+      beginDrag(drag, startX, source, { pointerId, clientY: startY })
+    }
+
+    dragCleanupRef.current?.()
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', handleEnd)
+    window.addEventListener('pointercancel', handleEnd)
+    window.addEventListener('pointerdown', handleOtherDown, true)
+    window.addEventListener('contextmenu', handleContextMenu, true)
+    timer = setTimeout(arm, TOUCH_HOLD_MS)
+    dragCleanupRef.current = release
+  }, [beginDrag])
+
+  // Shift+drag across empty plot space draws the span of a new arc; on
+  // release the parent opens the arc form with both dates filled in. Escape,
+  // a lost button or leaving the window abandons it, as a drag does.
+  const beginRangeSelect = useCallback((startClientX: number) => {
+    dragCleanupRef.current?.()
+    const startDate = clientXToDate(startClientX)
+    if (!startDate) return
+    let moved = false
+    let lastClientX = startClientX
+    let frame: number | null = null
+    let cleanup = () => {}
+
+    const spanTo = (clientX: number) => {
+      const scale = xScaleRef.current
+      const other = clientXToDate(clientX)
+      if (!other) return null
+      const [start, end] = compareInstants(other, startDate) < 0 ? [other, startDate] : [startDate, other]
+      return { x1: scale(start), x2: scale(end), start, end }
+    }
+    const flush = () => {
+      frame = null
+      setRangePreview(spanTo(lastClientX))
+    }
+    const handleMouseMove = (native: MouseEvent) => {
+      if ((native.buttons & 1) === 0) {
+        cleanup()
+        return
+      }
+      if (!moved && Math.abs(native.clientX - startClientX) < DRAG_THRESHOLD_PX) return
+      moved = true
+      lastClientX = native.clientX
+      if (typeof window.requestAnimationFrame !== 'function') flush()
+      else if (frame === null) frame = window.requestAnimationFrame(flush)
+    }
+    const handleMouseUp = (native: MouseEvent) => {
+      const wasMoved = moved
+      cleanup()
+      if (!wasMoved) return
+      const span = spanTo(native.clientX)
+      if (span && compareInstants(span.start, span.end) < 0) onArcCreateRef.current?.({ start: span.start, end: span.end })
+    }
+    const handleKeyDown = (native: KeyboardEvent) => {
+      if (native.key !== 'Escape') return
+      native.preventDefault()
+      native.stopPropagation()
+      cleanup()
+    }
+    const handleBlur = () => cleanup()
+    cleanup = () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+      window.removeEventListener('keydown', handleKeyDown, true)
+      window.removeEventListener('blur', handleBlur)
+      if (frame !== null && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
+      frame = null
+      dragCleanupRef.current = null
+      setRangePreview(null)
+    }
     window.addEventListener('mousemove', handleMouseMove)
     window.addEventListener('mouseup', handleMouseUp)
     window.addEventListener('keydown', handleKeyDown, true)
     window.addEventListener('blur', handleBlur)
     dragCleanupRef.current = cleanup
-  }, [clientXToDate, draggedTime])
+  }, [clientXToDate])
+
+  const handleSvgMouseDown = useCallback((native: React.MouseEvent<SVGSVGElement>) => {
+    if (!native.shiftKey || native.button !== 0 || !onArcCreateRef.current) return
+    const target = native.target
+    if (target instanceof Element && target.closest('[data-timeline-mark]')) return
+    // Only on the plot: not in the margins or on the axis below it.
+    const innerX = clientXToInnerX(native.clientX)
+    if (innerX === null || innerX < 0 || innerX > innerWidthRef.current) return
+    native.preventDefault()
+    beginRangeSelect(native.clientX)
+  }, [beginRangeSelect, clientXToInnerX])
 
   const handleEventDragStart = useCallback((event: Event, native: React.MouseEvent) => {
     if (native.button !== 0) return
@@ -1044,6 +1466,14 @@ const Timeline = memo(function Timeline({
     if (native.button !== 0) return
     beginDrag({ type: 'arc-resize', arc, edge, y: yScale(arc.renderLevel) }, native.clientX, native.currentTarget)
   }, [beginDrag, yScale])
+
+  const handleEventTouchStart = useCallback((event: Event, native: React.PointerEvent) => {
+    beginTouchHold({ type: 'event', event }, native)
+  }, [beginTouchHold])
+
+  const handleArcResizeTouchStart = useCallback((arc: ArcWithUIState, edge: ArcResizeEdge, native: React.PointerEvent) => {
+    beginTouchHold({ type: 'arc-resize', arc, edge, y: yScale(arc.renderLevel) }, native)
+  }, [beginTouchHold, yScale])
 
   // Clear any in-flight window listeners if Timeline unmounts mid-gesture.
   useEffect(() => () => {
@@ -1111,12 +1541,18 @@ const Timeline = memo(function Timeline({
       .range([0, innerWidth])
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.5, 20])
+      .scaleExtent([MIN_ZOOM, MAX_ZOOM])
       .translateExtent([[0, 0], [width, svgHeight]])
       .extent([[0, 0], [width, svgHeight]])
       .on('zoom', (event) => {
         const { transform } = event
         zoomScaleRef.current = transform.k
+        // Every zoom but the narrow canvas's own opening one is the user's,
+        // unless it lands exactly on the whole extent again, as an extent
+        // change does: Fit to View, '0', or keyboard '+'/'-' steps that land
+        // back on 1x. The wheel does not stop at 1x (it overshoots, to 0.5x
+        // at the most), and a view zoomed out past the whole is the user's own.
+        userZoomedRef.current = !openingZoomRef.current && !(transform.k === 1 && transform.x === 0)
 
         // Calculate new domain from the ORIGINAL scale
         const newTimeScale = rescaleInstantX(transform, baseTimeScale)
@@ -1127,22 +1563,28 @@ const Timeline = memo(function Timeline({
           end: newDomain[1]
         })
 
-        onTimeRangeChangeRef.current?.({
-          start: newDomain[0],
-          end: newDomain[1]
-        })
+        onTimeRangeChangeRef.current?.(
+          { start: newDomain[0], end: newDomain[1] },
+          { atMaxZoom: transform.k >= MAX_ZOOM * 0.999 }
+        )
       })
 
-    // Keep zoom/pan from starting on a timeline mark: otherwise d3 calls
+    // Keep a mouse pan from starting on a timeline mark: otherwise d3 calls
     // stopImmediatePropagation on mousedown and React never sees the gesture.
-    // Wheel-zoom over a mark is still allowed. `.filter` is public d3 API and
-    // every d3 test double registers it, so this is a direct call: an optional
-    // call would silently run a different interaction model in a suite whose
-    // mock omitted it.
+    // Wheel-zoom over a mark is still allowed, and so is a touch: a finger
+    // that lands on a mark pans or pinches like one anywhere else, unless it
+    // is held still long enough to pick the mark up (beginTouchHold), which
+    // React hears through the pointerdown that comes before the touchstart.
+    // `.filter` is public d3 API and every d3 test double registers it, so
+    // this is a direct call: an optional call would silently run a different
+    // interaction model in a suite whose mock omitted it.
     zoom.filter((event: MouseEvent) => {
       const onMark =
         event.target instanceof Element && event.target.closest('[data-timeline-mark]') !== null
-      if (onMark && event.type !== 'wheel') return false
+      if (onMark && event.type !== 'wheel' && event.type !== 'touchstart') return false
+      // Shift+drag on the plot draws a new arc's span (see beginRangeSelect),
+      // when the parent takes one; it does not pan.
+      if (event.type === 'mousedown' && event.shiftKey && onArcCreateRef.current) return false
       return (!event.ctrlKey || event.type === 'wheel') && !event.button
     })
 
@@ -1160,8 +1602,10 @@ const Timeline = memo(function Timeline({
     const extentKey = `${toAxisTime(originalExtent.start)}-${toAxisTime(originalExtent.end)}-${divergenceTime ?? ''}`
     if (innerWidth < NARROW_CANVAS_PX && narrowZoomAppliedRef.current !== extentKey) {
       narrowZoomAppliedRef.current = extentKey
-      const k = Math.min(20, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
-      if (k > 1.2) {
+      const k = Math.min(MAX_ZOOM, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
+      // Not over a view the user zoomed or panned to: one the extent change
+      // kept, or one zoomed on a wide canvas that a resize has made narrow.
+      if (k > 1.2 && !viewKeptRef.current && !userZoomedRef.current) {
         let tx = 0
         const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
         if (divergenceAt) {
@@ -1169,7 +1613,12 @@ const Timeline = memo(function Timeline({
           const wanted = -base(divergenceAt) * k + innerWidth / 3
           tx = Math.min(0, Math.max(innerWidth - innerWidth * k, wanted))
         }
-        svg.call(zoom.transform, d3.zoomIdentity.translate(tx, 0).scale(k))
+        openingZoomRef.current = true
+        try {
+          svg.call(zoom.transform, d3.zoomIdentity.translate(tx, 0).scale(k))
+        } finally {
+          openingZoomRef.current = false
+        }
       }
     }
 
@@ -1527,10 +1976,13 @@ const Timeline = memo(function Timeline({
         onFocus={handleFocusCapture}
         onBlur={handleBlur}
         onDoubleClick={handleSvgDoubleClickGuarded}
+        onMouseDown={handleSvgMouseDown}
         // Chrome colours are theme tokens so the canvas follows html.dark. No
         // inline outline: the global :focus-visible ring (index.css) marks
-        // keyboard focus on the canvas itself.
-        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)' }}
+        // keyboard focus on the canvas itself. Every touch gesture on the
+        // canvas is the timeline's (d3 pans and pinches, a hold drags), so the
+        // browser keeps its own panning, callout and text selection out.
+        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)', touchAction: 'none', WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
       >
         {/* Clip path to constrain content to inner area */}
         <defs>
@@ -1790,6 +2242,7 @@ const Timeline = memo(function Timeline({
                   onContextMenu={handleArcContextMenu}
                   onToggleExpand={handleArcToggle}
                   onResizeStart={handleArcResizeStart}
+                  onResizeTouchStart={handleArcResizeTouchStart}
                   isFresh={fresh.arc[arc.id] !== undefined}
                   isTabStop={tabStopKey === arcMarkKey(arc.id)}
                   onHoverEnter={handleArcHoverEnter}
@@ -1911,6 +2364,7 @@ const Timeline = memo(function Timeline({
                   onClick={handleEventClick}
                   onContextMenu={handleEventContextMenu}
                   onDragStart={handleEventDragStart}
+                  onTouchDragStart={handleEventTouchStart}
                   onHoverEnter={handleEventHoverEnter}
                   onHoverLeave={handleHoverLeave}
                 />
@@ -1960,6 +2414,22 @@ const Timeline = memo(function Timeline({
                 onPressureHover={onPressureHover}
                 showTooltips={true}
               />
+            )}
+
+            {/* A new arc's span, while Shift+drag draws it */}
+            {rangePreview && (
+              <g className="timeline-range-preview" data-testid="timeline-range-preview" pointerEvents="none">
+                <rect
+                  x={rangePreview.x1}
+                  y={0}
+                  width={Math.max(0, rangePreview.x2 - rangePreview.x1)}
+                  height={axisY}
+                  style={{ fill: 'var(--accent-selected)', stroke: 'var(--accent-selected)' }}
+                  fillOpacity={0.12}
+                  strokeWidth={1}
+                  strokeDasharray="4 3"
+                />
+              </g>
             )}
 
             {/* Drag preview ghost: where the mark would land on release */}
@@ -2060,6 +2530,22 @@ const Timeline = memo(function Timeline({
         </g>
       </svg>
 
+      {rangePreview && (
+        <div
+          data-testid="timeline-range-readout"
+          className="pointer-events-none absolute z-20 w-max max-w-md -translate-x-1/2 rounded-md border border-line bg-card px-2 py-1 text-xs text-ink shadow-sm"
+          style={{
+            left: Math.min(Math.max(margin.left + (rangePreview.x1 + rangePreview.x2) / 2, 80), width - 80),
+            top: margin.top,
+          }}
+        >
+          <div className="font-mono-code whitespace-nowrap">
+            New arc: {formatHistoricalTimestamp(rangePreview.start)} – {formatHistoricalEnd(rangePreview.end)}
+          </div>
+          <div className="mt-0.5 text-ink-muted">Release to name it · Esc to cancel</div>
+        </div>
+      )}
+
       {/* Hover/focus tooltip (Tier 1: React owns the DOM per ADR-001). An
           inverse surface in a fixed colour: the gray scale is inverted under
           html.dark, so bg-gray-900 would turn light there. */}
@@ -2099,7 +2585,7 @@ const Timeline = memo(function Timeline({
         )
       })()}
 
-      {hovered && !dragPreview && (
+      {hovered && !dragPreview && !rangePreview && (
         <div
           role="tooltip"
           // The same readout as the causal graph's: a card on the theme's

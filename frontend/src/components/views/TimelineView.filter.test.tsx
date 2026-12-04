@@ -119,7 +119,7 @@ const renderView = () => {
 describe('TimelineView filtering', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useGlobalStore.setState({ activeFilters: { ...defaultFilters } })
+    useGlobalStore.setState({ activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue(eventsResult({ data: events, isLoading: false, error: null }))
     vi.mocked(useArcs).mockReturnValue(arcsResult({ data: arcs, isLoading: false, error: null }))
   })

@@ -206,7 +206,7 @@ function useGraphData(
     Promise.all([
       apiClient.events.getAll(undefined, { graphId }),
       apiClient.arcs.getAll(undefined, { graphId }),
-      apiClient.causal.getRelationships(undefined, { graphId }),
+      apiClient.causal.getRelationships({ graphId }),
     ])
       .then(([events, arcs, relationships]) => {
         if (!cancelled) {

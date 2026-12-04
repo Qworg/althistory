@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
+import { useSearchParams } from 'react-router'
 import { ActorTimeline } from '@/components/timeline/ActorTimeline'
 import { ActorSelector } from '@/components/actor/ActorSelector'
 import { ActorStats } from '@/components/actor/ActorStats'
@@ -9,6 +10,7 @@ import { EmptyGraphState } from './EmptyGraphState'
 import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { historicalYear, formatEventDate } from '@/utils/historicalTime'
@@ -52,7 +54,16 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     void arcsQuery.refetch()
   }
   const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
-  const { activeFilters, sessionData, updateSessionData } = useGlobalStore()
+  const { activeFilters, sessionData, updateSessionData, selectedEvents, setSelectedEvents, setSelectedArcs } = useGlobalStore(
+    useShallow((state) => ({
+      activeFilters: state.activeFilters,
+      sessionData: state.sessionData,
+      updateSessionData: state.updateSessionData,
+      selectedEvents: state.selectedEvents,
+      setSelectedEvents: state.setSelectedEvents,
+      setSelectedArcs: state.setSelectedArcs,
+    }))
+  )
 
   // Apply the global filters client-side (see filterUtils for why). The actor
   // list is derived from the unfiltered events so filters do not remove the
@@ -66,9 +77,26 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     [fetchedArcs, activeFilters]
   )
   
-  const [selectedActor, setSelectedActor] = useState<string>('')
+  // The actor is in the address (`?actor=<name>`), so the view can be linked
+  // to (the inspectors' actor and target names do), shared and reloaded.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectedActor = searchParams.get('actor') ?? ''
+  const setSelectedActor = useCallback((actor: string) => {
+    setSearchParams((params) => {
+      if (actor) params.set('actor', actor)
+      else params.delete('actor')
+      return params
+    })
+  }, [setSearchParams])
   const [localLayoutMode, setLocalLayoutMode] = useState<'chronological' | 'thematic'>('chronological')
-  const [selectedEvent, setSelectedEvent] = useState<Event | null>(null)
+  // The selected event is the app's (the store's selectedEvents), shared with
+  // the timeline and the causal graph: an event selected there and opened
+  // here through its actor is still selected.
+  const selectedEventId = selectedEvents[0] ?? null
+  const setSelectedEvent = useCallback((event: Event | null) => {
+    setSelectedEvents(event ? [event.id] : [])
+    if (event) setSelectedArcs([])
+  }, [setSelectedEvents, setSelectedArcs])
   const timelineContainerRef = useRef<HTMLDivElement>(null)
   const [timelineWidth, setTimelineWidth] = useState<number>(800)
 
@@ -177,6 +205,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     })
   }, [allArcs, selectedActor, actorEvents])
 
+  // The shared selection, when it is one of this actor's events.
+  const selectedEvent = useMemo(
+    () => (selectedEventId ? actorEvents.find((event) => event.id === selectedEventId) ?? null : null),
+    [selectedEventId, actorEvents]
+  )
+
   // Calculate actor statistics
   const actorStats = useMemo((): ActorStats => {
     if (!selectedActor || actorEvents.length === 0) {
@@ -232,19 +266,22 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     }
 
     // Restore what was selected under the actor being entered, if it is still
-    // an event of that actor.
-    const rememberedId = selectionByActor[actor]
-    const restored = rememberedId
-      ? allEvents.find((event) => event.id === rememberedId) ?? null
-      : null
-    setSelectedEvent(restored)
+    // an event of that actor, unless the selection already is one of its
+    // events (selected in another view). Otherwise nothing of its is selected.
+    const involves = (event: Event | undefined) => event !== undefined && (event.actor === actor || event.target === actor)
+    const current = selectedEventId ? allEvents.find((event) => event.id === selectedEventId) : undefined
+    if (!involves(current)) {
+      const rememberedId = selectionByActor[actor]
+      const restored = rememberedId ? allEvents.find((event) => event.id === rememberedId) : undefined
+      setSelectedEvent(involves(restored) ? restored! : null)
+    }
 
     setSelectedActor(actor)
-  }, [selectedActor, selectedEvent, selectionByActor, allEvents])
+  }, [selectedActor, selectedEvent, selectedEventId, selectionByActor, allEvents, setSelectedEvent, setSelectedActor])
 
   const handleEventSelect = useCallback((event: Event) => {
     setSelectedEvent(event)
-  }, [])
+  }, [setSelectedEvent])
 
   const handleLayoutModeChange = useCallback((mode: 'chronological' | 'thematic') => {
     setLocalLayoutMode(mode)

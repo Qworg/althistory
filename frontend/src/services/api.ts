@@ -257,6 +257,24 @@ export interface EventSpan {
     total: number
 }
 
+/**
+ * One page of the graph's events, oldest first, optionally between two
+ * instants (both included), and how many events the same query holds in all.
+ */
+export interface EventPage {
+    events: Event[]
+    total: number
+}
+
+/** What `events.getPage` asks for: the list route's own parameters. */
+export interface EventPageQuery {
+    limit: number
+    offset: number
+    /** The window's first and last instants, as ISO 8601 (`toISOString`, which an `AxisDate` answers exactly). */
+    startTime?: string
+    endTime?: string
+}
+
 /** One page of a list route, as it answers. */
 interface ListPage<T> {
     data: T[]
@@ -468,6 +486,9 @@ class APIClient {
         this.client.interceptors.response.use(
             (response) => response,
             (error: AxiosError) => {
+                // A request the app called off itself (a timeline window
+                // superseded by the next): not a failure to log or report.
+                if (axios.isCancel(error as unknown)) return Promise.reject(error)
                 // Handle common errors
                 if (error.response?.status === 401) {
                     // Clear invalid credentials, but remember that a key was
@@ -559,6 +580,28 @@ class APIClient {
             }
         },
 
+        /**
+         * One page of events, with the route's count of all it would list
+         * (`pagination.total`). The timeline reads a window of a graph larger
+         * than a page this way (#106): the window's bounds are the route's
+         * `startTime` and `endTime`, which it applies only together.
+         */
+        getPage: async (query: EventPageQuery, options?: GraphScope & { signal?: AbortSignal }): Promise<EventPage> => {
+            try {
+                const response: AxiosResponse<{ success: boolean } & ListPage<Event>> = await this.client.get('/events', {
+                    params: query,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                const events = response.data.data
+                return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
+            } catch (error) {
+                // Called off (the view moved on): React Query drops it.
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
         getById: async (id: string, options?: GraphScope): Promise<Event> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.get(`/events/${id}`, scopedTo(options))
@@ -629,18 +672,6 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
-
-        search: async (query: string, filters?: EventFilters, options?: GraphScope): Promise<Event[]> => {
-            try {
-                const response: AxiosResponse<{ success: boolean; data: Event[] }> = await this.client.get('/events/search', {
-                    params: { q: query, ...filters },
-                    ...scopedTo(options)
-                })
-                return response.data.data
-            } catch (error) {
-                handleAPIError(error as AxiosError)
-            }
-        },
     }
 
     // Arc operations
@@ -696,28 +727,14 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
-
-        getHierarchy: async (options?: GraphScope): Promise<Arc[]> => {
-            try {
-                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy', scopedTo(options))
-                return response.data.data.map(arcFromServer)
-            } catch (error) {
-                handleAPIError(error as AxiosError)
-            }
-        },
     }
 
     // Causal operations
     causal = {
-        getRelationships: async (eventId?: string, options?: GraphScope): Promise<CausalRelationship[]> => {
+        /** Every causal link of the graph (the route takes no filter). */
+        getRelationships: async (options?: GraphScope): Promise<CausalRelationship[]> => {
             try {
-                const config: { params?: { event_id: string }; headers?: Record<string, string> } = {
-                    params: eventId ? { event_id: eventId } : undefined
-                }
-                if (options?.graphId) {
-                    config.headers = { 'X-Graph-Id': options.graphId }
-                }
-                const response: AxiosResponse<{ success: boolean; data: CausalRelationship[] }> = await this.client.get('/causal/relationships', config)
+                const response: AxiosResponse<{ success: boolean; data: CausalRelationship[] }> = await this.client.get('/causal/relationships', scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1229,6 +1246,22 @@ class APIClient {
                         : []
                     return { success: false, conflicts, anomalies, dryRun: request.dryRun === true }
                 }
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /**
+         * A graph's events as they stood at one of its versions (`GET
+         * /graphs/:id/data?version=`): a branch's parent at its branch point
+         * is the history the branch started from. A version's events carry no
+         * created/updated times; they read as empty.
+         */
+        getEventsAt: async (id: string, version: number): Promise<Event[]> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> } }> =
+                    await this.client.get(`/graphs/${id}/data`, { params: { version } })
+                return response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event }))
+            } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },

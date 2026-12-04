@@ -10,18 +10,21 @@ import { PressureWithContext } from '@/types/pressure'
 import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
-import { useEvents, VIEW_EVENT_LIMIT as EVENT_LIMIT } from '@/hooks/useEvents'
+import { useTimelineEvents } from '@/hooks/useTimelineEvents'
+import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
 import {
   useDeleteEvent,
   useUpdateEvent,
   useDeleteArc,
   useUpdateArc,
+  useCreateArc,
   useCausalRelationships,
 } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
-import { Event, Arc } from '@/types'
+import { Event, Arc, type CreateArcRequest, type TimeRange } from '@/types'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
@@ -34,12 +37,14 @@ import {
   findExcludedContainingArcs,
   findExcludedChildArcs,
   findEscapedParentArc,
+  parentArcRefusal,
 } from './timelineInteractionUtils'
 import type { UpdateArcRequest } from '@/types'
 import { formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import { useEditHistory } from '@/hooks/useEditHistory'
-import { useKeptRef, useKeptState } from '@/hooks/useKeptState'
+import { useKeptRef } from '@/hooks/useKeptState'
+import { ActorLink } from './ActorLink'
 import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { confidenceTier } from '@/components/timeline/confidenceTier'
 import { editShortcutLabels } from '@/utils/platform'
@@ -49,7 +54,7 @@ import { useActiveGraphId, useSwitchGraph } from '@/hooks/useGraphs'
 import { useBranchDivergences } from '@/hooks/useBranchDivergences'
 import { BranchFromEventDialog } from '@/components/graphs/BranchFromEventDialog'
 import { timelineContentHeight } from '@/components/timeline/timelineLayout'
-import { BranchComparisonModal } from '@/components/branch/BranchComparisonModal'
+import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { TimelineLegend } from '@/components/timeline/TimelineLegend'
@@ -87,14 +92,24 @@ type EditModalState = {
   item: Event | Arc
 } | null
 
+/** No events yet: one array, so the memos that read it stay put. */
+const NO_EVENTS: Event[] = []
+
 export function TimelineView() {
-  // The pressures are inferred over the graph's events (up to a thousand of
-  // them), and the evidence of a pressure is joined against the events the
-  // view holds. With the default fifty, the evidence of a larger graph was
-  // dropped: the panel said "no evidence events" while the modal counted them.
-  const eventsQuery = useEvents({ limit: EVENT_LIMIT })
+  // A link can name the event to open on (`?event=<id>`); see the effect below.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const linkedEventId = searchParams.get('event')
+  const selectedEventId = useGlobalStore((state) => state.selectedEvents[0] ?? null)
+  // The events the timeline draws: the first thousand every view shares, and,
+  // in a larger graph, a sample over the rest and the events of the window in
+  // view (useTimelineEvents). The pressures' evidence is joined against these;
+  // with the API's default fifty, the evidence of a larger graph was dropped.
+  // A linked or shared selection outside them is fetched by its id.
+  const timelineEvents = useTimelineEvents(linkedEventId ?? selectedEventId)
+  const eventsQuery = timelineEvents.query
   const arcsQuery = useArcs()
-  const { data: fetchedEvents = [], isLoading: eventsLoading } = eventsQuery
+  const fetchedEvents = timelineEvents.events ?? NO_EVENTS
+  const eventsLoading = eventsQuery.isLoading
   const { data: fetchedArcs = [], isLoading: arcsLoading } = arcsQuery
   // A failed request must not render as an empty history (see ViewLoadError).
   const loadFailure = eventsQuery.isError
@@ -107,7 +122,7 @@ export function TimelineView() {
     void arcsQuery.refetch()
   }
   const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
-  const { sessionData, activeFilters, addError, clearFilters } = useGlobalStore()
+  const { sessionData, activeFilters, addError, clearFilters } = useGlobalStore(useShallow((state) => ({ sessionData: state.sessionData, activeFilters: state.activeFilters, addError: state.addError, clearFilters: state.clearFilters })))
 
   // The backend event/arc routes do not accept the UI's filter vocabulary (see
   // filterUtils), so the active filters are applied to the fetched collections.
@@ -120,10 +135,59 @@ export function TimelineView() {
     [fetchedArcs, activeFilters]
   )
   const filtersActive = hasActiveFilters(activeFilters)
-  // Kept when the view is remounted to show another of the world's calendars.
-  const selectionGraphId = useActiveGraphId()
-  const [selectedEvent, setSelectedEvent] = useKeptState<Event | null>('timeline.selectedEvent', selectionGraphId, null)
-  const [selectedArc, setSelectedArc] = useKeptState<Arc | null>('timeline.selectedArc', selectionGraphId, null)
+
+  // The span the timeline draws (its axis, before padding): the events and
+  // arcs shown. The window of a larger graph is fetched only inside it, since
+  // an event found past it would widen the axis and reset the zoom.
+  const drawnSpanRef = useRef<TimeRange | null>(null)
+  const drawnSpan = useMemo(() => {
+    const extent = instantExtent([
+      ...events.map((e) => toInstant(e.timestamp)),
+      ...arcs.flatMap((a) => [toInstant(a.start_time), toInstant(a.end_time)]),
+    ])
+    return extent ? { start: extent[0], end: extent[1] } : null
+  }, [events, arcs])
+  useEffect(() => {
+    drawnSpanRef.current = drawnSpan
+  }, [drawnSpan])
+  const { onVisibleRangeChange } = timelineEvents
+  const handleVisibleRangeChange = useCallback(
+    (range: TimeRange, view?: { atMaxZoom: boolean }) => onVisibleRangeChange(range, drawnSpanRef.current, view),
+    [onVisibleRangeChange]
+  )
+  // The selection is the app's, not this view's (the store's selectedEvents
+  // and selectedArcs): an event selected here is still selected in the causal
+  // graph and the actor view, the toolbar's Clear Selection clears it, and it
+  // outlives a remount for another of the world's calendars. Opening another
+  // graph clears it (openGraphInTab).
+  const selectedArcId = useGlobalStore((state) => state.selectedArcs[0] ?? null)
+  const setStoreSelectedEvents = useGlobalStore((state) => state.setSelectedEvents)
+  const setStoreSelectedArcs = useGlobalStore((state) => state.setSelectedArcs)
+  // What was picked, as it was picked: shown until the graph's data holds it
+  // (an event just created, while the refetch is on its way).
+  const [picked, setPicked] = useState<{ event: Event | null; arc: Arc | null }>({ event: null, arc: null })
+  const setSelectedEvent = useCallback((event: Event | null) => {
+    setPicked((current) => ({ ...current, event }))
+    setStoreSelectedEvents(event ? [event.id] : [])
+  }, [setStoreSelectedEvents])
+  const setSelectedArc = useCallback((arc: Arc | null) => {
+    setPicked((current) => ({ ...current, arc }))
+    setStoreSelectedArcs(arc ? [arc.id] : [])
+  }, [setStoreSelectedArcs])
+  const selectedEvent = useMemo(
+    () =>
+      selectedEventId
+        ? fetchedEvents.find((e) => e.id === selectedEventId) ?? (picked.event?.id === selectedEventId ? picked.event : null)
+        : null,
+    [selectedEventId, fetchedEvents, picked.event]
+  )
+  const selectedArc = useMemo(
+    () =>
+      selectedArcId
+        ? fetchedArcs.find((a) => a.id === selectedArcId) ?? (picked.arc?.id === selectedArcId ? picked.arc : null)
+        : null,
+    [selectedArcId, fetchedArcs, picked.arc]
+  )
 
   // A selection the filter has just hidden leaves the inspector: it would
   // otherwise describe a mark that is no longer on the canvas. (Only once it
@@ -165,6 +229,8 @@ export function TimelineView() {
   // descendants enter the rendered hierarchy), so this view keeps no mirror of
   // it -- a second copy here would be state nothing reads.
   const [createTimestamp, setCreateTimestamp] = useState<Date | null>(null)
+  // A span dragged out with Shift on the canvas: the arc form opens on it.
+  const [createArcRange, setCreateArcRange] = useState<TimeRange | null>(null)
 
   // On a branch, the baseline it was forked from is drawn behind it (the
   // Timeline's `ghost`), and the point of divergence is named under the title.
@@ -253,6 +319,7 @@ export function TimelineView() {
   const createEventWithCause = useCreateEventWithCause()
   const deleteArcMutation = useDeleteArc()
   const updateArcMutation = useUpdateArc()
+  const createArcMutation = useCreateArc()
 
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
@@ -344,11 +411,11 @@ export function TimelineView() {
   // hero links into the demo this way). Select it once the events have
   // loaded (the canvas pans to a selection), then drop the parameter so a
   // reload or Back does not select it again. An id this graph does not have
-  // is dropped the same way.
-  const [searchParams, setSearchParams] = useSearchParams()
-  const linkedEventId = searchParams.get('event')
+  // is dropped the same way. In a graph past a thousand events it is looked
+  // for by its id first.
+  const linkedEventPending = timelineEvents.wantedPending
   useEffect(() => {
-    if (!linkedEventId || eventsLoading) return
+    if (!linkedEventId || eventsLoading || linkedEventPending) return
     const linked = events.find((e) => e.id === linkedEventId)
     if (linked) handleEventSelect(linked)
     setSearchParams(
@@ -358,7 +425,7 @@ export function TimelineView() {
       },
       { replace: true }
     )
-  }, [linkedEventId, eventsLoading, events, handleEventSelect, setSearchParams])
+  }, [linkedEventId, eventsLoading, linkedEventPending, events, handleEventSelect, setSearchParams])
 
   // Escape clears the inspector's selection, and with it the ripple trace.
   // (The marks stop Escape themselves while one has focus: there it returns
@@ -389,6 +456,11 @@ export function TimelineView() {
     () => (selectedArc ? fetchedArcs.find((a) => a.id === selectedArc.id) ?? selectedArc : null),
     [selectedArc, fetchedArcs]
   )
+  // The arc it sits under, named in the inspector (null for a top-level arc).
+  const inspectedArcParent = useMemo(
+    () => (inspectedArc?.parent_arc_id ? fetchedArcs.find((a) => a.id === inspectedArc.parent_arc_id) ?? null : null),
+    [inspectedArc, fetchedArcs]
+  )
   const inspector = useMemo(() => {
     if (!inspectedEvent) return null
     return {
@@ -408,6 +480,22 @@ export function TimelineView() {
   const handleEventCreate = useCallback((timestamp: Date) => {
     setCreateTimestamp(timestamp)
   }, [])
+
+  const handleArcCreateFromRange = useCallback((range: TimeRange) => {
+    setCreateArcRange(range)
+  }, [])
+
+  const handleCreateArcSave = useCallback(async (data: CreateArcRequest) => {
+    try {
+      const outcome = await createArcMutation.mutateAsync(data)
+      // Select the new arc: the inspector shows it, and the canvas opens the
+      // arcs above a sub-arc rather than leave it folded under its parent.
+      if (outcome.delivery === 'sent') setSelectedArc(outcome.value)
+    } catch (error) {
+      reportApiError('Failed to create arc', error)
+      throw error
+    }
+  }, [createArcMutation, setSelectedArc])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
     try {
@@ -777,11 +865,13 @@ export function TimelineView() {
    * it, or null: the rule a drag or a resize is judged by (arcResizeViolation),
    * so the panel cannot accept what the canvas refuses. Judged against the arc
    * as it is now; an edge the panel did not change keeps its current time.
+   * Under the parent chosen in the panel: the parent it is leaving no longer
+   * holds it (the panel judges the new one, see parentArcRefusal).
    */
-  const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }): string | null => {
+  const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }, parentArcId: string | null): string | null => {
     if (editModal?.type !== 'arc') return null
     const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
-    return arcResizeViolation(arc, {
+    return arcResizeViolation({ ...arc, parent_arc_id: parentArcId }, {
       start: changed.start ?? toInstant(arc.start_time),
       end: changed.end ?? toInstant(arc.end_time),
     })?.reason ?? null
@@ -791,16 +881,25 @@ export function TimelineView() {
   // rename or resize made meanwhile (a drag, a live update) is not written over.
   const handleArcSave = useCallback(async (updates: UpdateArcRequest) => {
     if (editModal?.type !== 'arc') return
+    // Judged against the arc as it is now; the edge not changed keeps its time.
+    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    const parentArcId = updates.parent_arc_id !== undefined ? updates.parent_arc_id : arc.parent_arc_id
+    const bounds = {
+      start: toInstant(updates.start_time ?? arc.start_time),
+      end: toInstant(updates.end_time ?? arc.end_time),
+    }
     if (updates.start_time !== undefined || updates.end_time !== undefined) {
-      // Judged against the arc as it is now; the edge not changed keeps its time.
-      const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
-      const violation = arcResizeViolation(arc, {
-        start: toInstant(updates.start_time ?? arc.start_time),
-        end: toInstant(updates.end_time ?? arc.end_time),
-      })
+      const violation = arcResizeViolation({ ...arc, parent_arc_id: parentArcId }, bounds)
       if (violation) {
         // Thrown so the panel stays open with the user's edits, and says why.
         throw new ArcEditRefused(`Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`)
+      }
+    }
+    // A new parent must hold the arc, as a drag keeps it inside the one it has.
+    if (updates.parent_arc_id !== undefined) {
+      const reason = parentArcRefusal(arc.id, updates.parent_arc_id, bounds, fetchedArcsRef.current)
+      if (reason) {
+        throw new ArcEditRefused(`Cannot move "${arc.name}" under that parent: ${reason}. The arc was left unchanged.`)
       }
     }
     try {
@@ -982,6 +1081,7 @@ export function TimelineView() {
             showPressureIndicators={visualConfig.showIndicators}
             highlightedEventIds={highlightedEventIds}
             selectedEventId={selectedEvent?.id ?? null}
+            selectedArcId={selectedArcId}
             onPressureSelect={handlePressureSelect}
             width={dimensions.width}
             height={dynamicHeight}
@@ -989,6 +1089,8 @@ export function TimelineView() {
             onEventSelect={handleEventSelect}
             onArcSelect={handleArcSelect}
             onEventCreate={handleEventCreate}
+            onArcCreate={handleArcCreateFromRange}
+            onTimeRangeChange={handleVisibleRangeChange}
             onEventDrag={handleEventDrag}
             onArcResize={handleArcResize}
             getEventDragViolation={previewEventDragViolation}
@@ -1006,7 +1108,7 @@ export function TimelineView() {
           hasLinks={timelineLinks.length > 0}
           isTracing={Boolean(selectedEvent)}
           undoKey={editKeys.undo}
-          truncatedAt={fetchedEvents.length >= EVENT_LIMIT ? EVENT_LIMIT : undefined}
+          coverage={timelineEvents.coverage}
           pressureTypes={legendPressureTypes}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}
@@ -1152,13 +1254,14 @@ export function TimelineView() {
                 <dt className="text-xs font-medium text-ink-muted">Description</dt>
                 <dd className="text-ink">{inspectedEvent.description}</dd>
               </div>
+              {/* Each name opens the actor view on it, with this event still selected. */}
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Actor</dt>
-                <dd className="text-ink">{inspectedEvent.actor}</dd>
+                <dd className="text-ink"><ActorLink name={inspectedEvent.actor} /></dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Target</dt>
-                <dd className="text-ink">{inspectedEvent.target}</dd>
+                <dd className="text-ink"><ActorLink name={inspectedEvent.target} /></dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Timestamp</dt>
@@ -1273,6 +1376,22 @@ export function TimelineView() {
                 <dt className="text-xs font-medium text-ink-muted">End</dt>
                 <dd className="font-mono-code text-ink">{formatHistoricalEnd(inspectedArc.end_time)}</dd>
               </div>
+              <div>
+                <dt className="text-xs font-medium text-ink-muted">Parent arc</dt>
+                <dd className="text-ink">
+                  {inspectedArcParent ? (
+                    <button
+                      type="button"
+                      onClick={() => handleArcSelect(inspectedArcParent)}
+                      className="rounded-sm text-ink underline decoration-line underline-offset-2 hover:decoration-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selected"
+                    >
+                      {inspectedArcParent.name}
+                    </button>
+                  ) : (
+                    <span className="text-ink-muted">None (a top-level arc)</span>
+                  )}
+                </dd>
+              </div>
             </dl>
           </div>
         )}
@@ -1374,6 +1493,7 @@ export function TimelineView() {
           onDelete={handleArcDelete}
           containedEvents={editModalArcContents.containedEvents}
           childArcs={editModalArcContents.childArcs}
+          arcs={fetchedArcs}
           validateTimeRange={editedArcBoundsViolation}
         />
       )}
@@ -1396,6 +1516,19 @@ export function TimelineView() {
         isOpen={branchFromEvent !== null}
         onClose={() => setBranchFromEvent(null)}
       />
+
+      {/* Create Arc panel, opened on the span Shift+drag drew on the canvas */}
+      {createArcRange && (
+        <ArcDetailPanel
+          arc={null}
+          isOpen={true}
+          initialRange={createArcRange}
+          arcs={fetchedArcs}
+          onClose={() => setCreateArcRange(null)}
+          onSave={async () => {}}
+          onCreate={handleCreateArcSave}
+        />
+      )}
 
       {/* Create Event Modal (opened by double-clicking the timeline) */}
       {createTimestamp && (

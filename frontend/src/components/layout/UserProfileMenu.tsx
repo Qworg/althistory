@@ -1,8 +1,13 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
-import { ApiKeyDashboard } from '@/components/api-keys/ApiKeyDashboard'
+import { useShallow } from 'zustand/react/shallow'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
+import { lazyChunk } from '@/utils/lazyChunk'
+import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
+
+// Its own chunk, fetched when the dialog is first opened (#103).
+const ApiKeyDashboard = lazyChunk(() => import('@/components/api-keys/ApiKeyDashboard'), (m) => m.ApiKeyDashboard)
 
 interface UserProfileMenuProps {
   variant?: 'header' | 'sidebar'
@@ -16,7 +21,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
   const [isOpen, setIsOpen] = useState(false)
   const [showApiKeys, setShowApiKeys] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
-  const { userPreferences, setUserPreferences } = useGlobalStore()
+  const { userPreferences, setUserPreferences } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, setUserPreferences: state.setUserPreferences })))
   const openHelp = useHelpStore((state) => state.openHelp)
 
   const { layoutMode, theme } = userPreferences
@@ -286,7 +291,11 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
       )}
 
       {showApiKeys && (
-        <ApiKeyDashboard isOpen onClose={() => setShowApiKeys(false)} />
+        <ChunkLoadBoundary what="the API keys" placement="floating" onClose={() => setShowApiKeys(false)}>
+          <Suspense fallback={null}>
+            <ApiKeyDashboard isOpen onClose={() => setShowApiKeys(false)} />
+          </Suspense>
+        </ChunkLoadBoundary>
       )}
     </div>
   )

@@ -6,6 +6,9 @@ import {
   findExcludedContainedEvents,
   findExcludedChildArcs,
   findEscapedParentArc,
+  descendantArcIds,
+  possibleParentArcs,
+  parentArcRefusal,
 } from './timelineInteractionUtils'
 import type { Arc, Event } from '@/types'
 import { toInstant } from '@althistory/calendar'
@@ -205,5 +208,38 @@ describe('bounds near 200 million years BCE, where a double holds no whole secon
     const holding = arc({ id: 'deep', start_time: '-200000002-01-01T00:00:00.000Z', end_time: EARLIER })
     const ev = { id: 'e', description: 'e', actor: 'a', target: 'b', timestamp: EARLIER, created_at: EARLIER, updated_at: EARLIER } as Event
     expect(findExcludedContainingArcs(ev, toInstant(LATER), [holding]).map(a => a.id)).toEqual(['deep'])
+  })
+})
+
+describe('choosing an arc\'s parent', () => {
+  const era = arc({ id: 'era', name: 'Era', start_time: '1000-01-01T00:00:00.000Z', end_time: '1200-01-01T00:00:00.000Z' })
+  const war = arc({ id: 'war', name: 'War', level: 1, parent_arc_id: 'era', start_time: '1066-01-01T00:00:00.000Z', end_time: '1070-01-01T00:00:00.000Z' })
+  const battle = arc({ id: 'battle', name: 'Battle', level: 2, parent_arc_id: 'war', start_time: '1066-10-14T00:00:00.000Z', end_time: '1066-10-15T00:00:00.000Z' })
+  const other = arc({ id: 'other', name: 'Other', start_time: '1300-01-01T00:00:00.000Z', end_time: '1400-01-01T00:00:00.000Z' })
+  const arcs = [era, war, battle, other]
+  const span = (a: Arc) => ({ start: toInstant(a.start_time), end: toInstant(a.end_time) })
+
+  it('finds every descendant, and survives a stored cycle', () => {
+    expect([...descendantArcIds('era', arcs)].sort()).toEqual(['battle', 'war'])
+    const looped = [arc({ id: 'x', parent_arc_id: 'y' }), arc({ id: 'y', parent_arc_id: 'x' })]
+    expect([...descendantArcIds('x', looped)]).toEqual(['y'])
+  })
+
+  it('offers every arc but the arc itself and its descendants', () => {
+    expect(possibleParentArcs('war', arcs).map((a) => a.id)).toEqual(['era', 'other'])
+    expect(possibleParentArcs(null, arcs).map((a) => a.id)).toEqual(['era', 'war', 'battle', 'other'])
+  })
+
+  it('refuses itself, a descendant, a missing arc and a parent that does not span the arc', () => {
+    expect(parentArcRefusal('war', 'war', span(war), arcs)).toMatch(/its own parent/)
+    expect(parentArcRefusal('era', 'battle', span(battle), arcs)).toMatch(/own sub-arcs/)
+    expect(parentArcRefusal('war', 'gone', span(war), arcs)).toMatch(/no longer an arc/)
+    expect(parentArcRefusal('war', 'other', span(war), arcs)).toMatch(/outside its parent arc "Other"/)
+  })
+
+  it('accepts a parent whose span holds the arc, edges included, and no parent at all', () => {
+    expect(parentArcRefusal('battle', 'era', span(battle), arcs)).toBeNull()
+    expect(parentArcRefusal(null, 'era', span(era), arcs)).toBeNull()
+    expect(parentArcRefusal('war', null, span(war), arcs)).toBeNull()
   })
 })

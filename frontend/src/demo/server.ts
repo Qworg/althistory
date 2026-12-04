@@ -350,14 +350,19 @@ function events(method: string, path: string, params: URLSearchParams, body: Jso
   if (path === '/events' && method === 'GET') {
     const actor = params.get('actor')
     const target = params.get('target')
+    // A window of time, both ends included, as the route takes it: only with both.
+    const startTime = params.get('startTime')
+    const endTime = params.get('endTime')
+    const window = startTime && endTime ? { start: toInstant(startTime), end: toInstant(endTime) } : null
+    const inWindow = (e: DemoEvent) => {
+      if (!window) return true
+      const at = toInstant(e.timestamp)
+      return compareInstants(window.start, at) <= 0 && compareInstants(at, window.end) <= 0
+    }
     const found = graph.events
-      .filter((e) => (!actor || e.actor === actor) && (!target || e.target === target))
+      .filter((e) => (!actor || e.actor === actor) && (!target || e.target === target) && inWindow(e))
       .sort(byTime)
-    return list(found, params, { filters: { actor, target, timeRange: null } })
-  }
-  if (path === '/events/search' && method === 'GET') {
-    const q = (params.get('q') ?? '').toLowerCase()
-    return ok(graph.events.filter((e) => `${e.description} ${e.actor} ${e.target}`.toLowerCase().includes(q)).sort(byTime))
+    return list(found, params, { filters: { actor, target, timeRange: window ? { startTime, endTime } : null } })
   }
   if (path === '/events' && method === 'POST') {
     if (typeof body.description !== 'string' || typeof body.timestamp !== 'string') {
@@ -500,7 +505,6 @@ function normalizeArcs(graph: GraphState): void {
 function arcs(method: string, path: string, params: URLSearchParams, body: Json, graph: GraphState): Reply | undefined {
   const sorted = () => [...graph.arcs].sort((a, b) => a.level - b.level || compareInstants(toInstant(a.start_time), toInstant(b.start_time)))
   if (path === '/arcs' && method === 'GET') return list(sorted(), params, { filters: { level: null, timeRange: null } })
-  if (path === '/arcs/hierarchy' && method === 'GET') return ok(sorted())
   if (path === '/arcs' && method === 'POST') {
     if (typeof body.name !== 'string' || typeof body.start_time !== 'string' || typeof body.end_time !== 'string') {
       return badRequest('An arc needs a name, a start and an end')
@@ -595,10 +599,7 @@ interface LinkBody {
 }
 
 function causal(method: string, path: string, params: URLSearchParams, body: Json, graph: GraphState): Reply | undefined {
-  if (path === '/causal/relationships' && method === 'GET') {
-    const eventId = params.get('event_id')
-    return ok(graph.relationships.filter((r) => !eventId || r.cause_event_id === eventId || r.effect_event_id === eventId))
-  }
+  if (path === '/causal/relationships' && method === 'GET') return ok(graph.relationships)
   if (path === '/causal/link') {
     const { causeEventId, effectEventId, relationship = {} } = body as LinkBody
     if (!causeEventId || !effectEventId) return badRequest('A link needs a cause and an effect')

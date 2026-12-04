@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, FilterState } from '@/types'
 import { viewModeForPath } from '@/hooks/useViewShortcuts'
 import { instantOfMs, toInstant } from '@althistory/calendar'
@@ -35,7 +36,7 @@ const STATE_EXPIRY_TIME = 30 * 60 * 1000 // 30 minutes
  */
 export function useRouteViewModeSync() {
   const { pathname } = useLocation()
-  const { viewMode, setViewMode } = useGlobalStore()
+  const { viewMode, setViewMode } = useGlobalStore(useShallow((state) => ({ viewMode: state.viewMode, setViewMode: state.setViewMode })))
   const routeViewMode = viewModeForPath(pathname)
 
   useEffect(() => {
@@ -61,7 +62,7 @@ export function useViewStateManager() {
     setSelectedEvents,
     setSelectedArcs,
     setFilters
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ viewMode: state.viewMode, selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData, setSelectedEvents: state.setSelectedEvents, setSelectedArcs: state.setSelectedArcs, setFilters: state.setFilters })))
 
   const previousViewMode = useRef<ViewMode | null>(null)
   const scrollRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -167,7 +168,7 @@ export function useViewStateManager() {
   // Restore view state
   const restoreViewState = useCallback((
     targetViewMode: ViewMode,
-    options?: { preserveCurrentFilters?: boolean }
+    options?: { preserveCurrentFilters?: boolean; preserveCurrentSelection?: boolean }
   ) => {
     // Try to get from memory first
     let savedState = stateMap.current[targetViewMode]
@@ -189,9 +190,11 @@ export function useViewStateManager() {
     if (savedState && Date.now() - savedState.timestamp < STATE_EXPIRY_TIME) {
       console.log(`Restoring state for ${targetViewMode}:`, savedState)
 
-      // Restore selections
-      setSelectedEvents(savedState.selectedEvents)
-      setSelectedArcs(savedState.selectedArcs)
+      // Restore selections, unless the selection is to carry over as it is
+      if (!options?.preserveCurrentSelection) {
+        setSelectedEvents(savedState.selectedEvents)
+        setSelectedArcs(savedState.selectedArcs)
+      }
 
       // Restore filters unless switching between views that share activeFilters
       if (!options?.preserveCurrentFilters) {
@@ -293,8 +296,12 @@ export function useViewStateManager() {
     // Restore state when entering a view
     if (viewMode && viewMode !== previousViewMode.current) {
       // Small delay to ensure the new view is mounted
+      // The filters and the selection are shared by every view, so a switch
+      // keeps them: an event selected on the timeline is still selected in
+      // the causal graph (Req 13.2), rather than replaced by what that view
+      // had selected last time.
       setTimeout(() => {
-        restoreViewState(viewMode, { preserveCurrentFilters: true })
+        restoreViewState(viewMode, { preserveCurrentFilters: true, preserveCurrentSelection: true })
       }, 150)
     }
 

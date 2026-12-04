@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, CreateEventRequest, CreateArcRequest } from '@/types'
 import {
   GraphCopyModal,
@@ -11,15 +12,12 @@ import {
   ArcDetailPanel
 } from '@/components/modals'
 import { PanelBase } from '@/components/modals/ModalBase'
-import { ExportPanel, VersionHistoryPanel } from '@/components/graphs'
-import { ImportWizard } from '@/components/import'
 import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
-import { IngestionWizard } from '@/components/ingestion'
 import { useCreateArc } from '@/hooks/useAPI'
+import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { useActiveGraphId, useActiveGraph, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
 import { StreamingStatusBadge, type LiveSyncBadgeStatus } from '@/components/streaming/StreamingStatusBadge'
-import { SimulationLauncherPanel } from '@/components/branch/SimulationLauncherPanel'
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
 import { DEMO_MODE } from '@/demo/flag'
 import { MoreSheet } from '@/components/layout/MoreSheet'
@@ -28,6 +26,29 @@ import { useFeedbackStore } from '@/components/feedback/feedbackStore'
 import { CalendarSwitcher } from '@/components/layout/CalendarSwitcher'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { useMoreSheetStore } from '@/components/layout/moreSheetStore'
+import { lazyChunk } from '@/utils/lazyChunk'
+import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
+
+// The wizards and panels below are their own chunks, fetched when first
+// opened (#103): most sessions never open them. Each sits in a
+// ChunkLoadBoundary, so one that cannot be fetched says so where it opened.
+const ImportWizard = lazyChunk(() => import('@/components/import/ImportWizard'), (m) => m.ImportWizard)
+const IngestionWizard = lazyChunk(() => import('@/components/ingestion/IngestionWizard'), (m) => m.IngestionWizard)
+const ExportPanel = lazyChunk(() => import('@/components/graphs/ExportPanel'), (m) => m.ExportPanel)
+const VersionHistoryPanel = lazyChunk(() => import('@/components/graphs/VersionHistoryPanel'), (m) => m.VersionHistoryPanel)
+const SimulationLauncherPanel = lazyChunk(
+  () => import('@/components/branch/SimulationLauncherPanel'),
+  (m) => m.SimulationLauncherPanel
+)
+
+/** In an open panel while its contents are fetched. */
+function PanelChunkLoading() {
+  return (
+    <p role="status" className="py-6 text-center text-sm text-ink-secondary">
+      Loading…
+    </p>
+  )
+}
 
 interface ViewToolbarProps {
   viewMode: ViewMode
@@ -111,12 +132,14 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     selectedArcs, 
     activeFilters,
     clearSelection,
+    setSelectedArcs,
+    setSelectedEvents,
     clearFilters,
     sessionData,
     updateSessionData,
     setFilterPanelOpen,
     uiState
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, clearSelection: state.clearSelection, setSelectedArcs: state.setSelectedArcs, setSelectedEvents: state.setSelectedEvents, clearFilters: state.clearFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData, setFilterPanelOpen: state.setFilterPanelOpen, uiState: state.uiState })))
 
   // Modal states
   const [showCopyModal, setShowCopyModal] = useState(false)
@@ -135,6 +158,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     copiedName: string
     /** The copy's graph id: the graph the comparison is against. */
     copiedGraphId: string
+    /** The graph it was copied from, when the copy recorded it. */
+    sourceGraphId?: string
   } | null>(null)
 
   const moreSheetOpen = useMoreSheetStore((state) => state.isOpen)
@@ -770,11 +795,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           handleSwitchToGraph(graphName)
           setShowHistoryPanel(false)
         }}
-        onCompareGraphs={(originalName, copiedName, copiedGraphId) => {
+        onCompareGraphs={(originalName, copiedName, copiedGraphId, sourceGraphId) => {
           // The copy's id is passed all the way through: without it the
           // comparison falls back to "the first graph that is not the active
           // one", which is not necessarily the copy that was clicked.
-          setComparisonData({ originalName, copiedName, copiedGraphId })
+          setComparisonData({ originalName, copiedName, copiedGraphId, sourceGraphId })
           setShowComparisonModal(true)
           setShowHistoryPanel(false)
         }}
@@ -788,7 +813,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           setShowComparisonModal(false)
           setComparisonData(null)
         }}
-        initialBaselineGraphId={activeGraphId ?? undefined}
+        // The original is the graph copied, not the one open now (#111);
+        // a copy recorded before its source was kept falls back to the open one.
+        initialBaselineGraphId={comparisonData?.sourceGraphId ?? activeGraphId ?? undefined}
         initialCounterfactualGraphId={comparisonData?.copiedGraphId}
         originalGraphName={comparisonData?.originalName || ''}
         copiedGraphName={comparisonData?.copiedName || ''}
@@ -796,21 +823,29 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
 
       {/* Import Wizard (Req 18) */}
       {showImportWizard && (
-        <ImportWizard
-          isOpen
-          onClose={() => setShowImportWizard(false)}
-          targetGraphId={activeGraphId ?? undefined}
-          targetGraphName={activeGraph?.name}
-        />
+        <ChunkLoadBoundary what="the import wizard" placement="floating" onClose={() => setShowImportWizard(false)}>
+          <Suspense fallback={null}>
+            <ImportWizard
+              isOpen
+              onClose={() => setShowImportWizard(false)}
+              targetGraphId={activeGraphId ?? undefined}
+              targetGraphName={activeGraph?.name}
+            />
+          </Suspense>
+        </ChunkLoadBoundary>
       )}
 
       {/* Ingestion Wizard (Req 19) */}
       {showIngestionWizard && (
-        <IngestionWizard
-          isOpen
-          onClose={() => setShowIngestionWizard(false)}
-          targetGraphId={activeGraphId ?? undefined}
-        />
+        <ChunkLoadBoundary what="the ingestion wizard" placement="floating" onClose={() => setShowIngestionWizard(false)}>
+          <Suspense fallback={null}>
+            <IngestionWizard
+              isOpen
+              onClose={() => setShowIngestionWizard(false)}
+              targetGraphId={activeGraphId ?? undefined}
+            />
+          </Suspense>
+        </ChunkLoadBoundary>
       )}
 
       {/* Export Panel (Req 5) */}
@@ -820,7 +855,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         title="Export graph"
         width="28rem"
       >
-        <ExportPanel collapsible={false} />
+        <ChunkLoadBoundary what="the export panel">
+          <Suspense fallback={<PanelChunkLoading />}>
+            <ExportPanel collapsible={false} />
+          </Suspense>
+        </ChunkLoadBoundary>
       </PanelBase>
 
       {/* Simulate forward, for the open graph (moved out of Compare branches). */}
@@ -830,10 +869,14 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         title="Simulate forward"
         width="34rem"
       >
-        <SimulationLauncherPanel
-          graphId={activeGraphId ?? ''}
-          graphName={activeGraph?.name ?? 'this graph'}
-        />
+        <ChunkLoadBoundary what="the simulation panel">
+          <Suspense fallback={<PanelChunkLoading />}>
+            <SimulationLauncherPanel
+              graphId={activeGraphId ?? ''}
+              graphName={activeGraph?.name ?? 'this graph'}
+            />
+          </Suspense>
+        </ChunkLoadBoundary>
       </PanelBase>
 
       {/* Version History Panel (Req 17.5). The panel titles it, so the
@@ -844,7 +887,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         title="Version history"
         width="28rem"
       >
-        <VersionHistoryPanel hideHeader maxVersions={100} />
+        <ChunkLoadBoundary what="the version history">
+          <Suspense fallback={<PanelChunkLoading />}>
+            <VersionHistoryPanel hideHeader maxVersions={100} />
+          </Suspense>
+        </ChunkLoadBoundary>
       </PanelBase>
 
       {/* Create Event Modal */}
@@ -866,18 +913,32 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
       />
 
       {/* Create Arc Panel */}
-      <ArcDetailPanel
-        arc={null}
-        isOpen={showCreateArcPanel}
-        onClose={() => setShowCreateArcPanel(false)}
-        onSave={async () => {}}
-        onCreate={async (arcData: CreateArcRequest) => {
-          await createArcMutation.mutateAsync(arcData)
-        }}
-      />
+      {showCreateArcPanel && (
+        <CreateArcPanel
+          onClose={() => setShowCreateArcPanel(false)}
+          onCreate={async (arcData: CreateArcRequest) => {
+            const outcome = await createArcMutation.mutateAsync(arcData)
+            // Select the new arc (the timeline then opens the arcs above a
+            // sub-arc, rather than leave it folded under its parent).
+            if (outcome.delivery === 'sent') {
+              setSelectedEvents([])
+              setSelectedArcs([outcome.value.id])
+            }
+          }}
+        />
+      )}
 
     </>
   )
+}
+
+/**
+ * The toolbar's Create Arc panel, with the graph's arcs as the parents it can
+ * be put under. Mounted only while open, so the arcs are read only then.
+ */
+function CreateArcPanel({ onClose, onCreate }: { onClose: () => void; onCreate: (data: CreateArcRequest) => Promise<void> }) {
+  const { data: arcs = [] } = useArcs()
+  return <ArcDetailPanel arc={null} isOpen={true} onClose={onClose} onSave={async () => {}} onCreate={onCreate} arcs={arcs} />
 }
 
 interface GraphMenuProps {
