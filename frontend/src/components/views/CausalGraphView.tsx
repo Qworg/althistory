@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CAUSAL_QUERY_KEY } from '@/hooks/causalQueryKey'
 import { graphKeys } from '@/hooks/useGraphs'
@@ -179,9 +179,21 @@ export function CausalGraphView() {
   const editLink = useCallback((relationship: CausalRelationship) => {
     setEditModal({ type: 'relationship', item: relationship })
   }, [])
-  const deleteLink = useCallback((relationship: CausalRelationship) => {
-    setDeleteConfirm({ type: 'relationship', item: relationship })
+  // Settles a delete asked for from the inspector's list: true once the link
+  // is deleted, false when the dialog is cancelled (a failure keeps the dialog
+  // open, to retry or cancel) or another delete replaces it.
+  const settleLinkDelete = useRef<((deleted: boolean) => void) | null>(null)
+  const settleLinkDeleteWith = useCallback((deleted: boolean) => {
+    settleLinkDelete.current?.(deleted)
+    settleLinkDelete.current = null
   }, [])
+  const deleteLink = useCallback((relationship: CausalRelationship) => {
+    settleLinkDeleteWith(false)
+    setDeleteConfirm({ type: 'relationship', item: relationship })
+    return new Promise<boolean>((resolve) => {
+      settleLinkDelete.current = resolve
+    })
+  }, [settleLinkDeleteWith])
 
   // Context menu handlers
   const handleNodeContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
@@ -207,10 +219,11 @@ export function CausalGraphView() {
   // Delete action from context menu
   const handleDeleteRequest = useCallback(() => {
     if (contextMenu) {
+      settleLinkDeleteWith(false)
       setDeleteConfirm({ type: contextMenu.type, item: contextMenu.item })
       setContextMenu(null)
     }
-  }, [contextMenu])
+  }, [contextMenu, settleLinkDeleteWith])
 
   // Confirm delete
   const handleDeleteConfirm = useCallback(async () => {
@@ -233,6 +246,7 @@ export function CausalGraphView() {
         if (selectedRelationship?.id === rel.id) {
           setSelectedRelationship(null)
         }
+        settleLinkDeleteWith(true)
       }
       setDeleteConfirm(null)
     } catch (error) {
@@ -243,12 +257,13 @@ export function CausalGraphView() {
         message: `Failed to delete ${deleteConfirm.type}: ${error instanceof Error ? error.message : 'Unknown error'}`,
       })
     }
-  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship])
+  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, settleLinkDeleteWith])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
+    settleLinkDeleteWith(false)
     setDeleteConfirm(null)
-  }, [])
+  }, [settleLinkDeleteWith])
 
   // Save event changes
   const handleEventSave = useCallback(async (updates: Partial<Event>) => {

@@ -25,15 +25,25 @@ import {
  * stay so until a restart regenerates or re-enables one. Refused instead
  * (409 `LAST_ADMIN_KEY`).
  */
+/**
+ * How long another admin key must stay valid to count as one that can take
+ * over: a key that expires within this margin would leave the store with no
+ * admin key moments later.
+ */
+export const LASTING_ADMIN_MARGIN_MS = 60 * 60 * 1000;
+
 export class LastAdminKeyError extends Error {
   readonly code = 'LAST_ADMIN_KEY';
   readonly statusCode = 409;
 
   constructor(action: 'update' | 'revoke' | 'delete') {
+    const consequence =
+      'and no key could manage keys any more (an admin key that expires within the hour does not count).' +
+      ' Give another key admin, without an expiry that close, first.';
     super(
       action === 'update'
-        ? 'This change would leave no active admin key, and no key could manage keys any more. Give another key admin first.'
-        : `This would ${action} the last active admin key, and no key could manage keys any more. Give another key admin first.`
+        ? `This change would leave no lasting admin key, ${consequence}`
+        : `This would ${action} the last lasting admin key, ${consequence}`
     );
     this.name = 'LastAdminKeyError';
   }
@@ -519,14 +529,23 @@ export class ApiKeyRepository {
 
   /**
    * Throw {@link LastAdminKeyError} if `apiKey` is a working admin key, will
-   * not be one after the change, and no other key is. (A store with no working
-   * admin key to begin with is not made worse, so its other edits go through.)
+   * not be one after the change, and no other key is one that lasts: valid
+   * now and not expiring within {@link LASTING_ADMIN_MARGIN_MS}. (An admin key
+   * that expires in a minute would leave the store with none a minute later.
+   * A store with no working admin key to begin with is not made worse, so its
+   * other edits go through.)
    */
   private refuseLosingLastAdmin(apiKey: ApiKey, adminAfter: boolean, action: 'update' | 'revoke' | 'delete'): void {
     const isWorkingAdmin = (key: ApiKey) => key.isValid() && key.hasPermission('admin');
     if (adminAfter || !isWorkingAdmin(apiKey)) return;
+    const lastsUntil = Date.now() + LASTING_ADMIN_MARGIN_MS;
+    const lasts = (key: ApiKey) => {
+      if (!key.expiresAt) return true;
+      const expires = new Date(key.expiresAt).getTime();
+      return Number.isFinite(expires) && expires > lastsUntil;
+    };
     for (const other of this.keys.values()) {
-      if (other.id !== apiKey.id && isWorkingAdmin(other)) return;
+      if (other.id !== apiKey.id && isWorkingAdmin(other) && lasts(other)) return;
     }
     throw new LastAdminKeyError(action);
   }

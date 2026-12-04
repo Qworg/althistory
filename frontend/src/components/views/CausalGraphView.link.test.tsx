@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { CausalGraphView } from '@/components/views/CausalGraphView'
@@ -208,5 +208,25 @@ describe('Causal graph view acts on the link the user picked', () => {
     vi.mocked(useCausalRelationships).mockReturnValue({ data: [], isLoading: false, error: null } as never)
     rerender(tree())
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Selected event' })))
+  })
+
+  it('forgets a delete that was cancelled, so focus does not move on its own later (review)', async () => {
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>
+    const { rerender } = render(tree())
+    await user.click(screen.getByTestId('node-e1'))
+    const inspector = screen.getByTestId('causal-inspector')
+    await user.click(within(inspector).getAllByRole('button', { name: /^Delete the link to/ })[0]!)
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument())
+    expect(deleteMutate).not.toHaveBeenCalled()
+
+    // Focus leaves the list; later the link goes some other way.
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[1]!], isLoading: false, error: null } as never)
+    rerender(tree())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(document.activeElement).toBe(document.body)
   })
 })

@@ -129,8 +129,9 @@ says so and asks again. The server's own key (`ADMIN_API_KEY`) is exempt from
 rate limits, and its form says so.
 
 **The last admin key is kept.** A key cannot revoke or delete itself (`400`).
-An update, revoke or delete that would leave no active, unexpired key with
-`admin` is refused with `409` and
+An update, revoke or delete that would leave no active key with `admin` that
+lasts (one that expires within the hour does not count: it would leave none
+an hour later) is refused with `409` and
 `{"error": {"code": "LAST_ADMIN_KEY", "message": "...", "requestId": "..."}}`,
 and nothing is changed: no key could manage keys any more, and only a restart
 (which generates an admin key, or re-enables `ADMIN_API_KEY`) would recover.

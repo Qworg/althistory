@@ -1194,6 +1194,22 @@ describe('ApiKeyRepository', () => {
       );
     });
 
+    it("does not count an admin key that expires within the hour (review)", async () => {
+      const admin = await onlyAdmin();
+      const soon = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      await repository.create({ name: "Short admin", permissions: ["admin"], expiresAt: soon });
+      // Only an admin key that is gone in five minutes would be left.
+      await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(LastAdminKeyError);
+      await expect(
+        repository.updateById(admin.id, { permissions: ["read:events"] }),
+      ).rejects.toMatchObject({ message: expect.stringMatching(/expires within the hour/) });
+
+      // One that lasts past the hour does count.
+      const later = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+      await repository.create({ name: "Longer admin", permissions: ["admin"], expiresAt: later });
+      await expect(repository.revoke(admin.id)).resolves.toBe(true);
+    });
+
     it("does not hold up a key that is not a working admin key", async () => {
       const reader = await repository.create({
         name: "Reader",

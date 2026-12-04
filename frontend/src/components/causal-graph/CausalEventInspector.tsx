@@ -18,7 +18,11 @@ export interface CausalEventInspectorProps {
    * 5.4); without the callbacks the list is not shown.
    */
   onEditLink?: (relationship: CausalRelationship) => void
-  onDeleteLink?: (relationship: CausalRelationship) => void
+  /**
+   * May return a promise of whether the link was deleted: false (the delete
+   * was cancelled) tells the list to stop waiting for the link to go.
+   */
+  onDeleteLink?: (relationship: CausalRelationship) => void | Promise<boolean>
   /** Clear the selection (closes the inspector beside the graph). */
   onClose?: () => void
   isLoading?: boolean
@@ -92,7 +96,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
     const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('li') ?? [])
     const row = rows[Math.min(pending.index, rows.length - 1)]
     const target = row?.querySelector<HTMLElement>('[data-link-action]') ?? (items.length ? items[0] : null)
-    ;(target ?? headingRef.current)?.focus()
+    ;(target ?? headingRef.current)?.focus({ preventScroll: true })
   }, [ownLinks])
 
   if (!event) {
@@ -225,7 +229,12 @@ export const CausalEventInspector = memo(function CausalEventInspector({
                         data-link-action
                         onClick={() => {
                           removing.current = { id: relationship.id, index }
-                          onDeleteLink(relationship)
+                          // Cancelled (or failed and then cancelled): the link
+                          // stays, and is no longer waited for. Left armed, a
+                          // later change to the list moved focus on its own.
+                          void Promise.resolve(onDeleteLink(relationship)).then((deleted) => {
+                            if (deleted === false && removing.current?.id === relationship.id) removing.current = null
+                          })
                         }}
                         aria-label={`Delete ${label}`}
                         className="rounded-md px-2 py-0.5 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"

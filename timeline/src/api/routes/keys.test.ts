@@ -508,7 +508,7 @@ describe('Keys Routes', () => {
         code: "LAST_ADMIN_KEY",
         requestId: "test-request-id",
       });
-      expect(response.body.error.message).toMatch(/no active admin key/);
+      expect(response.body.error.message).toMatch(/no lasting admin key/);
     });
 
     it("answers 409 for a revoke or delete that would leave none", async () => {

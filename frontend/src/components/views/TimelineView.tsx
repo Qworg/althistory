@@ -824,6 +824,14 @@ export function TimelineView() {
         if (selectedArc?.id === editModal.item.id) {
           setSelectedArc(null)
         }
+        // The panel gives focus back to what opened it, the arc's mark or the
+        // inspector's Edit, which went with the arc: focus fell to <body>. It
+        // goes to the timeline instead, once the panel has closed.
+        setTimeout(() => {
+          const active = document.activeElement
+          if (active && active !== document.body) return
+          containerRef.current?.querySelector<HTMLElement>('[data-timeline-canvas]')?.focus({ preventScroll: true })
+        }, 0)
       } catch (error) {
         reportApiError(`Failed to delete arc`, error)
         throw error
