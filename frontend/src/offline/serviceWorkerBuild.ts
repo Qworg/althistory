@@ -10,8 +10,9 @@
  * its files, and of the worker's own source, into the worker's cache name:
  * each deploy installs a worker that caches its own files, and that worker's
  * activation deletes the old cache. The source counts too, so a deploy that
- * changes only `sw.js` still gets a cache of its own: a new worker never
- * shares its cache name with the worker it would replace.
+ * changes only `sw.js` still gets a cache of its own: a new worker shares its
+ * cache name with the worker it would replace in practice never (a 32-bit
+ * hash), and public/sw.js's install leaves a cache it did not create alone.
  */
 
 /** The line in public/sw.js that the build rewrites. */

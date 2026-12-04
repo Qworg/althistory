@@ -33,8 +33,9 @@
  * the manifest fails, and the browser keeps the worker it has, with its
  * cache: a worker without them could not answer an offline reload. The failed
  * install deletes only a cache it created; the build stamps the cache's name
- * with an id of the build's files and of this file, so a new worker never
- * shares a name with the one it would replace. A single
+ * with an id of the build's files and of this file, so a new worker shares a
+ * name with the one it would replace in practice never (it is a 32-bit hash),
+ * and if it does, its failed install leaves that cache alone. A single
  * chunk that could not be fetched (the connection dropped) is not cached, the
  * rest of the install goes on, and the activation copies it from an older
  * cache that has it.
@@ -225,18 +226,13 @@ self.addEventListener('fetch', (event) => {
   // the cached shell when offline.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          // Only a successful document may replace the cached shell. Caching a
-          // 404 or 500 here would overwrite a working offline shell with an
-          // error page and then serve it offline.
-          if (response.ok) {
-            const copy = response.clone()
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy))
-          }
-          return response
-        })
-        .catch(() => caches.match('/index.html').then((cached) => cached || Response.error())),
+      // Network first, falling back to the shell the install cached. The
+      // response is never written back: online, the server may already be on
+      // a newer deploy whose document names chunks this worker's cache lacks,
+      // and that document cached here would be served offline with none of
+      // them (and kept, should the newer worker fail to install). The install
+      // caches the document with its own build's files.
+      fetch(request).catch(() => caches.match('/index.html').then((cached) => cached || Response.error())),
     )
     return
   }

@@ -11,8 +11,8 @@ import { buildIdOf, stampServiceWorker } from './serviceWorkerBuild'
  * in a sandbox with stand-ins for `self`, `caches` and `fetch`, and its
  * install/fetch handlers are driven directly. That is what makes the two
  * caching guarantees testable here:
- *   - a failed navigation must not replace the cached shell (else a 404 or 500
- *     page becomes the offline shell), and
+ *   - a navigation must not replace the cached shell (else a 404 or 500 page,
+ *     or a newer deploy's document, becomes the offline shell), and
  *   - install must precache the hashed build assets referenced by the document,
  *     not just `/`, `/index.html` and `/favicon.svg` (else an offline load has the
  *     document but none of its JavaScript, i.e. a blank page).
@@ -437,15 +437,22 @@ describe('app-shell service worker', () => {
     await expect(cached?.clone().text()).resolves.toBe('cached shell')
   })
 
-  it('refreshes the cached shell after a successful navigation', async () => {
-    const sandbox = loadServiceWorker(async () => new Response('fresh shell', { status: 200 }))
+  it('never writes a successful navigation into the cache (it may be a newer deploy’s page)', async () => {
+    // Online after a deploy, before the new worker has installed: the server
+    // answers with the new build's document, which names chunks this worker's
+    // cache does not hold. Cached, it would be served offline with none of them.
+    const sandbox = loadServiceWorker(async () => new Response('deploy 2 shell', { status: 200 }))
     const cache = await sandbox.caches.open(CACHE_NAME)
-    await cache.put('/index.html', new Response('stale shell', { status: 200 }))
+    await cache.put('/index.html', new Response('deploy 1 shell', { status: 200 }))
 
-    await runFetch(sandbox, { method: 'GET', url: `${ORIGIN}/`, mode: 'navigate' })
+    const response = await runFetch(sandbox, { method: 'GET', url: `${ORIGIN}/timeline`, mode: 'navigate' })
+    await expect(response?.text()).resolves.toBe('deploy 2 shell')
+    // Let any write the handler started finish.
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     const cached = await sandbox.caches.match('/index.html')
-    await expect(cached?.clone().text()).resolves.toBe('fresh shell')
+    await expect(cached?.clone().text()).resolves.toBe('deploy 1 shell')
+    expect([...(sandbox.store.get(CACHE_NAME)?.keys() ?? [])]).toEqual(['/index.html'])
   })
 
   it('falls back to the cached shell when the navigation fails', async () => {
