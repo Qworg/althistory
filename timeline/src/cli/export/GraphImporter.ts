@@ -2,7 +2,6 @@ import { type WorldCalendarSet, adoptableCalendarSet, instantOfAxisTime, sameCal
 import { type ImportedTime, importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { ServiceContainer } from '@/container';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
-import { type CausalTime, isTemporalInversion } from '@/utils/causalOrder';
 import { ImportResultDto } from '../types';
 import { CLIError, NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
 import { readDocumentArgument } from '../utils/userPath';
@@ -13,6 +12,7 @@ import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { ImportService } from '@/services/ImportService';
+import { type ImportGraphState, emptyGraphState, judgeImportPlan, planImport } from '@/services/importPlan';
 import { importRefusal, type ImportReason } from './importRefusal';
 import type { AlthistoryExport, ExportMetadata } from '@/services/ExportService';
 
@@ -51,6 +51,18 @@ function linkRequest(relData: Record<string, unknown>): { link: CausalRelationsh
       relationship_type: type,
     },
     placeholder: evidence.placeholder,
+  };
+}
+
+/** The -g graph as the importer finds it, for its plan: its events (with their dates) and its links. */
+async function liveGraphState(scope: Awaited<ReturnType<ServiceContainer['graphScopedRepositories']>>): Promise<ImportGraphState> {
+  const events = await scope.eventRepository.findAll();
+  const links = (await scope.causalService.getAllRelationships()) as StoredCausalRelationship[];
+  return {
+    events: events.map((event) => ({ id: event.id, timestamp: event.timestamp })),
+    arcs: [],
+    relationships: links.map((link) => ({ id: link.id, cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id })),
+    pressures: [],
   };
 }
 
@@ -160,7 +172,6 @@ export class GraphImporter {
       throw new ValidationErrorCLI(`Import refused: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? `; and ${problems.length - 5} more` : ''}`);
     }
     const service = new ImportService({ dataDir: container.config.localExecution.dataDirectory });
-    const documentEventIds = new Set(events.map((event) => String(event?.id || '')).filter((id) => id !== ''));
 
     // An id listed twice is refused under every strategy, before a graph or
     // an entity is written: which entry should win is not for the importer to
@@ -258,27 +269,14 @@ export class GraphImporter {
       const missing = validation.warnings.find((warning) => warning.code === 'MISSING_CHECKSUM');
       if (missing) warnings.push(missing.message);
     }
-    // Under `skip`, an event the graph already holds keeps its own time: a
-    // link to it is checked against that, not the document's.
-    const skippedEvents = new Set<string>();
-    if (targetScope && strategy === 'skip') {
-      for (const id of documentEventIds) if (await inTarget('event', id)) skippedEvents.add(id);
-    }
-    const linkAt = (path: string): Record<string, unknown> | undefined => {
-      const index = /^\$\.data\.causalRelationships\[(\d+)\]/.exec(path);
-      return index ? rels[Number(index[1])] : undefined;
-    };
     // A fragment may leave a metadata field out; one it gives must be right.
     const metadataField = (path: string): unknown =>
       path === '$.metadata' ? metadataObj : (metadataObj as Record<string, unknown> | undefined)?.[path.slice('$.metadata.'.length)];
     for (const error of validation.errors) {
       if (fragment && error.path === '$.version') continue;
       if (fragment && error.path.startsWith('$.metadata') && error.code === 'MISSING_FIELD' && (metadataField(error.path) === undefined || metadataField(error.path) === null)) continue;
-      if (error.code === 'CAUSAL_PARADOX') {
-        const link = linkAt(error.path);
-        // Judged below with the stored time of the end that is skipped.
-        if (link && (skippedEvents.has(String(link.cause_event_id)) || skippedEvents.has(String(link.effect_event_id)))) continue;
-      }
+      // A link's order is judged once, on the plan of what is written (below).
+      if (error.code === 'CAUSAL_PARADOX' && /^\$\.data\.causalRelationships\[\d+\]$/.test(error.path)) continue;
       // The CLI keys a link by its events and gives one without an id a fresh id, so a fragment's link may leave its id out.
       if (fragment && error.code === 'MISSING_FIELD' && /^\$\.data\.causalRelationships\[\d+\]\.id$/.test(error.path)) continue;
       if (error.code === 'ORPHAN_REFERENCE') {
@@ -296,53 +294,6 @@ export class GraphImporter {
       }
       refusals.push(error);
     }
-    // A cause after its effect, for a link with an end in the -g graph, or an
-    // end the graph already holds and `skip` leaves as it is (the format check
-    // sees only the document's events and times).
-    if (targetScope) {
-      const timeOf = async (id: string): Promise<CausalTime | undefined> => {
-        const listed = events.find((event) => event?.id === id);
-        if (listed && !skippedEvents.has(id)) return eventTimes.get(listed)?.time;
-        return (await targetScope.eventRepository.findById(id))?.timestamp;
-      };
-      for (const [index, relData] of rels.entries()) {
-        if (!relData || typeof relData !== 'object' || relData.causeGraphId || relData.effectGraphId) continue;
-        const causeId = String(relData.cause_event_id || '');
-        const effectId = String(relData.effect_event_id || '');
-        const fromDocument = (id: string): boolean => documentEventIds.has(id) && !skippedEvents.has(id);
-        if (fromDocument(causeId) && fromDocument(effectId)) continue;
-        const [causeTime, effectTime] = [await timeOf(causeId), await timeOf(effectId)];
-        if (causeTime !== undefined && effectTime !== undefined && isTemporalInversion(causeTime, effectTime)) {
-          refusals.push({
-            path: `$.data.causalRelationships[${index}]`,
-            message: `Causal paradox: cause event (${causeId}) occurs after effect event (${effectId})`,
-            code: 'CAUSAL_PARADOX',
-          });
-        }
-      }
-    }
-    // An event `overwrite` re-dates takes the document's date, and the graph's
-    // own links to it must stay in order at the dates the import ends with
-    // (#59); the document's links are judged above.
-    if (targetScope && strategy === 'overwrite') {
-      const newTimes = new Map<string, Date>();
-      const positions = new Map<string, number>();
-      for (const [index, event] of events.entries()) {
-        const id = String(event?.id || '');
-        const time = event ? eventTimes.get(event)?.time : undefined;
-        const date = time === undefined ? null : instantOfAxisTime(time);
-        if (!id || !date || !(await inTarget('event', id))) continue;
-        newTimes.set(id, date);
-        positions.set(id, index);
-      }
-      for (const link of await targetScope.causalService.findRedatingInversions(newTimes)) {
-        refusals.push({
-          path: `$.data.events[${positions.get(link.cause_event_id) ?? positions.get(link.effect_event_id)}].timestamp`,
-          message: `Causal paradox: cause event (${link.cause_event_id}) occurs after effect event (${link.effect_event_id})`,
-          code: 'CAUSAL_PARADOX',
-        });
-      }
-    }
     if (refusals.length > 0) throw importRefusal(refusals);
     const { data: readDocument } = await service.readDates(asRead as unknown as AlthistoryExport, {
       graphId: existingTarget?.id,
@@ -350,6 +301,25 @@ export class GraphImporter {
     });
     const documentErrors = [...service.validateTemporalConstraints(readDocument), ...(await service.validateCrossGraphReferences(readDocument))];
     if (documentErrors.length > 0) throw importRefusal(documentErrors);
+
+    // The causal order of the graph the import ends with, judged as the API
+    // importer judges it: on the plan of what is written (the API importer's
+    // own planner), at the dates each event ends with -- the document's for an
+    // event written or renamed (a link joins the copy), the stored one for an
+    // event the graph keeps under `skip` or alone holds -- and every link the
+    // graph keeps whose event `overwrite` re-dates (#59). An event, or a link
+    // (by its id), that the graph already holds is a conflict the strategy settles.
+    const graph = targetScope ? await liveGraphState(targetScope) : emptyGraphState();
+    const held = { event: new Set(graph.events.map((event) => event.id)), relationship: new Set(graph.relationships.map((link) => link.id)) };
+    const plan = planImport({
+      document: readDocument,
+      graph,
+      mode: existingTarget ? 'merge' : 'create-new',
+      graphId: existingTarget?.id,
+      settle: (kind, id) => ((kind === 'event' || kind === 'relationship') && held[kind].has(id) ? strategy : undefined),
+    });
+    const paradoxes = judgeImportPlan(plan, graph);
+    if (paradoxes.length > 0) throw importRefusal(paradoxes);
 
     // Everything below is undone if any of it fails (Req 6.5: an import is
     // all or nothing), and a graph this import made is removed.
@@ -650,7 +620,11 @@ export class GraphImporter {
         throw new CLIError(`The link ${causeId} -> ${effectId} could not be imported: its ${!causeExists ? 'cause' : 'effect'} event is not in the graph`);
       }
 
-      const existingRel = existingRels.find(
+      // The graph's link by the document's id is the same link (a conflict the
+      // strategy settles, as the API importer settles it), whatever it joins;
+      // else one between the same two events.
+      const sameId = typeof relData.id === 'string' && relData.id !== '' ? existingRels.find((r) => (r as StoredCausalRelationship).id === relData.id) : undefined;
+      const existingRel = sameId ?? existingRels.find(
         (r) => r.cause_event_id === causeId && r.effect_event_id === effectId
       );
 
@@ -701,8 +675,25 @@ export class GraphImporter {
           imported.relationships++;
           if (placeholder) linksWithoutEvidence++;
         } else if (strategy === 'rename') {
-          // Already mapped; skip duplicate
-          skipped.relationships++;
+          if (existingRel.cause_event_id === causeId && existingRel.effect_event_id === effectId) {
+            // The same two events are already linked.
+            skipped.relationships++;
+            continue;
+          }
+          // A copy under a fresh id, as the API importer writes it.
+          let created: StoredCausalRelationship;
+          try {
+            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true });
+          } catch (error) {
+            throw refused(error);
+          }
+          usedLinkIds.add(created.id);
+          keepSource('relationship', created.id, relData);
+          undo.push({ what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) });
+          wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
+          steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
+          imported.relationships++;
+          if (placeholder) linksWithoutEvidence++;
         }
       } else {
         let created: StoredCausalRelationship;

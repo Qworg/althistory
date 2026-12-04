@@ -144,13 +144,27 @@ that overwrites its events (`POST /api/import` with `mode: "merge"` and
 in either engine) refuse a date that would put one of the event's causes after
 it, or one of its effects before it, with the message link creation gives, so
 a graph's own export keeps importing. The graph's own links count as well as
-the document's. An import is judged once, at the dates it ends with, before
-anything is written, and a refused import writes nothing: an event of the
-document's has the document's date under `overwrite` and `rename` (a renamed
-event is a new copy, which the document's links join), and the graph's own date
-under `skip`; an event only the graph holds has its stored date. Both engines,
-and the dry check (`POST /api/import/validate` with `mode=merge` and the
-`conflictResolution` the import will use), judge it alike. A batch
+the document's. An import is planned and judged once, before anything is
+written, and a refused import writes nothing. The plan settles each entity the
+graph already holds by the resolution -- the graph keeps its own (`skip`), the
+document's replaces it (`overwrite`), or the document's is added as a renamed
+copy (`rename`); under `manual`, by the choice made for its conflict -- and the
+graph it ends with is judged: every link the import writes, at the dates its
+events end with (the document's for an event written or renamed, whose copy the
+document's links join; the stored one for an event the graph keeps or alone
+holds), and every link of the graph's whose event an overwrite re-dates. An end
+that names the target graph (`causeGraphId`, `effectGraphId`) is an end in it,
+and is written without that id; an end in another graph is not judged here,
+even when this graph holds an event with the same id. A cause after its effect
+is not a conflict with a resolution to choose: no choice makes it valid, so it
+is refused (`CAUSAL_PARADOX`, with the path of the link, or of the event whose
+new date inverts one of the graph's links). Both engines judge the same plan,
+and the dry checks make and judge it without writing it, so `valid` says
+whether that import would go in: `POST /api/import/validate` with
+`targetGraphId`, `mode` and the `conflictResolution` the import will use, and
+`POST /api/import/validate-incremental` with `conflictResolution` and, under
+`manual`, `manualResolutions` (`skip` when none is given, as for the import; one
+the import does not take answers 400). A batch
 is judged step by step, atomic or not: each `update_event` is held to the
 graph as that step finds it, as `PUT` would be, and each `create_relationship`
 to its events' dates as they are then. A failed atomic batch does not undo its
@@ -160,8 +174,8 @@ later go effect first (and both earlier, cause first); moved the other way
 round, the first step is refused. Delete a link, or an event (its links go
 with it), before the step that would invert it. A link that was
 already inverted (imported, or made before this check) does not block a move;
-the validator reports it. `replace` needs no such check: the graph becomes the
-document, whose own links the format check judges at the document's dates.
+the validator reports it. Under `replace` the graph becomes the document, so
+its links are judged at the document's dates alone.
 
 ### `data.inferredPressures[]`
 

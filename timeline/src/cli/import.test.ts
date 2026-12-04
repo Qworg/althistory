@@ -9,7 +9,7 @@ import { ExitCode } from './utils/exitCodes';
 import { CausalService } from '@/services/CausalService';
 import { GraphWriteVersioningService } from '@/services/GraphWriteVersioningService';
 import { GraphService } from '@/services/GraphService';
-import { ImportService, withoutOwnGraphIds } from '@/services/ImportService';
+import { ImportService } from '@/services/ImportService';
 import { TEXT_LIMITS } from '@/utils/inputLimits';
 import * as os from 'os';
 
@@ -220,8 +220,7 @@ describe('althistory import (direct)', () => {
         const refused = await service.executeImport(paradox as never, { ...options, conflictResolution: 'overwrite' });
         expect(refused.errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
         // The route's dry check agrees, under either resolution.
-        const dry = (conflictResolution: 'skip' | 'overwrite') =>
-          service.validateFormatInto(withoutOwnGraphIds(paradox, graphId), undefined, { ...options, conflictResolution });
+        const dry = (conflictResolution: 'skip' | 'overwrite') => service.checkImport(paradox, { ...options, conflictResolution });
         expect((await dry('overwrite')).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
         expect((await dry('skip')).errors).toEqual([]);
         expect((await service.executeImport(paradox as never, options)).errors).toEqual([]);

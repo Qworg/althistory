@@ -859,7 +859,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'conflictResolution',
         type: 'string',
         description:
-          'With mode merge, checks as the import will: a link to an event only the graph holds is no orphan, and under skip a link with an end the graph keeps is judged at its stored date.',
+          'skip (the default), overwrite, rename or manual, as the import takes it; any other answers 400. The document is checked, planned and judged as that import would be (with mode merge, a link may join an event only the graph holds, and a cause after its effect is judged at the dates the import ends with), so valid says whether it would go in.',
       },
     ],
     request: 'ExportDocument',
@@ -869,7 +869,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/validate-incremental': {
-    summary: 'Check that an export document can be imported into a graph that already exists.',
+    summary: 'Check that an export document can be merged into a graph that already exists, as the import with the same conflictResolution would: valid says whether it would go in.',
     request: 'IncrementalValidationRequest',
     requestRequired: true,
     response: 'ValidationReport',

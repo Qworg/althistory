@@ -1,0 +1,367 @@
+/**
+ * @vitest-environment node
+ *
+ * One plan, judged once (fifth review). Every earlier round found another
+ * way the API importer's check and its write disagreed about where a link
+ * ends and at what date: a renamed end, a kept end, a link naming the graph
+ * it lands in, a choice made by hand. Now one planner settles each entity
+ * (`planImport`) and one judgement reads the graph the plan ends with
+ * (`judgeImportPlan`); the import writes that plan, its dry checks judge it,
+ * and the CLI's direct importer judges with it.
+ *
+ * The table drives every case through every strategy in both engines, and
+ * through the API with each conflict settled by hand the same way (what the
+ * import wizard sends), and asks the same of all of them: the verdict the
+ * case expects, the same links stored, none of them out of order, and the
+ * dry checks saying what the import did.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import express from 'express';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { axisOf, isoOfAxisTime } from '@althistory/calendar';
+import { isTemporalInversion } from '@/utils/causalOrder';
+import { loadConfig, initializeDatabaseManager } from '@/utils';
+import { initializeContainer, cleanupContainer, Container } from '@/container';
+import { errorHandler, injectContainer } from '@/api/middleware';
+import { DirectEngine } from '@/cli/engine/DirectEngine';
+import { RemoteEngine } from '@/cli/engine/RemoteEngine';
+import { ImportService } from '@/services/ImportService';
+import type { AlthistoryExport } from '@/services/ExportService';
+
+type Strategy = 'skip' | 'overwrite' | 'rename';
+type Verdict = 'accept' | 'refuse';
+const STRATEGIES: Strategy[] = ['skip', 'overwrite', 'rename'];
+
+const Y = (year: number): string => `${year}-01-01T00:00:00.000Z`;
+type At = number | string;
+const at = (when: At): string => (typeof when === 'number' ? Y(when) : when);
+
+interface Link {
+  id: string;
+  cause: string;
+  effect: string;
+  causeGraphId?: string;
+  effectGraphId?: string;
+}
+const ln = (id: string, cause: string, effect: string, ends: Pick<Link, 'causeGraphId' | 'effectGraphId'> = {}): Link => ({ id, cause, effect, ...ends });
+
+interface Case {
+  name: string;
+  /** The graph before the import: its events (by id, at a year or an ISO date) and links. */
+  seed: { events: Record<string, At>; links?: Link[] };
+  /** The document; `graph` is the target graph's id, for a link that names it. */
+  doc: (graph: string) => { events: Record<string, At>; links?: Link[] };
+  expect: Record<Strategy, Verdict>;
+}
+
+const DEEP = (year: number, ms = 0): string => `-${String(year).padStart(6, '0')}-01-01T00:00:00.${String(ms).padStart(3, '0')}Z`;
+
+const CASES: Case[] = [
+  // A link with an end the graph holds: kept (skip), re-dated (overwrite), or a copy (rename).
+  { name: 'J1 held end in order as stored, out of order at the document’s date', seed: { events: { E: 1900 } }, doc: () => ({ events: { E: 2000, N: 1950 }, links: [ln('n1', 'E', 'N')] }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+  { name: 'J2 an end only the graph holds, out of order', seed: { events: { E: 2000 } }, doc: () => ({ events: { N: 1950 }, links: [ln('n1', 'E', 'N')] }), expect: { skip: 'refuse', overwrite: 'refuse', rename: 'refuse' } },
+  { name: 'J3 an end only the graph holds, in order', seed: { events: { E: 1900 } }, doc: () => ({ events: { N: 1950 }, links: [ln('n1', 'E', 'N')] }), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+  { name: 'J4 both ends held, in order as stored', seed: { events: { E: 1900, N: 1950 } }, doc: () => ({ events: { E: 2000, N: 1950 }, links: [ln('n1', 'E', 'N')] }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+  { name: 'J5 held end out of order as stored, in order at the document’s date', seed: { events: { E: 2000 } }, doc: () => ({ events: { E: 1900, N: 1950 }, links: [ln('n1', 'E', 'N')] }), expect: { skip: 'refuse', overwrite: 'accept', rename: 'accept' } },
+  { name: 'K1a both ends held, the document in order', seed: { events: { A: 2000, B: 1900 } }, doc: () => ({ events: { A: 1900, B: 2000 }, links: [ln('n1', 'A', 'B')] }), expect: { skip: 'refuse', overwrite: 'accept', rename: 'accept' } },
+  { name: 'K1b both ends held, the document out of order', seed: { events: { A: 1900, B: 2000 } }, doc: () => ({ events: { A: 2000, B: 1900 }, links: [ln('n1', 'A', 'B')] }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+  { name: 'K2a a held end and a new one, the document in order', seed: { events: { R: 2100 } }, doc: () => ({ events: { R: 1900, N: 2000 }, links: [ln('n1', 'R', 'N')] }), expect: { skip: 'refuse', overwrite: 'accept', rename: 'accept' } },
+  { name: 'K2b a held end and a new one, the document out of order', seed: { events: { R: 1900 } }, doc: () => ({ events: { R: 2100, N: 2000 }, links: [ln('n1', 'R', 'N')] }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+  { name: 'K3a a link between two events only the graph holds, out of order', seed: { events: { A: 2000, B: 1900 } }, doc: () => ({ events: {}, links: [ln('n1', 'A', 'B')] }), expect: { skip: 'refuse', overwrite: 'refuse', rename: 'refuse' } },
+  { name: 'K3b a link between two events only the graph holds, in order', seed: { events: { A: 1900, B: 2000 } }, doc: () => ({ events: {}, links: [ln('n1', 'A', 'B')] }), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+  { name: 'K3c an end only the graph holds and a held one moved before it', seed: { events: { A: 1900, B: 2000 } }, doc: () => ({ events: { B: 1800 }, links: [ln('n1', 'A', 'B')] }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'refuse' } },
+  // A link that names the target graph for an end: an end in it, which a rename sends to the copy.
+  { name: 'K6a a cause that names the target graph', seed: { events: { E: 2000 } }, doc: (g) => ({ events: { E: 1900, N: 1950 }, links: [ln('n1', 'E', 'N', { causeGraphId: g })] }), expect: { skip: 'refuse', overwrite: 'accept', rename: 'accept' } },
+  { name: 'K6b an effect that names the target graph', seed: { events: { N: 1800 } }, doc: (g) => ({ events: { E: 1900, N: 1950 }, links: [ln('n1', 'E', 'N', { effectGraphId: g })] }), expect: { skip: 'refuse', overwrite: 'accept', rename: 'accept' } },
+  { name: 'K6c a cause only the graph holds, named by the target graph', seed: { events: { E: 2000 } }, doc: (g) => ({ events: { N: 1950 }, links: [ln('n1', 'E', 'N', { causeGraphId: g })] }), expect: { skip: 'refuse', overwrite: 'refuse', rename: 'refuse' } },
+  // The graph's own links, when an event of theirs is re-dated (#59).
+  { name: 'I1 a link in order only at the dates the import ends with', seed: { events: { E: 2000, X: 1950 } }, doc: () => ({ events: { E: 1900, X: 1950 }, links: [ln('n1', 'E', 'X')] }), expect: { skip: 'refuse', overwrite: 'accept', rename: 'accept' } },
+  { name: 'I4 re-dating a cause past its effect', seed: { events: { A: 1700, B: 1710 }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { A: 1800 } }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'accept' } },
+  { name: 'I6 re-dating a cause past its effect, in deep time', seed: { events: { A: DEEP(300000), B: DEEP(299999) }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { A: DEEP(299998) } }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'accept' } },
+  { name: 'I6b re-dating an effect a millisecond before its cause, in deep time', seed: { events: { A: DEEP(300000), B: DEEP(299999) }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { B: DEEP(300001, 1) } }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'accept' } },
+  // The document's link under the graph's link's id is that link: overwritten, it no longer joins A to B.
+  { name: 'I7 a link the document gives under the id of the graph’s link', seed: { events: { A: 1700, B: 1710, C: 1650 }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { A: 1800 }, links: [ln('l1', 'C', 'A')] }), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+];
+
+const META = (name: string) => ({ graphId: 'doc', graphName: name, description: '', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 0, checksum: '' });
+
+/** An export document; a document's event is described "<id> (document)", a seeded one "<id>", so a copy can be told from the original. */
+function documentOf(events: Record<string, At>, links: Link[] = [], label = ' (document)'): AlthistoryExport {
+  return {
+    version: '1.0',
+    metadata: META('doc'),
+    data: {
+      events: Object.entries(events).map(([id, when]) => ({ id, timestamp: at(when), description: `${id}${label}`, actor: 'A', target: 'B' })),
+      arcs: [],
+      causalRelationships: links.map((link) => ({
+        id: link.id,
+        cause_event_id: link.cause,
+        effect_event_id: link.effect,
+        ...(link.causeGraphId ? { causeGraphId: link.causeGraphId } : {}),
+        ...(link.effectGraphId ? { effectGraphId: link.effectGraphId } : {}),
+        weight: 0.7,
+        evidence: 'x',
+        confidence: 0.8,
+        relationship_type: 'direct' as const,
+      })),
+      inferredPressures: [],
+    },
+  } as unknown as AlthistoryExport;
+}
+
+describe('the import judges and writes one resolved plan (fifth review)', () => {
+  let container: Container;
+  let server: Server;
+  let base: string;
+  let importer: ImportService;
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'import-plan-'));
+    process.env.LOCAL_EXECUTION_ENABLED = 'true';
+    process.env.LOCAL_DATA_DIR = dir;
+    process.env.LOCAL_BACKUP_ENABLED = 'false';
+    const config = loadConfig();
+    container = initializeContainer(initializeDatabaseManager(config.database), config);
+    await container.initialize();
+    const { apiRouter } = await import('@/api/routes');
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    app.use(injectContainer);
+    app.use('/api', apiRouter);
+    app.use(errorHandler);
+    server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    importer = new ImportService({
+      dataDir: dir,
+      onHeadReplaced: async (id, reason) => {
+        await container.liveStoreSyncService.materialize(id, reason);
+      },
+    });
+    await importer.initialize();
+  });
+
+  afterAll(async () => {
+    await importer.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await cleanupContainer();
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  /** A key used for a few requests only: the import routes take ten requests a minute from each. */
+  let key: { value: string; uses: number } | undefined;
+  async function newKey(): Promise<string> {
+    if (!key || key.uses >= 5) {
+      const created = await container.authService.createApiKey({
+        name: 'Import',
+        permissions: ['read:graphs', 'write:graphs', 'read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'export', 'import'],
+      });
+      key = { value: created.key, uses: 0 };
+    }
+    key.uses += 1;
+    return key.value;
+  }
+
+  async function http(method: string, url: string, body?: unknown): Promise<{ status: number; body: any }> {
+    const response = await fetch(base + url, {
+      method,
+      headers: { 'content-type': 'application/json', 'X-API-Key': await newKey() },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    try {
+      return { status: response.status, body: JSON.parse(text) };
+    } catch {
+      return { status: response.status, body: text };
+    }
+  }
+
+  async function seeded(seed: Case['seed']): Promise<string> {
+    const created = await importer.executeImport(documentOf(seed.events, seed.links ?? [], ''), { mode: 'create-new', conflictResolution: 'skip' });
+    expect(created.errors).toEqual([]);
+    return created.graphId;
+  }
+
+  /**
+   * The graph's links as the live store holds them, each end named by its
+   * event's description and year ("E (document)@1900"), so a renamed copy
+   * reads the same whatever id an engine gave it; and how many are out of order.
+   */
+  async function linksIn(graphId: string): Promise<{ links: string[]; inverted: number }> {
+    const scoped = await container.graphScopedRepositories(graphId);
+    const events = new Map((await scoped.eventRepository.findAll()).map((event) => [event.id, event]));
+    const name = (id: string): string => {
+      const event = events.get(id);
+      return event ? `${event.description}@${isoOfAxisTime(axisOf(event.timestamp)!)}` : `?${id}`;
+    };
+    const links = await scoped.causalService.getAllRelationships();
+    const inverted = links.filter((link) => {
+      const [cause, effect] = [events.get(link.cause_event_id), events.get(link.effect_event_id)];
+      return cause && effect && isTemporalInversion(cause.timestamp, effect.timestamp);
+    }).length;
+    return { links: links.map((link) => `${name(link.cause_event_id)} > ${name(link.effect_event_id)}`).sort(), inverted };
+  }
+
+  async function viaEngine(engine: 'direct' | 'remote', graphId: string, document: AlthistoryExport, strategy: Strategy): Promise<Verdict> {
+    const client = engine === 'direct' ? new DirectEngine() : new RemoteEngine(base, await newKey());
+    try {
+      await client.importGraph(JSON.stringify(document), { strategy, graphId });
+      return 'accept';
+    } catch (error) {
+      expect(String(error)).toMatch(/CAUSAL_PARADOX|Causal paradox/);
+      return 'refuse';
+    }
+  }
+
+  /** The API import with every conflict the preview lists settled by hand as `strategy`: what the wizard sends. */
+  async function viaManual(graphId: string, document: AlthistoryExport, strategy: Strategy): Promise<{ verdict: Verdict; dry: boolean }> {
+    const preview = await http('POST', '/api/import/preview', { data: document, targetGraphId: graphId, mode: 'merge' });
+    expect(preview.status).toBe(200);
+    const conflicts = preview.body.conflicts as Array<{ id: string; type: string }>;
+    // A cause after its effect is judged, never offered as a choice.
+    expect(conflicts.map((conflict) => conflict.type)).not.toContain('causal-paradox');
+    const manualResolutions = Object.fromEntries(conflicts.map((conflict) => [conflict.id, strategy]));
+    const dry = await http('POST', '/api/import/validate-incremental', {
+      graphId,
+      conflictResolution: 'manual',
+      manualResolutions,
+      additions: { events: document.data.events, relationships: document.data.causalRelationships },
+    });
+    expect(dry.status).toBe(200);
+    const done = await http('POST', '/api/import', { data: document, targetGraphId: graphId, mode: 'merge', conflictResolution: 'manual', manualResolutions });
+    if (done.status >= 300) expect(JSON.stringify(done.body)).toMatch(/CAUSAL_PARADOX/);
+    return { verdict: done.status < 300 ? 'accept' : 'refuse', dry: dry.body.valid };
+  }
+
+  for (const c of CASES) {
+    for (const strategy of STRATEGIES) {
+      it(`${c.name}: ${strategy}`, async () => {
+        const graphs = { direct: await seeded(c.seed), remote: await seeded(c.seed), manual: await seeded(c.seed) };
+        const document = (graphId: string) => {
+          const { events, links } = c.doc(graphId);
+          return documentOf(events, links);
+        };
+
+        // The dry checks, with the import's resolution, say what it will do.
+        const remoteDocument = document(graphs.remote);
+        const validate = await http('POST', `/api/import/validate?targetGraphId=${graphs.remote}&mode=merge&conflictResolution=${strategy}`, remoteDocument);
+        const incremental = await http('POST', '/api/import/validate-incremental', {
+          graphId: graphs.remote,
+          conflictResolution: strategy,
+          additions: { events: remoteDocument.data.events, relationships: remoteDocument.data.causalRelationships },
+        });
+
+        const verdicts = {
+          direct: await viaEngine('direct', graphs.direct, document(graphs.direct), strategy),
+          remote: await viaEngine('remote', graphs.remote, remoteDocument, strategy),
+        };
+        const manual = await viaManual(graphs.manual, document(graphs.manual), strategy);
+
+        expect({ ...verdicts, manual: manual.verdict }).toEqual({ direct: c.expect[strategy], remote: c.expect[strategy], manual: c.expect[strategy] });
+        expect({ validate: validate.body.valid, incremental: incremental.body.valid, manual: manual.dry }).toEqual({
+          validate: c.expect[strategy] === 'accept',
+          incremental: c.expect[strategy] === 'accept',
+          manual: c.expect[strategy] === 'accept',
+        });
+        const stored = { direct: await linksIn(graphs.direct), remote: await linksIn(graphs.remote), manual: await linksIn(graphs.manual) };
+        expect(stored.remote.inverted).toBe(0);
+        expect(stored.direct).toEqual(stored.remote);
+        expect(stored.manual).toEqual(stored.remote);
+      });
+    }
+  }
+
+  it('a renamed end that the link names by the target graph joins the copy, not the original (K6)', async () => {
+    const graphId = await seeded({ events: { E: 2000 } });
+    await viaEngine('remote', graphId, documentOf({ E: 1900, N: 1950 }, [ln('n1', 'E', 'N', { causeGraphId: graphId })]), 'rename');
+    const exported = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
+    const link = exported.data.causalRelationships[0]!;
+    const copy = exported.data.events.find((event) => event.description === 'E (document)')!;
+    expect(link).toMatchObject({ cause_event_id: copy.id, effect_event_id: 'N' });
+    expect(copy.id).not.toBe('E');
+    // The id that named the graph it landed in is not written.
+    expect(link.causeGraphId).toBeUndefined();
+  });
+
+  it('no choice made by hand lets an inverted link through, and a rename by hand is judged at the copy’s date (manual)', async () => {
+    const run = async (seed: Case['seed'], document: AlthistoryExport, manualResolutions: Record<string, string>) => {
+      const graphId = await seeded(seed);
+      const done = await http('POST', '/api/import', { data: document, targetGraphId: graphId, mode: 'merge', conflictResolution: 'manual', manualResolutions });
+      return { status: done.status, body: JSON.stringify(done.body), stored: await linksIn(graphId) };
+    };
+    // MA: the effect renamed by hand to a copy dated before its cause.
+    const ma = await run({ events: { A: 1900, B: 2000 } }, documentOf({ B: 1800 }, [ln('n1', 'A', 'B')]), { 'conflict-event-B': 'rename' });
+    expect(ma.status).toBe(400);
+    expect(ma.body).toMatch(/Causal paradox: cause event \(A\) occurs after effect event \(B\)/);
+    expect(ma.stored.links).toEqual([]);
+    // MB, MC: a choice for a link out of order is no choice; the link is refused.
+    for (const choice of ['rename', 'overwrite', 'skip']) {
+      const mb = await run({ events: { E: 2000 } }, documentOf({ N: 1950 }, [ln('n1', 'E', 'N')]), { 'conflict-paradox-n1': choice });
+      expect(mb.status).toBe(400);
+      expect(mb.body).toMatch(/CAUSAL_PARADOX/);
+      expect(mb.stored.links).toEqual([]);
+    }
+    // The graph keeps E (2000): whatever is chosen for the link, it is refused.
+    for (const choice of ['rename', 'overwrite', 'skip']) {
+      const kept = await run({ events: { E: 2000 } }, documentOf({ E: 1900, N: 1950 }, [ln('n1', 'E', 'N')]), { 'conflict-event-E': 'skip', 'conflict-paradox-n1': choice });
+      expect(kept.status).toBe(400);
+      expect(kept.stored.links).toEqual([]);
+    }
+    // K7: E renamed by hand: its copy (1900) comes before N (1950), as the document has it.
+    const k7 = await run({ events: { E: 2000 } }, documentOf({ E: 1900, N: 1950 }, [ln('n1', 'E', 'N')]), { 'conflict-event-E': 'rename' });
+    expect(k7.status).toBe(201);
+    expect(k7.stored).toEqual({ links: [`E (document)@${Y(1900)} > N (document)@${Y(1950)}`], inverted: 0 });
+  });
+
+  it("a link's end in another graph is not judged against this graph's event of the same id, nor written as a link to it (K9)", async () => {
+    const other = await seeded({ events: { E: 1900 } });
+    for (const strategy of STRATEGIES) {
+      const graphId = await seeded({ events: { E: 2000, N: 1950 } });
+      const document = documentOf({}, [ln('x1', 'E', 'N', { causeGraphId: other })]);
+      const validate = await http('POST', `/api/import/validate?targetGraphId=${graphId}&mode=merge&conflictResolution=${strategy}`, document);
+      expect(validate.body).toMatchObject({ valid: true, errors: [] });
+      expect(await viaEngine('remote', graphId, document, strategy)).toBe('accept');
+      const exported = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
+      expect(exported.data.causalRelationships).toEqual([expect.objectContaining({ cause_event_id: 'E', effect_event_id: 'N', causeGraphId: other })]);
+      // This graph's E (2000) is not the cause: the live store holds no link from it.
+      expect((await linksIn(graphId)).links).toEqual([]);
+    }
+  });
+
+  it('the dry checks take the import’s resolutions, refuse one it does not, and call a conflict the strategy settles valid', async () => {
+    const graphId = await seeded({ events: { E: 1900 } });
+    const document = documentOf({ E: 1900, N: 1950 }, [ln('n1', 'E', 'N')]);
+    const additions = { events: document.data.events, relationships: document.data.causalRelationships };
+    for (const strategy of STRATEGIES) {
+      const incremental = await http('POST', '/api/import/validate-incremental', { graphId, conflictResolution: strategy, additions });
+      expect(incremental.body).toMatchObject({ valid: true, conflicts: [expect.objectContaining({ id: 'conflict-event-E', type: 'duplicate-id' })] });
+    }
+    // Without one: the import's default, skip.
+    expect((await http('POST', '/api/import/validate-incremental', { graphId, additions })).body.valid).toBe(true);
+    // Under manual, the choices decide; a conflict left without one is refused, as the import refuses it.
+    expect((await http('POST', '/api/import/validate-incremental', { graphId, conflictResolution: 'manual', additions })).body).toMatchObject({
+      valid: false,
+      errors: [expect.objectContaining({ path: 'conflict.event.E', message: expect.stringMatching(/^Unresolved conflict/) })],
+    });
+    expect((await http('POST', '/api/import/validate-incremental', { graphId, conflictResolution: 'manual', manualResolutions: { 'conflict-event-E': 'overwrite' }, additions })).body.valid).toBe(true);
+
+    for (const bogus of ['keep-both', 'SKIP']) {
+      const validate = await http('POST', `/api/import/validate?targetGraphId=${graphId}&mode=merge&conflictResolution=${bogus}`, document);
+      expect(validate.status).toBe(400);
+      expect(JSON.stringify(validate.body)).toMatch(/Invalid conflictResolution/);
+      const incremental = await http('POST', '/api/import/validate-incremental', { graphId, conflictResolution: bogus, additions });
+      expect(incremental.status).toBe(400);
+    }
+    const badChoice = await http('POST', '/api/import/validate-incremental', { graphId, conflictResolution: 'manual', manualResolutions: { 'conflict-event-E': 'merge' }, additions });
+    expect(badChoice.status).toBe(400);
+    const badImport = await http('POST', '/api/import', { data: document, targetGraphId: graphId, mode: 'merge', conflictResolution: 'manual', manualResolutions: { 'conflict-event-E': 'merge' } });
+    expect(badImport.status).toBe(400);
+  });
+});

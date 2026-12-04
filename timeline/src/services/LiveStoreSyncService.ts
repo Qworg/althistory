@@ -400,6 +400,14 @@ export class LiveStoreSyncService {
         result.skipped.push({ type: 'relationship', id, reason: 'missing cause_event_id or effect_event_id' });
         continue;
       }
+      // A link with an end in another graph joins that graph's event, which
+      // the live store does not hold -- even when this graph holds an event
+      // with the same id: written as a link here, it joined the wrong event.
+      const elsewhere = [data.causeGraphId, data.effectGraphId].find((end) => typeof end === 'string' && end !== '' && end !== graphId);
+      if (elsewhere !== undefined) {
+        result.skipped.push({ type: 'relationship', id, reason: `it joins an event of another graph (${String(elsewhere)})` });
+        continue;
+      }
       // A link to an event the head lacks, or one skipped above, is the data's
       // fault, not the database's: reported, and not tried.
       const absent = [cause, effect].find((eventId) => !written.has(eventId));

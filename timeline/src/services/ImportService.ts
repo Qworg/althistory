@@ -43,11 +43,12 @@ import {
 } from './ExportService';
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
-import { type CausalPair, type CausalTime, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
+import { isTemporalInversion } from '@/utils/causalOrder';
 import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
+import { type ImportPlan, type SettledConflict, emptyGraphState, judgeImportPlan, planImport } from './importPlan';
 
 // ============================================================================
 // Constants
@@ -144,7 +145,6 @@ export interface ImportConflict {
 export type ImportConflictType =
   | 'duplicate-id'
   | 'temporal-violation'
-  | 'causal-paradox'
   | 'orphan-reference'
   | 'arc-boundary-violation';
 
@@ -241,6 +241,11 @@ type StoredEntity = Record<string, unknown> & { id: string };
 type ExistingGraphData = {
   [K in keyof ResolvedGraphData]: StoredEntity[];
 };
+
+/** An import worked out before anything is written: refused, or the plan to write (see `resolveImport`). */
+type ResolvedImport =
+  | { ok: false; errors: ImportError[]; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] }
+  | { ok: true; plan: ImportPlan; document: AlthistoryExport; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] };
 
 // ============================================================================
 // ImportService Implementation
@@ -1729,80 +1734,116 @@ export class ImportService {
    * uses) and yields an empty graph when the graph has no versions.
    */
   /**
-   * `validateFormat` for a document going into an existing graph (`merge`),
-   * judged as the direct engine's importer judges it, so the dry checks
-   * (`POST /api/import/validate`, `validate-incremental`) and the import agree:
-   *
-   * - a link may join an event the graph already holds, so that is no orphan
-   *   reference;
-   * - a link with an end the import leaves at its stored date -- an event
-   *   only the graph holds, or one the graph keeps under `skip` -- is judged
-   *   at that date (and the document's date for the other end, unless it too
-   *   is kept), and refused when its cause ends up after its effect. Under
-   *   `overwrite` and `rename` an event of the document's has the document's
-   *   date (a renamed one is a new event, which the link joins).
-   *
-   * Without a resolution an event the graph holds is judged as `skip` keeps
-   * it, the import's default; under `manual` each conflict decides, so only
-   * the orphan rule applies.
+   * What importing `importData` with `options` would do, worked out and
+   * judged without writing anything: the checks of the document, the
+   * conflicts with the graph it goes into, the plan of what is written (see
+   * `planImport`), and the one judgement of the causal order the plan ends
+   * with (`judgeImportPlan`). The import writes the plan this returns, and
+   * nothing else; the dry checks answer with its errors (`checkImport`), so
+   * they say what the import will.
    */
-  async validateFormatInto(
-    data: unknown,
-    calendar: WorldCalendarSet | null | undefined,
-    target: Pick<ImportOptions, 'graphId' | 'mode'> & Partial<Pick<ImportOptions, 'conflictResolution'>>
-  ): Promise<ImportValidationResult> {
-    const validation = await this.validateFormat(data, calendar);
-    if (target.mode !== 'merge' || !target.graphId) return validation;
-    const document = (data as { data?: { causalRelationships?: unknown; events?: unknown }; metadata?: { calendar?: unknown } } | null)?.data;
-    const links = document?.causalRelationships;
-    if (!Array.isArray(links) || links.length === 0) return validation;
-    let stored: Map<string, unknown>;
-    try {
-      stored = new Map((await this.loadExistingGraph(target.graphId)).events.map((event) => [event.id, event.timestamp]));
-    } catch {
-      return validation;
+  private async resolveImport(importData: AlthistoryExport, options: ImportOptions, jobId?: string): Promise<ResolvedImport> {
+    const target = options.mode === 'create-new' ? undefined : options.graphId;
+    let conflicts: ImportConflict[] = [];
+    const cancelled = (): boolean => this.shouldCancel(jobId);
+    const CANCELLED: ImportError[] = [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }];
+
+    await this.updateJobProgress(jobId, 5, 'Validating format...');
+    // Dates are read with the calendars of the graph they go into, and a link
+    // that names that graph for an end names the graph it lands in: the
+    // document is read so once, for the checks and the plan alike.
+    const calendar = await this.targetCalendar(importData, options);
+    const local = withoutOwnGraphIds(importData, target);
+    let graph = emptyGraphState();
+    if (target) {
+      try {
+        graph = await this.loadExistingGraph(target);
+      } catch {
+        // A graph with no version yet holds nothing.
+      }
     }
-    const resolution = target.conflictResolution ?? 'skip';
-    const keeps = (id: string): boolean => stored.has(id) && resolution === 'skip';
-    const endOf = (index: string, end: string): unknown => (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`];
-    const errors = validation.errors.filter((error) => {
+    const validation = await this.validateFormat(local, calendar ?? null);
+    const { warnings, summary } = validation;
+    const refused = (errors: ImportError[]): ResolvedImport => ({ ok: false, errors, warnings, summary, conflicts });
+    const held = new Set(graph.events.map((event) => event.id));
+    const links = (local as { data?: { causalRelationships?: unknown } } | null)?.data?.causalRelationships;
+    const endOf = (index: string, end: string): unknown =>
+      Array.isArray(links) ? (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`] : undefined;
+    const formatErrors = validation.errors.filter((error) => {
+      // A link's order is judged once, on the plan, at the dates the import ends with.
+      if (error.code === 'CAUSAL_PARADOX' && /^\$\.data\.causalRelationships\[\d+\]$/.test(error.path)) return false;
+      // A merge's link may join an event the graph already holds.
       const end = /^\$\.data\.causalRelationships\[(\d+)\]\.(cause|effect)_event_id$/.exec(error.path);
-      if (error.code === 'ORPHAN_REFERENCE' && end) return !stored.has(String(endOf(end[1]!, end[2]!)));
-      // Judged below, at the date the graph keeps for it.
-      const link = /^\$\.data\.causalRelationships\[(\d+)\]$/.exec(error.path);
-      if (error.code === 'CAUSAL_PARADOX' && link) return !keeps(String(endOf(link[1]!, 'cause'))) && !keeps(String(endOf(link[1]!, 'effect')));
+      if (error.code === 'ORPHAN_REFERENCE' && end && options.mode === 'merge') return !held.has(String(endOf(end[1]!, end[2]!)));
       return true;
     });
-    if (resolution !== 'manual') {
-      const world = calendar !== undefined ? calendar ?? undefined : readableCalendar((data as { metadata?: { calendar?: unknown } }).metadata?.calendar);
-      const documentTimes = new Map<string, unknown>();
-      for (const event of Array.isArray(document?.events) ? document.events : []) {
-        const { id, timestamp } = (event ?? {}) as { id?: unknown; timestamp?: unknown };
-        if (typeof id === 'string') documentTimes.set(id, timestamp);
+    if (formatErrors.length > 0) return refused(formatErrors);
+    if (cancelled()) return refused(CANCELLED);
+    // Checked (its checksum too); from here on each date is the instant it names.
+    const document = readImportedDates(local, calendar);
+
+    await this.updateJobProgress(jobId, 15, 'Validating temporal constraints...');
+    const temporalErrors = this.validateTemporalConstraints(document);
+    if (temporalErrors.length > 0) return refused(temporalErrors);
+    if (cancelled()) return refused(CANCELLED);
+
+    // FIX #2: Validate cross-graph references
+    await this.updateJobProgress(jobId, 20, 'Validating cross-graph references...');
+    const crossGraphErrors = await this.validateCrossGraphReferences(document);
+    if (crossGraphErrors.length > 0) return refused(crossGraphErrors);
+
+    // An event and an arc share one id namespace in the live store: an id the
+    // target graph uses for the other kind is refused under every resolution.
+    const otherKindErrors = target ? await this.otherKindIdErrors(document, target, options.mode) : [];
+    if (otherKindErrors.length > 0) return refused(otherKindErrors);
+    if (cancelled()) return refused(CANCELLED);
+
+    await this.updateJobProgress(jobId, 25, 'Detecting conflicts...');
+    conflicts = target ? await this.detectConflicts(document, target, options.mode) : [];
+    if (options.conflictResolution === 'manual') {
+      // FIX #10: every error-level conflict needs a choice.
+      const unresolved = conflicts.filter((c) => c.severity === 'error' && !options.manualResolutions?.[c.id]);
+      if (unresolved.length > 0) {
+        return refused(
+          unresolved.map((c) => ({
+            path: `conflict.${c.entityType}.${c.entityId}`,
+            message: `Unresolved conflict: ${c.message}`,
+            code: c.type.toUpperCase() as ImportErrorCode,
+          }))
+        );
       }
-      const fromDocument = (id: string): boolean => documentTimes.has(id) && !keeps(id);
-      const timeOf = (id: string): CausalTime | undefined => {
-        if (fromDocument(id)) return readImportedTime(documentTimes.get(id), world, 'start')?.time;
-        const value = stored.get(id);
-        return typeof value === 'string' || typeof value === 'number' ? toInstant(value) : undefined;
-      };
-      links.forEach((entry, index) => {
-        const linkData = (entry ?? {}) as Record<string, unknown>;
-        if (linkData.causeGraphId || linkData.effectGraphId) return;
-        const [causeId, effectId] = [String(linkData.cause_event_id ?? ''), String(linkData.effect_event_id ?? '')];
-        // Both ends at the document's dates: the format check judged it.
-        if (fromDocument(causeId) && fromDocument(effectId)) return;
-        const [causeTime, effectTime] = [timeOf(causeId), timeOf(effectId)];
-        if (causeTime !== undefined && effectTime !== undefined && isTemporalInversion(causeTime, effectTime)) {
-          errors.push({
-            path: `$.data.causalRelationships[${index}]`,
-            message: `Causal paradox: cause event (${causeId}) occurs after effect event (${effectId})`,
-            code: 'CAUSAL_PARADOX',
-          });
-        }
-      });
     }
-    return { ...validation, errors, valid: errors.length === 0 };
+    // A conflict settles its entity: with a strategy, by the strategy; under
+    // `manual`, by the choice made for it. The last conflict named for an
+    // entity decides it.
+    const settled = new Map<string, SettledConflict>();
+    for (const conflict of conflicts) {
+      const choice = options.conflictResolution === 'manual' ? options.manualResolutions?.[conflict.id] || conflict.suggestedResolution : options.conflictResolution;
+      settled.set(`${conflict.entityType}:${conflict.entityId}`, choice);
+    }
+    const plan = planImport({ document, graph, mode: options.mode, graphId: target, settle: (kind, id) => settled.get(`${kind}:${id}`) });
+    // A cause after its effect in the graph the import ends with is refused,
+    // whatever settled the conflicts: no choice makes an inverted link valid.
+    const paradoxes = judgeImportPlan(plan, graph);
+    if (paradoxes.length > 0) return refused(paradoxes);
+    return { ok: true, plan, document, warnings, summary, conflicts };
+  }
+
+  /**
+   * The import's answer, without the import: whether `importData` would go
+   * in with `options` (its resolution, and under `manual` its choices), and
+   * what refuses it. `POST /api/import/validate` and `/validate-incremental`
+   * answer with it.
+   */
+  async checkImport(importData: unknown, options: ImportOptions): Promise<ImportValidationResult & { conflicts: ImportConflict[] }> {
+    const resolved = await this.resolveImport(importData as AlthistoryExport, options);
+    return {
+      valid: resolved.ok,
+      errors: resolved.ok ? [] : resolved.errors,
+      warnings: resolved.warnings,
+      summary: resolved.summary,
+      conflicts: resolved.conflicts,
+    };
   }
 
   private async loadExistingGraph(graphId: string): Promise<ExistingGraphData> {
@@ -1813,67 +1854,6 @@ export class ImportService {
       relationships: this.toEntityList(data.relationships),
       pressures: this.toEntityList(data.pressures),
     };
-  }
-
-  /**
-   * The links a `merge` import would newly put out of causal order by giving
-   * the graph's events the document's dates (#59): every link of an event it
-   * overwrites, the graph's and the document's, judged at the dates the
-   * import ends with (the document's for an overwritten event, the stored
-   * ones otherwise). An event the resolution skips keeps its date, and one it
-   * renames is a new event, so neither re-dates anything.
-   */
-  private async redatingParadoxes(
-    importData: AlthistoryExport,
-    graphId: string,
-    conflicts: ImportConflict[],
-    resolutions: Map<string, ConflictResolution>
-  ): Promise<ImportError[]> {
-    const graphData = await this.loadExistingGraph(graphId);
-    // As `applyImportWithRollback` reads them: the last conflict named for an entity decides it.
-    const conflictOf = new Map(conflicts.map((conflict) => [`${conflict.entityType}-${conflict.entityId}`, conflict]));
-    const resolutionOf = (type: 'event', id: string): ConflictResolution | undefined => {
-      const conflict = conflictOf.get(`${type}-${id}`);
-      return conflict ? resolutions.get(conflict.id) : undefined;
-    };
-    const stored = new Map<string, Date>();
-    for (const event of graphData.events) {
-      const { timestamp } = event;
-      if (typeof timestamp === 'string' || typeof timestamp === 'number') stored.set(event.id, toInstant(timestamp));
-    }
-    const ending = new Map(stored);
-    const redated = new Map<string, number>();
-    (importData.data.events || []).forEach((event, index) => {
-      if (!stored.has(event.id)) return;
-      const resolution = resolutionOf('event', event.id);
-      if (resolution === 'skip' || resolution === 'rename') return;
-      ending.set(event.id, toInstant(event.timestamp));
-      redated.set(event.id, index);
-    });
-    if (redated.size === 0) return [];
-
-    const renamed = (id: string): boolean => stored.has(id) && resolutionOf('event', id) === 'rename';
-    const pairs = new Map<string, CausalPair>();
-    const consider = (causeId: unknown, effectId: unknown): void => {
-      if (typeof causeId !== 'string' || typeof effectId !== 'string') return;
-      if (!redated.has(causeId) && !redated.has(effectId)) return;
-      pairs.set(`${causeId}\u0000${effectId}`, { cause_event_id: causeId, effect_event_id: effectId });
-    };
-    for (const link of graphData.relationships) consider(link.cause_event_id, link.effect_event_id);
-    for (const link of importData.data.causalRelationships || []) {
-      // A link to a renamed event joins its new copy, not the graph's event.
-      if (renamed(link.cause_event_id) || renamed(link.effect_event_id)) continue;
-      consider(link.cause_event_id, link.effect_event_id);
-    }
-
-    return newlyInvertedLinks(pairs.values(), (id) => stored.get(id), (id) => ending.get(id)).map((link) => {
-      const moved = redated.get(link.cause_event_id) ?? redated.get(link.effect_event_id)!;
-      return {
-        path: `$.data.events[${moved}].timestamp`,
-        message: `Causal paradox: cause event (${link.cause_event_id}) occurs after effect event (${link.effect_event_id})`,
-        code: 'CAUSAL_PARADOX' as ImportErrorCode,
-      };
-    });
   }
 
   /**
@@ -1922,9 +1902,7 @@ export class ImportService {
   async detectConflicts(
     importData: AlthistoryExport,
     targetGraphId: string,
-    mode: ImportMode,
-    /** `overwrite`: the document's events replace the graph's, so its links are judged at the document's dates. */
-    conflictResolution?: ImportOptions['conflictResolution']
+    mode: ImportMode
   ): Promise<ImportConflict[]> {
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
@@ -2055,50 +2033,9 @@ export class ImportService {
         }
       });
 
-      // Check for causal paradoxes with existing data, at the dates the
-      // import ends with, as the direct engine's importer judges them: an
-      // event of the document's that is overwritten, or renamed (the link
-      // joins its new copy), has the document's date; an event the graph
-      // keeps (`skip`), or that only the graph holds, has its stored one.
-      const allEvents = new Map<string, Date>();
-      if (conflictResolution === 'overwrite' || conflictResolution === 'rename') {
-        (exportData.events || []).forEach((e) => allEvents.set(e.id, toInstant(e.timestamp)));
-      }
-      graphData.events.forEach((e) => {
-        if (allEvents.has(e.id)) return;
-        // Stored timestamps are opaque; a value Date cannot read yields an Invalid
-        // Date, which never compares greater than anything, so skipping it detects
-        // exactly the same paradoxes as before.
-        const { timestamp } = e;
-        if (typeof timestamp === 'string' || typeof timestamp === 'number') {
-          allEvents.set(e.id, toInstant(timestamp));
-        }
-      });
-      (exportData.events || []).forEach((e) => {
-        if (!allEvents.has(e.id)) {
-          allEvents.set(e.id, toInstant(e.timestamp));
-        }
-      });
-
-      (exportData.causalRelationships || []).forEach((rel) => {
-        const causeTime = allEvents.get(rel.cause_event_id);
-        const effectTime = allEvents.get(rel.effect_event_id);
-
-        if (causeTime && effectTime && isTemporalInversion(causeTime, effectTime)) {
-          addConflict({
-            id: `conflict-paradox-${rel.id}`,
-            type: 'causal-paradox',
-            severity: 'error',
-            entityType: 'relationship',
-            entityId: rel.id,
-            // SAFETY: ExportedRelationship has no index signature, but every field
-            // is JSON-serialisable and this payload is only serialised for the client.
-            incomingEntity: rel as unknown as Record<string, unknown>,
-            suggestedResolution: 'skip',
-            message: `Causal paradox: cause occurs after effect in relationship "${rel.id}"`,
-          });
-        }
-      });
+      // A cause after its effect is not a conflict to settle: no choice makes
+      // an inverted link valid. The import judges the graph it ends with,
+      // once its conflicts are settled, and refuses it (see `judgeImportPlan`).
 
       // Check for temporal boundary violations against existing arcs
       interface ExistingArcBounds {
@@ -2249,7 +2186,7 @@ export class ImportService {
     const targetCalendar = options.mode === 'create-new' || !options.graphId ? undefined : (read.calendar ?? null);
     importData = read.data;
     const conflicts = options.graphId
-      ? await this.detectConflicts(importData, options.graphId, options.mode, options.conflictResolution)
+      ? await this.detectConflicts(importData, options.graphId, options.mode)
       : [];
 
     const exportData = importData.data;
@@ -2595,108 +2532,15 @@ export class ImportService {
       return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
     }
 
-    // Validate first (10% progress)
-    await this.updateJobProgress(jobId, 5, 'Validating format...');
-    // Dates are read with the calendars of the graph they go into.
-    const calendar = await this.targetCalendar(importData, options);
-    const validation = await this.validateFormatInto(
-      withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId),
-      calendar ?? null,
-      options
-    );
-    if (!validation.valid) {
-      return {
-        ...emptyResult(),
-        errors: validation.errors,
-        warnings: validation.warnings,
-      };
+    // Check the document, settle its conflicts and judge the graph the import
+    // ends with (10-30% progress): the plan that is written below, and the one
+    // the dry checks judge.
+    const resolved = await this.resolveImport(importData, options, jobId);
+    if (!resolved.ok) {
+      return { ...emptyResult(), errors: resolved.errors, warnings: resolved.warnings };
     }
-    // Checked (its checksum too); from here on each date is the instant it names.
-    importData = readImportedDates(importData, calendar);
-
-    // FIX B#6: Check cancellation between steps
-    if (this.shouldCancel(jobId)) {
-      return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
-    }
-
-    // Additional temporal validation (20% progress)
-    await this.updateJobProgress(jobId, 15, 'Validating temporal constraints...');
-    const temporalErrors = this.validateTemporalConstraints(importData);
-    if (temporalErrors.length > 0) {
-      return {
-        ...emptyResult(),
-        errors: temporalErrors,
-        warnings: validation.warnings,
-      };
-    }
-
-    // FIX B#6: Check cancellation
-    if (this.shouldCancel(jobId)) {
-      return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
-    }
-
-    // FIX #2: Validate cross-graph references
-    await this.updateJobProgress(jobId, 20, 'Validating cross-graph references...');
-    const crossGraphErrors = await this.validateCrossGraphReferences(importData);
-    if (crossGraphErrors.length > 0) {
-      return {
-        ...emptyResult(),
-        errors: crossGraphErrors,
-        warnings: validation.warnings,
-      };
-    }
-
-    // An event and an arc share one id namespace in the live store: an id the
-    // target graph uses for the other kind is refused under every resolution.
-    const otherKindErrors = options.graphId ? await this.otherKindIdErrors(importData, options.graphId, options.mode) : [];
-    if (otherKindErrors.length > 0) {
-      return { ...emptyResult(), errors: otherKindErrors, warnings: validation.warnings };
-    }
-
-    // FIX B#6: Check cancellation
-    if (this.shouldCancel(jobId)) {
-      return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
-    }
-
-    // Detect conflicts (30% progress)
-    await this.updateJobProgress(jobId, 25, 'Detecting conflicts...');
-    const conflicts = options.graphId
-      ? await this.detectConflicts(importData, options.graphId, options.mode, options.conflictResolution)
-      : [];
-
-    // FIX #10: Check for unresolved error-level conflicts more thoroughly
-    const errorConflicts = conflicts.filter((c) => c.severity === 'error');
-    if (options.conflictResolution === 'manual') {
-      const unresolvedErrors = errorConflicts.filter((c) => !options.manualResolutions?.[c.id]);
-      if (unresolvedErrors.length > 0) {
-        return {
-          ...emptyResult(),
-          errors: unresolvedErrors.map((c) => ({
-            path: `conflict.${c.entityType}.${c.entityId}`,
-            message: `Unresolved conflict: ${c.message}`,
-            code: c.type.toUpperCase() as ImportErrorCode,
-          })),
-          warnings: validation.warnings,
-        };
-      }
-    } else if (errorConflicts.length > 0) {
-      // A link out of order at the dates the import ends with is refused, not
-      // dropped, whatever the resolution: an end the graph keeps (`skip`) or
-      // that only the graph holds is judged at its stored date, as the direct
-      // engine judges it (see `detectConflicts`).
-      const paradoxes = errorConflicts.filter((c) => c.type === 'causal-paradox');
-      if (paradoxes.length > 0) {
-        return {
-          ...emptyResult(),
-          errors: paradoxes.map((c) => ({
-            path: `conflict.${c.entityType}.${c.entityId}`,
-            message: c.message,
-            code: 'CAUSAL_PARADOX' as ImportErrorCode,
-          })),
-          warnings: validation.warnings,
-        };
-      }
-    }
+    const { plan, document } = resolved;
+    const validation = { warnings: resolved.warnings };
 
     // FIX B#6: Check cancellation
     if (this.shouldCancel(jobId)) {
@@ -2730,40 +2574,17 @@ export class ImportService {
       await this.updateJobProgress(jobId, 35, 'Preparing graph...');
       if (options.mode === 'create-new' || !targetGraphId) {
         const newGraph = await this.graphRepository.create({
-          name: importData.metadata.graphName,
-          description: importData.metadata.description,
+          name: document.metadata.graphName,
+          description: document.metadata.description,
           // What does not check out in a calendar is dropped rather than
           // failing the import (see `storedCalendarSet`); a set whose dates
           // would not read back (the rules every new calendar meets) is left
           // out whole: the graph would take text it then misreads.
-          calendar: readableCalendar(importData.metadata.calendar),
+          calendar: readableCalendar(document.metadata.calendar),
         });
         targetGraphId = newGraph.id;
         createdNewGraphId = newGraph.id;
         this.logger.info('Created new graph for import', { graphId: targetGraphId });
-      }
-
-      // Build resolution map
-      const resolutions = new Map<string, ConflictResolution>();
-      conflicts.forEach((c) => {
-        if (options.conflictResolution === 'manual') {
-          resolutions.set(c.id, options.manualResolutions?.[c.id] || c.suggestedResolution);
-        } else {
-          resolutions.set(c.id, options.conflictResolution);
-        }
-      });
-
-      // An event the import overwrites takes the document's date, and the
-      // graph's own links to it must stay in order at the dates the import
-      // ends with (#59). Refused whole, before anything is written. `replace`
-      // needs no such check: the graph becomes the document, whose links the
-      // format check already judged at the document's dates.
-      if (options.mode === 'merge' && targetGraphId) {
-        const paradoxes = await this.redatingParadoxes(importData, targetGraphId, conflicts, resolutions);
-        if (paradoxes.length > 0) {
-          await cleanupNewGraph();
-          return { ...emptyResult(), errors: paradoxes, warnings: validation.warnings };
-        }
       }
 
       // FIX B#6: Check cancellation before heavy operation
@@ -2777,15 +2598,7 @@ export class ImportService {
       // The live store is saved once, when the import's writes are done, not
       // after each entity (#56): before the job is answered either way.
       const result = await deferLiveStoreSaves(() =>
-        this.applyImportWithRollback(
-          targetGraphId,
-          importData,
-          options.mode,
-          resolutions,
-          conflicts,
-          options,
-          jobId
-        )
+        this.applyImportWithRollback(targetGraphId, plan, document, options, jobId)
       );
 
       this.logger.info('Import completed successfully', {
@@ -2835,10 +2648,8 @@ export class ImportService {
    */
   private async applyImportWithRollback(
     graphId: string,
+    plan: ImportPlan,
     importData: AlthistoryExport,
-    mode: ImportMode,
-    resolutions: Map<string, ConflictResolution>,
-    conflicts: ImportConflict[],
     options: ImportOptions,
     jobId?: string
   ): Promise<{
@@ -2847,79 +2658,13 @@ export class ImportService {
     skipped: EntityCounts;
     deleted: EntityCounts;
   }> {
+    // What is written is the plan, and only the plan: its ids, its dates and
+    // its links' ends. Nothing here decides again what an entity becomes.
+    const mode = plan.mode;
     const exportData = importData.data;
     const imported: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
     const skipped: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
     const deleted: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-
-    // Build conflict ID map for quick lookup
-    const conflictMap = new Map<string, ImportConflict>();
-    conflicts.forEach((c) => {
-      const key = `${c.entityType}-${c.entityId}`;
-      conflictMap.set(key, c);
-    });
-
-    // Track ID remapping for rename resolution
-    const idRemap = new Map<string, string>();
-
-    // Helper to check if entity should be skipped
-    const shouldSkip = (entityType: string, entityId: string): boolean => {
-      const key = `${entityType}-${entityId}`;
-      const conflict = conflictMap.get(key);
-      if (!conflict) return false;
-      const resolution = resolutions.get(conflict.id);
-      return resolution === 'skip';
-    };
-
-    // FIX #5: Collect all existing IDs to check for rename collisions
-    const existingIds = new Set<string>();
-    const newIds = new Set<string>();
-    
-    // FIX #5: Load existing IDs from graph if it exists
-    try {
-      const graphData = await this.loadExistingGraph(graphId);
-      graphData.events.forEach(e => existingIds.add(e.id));
-      graphData.arcs.forEach(a => existingIds.add(a.id));
-      graphData.relationships.forEach(r => existingIds.add(r.id));
-      graphData.pressures.forEach(p => existingIds.add(p.id));
-    } catch {
-      // Graph doesn't exist yet, which is fine
-    }
-    
-    // Helper to generate new ID if renaming, and track the mapping
-    // FIX #5: Check for collision and retry if needed
-    const getEntityId = (entityType: string, originalId: string): string => {
-      const key = `${entityType}-${originalId}`;
-      const conflict = conflictMap.get(key);
-      if (!conflict) return originalId;
-      const resolution = resolutions.get(conflict.id);
-      if (resolution === 'rename') {
-        let attempts = 0;
-        const maxAttempts = 10;
-        let newId: string;
-        
-        do {
-          // Use timestamp + random + attempt number for better uniqueness
-          newId = `${originalId}_imported_${Date.now()}_${Math.random().toString(36).substr(2, 9)}_${attempts}`;
-          attempts++;
-        } while ((existingIds.has(newId) || newIds.has(newId)) && attempts < maxAttempts);
-        
-        if (attempts >= maxAttempts) {
-          // Extremely unlikely, but use UUID-like suffix as last resort
-          newId = `${originalId}_imported_${crypto.randomUUID()}`;
-        }
-        
-        newIds.add(newId);
-        idRemap.set(`${entityType}:${originalId}`, newId);
-        return newId;
-      }
-      return originalId;
-    };
-
-    // Helper to get remapped ID for references
-    const getRemappedId = (entityType: string, originalId: string): string => {
-      return idRemap.get(`${entityType}:${originalId}`) || originalId;
-    };
 
     // FIX #6: Build complete provenance data
     const importTimestamp = new Date().toISOString();
@@ -2949,8 +2694,8 @@ export class ImportService {
     // `data.crossGraphRefs`, keyed to the local entity by `localEntityId` +
     // `localEntityType`. They must be re-attached to the entity they describe,
     // or the next export drops them: gap M1, where this map was built and then
-    // never read. Lookups use the *exported* id, before `getEntityId` remaps
-    // it, because that is the id the reference names.
+    // never read. Lookups use the *exported* id, before a rename gives the
+    // entity a new one, because that is the id the reference names.
     const refsByLocalEntity = new Map<string, CrossGraphRef[]>();
     for (const ref of exportData.crossGraphRefs || []) {
       const key = `${ref.localEntityType}:${ref.localEntityId}`;
@@ -2982,197 +2727,144 @@ export class ImportService {
       }));
     };
 
-    // A renamed arc's new id is settled before any event is read, so an event
-    // in it follows it to the copy: left naming the old id, the copy of an
-    // event sat in the *original* arc.
-    const arcIds = new Map<string, string>();
-    (exportData.arcs || []).forEach((arc) => {
-      if (!shouldSkip('arc', arc.id)) arcIds.set(arc.id, getEntityId('arc', arc.id));
-    });
-    // The arc an event's metadata names (`arcId`, and the older `arc_ids`), remapped.
+    // The arc an event's metadata names (`arcId`, and the older `arc_ids`),
+    // as the plan ends it: an event in a renamed arc follows it to the copy
+    // (left naming the old id, the copy of an event sat in the *original* arc).
     const remappedArcMembership = (metadata: Record<string, unknown>): Record<string, unknown> => {
       const remapped: Record<string, unknown> = {};
-      if (typeof metadata.arcId === 'string') remapped.arcId = getRemappedId('arc', metadata.arcId);
+      if (typeof metadata.arcId === 'string') remapped.arcId = plan.finalId('arc', metadata.arcId);
       if (Array.isArray(metadata.arc_ids)) {
-        remapped.arc_ids = metadata.arc_ids.map((id) => (typeof id === 'string' ? getRemappedId('arc', id) : id));
+        remapped.arc_ids = metadata.arc_ids.map((id) => (typeof id === 'string' ? plan.finalId('arc', id) : id));
       }
       return remapped;
     };
 
     // Process events
-    (exportData.events || []).forEach((event) => {
-      if (shouldSkip('event', event.id)) {
+    for (const event of plan.events) {
+      if (event.action === 'skip') {
         skipped.events++;
-      } else {
-        const newId = getEntityId('event', event.id);
-        const sanitizedEvent = this.sanitizeObject(event);
-
-        // FIX B#26, B#29: Preserve original metadata and created_at
-        const originalMetadata = sanitizedEvent.metadata || {};
-        const originalCreatedAt = (originalMetadata as Record<string, unknown>).created_at;
-        const storedCrossRefs = storedCrossRefsFor('event', event.id);
-
-        eventsToImport.push({
-          id: newId,
-          data: {
-            ...sanitizedEvent,
-            id: newId,
-            metadata: {
-              ...originalMetadata,
-              ...remappedArcMembership(originalMetadata as Record<string, unknown>),
-              ...provenanceData,
-              originalId: event.id !== newId ? event.id : undefined,
-              // FIX B#29: Preserve original created_at if it exists
-              originalCreatedAt: originalCreatedAt || sanitizedEvent.timestamp,
-              ...(storedCrossRefs ? { crossGraphRefs: storedCrossRefs } : {}),
-            },
-          },
-        });
-        imported.events++;
+        continue;
       }
-    });
+      const newId = event.id;
+      const sanitizedEvent = this.sanitizeObject(event.data);
 
-    // Process arcs, updating parent_arc_id references
-    (exportData.arcs || []).forEach((arc) => {
-      if (shouldSkip('arc', arc.id)) {
+      // FIX B#26, B#29: Preserve original metadata and created_at
+      const originalMetadata = sanitizedEvent.metadata || {};
+      const originalCreatedAt = (originalMetadata as Record<string, unknown>).created_at;
+      const storedCrossRefs = storedCrossRefsFor('event', event.originalId);
+
+      eventsToImport.push({
+        id: newId,
+        data: {
+          ...sanitizedEvent,
+          id: newId,
+          metadata: {
+            ...originalMetadata,
+            ...remappedArcMembership(originalMetadata as Record<string, unknown>),
+            ...provenanceData,
+            originalId: event.originalId !== newId ? event.originalId : undefined,
+            // FIX B#29: Preserve original created_at if it exists
+            originalCreatedAt: originalCreatedAt || sanitizedEvent.timestamp,
+            ...(storedCrossRefs ? { crossGraphRefs: storedCrossRefs } : {}),
+          },
+        },
+      });
+      imported.events++;
+    }
+
+    // Process arcs, with the parent each names as the plan ends it
+    for (const arc of plan.arcs) {
+      if (arc.action === 'skip') {
         skipped.arcs++;
-      } else {
-        const newId = arcIds.get(arc.id) ?? arc.id;
-        const sanitizedArc = this.sanitizeObject(arc);
-        const parentId = arc.parent_arc_id ? getRemappedId('arc', arc.parent_arc_id) : null;
-        
-        // FIX B#26: Preserve original metadata
-        const originalMetadata = sanitizedArc.metadata || {};
-        const storedCrossRefs = storedCrossRefsFor('arc', arc.id);
-        // The parent the CLI, MCP and the generator record in the metadata is
-        // remapped with parent_arc_id: left naming the old id, it sent a
-        // renamed copy back to the original parent on its next edit.
-        const recordedParent = (originalMetadata as Record<string, unknown>).parentArcId;
-        const remappedParent =
-          typeof recordedParent === 'string' && recordedParent !== '' ? { parentArcId: getRemappedId('arc', recordedParent) } : {};
-        
-        arcsToImport.push({
-          id: newId,
-          data: {
-            ...sanitizedArc,
-            id: newId,
-            parent_arc_id: parentId,
-            metadata: {
-              ...originalMetadata,
-              ...remappedParent,
-              ...provenanceData,
-              originalId: arc.id !== newId ? arc.id : undefined,
-              ...(storedCrossRefs ? { crossGraphRefs: storedCrossRefs } : {}),
-            },
-          },
-        });
-        imported.arcs++;
+        continue;
       }
-    });
+      const newId = arc.id;
+      const sanitizedArc = this.sanitizeObject(arc.data);
+      const parentId = arc.data.parent_arc_id ? plan.finalId('arc', arc.data.parent_arc_id) : null;
 
-    // Process relationships, updating event references
-    // FIX #9: Handle cross-graph references in relationships
-    (exportData.causalRelationships || []).forEach((rel) => {
-      if (shouldSkip('relationship', rel.id)) {
-        skipped.relationships++;
-      } else {
-        const newId = getEntityId('relationship', rel.id);
-        const sanitizedRel = this.sanitizeObject(rel);
-        
-        // FIX #9: Preserve cross-graph references, only remap local references
-        const causeEventId = rel.causeGraphId 
-          ? rel.cause_event_id  // Cross-graph reference, don't remap
-          : getRemappedId('event', rel.cause_event_id);
-        const effectEventId = rel.effectGraphId
-          ? rel.effect_event_id  // Cross-graph reference, don't remap
-          : getRemappedId('event', rel.effect_event_id);
-        const storedCrossRefs = storedCrossRefsFor('relationship', rel.id);
-        
-        relationshipsToImport.push({
+      // FIX B#26: Preserve original metadata
+      const originalMetadata = sanitizedArc.metadata || {};
+      const storedCrossRefs = storedCrossRefsFor('arc', arc.originalId);
+      // The parent the CLI, MCP and the generator record in the metadata is
+      // remapped with parent_arc_id: left naming the old id, it sent a
+      // renamed copy back to the original parent on its next edit.
+      const recordedParent = (originalMetadata as Record<string, unknown>).parentArcId;
+      const remappedParent =
+        typeof recordedParent === 'string' && recordedParent !== '' ? { parentArcId: plan.finalId('arc', recordedParent) } : {};
+
+      arcsToImport.push({
+        id: newId,
+        data: {
+          ...sanitizedArc,
           id: newId,
-          data: {
-            ...sanitizedRel,
-            id: newId,
-            // A link exported without evidence is kept, marked with a placeholder.
-            evidence: importedEvidence(sanitizedRel.evidence).evidence,
-            cause_event_id: causeEventId,
-            effect_event_id: effectEventId,
-            // Preserve cross-graph IDs
-            causeGraphId: rel.causeGraphId,
-            effectGraphId: rel.effectGraphId,
-            ...(storedCrossRefs ? { metadata: { crossGraphRefs: storedCrossRefs } } : {}),
+          parent_arc_id: parentId,
+          metadata: {
+            ...originalMetadata,
+            ...remappedParent,
+            ...provenanceData,
+            originalId: arc.originalId !== newId ? arc.originalId : undefined,
+            ...(storedCrossRefs ? { crossGraphRefs: storedCrossRefs } : {}),
           },
-        });
-        imported.relationships++;
+        },
+      });
+      imported.arcs++;
+    }
+
+    // Process relationships: each joins the ends the plan gives it (a renamed
+    // event's copy; an event of another graph stays that graph's).
+    for (const link of plan.links) {
+      if (link.action === 'skip') {
+        skipped.relationships++;
+        continue;
       }
-    });
+      const newId = link.id;
+      const sanitizedRel = this.sanitizeObject(link.data);
+      const storedCrossRefs = storedCrossRefsFor('relationship', link.originalId);
+
+      relationshipsToImport.push({
+        id: newId,
+        data: {
+          ...sanitizedRel,
+          id: newId,
+          // A link exported without evidence is kept, marked with a placeholder.
+          evidence: importedEvidence(sanitizedRel.evidence).evidence,
+          cause_event_id: link.cause,
+          effect_event_id: link.effect,
+          // An end in another graph (the plan has dropped an id that names the target graph).
+          causeGraphId: link.data.causeGraphId,
+          effectGraphId: link.data.effectGraphId,
+          ...(storedCrossRefs ? { metadata: { crossGraphRefs: storedCrossRefs } } : {}),
+        },
+      });
+      imported.relationships++;
+    }
 
     // Process pressures, updating event and arc references
-    (exportData.inferredPressures || []).forEach((pressure) => {
-      if (shouldSkip('pressure', pressure.id)) {
+    for (const pressure of plan.pressures) {
+      if (pressure.action === 'skip') {
         skipped.pressures++;
-      } else {
-        const newId = getEntityId('pressure', pressure.id);
-        const sanitizedPressure = this.sanitizeObject(pressure);
-        pressuresToImport.push({
+        continue;
+      }
+      const newId = pressure.id;
+      const sanitizedPressure = this.sanitizeObject(pressure.data);
+      pressuresToImport.push({
+        id: newId,
+        data: {
+          ...sanitizedPressure,
           id: newId,
-          data: {
-            ...sanitizedPressure,
-            id: newId,
-            evidence_event_ids: (pressure.evidence_event_ids || []).map((id) =>
-              getRemappedId('event', id)
-            ),
-            affected_arc_ids: (pressure.affected_arc_ids || []).map((id) =>
-              getRemappedId('arc', id)
-            ),
-          },
-        });
-        imported.pressures++;
-      }
-    });
-
-    // Load existing data for delete calculation in replace mode
-    const entitiesToDelete: {
-      events: string[];
-      arcs: string[];
-      relationships: string[];
-      pressures: string[];
-    } = { events: [], arcs: [], relationships: [], pressures: [] };
-
-    if (mode === 'replace') {
-      try {
-        const graphData = await this.loadExistingGraph(graphId);
-        // The graph becomes the document: every entity it names is written
-        // (replace mode has no conflicts to skip or rename, see
-        // `detectConflicts`), and everything else goes. The preview counts
-        // the same way.
-        const incomingEventIds = new Set(eventsToImport.map((e) => e.id));
-        const incomingArcIds = new Set(arcsToImport.map((a) => a.id));
-        const incomingRelIds = new Set(relationshipsToImport.map((r) => r.id));
-        const incomingPressureIds = new Set(pressuresToImport.map((p) => p.id));
-
-        // Find entities to delete (exist in graph but not in import)
-        entitiesToDelete.events = graphData.events
-          .filter((e) => !incomingEventIds.has(e.id))
-          .map((e) => e.id);
-        entitiesToDelete.arcs = graphData.arcs
-          .filter((a) => !incomingArcIds.has(a.id))
-          .map((a) => a.id);
-        entitiesToDelete.relationships = graphData.relationships
-          .filter((r) => !incomingRelIds.has(r.id))
-          .map((r) => r.id);
-        entitiesToDelete.pressures = graphData.pressures
-          .filter((p) => !incomingPressureIds.has(p.id))
-          .map((p) => p.id);
-
-        deleted.events = entitiesToDelete.events.length;
-        deleted.arcs = entitiesToDelete.arcs.length;
-        deleted.relationships = entitiesToDelete.relationships.length;
-        deleted.pressures = entitiesToDelete.pressures.length;
-      } catch {
-        // Graph doesn't exist yet
-      }
+          evidence_event_ids: (pressure.data.evidence_event_ids || []).map((id) => plan.finalId('event', id)),
+          affected_arc_ids: (pressure.data.affected_arc_ids || []).map((id) => plan.finalId('arc', id)),
+        },
+      });
+      imported.pressures++;
     }
+
+    // `replace`: what the graph holds that the document does not name goes.
+    const entitiesToDelete = plan.deletes;
+    deleted.events = entitiesToDelete.events.length;
+    deleted.arcs = entitiesToDelete.arcs.length;
+    deleted.relationships = entitiesToDelete.relationships.length;
+    deleted.pressures = entitiesToDelete.pressures.length;
 
     // Commit the changes atomically through the graph repository
     const changes: EntityChanges = {

@@ -1177,7 +1177,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       conflictResolution: {
         type: 'string',
         enum: ['skip', 'overwrite', 'rename', 'manual'],
-        description: 'As the import will use it: under skip, a link to an event the graph keeps is judged at its stored date. (POST /api/import/validate-incremental only.)',
+        description: 'As the import will use it (skip when left out); any other answers 400.',
+      },
+      manualResolutions: {
+        type: 'object',
+        additionalProperties: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+        description: 'Under manual: the choice for each conflict, by its id, as the import takes them.',
       },
     },
     required: ['graphId', 'additions'],
@@ -1210,7 +1215,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         enum: ['skip', 'overwrite', 'rename', 'manual'],
         description: 'How a merge settles an id the graph already holds; replace has no conflicts to settle',
       },
-      manualResolutions: { type: 'object' },
+      manualResolutions: {
+        type: 'object',
+        additionalProperties: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+        description:
+          "Under manual: the choice for each conflict the preview lists, by its id. A cause after its effect is not such a conflict: no choice makes it valid, and the import is refused (CAUSAL_PARADOX).",
+      },
     },
     required: ['data'],
   },

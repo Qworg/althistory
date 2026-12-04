@@ -26,7 +26,6 @@ import {
   ConflictResolution,
   ImportOptions,
   MAX_IMPORT_SIZE_BYTES,
-  withoutOwnGraphIds,
 } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import { AlthistoryExport } from '../../services/ExportService';
@@ -656,9 +655,26 @@ async function checkConcurrentImport(req: Request, res: Response, next: NextFunc
  */
 export type ImportRouter = Router & { cleanup?: () => Promise<void> };
 
-/** A dry check's `conflictResolution`, when it names one the import takes. */
-function resolutionOf(value: unknown): ImportOptions['conflictResolution'] | undefined {
-  return value === 'skip' || value === 'overwrite' || value === 'rename' || value === 'manual' ? value : undefined;
+/**
+ * A dry check's `conflictResolution`: one the import takes, or the import's
+ * default (`skip`) when none is given. Any other answers 400, as the import does.
+ */
+function resolutionOf(value: unknown): ImportOptions['conflictResolution'] {
+  if (value === undefined) return 'skip';
+  if (value === 'skip' || value === 'overwrite' || value === 'rename' || value === 'manual') return value;
+  throw new ValidationError(`Invalid conflictResolution: ${String(value)}. Must be one of: skip, overwrite, rename, manual`);
+}
+
+/** A dry check's `manualResolutions`: conflict id to choice, as the import takes them. */
+function manualResolutionsOf(value: unknown): ImportOptions['manualResolutions'] {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('manualResolutions must be an object of conflict ids to skip, overwrite or rename');
+  for (const [id, choice] of Object.entries(value)) {
+    if (choice !== 'skip' && choice !== 'overwrite' && choice !== 'rename') {
+      throw new ValidationError(`Invalid resolution for ${id}: ${String(choice)}. Must be one of: skip, overwrite, rename`);
+    }
+  }
+  return value as ImportOptions['manualResolutions'];
 }
 
 export function createImportRouter(config: ImportRouterConfig): Router {
@@ -718,10 +734,11 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * POST /api/import/validate
    * 
    * Validate import data format and structure without executing the import.
-   * `?targetGraphId=&mode=merge|replace` reads its dates with that graph's calendars,
-   * and with `&conflictResolution=` checks a merge as the import will: a link to
-   * an event only the graph holds is no orphan, and under `skip` a link with an
-   * end the graph keeps is judged at that end's stored date, not here.
+   * `?targetGraphId=&mode=merge|replace` checks it as an import into that
+   * graph, with `&conflictResolution=` (default `skip`, as the import's): the
+   * same checks, the same plan and the same judgement of the causal order the
+   * import would end with (`ImportService.checkImport`), so `valid` says
+   * whether that import would go in.
    * 
    * Request body: AlthistoryExport JSON
    * Response: ImportValidationResult
@@ -740,17 +757,11 @@ export function createImportRouter(config: ImportRouterConfig): Router {
       const targetGraphId = typeof req.query.targetGraphId === 'string' ? req.query.targetGraphId : undefined;
       if (targetGraphId !== undefined) assertSafeGraphId(targetGraphId);
       const mode = req.query.mode === 'merge' || req.query.mode === 'replace' ? req.query.mode : 'create-new';
+      const conflictResolution = resolutionOf(req.query.conflictResolution);
       logger.info('Validating import data', { targetGraphId, mode });
-      const calendar = targetGraphId && mode !== 'create-new'
-        ? (await importService.readDates(data as AlthistoryExport, { graphId: targetGraphId, mode })).calendar ?? null
-        : undefined;
-      const result = await importService.validateFormatInto(withoutOwnGraphIds(data, mode === 'create-new' ? undefined : targetGraphId), calendar, {
-        graphId: targetGraphId,
-        mode,
-        conflictResolution: resolutionOf(req.query.conflictResolution),
-      });
+      const { valid, errors, warnings, summary } = await importService.checkImport(data, { graphId: targetGraphId, mode, conflictResolution });
 
-      res.json(result);
+      res.json({ valid, errors, warnings, summary });
     } catch (error) {
       next(error);
     }
@@ -874,7 +885,8 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         graphId: targetGraphId,
         mode,
         conflictResolution,
-        manualResolutions,
+        // A choice the import does not take answers 400, as an unknown resolution does.
+        manualResolutions: manualResolutionsOf(manualResolutions),
         userId: extReq.userId,
       };
 
@@ -1053,7 +1065,12 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    *   }
    * }
    * 
-   * Response: { valid: boolean, conflicts: ImportConflict[], wouldCreate: EntityCounts }
+   * `conflictResolution` (default `skip`) and, under `manual`,
+   * `manualResolutions` are the import's: `valid` says whether that import
+   * would go in (`ImportService.checkImport`), and `conflicts` lists what it
+   * settles.
+   *
+   * Response: { valid: boolean, conflicts: ImportConflict[], errors?: ImportError[], wouldCreate: EntityCounts }
    */
   router.post('/validate-incremental', graphAccess, notBeingCopied('graphId'), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -1088,34 +1105,28 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         },
       };
 
-      // Validate format, its dates read with the calendars of the graph they go into
-      const read = await importService.readDates(importData, { graphId, mode: 'merge' });
-      const conflictResolution = resolutionOf(req.body.conflictResolution);
-      const validation = await importService.validateFormatInto(withoutOwnGraphIds(importData, graphId), read.calendar ?? null, {
+      // The import's own checks, plan and judgement, its dates read with the
+      // calendars of the graph they go into; nothing is written.
+      const check = await importService.checkImport(importData, {
         graphId,
         mode: 'merge',
-        conflictResolution,
+        conflictResolution: resolutionOf(req.body.conflictResolution),
+        manualResolutions: manualResolutionsOf(req.body.manualResolutions),
       });
 
-      if (!validation.valid) {
+      if (!check.valid) {
         res.json({
           valid: false,
-          conflicts: [],
-          errors: validation.errors,
-          wouldCreate: validation.summary,
+          conflicts: check.conflicts,
+          errors: check.errors,
+          wouldCreate: check.summary,
         });
         return;
       }
 
-      // Detect conflicts with existing data
-      const conflicts = await importService.detectConflicts(read.data, graphId, 'merge', conflictResolution);
-
-      // Filter to only error-level conflicts
-      const errorConflicts = conflicts.filter((c) => c.severity === 'error');
-
       res.json({
-        valid: errorConflicts.length === 0,
-        conflicts,
+        valid: true,
+        conflicts: check.conflicts,
         wouldCreate: {
           events: (additions.events || []).length,
           arcs: (additions.arcs || []).length,

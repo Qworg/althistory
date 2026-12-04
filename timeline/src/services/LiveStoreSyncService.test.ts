@@ -253,4 +253,40 @@ describe('LiveStoreSyncService (via the container)', () => {
     expect(result.skipped.map((entry) => entry.id).sort()).toEqual(['blank', 'instant', 'unnamed']);
     expect(result.skipped.every((entry) => /validation failed/.test(entry.reason))).toBe(true);
   });
+
+  it("does not write a link to another graph's event as a link to this graph's event of the same id (fifth review)", async () => {
+    const graph = await container.graphService.createGraph({ name: 'Crossing' });
+    const event = (description: string, timestamp: string) => ({ description, actor: 'A', target: 'B', timestamp });
+    const link = (cause: string, effect: string, extra: Record<string, unknown> = {}) => ({
+      cause_event_id: cause,
+      effect_event_id: effect,
+      weight: 0.5,
+      confidence: 0.5,
+      evidence: 'x',
+      relationship_type: 'direct',
+      ...extra,
+    });
+    const sync = new LiveStoreSyncService({
+      checkout: async () => ({
+        // E here is 2000; the E the crossing link names is another graph's.
+        events: { E: event('E', '2000-01-01T00:00:00.000Z'), N: event('N', '1950-01-01T00:00:00.000Z'), M: event('M', '2010-01-01T00:00:00.000Z') },
+        arcs: {},
+        relationships: {
+          crossing: link('E', 'N', { causeGraphId: 'graph_elsewhere' }),
+          own: link('N', 'M', { effectGraphId: graph.id }),
+        },
+        pressures: {},
+      }),
+      scopedRepositories: (graphId) => container.graphScopedRepositories(graphId),
+      clearLiveStore: async () => undefined,
+      logger: new SilentLogger(),
+    });
+
+    const result = await sync.materialize(graph.id, 'import');
+
+    expect(result.relationships).toBe(1);
+    expect(result.skipped).toEqual([{ type: 'relationship', id: 'crossing', reason: 'it joins an event of another graph (graph_elsewhere)' }]);
+    const links = await (await container.graphScopedRepositories(graph.id)).causalService.getAllRelationships();
+    expect(links.map((l) => `${l.cause_event_id}>${l.effect_event_id}`)).toEqual(['N>M']);
+  });
 });
