@@ -38,8 +38,8 @@ export const KeyListItem = memo(function KeyListItem({
   const statusColor = !apiKey.isActive
     ? 'bg-subtle text-ink-secondary'
     : isExpired
-      ? 'bg-red-100 text-red-600'
-      : 'bg-green-100 text-green-600'
+      ? 'bg-danger/10 text-danger'
+      : 'bg-success/10 text-success'
   const statusText = !apiKey.isActive
     ? 'Revoked'
     : isExpired
@@ -81,7 +81,7 @@ export const KeyListItem = memo(function KeyListItem({
             <button
               onClick={() => onRevoke(apiKey.id)}
               disabled={isRevoking}
-              className="px-3 py-1 text-sm text-yellow-600 hover:bg-yellow-50 rounded-md transition-colors disabled:opacity-50"
+              className="px-3 py-1 text-sm text-warning hover:bg-warning/10 rounded-md transition-colors disabled:opacity-50"
             >
               Revoke
             </button>
@@ -89,7 +89,7 @@ export const KeyListItem = memo(function KeyListItem({
           <button
             onClick={() => onDelete(apiKey.id)}
             disabled={isDeleting}
-            className="px-3 py-1 text-sm text-red-600 hover:bg-red-50 rounded-md transition-colors disabled:opacity-50"
+            className="px-3 py-1 text-sm text-danger hover:bg-danger/10 rounded-md transition-colors disabled:opacity-50"
           >
             Delete
           </button>
