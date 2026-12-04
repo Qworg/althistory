@@ -395,15 +395,65 @@ describe('Validate Routes', () => {
       expect(fields.body.conflicts).toEqual([]);
     });
 
-    it('should validate empty additions', async () => {
+    it('refuses a number as an addition\'s timestamp, as the write does (#86)', async () => {
       const response = await request(app)
         .post('/api/validate/incremental')
         .set('X-API-Key', 'valid-read-key')
-        .send({})
+        .set('X-Graph-Id', 'plain')
+        .send({ additions: { events: [{ description: 'x', actor: 'a', target: 'b', timestamp: 189000000000 }] } })
         .expect(200);
+      expect(response.body.valid).toBe(false);
+      const conflict = response.body.conflicts.find((c: { type: string }) => c.type === 'invalid_data');
+      expect(conflict.message).toMatch(/a number is not read as a date/);
+    });
 
+    it('refuses a body without additions, and passes empty additions (#86)', async () => {
+      const refused = await request(app)
+        .post('/api/validate/incremental')
+        .set('X-API-Key', 'valid-read-key')
+        .send({})
+        .expect(400);
+      expect(refused.body.error.message).toMatch(/additions is required/);
+
+      const response = await request(app)
+        .post('/api/validate/incremental')
+        .set('X-API-Key', 'valid-read-key')
+        .send({ additions: {} })
+        .expect(200);
       expect(response.body.valid).toBe(true);
       expect(response.body.wouldCreate.events).toBe(0);
+    });
+
+    it('refuses a link a write would refuse: cause after effect, no evidence, unknown type (#86)', async () => {
+      mockEventRepository.findById.mockImplementation(async (id: string) =>
+        id === 'caesar' ? { id, timestamp: new Date('-000047-03-15T00:00:00.000Z') } : null
+      );
+      const response = await request(app)
+        .post('/api/validate/incremental')
+        .set('X-API-Key', 'valid-read-key')
+        .send({
+          additions: {
+            events: [{ id: 'sarajevo', description: 'Shots', actor: 'A', target: 'B', timestamp: '1914-06-28' }],
+            relationships: [{ cause_event_id: 'sarajevo', effect_event_id: 'caesar', relationship_type: 'enabling' }],
+          },
+        })
+        .expect(200);
+      expect(response.body.valid).toBe(false);
+      const messages = response.body.conflicts.map((c: { message: string }) => c.message).join(' | ');
+      expect(messages).toMatch(/occurs after effect/);
+      expect(messages).toMatch(/evidence is required/);
+      expect(messages).toMatch(/Relationship type must be one of/);
+    });
+
+    it('refuses an event a write would refuse: a missing field, text over its limit (#86)', async () => {
+      const response = await request(app)
+        .post('/api/validate/incremental')
+        .set('X-API-Key', 'valid-read-key')
+        .send({ additions: { events: [{ description: 'x'.repeat(50_001), actor: 'A', timestamp: '1914-06-28' }] } })
+        .expect(200);
+      const messages = response.body.conflicts.map((c: { message: string }) => c.message).join(' | ');
+      expect(messages).toMatch(/Missing required fields: target/);
+      expect(messages).toMatch(/description is 50001 characters long/);
     });
 
     it('should count additions', async () => {

@@ -6,7 +6,8 @@ import { ValidationError, NotFoundError, DatabaseError } from '@/utils/errors';
 import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { createLogger } from '@/utils/logger';
-import { ArcHierarchyService, describeMoves } from '@/services/ArcHierarchyService';
+import { ArcHierarchyService, describeMoves, namedParent } from '@/services/ArcHierarchyService';
+import { checkTextLimits } from '@/utils/inputLimits';
 
 const logger = createLogger('ArcRoutes');
 
@@ -34,18 +35,18 @@ mountEntityGraphAccess(arcRoutes);
 arcRoutes.post('/', ...entityPermission('write:arcs'), async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
     const arcData: CreateArcRequest = req.body;
-    
-    // Validate required fields
-    if (!arcData.name || !arcData.start_time || !arcData.end_time || arcData.level === undefined) {
+
+    // Validate required fields. `level` is not one (#86): it follows from the
+    // parent, as an update derives it.
+    if (!arcData.name || !arcData.start_time || !arcData.end_time) {
       throw new ValidationError(
-        'Missing required fields: name, start_time, end_time, and level are required',
+        'Missing required fields: name, start_time and end_time are required',
         undefined,
         arcData,
-        ['name', 'start_time', 'end_time', 'level'].filter(field => 
-          !arcData[field as keyof CreateArcRequest] && arcData[field as keyof CreateArcRequest] !== 0
-        )
+        ['name', 'start_time', 'end_time'].filter(field => !arcData[field as keyof CreateArcRequest])
       );
     }
+    checkTextLimits(arcData, ['name', 'description']);
 
     // ISO 8601, or in a graph with world calendars a date in the world's
     // notation or as fields: a month or a year as an arc's end is its last moment.
@@ -61,6 +62,14 @@ arcRoutes.post('/', ...entityPermission('write:arcs'), async (req: RequestWithCo
     // A parent that is not an arc, or a level that does not fit it, is a 400
     // before anything is written. A parent named as `parent_arc_id` is recorded
     // where the CLI records one, in `metadata.parentArcId`.
+    // Without a `level`, an arc under a parent sits one below it and one
+    // without is a root (level 0). A parent that is not an arc is refused by
+    // the preflight below.
+    if (arcData.level === undefined || arcData.level === null) {
+      const parentId = namedParent(arcData)?.value;
+      const parent = parentId ? await repository.findById(parentId) : null;
+      arcData.level = parent ? parent.level + 1 : 0;
+    }
     const hierarchy = new ArcHierarchyService(req.container.graphWriteVersioningService).open(requireGraphId(req), { arcRepository: repository, eventRepository });
     await hierarchy.preflight([{ kind: 'create', data: arcData }]);
     const arc = await hierarchy.create(arcData);
@@ -316,6 +325,7 @@ arcRoutes.put('/:id', ...entityPermission('write:arcs'), async (req: RequestWith
     if (!id || id.trim().length === 0) {
       throw new ValidationError('Arc ID is required', 'id', id);
     }
+    checkTextLimits(updates, ['name', 'description']);
 
     // Read as on create.
     {

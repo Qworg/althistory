@@ -34,6 +34,7 @@ import {
 } from '../ExportService';
 import { ConflictResolution, ImportMode, ImportOptions, ImportResult } from '../ImportService';
 import { newTempId } from './ids';
+import { overTextLimits } from '../../utils/inputLimits';
 import {
   ExtractedArc,
   ExtractedEvent,
@@ -501,6 +502,10 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
     if (event.confidence < 0 || event.confidence > 1) {
       issues.push(issue(event.tempId, 'event', 'warning', 'Event confidence is outside 0..1'));
     }
+    // The limits every write door applies (#86): approval may not store more.
+    for (const problem of overTextLimits({ ...event }, ['description', 'actor', 'target'])) {
+      issues.push(issue(event.tempId, 'event', 'error', problem));
+    }
   }
 
   for (const arc of extraction.arcs) {
@@ -522,6 +527,9 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
     if (arc.level < 0) {
       issues.push(issue(arc.tempId, 'arc', 'error', 'Arc level must be non-negative'));
     }
+    for (const problem of overTextLimits({ ...arc }, ['name', 'description'])) {
+      issues.push(issue(arc.tempId, 'arc', 'error', problem));
+    }
   }
 
   for (const relationship of extraction.relationships) {
@@ -533,6 +541,10 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
     }
     if (relationship.confidence < 0 || relationship.confidence > 1) {
       issues.push(issue(relationship.tempId, 'relationship', 'warning', 'Relationship confidence is outside 0..1'));
+    }
+    // Its reasoning becomes the link's evidence.
+    for (const problem of overTextLimits({ evidence: relationship.reasoning }, ['evidence'])) {
+      issues.push(issue(relationship.tempId, 'relationship', 'error', problem));
     }
   }
 

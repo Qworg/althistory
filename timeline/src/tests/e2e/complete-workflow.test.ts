@@ -19,14 +19,12 @@ function expressApp(application: Application): express.Application {
 }
 
 /**
- * Container services are lazy singletons: `getHealthStatus()` reports a
- * service as up only once its getter has been resolved (pinned by
- * src/tests/unit/container.test.ts, "should track service initialization
- * status"), so a container nothing has asked for yet answers /health with
- * 503 "unhealthy" even though nothing is actually broken. Resolving the whole
- * roster first also proves local mode can construct every service, and makes
- * the health assertions below describe real component state rather than
- * whichever getter an earlier test happened to touch.
+ * Container services are lazy singletons. `/health` no longer waits for them
+ * (it reports readiness from the store, the data directory and the key store;
+ * see src/tests/integration/health-readiness.test.ts), but it still lists
+ * which exist. Resolving the whole roster first proves local mode can
+ * construct every service, and makes the `services` assertions below describe
+ * real component state rather than whichever getter an earlier test touched.
  */
 function resolveServiceRoster(): Record<string, unknown> {
   const container = getContainer();

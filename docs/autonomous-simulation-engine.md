@@ -111,7 +111,7 @@ server-sent events and flushes each milestone **before** the next hop begins:
 | `event_created` | the milestone event, its driving pressure, and the causal link |
 | `causal_link_created` | the persisted link alone |
 | `simulation_complete` | the full serialised result |
-| `simulation_error` | `{ message, details? }` if a hop fails mid-run (`details` as the error envelope's, below) |
+| `simulation_error` | `{ code, message, details?, requestId }` if a hop fails mid-run: an application error's own code, message and details, as the error envelope gives them (`VALIDATION_ERROR`; `SIMULATION_NOT_RECORDED`, below), or `INTERNAL_ERROR` and "The simulation failed" for anything else, whose detail is in the server log under `requestId` |
 
 Because headers are committed once the first frame is written, a mid-run failure
 is reported as a `simulation_error` frame rather than an HTTP status code, and
@@ -129,8 +129,8 @@ the write is undone and the run stops. A caller sees:
   stopped there"); the version store's own reason goes to the server log, not
   the response. `error.details` is
   `{ code: "SIMULATION_NOT_RECORDED", step, kept, undone, notVersioned }`, the
-  last three each `{ events: [ids], relationships: [ids] }`. The code is how a
-  client tells this 500 from any other (the envelope has no code of its own).
+  last three each `{ events: [ids], relationships: [ids] }`. The code, which
+  is `error.code` as well, is how a client tells this 500 from any other.
   `kept` is what the run wrote and versioned before it stopped; `undone` is the
   write that was taken back; `notVersioned` is a write whose undo failed too
   (it is in the live graph only, and the live feed is told so).

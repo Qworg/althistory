@@ -580,7 +580,8 @@ export interface ExportJob {
   startedAt?: string
   completedAt?: string
   result?: {
-    outputPath?: string
+    /** Where to fetch the file once the job has completed: `/api/export/jobs/{id}/download`. */
+    downloadUrl?: string
     summary?: Record<string, unknown>
     errors?: string[]
     warnings?: string[]

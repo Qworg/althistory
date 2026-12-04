@@ -15,6 +15,7 @@ import { CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError } from '@/
 import { createLogger } from '@/utils/logger';
 import { LastAdminKeyError } from '@/repositories/ApiKeyRepository';
 import { currentUsageWindow } from '@/services/RateLimitService';
+import { sendError } from '@/api/errorResponse';
 
 const logger = createLogger('KeyRoutes');
 
@@ -73,9 +74,7 @@ keyRoutes.get(
       });
     } catch (error) {
       logger.error('Error listing keys', error);
-      res.status(500).json({
-        error: { message: 'Failed to list API keys' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to list API keys');
     }
   })
 );
@@ -92,9 +91,7 @@ keyRoutes.get(
   rateLimit() as RequestHandler,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     if (!req.apiKey) {
-      return res.status(401).json({
-        error: { message: 'Not authenticated' },
-      });
+      return sendError(req, res, 401, 'API_KEY_REQUIRED', 'Not authenticated');
     }
 
     // Return current key info without the hash
@@ -126,9 +123,7 @@ keyRoutes.get(
       const key = await authService.getApiKey(id);
 
       if (!key) {
-        return res.status(404).json({
-          error: { message: `API key not found: ${id}`, code: 'KEY_NOT_FOUND' },
-        });
+        return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
       }
 
       const state = req.container.rateLimitService.getState(id);
@@ -158,9 +153,7 @@ keyRoutes.get(
       });
     } catch (error) {
       logger.error('Error getting key usage', error);
-      res.status(500).json({
-        error: { message: 'Failed to get API key usage' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get API key usage');
     }
   })
 );
@@ -183,9 +176,7 @@ keyRoutes.get(
       res.json(stats);
     } catch (error) {
       logger.error('Error getting stats', error);
-      res.status(500).json({
-        error: { message: 'Failed to get API key statistics' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get API key statistics');
     }
   })
 );
@@ -209,9 +200,7 @@ keyRoutes.post(
       // Every field's type and value, before anything is stored (#76).
       const invalid = apiKeyRequestError(req.body, 'create');
       if (invalid) {
-        return res.status(400).json({
-          error: { message: invalid },
-        });
+        return sendError(req, res, 400, 'VALIDATION_ERROR', invalid);
       }
       const body = req.body as CreateApiKeyRequest;
       // Only the fields a key is made of: nothing else in the body is passed on.
@@ -227,14 +216,10 @@ keyRoutes.post(
       if (request.expiresAt) {
         const expirationDate = new Date(request.expiresAt);
         if (isNaN(expirationDate.getTime())) {
-          return res.status(400).json({
-            error: { message: 'Invalid expiration date format' },
-          });
+          return sendError(req, res, 400, 'VALIDATION_ERROR', 'Invalid expiration date format');
         }
         if (expirationDate <= new Date()) {
-          return res.status(400).json({
-            error: { message: 'Expiration date must be in the future' },
-          });
+          return sendError(req, res, 400, 'VALIDATION_ERROR', 'Expiration date must be in the future');
         }
       }
 
@@ -246,9 +231,7 @@ keyRoutes.post(
       res.status(201).json(response);
     } catch (error) {
       logger.error('Error creating key', error);
-      res.status(500).json({
-        error: { message: 'Failed to create API key' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to create API key');
     }
   })
 );
@@ -271,18 +254,14 @@ keyRoutes.get(
       const key = await authService.getApiKey(id);
 
       if (!key) {
-        return res.status(404).json({
-          error: { message: `API key not found: ${id}` },
-        });
+        return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
       }
 
       // Return key without the hash
       res.json(key.toJSON());
     } catch (error) {
       logger.error('Error getting key', error);
-      res.status(500).json({
-        error: { message: 'Failed to get API key' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get API key');
     }
   })
 );
@@ -307,9 +286,7 @@ keyRoutes.put(
       // used to be stored, or to fail the update with a 500.
       const invalid = apiKeyRequestError(req.body, 'update');
       if (invalid) {
-        return res.status(400).json({
-          error: { message: invalid },
-        });
+        return sendError(req, res, 400, 'VALIDATION_ERROR', invalid);
       }
       const body = req.body as UpdateApiKeyRequest;
       const updates: UpdateApiKeyRequest = {};
@@ -322,9 +299,7 @@ keyRoutes.put(
       const key = await authService.updateApiKey(id, updates);
 
       if (!key) {
-        return res.status(404).json({
-          error: { message: `API key not found: ${id}` },
-        });
+        return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
       }
 
       logger.info('Updated API key', { keyPrefix: key.keyPrefix, name: key.name });
@@ -334,18 +309,14 @@ keyRoutes.put(
     } catch (error) {
       if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
       logger.error('Error updating key', error);
-      res.status(500).json({
-        error: { message: 'Failed to update API key' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to update API key');
     }
   })
 );
 
-/** 409: the change would leave no working admin key (see LastAdminKeyError). */
+/** 409: the change would leave no working admin key (see LastAdminKeyError), in the one error envelope (#116). */
 function lastAdminRefusal(req: AuthenticatedRequest, res: Response, error: LastAdminKeyError) {
-  return res.status(409).json({
-    error: { code: error.code, message: error.message, requestId: req.requestId },
-  });
+  return sendError(req, res, 409, error.code, error.message);
 }
 
 /**
@@ -379,17 +350,13 @@ keyRoutes.post(
 
       // Prevent revoking own key
       if (req.apiKey && req.apiKey.id === id) {
-        return res.status(400).json({
-          error: { message: 'Cannot revoke your own API key' },
-        });
+        return sendError(req, res, 400, 'VALIDATION_ERROR', 'Cannot revoke your own API key');
       }
 
       const success = await authService.revokeApiKey(id);
 
       if (!success) {
-        return res.status(404).json({
-          error: { message: `API key not found: ${id}` },
-        });
+        return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
       }
 
       stopJobsOf(req, id);
@@ -399,9 +366,7 @@ keyRoutes.post(
     } catch (error) {
       if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
       logger.error('Error revoking key', error);
-      res.status(500).json({
-        error: { message: 'Failed to revoke API key' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to revoke API key');
     }
   })
 );
@@ -424,17 +389,13 @@ keyRoutes.delete(
 
       // Prevent deleting own key
       if (req.apiKey && req.apiKey.id === id) {
-        return res.status(400).json({
-          error: { message: 'Cannot delete your own API key' },
-        });
+        return sendError(req, res, 400, 'VALIDATION_ERROR', 'Cannot delete your own API key');
       }
 
       const success = await authService.deleteApiKey(id);
 
       if (!success) {
-        return res.status(404).json({
-          error: { message: `API key not found: ${id}` },
-        });
+        return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
       }
 
       stopJobsOf(req, id);
@@ -444,9 +405,7 @@ keyRoutes.delete(
     } catch (error) {
       if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
       logger.error('Error deleting key', error);
-      res.status(500).json({
-        error: { message: 'Failed to delete API key' },
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to delete API key');
     }
   })
 );

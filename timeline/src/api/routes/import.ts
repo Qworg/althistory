@@ -32,6 +32,7 @@ import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import { AlthistoryExport } from '../../services/ExportService';
 import { GraphBeingCopiedError, ValidationError } from '../../utils/errors';
 import { createLogger } from '../../utils/logger';
+import { sendError } from '../errorResponse';
 import { assertSafeGraphId } from '../../utils/GraphContextStore';
 
 const logger = createLogger('ImportRoutes');
@@ -340,11 +341,7 @@ function createRateLimiter(maxRequests: number, pollMaxRequests: number = DEFAUL
         rateLimitMap.set(ip, { count: 1, resetTime: now + RATE_LIMIT_WINDOW_MS });
       } else if (entry.count >= limit) {
         res.setHeader('Retry-After', String(Math.max(1, Math.ceil((entry.resetTime - now) / 1000))));
-        res.status(429).json({
-          error: 'Too many requests',
-          message: `Rate limit exceeded. Maximum ${limit} requests per minute.`,
-          retryAfter: Math.ceil((entry.resetTime - now) / 1000),
-        });
+        sendError(req, res, 429, 'RATE_LIMITED', `Rate limit exceeded. Maximum ${limit} requests per minute.`, { retryAfter: Math.ceil((entry.resetTime - now) / 1000) });
         return;
       } else {
         entry.count++;
@@ -371,11 +368,7 @@ function validateContentLength(maxBytes: number) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const contentLength = parseInt(req.headers['content-length'] || '0', 10);
     if (contentLength > maxBytes) {
-      res.status(413).json({
-        error: 'Payload too large',
-        message: `Request body exceeds maximum size of ${maxBytes / 1024 / 1024}MB`,
-        maxSize: maxBytes,
-      });
+      sendError(req, res, 413, 'PAYLOAD_TOO_LARGE', `Request body exceeds maximum size of ${maxBytes / 1024 / 1024}MB`, { maxSize: maxBytes });
       return;
     }
     next();
@@ -403,12 +396,7 @@ function validateActualBodySize(maxBytes: number) {
             actualSize,
             maxSize: maxBytes,
           });
-          res.status(413).json({
-            error: 'Payload too large',
-            message: `Request body (${Math.round(actualSize / 1024 / 1024 * 100) / 100}MB) exceeds maximum size of ${maxBytes / 1024 / 1024}MB`,
-            maxSize: maxBytes,
-            actualSize,
-          });
+          sendError(req, res, 413, 'PAYLOAD_TOO_LARGE', `Request body (${Math.round(actualSize / 1024 / 1024 * 100) / 100}MB) exceeds maximum size of ${maxBytes / 1024 / 1024}MB`, { maxSize: maxBytes, actualSize });
           return;
         }
       } catch (error) {
@@ -448,11 +436,7 @@ function createIdempotencyMiddleware(config: ImportRouterConfig) {
     if (existing) {
       // Check if the request is still in progress
       if (existing.inProgress) {
-        res.status(409).json({
-          error: 'Conflict',
-          message: 'A request with this idempotency key is already in progress',
-          idempotencyKey,
-        });
+        sendError(req, res, 409, 'IDEMPOTENCY_CONFLICT', 'A request with this idempotency key is already in progress', { idempotencyKey });
         return;
       }
 
@@ -546,30 +530,21 @@ function createAuthMiddleware(config: ImportRouterConfig): RequestHandler[] {
     const apiKey = req.headers['x-api-key'] as string || req.headers['authorization']?.replace('Bearer ', '');
     
     if (!apiKey) {
-      res.status(401).json({
-        error: 'Unauthorized',
-        message: 'API key required. Provide via X-API-Key header or Authorization: Bearer <key>',
-      });
+      sendError(req, res, 401, 'API_KEY_REQUIRED', 'API key required. Provide via X-API-Key header or Authorization: Bearer <key>');
       return;
     }
 
     try {
       const result = await validateApiKey(apiKey);
       if (!result.valid) {
-        res.status(401).json({
-          error: 'Unauthorized',
-          message: 'Invalid API key',
-        });
+        sendError(req, res, 401, 'KEY_INVALID', 'Invalid API key');
         return;
       }
       // Store userId in request for provenance tracking
       (req as Request & { userId?: string }).userId = result.userId;
     } catch (error) {
       logger.error('API key validation error', { error });
-      res.status(500).json({
-        error: 'Internal Server Error',
-        message: 'Failed to validate API key',
-      });
+      sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to validate API key');
       return;
     }
 
@@ -633,10 +608,7 @@ function createCsrfMiddleware(config: ImportRouterConfig) {
     const sessionId = req.cookies?.sessionId || req.headers['x-session-id'] as string;
 
     if (!csrfToken) {
-      res.status(403).json({
-        error: 'Forbidden',
-        message: 'CSRF token required. Provide via X-CSRF-Token header.',
-      });
+      sendError(req, res, 403, 'CSRF_TOKEN_REQUIRED', 'CSRF token required. Provide via X-CSRF-Token header.');
       return;
     }
 
@@ -644,18 +616,12 @@ function createCsrfMiddleware(config: ImportRouterConfig) {
       try {
         const valid = await config.validateCsrfToken(csrfToken, sessionId || '');
         if (!valid) {
-          res.status(403).json({
-            error: 'Forbidden',
-            message: 'Invalid CSRF token',
-          });
+          sendError(req, res, 403, 'CSRF_TOKEN_INVALID', 'Invalid CSRF token');
           return;
         }
       } catch (error) {
         logger.error('CSRF validation error', { error });
-        res.status(500).json({
-          error: 'Internal Server Error',
-          message: 'Failed to validate CSRF token',
-        });
+        sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to validate CSRF token');
         return;
       }
     }
@@ -672,10 +638,7 @@ async function checkConcurrentImport(req: Request, res: Response, next: NextFunc
   if (graphId) {
     const acquired = await acquireImportLock(graphId);
     if (!acquired) {
-      res.status(409).json({
-        error: 'Conflict',
-        message: 'An import is already in progress for this graph. Please wait for it to complete.',
-      });
+      sendError(req, res, 409, 'IMPORT_IN_PROGRESS', 'An import is already in progress for this graph. Please wait for it to complete.');
       return;
     }
     // Store graphId for cleanup in finally block
@@ -985,11 +948,16 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         const rebuild = result.success ? liveStore?.takeReport?.(targetGraphId) : undefined;
         const response = { ...result, ...(rebuild ? { rebuild } : {}), async: false };
 
-        // Set appropriate status code based on result
         if (result.success) {
           res.status(201).json(response);
         } else {
-          res.status(400).json(response);
+          // Refused: the error envelope every route answers with (#116), its
+          // errors in `details`, and the rest of the result (what was
+          // imported, the warnings) beside it as before.
+          const { errors, ...rest } = response;
+          const first = errors[0]?.message ?? 'The import was refused';
+          const more = errors.length > 1 ? ` (and ${errors.length - 1} more)` : '';
+          sendError(req, res, 400, 'IMPORT_REFUSED', `The import was refused: ${first}${more}`, { details: { errors } }, rest);
         }
       }
     } catch (error) {
@@ -1019,10 +987,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
       const job = await importService.getImportJob(jobId, (req as Request & { userId?: string }).userId);
 
       if (!job) {
-        res.status(404).json({
-          error: 'Not found',
-          message: `Import job ${jobId} not found`,
-        });
+        sendError(req, res, 404, 'IMPORT_JOB_NOT_FOUND', `Import job ${jobId} not found`);
         return;
       }
 
@@ -1053,10 +1018,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
           jobId,
         });
       } else {
-        res.status(404).json({
-          error: 'Not found',
-          message: `Import job ${jobId} not found or already completed`,
-        });
+        sendError(req, res, 404, 'IMPORT_JOB_NOT_FOUND', `Import job ${jobId} not found or already completed`);
       }
     } catch (error) {
       next(error);

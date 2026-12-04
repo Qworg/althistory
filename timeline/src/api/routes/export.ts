@@ -22,6 +22,7 @@ import {
 import { 
   CreateExportJobRequest, 
   JobStatusResponse,
+  publicJobResult,
   ExportFilters,
 } from '../../models/AsyncJob';
 import { AlthistoryExport, ExportOptions } from '../../services/ExportService';
@@ -179,7 +180,7 @@ exportRoutes.get('/jobs', ...exportAuth, async (req: RequestWithContainer, res: 
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
-      result: job.result,
+      result: publicJobResult(job),
       error: job.error,
     }));
 
@@ -223,7 +224,7 @@ exportRoutes.get('/jobs/:jobId', ...exportAuth, async (req: RequestWithContainer
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
-      result: job.result,
+      result: publicJobResult(job),
       error: job.error,
     };
 

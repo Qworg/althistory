@@ -25,6 +25,7 @@ import { entityRoutesRequireApiKey } from '@/api/entityAuth';
 import { getContainer } from '@/container';
 import { commitSection } from '@/utils/requestBudget';
 import { UpstreamServiceError } from '@/utils/errors';
+import { sendError } from '@/api/errorResponse';
 import { FeedbackMaybeFiledError, FeedbackService, readFeedbackReport } from '@/services/feedback/FeedbackService';
 
 /**
@@ -58,21 +59,11 @@ export function createFeedbackRouter(resolve: () => FeedbackService = () => getC
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const service = resolve();
       if (!service.config.enabled) {
-        res.status(404).json({
-          success: false,
-          error: { code: 'FEEDBACK_DISABLED', message: 'Feedback is turned off on this server.', requestId: req.requestId },
-        });
+        sendError(req, res, 404, 'FEEDBACK_DISABLED', 'Feedback is turned off on this server.', {}, { success: false });
         return;
       }
       if (!service.enabled) {
-        res.status(503).json({
-          success: false,
-          error: {
-            code: 'FEEDBACK_NOT_CONFIGURED',
-            message: 'This server does not file feedback. Use the GitHub form instead.',
-            requestId: req.requestId,
-          },
-        });
+        sendError(req, res, 503, 'FEEDBACK_NOT_CONFIGURED', 'This server does not file feedback. Use the GitHub form instead.', {}, { success: false });
         return;
       }
 
@@ -82,15 +73,15 @@ export function createFeedbackRouter(resolve: () => FeedbackService = () => getC
       const taken = service.limiter.take(clientOf(req));
       if (!taken.allowed) {
         res.setHeader('Retry-After', String(taken.retryAfterSeconds));
-        res.status(429).json({
-          success: false,
-          error: {
-            code: 'FEEDBACK_RATE_LIMITED',
-            message: `Too many reports. Try again in ${taken.retryAfterSeconds} seconds, or use the GitHub form.`,
-            retryAfter: taken.retryAfterSeconds,
-            requestId: req.requestId,
-          },
-        });
+        sendError(
+          req,
+          res,
+          429,
+          'FEEDBACK_RATE_LIMITED',
+          `Too many reports. Try again in ${taken.retryAfterSeconds} seconds, or use the GitHub form.`,
+          { retryAfter: taken.retryAfterSeconds },
+          { success: false }
+        );
         return;
       }
 
@@ -103,25 +94,22 @@ export function createFeedbackRouter(resolve: () => FeedbackService = () => getC
       } catch (error) {
         if (error instanceof FeedbackMaybeFiledError) {
           // Said apart from a refusal, so the app asks the reporter to look before sending again.
-          res.status(502).json({
-            success: false,
-            error: { code: 'FEEDBACK_MAYBE_FILED', message: error.message, requestId: req.requestId },
-          });
+          sendError(req, res, 502, 'FEEDBACK_MAYBE_FILED', error.message, {}, { success: false });
           return;
         }
         // GitHub refused, so nothing was filed. Said with a code of our own, so
         // the app can tell it from a gateway's 502 (which might follow a filing).
         if (error instanceof UpstreamServiceError) {
           if (error.retryAfterSeconds) res.setHeader('Retry-After', String(error.retryAfterSeconds));
-          res.status(error.statusCode).json({
-            success: false,
-            error: {
-              code: error.statusCode === 503 ? 'FEEDBACK_GITHUB_LIMITED' : 'FEEDBACK_REFUSED',
-              message: error.message,
-              ...(error.retryAfterSeconds ? { retryAfter: error.retryAfterSeconds } : {}),
-              requestId: req.requestId,
-            },
-          });
+          sendError(
+            req,
+            res,
+            error.statusCode,
+            error.statusCode === 503 ? 'FEEDBACK_GITHUB_LIMITED' : 'FEEDBACK_REFUSED',
+            error.message,
+            error.retryAfterSeconds ? { retryAfter: error.retryAfterSeconds } : {},
+            { success: false }
+          );
           return;
         }
         throw error;

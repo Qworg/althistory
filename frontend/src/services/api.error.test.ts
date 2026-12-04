@@ -67,6 +67,29 @@ describe('API error reporting', () => {
     ).rejects.toThrow(/timestamp must stay a string/);
   });
 
+  it("reports a refused import with the server's reason, and its errors in the details", async () => {
+    const errors = [{ path: '$.metadata.checksum', code: 'CHECKSUM_MISMATCH', message: 'Checksum validation failed' }]
+    mockTransport(
+      vi.fn().mockRejectedValue(
+        serverError(400, {
+          success: false,
+          imported: { events: 0, arcs: 0, relationships: 0 },
+          async: false,
+          error: { code: 'IMPORT_REFUSED', message: 'The import was refused: Checksum validation failed', details: { errors } },
+        })
+      )
+    );
+
+    const { apiClient } = await import('./api');
+
+    await expect(apiClient.import.execute({} as never, { mode: 'create-new', conflictResolution: 'skip' })).rejects.toMatchObject({
+      message: 'The import was refused: Checksum validation failed',
+      status: 400,
+      code: 'IMPORT_REFUSED',
+      details: { errors },
+    });
+  });
+
   it('still falls back to a flat message', async () => {
     mockTransport(
       vi.fn().mockRejectedValue(serverError(400, { message: 'flat message' }))

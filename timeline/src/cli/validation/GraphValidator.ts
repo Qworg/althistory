@@ -28,7 +28,7 @@ export interface ScopedGraphServices {
       evidence: string;
       relationship_type: string;
     }>>;
-    createCausalLink: (cause: Event, effect: Event, relationship: CausalRelationship) => Promise<unknown>;
+    createCausalLink: (cause: Event, effect: Event, relationship: CausalRelationship, options?: { storedText?: boolean }) => Promise<unknown>;
     deleteCausalLink: (causeId: string, effectId: string) => Promise<unknown>;
   };
 }
@@ -634,12 +634,18 @@ export class GraphValidator {
         }
 
         try {
-          await scoped.causalService.createCausalLink(effect, cause, {
-            weight: rel.weight,
-            confidence: rel.confidence,
-            evidence: rel.evidence || 'Auto-repaired causal direction',
-            relationship_type: relType,
-          });
+          // The stored link's own evidence, however long: a repair is not new text.
+          await scoped.causalService.createCausalLink(
+            effect,
+            cause,
+            {
+              weight: rel.weight,
+              confidence: rel.confidence,
+              evidence: rel.evidence || 'Auto-repaired causal direction',
+              relationship_type: relType,
+            },
+            { storedText: true }
+          );
           rels.push({
             id: `reversed-${effect.id}-${cause.id}`,
             cause_event_id: effect.id,

@@ -152,6 +152,17 @@ function readDate(value: unknown, field: string): Date {
 }
 
 /**
+ * The filters `GET /api/events` combines: each field given narrows the match,
+ * and either time bound may be given alone (both inclusive).
+ */
+export interface EventFilter {
+  actor?: string;
+  target?: string;
+  start?: Date;
+  end?: Date;
+}
+
+/**
  * Repository for Event operations using Neo4j or LocalGraphStore
  */
 export class EventRepository {
@@ -439,6 +450,87 @@ export class EventRepository {
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events by actor and time range: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * The `MATCH ... WHERE ...` that selects the events a filter names: every
+   * field given narrows the match (actor and target and either bound), and a
+   * filter with no field matches every event of the graph. Shared by
+   * {@link findMatching} and {@link countMatching} so a page and its total
+   * can never be computed from different conditions.
+   */
+  private matchingClause(filter: EventFilter, parameters: Record<string, unknown>): string {
+    const conditions: string[] = [];
+    if (filter.actor !== undefined) {
+      parameters.actor = filter.actor;
+      conditions.push('e.actor = $actor');
+    }
+    if (filter.target !== undefined) {
+      parameters.target = filter.target;
+      conditions.push('e.target = $target');
+    }
+    if (filter.start !== undefined) {
+      parameters.startTime = filter.start.toISOString();
+      conditions.push('e.timestamp >= datetime($startTime)');
+    }
+    if (filter.end !== undefined) {
+      parameters.endTime = filter.end.toISOString();
+      conditions.push('e.timestamp <= datetime($endTime)');
+    }
+    const graphMap = graphPatternMap(parameters, this.graphId);
+    const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+    return `MATCH (e:Event${graphMap})${where}`;
+  }
+
+  /**
+   * The events every given field of `filter` matches, oldest first.
+   */
+  async findMatching(filter: EventFilter, limit?: number, offset?: number): Promise<Event[]> {
+    const parameters: Record<string, unknown> = {};
+    let query = `
+      ${this.matchingClause(filter, parameters)}
+      RETURN e
+      ORDER BY e.timestamp ASC, e.id ASC
+    `;
+
+    if (limit !== undefined) {
+      query += ` SKIP $offset LIMIT $limit`;
+      parameters.limit = Integer.fromNumber(limit);
+      parameters.offset = Integer.fromNumber(offset || 0);
+    }
+
+    const session = this.getSession();
+    try {
+      const result = await runTemporal(session, query, parameters);
+      return result.records.map(record => this.mapRecordToEvent(record));
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to find events: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * How many events {@link findMatching} would find for `filter` without a page.
+   */
+  async countMatching(filter: EventFilter): Promise<number> {
+    const parameters: Record<string, unknown> = {};
+    const query = `
+      ${this.matchingClause(filter, parameters)}
+      RETURN count(e) as total
+    `;
+
+    const session = this.getSession();
+    try {
+      const result = await runTemporal(session, query, parameters);
+      return readCount(result, 'total');
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to count events: ${error}`);
     } finally {
       await session.close();
     }

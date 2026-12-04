@@ -489,7 +489,7 @@ describe('Suggest Routes', () => {
       expect(response.body.pressures[0].pressure_type).toBe('economic');
     });
 
-    it('reads event dates as every door does: milliseconds still, and a date it cannot read refused with a 400', async () => {
+    it('reads event dates as every door does: a date it cannot read, or a number, refused with a 400', async () => {
       mockInferenceService.analyzeEventClusters.mockReturnValue([]);
       const send = (timestamp: unknown) =>
         request(app)
@@ -501,7 +501,8 @@ describe('Suggest Routes', () => {
               { id: 'e2', description: 'B', actor: 'A', target: 'B', timestamp: '1914-06-15T00:00:00.000Z' },
             ],
           });
-      await send(189000000000).expect(200);
+      // A number is no longer read as milliseconds: the write routes refuse it (#86).
+      await send(189000000000).expect(400);
       await send('312-03-04 14:30').expect(200);
       const refused = await send('Thaw 4, 312 AR').expect(400);
       expect(JSON.stringify(refused.body)).toMatch(/timestamp/);

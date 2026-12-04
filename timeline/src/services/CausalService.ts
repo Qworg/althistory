@@ -5,6 +5,7 @@ import { CausalRelationship, CausalPath, CausalCycle, CausalRelationshipType, Ca
 import { getDatabaseManager, DatabaseManager, LocalDatabaseManager, LocalSession } from '@/utils/database';
 import { LocalGraphStore, GraphProperties, GraphParameters, GraphRelationship } from '@/utils/LocalGraphStore';
 import { CausalParadoxError, ValidationError, DatabaseError, NotFoundError } from '@/utils/errors';
+import { overTextLimits } from '@/utils/inputLimits';
 import { getCacheManager, CacheKeyGenerator } from '@/utils/cache';
 import { CacheInvalidationService } from './CacheInvalidationService';
 import { loadConfig } from '@/utils/config';
@@ -140,12 +141,24 @@ interface CausalQueryResult {
  * Service for managing causal relationships and chain analysis
  */
 /**
+ * How a link's text is judged. A link made from text a person, a program or a
+ * model sends now is held to the length limits (#86); one that carries text a
+ * graph already held (an import of an export, a validator repair that turns a
+ * stored link round) is not, so that an old export still loads whatever it
+ * holds, as `utils/inputLimits.ts` promises.
+ */
+export interface LinkTextOptions {
+  /** The text was stored before: no length limit. */
+  storedText?: boolean;
+}
+
+/**
  * The problems with a causal relationship's own fields.
  *
  * The CLI's dry run asks the same question, so that the dry run and the
  * real run count the same links.
  */
-export function validateCausalRelationshipFields(relationship: CausalRelationship): string[] {
+export function validateCausalRelationshipFields(relationship: CausalRelationship, options: LinkTextOptions = {}): string[] {
   const errors: string[] = [];
 
   // Validate weight (0.0 to 1.0)
@@ -168,6 +181,11 @@ export function validateCausalRelationshipFields(relationship: CausalRelationshi
   if (!validTypes.includes(relationship.relationship_type)) {
     errors.push(`Relationship type must be one of: ${validTypes.join(', ')}`);
   }
+
+  // The evidence length limit, here so that every door that makes a link from
+  // new text (the routes, batch, the stream, the CLI and MCP, ingestion,
+  // generation) applies it (#86); not to text a graph already held.
+  if (!options.storedText) errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
 
   return errors;
 }
@@ -281,18 +299,25 @@ export class CausalService {
     }
     return this.localExecution;
   }
+
   /**
-   * Create a causal link between two events
-   * Validates the relationship and prevents temporal paradoxes
+   * Create a causal link between two events: validates the relationship and
+   * prevents temporal paradoxes.
+   *
+   * @param options `storedText` for a link that carries text a graph already
+   * held (an import, a repair); `id`, the id to give the link, for an importer
+   * that keeps a document's: the caller makes sure the graph has no link by
+   * that id. Left out, the link gets a fresh one.
    */
-  /**
-   * @param id The id to give the link, for an importer that keeps a
-   * document's; the caller makes sure the graph has no link by that id. Left
-   * out, the link gets a fresh one.
-   */
-  async createCausalLink(cause: Event, effect: Event, relationship: CausalRelationship, id?: string): Promise<StoredCausalRelationship> {
+  async createCausalLink(
+    cause: Event,
+    effect: Event,
+    relationship: CausalRelationship,
+    options: LinkTextOptions & { id?: string } = {}
+  ): Promise<StoredCausalRelationship> {
+    const { id } = options;
     // Validate the causal relationship
-    const validation = this.validateCausalRelationship(cause, effect, relationship);
+    const validation = this.validateCausalRelationship(cause, effect, relationship, options);
     if (!validation.isValid) {
       throw new ValidationError(
         `Causal relationship validation failed: ${validation.errors.join(', ')}`,
@@ -585,6 +610,10 @@ export class CausalService {
     // Evidence can be changed but never taken away: a link always says why.
     if (updates.evidence !== undefined && (typeof updates.evidence !== 'string' || updates.evidence.trim().length === 0)) {
       throw new ValidationError('Evidence is required and must be a non-empty string', 'evidence', updates.evidence);
+    }
+    const overLimit = overTextLimits(updates as Record<string, unknown>, ['evidence']);
+    if (overLimit.length > 0) {
+      throw new ValidationError(overLimit.join('; '), 'evidence');
     }
 
     const config = loadConfig();
@@ -987,11 +1016,16 @@ export class CausalService {
   /**
    * Validates a causal relationship between two events
    */
-  private validateCausalRelationship(cause: Event, effect: Event, relationship: CausalRelationship): CausalValidationResult {
+  private validateCausalRelationship(
+    cause: Event,
+    effect: Event,
+    relationship: CausalRelationship,
+    options: LinkTextOptions = {}
+  ): CausalValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    errors.push(...validateCausalRelationshipFields(relationship));
+    errors.push(...validateCausalRelationshipFields(relationship, options));
 
     // Validate that cause and effect are different events
     if (cause.id === effect.id) {

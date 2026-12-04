@@ -387,10 +387,21 @@ to prevent, and it will pass the startup check if you set the variable.
 ## 5. Health checks
 
 - Container liveness probes `GET /` and expects `200`.
-- `GET /health` reports *readiness*: it answers `503` until every lazy container
-  singleton has been resolved, and `200` once they all are. It is a diagnostic
-  endpoint, not a liveness signal, which is why the compose healthcheck uses
-  `/`.
+- `GET /health` reports *readiness*: `200` when the routes can work, `503`
+  otherwise. Its `checks` say which part failed: `database` (Neo4j answers, or
+  the local store is loaded), `cache` (Redis answers; always true in local
+  execution), `dataDirectory` (`LOCAL_DATA_DIR` is writable: graph metadata,
+  versions, jobs and keys live there in every mode) and `apiKeys` (the key
+  store loaded at start, its folder can still be read and written, and its
+  key file, when there is one, can still be read: it is probed on every check,
+  not only once. A key is written through a temporary file in that folder, so
+  the folder is what a write needs; the probe writes nothing). A freshly started
+  server is ready at once. The body's `mode` says whether the server runs on
+  files (`local`) or Neo4j and Redis (`cloud`). If the check itself fails, the
+  answer is `503` with `status: "unhealthy"` and the error envelope
+  (`HEALTH_CHECK_FAILED`). `services` lists
+  which lazily created singletons exist so far; it is for diagnosis and does
+  not affect the status. The compose healthcheck still uses `/` for liveness.
 
 **The first start after upgrading from a version without link ids.** The server
 names every causal link that predates link ids (a one-off) before it starts

@@ -62,6 +62,12 @@ export interface OperationSpec {
   responses?: Record<string, string>
   /** Whether the operation answers with a file rather than JSON. */
   producesFile?: boolean
+  /**
+   * The route exists but its work is not built: it answers 501 (#83). The
+   * document marks it `x-not-implemented` and lists no success response, so
+   * a client cannot mistake it for a working operation.
+   */
+  notImplemented?: boolean
 }
 
 /**
@@ -88,6 +94,17 @@ const LIMIT_OFFSET = [
 const TIME_RANGE = [
   { name: 'startTime', type: 'string', required: true, description: 'The start of the range, as an ISO date.' },
   { name: 'endTime', type: 'string', required: true, description: 'The end of the range, as an ISO date.' },
+]
+
+/**
+ * The filters of `GET /api/events` and its count: every one given applies,
+ * together, and either bound may be given alone.
+ */
+const EVENT_FILTERS = [
+  { name: 'actor', type: 'string', description: 'Only the events of this actor.' },
+  { name: 'target', type: 'string', description: 'Only the events with this target (with `actor`, both must match).' },
+  { name: 'startTime', type: 'string', description: 'Only the events at or after this instant (ISO 8601). May be given without `endTime`.' },
+  { name: 'endTime', type: 'string', description: 'Only the events at or before this instant (ISO 8601). May be given without `startTime`.' },
 ]
 
 export const OPERATIONS: Record<string, OperationSpec> = {
@@ -276,12 +293,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
-      { name: 'actor', type: 'string', description: 'Only the events of this actor.' },
-      { name: 'target', type: 'string', description: 'Only the events with this target.' },
-      { name: 'startTime', type: 'string', description: 'Only the events from this instant.' },
-      { name: 'endTime', type: 'string', description: 'Only the events up to this instant.' },
+      ...EVENT_FILTERS,
       ...LIMIT_OFFSET,
     ],
+    responses: {
+      '400': 'A bound that is not ISO 8601, `startTime` not before `endTime`, a filter given twice, or a bad `limit`/`offset`.',
+    },
   },
   'POST /api/events': {
     summary: 'Create an event.',
@@ -316,6 +333,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
+    query: EVENT_FILTERS,
   },
 
   // --- arcs ----------------------------------------------------------------
@@ -515,8 +533,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'GET /api/causal/relationships/:eventId': {
     summary:
-      'The causal relationships of one event, split by the role it plays. ' +
-      'Not implemented yet: the route answers empty lists with a note saying so. ' +
+      'The causal links of one event, split by the role it plays: `relationships.asCause` (it is the cause) ' +
+      'and `relationships.asEffect` (it is the effect), each a list of links as `GET /api/causal/relationships` lists them. ' +
       'Needs `read:events` as well as `read:relationships`, because it answers the event.',
     response: 'EventRelationships',
     auth: ENTITY_AUTH,
@@ -531,7 +549,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/causal/validate': {
     summary: 'Check one proposed causal link for a temporal paradox and for problems with its own fields.',
-    request: 'GenericObject',
+    request: 'CausalLinkRequest',
     response: 'ValidationReport',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -569,28 +587,41 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: TIME_RANGE,
   },
   'GET /api/temporal/density': {
-    summary: 'How densely the events are spread over time.',
+    summary:
+      'How densely the events are spread over time: `eventCount` in the range, and `eventDensity` in events per ' +
+      '`granularity` unit (`densityUnit` names it; a month is the mean Gregorian month, 30.436875 days). In a ' +
+      "graph with world calendars the unit is the primary calendar's own: its day, its hour, its week, and its " +
+      'month as its mean year over its months.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: TIME_RANGE,
+    query: [
+      ...TIME_RANGE,
+      { name: 'granularity', type: 'string', description: 'The unit of `eventDensity`: `hour`, `day` (the default), `week` or `month`.' },
+      { name: 'type', type: 'string', description: 'What to count: `events` (the default), `arcs` or `both`.' },
+    ],
   },
   'GET /api/temporal/constraints': {
-    summary: 'The temporal constraints the graph holds. Not implemented yet: the route answers a note saying so.',
+    summary:
+      'Check the stored graph against the temporal rules: every arc starts before it ends, a child arc names a parent ' +
+      'that exists, sits one level below it and lies within its span, and no causal link\'s cause follows its effect. ' +
+      'Answers `valid`, `violationCount` and `violations` (each with its `rule`, `entityType`, `entityId` and `message`; ' +
+      'with `details` when `includeDetails=true`). Needs `read:relationships` as well as `read:events` and `read:arcs`.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
+    query: [{ name: 'includeDetails', type: 'boolean', description: 'Add each violation\'s `details`.' }],
   },
   'POST /api/temporal/validate-event': {
     summary: 'Check one event against the temporal constraints.',
-    request: 'GenericObject',
+    request: 'EventPlacementCheckRequest',
     response: 'ValidationReport',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'POST /api/temporal/validate-arc-nesting': {
     summary: 'Check that the arcs nest correctly.',
-    request: 'GenericObject',
+    request: 'ArcNestingCheckRequest',
     response: 'ValidationReport',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -599,14 +630,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   // --- inference -----------------------------------------------------------
   'POST /api/inference/analyze-clusters': {
     summary: 'Cluster the events of the graph.',
-    request: 'GenericObject',
+    request: 'ClusterAnalysisRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'POST /api/inference/detect-patterns': {
     summary: 'Find the patterns the graph contains.',
-    request: 'GenericObject',
+    request: 'PatternDetectionRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -625,7 +656,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     ],
   },
   'GET /api/inference/actor-relationships': {
-    summary: 'How the actors of the graph relate to each other. Not implemented yet: the route answers a note saying so.',
+    summary:
+      'How the listed actors relate: `interactions` counts the events in which any of them acts or is acted on, and ' +
+      '`pairs` lists each pair of them with the events one directs at the other (`interactions`), most first. A ' +
+      "pair's `strength` is its interactions over the events either of the two takes part in, so it does not change " +
+      'when other actors are named. At most 100 actors; only their events are read.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -634,41 +669,40 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'actors',
         type: 'string',
         required: true,
-        description: 'The actors to relate, as a JSON array of names.',
+        description: 'The actors to relate, at least two: repeat the parameter (`?actors=A&actors=B`) or give a JSON array.',
       },
+      { name: 'startTime', type: 'string', description: 'Only the events from this instant (ISO 8601), alone or with `endTime`; it must be before `endTime`.' },
+      { name: 'endTime', type: 'string', description: 'Only the events up to this instant (ISO 8601), alone or with `startTime`. A date alone is its first moment.' },
+      { name: 'timeRange', type: 'string', description: 'Deprecated: the range as a JSON object with startTime and endTime. Use `startTime` and `endTime`.' },
+      { name: 'minInteractions', type: 'integer', description: 'Only the pairs with at least this many events (2 by default).' },
+      { name: 'includeStrength', type: 'boolean', description: 'Give each pair its `strength` (true by default).' },
     ],
   },
   'POST /api/inference/similarity': {
     summary: 'How similar two events are.',
-    request: 'GenericObject',
+    request: 'SimilarityRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'GET /api/inference/anomalies': {
-    summary: 'The anomalies in the graph. Not implemented yet: the route answers a note saying so.',
-    response: 'GenericObject',
+    summary:
+      'Not implemented: answers 501 (`NOT_IMPLEMENTED`). For what the server can find, see ' +
+      '`POST /api/inference/detect-patterns` and `GET /api/temporal/constraints`.',
+    notImplemented: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [
-      {
-        name: 'timeRange',
-        type: 'string',
-        required: true,
-        description: 'The range to look at, as a JSON object with startTime and endTime.',
-      },
-    ],
   },
   'POST /api/inference/predict': {
-    summary: 'What the graph suggests comes next. Not implemented yet: the route answers a note saying so.',
-    request: 'GenericObject',
-    response: 'GenericObject',
+    summary:
+      'Not implemented: answers 501 (`NOT_IMPLEMENTED`). `POST /api/inference/simulate` runs the graph forward.',
+    notImplemented: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'POST /api/inference/simulate': {
     summary: 'Simulate a historical scenario. The answer may be streamed as server-sent events.',
-    request: 'GenericObject',
+    request: 'SimulationRequest',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -677,7 +711,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   // --- suggest -------------------------------------------------------------
   'POST /api/suggest/relationships': {
     summary: 'Relationships the graph suggests.',
-    request: 'GenericObject',
+    request: 'RelationshipSuggestionRequest',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -685,7 +719,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/arcs': {
     summary: 'Arcs the graph suggests, from the events that cluster together.',
-    request: 'GenericObject',
+    request: 'ArcSuggestionRequest',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -693,7 +727,6 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/completeness': {
     summary: 'What the graph is missing: gaps in time, actors and causes.',
-    request: 'GenericObject',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -701,7 +734,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/pressures': {
     summary: 'The pressures the graph suggests.',
-    request: 'GenericObject',
+    request: 'PressureSuggestionRequest',
     response: 'Suggestions',
     envelope: 'bare',
     auth: 'required',
@@ -711,7 +744,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   // --- validate ------------------------------------------------------------
   'POST /api/validate/graph': {
     summary: 'Validate a whole graph.',
-    request: 'GenericObject',
+    request: 'GraphValidationRequest',
     response: 'ValidationReport',
     envelope: 'bare',
     auth: 'required',
@@ -930,7 +963,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/ingest/jobs/:id/approve': {
     summary: 'Approve the entities an extraction found, so they are imported.',
-    request: 'GenericObject',
+    request: 'IngestApproveRequest',
     response: 'GenericObject',
     envelope: 'bare',
     auth: 'required',

@@ -1,4 +1,5 @@
 import { ExtractedEvent, ExtractedArc, ExtractionSource } from '@/services/ingestion/types';
+import { fitText } from '@/utils/inputLimits';
 import { type WorldCalendarSet, addInstantMs, calendarIn, compareInstants, dateAt, formatBoundAt, formatWorldYearOf, msApart, toAxisTime, toInstant } from '@althistory/calendar';
 
 /** How the arcs are named. */
@@ -78,7 +79,8 @@ export function clusterEventsIntoArcs(
     return [
       {
         tempId: `arc-cluster-0`,
-        name: `${calendar ? 'Age' : 'Period'} of ${e.actor || 'Events'} (${year})`,
+        // An actor may be as long as an arc's name may be: the name it makes is cut to the limit.
+        name: fitText(`${calendar ? 'Age' : 'Period'} of ${e.actor || 'Events'} (${year})`, 'name'),
         description: `Enclosing narrative arc for single event`,
         start_time: e.timestamp,
         end_time: addInstantMs(toInstant(e.timestamp), dayMs).toISOString(),
@@ -154,7 +156,7 @@ export function clusterEventsIntoArcs(
 
     return {
       tempId: `arc-cluster-${idx}`,
-      name: calendar ? `Age of ${dominantActor}${spanText}` : `${dominantActor} Campaign / Period${spanText}`,
+      name: fitText(calendar ? `Age of ${dominantActor}${spanText}` : `${dominantActor} Campaign / Period${spanText}`, 'name'),
       description: `Historical narrative arc containing ${cluster.length} events`,
       start_time: start,
       end_time: end,

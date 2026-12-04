@@ -107,6 +107,18 @@ describe('Graph routes (request-level)', () => {
       expect(response.body.error.message).toContain('write:graphs');
     });
 
+    it('refuses a name or description that is not text with a 400, not a 500 (#86)', async () => {
+      for (const body of [{ name: 'Typed', description: 5 }, { name: 5 }, { name: 'Typed', description: { text: 'x' } }]) {
+        const response = await request(app).post('/api/graphs').set('X-API-Key', writeKey).send(body).expect(400);
+        expect(response.body.error.code).toBe('VALIDATION_ERROR');
+      }
+      await request(app)
+        .post(`/api/graphs/${sourceGraph.id}/branch`)
+        .set('X-API-Key', writeKey)
+        .send({ name: 'Typed branch', description: 7 })
+        .expect(400);
+    });
+
     it('allows a read with a read-only key', async () => {
       const response = await request(app)
         .get('/api/graphs')
@@ -377,6 +389,18 @@ describe('Graph routes (request-level)', () => {
         .send({ calendar: null })
         .expect(200);
       expect(cleared.body.data.calendar).toBeUndefined();
+    });
+
+    it('answers a bad PUT with 400, and leaves deleting to DELETE (#86)', async () => {
+      const graph = await container.graphService.createGraph({ name: 'Kept As It Was' });
+      for (const body of [{ status: 'bogus' }, { status: 'deleted' }, { name: '   ' }, { name: 'x'.repeat(256) }, { name: 7 }]) {
+        const response = await request(app).put(`/api/graphs/${graph.id}`).set('X-API-Key', writeKey).send(body).expect(400);
+        expect(response.body.error.message).not.toBe('Internal server error');
+      }
+      const after = await container.graphService.getGraph(graph.id);
+      expect(after).toMatchObject({ name: 'Kept As It Was', status: 'active' });
+
+      await request(app).post('/api/graphs').set('X-API-Key', writeKey).send({ name: 'y'.repeat(256) }).expect(400);
     });
 
     it('carries the calendar to a branch and to a copy, which are the same world', async () => {

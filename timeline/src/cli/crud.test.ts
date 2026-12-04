@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DirectEngine } from './engine/DirectEngine';
+import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
   let engine: DirectEngine;
@@ -154,6 +155,70 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
         expect(await engine.listCausalLinks(graphId)).toEqual([]);
       }
     );
+
+    it('applies the text limits the HTTP routes apply, to events, arcs and links (#86)', async () => {
+      const e1 = await engine.createEvent(graphId, { description: 'First', timestamp: '1700-01-01T00:00:00Z' });
+      const e2 = await engine.createEvent(graphId, { description: 'Second', timestamp: '1701-01-01T00:00:00Z' });
+      await expect(
+        engine.createEvent(graphId, { description: 'd'.repeat(TEXT_LIMITS.description + 1), timestamp: '1702-01-01T00:00:00Z' })
+      ).rejects.toThrow(/description is \d+ characters long/);
+      await expect(engine.updateEvent(graphId, e1.id, { actor: 'a'.repeat(TEXT_LIMITS.actor + 1) })).rejects.toThrow(/actor is \d+ characters long/);
+      await expect(
+        engine.createArc(graphId, { name: 'n'.repeat(TEXT_LIMITS.name + 1), startTime: '1700-01-01T00:00:00Z', endTime: '1710-01-01T00:00:00Z' })
+      ).rejects.toThrow(/name is \d+ characters long/);
+      // A link's evidence is limited in CausalService, so every door that makes a link applies it.
+      await expect(
+        engine.createCausalLink(graphId, { causeId: e1.id, effectId: e2.id, reasoning: 'r'.repeat(TEXT_LIMITS.evidence + 1) })
+      ).rejects.toThrow(/evidence is \d+ characters long/);
+      expect(await engine.listCausalLinks(graphId)).toEqual([]);
+      expect((await engine.listEvents(graphId)).map((event) => event.description).sort()).toEqual(['First', 'Second']);
+    });
+
+    it('applies the text limits to what a direct ingest would write, before writing any of it (#86)', async () => {
+      const source = { type: 'text' as const, extractedAt: '2020-01-01T00:00:00Z' };
+      const event = (tempId: string, description: string, timestamp: string, confidence = 0.9) => ({
+        tempId, description, actor: 'A', target: 'B', timestamp, confidence, source, selected: true, edited: false,
+      });
+      const extraction = (description: string, arcName: string) => ({
+        events: [event('e1', 'Fine', '1700-01-01T00:00:00Z'), event('e2', description, '1701-01-01T00:00:00Z')],
+        arcs: [{ tempId: 'a1', name: arcName, description: 'An arc', start_time: '1700-01-01T00:00:00Z', end_time: '1702-01-01T00:00:00Z', level: 0, eventTempIds: ['e1', 'e2'], confidence: 0.9, source, selected: true }],
+        relationships: [],
+        sources: [],
+        overallConfidence: 0.9,
+      });
+      type Persist = (target: object, e: unknown, o: object) => Promise<unknown>;
+      const persistTo = (target: object, data: unknown, options: object) =>
+        (engine as unknown as { persistExtractedEntities: Persist }).persistExtractedEntities(target, data, options);
+      const persist = (data: unknown, dryRun = false) => persistTo({ graphId, fallbackName: 'x' }, data, { dryRun });
+
+      for (const dryRun of [true, false]) {
+        await expect(persist(extraction('d'.repeat(TEXT_LIMITS.description + 1), 'Arc'), dryRun)).rejects.toThrow(/events\[1\]\.description is \d+ characters long/);
+        await expect(persist(extraction('Fine too', 'n'.repeat(TEXT_LIMITS.name + 1)), dryRun)).rejects.toThrow(/arcs\[0\]\.name is \d+ characters long/);
+      }
+      expect(await engine.listEvents(graphId)).toEqual([]);
+      expect(await engine.listArcs(graphId)).toEqual([]);
+      await persist(extraction('Fine too', 'Arc'));
+      expect(await engine.listEvents(graphId)).toHaveLength(2);
+
+      // An event is named by its place in the extraction, not among those --min-confidence kept.
+      const filtered = { ...extraction('Fine too', 'Arc'), events: [event('e0', 'Unsure', '1699-01-01T00:00:00Z', 0.1), ...extraction('d'.repeat(TEXT_LIMITS.description + 1), 'Arc').events] };
+      await expect(persistTo({ graphId, fallbackName: 'x' }, filtered, { minConfidence: 0.5 })).rejects.toThrow(/events\[2\]\.description/);
+
+      // Without -g, a refusal leaves no empty graph behind: the graph is made only once the text has passed.
+      const before = (await engine.listGraphs()).length;
+      await expect(persistTo({ fallbackName: 'Never made' }, extraction('d'.repeat(TEXT_LIMITS.description + 1), 'Arc'), {})).rejects.toThrow(/description/);
+      expect((await engine.listGraphs()).length).toBe(before);
+      const made = (await persistTo({ fallbackName: 'Made' }, extraction('Fine', 'Arc'), {})) as { graphId: string };
+      expect((await engine.listGraphs()).length).toBe(before + 1);
+      await engine.deleteGraph(made.graphId);
+    });
+
+    it('makes no graph when the text cannot be read, without -g', async () => {
+      const before = (await engine.listGraphs()).length;
+      // Model mode with no model configured fails before anything is written.
+      await expect(engine.ingestText(undefined, 'In 1776 the Congress declared independence.', { mode: 'llm' } as never)).rejects.toThrow();
+      expect((await engine.listGraphs()).length).toBe(before);
+    });
 
     it('rejects causal links violating temporal direction (cause >= effect)', async () => {
       const e1 = await engine.createEvent(graphId, {

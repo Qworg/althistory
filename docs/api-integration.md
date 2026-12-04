@@ -211,8 +211,9 @@ can supply it one of these ways:
 | `admin` | Manage API keys, including other keys' permissions. |
 
 A route that reads two kinds of entity asks for both permissions: the temporal
-timeline, overlap, gap, density, constraint and `validate-event` routes need
-`read:events` **and** `read:arcs`; `GET /api/causal/chain/:eventId` needs
+timeline, overlap, gap, density and `validate-event` routes need
+`read:events` **and** `read:arcs`, and `GET /api/temporal/constraints`, which
+checks the causal links as well, needs `read:relationships` too; `GET /api/causal/chain/:eventId` needs
 `read:relationships` **and** `read:events` (it answers the starting event as
 well as the links), and so does `GET /api/causal/relationships/:eventId` (it
 answers the event); `POST /api/causal/validate` needs `read:events` **and**
@@ -242,7 +243,10 @@ X-Graph-Id: 7f3c...
 
 For those routes the header is the only thing that scopes a request. A graph
 id in a body or a query string is not read as the scope; when a body carries
-one it must match the header or the request is rejected. With no header the
+one it must match the header or the request is rejected. The batch routes
+(`POST /api/batch/*`) take `graphId` in the body as an optional check of that
+kind: leave it out, or give the same graph, or get a `400` with nothing
+written; every entity they create records the scoped graph. With no header the
 request uses the *active* graph; if there is no active graph the request fails
 rather than silently operating on the wrong one.
 
@@ -376,6 +380,84 @@ precision its form read); a month, a year or a date in the world's notation
 states its own. Responses give each date's place on the
 timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
 the temporal and inference routes take those ISO instants.
+
+**A time range is spelled one way.** In a body it is an object with
+`startTime` and `endTime` (`start` and `end` are read as the same thing), as
+`timeRange` on `POST /api/inference/analyze-clusters` and `/detect-patterns`;
+in a query string it is two parameters, `startTime` and `endTime`, as on
+`GET /api/events` and `GET /api/inference/actor-relationships`. The JSON
+`timeRange` that `actor-relationships` took inside its query string is still
+read, but is deprecated. The OpenAPI document names the body form `TimeRange`.
+Either query bound may be given alone (from a moment on, or up to one), and a
+start that is not before the end is a `400`.
+
+> **A date alone is its first moment, at either end of a range.** A filter or
+> range bound of `1900` or `1900-01-01` means `1900-01-01T00:00:00Z`, so
+> `endTime=1900` keeps events *before* 1900 and leaves out one at
+> `1900-01-01T12:00`. To include all of a day, month or year, give the first
+> moment after it as `endTime` (`endTime=1901`), or a time
+> (`endTime=1900-12-31T23:59:59.999Z`). Only an arc's stored `end_time` is read
+> as the last moment of the period it names.
+
+## What a write is checked for
+
+Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
+`/api/causal/link`, every `POST /api/batch/*` route and the [write stream](#writing-over-a-websocket))
+applies the same rules, and `POST /api/causal/validate` and
+`POST /api/validate/incremental` check by them, so a check passes exactly what a
+write would store:
+
+- **Text has a length limit**, in characters: an event's `description` 50,000,
+  its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
+  50,000; a link's `evidence` 10,000. A longer value is a `400` that names the
+  field and both lengths; a batch with one is refused whole, before anything is
+  written. The limits are for new text, where a person, a program or a model
+  sends it:
+  - a link's `evidence`, at every door that makes or changes a link from new
+    text (the limit is in the causal service): the routes, batch, the stream,
+    the CLI and MCP tools, an ingestion (its `reasoning` is the evidence; a link
+    over the limit is not made). A generation or a simulation cuts the evidence
+    it writes itself to the limit, ending it with "…", and refuses a
+    counterfactual prompt over 2,000 characters before it starts;
+  - an event's and an arc's text, at the routes, batch, the stream, the CLI and
+    MCP tools (the direct engine), ingestion approval (the review step reports
+    it as an error), and `althistory ingest` in direct mode (refused before
+    anything is written);
+  - not to text a graph already held: `POST /api/import` and
+    `althistory import` (either engine) load an old export whatever its text
+    holds, and the validator's repair turns a stored link round with its
+    evidence as it is. Nor to the events and arcs a generation or a simulation
+    writes (model output, which the server bounds by how much it asks for).
+
+  **Import is not subject to the text limits at all.** A key with the `import`
+  permission can write events, arcs and links of any length through
+  `POST /api/import` (or `althistory import`); the only bound is the request
+  body's size cap, which the import routes state (`PAYLOAD_TOO_LARGE`, `413`).
+  Grant `import` with that in mind.
+- **A date is text.** A number (`"timestamp": 1776`) is a `400`: it used to be
+  read as milliseconds since 1970, so `1776` was 1.776 seconds into 1970. Send
+  `"1776"` or `"1776-07-04"` (see [Dates](#dates)). The checking routes
+  (`/api/validate/*`, `/api/suggest/*`) refuse a number the same way (they used
+  to read it as milliseconds), so a check passes only what a write would store.
+- **A link's type is one of `direct`, `indirect` or `contributory`** (`type` or
+  `relationship_type`; `direct` when none is given). Any other value is a `400`;
+  it used to be stored as `direct`. Its `strength`/`weight` and `confidence` are
+  numbers from 0 to 1, and its `evidence` is required.
+- **An arc's `level` may be left out on create**, at every door (`POST /api/arcs`,
+  `POST /api/batch/arcs`, a batch `create_arc`, the stream, the CLI): an arc with
+  a parent then sits one level below it, and one without is a root (level 0),
+  as an update already derived it. In a batch the parent may come later in the
+  same batch. A `level` that is given must be a whole number that fits.
+- **A graph's `PUT`** takes `status` `active` or `archived` only (`deleted` is
+  `DELETE /api/graphs/:id`'s to set), and a `name` that is a non-empty string of
+  at most 255 characters; anything else is a `400`, not a `500`. Creating or
+  branching a graph likewise needs a `name` that is a non-empty string and a
+  `description`, if any, that is a string.
+- **`POST /api/validate/incremental` needs `additions`** (an object of
+  `events`, `arcs` and/or `relationships` lists); an empty body is a `400`, not
+  a pass. It reports, as conflicts, what a write would refuse: missing fields,
+  text over its limit, a link without evidence or of an unknown type, and a
+  link whose cause follows its effect.
 
 ## Arc hierarchy
 
@@ -516,7 +598,15 @@ Most routes answer in an envelope:
 
 A list route adds `pagination`; a filtered list also echoes `filters` so you
 can confirm what was applied. Follow `pagination.hasMore` — do not assume the
-first page is the whole result.
+first page is the whole result. `total` is the number of entries the filters
+match, so `hasMore` turns false on the last page.
+
+`GET /api/events` (and `GET /api/events/stats/count`) applies every filter it
+is given, together: `actor` and `target` both have to match, and `startTime`
+and `endTime` are inclusive bounds either of which may be given alone
+(`filters.timeRange` echoes the missing one as `null`). A bound that is not
+ISO 8601, a `startTime` not before `endTime`, or a filter given twice
+(`?actor=a&actor=b`) is a `400`.
 
 **Exports are the exception**: `GET /api/export` returns the export document
 itself, with no envelope. That is deliberate, so a file written from the
@@ -527,6 +617,7 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 ```json
 {
   "error": {
+    "code": "CAUSAL_PARADOX",
     "message": "Causal paradox: cause event (evt-2) occurs after effect event (evt-1)",
     "details": { "...": "..." },
     "timestamp": "2026-01-01T00:00:00.000Z",
@@ -536,17 +627,64 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 }
 ```
 
+Every route answers an error in this shape, the import and key routes
+included (they used to answer `{ "error": "Conflict", "message": ... }` and a
+bare `{ "error": { "message" } }`), and so do the batch routes (their
+`details` say which item failed and what was rolled back), feedback, the
+generation limit, `/health` when its check itself fails (beside
+`status: "unhealthy"`), and a refused WebSocket upgrade. A route whose answer
+has more beside it keeps that next to `error`: `success: false`, or a merge's
+`conflicts` and `anomalies`. `path` is the whole path asked for
+(`/api/keys/abc`), without the query string. `code` is the machine-readable
+kind of error: branch on it rather than on the wording of `message`, and quote
+`requestId` when reporting one. The codes you will meet most:
+
+| `code` | Status | Meaning |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | `400` | The request failed validation; `message` says which field. |
+| `INVALID_JSON` | `400` | The body is not valid JSON ("is not valid JSON"), or is JSON but not an object or array, `null` included ("must be a JSON object or array"). |
+| `API_KEY_REQUIRED` | `401` | No key was sent. |
+| `KEY_INVALID` | `401` | A key was sent and refused: revoked, expired or unknown ("Invalid or expired API key"). |
+| `PERMISSION_DENIED` | `403` | The key lacks the permission the route needs. |
+| `GRAPH_ACCESS_DENIED` | `403` | The key may not touch that graph. |
+| `NOT_FOUND` | `404` | The entity, graph or job does not exist (`KEY_NOT_FOUND`, `IMPORT_JOB_NOT_FOUND` for those). |
+| `CAUSAL_PARADOX`, `TEMPORAL_CONSTRAINT` | `400` | A link whose cause follows its effect; a date outside what its arc allows. |
+| `IMPORT_IN_PROGRESS`, `IDEMPOTENCY_CONFLICT` | `409` | An import is already running for that graph; that idempotency key is in use. |
+| `PAYLOAD_TOO_LARGE` | `413` | The body is over the limit (10 MB; the import routes say theirs). |
+| `RATE_LIMITED`, `TOO_MANY_KEY_ATTEMPTS` | `429` | See [Rate limits](#rate-limits); `retryAfter` is in the body too. |
+| `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
+| `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
+| `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
+| `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
+| `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
+| `REQUEST_TIMEOUT` | `408` | See below. |
+| `NOT_IMPLEMENTED` | `501` | See the table. |
+| `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
+| `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
+| `INTERNAL_ERROR` | `500` | The server failed. |
+
+An error a route raises is named after its class (`NotFoundError` is
+`NOT_FOUND`, `GraphBeingCopiedError` `GRAPH_BEING_COPIED`), unless the class
+names a code of its own, which wins over its name (`SimulationRecordError` is
+`SIMULATION_NOT_RECORDED`, and that code is in `details.code` as well). So the
+list can grow; treat a code you do not know by its status. The CLI gives the
+same codes under `--json`, in direct mode and remote. A body refused before the
+request was routed (`INVALID_JSON`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_ENCODING`)
+still gets a `requestId`.
+
 | Status | Meaning |
 | --- | --- |
 | `400` | The request was malformed, or failed validation. `message` says which field. |
-| `401` | No key, or an unusable one. |
+| `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
+| `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
+| `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
 
@@ -587,11 +725,16 @@ never higher.
 Responses carry the state:
 
 ```http
-X-RateLimit-Limit: 60
+X-RateLimit-Limit: 60          # requests in the window, a number
+X-RateLimit-Window: minute     # minute, hour or day
 X-RateLimit-Remaining: 57
-X-RateLimit-Reset: 1767225600
-Retry-After: 12          # only on 429
+X-RateLimit-Reset: 1767225600  # when the window resets, in seconds since 1970
+Retry-After: 12                # only on 429
 ```
+
+The headers describe the minute window until a longer window is the one that
+refuses, and then that one (`X-RateLimit-Window: hour`). (`X-RateLimit-Limit`
+used to read `60/minute`, which no client could parse as the number it is.)
 
 A window that has already reset reads as unused; the reset timestamps are
 per-window, so the minute and the hour can be in different states.
@@ -652,7 +795,13 @@ DELETE /api/export/jobs/:id         # cancel
 ```
 
 Poll the status, then download. `status` is one of `pending`, `processing`,
-`completed`, `failed`, `cancelled`. **Do not poll faster than about once a
+`completed`, `failed`, `cancelled`. A completed export job's
+`result.downloadUrl` is the download route for it
+(`/api/export/jobs/:id/download`), in the status and in the webhook; the
+server's own path to the file is not shown (it was, as `outputPath`). It is a
+path, relative to the server: the server does not know the address it is
+reached at behind a proxy, so join it to the base URL you call the API at
+(and send your key to download it). **Do not poll faster than about once a
 second**: the status route counts against your rate limit like any other, and
 a tight loop will be turned away before a large export finishes.
 
@@ -811,8 +960,12 @@ opens the session. Send `{"type":"event" | "arc" | "relationship","requestId","d
 (the same fields as the HTTP routes, dates read by the same rule) and each is
 answered with an `ack` carrying the new id, or `success: false` and a `code`. Each
 message is charged to the key's request rate limit, at most 4 are in flight, and
-the key is re-checked on every message. The same socket carries the live change
-feed below.
+the key and the graph are re-checked on every message: once the graph is deleted
+(or is being filled by a copy), the next write is refused with `GRAPH_NOT_FOUND`,
+an `error` frame with that code follows, and the socket is closed. If the
+graph's record cannot be read at that moment, the write is refused with
+`GRAPH_UNAVAILABLE` and the session stays open: send it again. The same
+socket carries the live change feed below.
 
 ## Watching a graph live
 

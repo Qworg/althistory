@@ -18,6 +18,7 @@ export type StreamErrorCode =
   | 'SESSION_EXPIRED'
   | 'WRITE_FAILED'
   | 'GRAPH_NOT_FOUND'
+  | 'GRAPH_UNAVAILABLE'
   | 'SUBSCRIPTION_LIMIT'
   | 'READ_ONLY_STREAM'
 

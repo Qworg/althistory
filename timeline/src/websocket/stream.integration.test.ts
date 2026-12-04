@@ -97,6 +97,7 @@ import {
   STREAM_MAX_BUFFERED_BYTES,
   STREAM_BACKPRESSURE_CLOSE_CODE,
   STREAM_PATH,
+  streamGraphExists,
 } from '@/websocket';
 import type { StreamWriteDeps } from '@/websocket';
 
@@ -567,7 +568,9 @@ describe('WebSocket streaming (requirement 16)', () => {
           ws.terminate();
           const text = Buffer.concat(chunks).toString('utf8');
           const parsed: unknown = JSON.parse(text);
-          const code = isRecord(parsed) && typeof parsed.code === 'string' ? parsed.code : '';
+          // The envelope every HTTP error has (#116).
+          const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : {};
+          const code = typeof error.code === 'string' && typeof error.requestId === 'string' && error.path === requestPath ? error.code : '';
           resolve({ statusCode: res.statusCode ?? 0, code });
         });
       });
@@ -636,8 +639,11 @@ describe('WebSocket streaming (requirement 16)', () => {
         let code = '';
         try {
           const parsed: unknown = JSON.parse(body);
-          if (isRecord(parsed) && typeof parsed.code === 'string') {
-            code = parsed.code;
+          // The envelope every HTTP error has (#116): `{ error: { code, message, path, requestId } }`.
+          if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.code === 'string'
+            && typeof parsed.error.message === 'string' && typeof parsed.error.requestId === 'string'
+            && typeof parsed.error.path === 'string') {
+            code = parsed.error.code;
           }
         } catch {
           // Not our JSON refusal (ws writes HTML for the requests it refuses).
@@ -1075,6 +1081,15 @@ describe('WebSocket streaming (requirement 16)', () => {
         const scoped = await container.graphScopedRepositories(graphId);
         expect((await scoped.arcRepository.findById(child.entityId as string))?.metadata?.parentArcId).toBe(parent.entityId);
         expect((await scoped.arcRepository.findAll()).map((arc) => arc.name)).not.toEqual(expect.arrayContaining(['Root1', 'Orphan', 'Skip', 'Outside']));
+
+        // With no level given, as POST /api/arcs takes one: its parent's level and one, or a root.
+        const derived = await send('derived', { name: 'Decade', start_time: '1460-01-01T00:00:00.000Z', end_time: '1470-01-01T00:00:00.000Z', parent_arc_id: child.entityId });
+        expect(derived.success).toBe(true);
+        expect((await scoped.arcRepository.findById(derived.entityId as string))?.level).toBe(2);
+        const root = await send('root', { name: 'Another age', start_time: '1700-01-01T00:00:00.000Z', end_time: '1800-01-01T00:00:00.000Z' });
+        expect(root.success).toBe(true);
+        expect((await scoped.arcRepository.findById(root.entityId as string))?.level).toBe(0);
+        expect((await send('bad-level', { name: 'Odd', ...within, level: 1.5, parent_arc_id: parent.entityId })).success).toBe(false);
       } finally {
         await harness.close();
       }
@@ -1641,6 +1656,75 @@ describe('WebSocket streaming (requirement 16)', () => {
         expect(ack.code).toBe('KEY_INVALID');
       } finally {
         await harness.close();
+      }
+    });
+
+    it('refuses writes after the graph is deleted mid-session, and ends the session (#78)', async () => {
+      const doomed = await container.graphRepository.create({ name: 'Stream Doomed Graph' });
+      // The predicate production wires in (`index.ts`): deleted and copying are gone.
+      const local = await startLocalHandler({
+        deps: { graphExists: (id) => streamGraphExists(container.graphRepository, id) },
+      });
+      try {
+        const record = local.store.issue({ apiKeyId: writerKeyId, graphId: doomed.id, permissions: ['write:events'] });
+        const harness = await openHarness(local.url(record.token));
+        expect((await harness.next()).success).toBe(true);
+
+        // Writes while the graph is live are accepted.
+        sendJson(harness, { type: 'event', requestId: 'before-delete', data: eventData('Before the graph went') });
+        expect((await harness.next()).success).toBe(true);
+
+        await container.graphService.deleteGraph(doomed.id);
+
+        sendJson(harness, { type: 'event', requestId: 'after-delete', data: eventData('After the graph went') });
+        const ack = await harness.next();
+        expect(ack.type).toBe('ack');
+        expect(ack.success).toBe(false);
+        expect(ack.code).toBe('GRAPH_NOT_FOUND');
+        const errorFrame = await harness.next();
+        expect(errorFrame.type).toBe('error');
+        expect(errorFrame.code).toBe('GRAPH_NOT_FOUND');
+
+        // Nothing landed in the deleted graph's store.
+        const scoped = await container.graphScopedRepositories(doomed.id);
+        const written = (await scoped.eventRepository.findAll()).map((event) => event.description);
+        expect(written).toEqual(['Before the graph went']);
+        await harness.close();
+      } finally {
+        await local.stop();
+      }
+    });
+
+    it('refuses one write when the graph cannot be read, and keeps the session open (#78)', async () => {
+      const shaky = await container.graphRepository.create({ name: 'Stream Shaky Graph' });
+      // The graph is listed, but its record cannot be read for a moment: not a missing graph.
+      let unreadable = false;
+      const graphs = {
+        findById: async (id: string) => (unreadable ? null : container.graphRepository.findById(id)),
+        exists: (id: string) => container.graphRepository.exists(id),
+      };
+      const local = await startLocalHandler({ deps: { graphExists: (id) => streamGraphExists(graphs, id) } });
+      try {
+        const record = local.store.issue({ apiKeyId: writerKeyId, graphId: shaky.id, permissions: ['write:events'] });
+        const harness = await openHarness(local.url(record.token));
+        expect((await harness.next()).success).toBe(true);
+
+        unreadable = true;
+        sendJson(harness, { type: 'event', requestId: 'while-unreadable', data: eventData('While the record was unreadable') });
+        const refused = await harness.next();
+        expect(refused).toMatchObject({ type: 'ack', requestId: 'while-unreadable', success: false, code: 'GRAPH_UNAVAILABLE' });
+
+        // The session is still open, and the same write succeeds once the graph reads again.
+        unreadable = false;
+        sendJson(harness, { type: 'event', requestId: 'again', data: eventData('Sent again') });
+        expect(await harness.next()).toMatchObject({ type: 'ack', requestId: 'again', success: true });
+        expect(harness.ws.readyState).toBe(WebSocket.OPEN);
+
+        const scoped = await container.graphScopedRepositories(shaky.id);
+        expect((await scoped.eventRepository.findAll()).map((event) => event.description)).toEqual(['Sent again']);
+        await harness.close();
+      } finally {
+        await local.stop();
       }
     });
 

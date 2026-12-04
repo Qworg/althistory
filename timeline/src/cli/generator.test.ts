@@ -122,6 +122,44 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
     expect(pivotLink).toBeDefined();
   });
 
+  it("finishes a branch whose events' descriptions are longer than a link's evidence may be, and refuses an over-long prompt first (#86)", async () => {
+    const base = await engine.generateTimeline({ premise: 'American Revolution', divergencePoint: 'Declaration of Independence in 1776', eventCount: 4, dryRun: false });
+    const pivot = base.events[1]!;
+    const long = (n: number, year: number): ExtractedEvent => ({
+      tempId: `long-${n}`,
+      description: `${'A very long account of what happened next. '.repeat(300)}(${n})`,
+      actor: 'Crown',
+      target: 'Colonies',
+      timestamp: `${year}-06-01T00:00:00Z`,
+      confidence: 0.95,
+      source: { type: 'llm', extractedAt: '2026-01-01T00:00:00Z' },
+      selected: true,
+      edited: false,
+    });
+    const generator = new TimelineGenerator({ llmClient: createMockLLM([long(1, 1878), long(2, 1879), long(3, 1880), long(4, 1881)]) });
+    const container = await engine.getContainer();
+    const options = { sourceGraphId: base.graphId, divergeAtEventId: pivot.id, branchName: 'Long branch', eventCount: 4, dryRun: false };
+
+    await expect(generator.generateBranch({ ...options, counterfactualPrompt: 'p'.repeat(2001) }, container)).rejects.toThrow(
+      /counterfactualPrompt is 2001 characters long; the most it may be is 2000/
+    );
+
+    const branched = await generator.generateBranch({ ...options, counterfactualPrompt: 'The Crown concedes' }, container);
+    const links = await engine.listCausalLinks(branched.graphId);
+    const cascade = links.filter((link) => link.reasoning?.startsWith('Divergent cascade from'));
+    expect(cascade.length).toBeGreaterThan(0);
+    for (const link of cascade) {
+      expect(link.reasoning!.length).toBeLessThanOrEqual(10_000);
+      expect(link.reasoning!.endsWith('…')).toBe(true);
+    }
+
+    // A dry run previews the same evidence the real run writes.
+    const preview = await generator.generateBranch({ ...options, dryRun: true, counterfactualPrompt: 'The Crown concedes' }, container);
+    const previewed = preview.relationships.filter((link) => link.reasoning?.startsWith('Divergent cascade from'));
+    expect(previewed.length).toBeGreaterThan(0);
+    expect(previewed.map((link) => link.reasoning)).toEqual(cascade.slice(0, previewed.length).map((link) => link.reasoning));
+  });
+
   it('interpolates sub-events using generateExpand', async () => {
     const base = await engine.generateTimeline({
       premise: 'Space Race',

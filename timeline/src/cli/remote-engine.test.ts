@@ -95,7 +95,7 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
   };
 
   app.get('/health', (_req, res) => {
-    res.json({ status: 'healthy', uptime: 12 });
+    res.json(state.health ?? { status: 'healthy', uptime: 12 });
   });
 
   app.get('/api/graphs', (_req, res) => {
@@ -292,7 +292,17 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
       return;
     }
     if (state.importRefusal) {
-      res.status(400).json({ ...importResult, success: false, graphId: '', errors: [state.importRefusal], async: false });
+      const rest = { ...importResult, success: false, graphId: '', async: false };
+      // As the server answers now (the error envelope, its errors in details), or as an older one did.
+      if (state.importRefusalShape === 'flat') res.status(400).json({ ...rest, errors: [state.importRefusal] });
+      else {
+        const { errors: _errors, ...withoutErrors } = rest;
+        void _errors;
+        res.status(400).json({
+          ...withoutErrors,
+          error: { code: 'IMPORT_REFUSED', message: 'The import was refused', details: { errors: [state.importRefusal] }, timestamp: '', path: '/api/import', requestId: 'r' },
+        });
+      }
       return;
     }
     res.status(201).json({ ...importResult, async: false });
@@ -469,6 +479,8 @@ interface DaemonState {
   };
   /** An error `POST /api/import` refuses the document with (a 400 carrying the result). */
   importRefusal?: { path: string; code: string; message: string };
+  /** `flat`: the import's errors beside the result, as a server before the error envelope sent them. */
+  importRefusalShape?: 'flat';
   /** Whether `GET /export` answers 202 with a job instead of the document. */
   asyncExport?: boolean;
   /** The status the export job reports while it is being polled. */
@@ -479,6 +491,8 @@ interface DaemonState {
   failGraphsListOnce?: boolean;
   /** Whether every request for the graphs is rate limited. */
   failGraphsListAlways?: boolean;
+  /** What `/health` answers, when a test says. */
+  health?: Record<string, unknown>;
 }
 
 describe('RemoteEngine against a stand-in daemon', () => {
@@ -499,6 +513,17 @@ describe('RemoteEngine against a stand-in daemon', () => {
 
   afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('reports the storage mode the daemon names in /health (#84)', async () => {
+    const database = { neo4j: true, redis: true };
+    daemon.state.health = { status: 'healthy', uptime: 3, database, mode: 'cloud' };
+    expect((await engine.getHealth()).mode).toBe('cloud');
+    daemon.state.health = { status: 'healthy', uptime: 3, database: { neo4j: true, redis: false }, mode: 'local' };
+    expect((await engine.getHealth()).mode).toBe('local');
+    // A server from before `mode`: only cloud mode runs Redis.
+    daemon.state.health = { status: 'healthy', uptime: 3, database };
+    expect((await engine.getHealth()).mode).toBe('cloud');
   });
 
   it('names the graph in the header the daemon reads on every graph-scoped request', async () => {
@@ -1101,6 +1126,9 @@ describe('RemoteEngine against a stand-in daemon', () => {
     await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: {} }))).rejects.toThrow(
       /Import refused: \$\.metadata\.checksum: Checksum validation failed.*CHECKSUM_MISMATCH/
     );
+    // An older server put them beside the result.
+    daemon.state.importRefusalShape = 'flat';
+    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: {} }))).rejects.toThrow(/CHECKSUM_MISMATCH/);
   });
 
   it("reads an import file against the caller's directory, and says when there is no such file", async () => {

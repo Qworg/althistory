@@ -5,7 +5,7 @@ import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from './utils/exitCodes';
-import { AppError, CausalParadoxError, ErrorHandler, NotFoundError, TemporalConstraintError, ValidationError } from '@/utils/errors';
+import { AppError, CausalParadoxError, ErrorHandler, NotFoundError, TemporalConstraintError, ValidationError, errorCodeOf } from '@/utils/errors';
 import { MAX_SIMULATION_STEPS, isSimulationDomain } from '@/services/SimulationService';
 import { logger } from './utils/logger';
 import { McpServer } from './mcp/McpServer';
@@ -1334,11 +1334,12 @@ export function asCLIError(err: unknown): CLIError {
     return new ValidationErrorCLI(message);
   }
   if (err instanceof NotFoundError) return new NotFoundErrorCLI(message);
-  // An error of the app's own with a code (a simulation step that could not
-  // be versioned, a graph whose live store could not be repaired) exits 1 with
-  // that code and the details the daemon would send, as it does in remote mode.
-  if (err instanceof AppError && 'code' in err && typeof err.code === 'string') {
-    return new CLIError(message, ExitCode.GENERAL_ERROR, err.code, ErrorHandler.formatErrorResponse(err).details);
+  // Any other error of the app's own exits 1 with the code and details the
+  // daemon's envelope would carry (#116): a class's own code where it names
+  // one (SIMULATION_NOT_RECORDED), else its name's (GRAPH_BEING_COPIED), as
+  // remote mode reads them from the envelope.
+  if (err instanceof AppError) {
+    return new CLIError(message, ExitCode.GENERAL_ERROR, errorCodeOf(err), ErrorHandler.formatErrorResponse(err).details);
   }
   return new CLIError(message, ExitCode.GENERAL_ERROR);
 }
