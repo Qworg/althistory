@@ -103,7 +103,7 @@ function canvasHeight(): number | undefined {
 describe('TimelineView layout', () => {
   beforeEach(() => {
     probe.props = null
-    useGlobalStore.setState({ errors: [], activeFilters: { ...filters } })
+    useGlobalStore.setState({ errors: [], activeFilters: { ...filters }, selectedEvents: [], selectedArcs: [] })
   })
 
   afterEach(() => {

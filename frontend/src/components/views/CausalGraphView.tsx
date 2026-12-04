@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
+import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { CAUSAL_QUERY_KEY } from '@/hooks/causalQueryKey'
 import { graphKeys } from '@/hooks/useGraphs'
@@ -74,7 +75,15 @@ type EditModalState = {
 } | null
 
 export function CausalGraphView() {
-  const [selectedEvent, setSelectedEvent] = useState<Event | null>(null)
+  // The selected event is the app's (the store's selectedEvents), shared with
+  // the timeline and the actor view; a selected link is this view's own.
+  const selectedEventId = useGlobalStore(state => state.selectedEvents[0] ?? null)
+  const setSelectedEvents = useGlobalStore(state => state.setSelectedEvents)
+  const setSelectedArcs = useGlobalStore(state => state.setSelectedArcs)
+  const setSelectedEvent = useCallback((event: Event | null) => {
+    setSelectedEvents(event ? [event.id] : [])
+    if (event) setSelectedArcs([])
+  }, [setSelectedEvents, setSelectedArcs])
   const [selectedRelationship, setSelectedRelationship] = useState<CausalRelationship | null>(null)
 
   // Context menu and modal state
@@ -117,9 +126,30 @@ export function CausalGraphView() {
   // The selected event as the graph holds it now (an edit shows at once), or
   // none once a filter has hidden it.
   const selectedEventNow = useMemo(
-    () => (selectedEvent ? filteredEvents.find((e) => e.id === selectedEvent.id) ?? null : null),
-    [selectedEvent, filteredEvents]
+    () => (selectedEventId ? filteredEvents.find((e) => e.id === selectedEventId) ?? null : null),
+    [selectedEventId, filteredEvents]
   )
+  const selectedEvent = selectedEventNow
+
+  // A link can name the event to open on (`?event=<id>`), as on the timeline.
+  // It is selected once the events have loaded, and the parameter dropped.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const linkedEventId = searchParams.get('event')
+  useEffect(() => {
+    if (!linkedEventId || eventsLoading) return
+    const linked = fetchedEvents.find((e) => e.id === linkedEventId)
+    if (linked) {
+      setSelectedEvent(linked)
+      setSelectedRelationship(null)
+    }
+    setSearchParams(
+      (params) => {
+        params.delete('event')
+        return params
+      },
+      { replace: true }
+    )
+  }, [linkedEventId, eventsLoading, fetchedEvents, setSelectedEvent, setSearchParams])
 
   // The selected link as the graph holds it now, by its id: a copy kept from
   // the click went stale once the link was edited, and editing it again from
@@ -140,25 +170,25 @@ export function CausalGraphView() {
   const handleNodeClick = useCallback((event: Event) => {
     setSelectedEvent(event)
     setSelectedRelationship(null)
-  }, [])
+  }, [setSelectedEvent])
 
 
   const handleEdgeClick = useCallback((relationship: CausalRelationship) => {
     setSelectedRelationship(relationship)
     setSelectedEvent(null)
-  }, [])
+  }, [setSelectedEvent])
 
   const filterPanelOpen = useGlobalStore((state) => state.uiState?.filterPanelOpen ?? false)
 
   const clearSelection = useCallback(() => {
     setSelectedEvent(null)
     setSelectedRelationship(null)
-  }, [])
+  }, [setSelectedEvent])
 
   // Escape clears the selection, as on the timeline. The canvas handles its
   // own Escape first (cancel a link being drawn, close a tool) and marks it
   // handled; only a bare Escape reaches this.
-  const hasLocalSelection = selectedEvent !== null || selectedRelationship !== null
+  const hasLocalSelection = selectedEventId !== null || selectedRelationship !== null
   useEffect(() => {
     if (!hasLocalSelection) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -168,7 +198,7 @@ export function CausalGraphView() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [hasLocalSelection])
+  }, [hasLocalSelection, setSelectedEvent])
 
   const handleInspectorEdit = useCallback((event: Event) => {
     setEditModal({ type: 'event', item: event })
@@ -257,7 +287,7 @@ export function CausalGraphView() {
         message: `Failed to delete ${deleteConfirm.type}: ${error instanceof Error ? error.message : 'Unknown error'}`,
       })
     }
-  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, settleLinkDeleteWith])
+  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, setSelectedEvent, settleLinkDeleteWith])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
@@ -285,7 +315,7 @@ export function CausalGraphView() {
         setSelectedEvent(null)
       }
     }
-  }, [editModal, deleteEventMutation, selectedEvent])
+  }, [editModal, deleteEventMutation, selectedEvent, setSelectedEvent])
 
   // The relationship modal has already sent its own request, by the link's id
   // (and updated the store). These only tell the view: sending the change again
@@ -408,7 +438,7 @@ export function CausalGraphView() {
             canvasClassName={GRAPH_CANVAS_HEIGHT}
             events={filteredEvents}
             causalRelationships={filteredRelationships}
-            focusEventId={selectedEvent?.id}
+            focusEventId={selectedEventNow?.id}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
             onNodeContextMenu={handleNodeContextMenu}

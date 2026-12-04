@@ -6,6 +6,14 @@ import { ARC_BAR_HEIGHT } from './timelineLayout'
 
 export type ArcResizeEdge = 'start' | 'end'
 
+/**
+ * Where the primary pointer is a finger the resize handles are this wide (px),
+ * with at least half of each outside the bar (see the handle layout below).
+ */
+const COARSE_HANDLE_PX = 22
+const COARSE_POINTER =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+
 export interface TimelineArcProps {
   arc: ArcWithUIState
   x: number
@@ -25,6 +33,8 @@ export interface TimelineArcProps {
   onToggleExpand?: (arc: ArcWithUIState) => void
   /** Begins a horizontal resize gesture for one edge of the arc (pointer only; the keyboard resizes through Timeline). */
   onResizeStart?: (arc: ArcWithUIState, edge: ArcResizeEdge, native: React.MouseEvent) => void
+  /** A finger came down on an edge handle: Timeline resizes if it is held. */
+  onResizeTouchStart?: (arc: ArcWithUIState, edge: ArcResizeEdge, native: React.PointerEvent) => void
   /**
    * Called when the arc is hovered or focused. `position` is the arc's inner-SVG
    * coordinate, used by the parent to place a tooltip.
@@ -77,6 +87,7 @@ export const TimelineArc = memo(function TimelineArc({
   onContextMenu,
   onToggleExpand,
   onResizeStart,
+  onResizeTouchStart,
   onHoverEnter,
   onHoverLeave
 }: TimelineArcProps) {
@@ -123,6 +134,15 @@ export const TimelineArc = memo(function TimelineArc({
     onResizeStart?.(arc, 'end', e)
   }, [onResizeStart, arc])
 
+  // A finger resizes after a hold (a mouse or a pen goes by mousedown, above).
+  const handleStartResizePointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') onResizeTouchStart?.(arc, 'start', e)
+  }, [onResizeTouchStart, arc])
+
+  const handleEndResizePointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') onResizeTouchStart?.(arc, 'end', e)
+  }, [onResizeTouchStart, arc])
+
   // Anchored at the visible start of the bar, so an arc panned partly off the
   // left edge does not open its tooltip off the canvas.
   const handleHoverEnter = useCallback(() => {
@@ -136,9 +156,12 @@ export const TimelineArc = memo(function TimelineArc({
   // Two resize handles must never sit on top of each other: each takes at most
   // a third of the bar, so the middle of the bar stays clickable. When the bar
   // is narrower than the minimum usable handle the handles overhang its ends
-  // rather than piling up over it (each edge keeps a real hit area).
-  const handleWidth = Math.max(3, Math.min(8, width / 3))
-  const handleOverhang = Math.max(0, handleWidth - width / 3)
+  // rather than piling up over it (each edge keeps a real hit area). Where the
+  // pointer is a finger each handle is wider (COARSE_HANDLE_PX), at least half
+  // of it outside the bar, so the edge can be caught without covering the bar.
+  const handleWidth = COARSE_POINTER ? COARSE_HANDLE_PX : Math.max(3, Math.min(8, width / 3))
+  const handleInside = Math.min(COARSE_POINTER ? COARSE_HANDLE_PX / 2 : handleWidth, width / 3)
+  const handleOverhang = handleWidth - handleInside
   const startHandleX = x - handleOverhang
   const startHandleRight = x + handleWidth - handleOverhang
   const endHandleX = x + width - handleWidth + handleOverhang
@@ -248,6 +271,7 @@ export const TimelineArc = memo(function TimelineArc({
         data-resize-edge="start"
         aria-hidden="true"
         onMouseDown={handleStartResizeMouseDown}
+        onPointerDown={handleStartResizePointerDown}
         style={{ cursor: 'ew-resize' }}
       >
         <rect
@@ -274,6 +298,7 @@ export const TimelineArc = memo(function TimelineArc({
         data-resize-edge="end"
         aria-hidden="true"
         onMouseDown={handleEndResizeMouseDown}
+        onPointerDown={handleEndResizePointerDown}
         style={{ cursor: 'ew-resize' }}
       >
         <rect

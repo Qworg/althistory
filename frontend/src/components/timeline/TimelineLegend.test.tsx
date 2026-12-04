@@ -22,6 +22,23 @@ describe('TimelineLegend', () => {
     expect(within(screen.getByRole('list', { name: 'Event confidence' })).queryByText('speculative')).not.toBeInTheDocument()
   })
 
+  it('says how much of a graph past a thousand events is loaded, and of a crowded stretch drawn', () => {
+    const { rerender } = render(<TimelineLegend {...base} coverage={{ total: 1000, loaded: 1000, window: null }} />)
+    // Everything is loaded: nothing to say.
+    expect(screen.queryByTestId('timeline-coverage')).not.toBeInTheDocument()
+
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2000, window: null }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/2,000 of the graph’s 5,200 events are loaded.*Zoom in or pan/)
+
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2600, window: { total: 4001, loaded: 1000, atMaxZoom: false } }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/The stretch in view holds 4,001 events; 1,000 of them are drawn, spread evenly across it\. Zoom in to see more of them/)
+
+    // At the zoom cap it does not promise what zooming cannot give.
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2600, window: { total: 4001, loaded: 1000, atMaxZoom: true } }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/zooms in no further/)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/Zoom in/)
+  })
+
   it('names the trace colours while a trace is on', () => {
     render(<TimelineLegend {...base} isTracing />)
     expect(screen.getByText('causes')).toBeInTheDocument()

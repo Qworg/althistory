@@ -19,7 +19,6 @@ describe('ArcDetailPanel', () => {
     onDelete: vi.fn().mockResolvedValue(undefined),
     containedEvents: [] as ReturnType<typeof createMockEvent>[],
     childArcs: [] as ReturnType<typeof createMockArc>[],
-    parentArc: null as ReturnType<typeof createMockArc> | null
   }
 
   beforeEach(() => {
@@ -354,17 +353,73 @@ describe('ArcDetailPanel', () => {
   })
 
   describe('Hierarchy Display', () => {
-    it('displays parent arc when provided', () => {
-      const parentArc = createMockArc({ id: 'parent', name: 'My Parent Arc Name' })
-      const arc = createMockArc({ parent_arc_id: 'parent' })
+    it('shows the parent the arc sits under in the parent picker', () => {
+      const parentArc = createMockArc({ id: 'parent', name: 'My Parent Arc Name', start_time: '1000-01-01T00:00:00Z', end_time: '3000-01-01T00:00:00Z' })
+      const arc = createMockArc({ parent_arc_id: 'parent', level: 1 })
 
       renderWithProviders(
-        <ArcDetailPanel {...defaultProps} arc={arc} parentArc={parentArc} isOpen={true} />
+        <ArcDetailPanel {...defaultProps} arc={arc} arcs={[parentArc, arc]} isOpen={true} />
       )
 
-      // Component has "Parent Arc:" label and the parent name
-      expect(screen.getByText(/Parent Arc:/)).toBeInTheDocument()
-      expect(screen.getByText('My Parent Arc Name')).toBeInTheDocument()
+      const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
+      expect(picker.value).toBe('parent')
+      // The arc itself is never offered as its own parent.
+      expect(Array.from(picker.options).map((o) => o.value)).toEqual(['', 'parent'])
+      expect(screen.getByText(/A sub-arc of “My Parent Arc Name”, at level 1/)).toBeInTheDocument()
+    })
+
+    it('sends a new parent alone, and a cleared one as null', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const parentArc = createMockArc({ id: 'parent', name: 'Wide', start_time: '1000-01-01T00:00:00Z', end_time: '3000-01-01T00:00:00Z' })
+      const arc = createMockArc({ parent_arc_id: null })
+
+      const { unmount } = renderWithProviders(
+        <ArcDetailPanel {...defaultProps} onSave={onSave} arc={arc} arcs={[parentArc, arc]} isOpen={true} />
+      )
+      await user.selectOptions(screen.getByLabelText('Parent arc'), 'parent')
+      await user.click(screen.getByRole('button', { name: /save changes/i }))
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ parent_arc_id: 'parent' }))
+      unmount()
+
+      onSave.mockClear()
+      renderWithProviders(
+        <ArcDetailPanel {...defaultProps} onSave={onSave} arc={{ ...arc, parent_arc_id: 'parent', level: 1 }} arcs={[parentArc, arc]} isOpen={true} />
+      )
+      await user.selectOptions(screen.getByLabelText('Parent arc'), '')
+      await user.click(screen.getByRole('button', { name: /save changes/i }))
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ parent_arc_id: null }))
+    })
+
+    it('names a parent the graph no longer has, rather than show None over it', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const arc = createMockArc({ parent_arc_id: 'gone', level: 1 })
+      renderWithProviders(<ArcDetailPanel {...defaultProps} onSave={onSave} arc={arc} arcs={[arc]} isOpen={true} />)
+
+      const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
+      expect(picker.value).toBe('gone')
+      expect(picker.selectedOptions[0]).toHaveTextContent('(missing arc gone)')
+      expect(screen.getByText(/no longer an arc of this graph/)).toBeInTheDocument()
+
+      // Choosing None clears it, as asked.
+      await user.selectOptions(picker, '')
+      await user.click(screen.getByRole('button', { name: /save changes/i }))
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ parent_arc_id: null }))
+    })
+
+    it('never offers one of the arc\'s own sub-arcs as its parent', () => {
+      const arc = createMockArc({ id: 'top', start_time: '1000-01-01T00:00:00Z', end_time: '3000-01-01T00:00:00Z' })
+      const child = createMockArc({ id: 'child', parent_arc_id: 'top', level: 1 })
+      const grandchild = createMockArc({ id: 'grandchild', parent_arc_id: 'child', level: 2 })
+      const other = createMockArc({ id: 'other', start_time: '0900-01-01T00:00:00Z', end_time: '3100-01-01T00:00:00Z' })
+
+      renderWithProviders(
+        <ArcDetailPanel {...defaultProps} arc={arc} arcs={[arc, child, grandchild, other]} isOpen={true} />
+      )
+
+      const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
+      expect(Array.from(picker.options).map((o) => o.value)).toEqual(['', 'other'])
     })
 
     it('displays child arcs when provided', () => {

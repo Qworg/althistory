@@ -168,7 +168,7 @@ export function useViewStateManager() {
   // Restore view state
   const restoreViewState = useCallback((
     targetViewMode: ViewMode,
-    options?: { preserveCurrentFilters?: boolean }
+    options?: { preserveCurrentFilters?: boolean; preserveCurrentSelection?: boolean }
   ) => {
     // Try to get from memory first
     let savedState = stateMap.current[targetViewMode]
@@ -190,9 +190,11 @@ export function useViewStateManager() {
     if (savedState && Date.now() - savedState.timestamp < STATE_EXPIRY_TIME) {
       console.log(`Restoring state for ${targetViewMode}:`, savedState)
 
-      // Restore selections
-      setSelectedEvents(savedState.selectedEvents)
-      setSelectedArcs(savedState.selectedArcs)
+      // Restore selections, unless the selection is to carry over as it is
+      if (!options?.preserveCurrentSelection) {
+        setSelectedEvents(savedState.selectedEvents)
+        setSelectedArcs(savedState.selectedArcs)
+      }
 
       // Restore filters unless switching between views that share activeFilters
       if (!options?.preserveCurrentFilters) {
@@ -294,8 +296,12 @@ export function useViewStateManager() {
     // Restore state when entering a view
     if (viewMode && viewMode !== previousViewMode.current) {
       // Small delay to ensure the new view is mounted
+      // The filters and the selection are shared by every view, so a switch
+      // keeps them: an event selected on the timeline is still selected in
+      // the causal graph (Req 13.2), rather than replaced by what that view
+      // had selected last time.
       setTimeout(() => {
-        restoreViewState(viewMode, { preserveCurrentFilters: true })
+        restoreViewState(viewMode, { preserveCurrentFilters: true, preserveCurrentSelection: true })
       }, 150)
     }
 

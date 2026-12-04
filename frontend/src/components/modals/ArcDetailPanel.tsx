@@ -1,14 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { Arc, Event, UpdateArcRequest, CreateArcRequest } from '@/types'
 import { formatDuration } from '../timeline/arcHierarchyUtils'
-import { formatEventDate } from '@/utils/historicalTime'
+import { formatEventDate, formatHistoricalRange } from '@/utils/historicalTime'
 import { Portal } from '@/components/ui/Portal'
 import { DateField } from '@/components/ui/DateField'
 import { describedBy } from '@/utils/aria'
 import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
-import { compareInstants, toInstant } from '@althistory/calendar'
+import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 import { ArcEditRefused } from './arcEditRefused'
+import { arcSpanContains, parentArcRefusal, possibleParentArcs } from '@/components/views/timelineInteractionUtils'
 import { useDialog } from './useDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
@@ -21,16 +22,28 @@ export interface ArcDetailPanelProps {
   onDelete?: () => Promise<void>
   containedEvents?: Event[]
   childArcs?: Arc[]
-  parentArc?: Arc | null
+  /**
+   * Every arc of the graph: the parents the arc can be put under. The picker
+   * offers those that can hold it (not the arc itself or one of its own
+   * sub-arcs, and only one whose span holds the arc's dates); the arc's level
+   * follows from the parent chosen.
+   */
+  arcs?: Arc[]
+  /**
+   * In create mode, the span to start from: a range dragged out on the
+   * timeline fills both dates (each stays editable).
+   */
+  initialRange?: { start: Date; end: Date } | null
   /**
    * Why the arc cannot take the edges changed in the form, or null. Only the
    * changed edges are given: the caller takes the other from the arc as it is
-   * now (which may have moved on since the panel opened). Called only when a
-   * date was changed. When given it is the panel's only containment rule, so
-   * the panel refuses exactly what a drag on the timeline refuses; without it
-   * the panel checks `containedEvents` itself.
+   * now (which may have moved on since the panel opened). `parentArcId` is the
+   * parent chosen in the form, which may not be the arc's own yet. Called only
+   * when a date was changed. When given it is the panel's only containment
+   * rule for the dates, so the panel refuses exactly what a drag on the
+   * timeline refuses; without it the panel checks `containedEvents` itself.
    */
-  validateTimeRange?: (changed: { start?: Date; end?: Date }) => string | null
+  validateTimeRange?: (changed: { start?: Date; end?: Date }, parentArcId: string | null) => string | null
   className?: string
 }
 
@@ -43,7 +56,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   onDelete,
   containedEvents = [],
   childArcs = [],
-  parentArc = null,
+  arcs = [],
+  initialRange = null,
   validateTimeRange,
   className = ''
 }) => {
@@ -108,24 +122,24 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       initialForm.current = filled
       setFormData(filled)
     } else {
-      // Reset form for create mode
+      // Reset form for create mode, from the range given if there is one.
       setFormData({
         name: '',
         description: '',
-        start_time: '',
-        end_time: '',
+        start_time: initialRange ? toField(initialRange.start.toISOString(), 'start') : '',
+        end_time: initialRange ? toField(initialRange.end.toISOString(), 'end') : '',
         level: 0,
         parent_arc_id: null
       })
     }
     setErrors({})
-  }, [arc, isOpen, toField])
+  }, [arc, isOpen, toField, initialRange])
 
   // Focus in and back to the opener, Tab kept inside, Escape closing only
   // the topmost dialog. A side panel leaves the page scrollable.
   const dialogRef = useDialog(isOpen, onClose, { lockScroll: false })
 
-  const handleInputChange = (field: keyof UpdateArcRequest, value: string) => {
+  const handleInputChange = (field: keyof UpdateArcRequest, value: string | null) => {
     setFormData(prev => ({ ...prev, [field]: value }))
     // Clear error when user starts typing
     if (errors[field]) {
@@ -139,6 +153,46 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     start: isCreateMode || formData.start_time !== initialForm.current.start_time,
     end: isCreateMode || formData.end_time !== initialForm.current.end_time,
   })
+
+  // The span the form names now, or null while a date is missing or cannot be
+  // read: an edge left as it was keeps the arc's own time.
+  const formSpan = (): { start: Date; end: Date } | null => {
+    const changed = datesChanged()
+    const edgeTime = (edge: 'start' | 'end'): Date | null => {
+      if (arc && !changed[edge]) return toInstant(arc[`${edge}_time`])
+      const value = formData[`${edge}_time`]
+      if (!value || !readDateFieldValue(value, { calendar: worldCalendar, edge }).ok) return null
+      return toInstant(toIso(value, edge))
+    }
+    const start = edgeTime('start')
+    const end = edgeTime('end')
+    if (!start || !end || toAxisTime(start) === null || toAxisTime(end) === null) return null
+    return { start, end }
+  }
+  const span = formSpan()
+  const spanKey = span ? `${toAxisTime(span.start)}/${toAxisTime(span.end)}` : ''
+
+  // The parents the picker offers: by structure (not the arc, not under it),
+  // then, once the dates can be read, only those whose span holds them. The
+  // parent chosen stays listed whatever its span, so it is never silently
+  // dropped; a save then says why it cannot hold the arc.
+  const arcId = arc?.id ?? null
+  const chosenParentId = formData.parent_arc_id ?? null
+  const parentChoices = useMemo(() => {
+    const possible = possibleParentArcs(arcId, arcs)
+    const fits = span ? possible.filter((candidate) => arcSpanContains(candidate, span)) : possible
+    const chosen = chosenParentId ? possible.find((candidate) => candidate.id === chosenParentId) : undefined
+    const listed = chosen && !fits.includes(chosen) ? [...fits, chosen] : fits
+    return [...listed].sort(
+      (a, b) => compareInstants(toInstant(a.start_time), toInstant(b.start_time)) || a.level - b.level || a.name.localeCompare(b.name)
+    )
+    // `span` is read through its key: a new object on each render, the same span.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arcId, arcs, spanKey, chosenParentId])
+  const chosenParent = chosenParentId ? arcs.find((candidate) => candidate.id === chosenParentId) ?? null : null
+  // The arc names a parent the graph no longer has: shown as it is, not as
+  // "None" over an id the form still holds (the arcs, once read, hold this one).
+  const missingParentId = chosenParentId && !chosenParent && arcs.length > 0 ? chosenParentId : null
 
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {}
@@ -182,7 +236,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         const reason = validateTimeRange({
           ...(changed.start ? { start: startTime } : {}),
           ...(changed.end ? { end: endTime } : {}),
-        })
+        }, formData.parent_arc_id ?? null)
         if (reason) newErrors.time_range = `This range cannot be saved: ${reason}.`
       } else {
         // Check if any contained events would be outside the new time range
@@ -195,6 +249,15 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
           newErrors.time_range = `${eventsOutsideRange.length} contained events would be outside the new time range`
         }
       }
+    }
+
+    // A parent chosen in the form must be able to hold the arc: the rule a drag
+    // keeps, judged here because a drag never changes a parent. (A parent kept
+    // as it was is judged with the dates, by the rule above.)
+    const parentChanged = isCreateMode || (formData.parent_arc_id ?? null) !== (initialForm.current.parent_arc_id ?? null)
+    if (parentChanged && span && !newErrors.end_time && !newErrors.time_range) {
+      const reason = parentArcRefusal(arc?.id ?? null, formData.parent_arc_id, span, arcs)
+      if (reason) newErrors.parent_arc_id = `This parent cannot hold the arc: ${reason}.`
     }
 
     setErrors(newErrors)
@@ -211,16 +274,16 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       const end_time = toIso(formData.end_time || '', 'end')
 
       if (isCreateMode && onCreate) {
-        // Create mode - ensure all required fields are present
-        // Calculate level based on parent (default to 0 for top-level)
-        const level = parentArc ? (parentArc.level !== undefined ? parentArc.level + 1 : 1) : 0
+        // Create mode - ensure all required fields are present. The level
+        // follows from the parent: one below it, or 0 for a top-level arc.
+        const level = chosenParent ? chosenParent.level + 1 : 0
         const createData: CreateArcRequest = {
           name: formData.name || '',
           description: formData.description || '',
           start_time,
           end_time,
           level,
-          parent_arc_id: formData.parent_arc_id
+          parent_arc_id: chosenParent ? chosenParent.id : null
         }
         await onCreate(createData)
       } else {
@@ -417,35 +480,61 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
               )}
             </div>
 
-            {/* Hierarchy Information - only show in edit mode */}
-            {!isCreateMode && (
-              <div className="space-y-4">
-                <h3 className="text-base font-semibold text-ink">Hierarchy</h3>
+            {/* Hierarchy: the parent the arc sits under (a sub-arc of it, one
+                level below), and in edit mode its own sub-arcs. */}
+            <div className="space-y-4">
+              <h3 className="text-base font-semibold text-ink">Hierarchy</h3>
 
-                {parentArc && (
-                  <div className="bg-subtle rounded-md p-3">
-                    <p className="text-sm text-ink-secondary">
-                      <span className="font-medium">Parent Arc:</span> {parentArc.name}
-                    </p>
-                  </div>
-                )}
-
-                {childArcs.length > 0 && (
-                  <div className="bg-subtle rounded-md p-3">
-                    <p className="text-sm text-ink-secondary mb-2">
-                      <span className="font-medium">Child Arcs ({childArcs.length}):</span>
-                    </p>
-                    <ul className="space-y-1">
-                      {childArcs.map(child => (
-                        <li key={child.id} className="text-sm text-ink-muted pl-2">
-                          • {child.name}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+              <div>
+                <label htmlFor="arc-parent" className="block text-sm font-medium text-ink-secondary mb-1">
+                  Parent arc
+                </label>
+                <select
+                  id="arc-parent"
+                  value={chosenParentId ?? ''}
+                  onChange={(e) => handleInputChange('parent_arc_id', e.target.value === '' ? null : e.target.value)}
+                  aria-invalid={!!errors.parent_arc_id}
+                  aria-describedby={describedBy('arc-parent-hint', errors.parent_arc_id && 'arc-parent-error')}
+                  className={`w-full px-3 py-2 border rounded-md shadow-sm bg-card text-ink focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
+                    errors.parent_arc_id ? 'border-red-300' : 'border-line'
+                  }`}
+                >
+                  <option value="">None (a top-level arc)</option>
+                  {missingParentId && <option value={missingParentId}>(missing arc {missingParentId})</option>}
+                  {parentChoices.map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {'\u00a0\u00a0'.repeat(Math.max(0, candidate.level))}
+                      {candidate.name} ({formatHistoricalRange(candidate.start_time, candidate.end_time)})
+                    </option>
+                  ))}
+                </select>
+                <p id="arc-parent-hint" className="mt-1 text-xs text-ink-muted">
+                  {chosenParent
+                    ? `A sub-arc of “${chosenParent.name}”, at level ${chosenParent.level + 1}.`
+                    : missingParentId
+                    ? 'Its parent is no longer an arc of this graph. Choose another, or None.'
+                    : span
+                      ? 'Only arcs whose span holds these dates are listed.'
+                      : 'Give the dates to list only the arcs that can hold them.'}
+                </p>
+                {errors.parent_arc_id && <p id="arc-parent-error" role="alert" className="mt-1 text-sm text-red-600">{errors.parent_arc_id}</p>}
               </div>
-            )}
+
+              {!isCreateMode && childArcs.length > 0 && (
+                <div className="bg-subtle rounded-md p-3">
+                  <p className="text-sm text-ink-secondary mb-2">
+                    <span className="font-medium">Child Arcs ({childArcs.length}):</span>
+                  </p>
+                  <ul className="space-y-1">
+                    {childArcs.map(child => (
+                      <li key={child.id} className="text-sm text-ink-muted pl-2">
+                        • {child.name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
 
             {/* Contained Events - only show in edit mode */}
             {!isCreateMode && (
