@@ -120,6 +120,22 @@ class OperationRateLimiter {
 }
 
 /**
+ * Run a graph write, answering the model's own validation failure ("Graph
+ * validation failed: ...", a plain Error) as the 400 it is rather than a 500
+ * (#86): a name over 255 characters, say.
+ */
+async function asValidationError<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (error instanceof Error && !(error instanceof ValidationError) && error.message.includes('Graph validation failed')) {
+      throw new ValidationError(error.message.slice(error.message.indexOf('Graph validation failed')));
+    }
+    throw error;
+  }
+}
+
+/**
  * Service for managing graphs with business logic.
  *
  * ## Cross-graph references
@@ -178,12 +194,14 @@ export class GraphService {
       throw new ValidationError('Graph name is required', 'name');
     }
 
-    const graph = await this.graphRepository.create({
-      name: request.name.trim(),
-      description: request.description?.trim(),
-      calendar: request.calendar === undefined ? undefined : checkedCalendar(request.calendar),
-      ...(options.copying ? { status: 'copying' as const } : {}),
-    });
+    const graph = await asValidationError(() =>
+      this.graphRepository.create({
+        name: request.name.trim(),
+        description: request.description?.trim(),
+        calendar: request.calendar === undefined ? undefined : checkedCalendar(request.calendar),
+        ...(options.copying ? { status: 'copying' as const } : {}),
+      })
+    );
 
     if (options.copying) return graph.toJSON();
     this.announce(graph.id, {
@@ -259,19 +277,39 @@ export class GraphService {
    * Update a graph
    */
   async updateGraph(id: string, request: UpdateGraphRequest): Promise<IGraph> {
-    if ((request.status as string | undefined) === 'copying') {
-      throw new ValidationError('Status must be active or archived', 'status', request.status);
+    // A client's mistake is a 400, not the model's plain Error answered 500
+    // (#86); and `deleted` is DELETE's to set, which also moves the active
+    // graph and announces the deletion.
+    const status: unknown = request.status;
+    if (status !== undefined && status !== 'active' && status !== 'archived') {
+      throw new ValidationError(
+        status === 'deleted'
+          ? 'Status must be active or archived; delete a graph with DELETE /api/graphs/:id'
+          : 'Status must be active or archived',
+        'status',
+        status
+      );
+    }
+    const name: unknown = request.name;
+    if (name !== undefined && (typeof name !== 'string' || name.trim().length === 0)) {
+      throw new ValidationError('Graph name must be a non-empty string', 'name', name);
+    }
+    const description: unknown = request.description;
+    if (description !== undefined && typeof description !== 'string') {
+      throw new ValidationError('Graph description must be a string', 'description', description);
     }
     await this.usableGraph(id);
-    const graph = await this.graphRepository.update(id, {
-      name: request.name?.trim(),
-      description: request.description?.trim(),
-      status: request.status,
-      calendar:
-        request.calendar === undefined || request.calendar === null
-          ? request.calendar
-          : checkedCalendar(request.calendar),
-    });
+    const graph = await asValidationError(() =>
+      this.graphRepository.update(id, {
+        name: request.name?.trim(),
+        description: request.description?.trim(),
+        status: request.status,
+        calendar:
+          request.calendar === undefined || request.calendar === null
+            ? request.calendar
+            : checkedCalendar(request.calendar),
+      })
+    );
 
     if (!graph) {
       throw new NotFoundError('Graph not found', 'Graph', id);

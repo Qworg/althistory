@@ -26,6 +26,9 @@ import {
 import { IEvent } from '@/models/Event';
 import { IArc } from '@/models/Arc';
 import { isTemporalInversion } from '@/utils/causalOrder';
+import { ValidationError } from '@/utils/errors';
+import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
+import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 
 export const validateRoutes = Router();
 
@@ -57,8 +60,15 @@ interface IncrementalValidationRequest {
       effect_event_id: string;
       weight?: number;
       confidence?: number;
+      evidence?: unknown;
+      relationship_type?: unknown;
     }>;
   };
+}
+
+/** A score (weight, confidence): a number from 0 to 1. */
+function isScore(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
 interface TemporalError {
@@ -416,6 +426,18 @@ validateRoutes.post(
   resolveGraphContext(),
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    // Nothing to check is a mistake, not a pass (#86: `{}` answered valid).
+    const body: unknown = req.body;
+    const given = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).additions : undefined;
+    if (typeof given !== 'object' || given === null || Array.isArray(given)) {
+      throw new ValidationError('additions is required: an object with events, arcs and/or relationships', 'additions', given);
+    }
+    for (const kind of ['events', 'arcs', 'relationships'] as const) {
+      const list = (given as Record<string, unknown>)[kind];
+      if (list !== undefined && !Array.isArray(list)) {
+        throw new ValidationError(`additions.${kind} must be an array`, `additions.${kind}`, list);
+      }
+    }
     try {
       const request = req.body as IncrementalValidationRequest;
 
@@ -452,6 +474,17 @@ validateRoutes.post(
         response.wouldCreate.events = additions.events.length;
 
         for (const event of additions.events) {
+          // What POST /api/events would refuse: a missing field, or text over its limit.
+          const missing = (['description', 'actor', 'target', 'timestamp'] as const).filter((field) => !event[field]);
+          const problems = [
+            ...(missing.length > 0 ? [`Missing required fields: ${missing.join(', ')}`] : []),
+            ...overTextLimits(event as unknown as Record<string, unknown>, ['description', 'actor', 'target']),
+          ];
+          for (const message of problems) {
+            response.conflicts.push({ type: 'invalid_data', entityType: 'event', entityId: event.id || 'new', message });
+            response.valid = false;
+          }
+
           // Check for duplicate IDs
           if (event.id) {
             const existing = await eventRepository.findById(event.id);
@@ -488,6 +521,14 @@ validateRoutes.post(
         response.wouldCreate.arcs = additions.arcs.length;
 
         for (const arc of additions.arcs) {
+          for (const message of [
+            ...(!arc.name ? ['Missing required field: name'] : []),
+            ...overTextLimits(arc as unknown as Record<string, unknown>, ['name', 'description']),
+          ]) {
+            response.conflicts.push({ type: 'invalid_data', entityType: 'arc', entityId: arc.id || 'new', message });
+            response.valid = false;
+          }
+
           // Check for duplicate IDs
           if (arc.id) {
             const existing = await arcRepository.findById(arc.id);
@@ -548,6 +589,20 @@ validateRoutes.post(
         response.wouldCreate.relationships = additions.relationships.length;
 
         for (const rel of additions.relationships) {
+          // What a write would refuse (#86): no evidence, an unknown type, a
+          // score out of range, evidence over its limit.
+          const linkProblems = [
+            ...(!hasLinkEvidence(rel.evidence) ? [LINK_EVIDENCE_REQUIRED] : []),
+            ...(readLinkType(rel.relationship_type) === undefined ? [LINK_TYPE_MESSAGE] : []),
+            ...(rel.weight !== undefined && !isScore(rel.weight) ? ['weight must be a number between 0 and 1'] : []),
+            ...(rel.confidence !== undefined && !isScore(rel.confidence) ? ['confidence must be a number between 0 and 1'] : []),
+            ...overTextLimits(rel as unknown as Record<string, unknown>, ['evidence']),
+          ];
+          for (const message of linkProblems) {
+            response.conflicts.push({ type: 'invalid_data', entityType: 'relationship', entityId: 'new', message });
+            response.valid = false;
+          }
+
           // Check cause event exists
           const causeExists = await eventRepository.findById(rel.cause_event_id);
           const causeInAdditions = additions.events?.some((e) => e.id === rel.cause_event_id);
@@ -572,6 +627,26 @@ validateRoutes.post(
               entityType: 'relationship',
               entityId: 'new',
               message: `Effect event not found: ${rel.effect_event_id}`,
+            });
+            response.valid = false;
+          }
+
+          // The cause may not follow its effect, as at every write (#86: a
+          // 1914 cause of a 48 BCE effect passed). An added event's date wins
+          // over a stored one with its id.
+          const timeOf = (id: string, stored: { timestamp: Date } | null): Date | undefined => {
+            const added = additions.events?.find((e) => e.id === id);
+            if (added?.timestamp !== undefined) return bodyInstant(added.timestamp, calendar);
+            return stored?.timestamp;
+          };
+          const causeTime = timeOf(rel.cause_event_id, causeExists);
+          const effectTime = timeOf(rel.effect_event_id, effectExists);
+          if (causeTime && effectTime && isTemporalInversion(causeTime, effectTime)) {
+            response.conflicts.push({
+              type: 'temporal_order',
+              entityType: 'relationship',
+              entityId: 'new',
+              message: `Cause event ${rel.cause_event_id} occurs after effect event ${rel.effect_event_id}`,
             });
             response.valid = false;
           }

@@ -24,6 +24,7 @@ import type { EventRepository } from '@/repositories/EventRepository';
 import type { ArcRepository } from '@/repositories/ArcRepository';
 import { CausalService, StoredCausalRelationship } from '@/services/CausalService';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
+import { overTextLimits } from '@/utils/inputLimits';
 import { createLogger } from '@/utils/logger';
 import { ArcHierarchyService, type ArcHierarchySession, type PlanStep } from '@/services/ArcHierarchyService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
@@ -1270,6 +1271,8 @@ async function readDates(
       if (out[field] !== undefined && out[field] !== null) await read(field, edge);
     }
   }
+  // The text limits every write door applies (#86); like a date, never skipped.
+  problems.push(...overTextLimits(out, kind === 'event' ? ['description', 'actor', 'target'] : ['name', 'description']));
   return { data: out, problems };
 }
 

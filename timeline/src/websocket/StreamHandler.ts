@@ -92,6 +92,7 @@
  */
 
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
+import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 import { type WorldCalendarSet, storedCalendarSet, toInstant } from '@althistory/calendar';
 import { type RequestTime, newDateMetadata, readRequestTime } from '../api/worldDates';
 import type { IncomingMessage, Server as HttpServer } from 'http';
@@ -1914,6 +1915,11 @@ async function toCreateEventRequest(
     return { ok: false, error: `Missing required fields: ${missing.join(', ')}` };
   }
 
+  const overLimit = overTextLimits(data, ['description', 'actor', 'target']);
+  if (overLimit.length > 0) {
+    return { ok: false, error: overLimit.join('; ') };
+  }
+
   // Read as POST /api/events reads it: the world's notation, ISO 8601, a year
   // first without a world; a month's or a year's precision recorded.
   const time = await readMessageTime(data.timestamp, 'timestamp', calendarOf, 'start');
@@ -1953,6 +1959,11 @@ async function toCreateArcRequest(
       ...(data.end_time === undefined ? ['end_time'] : []),
     ];
     return { ok: false, error: `Missing required fields: ${missing.join(', ')}` };
+  }
+
+  const overLimit = overTextLimits(data, ['name', 'description']);
+  if (overLimit.length > 0) {
+    return { ok: false, error: overLimit.join('; ') };
   }
 
   // As POST /api/arcs reads them: an end without a time is the last moment it names.
@@ -1999,11 +2010,15 @@ function toCreateCausalRelationshipInput(
   const confidence = typeof data.confidence === 'number' && !Number.isNaN(data.confidence) ? data.confidence : 0.8;
   // Required, as at every door: `reasoning` is accepted as an older name for it.
   const evidence = readLinkEvidence(data.evidence) ?? readLinkEvidence(data.reasoning);
-  const rawType = typeof data.relationship_type === 'string' ? data.relationship_type : 'direct';
-  const relationshipType =
-    rawType === 'direct' || rawType === 'indirect' || rawType === 'contributory'
-      ? rawType
-      : 'direct';
+  // An unknown type is refused, as at POST /api/causal/link (#86), not stored as `direct`.
+  const relationshipType = readLinkType(data.relationship_type);
+  if (relationshipType === undefined) {
+    return { ok: false, error: LINK_TYPE_MESSAGE };
+  }
+  const overLimit = overTextLimits(data, ['evidence']);
+  if (overLimit.length > 0) {
+    return { ok: false, error: overLimit.join('; ') };
+  }
 
   if (!causeEventId || !effectEventId) {
     const missing = [

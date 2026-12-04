@@ -3,6 +3,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { compareInstants } from '@althistory/calendar';
 import { CreateEventRequest, UpdateEventRequest } from '@/models/Event';
 import type { EventFilter } from '@/repositories/EventRepository';
+import { checkTextLimits } from '@/utils/inputLimits';
 import { ValidationError, NotFoundError, DatabaseError } from '@/utils/errors';
 import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
@@ -98,6 +99,7 @@ eventRoutes.post('/', ...entityPermission('write:events'), async (req: RequestWi
         ['description', 'actor', 'target', 'timestamp'].filter(field => !eventData[field as keyof CreateEventRequest])
       );
     }
+    checkTextLimits(eventData, ['description', 'actor', 'target']);
 
     // ISO 8601, or in a graph with world calendars a date in the world's
     // notation or as fields; a month or a year alone records its precision.
@@ -249,6 +251,7 @@ eventRoutes.put('/:id', ...entityPermission('write:events'), async (req: Request
     if (!id || id.trim().length === 0) {
       throw new ValidationError('Event ID is required', 'id', id);
     }
+    checkTextLimits(updates, ['description', 'actor', 'target']);
 
     // Read as on create; a world date at month or year precision records it.
     let read: { precision: 'day' | 'month' | 'year'; calendar?: string } | undefined;

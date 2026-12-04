@@ -348,6 +348,39 @@ states its own. Responses give each date's place on the
 timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
 the temporal and inference routes take those ISO instants.
 
+## What a write is checked for
+
+Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
+`/api/causal/link`, `POST /api/batch/*` and the [write stream](#writing-over-a-websocket))
+applies the same rules, and `POST /api/causal/validate` and
+`POST /api/validate/incremental` check by them, so a check passes exactly what a
+write would store:
+
+- **Text has a length limit**, in characters: an event's `description` 50,000,
+  its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
+  50,000; a link's `evidence` 10,000. A longer value is a `400` that names the
+  field and both lengths. (The limits apply where text enters; a graph that
+  already holds longer text, or an old export, still loads.)
+- **A date is text.** A number (`"timestamp": 1776`) is a `400`: it used to be
+  read as milliseconds since 1970, so `1776` was 1.776 seconds into 1970. Send
+  `"1776"` or `"1776-07-04"` (see [Dates](#dates)). The checking routes
+  (`/api/validate/*`, `/api/suggest/*`) still read a number as milliseconds.
+- **A link's type is one of `direct`, `indirect` or `contributory`** (`type` or
+  `relationship_type`; `direct` when none is given). Any other value is a `400`;
+  it used to be stored as `direct`. Its `strength`/`weight` and `confidence` are
+  numbers from 0 to 1, and its `evidence` is required.
+- **An arc's `level` may be left out on create**: an arc with a parent then sits
+  one level below it, and one without is a root (level 0), as an update already
+  derived it.
+- **A graph's `PUT`** takes `status` `active` or `archived` only (`deleted` is
+  `DELETE /api/graphs/:id`'s to set), and a `name` that is a non-empty string of
+  at most 255 characters; anything else is a `400`, not a `500`.
+- **`POST /api/validate/incremental` needs `additions`** (an object of
+  `events`, `arcs` and/or `relationships` lists); an empty body is a `400`, not
+  a pass. It reports, as conflicts, what a write would refuse: missing fields,
+  text over its limit, a link without evidence or of an unknown type, and a
+  link whose cause follows its effect.
+
 ## Arc hierarchy
 
 An arc can sit inside another. The parent is named in `metadata.parentArcId` (or
@@ -478,6 +511,7 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 ```json
 {
   "error": {
+    "code": "CAUSAL_PARADOX_ERROR",
     "message": "Causal paradox: cause event (evt-2) occurs after effect event (evt-1)",
     "details": { "...": "..." },
     "timestamp": "2026-01-01T00:00:00.000Z",
@@ -486,6 +520,15 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
   }
 }
 ```
+
+`code` is the machine-readable kind of error: branch on it rather than on the
+wording of `message`. An error a route raises carries its class in upper snake
+case (`VALIDATION_ERROR`, `NOT_FOUND_ERROR`, `GRAPH_BEING_COPIED_ERROR`,
+`NOT_IMPLEMENTED_ERROR`, ...); an unexpected failure is `INTERNAL_ERROR`. A
+body the server cannot read is `INVALID_JSON` (`400`: not JSON, or not an
+object or array — `null` included), `PAYLOAD_TOO_LARGE` (`413`: over 10 MB) or
+`UNSUPPORTED_ENCODING` (`415`), each with a message that says so and a
+`requestId`, even though the body was refused before the request was routed.
 
 | Status | Meaning |
 | --- | --- |

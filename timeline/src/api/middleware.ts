@@ -246,7 +246,10 @@ export function errorHandler(
   // signature even though this handler responds directly instead of delegating.
   _next: NextFunction
 ): void {
-  const requestId = req.requestId || 'unknown';
+  // An error before the request was given its id (the body parser runs first)
+  // gets one here, so the answer and the log line below can still be tied
+  // together (#86: those answered `requestId: "unknown"`).
+  const requestId = req.requestId || generateRequestId();
   const duration = req.startTime ? Date.now() - req.startTime : 0;
 
   // The work of a request that timed out stopped, as it was meant to: the 408
@@ -294,23 +297,15 @@ export function errorHandler(
   // body or an oversized payload as an error carrying a `type` discriminator.
   // Without this mapping those fall through to the generic branch and surface
   // as 500, telling the client the server broke when in fact its request was
-  // malformed. Map them to the status codes they actually warrant.
-  const bodyParserStatus: Record<string, number> = {
-    'entity.parse.failed': 400,
-    'entity.too.large': 413,
-    'encoding.unsupported': 415
-  };
-  // body-parser attaches the discriminator to the error itself, not to the
-  // formatted response, so read it off the error with a type guard.
-  const errorType =
-    typeof error === 'object' && error !== null && 'type' in error && typeof error.type === 'string'
-      ? error.type
-      : undefined;
-  const statusCode = (errorType !== undefined ? bodyParserStatus[errorType] : undefined) ?? errorResponse.statusCode;
+  // malformed. Map them to the status codes they actually warrant, and say
+  // what was wrong (#86: they answered "Internal server error").
+  const bodyError = bodyParserError(error);
+  const statusCode = bodyError?.status ?? errorResponse.statusCode;
 
   res.status(statusCode).json({
     error: {
-      message: errorResponse.message,
+      code: bodyError?.code ?? errorResponse.code,
+      message: bodyError?.message ?? errorResponse.message,
       details: errorResponse.details,
       timestamp: new Date().toISOString(),
       path: req.path,
@@ -320,14 +315,46 @@ export function errorHandler(
 }
 
 /**
+ * What body-parser's own errors mean to the client: a status, a code and a
+ * message that says what to fix. `undefined` for any other error.
+ */
+function bodyParserError(error: unknown): { status: number; code: string; message: string } | undefined {
+  if (typeof error !== 'object' || error === null || !('type' in error) || typeof error.type !== 'string') return undefined;
+  const limit = 'limit' in error && typeof error.limit === 'number' ? error.limit : undefined;
+  switch (error.type) {
+    case 'entity.parse.failed': {
+      // Strict JSON: only an object or an array is a body (`null`, `3` and `"x"` are not).
+      const detail = 'message' in error && typeof error.message === 'string' ? error.message : '';
+      return {
+        status: 400,
+        code: 'INVALID_JSON',
+        message: `The request body is not a JSON object or array${detail ? ` (${detail})` : ''}`,
+      };
+    }
+    case 'entity.too.large':
+      return {
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: `The request body is larger than the server accepts${limit !== undefined ? ` (${limit} bytes)` : ''}`,
+      };
+    case 'encoding.unsupported':
+      return { status: 415, code: 'UNSUPPORTED_ENCODING', message: 'The request body\'s character encoding is not supported; send UTF-8' };
+    default:
+      return undefined;
+  }
+}
+
+/**
  * 404 handler for unknown routes
  */
 export function notFoundHandler(req: Request, res: Response): void {
   res.status(404).json({
     error: {
+      code: 'ROUTE_NOT_FOUND',
       message: `Route ${req.method} ${req.path} not found`,
       timestamp: new Date().toISOString(),
-      path: req.path
+      path: req.path,
+      requestId: req.requestId || 'unknown'
     }
   });
 }

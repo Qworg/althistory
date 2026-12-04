@@ -1,6 +1,7 @@
 import type { RouteEntry } from './routeInventory'
 import { OPERATIONS, OperationSpec } from './operations'
 import { ALL_PERMISSIONS } from '@/models/ApiKey'
+import { TEXT_LIMITS } from '@/utils/inputLimits'
 
 /**
  * The OpenAPI 3.0 description of the HTTP API.
@@ -402,9 +403,9 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   EventRequest: {
     type: 'object',
     properties: {
-      description: { type: 'string' },
-      actor: { type: 'string' },
-      target: { type: 'string' },
+      description: { type: 'string', maxLength: TEXT_LIMITS.description },
+      actor: { type: 'string', maxLength: TEXT_LIMITS.actor },
+      target: { type: 'string', maxLength: TEXT_LIMITS.target },
       timestamp: { $ref: '#/components/schemas/WorldDate' },
       metadata: { type: 'object' },
     },
@@ -413,9 +414,9 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   EventUpdate: {
     type: 'object',
     properties: {
-      description: { type: 'string' },
-      actor: { type: 'string' },
-      target: { type: 'string' },
+      description: { type: 'string', maxLength: TEXT_LIMITS.description },
+      actor: { type: 'string', maxLength: TEXT_LIMITS.actor },
+      target: { type: 'string', maxLength: TEXT_LIMITS.target },
       timestamp: { $ref: '#/components/schemas/WorldDate' },
       metadata: { type: 'object' },
     },
@@ -437,20 +438,23 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   ArcRequest: {
     type: 'object',
     properties: {
-      name: { type: 'string' },
-      description: { type: 'string' },
+      name: { type: 'string', maxLength: TEXT_LIMITS.name },
+      description: { type: 'string', maxLength: TEXT_LIMITS.description },
       start_time: { $ref: '#/components/schemas/WorldDate' },
       end_time: { $ref: '#/components/schemas/WorldDate' },
-      level: { type: 'integer' },
+      level: {
+        type: 'integer',
+        description: 'Optional: without it an arc with a parent sits one level below the parent, and one without is a root (0).',
+      },
       parent_arc_id: { type: 'string', nullable: true },
     },
-    required: ['name', 'start_time', 'end_time', 'level'],
+    required: ['name', 'start_time', 'end_time'],
   },
   ArcUpdate: {
     type: 'object',
     properties: {
-      name: { type: 'string' },
-      description: { type: 'string' },
+      name: { type: 'string', maxLength: TEXT_LIMITS.name },
+      description: { type: 'string', maxLength: TEXT_LIMITS.description },
       start_time: { $ref: '#/components/schemas/WorldDate' },
       end_time: { $ref: '#/components/schemas/WorldDate' },
       level: { type: 'integer' },
@@ -509,6 +513,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
             type: 'string',
             minLength: 1,
             pattern: '\\S',
+            maxLength: TEXT_LIMITS.evidence,
             description: 'Required. Why the link holds. Missing, empty or whitespace-only evidence is refused with a 400.',
           },
         },
@@ -536,7 +541,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           relationship_type: { type: 'string', enum: ['direct', 'indirect', 'contributory'] },
           weight: { type: 'number', minimum: 0, maximum: 1 },
           confidence: { type: 'number', minimum: 0, maximum: 1 },
-          evidence: { type: 'string', minLength: 1, pattern: '\\S' },
+          evidence: { type: 'string', minLength: 1, pattern: '\\S', maxLength: TEXT_LIMITS.evidence },
         },
       },
     },

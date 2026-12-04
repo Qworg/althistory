@@ -84,6 +84,16 @@ export class NotFoundError extends AppError {
 }
 
 /**
+ * The machine-readable `code` of an application error: its class name in
+ * upper snake case (`ValidationError` is `VALIDATION_ERROR`, `NotFoundError`
+ * `NOT_FOUND_ERROR`). Every error the handler answers carries one (#116), so a
+ * client can branch on it rather than on the wording of `message`.
+ */
+export function errorCodeOf(error: AppError): string {
+  return error.constructor.name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+}
+
+/**
  * A documented route whose work is not built (#83). It answers 501 rather
  * than `success: true` with empty data a client would take for a real answer;
  * the OpenAPI document marks the operation `x-not-implemented`.
@@ -374,12 +384,14 @@ export class ErrorHandler {
   static formatErrorResponse(error: Error): {
     message: string;
     statusCode: number;
+    code: string;
     details?: unknown;
   } {
     if (error instanceof AppError) {
       return {
         message: error.message,
         statusCode: error.statusCode,
+        code: errorCodeOf(error),
         details: this.getErrorDetails(error),
       };
     }
@@ -388,6 +400,7 @@ export class ErrorHandler {
     return {
       message: 'Internal server error',
       statusCode: 500,
+      code: 'INTERNAL_ERROR',
     };
   }
 

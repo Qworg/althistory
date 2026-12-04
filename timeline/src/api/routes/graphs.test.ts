@@ -379,6 +379,18 @@ describe('Graph routes (request-level)', () => {
       expect(cleared.body.data.calendar).toBeUndefined();
     });
 
+    it('answers a bad PUT with 400, and leaves deleting to DELETE (#86)', async () => {
+      const graph = await container.graphService.createGraph({ name: 'Kept As It Was' });
+      for (const body of [{ status: 'bogus' }, { status: 'deleted' }, { name: '   ' }, { name: 'x'.repeat(256) }, { name: 7 }]) {
+        const response = await request(app).put(`/api/graphs/${graph.id}`).set('X-API-Key', writeKey).send(body).expect(400);
+        expect(response.body.error.message).not.toBe('Internal server error');
+      }
+      const after = await container.graphService.getGraph(graph.id);
+      expect(after).toMatchObject({ name: 'Kept As It Was', status: 'active' });
+
+      await request(app).post('/api/graphs').set('X-API-Key', writeKey).send({ name: 'y'.repeat(256) }).expect(400);
+    });
+
     it('carries the calendar to a branch and to a copy, which are the same world', async () => {
       const world = await container.graphService.createGraph({ name: 'World To Fork', calendar });
       const branch = await container.graphService.branchGraph(world.id, { name: 'World Branch' });
