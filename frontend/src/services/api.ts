@@ -100,12 +100,6 @@ import {
 // API client configuration
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api'
 
-/**
- * Average Gregorian month in milliseconds. Matches the backend CLI's documented
- * 30.4-day month, so a hop expressed in months means the same span everywhere.
- */
-const MS_PER_MONTH = 30.4 * 24 * 60 * 60 * 1000
-
 // Shape of the error bodies the API returns alongside a non-2xx status.
 // `data` is `any` on an AxiosResponse, so it is narrowed to this shape here.
 interface APIErrorPayload {
@@ -938,9 +932,9 @@ class APIClient {
         /**
          * Evolve a graph forward with the backend simulation engine.
          *
-         * `timeAdvanceMonths` is translated to the engine's millisecond step so
-         * the caller can express a hop either way; an explicit `stepDurationMs`
-         * always wins.
+         * `timeAdvanceMonths` is sent as months, which the engine steps in the
+         * graph's own calendar (a world's months are not 30.4 days); an
+         * explicit `stepDurationMs` wins.
          */
         simulate: async (
             graphId: string,
@@ -949,15 +943,14 @@ class APIClient {
         ): Promise<SimulationResult> => {
             try {
                 const stepDurationMs = options.stepDurationMs
-                    ?? (options.timeAdvanceMonths !== undefined
-                        ? options.timeAdvanceMonths * MS_PER_MONTH
-                        : undefined)
+                const timeAdvanceMonths = stepDurationMs === undefined ? options.timeAdvanceMonths : undefined
 
                 const response: AxiosResponse<{ success: boolean; data: SimulationResult }> = await this.client.post(
                     '/inference/simulate',
                     {
                         steps: options.steps,
                         stepDurationMs,
+                        timeAdvanceMonths,
                         anchorEventId: options.anchorEventId,
                         domain: options.domain,
                         aggressiveness: options.aggressiveness,

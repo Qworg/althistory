@@ -23,7 +23,6 @@ const AUTO_DOMAIN = 'auto'
 type DomainChoice = SimulationDomain | typeof AUTO_DOMAIN
 
 const DEFAULT_STEPS = 3
-const DEFAULT_MONTHS = 12
 const DEFAULT_AGGRESSIVENESS = 0.5
 
 /**
@@ -44,7 +43,9 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
   onSimulated,
 }: SimulationLauncherPanelProps) {
   const [steps, setSteps] = useState(DEFAULT_STEPS)
-  const [months, setMonths] = useState(DEFAULT_MONTHS)
+  // Empty: a hop is one year of the graph's own calendar, which is not 12
+  // months in a world whose year has 13.
+  const [months, setMonths] = useState('')
   const [domain, setDomain] = useState<DomainChoice>(AUTO_DOMAIN)
   const [aggressiveness, setAggressiveness] = useState(DEFAULT_AGGRESSIVENESS)
   const [seedContext, setSeedContext] = useState('')
@@ -62,9 +63,11 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
 
     const options: SimulationRequestOptions = {
       steps,
-      timeAdvanceMonths: months,
       aggressiveness,
       dryRun: true,
+    }
+    if (months.trim() !== '') {
+      options.timeAdvanceMonths = Number(months)
     }
     if (domain !== AUTO_DOMAIN) {
       options.domain = domain
@@ -135,12 +138,14 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
           </label>
 
           <label className="text-sm text-ink-secondary flex flex-col gap-1">
-            <span className="font-semibold text-ink">Months per step</span>
+            <span className="font-semibold text-ink">Months per step (default: one year)</span>
             <input
               type="number"
               min={1}
+              step={1}
+              placeholder="One year"
               value={months}
-              onChange={e => setMonths(Number(e.target.value))}
+              onChange={e => setMonths(e.target.value)}
               className={FIELD}
             />
           </label>

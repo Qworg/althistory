@@ -255,6 +255,17 @@ that is omitted. A key restricted to some graphs gets `403` for a
 `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
 
+**What an import's `mode` does.** `create-new` makes a new graph from the
+document. `merge` adds the document to `targetGraphId`: an id the graph already
+holds is a conflict, settled by `conflictResolution` (`skip` keeps the graph's
+own, `overwrite` takes the document's, `rename` imports the document's under a
+new id, `manual` asks). `replace` makes `targetGraphId` the document: an id the
+two share is the document's version, whatever `conflictResolution` says, so
+there are no conflicts to settle (the preview lists none), and everything the
+graph holds that the document does not name is deleted. The preview's
+`toUpdate` counts the shared ids, `toCreate` the new ones and `toDelete` the
+graph's others, exactly as the import does them.
+
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
 reads `X-Graph-Id` to find the graph the text is for (its world calendars tell
 the model how the world writes a date), but has no active-graph fallback:
