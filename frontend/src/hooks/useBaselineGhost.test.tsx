@@ -12,7 +12,7 @@ vi.mock('@/hooks/useGraphs', () => ({
   useGraph: vi.fn(),
 }))
 vi.mock('@/services/api', () => ({
-  apiClient: { events: { getAll: vi.fn() } },
+  apiClient: { events: { getAll: vi.fn() }, graphs: { getEventsAt: vi.fn() } },
 }))
 
 function graph(id: string, name: string, parentGraphId?: string): Graph {
@@ -89,6 +89,44 @@ describe('useBaselineGhost', () => {
     expect(result.current.pointOfDivergence).toBeNull()
     expect(result.current.ghost?.divergence).toBeNull()
     expect(result.current.ghost?.divergenceEventId).toBeNull()
+  })
+
+  describe('measured from the branch point (#111)', () => {
+    // The baseline gained a 44 BC event after the branch was made; the branch's
+    // own edit is in 1776. The branch departs in 1776, not 44 BC.
+    const ides = event('ides', '-000043-03-15T00:00:00Z')
+    const declaration = event('declaration', '1776-07-04T00:00:00Z')
+    const forkedAt: Record<string, Graph> = {
+      ...graphs,
+      clerks: { ...graphs.clerks!, branchPoint: 3 },
+    }
+
+    beforeEach(() => {
+      vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+      vi.mocked(useGraph).mockImplementation(
+        (id) => ({ data: id ? forkedAt[id] : undefined }) as ReturnType<typeof useGraph>
+      )
+      vi.mocked(apiClient.events.getAll).mockResolvedValue([ides, ...shared])
+    })
+
+    it('takes the divergence from the branch\'s own changes, not from what the baseline gained since', async () => {
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue(shared)
+      const { result } = renderHook(() => useBaselineGhost([...shared, declaration]), { wrapper })
+
+      await waitFor(() => expect(result.current.pointOfDivergence).not.toBeNull())
+      expect(apiClient.graphs.getEventsAt).toHaveBeenCalledWith('engine', 3)
+      expect(result.current.pointOfDivergence?.event?.id).toBe('declaration')
+      // The ghost still draws the baseline as it is now.
+      expect(result.current.ghost?.events).toEqual([ides, ...shared])
+    })
+
+    it('falls back to the baseline as it is now when the branch point cannot be read', async () => {
+      vi.mocked(apiClient.graphs.getEventsAt).mockRejectedValue(Object.assign(new Error('no'), { status: 405 }))
+      const { result } = renderHook(() => useBaselineGhost([...shared, declaration]), { wrapper })
+
+      await waitFor(() => expect(result.current.pointOfDivergence).not.toBeNull())
+      expect(result.current.pointOfDivergence?.event?.id).toBe('ides')
+    })
   })
 
   it('does nothing on a graph that is not a branch', async () => {

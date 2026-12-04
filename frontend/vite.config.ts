@@ -3,7 +3,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import { execSync } from 'child_process'
-import { readFileSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { buildServiceWorker } from './src/offline/serviceWorkerBuild'
 
 // What a feedback report says the app is (issue #49).
 const appVersion = (JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as { version: string }).version
@@ -58,9 +59,40 @@ const openInEditorLoopbackOnly: Plugin = {
   },
 }
 
+/**
+ * `precache-manifest.json`: every script, stylesheet and font the build made,
+ * for the service worker (public/sw.js) to cache at install (Req 14.2). The
+ * views and dialogs are their own chunks (#103), fetched only when opened, so
+ * the page's own references are not enough to open them offline. The paths
+ * are relative to the site's base, as the worker resolves them.
+ *
+ * It also stamps the copied `sw.js` with an id of the build
+ * (src/offline/serviceWorkerBuild.ts), so each deploy installs a new worker
+ * that caches its own files and drops the old ones.
+ */
+function precacheManifest(): Plugin {
+  let files: string[] = []
+  return {
+    name: 'althistory:precache-manifest',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      files = Object.keys(bundle)
+        .filter((file) => /\.(?:js|css|woff2)$/.test(file))
+        .sort()
+      this.emitFile({ type: 'asset', fileName: 'precache-manifest.json', source: `${JSON.stringify(files, null, 2)}\n` })
+    },
+    // After the public directory (and so sw.js) has been copied.
+    writeBundle(options) {
+      const worker = path.join(options.dir ?? path.resolve(__dirname, 'dist'), 'sw.js')
+      if (!existsSync(worker)) return
+      writeFileSync(worker, buildServiceWorker(readFileSync(worker, 'utf8'), files))
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), openInEditorLoopbackOnly],
+  plugins: [react(), tailwindcss(), openInEditorLoopbackOnly, precacheManifest()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_COMMIT__: JSON.stringify(appCommit),

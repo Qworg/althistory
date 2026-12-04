@@ -68,7 +68,7 @@ describe('the API client names the tab’s graph (#64)', () => {
 
   it('on the graph-scoped routes', async () => {
     setTabGraphId('g1')
-    for (const url of ['/events', '/events/e1', '/arcs?limit=5', '/arcs/hierarchy', '/causal/link', '/temporal/range', '/inference/pressures']) {
+    for (const url of ['/events', '/events/e1', '/arcs?limit=5', '/arcs/a1', '/causal/link', '/temporal/range', '/inference/pressures']) {
       expect((await sent(url))['X-Graph-Id'], url).toBe('g1')
     }
   })

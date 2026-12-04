@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/utils'
 import { Header } from './Header'
@@ -8,6 +8,26 @@ describe('Header', () => {
     isMobile: false,
     layoutMode: 'sidebar' as const,
   }
+
+  afterEach(() => window.history.pushState({}, '', '/'))
+
+  it('shows the view toolbar on a view, and not on the not-found page', async () => {
+    window.history.pushState({}, '', '/timeline')
+    const { unmount } = renderWithProviders(<Header {...defaultProps} />)
+    expect(await screen.findByRole('toolbar', { name: 'View toolbar' })).toBeInTheDocument()
+    unmount()
+
+    // With a trailing slash it is still the timeline, as the router reads it.
+    window.history.pushState({}, '', '/timeline/')
+    const again = renderWithProviders(<Header {...defaultProps} />)
+    expect(await screen.findByRole('toolbar', { name: 'View toolbar' })).toBeInTheDocument()
+    again.unmount()
+
+    window.history.pushState({}, '', '/no-such-view')
+    renderWithProviders(<Header {...defaultProps} />)
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.queryByRole('toolbar', { name: 'View toolbar' })).not.toBeInTheDocument()
+  })
 
   it('renders the application title', () => {
     renderWithProviders(<Header {...defaultProps} />)

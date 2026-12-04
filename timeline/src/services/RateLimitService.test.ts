@@ -249,6 +249,74 @@ describe('RateLimitService', () => {
     });
   });
 
+  describe('getHistory (Req 20.4)', () => {
+    const HOUR = 60 * 60 * 1000;
+
+    it('reads 24 clock hours, oldest first, with zeros for the hours without requests', () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 2, 10, 30) });
+      try {
+        rateLimitService.recordRequest('key-h', defaultRateLimit);
+        vi.setSystemTime(Date.UTC(2026, 0, 2, 12, 5));
+        rateLimitService.recordRequest('key-h', defaultRateLimit);
+        rateLimitService.recordRequest('key-h', defaultRateLimit);
+
+        const history = rateLimitService.getHistory('key-h', Date.now());
+        expect(history).toHaveLength(24);
+        expect(history[23]).toEqual({ start: Date.UTC(2026, 0, 2, 12), count: 2 });
+        expect(history[22]).toEqual({ start: Date.UTC(2026, 0, 2, 11), count: 0 });
+        expect(history[21]).toEqual({ start: Date.UTC(2026, 0, 2, 10), count: 1 });
+        expect(history[0]!.start).toBe(Date.UTC(2026, 0, 1, 13));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('lets go of hours older than a day', () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 2, 10, 30) });
+      try {
+        rateLimitService.recordRequest('key-old', defaultRateLimit);
+        vi.setSystemTime(Date.UTC(2026, 0, 3, 11, 0));
+        expect(rateLimitService.getHistory('key-old', Date.now()).every((bucket) => bucket.count === 0)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('counts into the hour already there when the clock steps back', () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 2, 12, 5) });
+      try {
+        rateLimitService.recordRequest('key-back', defaultRateLimit);
+        vi.setSystemTime(Date.UTC(2026, 0, 2, 13, 5));
+        rateLimitService.recordRequest('key-back', defaultRateLimit);
+        vi.setSystemTime(Date.UTC(2026, 0, 2, 12, 30));
+        rateLimitService.recordRequest('key-back', defaultRateLimit);
+
+        expect(rateLimitService.getHistory('key-back', Date.UTC(2026, 0, 2, 13, 30)).slice(-2)).toEqual([
+          { start: Date.UTC(2026, 0, 2, 12), count: 2 },
+          { start: Date.UTC(2026, 0, 2, 13), count: 1 },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reads all zeros for a key never used', () => {
+      expect(rateLimitService.getHistory('never', 30 * HOUR).map((bucket) => bucket.count)).toEqual(new Array(24).fill(0));
+    });
+
+    it('keeps the history across a restart', async () => {
+      rateLimitService.recordRequest('key-kept', defaultRateLimit);
+      rateLimitService.stop();
+      const reopened = new RateLimitService(config);
+      await reopened.initialize();
+      try {
+        expect(reopened.getHistory('key-kept').at(-1)?.count).toBe(1);
+      } finally {
+        reopened.stop();
+      }
+    });
+  });
+
   describe('resetLimits', () => {
     it('should reset limits for a key', () => {
       // Record some requests
@@ -283,6 +351,18 @@ describe('RateLimitService', () => {
   });
 
   describe('cleanup', () => {
+    it('keeps a key whose windows have ended while its last day of history lasts (Req 20.4)', () => {
+      rateLimitService.recordRequest('key-recent', defaultRateLimit);
+      const now = Date.now();
+      const internalState = (rateLimitService as any).limits.get('key-recent');
+      internalState.minute.resetAt = now - 1000;
+      internalState.hour.resetAt = now - 1000;
+      internalState.day.resetAt = now - 1000;
+
+      expect(rateLimitService.cleanup()).toBe(0);
+      expect(rateLimitService.getHistory('key-recent').at(-1)?.count).toBe(1);
+    });
+
     it('should remove expired entries', async () => {
       // Record a request
       rateLimitService.recordRequest('key-cleanup', defaultRateLimit);
@@ -297,6 +377,8 @@ describe('RateLimitService', () => {
       internalState.minute.resetAt = now - 1000;
       internalState.hour.resetAt = now - 1000;
       internalState.day.resetAt = now - 1000;
+      // and its request history a day old (Req 20.4 keeps the last 24 hours)
+      internalState.hourly = [{ start: now - 25 * 60 * 60 * 1000, count: 1 }];
 
       // Cleanup should remove it
       const cleaned = rateLimitService.cleanup();
@@ -351,6 +433,8 @@ describe('RateLimitService', () => {
       internalState.minute.resetAt = now - 1000;
       internalState.hour.resetAt = now - 1000;
       internalState.day.resetAt = now - 1000;
+      // and its request history a day old (Req 20.4 keeps the last 24 hours)
+      internalState.hourly = [{ start: now - 25 * 60 * 60 * 1000, count: 1 }];
       
       rateLimitService.stop();
 

@@ -52,6 +52,36 @@ interface InternalRateLimitState {
   minute: RateLimitWindow;
   hour: RateLimitWindow;
   day: RateLimitWindow;
+  /**
+   * The requests counted in each clock hour of the last day, oldest first;
+   * only hours with requests are kept. Absent in state saved before it was kept.
+   */
+  hourly?: UsageBucket[];
+}
+
+/** The requests a key made in one clock hour (UTC) starting at `start` (epoch ms). */
+export interface UsageBucket {
+  start: number;
+  count: number;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+/** How many hours of request history each key keeps (Req 20.4). */
+export const USAGE_HISTORY_HOURS = 24;
+
+/** The hours of history still kept at `now`: those that started after this. */
+function historyCutoff(now: number): number {
+  return Math.floor(now / HOUR_MS) * HOUR_MS - USAGE_HISTORY_HOURS * HOUR_MS;
+}
+
+/** Whether a saved state still has a window running, or history worth keeping. */
+function stillUseful(state: InternalRateLimitState, now: number): boolean {
+  return (
+    state.minute.resetAt > now ||
+    state.hour.resetAt > now ||
+    state.day.resetAt > now ||
+    (state.hourly ?? []).some((bucket) => bucket.start > historyCutoff(now))
+  );
 }
 
 /**
@@ -190,6 +220,7 @@ export class RateLimitService {
     state.minute.count++;
     state.hour.count++;
     state.day.count++;
+    this.recordHistory(state, now);
 
     this.dirty = true;
 
@@ -245,6 +276,22 @@ export class RateLimitService {
   }
 
   /**
+   * The requests a key made in each of the last `USAGE_HISTORY_HOURS` clock
+   * hours, oldest first, the current hour last; an hour with none reads zero
+   * (Req 20.4: requests over time).
+   */
+  getHistory(keyId: string, now: number = Date.now()): UsageBucket[] {
+    const kept = new Map((this.limits.get(keyId)?.hourly ?? []).map((bucket) => [bucket.start, bucket.count]));
+    const current = Math.floor(now / HOUR_MS) * HOUR_MS;
+    const buckets: UsageBucket[] = [];
+    for (let hour = USAGE_HISTORY_HOURS - 1; hour >= 0; hour--) {
+      const start = current - hour * HOUR_MS;
+      buckets.push({ start, count: kept.get(start) ?? 0 });
+    }
+    return buckets;
+  }
+
+  /**
    * Reset rate limits for a key
    */
   resetLimits(keyId: string): void {
@@ -295,12 +342,8 @@ export class RateLimitService {
     let cleaned = 0;
 
     for (const [keyId, state] of this.limits.entries()) {
-      // Remove if all windows have expired
-      if (
-        state.minute.resetAt < now &&
-        state.hour.resetAt < now &&
-        state.day.resetAt < now
-      ) {
+      // Remove once every window has expired and its history is a day old
+      if (!stillUseful(state, now)) {
         this.limits.delete(keyId);
         cleaned++;
       }
@@ -331,6 +374,22 @@ export class RateLimitService {
     }
 
     return state;
+  }
+
+  /** Count a request in its clock hour, letting go of the hours older than a day. */
+  private recordHistory(state: InternalRateLimitState, now: number): void {
+    const start = Math.floor(now / HOUR_MS) * HOUR_MS;
+    const cutoff = historyCutoff(now);
+    const buckets = (state.hourly ?? []).filter((bucket) => bucket.start > cutoff);
+    // The hour's bucket wherever it is: after the clock steps back, the
+    // current hour is no longer the last one.
+    const bucket = buckets.find((candidate) => candidate.start === start);
+    if (bucket) bucket.count++;
+    else {
+      buckets.push({ start, count: 1 });
+      buckets.sort((a, b) => a.start - b.start);
+    }
+    state.hourly = buckets;
   }
 
   private resetExpiredWindows(state: InternalRateLimitState, now: number): void {
@@ -384,11 +443,7 @@ export class RateLimitService {
           const parsed = JSON.parse(redisData) as InternalRateLimitState[];
           const now = Date.now();
           for (const state of parsed) {
-            if (
-              state.minute.resetAt > now ||
-              state.hour.resetAt > now ||
-              state.day.resetAt > now
-            ) {
+            if (stillUseful(state, now)) {
               this.limits.set(state.keyId, state);
             }
           }
@@ -406,11 +461,7 @@ export class RateLimitService {
       const now = Date.now();
       for (const state of data) {
         // Only load state that hasn't fully expired
-        if (
-          state.minute.resetAt > now ||
-          state.hour.resetAt > now ||
-          state.day.resetAt > now
-        ) {
+        if (stillUseful(state, now)) {
           this.limits.set(state.keyId, state);
         }
       }

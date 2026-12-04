@@ -13,10 +13,13 @@
  *     graph switch that invalidates the event queries refreshes it too.
  *  3. The point of divergence is NOT recomputed here: it is
  *     `analyzeEventDivergence` from `utils/divergenceAnalysis`, the helper
- *     `BranchComparisonModal` and `CounterfactualTimelineCanvas` already use, so
- *     the timeline and the comparison always agree on the date. It runs over the
- *     branch's full (unfiltered) event list, because a filter that hides the
- *     first changed event must not move the divergence.
+ *     `BranchComparisonModal` and `CounterfactualTimelineCanvas` already use.
+ *     It runs over the branch's full (unfiltered) event list, because a filter
+ *     that hides the first changed event must not move the divergence, and
+ *     against the parent at the branch point (`hooks/branchStart.ts`), so only
+ *     the branch's own changes place it: an event the baseline gained after
+ *     the fork does not (#111). The comparison, which sets the two graphs as
+ *     they are now side by side, lists that event too.
  *  4. The result is shaped as the Timeline's `ghost` prop:
  *     `{ label: '<parent name>', events, divergence }` (Timeline adds "Baseline: "). The caller
  *     filters `events` with the view's active filters so the ghost and the
@@ -28,6 +31,7 @@ import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, PointOfDivergence } from '@/utils/divergenceAnalysis'
+import { branchPointOf, branchStartQuery, divergenceBase } from './branchStart'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
 
@@ -73,10 +77,18 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
     staleTime: 30_000,
   })
 
+  // What the branch started from: its parent at the branch point.
+  const branchPoint = branchPointOf(activeGraph)
+  const start = useQuery({
+    ...branchStartQuery(parentId ?? '', branchPoint ?? 0),
+    enabled: !!parentId && branchPoint !== null,
+  })
+  const base = divergenceBase(branchPoint, start, baselineEvents)
+
   const pointOfDivergence = useMemo(() => {
-    if (!parentId || !baselineEvents) return null
-    return analyzeEventDivergence(baselineEvents, branchEvents).metrics.pointOfDivergence
-  }, [parentId, baselineEvents, branchEvents])
+    if (!parentId || !base) return null
+    return analyzeEventDivergence(base, branchEvents).metrics.pointOfDivergence
+  }, [parentId, base, branchEvents])
 
   const ghost = useMemo<TimelineGhost | undefined>(() => {
     if (!parentId || !baseline || !baselineEvents) return undefined

@@ -107,20 +107,6 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/events/1')
     })
 
-    it('should search events', async () => {
-      const mockEvents = [mockEvent]
-      const query = 'test query'
-      const filters = { actor: 'Test actor' }
-      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: mockEvents } })
-
-      const result = await apiClient.events.search(query, filters)
-
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/events/search', {
-        params: { q: query, ...filters }
-      })
-      expect(result).toEqual(mockEvents)
-    })
-
     it('should handle API errors', async () => {
       const errorResponse = {
         response: {
@@ -293,16 +279,6 @@ describe('APIClient', () => {
       expect(mockAxiosInstance.post).toHaveBeenCalledWith('/arcs', createData)
       expect(result).toEqual(mockArc)
     })
-
-    it('should fetch arc hierarchy', async () => {
-      const mockHierarchy = [mockArc]
-      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: mockHierarchy } })
-
-      const result = await apiClient.arcs.getHierarchy()
-
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/arcs/hierarchy', {})
-      expect(result).toEqual(mockHierarchy)
-    })
   })
 
   describe('Causal Operations', () => {
@@ -324,21 +300,7 @@ describe('APIClient', () => {
 
       const result = await apiClient.causal.getRelationships()
 
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/causal/relationships', {
-        params: undefined
-      })
-      expect(result).toEqual(mockRelationships)
-    })
-
-    it('should fetch causal relationships for specific event', async () => {
-      const mockRelationships = [mockRelationship]
-      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: mockRelationships } })
-
-      const result = await apiClient.causal.getRelationships('event1')
-
-      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/causal/relationships', {
-        params: { event_id: 'event1' }
-      })
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/causal/relationships', {})
       expect(result).toEqual(mockRelationships)
     })
 

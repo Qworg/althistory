@@ -8,6 +8,7 @@ import { queryClient } from './components/providers/queryClient'
 import App from './App.tsx'
 import { discardDemoQueue, startOfflineSync } from './offline/offlineSync'
 import { registerServiceWorker } from './offline/registerServiceWorker'
+import { installChunkReload } from './utils/chunkReload'
 import { DEMO_MODE } from './demo/flag'
 import { DemoBanner } from './demo/DemoBanner'
 import { installDiagnostics } from './components/feedback/diagnostics'
@@ -34,6 +35,8 @@ else startOfflineSync({ queryClient })
 // The demo is served from a sub-path of GitHub Pages; a worker registered at
 // the site root would be out of scope, and there is no app shell to cache.
 if (!DEMO_MODE) registerServiceWorker()
+// A tab open across a deploy reloads (once) for a chunk the deploy removed.
+installChunkReload()
 
 // What went wrong recently, for a feedback report (issue #49), unless this
 // build left feedback out.

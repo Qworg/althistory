@@ -121,7 +121,7 @@ function CausePicker({
       {causeId && (
         <div className="sm:col-span-2">
           <label htmlFor="cause-evidence" className="block text-sm font-medium text-ink-secondary">
-            Why it caused this <span aria-hidden="true" className="text-danger">*</span>
+            Evidence for the link: why it caused this <span aria-hidden="true" className="text-danger">*</span>
             <span className="sr-only"> (required)</span>
           </label>
           <textarea
@@ -684,6 +684,24 @@ export function EventDetailModal({
                         )}
                       </div>
 
+                      {/* The event's own evidence, before the cause picker: once a cause
+                          is picked it asks for the link's evidence, and the two boxes are
+                          told apart by their place and their labels (#111). */}
+                      <div>
+                        <label htmlFor="evidence" className="block text-sm font-medium text-ink-secondary">
+                          Evidence for the event
+                        </label>
+                        <textarea
+                          id="evidence"
+                          rows={3}
+                          value={formData.evidence}
+                          onChange={(e) => handleInputChange('evidence', e.target.value)}
+                          aria-describedby="evidence-hint"
+                          className="mt-1 block w-full border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
+                        />
+                        <p id="evidence-hint" className="mt-1 text-xs text-ink-muted">Optional: the source that records this event, or the reasoning behind it.</p>
+                      </div>
+
                       {/* What caused it: a new event can be linked to its cause as it is made */}
                       {!event && hasQueryClient && (
                         <CausePicker
@@ -699,21 +717,6 @@ export function EventDetailModal({
                           }}
                         />
                       )}
-
-                      {/* Evidence */}
-                      <div>
-                        <label htmlFor="evidence" className="block text-sm font-medium text-ink-secondary">
-                          Evidence
-                        </label>
-                        <textarea
-                          id="evidence"
-                          rows={3}
-                          value={formData.evidence}
-                          onChange={(e) => handleInputChange('evidence', e.target.value)}
-                          className="mt-1 block w-full border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
-                        />
-                        <p className="mt-1 text-xs text-ink-muted">Optional: the source or reasoning behind it.</p>
-                      </div>
 
                       {/* Related Information */}
                       {event && (relatedArcs.length > 0 || causalRelationships.length > 0) && (

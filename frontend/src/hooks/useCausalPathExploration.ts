@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { CausalPath } from '@/types'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { apiClient } from '@/services/api'
 
 export interface CausalPathHighlight {
@@ -52,7 +53,7 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
   // The exploration in flight. A newer one (another event, another depth)
   // cancels it, so an older answer cannot land over a newer one.
   const explorationRef = useRef<AbortController | null>(null)
-  const { addError } = useGlobalStore()
+  const { addError } = useGlobalStore(useShallow((state) => ({ addError: state.addError })))
 
   useEffect(() => () => explorationRef.current?.abort(), [])
 

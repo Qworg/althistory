@@ -145,7 +145,7 @@ describe('ViewToolbar graph data operation entry points', () => {
 
     // The drawer is the disclosure: its export action is there at once.
     expect(
-      within(dialog).getByRole('button', { name: /download the whole graph/i })
+      await within(dialog).findByRole('button', { name: /download the whole graph/i })
     ).toBeInTheDocument()
   })
 
@@ -157,7 +157,7 @@ describe('ViewToolbar graph data operation entry points', () => {
 
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByRole('heading', { name: 'Version history' })).toBeInTheDocument()
-    expect(within(dialog).getByText('No version history available')).toBeInTheDocument()
+    expect(await within(dialog).findByText('No version history available')).toBeInTheDocument()
   })
 
   it('resolves a copy-history "Open" to the copied graph id and switches to it', async () => {
