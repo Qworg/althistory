@@ -1,4 +1,5 @@
-import { screen, fireEvent, within } from '@testing-library/react'
+import { screen, fireEvent, within, render, waitFor, act } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BranchComparisonModal } from './BranchComparisonModal'
 import { renderWithProviders } from '@/test/utils'
@@ -443,5 +444,39 @@ describe('BranchComparisonModal', () => {
     renderWithProviders(<BranchComparisonModal {...defaultProps} />)
     expect(screen.getByRole('list', { name: 'Legend' })).toHaveTextContent('Added in branch')
     expect(screen.queryByText(/Dotted lines join events/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the chosen graphs when the graph list is fetched again (a merge refetches it) (#100)', async () => {
+    const { apiClient } = await import('@/services/api')
+    const list = {
+      graphs: [
+        { id: 'graph-1', name: 'Prime Timeline', version: 1, metadata: { eventCount: 2 } },
+        { id: 'graph-2', name: 'Halifax Branch', version: 1, metadata: { eventCount: 2 } },
+      ],
+      total: 2,
+    }
+    vi.mocked(apiClient.graphs.getAll).mockResolvedValue(list as never)
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BranchComparisonModal {...mergeableProps} />
+      </QueryClientProvider>
+    )
+    const baseline = screen.getByRole('combobox', { name: 'Baseline' }) as HTMLSelectElement
+    await waitFor(() => expect(baseline.options.length).toBeGreaterThan(1))
+    fireEvent.change(baseline, { target: { value: 'graph-2' } })
+    expect(baseline.value).toBe('graph-2')
+
+    // The list arrives again, changed (a merge moves the version on).
+    const { graphKeys } = await import('@/hooks/useGraphs')
+    await act(async () => {
+      queryClient.setQueryData(graphKeys.list({ status: undefined }), {
+        ...list,
+        graphs: list.graphs.map((g) => ({ ...g, version: 99 })),
+      })
+      // React Query tells its observers on the next tick.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect((screen.getByRole('combobox', { name: 'Baseline' }) as HTMLSelectElement).value).toBe('graph-2')
   })
 })

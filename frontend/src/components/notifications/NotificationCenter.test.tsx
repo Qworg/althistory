@@ -27,6 +27,15 @@ describe('NotificationCenter', () => {
     expect(screen.getByTestId('notification-network')).toBeInTheDocument()
   })
 
+  it('heads a 409 from the key form "Request refused", not "Network error" (review)', async () => {
+    const { APIError } = await import('@/services/api')
+    const { reportApiError } = await import('@/services/rateLimitNotice')
+    render(<NotificationCenter />)
+    act(() => reportApiError('Failed to save the API key', new APIError('This change would leave no lasting admin key', 409, 'LAST_ADMIN_KEY')))
+    expect(screen.getByText('Request refused')).toBeInTheDocument()
+    expect(screen.queryByText('Network error')).not.toBeInTheDocument()
+  })
+
   it('dismisses a single error entry', () => {
     render(<NotificationCenter />)
 

@@ -226,6 +226,40 @@ describe('IngestionWizard', () => {
     })
   })
 
+  it('moves between the sources with the arrow keys, Home and End (#102)', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+    const wikipedia = screen.getByRole('tab', { name: 'Wikipedia' })
+    wikipedia.focus()
+
+    await user.keyboard('{ArrowRight}')
+    const wikidata = screen.getByRole('tab', { name: 'Wikidata' })
+    expect(wikidata).toHaveFocus()
+    expect(wikidata).toHaveAttribute('aria-selected', 'true')
+    expect(wikidata).toHaveAttribute('tabindex', '0')
+    await user.keyboard('{End}')
+    expect(screen.getByRole('tab', { name: 'Text' })).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(wikipedia).toHaveFocus()
+    await user.keyboard('{ArrowLeft}')
+    expect(screen.getByRole('tab', { name: 'Text' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('offers no Wikidata date range the extractor would ignore (#100)', async () => {
+    const user = userEvent.setup()
+    mockedWikidata.mockResolvedValue(makePreview())
+    renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+    await user.click(screen.getByRole('tab', { name: 'Wikidata' }))
+    const panel = screen.getByRole('tabpanel')
+    expect(within(panel).queryByLabelText(/Start time/)).toBeNull()
+    expect(within(panel).queryByLabelText(/End time/)).toBeNull()
+    await user.type(within(panel).getByLabelText(/Subject Wikidata ID/), 'Q83224')
+    await user.click(screen.getByRole('button', { name: /Extract events/ }))
+    await waitFor(() =>
+      expect(mockedWikidata).toHaveBeenCalledWith({ queryType: 'historical-events', parameters: { subject: 'Q83224' }, limit: 25 })
+    )
+  })
+
   it('submits the Wikidata source when its tab is selected (Req 19.1)', async () => {
     const user = userEvent.setup()
     mockedWikidata.mockResolvedValue(makePreview())

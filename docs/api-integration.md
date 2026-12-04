@@ -117,6 +117,26 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
+In the app, the profile menu's **API Keys** does the same with an `admin` key:
+it creates a key (name, permissions, the graphs it may use, request limits and
+an expiry, which is sent as the UTC instant of the local time entered) and
+edits an active key's name, permissions, graphs and request limits through
+`PUT /api/keys/:id`, sending only the fields that changed. None of its
+permission presets includes `admin` ("Full access, without admin" is
+everything else); admin is chosen under Custom. Before it saves a change that takes `admin` from the
+key the browser itself is using, or narrows the graphs that key may use, it
+says so and asks again. The server's own key (`ADMIN_API_KEY`) is exempt from
+rate limits, and its form says so.
+
+**The last admin key is kept.** A key cannot revoke or delete itself (`400`).
+An update, revoke or delete that would leave no active key with `admin` that
+lasts (one that expires within the hour does not count: it would leave none
+an hour later) is refused with `409` and
+`{"error": {"code": "LAST_ADMIN_KEY", "message": "...", "requestId": "..."}}`,
+and nothing is changed: no key could manage keys any more, and only a restart
+(which generates an admin key, or re-enables `ADMIN_API_KEY`) would recover.
+Give another key `admin` first.
+
 The fields are checked before anything is stored, on create and on
 `PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
 non-empty list of the permissions below; `allowedGraphs` is `"*"` (the

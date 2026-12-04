@@ -133,6 +133,23 @@ describe('CausalSuggestionManager', () => {
     expect(onSuggestionAccept).toHaveBeenCalledTimes(1)
   })
 
+  it('feedback dialog: focus moves in, Escape closes it, focus returns to Feedback (#101)', () => {
+    render(<CausalSuggestionManager suggestions={[suggestion()]} events={events} onSuggestionFeedback={vi.fn()} />)
+
+    const feedbackButton = screen.getByRole('button', { name: 'Feedback' })
+    feedbackButton.focus()
+    fireEvent.click(feedbackButton)
+
+    const dialog = screen.getByRole('dialog', { name: 'Provide Feedback' })
+    expect(dialog).toContainElement(document.activeElement as HTMLElement)
+    expect(screen.getByRole('radiogroup', { name: 'How helpful was this suggestion?' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Additional comments (optional)')).toBeInTheDocument()
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Provide Feedback' })).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(feedbackButton)
+  })
+
   it('disables the actions of a suggestion being saved', () => {
     render(<CausalSuggestionManager suggestions={[suggestion({ isProcessing: true })]} events={events} />)
     expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled()

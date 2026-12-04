@@ -285,6 +285,23 @@ describe('ImportUploadStep', () => {
     })
   })
 
+  describe('a file that turns out to be wrong (#100)', () => {
+    it('can be replaced: the browse button stays, and the same file can be picked again', async () => {
+      renderComponent()
+      stubFileReader()
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+      const bad = new File(['not json'], 'bad.json', { type: 'application/json' })
+      fireEvent.change(fileInput, { target: { files: [bad] } })
+      lastFileReader().complete('not json')
+
+      await waitFor(() => expect(mockOnError).toHaveBeenCalled())
+      expect(screen.getByText('bad.json')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Choose another file' })).toBeEnabled()
+      // Cleared, so choosing the same (fixed) file again fires a change.
+      expect(fileInput.value).toBe('')
+    })
+  })
+
   describe('Drag and Drop', () => {
     it('should highlight drop zone on drag enter', () => {
       renderComponent()
@@ -295,7 +312,8 @@ describe('ImportUploadStep', () => {
       fireEvent.dragEnter(dropZone!)
       
       expect(dropZone).toHaveClass('border-baseline')
-      expect(dropZone).toHaveClass('bg-blue-50')
+      // A theme tint: text on bg-blue-50 was near-invisible in dark mode (#102).
+      expect(dropZone).toHaveClass('bg-baseline/10')
     })
 
     it('should remove highlight on drag leave', () => {

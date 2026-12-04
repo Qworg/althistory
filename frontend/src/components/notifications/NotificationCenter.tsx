@@ -23,6 +23,11 @@ const STYLES: Record<ErrorType, NotificationStyle> = {
     container: 'bg-amber-50 border-amber-200 text-amber-800',
     icon: 'text-amber-600',
   },
+  request: {
+    label: 'Request refused',
+    container: 'bg-card border-line text-ink',
+    icon: 'text-danger',
+  },
   visualization: {
     label: 'Visualization error',
     container: 'bg-purple-50 border-purple-200 text-purple-800',

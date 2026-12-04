@@ -8,6 +8,7 @@ import {
 } from '@/utils/pressureVisualization'
 import { formatHistoricalDate, formatHistoricalTimestamp, formatEventDate } from '@/utils/historicalTime'
 import { Portal } from '@/components/ui/Portal'
+import { useDialog } from './useDialog'
 
 export interface PressureDetailModalProps {
   pressure: PressureWithContext | null
@@ -28,6 +29,11 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
   onClearHighlight,
   className = ''
 }) => {
+  // Focus in and back to the opener, Tab kept inside, and Escape: the
+  // dialog is aria-modal, which turns the app's own Escape handling off, so
+  // without this nothing closed it from the keyboard.
+  const dialogRef = useDialog(isOpen && !!pressure, onClose)
+
   if (!isOpen || !pressure) return null
 
   const confidenceLevel = getConfidenceLevel(pressure.confidence_score)
@@ -76,7 +82,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
         onClick={handleBackdropClick}
         data-testid="pressure-detail-modal"
       >
-        <div className="bg-card text-ink border border-line rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden">
+        <div ref={dialogRef} className="bg-card text-ink border border-line rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden">
           {/* Header */}
           <div className="flex items-center justify-between p-6 border-b border-line">
             <div className="flex items-center space-x-3">
@@ -104,9 +110,11 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
               </div>
             </div>
             <button
+              type="button"
               onClick={onClose}
               className="text-ink-muted hover:text-ink transition-colors"
               aria-label="Close modal"
+              data-modal-close
             >
               <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

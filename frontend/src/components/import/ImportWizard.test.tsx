@@ -14,6 +14,8 @@ import type {
   ExecuteImportOptions,
 } from '@/hooks/useImport'
 import type { APIError } from '@/services/api'
+import { apiClient } from '@/services/api'
+import { useGlobalStore } from '@/stores/globalStore'
 import { ImportValidationResult, ImportPreview, ImportResult, AlthistoryExport } from '@/types'
 
 // Mock the hooks
@@ -450,6 +452,96 @@ describe('ImportWizard', () => {
       await paste()
       await screen.findByText('Validation Results')
       expect(screen.queryByRole('radio', { name: 'Merged into this graph' })).toBeNull()
+    })
+  })
+
+  describe('running the import (#100)', () => {
+    const toExecute = async () => {
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+    }
+
+    it('Back from the import step skips a Conflicts step the preview never had', async () => {
+      renderComponent()
+      await toExecute()
+      await user.click(screen.getByRole('button', { name: 'Back' }))
+      // The preview, not an empty Conflicts step.
+      expect(screen.getByText('Import Preview')).toBeInTheDocument()
+      expect(screen.queryByText('Resolve Conflicts')).not.toBeInTheDocument()
+    })
+
+    it('sends a retry once, and holds Retry while it runs', async () => {
+      let finish!: (r: ImportResult) => void
+      vi.mocked(mockExecuteMutation.mutateAsync)
+        .mockRejectedValueOnce(new Error('server busy'))
+        .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      renderComponent()
+      await toExecute()
+      await user.click(screen.getByRole('button', { name: 'Start Import' }))
+      const retry = await screen.findByRole('button', { name: 'Retry Import' })
+
+      // Two quick clicks: the second must not send the import again.
+      fireEvent.click(retry)
+      fireEvent.click(retry)
+      expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledTimes(2)
+      await act(async () => finish(successfulImportResult))
+    })
+
+    // The wizard is busy, and cannot be closed, while it polls a job: it has
+    // to stop polling a job it cannot reach (review).
+    describe('a job it cannot follow', () => {
+      const startAsync = async () => {
+        vi.mocked(mockExecuteMutation.mutateAsync).mockResolvedValueOnce({ async: true, jobId: 'job-1' } as never)
+        renderComponent({ pollingIntervalMs: 5 })
+        await toExecute()
+        await user.click(screen.getByRole('button', { name: 'Start Import' }))
+      }
+
+      it('stops at a refusal, says so, and can be closed', async () => {
+        const getJob = vi.spyOn(apiClient.import, 'getJob').mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403 }))
+        try {
+          await startAsync()
+          expect((await screen.findAllByText(/Lost track of the import \(Forbidden\)/)).length).toBeGreaterThan(0)
+          const calls = getJob.mock.calls.length
+          await new Promise((resolve) => setTimeout(resolve, 30))
+          expect(getJob.mock.calls.length).toBe(calls)
+          expect(screen.getByRole('button', { name: /close import/i })).toBeEnabled()
+        } finally {
+          getJob.mockRestore()
+        }
+      })
+
+      it('stops after repeated failures, and can be closed', async () => {
+        const getJob = vi.spyOn(apiClient.import, 'getJob').mockRejectedValue(new Error('Network Error'))
+        try {
+          await startAsync()
+          expect(screen.getByRole('button', { name: /close import/i })).toBeDisabled()
+          expect((await screen.findAllByText(/Lost track of the import/)).length).toBeGreaterThan(0)
+          expect(getJob).toHaveBeenCalledTimes(5)
+          expect(screen.getByRole('button', { name: /close import/i })).toBeEnabled()
+        } finally {
+          getJob.mockRestore()
+        }
+      })
+
+      it('offers Cancel again when a cancel fails, and says so', async () => {
+        useGlobalStore.getState().clearErrors()
+        const getJob = vi.spyOn(apiClient.import, 'getJob').mockResolvedValue({ id: 'job-1', status: 'running', progress: 10 } as never)
+        const cancelJob = vi.spyOn(apiClient.import, 'cancelJob').mockRejectedValue(new Error('Job is finishing'))
+        try {
+          await startAsync()
+          await user.click(await screen.findByRole('button', { name: 'Cancel Import' }))
+          await waitFor(() =>
+            expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain("Couldn't cancel the import: Job is finishing")
+          )
+          expect(await screen.findByRole('button', { name: 'Cancel Import' })).toBeInTheDocument()
+        } finally {
+          getJob.mockRestore()
+          cancelJob.mockRestore()
+        }
+      })
     })
   })
 })

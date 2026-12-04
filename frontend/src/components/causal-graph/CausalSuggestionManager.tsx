@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { Portal } from '@/components/ui/Portal'
+import { useDialog } from '@/components/modals/useDialog'
 import { Event, CausalSuggestion } from '@/types'
 import { SuggestionWithState, SuggestionFeedback } from '@/hooks/useCausalSuggestions'
 import {
@@ -127,6 +128,13 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
     setShowFeedbackModal(false)
     setSelectedSuggestion(null)
   }, [selectedSuggestion, feedbackForm, onSuggestionFeedback])
+
+  const closeFeedback = useCallback(() => {
+    setShowFeedbackModal(false)
+    setSelectedSuggestion(null)
+  }, [])
+  // Focus in and back to the Feedback button, Tab kept inside, Escape closes.
+  const feedbackDialogRef = useDialog(showFeedbackModal && !!selectedSuggestion, closeFeedback)
 
   // Filter visible suggestions
   const visibleSuggestions = suggestions.filter(s => s.isVisible)
@@ -363,7 +371,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
       {showFeedbackModal && selectedSuggestion && (
         <Portal>
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div role="dialog" aria-modal="true" aria-label="Provide Feedback" className="bg-card rounded-lg shadow-xl max-w-md w-full mx-4">
+            <div ref={feedbackDialogRef} role="dialog" aria-modal="true" aria-label="Provide Feedback" className="bg-card rounded-lg shadow-xl max-w-md w-full mx-4">
               <div className="p-6">
                 <h3 className="font-display text-xl font-semibold text-ink mb-4">
                   Provide Feedback
@@ -372,10 +380,10 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                 <div className="space-y-4">
                   {/* Rating */}
                   <div>
-                    <label className="block text-sm font-medium text-ink-secondary mb-2">
+                    <span id="suggestion-feedback-rating" className="block text-sm font-medium text-ink-secondary mb-2">
                       How helpful was this suggestion?
-                    </label>
-                    <div className="space-y-2">
+                    </span>
+                    <div role="radiogroup" aria-labelledby="suggestion-feedback-rating" className="space-y-2">
                       {FEEDBACK_RATING_OPTIONS.map(option => (
                         <label key={option.value} className="flex items-center">
                           <input
@@ -397,10 +405,11 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
 
                   {/* Comment */}
                   <div>
-                    <label className="block text-sm font-medium text-ink-secondary mb-2">
+                    <label htmlFor="suggestion-feedback-comment" className="block text-sm font-medium text-ink-secondary mb-2">
                       Additional comments (optional)
                     </label>
                     <textarea
+                      id="suggestion-feedback-comment"
                       value={feedbackForm.comment}
                       onChange={(e) => setFeedbackForm(prev => ({
                         ...prev,
@@ -415,10 +424,11 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
 
                   {/* Improvement Suggestion */}
                   <div>
-                    <label className="block text-sm font-medium text-ink-secondary mb-2">
+                    <label htmlFor="suggestion-feedback-improvement" className="block text-sm font-medium text-ink-secondary mb-2">
                       How could we improve? (optional)
                     </label>
                     <textarea
+                      id="suggestion-feedback-improvement"
                       value={feedbackForm.improvementSuggestion}
                       onChange={(e) => setFeedbackForm(prev => ({
                         ...prev,
@@ -435,10 +445,8 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                 {/* Modal Actions */}
                 <div className="flex items-center justify-end space-x-3 mt-6">
                   <button
-                    onClick={() => {
-                      setShowFeedbackModal(false)
-                      setSelectedSuggestion(null)
-                    }}
+                    type="button"
+                    onClick={closeFeedback}
                     className="px-4 py-2 text-ink-secondary border border-line rounded-md hover:bg-subtle transition-colors"
                   >
                     Cancel

@@ -146,7 +146,7 @@ export const ExportHistoryList = memo(function ExportHistoryList({
             key={job.id}
             className={`
               border rounded-lg p-3 transition-all
-              ${isActive ? 'border-blue-200 bg-blue-50' : 'border-line'}
+              ${isActive ? 'border-baseline/40 bg-baseline/10' : 'border-line'}
             `}
           >
             {/* Header Row */}

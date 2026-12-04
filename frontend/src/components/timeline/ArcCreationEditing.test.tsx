@@ -286,37 +286,35 @@ describe('Arc Creation and Editing', () => {
     it('should handle delete confirmation', async () => {
       const mockOnDelete = vi.fn().mockResolvedValue(undefined)
       // Mock window.confirm
-      const originalConfirm = window.confirm
-      window.confirm = vi.fn().mockReturnValue(true)
-      
+      const confirmSpy = vi.spyOn(window, 'confirm')
+
       render(<ArcDetailPanel {...defaultProps} onDelete={mockOnDelete} />)
-      
+
       const deleteButton = screen.getByText('Delete Arc')
       fireEvent.click(deleteButton)
-      
+      // Asked in the app's own dialog, over the panel (review: not window.confirm).
+      expect(mockOnDelete).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Delete arc' }))
+
       await waitFor(() => {
         expect(mockOnDelete).toHaveBeenCalled()
       })
-      
-      window.confirm = originalConfirm
+      expect(confirmSpy).not.toHaveBeenCalled()
+      confirmSpy.mockRestore()
     })
 
     it('should show warning for deleting arc with children', async () => {
       const mockOnDelete = vi.fn().mockResolvedValue(undefined)
-      const confirmSpy = vi.fn().mockReturnValue(true)
-      window.confirm = confirmSpy
-      
       render(<ArcDetailPanel {...defaultProps} onDelete={mockOnDelete} />)
-      
+
       const deleteButton = screen.getByText('Delete Arc')
       fireEvent.click(deleteButton)
-      
-      expect(confirmSpy).toHaveBeenCalledWith(
-        expect.stringContaining('This arc has 1 child arcs')
-      )
+
+      const confirmation = screen.getByRole('dialog', { name: 'Delete arc' })
+      expect(confirmation).toHaveAccessibleDescription(expect.stringContaining('This arc has 1 child arcs'))
       // The child arcs are kept: they move up to this arc's parent.
-      expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('move up a level'))
-      expect(confirmSpy).not.toHaveBeenCalledWith(expect.stringContaining('also delete'))
+      expect(confirmation).toHaveAccessibleDescription(expect.stringContaining('move up a level'))
+      expect(confirmation).not.toHaveAccessibleDescription(expect.stringContaining('also delete'))
     })
 
     it('should not render when closed', () => {

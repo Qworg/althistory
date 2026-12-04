@@ -7,6 +7,10 @@ import { useExportManagement } from '@/hooks/useExport'
 import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
 import { AlthistoryExport, ExportJob, Graph } from '@/types'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { useGlobalStore } from '@/stores/globalStore'
+
+/** The messages in the notification center: a failure is shown there, not only logged (#100). */
+const notices = () => useGlobalStore.getState().errors.map((e) => e.message)
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
 // Mock dependencies
@@ -289,10 +293,28 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Download the whole graph/i }))
       
       await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Quick export failed:', expect.any(Error))
+        expect(notices()).toContain('Export failed: Export failed')
       })
       
       consoleSpy.mockRestore()
+    })
+  })
+
+  describe('the Actors filter (#100)', () => {
+    it('keeps what is typed, commas included, and sends the names it lists', async () => {
+      const createExport = vi.fn().mockResolvedValue(undefined)
+      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ createExport }))
+      render(<ExportPanel />)
+      await user.click(screen.getByRole('button', { name: /Export/i }))
+      await user.click(screen.getByText('Only some events'))
+      await user.click(screen.getByText('Choose which events'))
+      const actors = screen.getByLabelText('Actors, separated by commas')
+      await user.type(actors, 'Napoleon, Wellington')
+      expect(actors).toHaveValue('Napoleon, Wellington')
+      await user.click(screen.getByRole('button', { name: /Prepare export file/i }))
+      expect(createExport).toHaveBeenCalledWith(
+        expect.objectContaining({ filters: expect.objectContaining({ actors: ['Napoleon', 'Wellington'] }) })
+      )
     })
   })
 
@@ -488,7 +510,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Prepare export file/i }))
       
       await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Export failed:', expect.any(Error))
+        expect(notices()).toContain('Export failed: Creation failed')
       })
       
       consoleSpy.mockRestore()
@@ -634,7 +656,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /^Download$/i }))
       
       await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Download failed:', expect.any(Error))
+        expect(notices()).toContain('Download failed: Download failed')
       })
       
       consoleSpy.mockRestore()

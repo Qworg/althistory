@@ -1,5 +1,6 @@
 import axios from 'axios'
 import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
+import { currentApiKey } from './currentApiKey'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
@@ -441,10 +442,7 @@ class APIClient {
         this.client.interceptors.request.use(
             (config) => {
                 // Add auth token / API key if available
-                const token =
-                    localStorage.getItem('api_key') ||
-                    localStorage.getItem('auth_token') ||
-                    (typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_API_KEY as string | undefined) : undefined)
+                const token = currentApiKey()
                 if (token) {
                     config.headers.Authorization = `Bearer ${token}`
                     config.headers['X-API-Key'] = token

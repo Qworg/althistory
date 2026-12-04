@@ -1,5 +1,6 @@
 import { Portal } from './Portal'
-import { useEffect, useRef } from 'react'
+import { useId } from 'react'
+import { useDialog } from '@/components/modals/useDialog'
 
 export interface ConfirmDialogProps {
   isOpen: boolean
@@ -11,6 +12,8 @@ export interface ConfirmDialogProps {
   onConfirm: () => void | Promise<void>
   onCancel: () => void
   isLoading?: boolean
+  /** The confirm button's text while the action runs. */
+  loadingLabel?: string
 }
 
 export function ConfirmDialog({
@@ -23,34 +26,16 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   isLoading = false,
+  loadingLabel = 'Processing...',
 }: ConfirmDialogProps) {
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const cancelButtonRef = useRef<HTMLButtonElement>(null)
-
-  // Handle escape key and focus trap
-  useEffect(() => {
-    if (!isOpen) return
-
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isLoading) {
-        onCancel()
-      }
-    }
-
-    document.addEventListener('keydown', handleEscape)
-
-    // Focus the *cancel* button on open: this dialog exists to stop a
-    // destructive action, so Enter must not be the destructive choice.
-    cancelButtonRef.current?.focus()
-
-    // Prevent body scroll when dialog is open
-    document.body.style.overflow = 'hidden'
-
-    return () => {
-      document.removeEventListener('keydown', handleEscape)
-      document.body.style.overflow = ''
-    }
-  }, [isOpen, isLoading, onCancel])
+  const titleId = useId()
+  const messageId = useId()
+  // Focus in (to Cancel, marked data-autofocus: this dialog exists to stop a
+  // destructive action, so Enter must not be the destructive choice), Tab
+  // kept inside, Escape closing only this dialog -- not the form it was
+  // opened from -- and focus back to the button that asked. While the action
+  // runs Escape is swallowed.
+  const dialogRef = useDialog(isOpen, onCancel, { closeOnEscape: !isLoading })
 
   if (!isOpen) return null
 
@@ -88,7 +73,8 @@ export function ConfirmDialog({
     <Portal>
     <div
       className="fixed inset-0 z-50 overflow-y-auto"
-      aria-labelledby="confirm-dialog-title"
+      aria-labelledby={titleId}
+      aria-describedby={messageId}
       role="dialog"
       aria-modal="true"
     >
@@ -96,6 +82,7 @@ export function ConfirmDialog({
       <div
         className="fixed inset-0 bg-black/50 transition-opacity"
         onClick={() => !isLoading && onCancel()}
+        aria-hidden="true"
       />
 
       {/* Dialog */}
@@ -112,12 +99,12 @@ export function ConfirmDialog({
               <div className="mt-3 text-center sm:ml-4 sm:mt-0 sm:text-left">
                 <h2
                   className="font-display text-xl font-semibold leading-tight text-ink"
-                  id="confirm-dialog-title"
+                  id={titleId}
                 >
                   {title}
                 </h2>
                 <div className="mt-2">
-                  <p className="text-sm text-ink-secondary">{message}</p>
+                  <p id={messageId} className="text-sm text-ink-secondary">{message}</p>
                 </div>
               </div>
             </div>
@@ -135,14 +122,14 @@ export function ConfirmDialog({
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                   </svg>
-                  Processing...
+                  {loadingLabel}
                 </>
               ) : (
                 confirmLabel
               )}
             </button>
             <button
-              ref={cancelButtonRef}
+              data-autofocus
               type="button"
               disabled={isLoading}
               onClick={onCancel}
