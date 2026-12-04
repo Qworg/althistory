@@ -272,7 +272,7 @@ describe('useCausalSuggestions', () => {
     expect(result.current.suggestions.map(s => s.id)).toEqual(['a->b', 'a->c'])
   })
 
-  it('keeps a rejection it could not undo', async () => {
+  it('keeps a rejection it could not undo, with the Undo offered again, and undoes it on a retry', async () => {
     removeSuggestionFeedback.mockRejectedValueOnce(new Error('offline'))
     const { result } = setUp()
     await act(() => result.current.loadSuggestions('a'))
@@ -282,6 +282,41 @@ describe('useCausalSuggestions', () => {
     })
     expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
     expect(useGlobalStore.getState().errors.map(e => e.message)).toContainEqual(expect.stringMatching(/could not be undone/))
+    expect(result.current.recentlyRejected?.id).toBe('a->b')
+
+    await act(async () => {
+      expect(await result.current.undoRejection(result.current.recentlyRejected!)).toBe(true)
+    })
+    expect(removeSuggestionFeedback).toHaveBeenCalledTimes(2)
+    expect(result.current.recentlyRejected).toBeNull()
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->b', 'a->c'])
+  })
+
+  it('keeps a rejection still on its way hidden when the suggestions come back meanwhile', async () => {
+    let saved: () => void = () => undefined
+    sendSuggestionFeedback.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve }))
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    act(() => result.current.rejectSuggestion(result.current.suggestions[0]!))
+
+    // The server has not had the rejection yet, so it still suggests the pair.
+    await act(() => result.current.loadSuggestions('a', true))
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
+    expect(result.current.allSuggestions.find(s => s.id === 'a->b')).toMatchObject({ isRejected: true })
+    await act(async () => { saved() })
+  })
+
+  it('keeps the rating given before a rejection, and after it is taken back', async () => {
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    act(() => result.current.addFeedback(result.current.suggestions[0]!, { rating: 'helpful', comment: 'Plausible' }))
+    act(() => result.current.rejectSuggestion(result.current.suggestions[0]!, 'Wrong actors'))
+    expect(result.current.allSuggestions.find(s => s.id === 'a->b')!.userFeedback).toEqual({ rating: 'helpful', comment: 'Plausible' })
+
+    await act(async () => {
+      expect(await result.current.undoRejection(result.current.recentlyRejected!)).toBe(true)
+    })
+    expect(result.current.suggestions.find(s => s.id === 'a->b')!.userFeedback).toEqual({ rating: 'helpful', comment: 'Plausible' })
   })
 
   it('belongs to the open graph: another graph drops what was held, and loads the same event again', async () => {

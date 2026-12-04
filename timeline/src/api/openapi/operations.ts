@@ -441,8 +441,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'Every event of the graph is a candidate; only pairs at most 30 days apart are considered, ' +
       "counted in the graph's own days (a world calendar's day length when it has one). A pair already " +
       'linked or rejected through `POST /api/causal/suggestions/feedback` is left out, either way round. ' +
-      '`pagination.total` counts them all. Without `eventId` the scan evaluates at most 500,000 pairs: a ' +
-      'denser graph answers `truncated: true` beside `pagination`, and `total` counts the pairs reached.',
+      '`pagination.total` counts them all. `offset + limit` may be at most 1000 (a 400 past it): narrow ' +
+      'the suggestions with `eventId` or `minConfidence` instead. Without `eventId` the scan evaluates at most ' +
+      '500,000 pairs: a denser graph has an even sample of its pairs evaluated, spread over its whole ' +
+      'timeline, answers `truncated: true` beside `pagination`, and `total` counts the pairs evaluated. ' +
+      'Ties in confidence are ordered by the events (time, then id), so pages join up.',
     response: 'CausalSuggestion',
     responseIsList: true,
     auth: ENTITY_AUTH,
@@ -469,7 +472,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     responses: {
-      409: 'The graph already keeps feedback on 10,000 pairs, the most it keeps: remove some first.',
+      409: 'The graph already keeps feedback on 10,000 pairs, the most it keeps: forget some first (`DELETE` with `what=all`).',
     },
   },
   'GET /api/causal/suggestions/feedback': {
@@ -485,16 +488,22 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'DELETE /api/causal/suggestions/feedback': {
     summary:
-      'Forget the feedback on one pair, either way round (undo a rejection): the pair can be suggested again. ' +
-      'The events need not exist any more.',
+      'Take back the feedback on one pair, either way round (both records, if it was given both ways). ' +
+      'By default only the rejection (undo): the pair can be suggested again, and its rating and comments ' +
+      'stay. `what=all` forgets the pair. The events need not exist any more.',
     response: 'SuggestionFeedbackRemoved',
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
       { name: 'causeEventId', type: 'string', required: true, description: 'One event of the pair.' },
       { name: 'effectEventId', type: 'string', required: true, description: 'The other event of the pair.' },
+      {
+        name: 'what',
+        type: 'string',
+        description: '`rejection` (the default): take back the rejection only. `all`: forget everything said about the pair.',
+      },
     ],
-    responses: { 404: 'No feedback is kept on that pair.' },
+    responses: { 404: 'The pair is not rejected (`what=rejection`), or has no feedback (`what=all`).' },
   },
   'GET /api/causal/relationships': {
     summary: 'Every causal relationship of the graph.',

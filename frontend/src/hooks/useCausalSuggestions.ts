@@ -191,8 +191,11 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
   // replaced only when the graph changes.
   const pendingRef = useRef<Set<string>>(new Set())
   const acceptedRef = useRef<Set<string>>(new Set())
-  // Each rejection being saved, resolving to whether it was: an undo waits for it.
+  // Each rejection being saved, resolving to whether it was: an undo waits for
+  // it, and a reload keeps the pair hidden meanwhile.
   const rejectionsRef = useRef<Map<string, Promise<boolean>>>(new Map())
+  // The rejections being taken back.
+  const undoingRef = useRef<Set<string>>(new Set())
 
   useEffect(() => () => requestRef.current?.abort(), [])
 
@@ -225,13 +228,16 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
     })
     return raw.map(suggestion => {
       const accepted = acceptedRef.current.has(suggestion.id)
+      // A rejection still on its way to the server (which would leave the
+      // pair out once it has it) stays rejected here.
+      const rejected = rejectionsRef.current.has(suggestion.id)
       return {
         ...suggestion,
-        isVisible: !accepted || filtersRef.current.includeProcessed,
+        isVisible: (!accepted && !rejected) || filtersRef.current.includeProcessed,
         isProcessing: pendingRef.current.has(suggestion.id),
         userFeedback: feedbackCache.current.get(suggestion.id),
         isAccepted: accepted,
-        isRejected: false
+        isRejected: rejected
       }
     })
   }, [])
@@ -386,17 +392,12 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
   // the graph has.
   const rejectSuggestion = useCallback((suggestion: CausalSuggestion, reason?: string) => {
     if (pendingRef.current.has(suggestion.id) || acceptedRef.current.has(suggestion.id)) return
+    // The rating and comments given before stay as they were: the server keeps
+    // them with the rejection (and after it is taken back), and the reason is
+    // kept as the pair's comment, not as a rating nobody gave.
     setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id
-        ? {
-            ...s,
-            isRejected: true,
-            isVisible: filtersRef.current.includeProcessed,
-            userFeedback: reason ? {
-              rating: 'not_helpful' as const,
-              comment: reason
-            } : s.userFeedback
-          }
+        ? { ...s, isRejected: true, isVisible: filtersRef.current.includeProcessed }
         : s
     ))
     setRecentlyRejected({ ...suggestion, isVisible: false, isProcessing: false, isRejected: true })
@@ -412,29 +413,37 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
    * whether it was undone.
    */
   const undoRejection = useCallback(async (suggestion: CausalSuggestion): Promise<boolean> => {
+    // One at a time: a second click while it is being taken back does nothing.
+    if (undoingRef.current.has(suggestion.id)) return false
+    undoingRef.current.add(suggestion.id)
     const generation = generationRef.current
     const scope = graphIdRef.current
-    const saving = rejectionsRef.current.get(suggestion.id)
-    rejectionsRef.current.delete(suggestion.id)
-    setRecentlyRejected(current => (current?.id === suggestion.id ? null : current))
-    // A rejection that was never saved has nothing to forget.
-    if (await (saving ?? Promise.resolve(true))) {
-      try {
-        await apiClient.causal.removeSuggestionFeedback(suggestion.cause_event_id, suggestion.effect_event_id, { graphId: scope })
-      } catch (err) {
-        // Already forgotten is what was asked for.
-        if (!(err instanceof APIError && err.status === 404)) {
-          reportApiError('The rejection could not be undone', err, 'network', addError)
-          return false
+    try {
+      const saving = rejectionsRef.current.get(suggestion.id)
+      // A rejection that was never saved has nothing to take back.
+      if (await (saving ?? Promise.resolve(true))) {
+        try {
+          // The rejection only: a rating and comments on the pair stay.
+          await apiClient.causal.removeSuggestionFeedback(suggestion.cause_event_id, suggestion.effect_event_id, { graphId: scope })
+        } catch (err) {
+          // Already taken back is what was asked for. Anything else leaves the
+          // rejection, and the Undo, where they were, to be tried again.
+          if (!(err instanceof APIError && err.status === 404)) {
+            reportApiError('The rejection could not be undone', err, 'network', addError)
+            return false
+          }
         }
       }
-    }
-    if (generation === generationRef.current) {
+      if (generation !== generationRef.current) return true
+      rejectionsRef.current.delete(suggestion.id)
+      setRecentlyRejected(current => (current?.id === suggestion.id ? null : current))
       setSuggestions(prev => prev.map(s =>
         s.id === suggestion.id ? { ...s, isRejected: false, isVisible: true } : s
       ))
+      return true
+    } finally {
+      undoingRef.current.delete(suggestion.id)
     }
-    return true
   }, [addError])
 
   // Hide a suggestion temporarily

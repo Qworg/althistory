@@ -404,17 +404,23 @@ export class InferenceService {
    *
    * A pair is considered only when the effect is at most the temporal window
    * (30 of the analysis's days: a world's own day length) after the cause.
-   * The events are sorted, so the scan from each cause stops at the first
-   * event past the window: the work is the number of pairs inside it, not
-   * every pair of the graph. With `focusEventId` only that event's own pairs
-   * are considered.
+   * The events are sorted by time, then id, so the scan from each cause stops
+   * at the first event past the window: the work is the number of pairs inside
+   * it, not every pair of the graph. With `focusEventId` only that event's own
+   * pairs are considered, the nearest in time first.
    *
    * With `limit`, only the best `limit` are kept while scanning (a bounded
-   * heap), and the rest are counted in `total` without being stored. With
-   * `maxPairs`, the scan stops after evaluating that many pairs and says so in
-   * `truncated`; `total` then counts the pairs it reached.
+   * heap), and the rest are counted in `total` without being stored.
    *
-   * The result is the most confident first; ties keep the scan's order.
+   * With `maxPairs`, at most that many pairs are evaluated. When the window
+   * holds more, the whole graph is not scanned from its start until the budget
+   * runs out: every k-th pair of the window is taken, k chosen so they fit
+   * the budget, so the pairs evaluated are spread evenly over the timeline
+   * (densest where the history is). `truncated` says so, and `total` counts
+   * the pairs evaluated.
+   *
+   * The result is the most confident first; ties keep the scan's order, which
+   * depends only on the events (their times and ids), not on the order given.
    */
   rankCausalLinks(
     events: Event[],
@@ -432,9 +438,12 @@ export class InferenceService {
     }
 
     const best = new BestSuggestions(limit === undefined ? Infinity : Math.max(0, Math.floor(limit)));
-    // Stable: events at the same moment keep their input order, so a pair is
-    // considered the same way round with and without a focus.
-    const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
+    // By time, then by id: events at the same moment are ordered (and so a
+    // pair between them taken the same way round) whatever order the store
+    // listed them in, and a page is the same page on every request.
+    const sortedEvents = [...events].sort(
+      (a, b) => compareInstants(a.timestamp, b.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    );
     const budget = maxPairs === undefined ? Infinity : Math.max(0, Math.floor(maxPairs));
     this.keywordCache = new Map();
 
@@ -454,35 +463,59 @@ export class InferenceService {
       best.offer(suggestion);
       return true;
     };
+    const apart = (earlier: Event, later: Event): number => msApart(earlier.timestamp, later.timestamp);
     const withinWindow = (causeEvent: Event, effectEvent: Event): boolean =>
-      msApart(causeEvent.timestamp, effectEvent.timestamp) <= this.temporalWindowMs;
+      apart(causeEvent, effectEvent) <= this.temporalWindowMs;
 
     try {
       if (focusEventId !== undefined) {
         const focus = sortedEvents.findIndex((event) => event.id === focusEventId);
         if (focus < 0) return ranking;
         const focusEvent = sortedEvents[focus];
-        // Its nearest neighbours first, alternating before and after, so a
-        // budget that runs out leaves the closest pairs considered.
+        // The nearest in time first, before or after (the cause first at a
+        // tie), so a budget that runs out leaves the closest pairs considered.
         let before = focus - 1;
         let after = focus + 1;
-        let open = true;
-        while (open) {
-          const causeOpen = before >= 0 && withinWindow(sortedEvents[before], focusEvent);
-          const effectOpen = after < sortedEvents.length && withinWindow(focusEvent, sortedEvents[after]);
+        for (;;) {
+          const causeGap = before >= 0 ? apart(sortedEvents[before], focusEvent) : Infinity;
+          const effectGap = after < sortedEvents.length ? apart(focusEvent, sortedEvents[after]) : Infinity;
+          const causeOpen = causeGap <= this.temporalWindowMs;
+          const effectOpen = effectGap <= this.temporalWindowMs;
           if (!causeOpen && !effectOpen) break;
-          if (causeOpen) open = consider(sortedEvents[before--], focusEvent);
-          if (open && effectOpen) open = consider(focusEvent, sortedEvents[after++]);
+          const open = causeOpen && (!effectOpen || causeGap <= effectGap)
+            ? consider(sortedEvents[before--], focusEvent)
+            : consider(focusEvent, sortedEvents[after++]);
+          if (!open) break;
         }
       } else {
+        // Where each cause's window ends (two pointers, one pass), and so how
+        // many pairs the window holds. When they are more than the budget,
+        // every k-th pair of them is evaluated, k chosen so they fit: the
+        // budget is spread over the whole timeline rather than spent on its
+        // start. A skipped pair costs nothing; the scan jumps over it.
+        const ends = new Array<number>(sortedEvents.length);
+        let pairs = 0;
+        let end = 0;
+        for (let i = 0; i < sortedEvents.length; i++) {
+          if (end <= i) end = i + 1;
+          while (end < sortedEvents.length && withinWindow(sortedEvents[i], sortedEvents[end])) end++;
+          ends[i] = end;
+          pairs += end - i - 1;
+        }
+        let step = 1;
+        if (pairs > budget) {
+          step = budget > 0 ? Math.ceil(pairs / budget) : pairs + 1;
+          ranking.truncated = true;
+        }
+        // The index, among all the window's pairs, of the cause's first pair.
+        let first = 0;
         scan: for (let i = 0; i < sortedEvents.length - 1; i++) {
           const causeEvent = sortedEvents[i];
-          for (let j = i + 1; j < sortedEvents.length; j++) {
-            const effectEvent = sortedEvents[j];
-            // Every later event is further away still.
-            if (!withinWindow(causeEvent, effectEvent)) break;
-            if (!consider(causeEvent, effectEvent)) break scan;
+          const skip = (step - (first % step)) % step;
+          for (let j = i + 1 + skip; j < ends[i]; j += step) {
+            if (!consider(causeEvent, sortedEvents[j])) break scan;
           }
+          first += ends[i] - i - 1;
         }
       }
     } finally {
@@ -1085,9 +1118,6 @@ export class InferenceService {
     return intersection.length / union.length;
   }
 
-  /**
-   * Extract meaningful keywords from text
-   */
   /** An event's keywords, read once per scan (a scan compares each event with many). */
   private keywordCache: Map<Event, string[]> | null = null;
 
@@ -1099,6 +1129,9 @@ export class InferenceService {
     return words;
   }
 
+  /**
+   * Extract meaningful keywords from text
+   */
   private extractKeywords(text: string): string[] {
     const stopWords = new Set(['the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'was', 'are', 'were', 'be', 'been', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should']);
     

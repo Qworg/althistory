@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
 import { vi, describe, it, expect, afterEach } from 'vitest'
 import CausalSuggestionManager from './CausalSuggestionManager'
 import { apiClient } from '@/services/api'
@@ -220,6 +220,48 @@ describe('CausalSuggestionManager', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await Promise.resolve()
     expect(onUndoReject).toHaveBeenCalled()
+  })
+
+  it('keeps the Undo offered, and says so, when the rejection could not be taken back', async () => {
+    const rejected = suggestion({ isRejected: true, isVisible: false })
+    const onUndoReject = vi.fn().mockResolvedValue(false)
+    render(<CausalSuggestionManager suggestions={[rejected]} events={events} recentlyRejected={rejected} onUndoReject={onUndoReject} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    const status = screen.getByRole('status')
+    expect(await within(status).findByText('Could not undo. Try again.')).toBeInTheDocument()
+    expect(within(status).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+
+    // A retry clears the message while it runs.
+    onUndoReject.mockReturnValueOnce(new Promise(() => undefined))
+    fireEvent.click(within(status).getByRole('button', { name: 'Undo' }))
+    expect(within(status).queryByText('Could not undo. Try again.')).not.toBeInTheDocument()
+  })
+
+  it('moves the focus to the suggestion an undo brought back, not to the page', async () => {
+    const rejected = suggestion({ isRejected: true, isVisible: false })
+    let undone: (value: boolean) => void = () => undefined
+    const onUndoReject = vi.fn(() => new Promise<boolean>(resolve => { undone = resolve }))
+    const { rerender } = render(
+      <CausalSuggestionManager suggestions={[rejected]} events={events} recentlyRejected={rejected} onUndoReject={onUndoReject} />
+    )
+    const undo = screen.getByRole('button', { name: 'Undo' })
+    undo.focus()
+    fireEvent.click(undo)
+    // The hook takes the rejection back, and the panel is given the suggestion again.
+    const restored = { ...rejected, isRejected: false, isVisible: true }
+    rerender(<CausalSuggestionManager suggestions={[restored]} events={events} recentlyRejected={null} onUndoReject={onUndoReject} />)
+    await act(async () => { undone(true) })
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(`[data-suggestion-id="${restored.id}"]`)))
+  })
+
+  it('moves the focus to the panel when the suggestion an undo brought back is not listed', async () => {
+    const rejected = suggestion({ isRejected: true, isVisible: false })
+    const other = suggestion({ id: '2->3', cause_event_id: '2', effect_event_id: '3' })
+    render(
+      <CausalSuggestionManager suggestions={[other]} events={events} recentlyRejected={rejected} onUndoReject={vi.fn().mockResolvedValue(true)} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Suggested links')))
   })
 
   it('uses the theme tokens, not raw colours that do not follow dark mode', () => {

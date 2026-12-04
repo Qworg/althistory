@@ -578,8 +578,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       effectEventId: { type: 'string' },
       rejected: { type: 'boolean', description: 'Rejected: the pair is not suggested again in this graph.' },
       rating: { type: 'string', enum: ['helpful', 'not_helpful', 'needs_improvement'] },
-      comment: { type: 'string', maxLength: 2000 },
-      improvementSuggestion: { type: 'string', maxLength: 2000 },
+      comment: { type: 'string', maxLength: 500 },
+      improvementSuggestion: { type: 'string', maxLength: 500 },
     },
     required: ['causeEventId', 'effectEventId'],
   },
@@ -603,13 +603,17 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   SuggestionFeedbackRemoved: {
     type: 'object',
-    description: 'The pair whose feedback was forgotten.',
+    description: 'The pair whose feedback was taken back, and what is still kept about it.',
     properties: {
       causeEventId: { type: 'string' },
       effectEventId: { type: 'string' },
-      removed: { type: 'boolean', enum: [true] },
+      remaining: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/SuggestionFeedback' },
+        description: 'The records still kept about the pair, either way round (none after `what=all`).',
+      },
     },
-    required: ['causeEventId', 'effectEventId', 'removed'],
+    required: ['causeEventId', 'effectEventId', 'remaining'],
   },
   InferredPressure: {
     type: 'object',
@@ -900,7 +904,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'boolean',
         description:
           'Relationship suggestions only: the graph has more pairs within 30 days of one another than one scan ' +
-          'evaluates (500,000), so the scan stopped and better suggestions may lie among the pairs it skipped.',
+          'evaluates (500,000), so an even sample of them, spread over the whole timeline, was evaluated; better ' +
+          'suggestions may lie among the pairs it skipped.',
       },
     },
   },

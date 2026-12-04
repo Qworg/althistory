@@ -8,18 +8,20 @@
  * A record is kept per suggested pair (cause, effect). A pair someone rejected
  * is not suggested again in that graph, either way round (the graph's own
  * links are left out either way round too); a rating and its comments are
- * kept with the pair for whoever tunes the suggestions next. Removing the
- * record undoes it.
+ * kept with the pair for whoever tunes the suggestions next. Taking the
+ * rejection back keeps the rating and the comments; forgetting the pair
+ * drops everything.
  *
  * Lifecycle: a branch or a full copy of a graph carries its feedback (the
  * events keep their ids); a partial copy, an export and an import do not.
- * Removing a graph for good removes its file.
+ * Removing a graph for good removes its file, and no write queued before
+ * then brings it back.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import { writeFileAtomically } from '../utils/atomicWrite';
-import { AppError, ValidationError } from '../utils/errors';
+import { AppError, NotFoundError, ValidationError } from '../utils/errors';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('SuggestionFeedback');
@@ -33,8 +35,11 @@ export function isSuggestionRating(value: unknown): value is SuggestionRating {
   return (SUGGESTION_RATINGS as readonly unknown[]).includes(value);
 }
 
-/** The longest comment or improvement note kept, in characters. */
-export const SUGGESTION_FEEDBACK_TEXT_LIMIT = 2000;
+/**
+ * The longest comment or improvement note kept, in characters. With the
+ * limit on pairs below, a graph's file stays under about 12 MB.
+ */
+export const SUGGESTION_FEEDBACK_TEXT_LIMIT = 500;
 
 /** The most pairs a graph keeps feedback on. Past it, new feedback is refused (409). */
 export const SUGGESTION_FEEDBACK_LIMIT = 10_000;
@@ -47,7 +52,7 @@ export class SuggestionFeedbackFullError extends AppError {
   constructor(limit: number = SUGGESTION_FEEDBACK_LIMIT) {
     super(
       `This graph already holds feedback on ${limit} suggested links, the most it keeps. ` +
-        'Remove some (DELETE /api/causal/suggestions/feedback) before adding more.'
+        'Forget some (DELETE /api/causal/suggestions/feedback?what=all) before adding more.'
     );
   }
 }
@@ -67,7 +72,7 @@ export interface SuggestionFeedbackInput {
 export interface SuggestionFeedbackRecord {
   causeEventId: string;
   effectEventId: string;
-  /** Once rejected, until the record is removed: a later rating does not bring the suggestion back. */
+  /** Once rejected, until the rejection is taken back: a later rating does not bring the suggestion back. */
   rejected: boolean;
   rating?: SuggestionRating;
   comment?: string;
@@ -75,6 +80,17 @@ export interface SuggestionFeedbackRecord {
   /** ISO 8601: when the pair was first given feedback, and when last. */
   createdAt: string;
   updatedAt: string;
+}
+
+/** What to forget about a pair: its rejection only, or everything said about it. */
+export type SuggestionFeedbackScope = 'rejection' | 'all';
+
+/** What taking feedback back did. */
+export interface SuggestionFeedbackRemoval {
+  /** There was something to take back. */
+  changed: boolean;
+  /** What is still kept about the pair (either way round). */
+  remaining: SuggestionFeedbackRecord[];
 }
 
 interface FeedbackFile {
@@ -110,27 +126,74 @@ export function suggestionFeedbackFile(dataDir: string, graphId: string): string
   return path.join(dataDir, SUGGESTION_FEEDBACK_DIRECTORY, `${graphId}.json`);
 }
 
-/** Give `toGraphId` the feedback `fromGraphId` has (a branch or a full copy). Nothing to copy is no error. */
+/**
+ * Each feedback file's changes, one after another, shared by every repository
+ * and by the copy and the removal below, so none of them interleave.
+ */
+const fileQueues = new Map<string, Promise<unknown>>();
+
+/** The files of graphs removed for good: a write queued before the removal finds the graph gone. */
+const removedFiles = new Set<string>();
+
+function serially<T>(file: string, run: () => Promise<T>): Promise<T> {
+  const previous = fileQueues.get(file) ?? Promise.resolve();
+  const next = previous.then(run, run);
+  const settled = next.catch(() => undefined);
+  fileQueues.set(file, settled);
+  // Forget a queue once it is idle.
+  void settled.then(() => {
+    if (fileQueues.get(file) === settled) fileQueues.delete(file);
+  });
+  return next;
+}
+
+/**
+ * Give `toGraphId` the feedback `fromGraphId` has (a branch or a full copy).
+ * Nothing to copy is no error.
+ */
 export async function copySuggestionFeedback(dataDir: string, fromGraphId: string, toGraphId: string): Promise<void> {
   // A graph whose id is not safe in a file name never had feedback kept.
   if (!SAFE_FILE_ID.test(fromGraphId)) return;
   const from = suggestionFeedbackFile(dataDir, fromGraphId);
   const to = suggestionFeedbackFile(dataDir, toGraphId);
-  let text: string;
-  try {
-    text = await fs.promises.readFile(from, 'utf-8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw error;
-  }
-  await fs.promises.mkdir(path.dirname(to), { recursive: true });
-  await writeFileAtomically(to, text);
+  const text = await serially(from, async () => {
+    try {
+      return await fs.promises.readFile(from, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  });
+  if (text === null) return;
+  await serially(to, async () => {
+    if (removedFiles.has(to)) return;
+    await fs.promises.mkdir(path.dirname(to), { recursive: true });
+    await writeFileAtomically(to, text);
+  });
 }
 
-/** Remove a graph's feedback file (the graph is gone for good). */
+/**
+ * Remove a graph's feedback for good (the graph is gone), with any unreadable
+ * copies kept aside, after the writes already queued for it.
+ */
 export async function removeSuggestionFeedback(dataDir: string, graphId: string): Promise<void> {
   if (!SAFE_FILE_ID.test(graphId)) return;
-  await fs.promises.rm(suggestionFeedbackFile(dataDir, graphId), { force: true });
+  const file = suggestionFeedbackFile(dataDir, graphId);
+  removedFiles.add(file);
+  await serially(file, async () => {
+    await fs.promises.rm(file, { force: true });
+    const directory = path.dirname(file);
+    const aside = `${path.basename(file)}.corrupt-`;
+    // A directory that is not there, or not readable, has nothing aside to remove.
+    const names: unknown = await Promise.resolve()
+      .then(() => fs.promises.readdir(directory))
+      .catch(() => []);
+    for (const name of Array.isArray(names) ? names : []) {
+      if (typeof name === 'string' && name.startsWith(aside)) {
+        await fs.promises.rm(path.join(directory, name), { force: true });
+      }
+    }
+  });
 }
 
 interface LoadedFeedback {
@@ -139,11 +202,37 @@ interface LoadedFeedback {
   corrupt: boolean;
 }
 
+/** The parsed records, if the text is a feedback file; `null` if it is not one. */
+function parseFeedback(text: string): Map<string, SuggestionFeedbackRecord> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  // Valid JSON of another shape (`{}`, `[]`, `{"records":"x"}`) is not an empty
+  // file: it is something else, kept aside like a file that does not parse.
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const records = (parsed as Partial<FeedbackFile>).records;
+  if (!Array.isArray(records)) return null;
+  const byPair = new Map<string, SuggestionFeedbackRecord>();
+  for (const record of records as unknown[]) {
+    const candidate = record as Partial<SuggestionFeedbackRecord> | null;
+    if (typeof candidate?.causeEventId !== 'string' || typeof candidate?.effectEventId !== 'string') continue;
+    byPair.set(pairKey(candidate.causeEventId, candidate.effectEventId), candidate as SuggestionFeedbackRecord);
+  }
+  return byPair;
+}
+
 export class SuggestionFeedbackRepository {
   private readonly dataDir: string;
   private readonly maxRecords: number;
-  /** Each graph's writes, one after another, so two never interleave in the file. */
-  private readonly writes = new Map<string, Promise<unknown>>();
+  /**
+   * Each file's parsed records, with the file they were read from (its inode,
+   * size and modification time): a file replaced, copied in or removed beside
+   * this repository is read again; one unchanged is not parsed on every request.
+   */
+  private readonly parsed = new Map<string, { stamp: string; loaded: LoadedFeedback }>();
 
   constructor(config: SuggestionFeedbackRepositoryConfig) {
     this.dataDir = config.dataDir;
@@ -172,8 +261,8 @@ export class SuggestionFeedbackRepository {
 
   /** Keep what was said about a pair, over what was said about it before. */
   async record(graphId: string, input: SuggestionFeedbackInput, now: Date = new Date()): Promise<SuggestionFeedbackRecord> {
-    assertSafeGraphId(graphId);
-    return this.serially(graphId, async () => {
+    const file = suggestionFeedbackFile(this.dataDir, graphId);
+    return serially(file, async () => {
       const loaded = await this.recordsOf(graphId);
       const key = pairKey(input.causeEventId, input.effectEventId);
       const previous = loaded.records.get(key);
@@ -203,65 +292,89 @@ export class SuggestionFeedbackRepository {
   }
 
   /**
-   * Forget what was said about a pair, either way round: a rejected pair can
-   * be suggested again. Answers whether there was anything to forget.
+   * Take back what was said about a pair, either way round (both records, if
+   * it was given feedback both ways). `rejection` takes back only the
+   * rejection: the pair can be suggested again, and its rating and comments
+   * stay (a record left with nothing in it goes). `all` forgets the pair.
    */
-  async remove(graphId: string, causeEventId: string, effectEventId: string): Promise<boolean> {
-    assertSafeGraphId(graphId);
-    return this.serially(graphId, async () => {
+  async remove(
+    graphId: string,
+    causeEventId: string,
+    effectEventId: string,
+    scope: SuggestionFeedbackScope = 'rejection',
+    now: Date = new Date()
+  ): Promise<SuggestionFeedbackRemoval> {
+    const file = suggestionFeedbackFile(this.dataDir, graphId);
+    return serially(file, async () => {
       const loaded = await this.recordsOf(graphId);
       const updated = new Map(loaded.records);
-      const removed =
-        updated.delete(pairKey(causeEventId, effectEventId)) ||
-        updated.delete(pairKey(effectEventId, causeEventId));
-      if (!removed) return false;
-      await this.persist(graphId, loaded, updated);
-      return true;
+      let changed = false;
+      const remaining: SuggestionFeedbackRecord[] = [];
+      for (const key of new Set([pairKey(causeEventId, effectEventId), pairKey(effectEventId, causeEventId)])) {
+        const record = updated.get(key);
+        if (!record) continue;
+        if (scope === 'all') {
+          updated.delete(key);
+          changed = true;
+          continue;
+        }
+        if (!record.rejected) {
+          remaining.push({ ...record });
+          continue;
+        }
+        changed = true;
+        const kept: SuggestionFeedbackRecord = { ...record, rejected: false, updatedAt: now.toISOString() };
+        if (kept.rating === undefined && kept.comment === undefined && kept.improvementSuggestion === undefined) {
+          updated.delete(key);
+        } else {
+          updated.set(key, kept);
+          remaining.push({ ...kept });
+        }
+      }
+      if (changed) await this.persist(graphId, loaded, updated);
+      return { changed, remaining };
     });
   }
 
-  private serially<T>(graphId: string, run: () => Promise<T>): Promise<T> {
-    const previousWrite = this.writes.get(graphId) ?? Promise.resolve();
-    const write = previousWrite.then(run, run);
-    this.writes.set(graphId, write.catch(() => undefined));
-    return write;
+  /** Give `toGraphId` the feedback `fromGraphId` has (a full copy of the graph). */
+  async copyTo(fromGraphId: string, toGraphId: string): Promise<void> {
+    await copySuggestionFeedback(this.dataDir, fromGraphId, toGraphId);
   }
 
-  /**
-   * A graph's records, read from its file each time: the file is small (at
-   * most {@link SUGGESTION_FEEDBACK_LIMIT} records), and a graph's branch,
-   * copy or removal changes the files without passing through here, so a
-   * copy held in memory would go stale.
-   */
+  /** A graph's records: parsed again only when its file has changed. */
   private async recordsOf(graphId: string): Promise<LoadedFeedback> {
-    const records = new Map<string, SuggestionFeedbackRecord>();
     const file = suggestionFeedbackFile(this.dataDir, graphId);
+    let stamp: string;
+    try {
+      const stat = await fs.promises.stat(file);
+      stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      this.parsed.delete(file);
+      return { records: new Map(), corrupt: false };
+    }
+    const cached = this.parsed.get(file);
+    if (cached?.stamp === stamp) return cached.loaded;
+
     let text: string;
     try {
       text = await fs.promises.readFile(file, 'utf-8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { records, corrupt: false };
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { records: new Map(), corrupt: false };
       throw error;
     }
-    let parsed: Partial<FeedbackFile>;
-    try {
-      parsed = JSON.parse(text) as Partial<FeedbackFile>;
-      if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
-    } catch (error) {
+    const records = parseFeedback(text);
+    let loaded: LoadedFeedback;
+    if (records) {
+      loaded = { records, corrupt: false };
+    } else {
       // Not a reason to fail every suggestion request for the graph: it reads
       // as no feedback, and the file is kept (moved aside) at the next write.
-      logger.warn('Suggestion feedback file could not be read; treating it as empty', {
-        graphId,
-        file,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return { records, corrupt: true };
+      logger.warn('Suggestion feedback file is not a feedback file; treating it as empty', { graphId, file });
+      loaded = { records: new Map(), corrupt: true };
     }
-    for (const record of Array.isArray(parsed.records) ? parsed.records : []) {
-      if (typeof record?.causeEventId !== 'string' || typeof record?.effectEventId !== 'string') continue;
-      records.set(pairKey(record.causeEventId, record.effectEventId), record);
-    }
-    return { records, corrupt: false };
+    this.parsed.set(file, { stamp, loaded });
+    return loaded;
   }
 
   private async persist(
@@ -270,6 +383,10 @@ export class SuggestionFeedbackRepository {
     records: Map<string, SuggestionFeedbackRecord>
   ): Promise<void> {
     const file = suggestionFeedbackFile(this.dataDir, graphId);
+    // The graph was removed for good while this write waited: it is not brought back.
+    if (removedFiles.has(file)) {
+      throw new NotFoundError(`Graph ${graphId} was removed`, 'Graph', graphId);
+    }
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     if (loaded.corrupt) {
       // The unreadable file is evidence: it is kept beside, not overwritten.
@@ -281,10 +398,6 @@ export class SuggestionFeedbackRepository {
     }
     const content: FeedbackFile = { version: 1, records: [...records.values()] };
     await writeFileAtomically(file, JSON.stringify(content, null, 2));
-  }
-
-  /** Give `toGraphId` the feedback `fromGraphId` has (a full copy of the graph). */
-  async copyTo(fromGraphId: string, toGraphId: string): Promise<void> {
-    await this.serially(toGraphId, () => copySuggestionFeedback(this.dataDir, fromGraphId, toGraphId));
+    this.parsed.delete(file);
   }
 }

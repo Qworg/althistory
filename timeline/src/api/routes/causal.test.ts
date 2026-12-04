@@ -17,7 +17,7 @@ import {
   SuggestionFeedbackRepository,
 } from '@/repositories/SuggestionFeedbackRepository';
 import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
-import { runningCopies, startCopyJob } from '@/services/graphCopyJobs';
+import { findCopyJob, resumeCopies, runningCopies, startCopyJob } from '@/services/graphCopyJobs';
 
 /**
  * Partial mock: `getContainer` is replaced so `resolveGraphContext` (which the
@@ -543,7 +543,7 @@ describe('causal route graph scoping', () => {
 
       // Either way round, like the rejection itself.
       const removed = await feedback.remove({ causeEventId: b.id, effectEventId: a.id }).expect(200);
-      expect(removed.body.data).toEqual({ causeEventId: b.id, effectEventId: a.id, removed: true });
+      expect(removed.body.data).toEqual({ causeEventId: b.id, effectEventId: a.id, remaining: [] });
       expect(pairs((await suggestionsOf(graphId, {}).expect(200)).body.data)).toContain(`${a.id}>${b.id}`);
       expect((await feedback.list().expect(200)).body.data).toHaveLength(1);
 
@@ -627,6 +627,64 @@ describe('causal route graph scoping', () => {
       await expect(fs.access(feedbackFile(graphId))).rejects.toThrow();
       // The branch's copy is its own.
       expect((await container.suggestionFeedbackRepository.rejectedPairs(branch.id))(a.id, b.id)).toBe(true);
+    });
+
+    it('takes back only the rejection on DELETE, keeping the rating; what=all forgets the pair', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      const feedback = feedbackOf(graphId);
+      await feedback.post({ causeEventId: a.id, effectEventId: b.id, rating: 'needs_improvement', comment: 'Close' }).expect(201);
+      await feedback.post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(201);
+      expect((await suggestionsOf(graphId, {}).expect(200)).body.data).toEqual([]);
+
+      const undone = await feedback.remove({ causeEventId: a.id, effectEventId: b.id }).expect(200);
+      expect(undone.body.data.remaining).toEqual([
+        expect.objectContaining({ rejected: false, rating: 'needs_improvement', comment: 'Close' }),
+      ]);
+      expect(pairs((await suggestionsOf(graphId, {}).expect(200)).body.data)).toEqual([`${a.id}>${b.id}`]);
+      // Nothing rejected now; the rating is still kept.
+      await feedback.remove({ causeEventId: a.id, effectEventId: b.id }).expect(404);
+      await feedback.remove({ causeEventId: a.id, effectEventId: b.id, what: 'everything' }).expect(400);
+
+      const forgotten = await feedback.remove({ causeEventId: b.id, effectEventId: a.id, what: 'all' }).expect(200);
+      expect(forgotten.body.data.remaining).toEqual([]);
+      expect((await feedback.list().expect(200)).body.data).toEqual([]);
+    });
+
+    it('refuses a page deeper than it holds, saying how to narrow it', async () => {
+      const { graphId } = await graphOf(3);
+      await suggestionsOf(graphId, { offset: 900, limit: 100 }).expect(200);
+      const deep = await suggestionsOf(graphId, { offset: 901, limit: 100 }).expect(400);
+      expect(deep.body.error.message).toMatch(/offset \+ limit must be at most 1000/);
+      await suggestionsOf(graphId, { minConfidence: 0, offset: 1_000_000, limit: 1 }).expect(400);
+    });
+
+    it('makes a branch and a full copy even when their feedback cannot be copied', async () => {
+      const { graphId } = await graphOf(2);
+      // A feedback "file" that cannot be read.
+      await fs.mkdir(feedbackFile(graphId), { recursive: true });
+
+      const branch = await container.graphService.branchGraph(graphId, { name: 'Branch' });
+      expect(await container.graphRepository.findById(branch.id)).not.toBeNull();
+
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValue({
+        sourceGraphId: graphId,
+        targetGraphId: 'copy',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      // An earlier test's container stopped the copies; this one runs them.
+      resumeCopies();
+      await container.jobRepository.initialize();
+      const target = await container.graphService.createGraph({ name: 'Copy' }, { copying: true });
+      await startCopyJob(container, { sourceGraphId: graphId, sourceName: 'Suggestions', target, copyType: 'full' });
+      await Promise.all(runningCopies());
+      expect((await findCopyJob(container, target.id))?.status).toBe('completed');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/without the suggestion feedback/), expect.anything());
     });
   });
 });

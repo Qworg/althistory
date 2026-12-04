@@ -292,6 +292,13 @@ function readSuggestionEventId(query: Request['query']): string | undefined {
   return value;
 }
 
+/**
+ * How deep a page of suggestions can reach (`offset + limit`). Every
+ * suggestion above the page is held while the graph is scanned, so a deep
+ * page would hold that many.
+ */
+export const SUGGESTION_PAGE_DEPTH = 1000;
+
 /** The key of an ordered pair of events. */
 const pairOf = (causeEventId: string, effectEventId: string): string => `${causeEventId}\u0000${effectEventId}`;
 
@@ -306,8 +313,10 @@ const pairOf = (causeEventId: string, effectEventId: string): string => `${cause
  *
  * Only pairs at most 30 days apart (in the world's own days) are considered.
  * Without `eventId` the scan evaluates at most {@link SUGGESTION_PAIR_BUDGET}
- * pairs; a graph dense enough to have more answers `truncated: true`, and
- * `total` counts what the scan reached. Only the page asked for is held.
+ * pairs; a graph dense enough to have more has an even sample of them, spread
+ * over its whole timeline, evaluated, answers `truncated: true`, and `total`
+ * counts what the scan reached. Only the suggestions down to the page asked
+ * for are held, and a page reaches no deeper than {@link SUGGESTION_PAGE_DEPTH}.
  */
 causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -332,6 +341,15 @@ causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), asyn
 
     if (isNaN(parsedOffset) || parsedOffset < 0) {
       throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+    }
+
+    if (parsedOffset + parsedLimit > SUGGESTION_PAGE_DEPTH) {
+      throw new ValidationError(
+        `offset + limit must be at most ${SUGGESTION_PAGE_DEPTH}: the suggestions above a page are held while the graph ` +
+          'is scanned. Narrow them instead, with eventId or a higher minConfidence.',
+        'offset',
+        offset
+      );
     }
 
     const graphId = requireGraphId(req);
@@ -494,27 +512,41 @@ causalRoutes.get('/suggestions/feedback', ...entityPermission('read:relationship
 });
 
 /**
- * DELETE /causal/suggestions/feedback - Forget the feedback on one pair
+ * DELETE /causal/suggestions/feedback - Take back the feedback on one pair
  *
- * `causeEventId` and `effectEventId` in the query, either way round. A pair
- * that was rejected is suggested again. The events need not exist any more.
+ * `causeEventId` and `effectEventId` in the query, either way round (both
+ * records, if the pair was given feedback both ways). `what=rejection` (the
+ * default) takes back the rejection: the pair can be suggested again, and its
+ * rating and comments stay. `what=all` forgets the pair. The events need not
+ * exist any more.
  */
 causalRoutes.delete('/suggestions/feedback', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const query = req.query as Record<string, unknown>;
     const causeEventId = readFeedbackEventId(query, 'causeEventId');
     const effectEventId = readFeedbackEventId(query, 'effectEventId');
-    const removed = await req.container.suggestionFeedbackRepository.remove(requireGraphId(req), causeEventId, effectEventId);
-    if (!removed) {
+    const what = query.what ?? 'rejection';
+    if (what !== 'rejection' && what !== 'all') {
+      throw new ValidationError('what must be rejection or all', 'what', what);
+    }
+    const { changed, remaining } = await req.container.suggestionFeedbackRepository.remove(
+      requireGraphId(req),
+      causeEventId,
+      effectEventId,
+      what
+    );
+    if (!changed) {
       throw new NotFoundError(
-        `No feedback on the pair ${causeEventId} and ${effectEventId}`,
+        what === 'all'
+          ? `No feedback on the pair ${causeEventId} and ${effectEventId}`
+          : `The pair ${causeEventId} and ${effectEventId} is not rejected`,
         'SuggestionFeedback',
         `${causeEventId}->${effectEventId}`
       );
     }
     res.json({
       success: true,
-      data: { causeEventId, effectEventId, removed: true },
+      data: { causeEventId, effectEventId, remaining },
       requestId: req.requestId
     });
   } catch (error) {

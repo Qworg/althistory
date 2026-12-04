@@ -994,13 +994,20 @@ curl -s "http://localhost:3000/api/causal/suggestions?eventId=$EVENT&minConfiden
   -H "X-Graph-Id: $GRAPH" -H "X-API-Key: $KEY"
 ```
 
-`pagination.total` counts every suggestion that passed the filters. Without
-`eventId` the server evaluates at most **500,000 pairs** in one request. A
-graph with more pairs inside the window (thousands of events within a month
-of one another) answers `truncated: true`, and `total` counts only the pairs
-the scan reached. Narrow it with `eventId` to see the rest.
-`POST /api/suggest/relationships` has the same budget and the same
-`truncated` flag.
+`pagination.total` counts every suggestion that passed the filters. A page
+reaches at most **1,000** deep: `offset + limit` past that is a `400`, because
+every suggestion above the page is held while the graph is scanned. Narrow the
+suggestions with `eventId` or a higher `minConfidence` instead. Suggestions of
+equal confidence are ordered by their events (time, then id), so consecutive
+pages join up.
+
+Without `eventId` the server evaluates at most **500,000 pairs** in one
+request. A graph with more pairs inside the window (thousands of events within
+a month of one another) has an even sample of them evaluated, spread over its
+whole timeline rather than its earliest events, and answers `truncated: true`.
+`total` then counts only the pairs evaluated. Narrow it with `eventId` to see
+every pair of one event. `POST /api/suggest/relationships` has the same budget
+and the same `truncated` flag.
 
 A suggestion is not in the link's shape. To accept one, create the link:
 
@@ -1017,12 +1024,13 @@ To decline one, `POST /api/causal/suggestions/feedback` with
 `{ causeEventId, effectEventId, rejected: true }` (`write:relationships`).
 The pair is not suggested again in that graph. A `rating` (`helpful`,
 `not_helpful`, `needs_improvement`) with an optional `comment` and
-`improvementSuggestion` (2,000 characters each) is kept with the pair and
+`improvementSuggestion` (500 characters each) is kept with the pair and
 hides nothing. `GET /api/causal/suggestions/feedback` lists what is kept, the
 most recent first. `DELETE /api/causal/suggestions/feedback?causeEventId=…&effectEventId=…`
-forgets one pair, either way round, which undoes a rejection. A graph keeps
-feedback on at most 10,000 pairs; past that, new feedback is a `409` until
-some is removed.
+takes back a rejection, either way round: the pair can be suggested again, and
+its rating and comments stay. Add `what=all` to forget the pair altogether. A
+graph keeps feedback on at most 10,000 pairs; past that, new feedback is a
+`409` until some is forgotten.
 
 The feedback stays with the graph's files (`suggestion-feedback/` under the
 data directory). A branch and a full copy of the graph take it with them,

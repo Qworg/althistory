@@ -142,7 +142,7 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     vi.restoreAllMocks();
   });
 
-  /** `count` events within one day of one another: every pair is inside the window. */
+  /** `count` events a minute apart: every pair is inside the window. */
   function dense(count: number): Event[] {
     return Array.from(
       { length: count },
@@ -157,17 +157,23 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     );
   }
 
-  it('stops at the pair budget and says so, evaluating no more pairs than it allows', () => {
+  const indexOf = (event: Event): number => Number(event.id.slice(1));
+
+  it('keeps to the pair budget, says so, and spreads it over the whole timeline', () => {
     const service = new InferenceService();
     const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
     // 1,200 events: 719,400 pairs inside the window.
     const ranking = service.rankCausalLinks(dense(1200), undefined, { limit: 20, maxPairs: 5_000 });
     expect(ranking.truncated).toBe(true);
-    expect(ranking.pairsEvaluated).toBe(5_000);
-    expect(scorer).toHaveBeenCalledTimes(5_000);
+    expect(ranking.pairsEvaluated).toBeLessThanOrEqual(5_000);
+    expect(ranking.pairsEvaluated).toBeGreaterThan(2_500);
+    expect(scorer).toHaveBeenCalledTimes(ranking.pairsEvaluated);
     expect(ranking.suggestions).toHaveLength(20);
     expect(ranking.total).toBeGreaterThan(20);
-    expect(ranking.total).toBeLessThanOrEqual(5_000);
+    // Causes from every part of the history, not only its start.
+    const causes = scorer.mock.calls.map(([cause]) => indexOf(cause));
+    expect(Math.min(...causes)).toBe(0);
+    expect(Math.max(...causes)).toBeGreaterThan(1_000);
   });
 
   it('holds only the best `limit` while scanning, in the order a full sort would give', () => {
@@ -183,17 +189,40 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     }
   });
 
-  it('scans one event nearest first, so a budget that runs out leaves the closest pairs', () => {
+  it('orders ties by the events alone, so pages join up whatever order the store lists them in', () => {
+    const service = new InferenceService();
+    // Many equal confidences, and events at one moment.
+    const same = Array.from(
+      { length: 30 },
+      (_, i) => new Event({ id: `s${String(i).padStart(2, '0')}`, description: 'x y z', actor: 'A', target: 'B', timestamp: new Date(START) })
+    );
+    const key = (r: { suggestions: { cause_event_id: string; effect_event_id: string }[] }) =>
+      r.suggestions.map((s) => `${s.cause_event_id}>${s.effect_event_id}`);
+    const forwards = key(service.rankCausalLinks(same, undefined, { limit: 40 }));
+    const backwards = key(service.rankCausalLinks([...same].reverse(), undefined, { limit: 40 }));
+    expect(backwards).toEqual(forwards);
+    // A pair at one moment is taken the lower id first.
+    expect(forwards[0]).toBe('s00>s01');
+
+    const shuffled = [...same].sort((a, b) => (a.id.charCodeAt(2) * 7) % 11 - (b.id.charCodeAt(2) * 7) % 11);
+    const all = key(service.rankCausalLinks(shuffled));
+    const pages: string[] = [];
+    for (let offset = 0; offset < 100; offset += 20) {
+      pages.push(...key(service.rankCausalLinks([...same].reverse(), undefined, { limit: offset + 20 })).slice(offset, offset + 20));
+    }
+    expect(pages).toEqual(all.slice(0, 100));
+  });
+
+  it('scans one event nearest in time first, so a budget that runs out leaves the closest pairs', () => {
     const service = new InferenceService();
     const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
-    const focus = service.rankCausalLinks(dense(41), undefined, { focusEventId: 'd20', maxPairs: 4 });
+    const at = (id: string, minutes: number) =>
+      new Event({ id, description: 'Edict of the grain council', actor: 'A', target: 'B', timestamp: new Date(START + minutes * 60_000) });
+    // Before the focus: 1 and 2 minutes away; after it: 10, 11, 12.
+    const events = [at('b2', -2), at('b1', -1), at('f', 0), at('a10', 10), at('a11', 11), at('a12', 12)];
+    const focus = service.rankCausalLinks(events, undefined, { focusEventId: 'f', maxPairs: 3 });
     expect(focus.truncated).toBe(true);
-    expect(scorer.mock.calls.map(([cause, effect]) => `${cause.id}>${effect.id}`)).toEqual([
-      'd19>d20',
-      'd20>d21',
-      'd18>d20',
-      'd20>d22',
-    ]);
+    expect(scorer.mock.calls.map(([cause, effect]) => `${cause.id}>${effect.id}`)).toEqual(['b1>f', 'b2>f', 'f>a10']);
   });
 
   it('suggestRelationships spends the default budget, and rankRelationships says when it ran out', () => {
@@ -202,7 +231,8 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
     const ranked = service.rankRelationships(events, { minConfidence: 0, maxSuggestions: 5 });
     expect(ranked.truncated).toBe(true);
-    expect(scorer).toHaveBeenCalledTimes(SUGGESTION_PAIR_BUDGET);
+    expect(scorer.mock.calls.length).toBeLessThanOrEqual(SUGGESTION_PAIR_BUDGET);
+    expect(scorer.mock.calls.length).toBeGreaterThan(SUGGESTION_PAIR_BUDGET / 2);
     expect(ranked.suggestions).toHaveLength(5);
 
     const small = service.rankRelationships(events.slice(0, 50), { minConfidence: 0, maxSuggestions: 5, maxPairs: 10_000 });

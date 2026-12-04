@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react'
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { Portal } from '@/components/ui/Portal'
 import { Event, CausalSuggestion } from '@/types'
 import { SuggestionWithState, SuggestionFeedback } from '@/hooks/useCausalSuggestions'
@@ -34,9 +34,15 @@ export interface CausalSuggestionManagerProps {
   onShowAllSuggestions?: () => void
   /** The suggestion rejected last, offered to be taken back. */
   recentlyRejected?: CausalSuggestion | null
-  /** Take the rejection back. May return a promise; a failure is the caller's to report. */
+  /**
+   * Take the rejection back. May return a promise of whether it was; a
+   * failure is the caller's to report, and leaves Undo offered.
+   */
   onUndoReject?: (suggestion: CausalSuggestion) => unknown
 }
+
+/** The longest comment or note the server keeps (its own limit). */
+const SUGGESTION_FEEDBACK_TEXT_LIMIT = 500
 
 const TYPE_LABELS: Record<CausalSuggestion['relationship_type'], string> = {
   direct: 'Direct',
@@ -71,9 +77,31 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
     void Promise.resolve(onSuggestionAccept?.(suggestion)).catch(() => undefined)
   }, [onSuggestionAccept])
 
+  // The suggestion whose rejection could not be taken back (Undo stays).
+  const [undoFailedFor, setUndoFailedFor] = useState<string | null>(null)
+  // The suggestion an undo brought back, to move the focus to once it is listed.
+  const [focusAfterUndo, setFocusAfterUndo] = useState<string | null>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
+
   const undoReject = useCallback((suggestion: CausalSuggestion) => {
-    void Promise.resolve(onUndoReject?.(suggestion)).catch(() => undefined)
+    setUndoFailedFor(null)
+    void Promise.resolve(onUndoReject?.(suggestion))
+      .then(undone => {
+        if (undone === false) setUndoFailedFor(suggestion.id)
+        else setFocusAfterUndo(suggestion.id)
+      })
+      .catch(() => setUndoFailedFor(suggestion.id))
   }, [onUndoReject])
+
+  // The Undo button goes once it has worked: the focus goes to the suggestion
+  // it brought back, or to the panel, not to the page.
+  useEffect(() => {
+    if (!focusAfterUndo) return
+    const row = rowRefs.current.get(focusAfterUndo)
+    ;(row ?? panelRef.current)?.focus()
+    setFocusAfterUndo(null)
+  }, [focusAfterUndo, suggestions])
 
   // Show feedback modal for a suggestion
   const showFeedbackForSuggestion = useCallback((suggestion: SuggestionWithState) => {
@@ -101,7 +129,12 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
   return (
     <div className={`causal-suggestion-manager ${className}`}>
       {/* Suggestions Panel */}
-      <div className="bg-card border border-line rounded-lg shadow-lg">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        aria-label="Suggested links"
+        className="bg-card border border-line rounded-lg shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-line">
           <div className="flex items-center space-x-3">
@@ -135,6 +168,9 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
               >
                 Undo
               </button>
+              {undoFailedFor === recentlyRejected.id && (
+                <span className="text-danger">Could not undo. Try again.</span>
+              )}
             </div>
           )}
         </div>
@@ -150,7 +186,13 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
             return (
               <div
                 key={suggestion.id}
-                className="p-4 border-b border-line hover:bg-subtle transition-colors"
+                ref={element => {
+                  if (element) rowRefs.current.set(suggestion.id, element)
+                  else rowRefs.current.delete(suggestion.id)
+                }}
+                tabIndex={-1}
+                data-suggestion-id={suggestion.id}
+                className="p-4 border-b border-line hover:bg-subtle transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected"
               >
                 {/* Suggestion Header */}
                 <div className="flex items-start justify-between mb-3">
@@ -355,6 +397,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                       }))}
                       className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected"
                       rows={3}
+                      maxLength={SUGGESTION_FEEDBACK_TEXT_LIMIT}
                       placeholder="Tell us more about your experience with this suggestion..."
                     />
                   </div>
@@ -372,6 +415,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                       }))}
                       className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected"
                       rows={2}
+                      maxLength={SUGGESTION_FEEDBACK_TEXT_LIMIT}
                       placeholder="Suggest improvements for future AI suggestions..."
                     />
                   </div>

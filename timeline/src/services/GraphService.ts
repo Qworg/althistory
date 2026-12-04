@@ -439,8 +439,17 @@ export class GraphService {
       request.description?.trim()
     );
     // The events keep their ids, so the suggestions rejected in the source
-    // stay rejected in the branch.
-    await copySuggestionFeedback(this.dataDir, sourceGraphId, branchGraph.id);
+    // stay rejected in the branch. Best effort: the branch is made, and losing
+    // its feedback is not a reason to say it was not.
+    try {
+      await copySuggestionFeedback(this.dataDir, sourceGraphId, branchGraph.id);
+    } catch (error) {
+      this.logger.warn('The branch was made without its source\'s suggestion feedback', {
+        sourceGraphId,
+        branchGraphId: branchGraph.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     this.announce(branchGraph.id, {
       kind: 'graph',
       operation: 'create',
