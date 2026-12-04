@@ -6,6 +6,7 @@ import { GraphValidator, ScopedGraphServices } from './validation/GraphValidator
 import { Event } from '@/models';
 import { ExitCode } from './utils/exitCodes';
 import { runCLI } from './index';
+import { redateInStore } from '@/test/redateInStore';
 
 describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
   let engine: DirectEngine;
@@ -98,10 +99,9 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         weight: 0.8,
       });
 
-      // Later update cause timestamp to after effect (temporal paradox)
-      await engine.updateEvent(testGraphId, evt1.id, {
-        timestamp: '1975-01-01T00:00:00.000Z',
-      });
+      // The cause later moved after its effect (temporal paradox). The engine
+      // refuses that move now (#59); a graph from before it can hold one.
+      await redateInStore(testGraphId, evt1.id, '1975-01-01T00:00:00.000Z');
 
       const report = await engine.validateGraph(testGraphId);
       expect(report.valid).toBe(false);
@@ -155,10 +155,8 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         weight: 0.8,
       });
 
-      // Move the cause after the effect: the validator reports it.
-      await engine.updateEvent(testGraphId, evt1.id, {
-        timestamp: '1975-01-01T00:00:00.000Z',
-      });
+      // The cause after the effect (as a graph from before #59 can hold it): the validator reports it.
+      await redateInStore(testGraphId, evt1.id, '1975-01-01T00:00:00.000Z');
 
       const before = await engine.validateGraph(testGraphId);
       expect(before.valid).toBe(false);
@@ -573,7 +571,7 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         timestamp: '2020-01-01T00:00:00.000Z',
       });
       await engine.createCausalLink(testGraphId, { reasoning: 'Test evidence', causeId: e1.id, effectId: e2.id });
-      await engine.updateEvent(testGraphId, e1.id, { timestamp: '2030-01-01T00:00:00.000Z' });
+      await redateInStore(testGraphId, e1.id, '2030-01-01T00:00:00.000Z');
 
       const exitCode = await runCLI([
         'node',
