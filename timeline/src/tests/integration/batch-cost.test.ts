@@ -601,8 +601,9 @@ describe('recording a batch', () => {
       const [old] = Object.keys((await container.graphRepository.checkout(graphId)).relationships);
       await run({ metadata: {}, data: { arcs: [], events: [], causalRelationships: [{ ...link('p', 'q'), evidence: 'replaced' }] } }, graphId, 'overwrite');
       const head = await container.graphRepository.checkout(graphId);
-      expect(Object.keys(head.relationships)).toHaveLength(1);
-      expect(Object.keys(head.relationships)).not.toContain(old);
+      // A fragment's link without an id is the graph's link between its two
+      // events: the replacement takes its id, and nothing of the old one is left.
+      expect(Object.keys(head.relationships)).toEqual([old]);
       expect(Object.values(head.relationships)[0].evidence).toBe('replaced');
     });
   });

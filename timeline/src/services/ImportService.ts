@@ -48,7 +48,7 @@ import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
-import { type ImportPlan, type SettledConflict, emptyGraphState, judgeImportPlan, planImport } from './importPlan';
+import { type ImportGraphState, type ImportPlan, type SettledConflict, type StoredRecord, emptyGraphState, judgeImportPlan, leftOutMessage, planImport } from './importPlan';
 
 // ============================================================================
 // Constants
@@ -111,7 +111,8 @@ export type ImportWarningCode =
   | 'EMPTY_COLLECTION'
   | 'INVALID_VALUE'
   | 'CALENDAR_MISMATCH'
-  | 'MISSING_CHECKSUM';
+  | 'MISSING_CHECKSUM'
+  | 'LINK_LEFT_OUT';
 
 export interface ImportSummary {
   eventCount: number;
@@ -246,6 +247,22 @@ type ExistingGraphData = {
 type ResolvedImport =
   | { ok: false; errors: ImportError[]; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] }
   | { ok: true; plan: ImportPlan; document: AlthistoryExport; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] };
+
+/** One line for a refused import: its first reason, and how many more there are. */
+function refusalSummary(errors: readonly ImportError[]): string {
+  const [first] = errors;
+  if (!first) return 'Import failed';
+  const more = errors.length > 1 ? ` (and ${errors.length - 1} more)` : '';
+  return `Import refused: ${first.path}: ${first.message}${more}`;
+}
+
+/**
+ * A read and checked document planned against the graph it goes into (see
+ * `planDocument`): refused, or the plan both importers write.
+ */
+export type PlannedDocument =
+  | { ok: false; errors: ImportError[]; conflicts: ImportConflict[] }
+  | { ok: true; plan: ImportPlan; graph: ImportGraphState; conflicts: ImportConflict[] };
 
 // ============================================================================
 // ImportService Implementation
@@ -1791,26 +1808,56 @@ export class ImportService {
     await this.updateJobProgress(jobId, 20, 'Validating cross-graph references...');
     const crossGraphErrors = await this.validateCrossGraphReferences(document);
     if (crossGraphErrors.length > 0) return refused(crossGraphErrors);
-
-    // An event and an arc share one id namespace in the live store: an id the
-    // target graph uses for the other kind is refused under every resolution.
-    const otherKindErrors = target ? await this.otherKindIdErrors(document, target, options.mode) : [];
-    if (otherKindErrors.length > 0) return refused(otherKindErrors);
     if (cancelled()) return refused(CANCELLED);
 
     await this.updateJobProgress(jobId, 25, 'Detecting conflicts...');
-    conflicts = target ? await this.detectConflicts(document, target, options.mode) : [];
+    const planned = await this.planDocument(document, options, graph);
+    conflicts = planned.conflicts;
+    if (!planned.ok) return refused(planned.errors);
+    // A link left out with an event the import skips is said, not dropped silently.
+    const leftOut = planned.plan.links.flatMap((link): ImportWarning[] => {
+      const message = leftOutMessage(link);
+      return message ? [{ path: `$.data.causalRelationships[${link.index}]`, message, code: 'LINK_LEFT_OUT' }] : [];
+    });
+    return { ok: true, plan: planned.plan, document, warnings: [...warnings, ...leftOut], summary, conflicts };
+  }
+
+  /**
+   * The plan of a document already read and checked, against the graph it
+   * goes into: an id the graph uses for the other kind of entity is refused,
+   * the conflicts with the graph are found and settled (by the resolution, or
+   * under `manual` by the choice made for each, every error-level one needing
+   * one), the plan is made and the graph it ends with judged. Both importers
+   * plan with this -- this service's, and the CLI's direct one -- so they
+   * write the same thing. `graph` is the target as it is (its head), read
+   * here when not given; it is read once for all of this.
+   */
+  async planDocument(
+    document: AlthistoryExport,
+    options: Pick<ImportOptions, 'mode' | 'graphId' | 'conflictResolution' | 'manualResolutions'>,
+    graph?: ImportGraphState
+  ): Promise<PlannedDocument> {
+    const target = options.mode === 'create-new' ? undefined : options.graphId;
+    const state = graph ?? (target ? await this.loadExistingGraph(target).catch(() => emptyGraphState()) : emptyGraphState());
+    // An event and an arc share one id namespace in the live store: an id the
+    // target graph uses for the other kind is refused under every resolution.
+    const otherKindErrors = target ? this.otherKindIdErrors(document, state, options.mode) : [];
+    if (otherKindErrors.length > 0) return { ok: false, errors: otherKindErrors, conflicts: [] };
+
+    const conflicts = target ? this.conflictsWith(document, state, options.mode) : [];
     if (options.conflictResolution === 'manual') {
       // FIX #10: every error-level conflict needs a choice.
       const unresolved = conflicts.filter((c) => c.severity === 'error' && !options.manualResolutions?.[c.id]);
       if (unresolved.length > 0) {
-        return refused(
-          unresolved.map((c) => ({
+        return {
+          ok: false,
+          conflicts,
+          errors: unresolved.map((c) => ({
             path: `conflict.${c.entityType}.${c.entityId}`,
             message: `Unresolved conflict: ${c.message}`,
             code: c.type.toUpperCase() as ImportErrorCode,
-          }))
-        );
+          })),
+        };
       }
     }
     // A conflict settles its entity: with a strategy, by the strategy; under
@@ -1821,12 +1868,12 @@ export class ImportService {
       const choice = options.conflictResolution === 'manual' ? options.manualResolutions?.[conflict.id] || conflict.suggestedResolution : options.conflictResolution;
       settled.set(`${conflict.entityType}:${conflict.entityId}`, choice);
     }
-    const plan = planImport({ document, graph, mode: options.mode, graphId: target, settle: (kind, id) => settled.get(`${kind}:${id}`) });
-    // A cause after its effect in the graph the import ends with is refused,
-    // whatever settled the conflicts: no choice makes an inverted link valid.
-    const paradoxes = judgeImportPlan(plan, graph);
-    if (paradoxes.length > 0) return refused(paradoxes);
-    return { ok: true, plan, document, warnings, summary, conflicts };
+    const plan = planImport({ document, graph: state, mode: options.mode, graphId: target, settle: (kind, id) => settled.get(`${kind}:${id}`) });
+    // A cause after its effect, or a cycle, in the graph the import ends with
+    // is refused, whatever settled the conflicts: no choice makes either valid.
+    const paradoxes = judgeImportPlan(plan, state);
+    if (paradoxes.length > 0) return { ok: false, errors: paradoxes, conflicts };
+    return { ok: true, plan, graph: state, conflicts };
   }
 
   /**
@@ -1844,6 +1891,11 @@ export class ImportService {
       summary: resolved.summary,
       conflicts: resolved.conflicts,
     };
+  }
+
+  /** A graph as an import finds it (its head), for `planDocument`; one with no version yet holds nothing. */
+  async graphState(graphId: string): Promise<ImportGraphState> {
+    return this.loadExistingGraph(graphId).catch(() => emptyGraphState());
   }
 
   private async loadExistingGraph(graphId: string): Promise<ExistingGraphData> {
@@ -1871,14 +1923,8 @@ export class ImportService {
    * already uses for the other (an event named like an arc, or the reverse).
    * `replace` clears the graph first, so it cannot collide.
    */
-  private async otherKindIdErrors(importData: AlthistoryExport, graphId: string, mode: ImportMode): Promise<ImportError[]> {
+  private otherKindIdErrors(importData: AlthistoryExport, graphData: ImportGraphState, mode: ImportMode): ImportError[] {
     if (mode === 'create-new' || mode === 'replace') return [];
-    let graphData: ExistingGraphData;
-    try {
-      graphData = await this.loadExistingGraph(graphId);
-    } catch {
-      return [];
-    }
     const arcIds = new Set(graphData.arcs.map((a) => a.id));
     const eventIds = new Set(graphData.events.map((e) => e.id));
     const errors: ImportError[] = [];
@@ -1904,6 +1950,20 @@ export class ImportService {
     targetGraphId: string,
     mode: ImportMode
   ): Promise<ImportConflict[]> {
+    if (mode === 'create-new' || mode === 'replace') return [];
+    let graphData: ImportGraphState;
+    try {
+      graphData = await this.loadExistingGraph(targetGraphId);
+    } catch (error) {
+      // Graph doesn't exist or error loading - no conflicts
+      this.logger.warn('Could not load graph for conflict detection', { graphId: targetGraphId, error });
+      return [];
+    }
+    return this.conflictsWith(importData, graphData, mode);
+  }
+
+  /** The conflicts of a document with a graph already read (see `detectConflicts`). */
+  private conflictsWith(importData: AlthistoryExport, graphData: ImportGraphState, mode: ImportMode): ImportConflict[] {
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
 
@@ -1925,15 +1985,20 @@ export class ImportService {
       }
     };
 
-    try {
-      const graphData = await this.loadExistingGraph(targetGraphId);
+    {
       const exportData = importData.data;
+      // Each kind of the graph's entities by id, read once: a find per
+      // incoming entity made the check cost the document times the graph.
+      const byId = (list: StoredRecord[]): Map<string, StoredRecord> => new Map(list.map((entity) => [entity.id, entity]));
+      const graphEvents = byId(graphData.events);
+      const graphArcs = byId(graphData.arcs);
+      const graphRelationships = byId(graphData.relationships);
+      const graphPressures = byId(graphData.pressures);
 
       // Check for duplicate event IDs
-      const existingEventIds = new Set(graphData.events.map((e) => e.id));
       (exportData.events || []).forEach((event) => {
-        if (existingEventIds.has(event.id)) {
-          const existing = graphData.events.find((e) => e.id === event.id);
+        const existing = graphEvents.get(event.id);
+        if (existing) {
           addConflict({
             id: `conflict-event-${event.id}`,
             type: 'duplicate-id',
@@ -1951,10 +2016,9 @@ export class ImportService {
       });
 
       // Check for duplicate arc IDs
-      const existingArcIds = new Set(graphData.arcs.map((a) => a.id));
       (exportData.arcs || []).forEach((arc) => {
-        if (existingArcIds.has(arc.id)) {
-          const existing = graphData.arcs.find((a) => a.id === arc.id);
+        const existing = graphArcs.get(arc.id);
+        if (existing) {
           addConflict({
             id: `conflict-arc-${arc.id}`,
             type: 'duplicate-id',
@@ -1972,7 +2036,7 @@ export class ImportService {
       });
 
       // An id the graph uses for the other kind of entity: refused by the import whatever the resolution.
-      for (const error of await this.otherKindIdErrors(importData, targetGraphId, mode)) {
+      for (const error of this.otherKindIdErrors(importData, graphData, mode)) {
         const hit = /^\$\.data\.(events|arcs)\[(\d+)\]\.id$/.exec(error.path);
         if (!hit) continue;
         const entityType = hit[1] === 'events' ? 'event' : 'arc';
@@ -1991,10 +2055,9 @@ export class ImportService {
       }
 
       // Check for duplicate relationship IDs
-      const existingRelIds = new Set(graphData.relationships.map((r) => r.id));
       (exportData.causalRelationships || []).forEach((rel) => {
-        if (existingRelIds.has(rel.id)) {
-          const existing = graphData.relationships.find((r) => r.id === rel.id);
+        const existing = graphRelationships.get(rel.id);
+        if (existing) {
           addConflict({
             id: `conflict-rel-${rel.id}`,
             type: 'duplicate-id',
@@ -2013,10 +2076,9 @@ export class ImportService {
 
       // Check for duplicate pressure IDs: without a conflict, a pressure the
       // graph already holds was replaced under every resolution, `skip` too.
-      const existingPressureIds = new Set(graphData.pressures.map((p) => p.id));
       (exportData.inferredPressures || []).forEach((pressure) => {
-        if (existingPressureIds.has(pressure.id)) {
-          const existing = graphData.pressures.find((p) => p.id === pressure.id);
+        const existing = graphPressures.get(pressure.id);
+        if (existing) {
           addConflict({
             id: `conflict-pressure-${pressure.id}`,
             type: 'duplicate-id',
@@ -2122,6 +2184,15 @@ export class ImportService {
       });
       const outside = (inner: { start: Date; end: Date }, outer: { start: Date; end: Date }): boolean =>
         compareInstants(inner.start, outer.start) < 0 || compareInstants(inner.end, outer.end) > 0;
+      // The graph's arcs under each parent, read once.
+      const existingChildren = new Map<string, Array<[string, ExistingArcBounds]>>();
+      for (const entry of existingArcsMap.entries()) {
+        const parent = parentOf(entry[1].raw);
+        if (!parent) continue;
+        const siblings = existingChildren.get(parent);
+        if (siblings) siblings.push(entry);
+        else existingChildren.set(parent, [entry]);
+      }
       incomingArcs.forEach((incoming, arcId) => {
         const parentId = parentOf(incoming.raw);
         const parentSpan = parentId ? (incomingArcs.get(parentId) ?? (existingArcsMap.get(parentId) ? { start: existingArcsMap.get(parentId)!.startTime, end: existingArcsMap.get(parentId)!.endTime } : undefined)) : undefined;
@@ -2140,9 +2211,8 @@ export class ImportService {
           return;
         }
         // Existing children of an arc this import replaces must still lie within it.
-        for (const [existingId, existingArc] of existingArcsMap.entries()) {
+        for (const [existingId, existingArc] of existingChildren.get(arcId) ?? []) {
           if (existingId === arcId || incomingArcs.has(existingId)) continue;
-          if (parentOf(existingArc.raw) !== arcId) continue;
           if (outside({ start: existingArc.startTime, end: existingArc.endTime }, incoming)) {
             addConflict({
               id: `conflict-temporal-arc-${arcId}`,
@@ -2158,12 +2228,6 @@ export class ImportService {
             break;
           }
         }
-      });
-    } catch (error) {
-      // Graph doesn't exist or error loading - no conflicts
-      this.logger.warn('Could not load graph for conflict detection', {
-        graphId: targetGraphId,
-        error,
       });
     }
 
@@ -2370,6 +2434,9 @@ export class ImportService {
             completedJob.status = result.success ? 'completed' : 'failed';
             completedJob.completedAt = new Date().toISOString();
             completedJob.result = result;
+            // A refused import says why in the job's error, as a failed one
+            // does; every reason is in `result.errors`.
+            if (!result.success) completedJob.error = refusalSummary(result.errors);
             completedJob.progress = 100;
             completedJob.progressMessage = result.success ? 'Import completed' : 'Import failed';
           }

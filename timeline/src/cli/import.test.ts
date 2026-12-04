@@ -153,7 +153,7 @@ describe('althistory import (direct)', () => {
       await expect(engine.importGraph(JSON.stringify(numeric))).rejects.toMatchObject({ exitCode: ExitCode.VALIDATION_FAILED, message: expect.stringMatching(/checksum must be a string/) });
     });
 
-    it('takes a link to an event of another graph past the reference check, and says it was not imported', async () => {
+    it('takes a link to an event of another graph past the reference check, and keeps it in the version as the API importer does', async () => {
       const { document } = await source();
       const other = await engine.createGraph('Other graph');
       made.push(other.id);
@@ -163,8 +163,12 @@ describe('althistory import (direct)', () => {
       });
       const result = await engine.importGraph(crossing);
       made.push(result.graphId);
-      expect(result.imported.relationships).toBe(1);
-      expect(result.warnings).toContainEqual(expect.stringMatching(/names an event of another graph \(.+\) and was not imported/));
+      expect(result.imported.relationships).toBe(2);
+      // In the graph's version (and its export) as a link to the other graph's
+      // event; the live store, which holds this graph's events only, lists the local link alone.
+      const reExported = JSON.parse((await engine.exportGraph(result.graphId, 'json')).content!) as ExportDocument;
+      expect(reExported.data.causalRelationships.find((link) => link.id === 'cross-1')).toMatchObject({ cause_event_id: remote.id, causeGraphId: other.id });
+      expect(await engine.listCausalLinks(result.graphId)).toHaveLength(1);
       // A graph that does not exist is refused, by the server's check.
       const missing = edited(document, (d) => {
         d.data.causalRelationships.push({ ...d.data.causalRelationships[0]!, id: 'cross-2', cause_event_id: 'x', causeGraphId: 'no-such-graph' });
@@ -180,9 +184,11 @@ describe('althistory import (direct)', () => {
       await engine.deleteCausalLink(graphId, causeId, effectId);
       const crossing = { data: { events: [], arcs: [], causalRelationships: [{ cause_event_id: causeId, effect_event_id: effectId, causeGraphId: other.id, weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' }] } };
       const result = await engine.importGraph(JSON.stringify(crossing), { graphId });
-      expect(result.imported.relationships).toBe(0);
-      expect(result.warnings).toContainEqual(expect.stringMatching(new RegExp(`names an event of another graph \\(${other.id}\\)`)));
+      expect(result.imported.relationships).toBe(1);
+      // Kept as a link from the other graph's event, not as one between this graph's two events.
       expect(await engine.listCausalLinks(graphId)).toEqual([]);
+      const reExported = JSON.parse((await engine.exportGraph(graphId, 'json')).content!) as ExportDocument;
+      expect(reExported.data.causalRelationships).toEqual([expect.objectContaining({ cause_event_id: causeId, effect_event_id: effectId, causeGraphId: other.id })]);
     });
 
     it('checks a link that names the -g graph itself exactly as a link that names no graph', async () => {

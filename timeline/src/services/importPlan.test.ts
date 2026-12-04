@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { AlthistoryExport } from './ExportService';
-import { type ImportGraphState, type SettledConflict, emptyGraphState, judgeImportPlan, planImport } from './importPlan';
+import { type ImportGraphState, type SettledConflict, emptyGraphState, judgeImportPlan, leftOutMessage, planImport } from './importPlan';
 
 const Y = (year: number): string => `${year}-01-01T00:00:00.000Z`;
 
@@ -68,5 +68,38 @@ describe('planImport and judgeImportPlan', () => {
     expect(plan.events.map((event) => event.action)).toEqual(['overwrite', 'overwrite']);
     expect(plan.deletes).toEqual({ events: ['Z'], arcs: [], relationships: ['l1'], pressures: [] });
     expect(judgeImportPlan(plan, graph)).toEqual([]);
+  });
+
+  it('writes a new event a conflict settles `rename` under its own id, and leaves out a link to a new event it skips (sixth review)', () => {
+    const graph = graphOf({ E: 1700 });
+    // N is new, but a conflict names it (an event outside its arc, say).
+    const settle = (choice: SettledConflict) => (kind: string, id: string): SettledConflict | undefined => (kind === 'event' && id === 'N' ? choice : undefined);
+    const document = documentOf({ N: 2000 }, [{ id: 'x1', cause: 'E', effect: 'N' }]);
+    const renamed = planImport({ document, graph, mode: 'merge', graphId: 'g1', settle: settle('rename') });
+    expect(renamed.events[0]).toMatchObject({ action: 'new', id: 'N' });
+    expect(renamed.links[0]).toMatchObject({ action: 'new', cause: 'E', effect: 'N' });
+    const skipped = planImport({ document, graph, mode: 'merge', graphId: 'g1', settle: settle('skip') });
+    expect(skipped.events[0]).toMatchObject({ action: 'skip' });
+    expect(skipped.links[0]).toMatchObject({ action: 'skip', leftOut: { end: 'effect', eventId: 'N' } });
+    expect(leftOutMessage(skipped.links[0]!)).toMatch(/The link E -> N was not imported: its effect event \(N\) is skipped/);
+    // A held event kept under skip is still there: its link is written.
+    const held = graphOf({ E: 1700, N: 1800 });
+    expect(planImport({ document, graph: held, mode: 'merge', graphId: 'g1', settle: every(held, 'skip') }).links[0]).toMatchObject({ action: 'new' });
+  });
+
+  it('refuses a link that closes a cycle among events at one moment, but not a cycle the graph already held (sixth review)', () => {
+    const graph = graphOf({ C: 1850, D: 1850, P: 1900, Q: 1900 }, [{ id: 'l1', cause: 'D', effect: 'C' }, { id: 'p1', cause: 'P', effect: 'Q' }, { id: 'p2', cause: 'Q', effect: 'P' }]);
+    const closing = planImport({ document: documentOf({}, [{ id: 'l3', cause: 'C', effect: 'D' }]), graph, mode: 'merge', graphId: 'g1', settle: () => undefined });
+    expect(judgeImportPlan(closing, graph)).toEqual([
+      { path: '$.data.causalRelationships[0]', message: 'Causal cycle detected: the link "C" -> "D" closes a cycle among events at the same moment', code: 'CAUSAL_PARADOX' },
+    ]);
+    // Overwriting l1 (D -> C) with C -> D leaves no cycle; an unrelated link leaves the graph's own P <-> Q to the validator.
+    const replacing = planImport({ document: documentOf({}, [{ id: 'l1', cause: 'C', effect: 'D' }, { id: 'l5', cause: 'C', effect: 'P' }]), graph, mode: 'merge', graphId: 'g1', settle: every(graph, 'overwrite') });
+    expect(judgeImportPlan(replacing, graph)).toEqual([]);
+    // A long chain at one moment is walked without recursion.
+    const chain = Object.fromEntries(Array.from({ length: 20000 }, (_, i) => [`e${i}`, 1850]));
+    const links = Array.from({ length: 20000 }, (_, i) => ({ id: `c${i}`, cause: `e${i}`, effect: `e${(i + 1) % 20000}` }));
+    const loop = planImport({ document: documentOf(chain, links), graph: emptyGraphState(), mode: 'create-new', graphId: undefined, settle: () => undefined });
+    expect(judgeImportPlan(loop, emptyGraphState())).toHaveLength(20000);
   });
 });

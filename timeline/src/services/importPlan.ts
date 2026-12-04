@@ -17,17 +17,21 @@
  *   end in another graph stays there.
  * - {@link judgeImportPlan} judges the graph the plan ends with: every link
  *   the plan writes, at its ends' final dates, and every link the graph keeps
- *   whose event the plan re-dates. A cause after its effect is refused
- *   (`CAUSAL_PARADOX`), with a path into the document.
+ *   whose event the plan re-dates. A cause after its effect, or a cycle among
+ *   events at one moment, is refused (`CAUSAL_PARADOX`), with a path into
+ *   the document.
  *
- * The API importer writes the plan and nothing else; its dry checks
- * (`/api/import/validate`, `/validate-incremental`) make the same plan and
- * judgement and write nothing; the CLI's direct importer judges with them.
+ * A link with an end in this graph that the graph does not end with (an
+ * event the import skips that the graph does not hold) is left out with it,
+ * and says so (`leftOut`). Both importers -- the API's and the CLI's direct
+ * one -- make the plan through `ImportService.planDocument` and write it and
+ * nothing else; the dry checks (`/api/import/validate`,
+ * `/validate-incremental`) make the same plan and judgement and write nothing.
  */
 
 import { toInstant } from '@althistory/calendar';
 import * as crypto from 'crypto';
-import { type CausalPair, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
+import { type CausalPair, isSimultaneous, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import type { AlthistoryExport, ExportedArc, ExportedEvent, ExportedPressure, ExportedRelationship } from './ExportService';
 import type { ImportError, ImportMode } from './ImportService';
 
@@ -81,6 +85,19 @@ export interface PlannedLink extends PlannedEntity<ExportedRelationship> {
   /** The event it joins as its cause: a renamed event's copy, or the event of another graph it names. */
   readonly cause: string;
   readonly effect: string;
+  /**
+   * Set when the link is left out (`skip`) because an end of it in this graph
+   * is not in the graph the import ends with: an event the document gives
+   * that the import skips (a conflict settled `skip` on an event the graph
+   * does not hold). Written, it would join nothing.
+   */
+  readonly leftOut?: { readonly end: 'cause' | 'effect'; readonly eventId: string };
+}
+
+/** What a left-out link's warning says (both importers report it in these words). */
+export function leftOutMessage(link: PlannedLink): string | undefined {
+  if (!link.leftOut) return undefined;
+  return `The link ${link.data.cause_event_id} -> ${link.data.effect_event_id} was not imported: its ${link.leftOut.end} event (${link.leftOut.eventId}) is skipped and the graph does not hold it`;
 }
 
 export interface ImportPlan {
@@ -165,7 +182,9 @@ export function planImport(input: PlanInput): ImportPlan {
   const decide = (kind: ImportEntityKind, id: string): { action: PlannedAction; id: string } => {
     const settled = id === '' ? undefined : input.settle(kind, id);
     if (settled === 'skip') return { action: 'skip', id };
-    if (settled === 'rename') {
+    // A copy is of something the graph holds: a conflict on an entity it does
+    // not (an event outside its arc, say) settled `rename` writes it under its own id.
+    if (settled === 'rename' && held[kind].has(id)) {
       const copy = freshId(id);
       taken.add(copy);
       renamed.set(key(kind, id), copy);
@@ -184,19 +203,24 @@ export function planImport(input: PlanInput): ImportPlan {
     data: entity,
     time: instantOf(entity.timestamp),
   }));
-  const links = entries<ExportedRelationship>(data.causalRelationships).map(({ entity, index }) => {
+  // The events the graph ends with: in a merge, the graph's own (each is kept
+  // or written over), and every event the import writes.
+  const present = new Set<string>(mode === 'merge' ? held.event : []);
+  for (const event of events) if (event.action !== 'skip' && event.id !== '') present.add(event.id);
+  const links = entries<ExportedRelationship>(data.causalRelationships).map(({ entity, index }): PlannedLink => {
     const link: ExportedRelationship = { ...entity };
     // An end that names the graph the link lands in is an end in it.
     if (link.causeGraphId !== undefined && isLocal(link.causeGraphId, target)) delete link.causeGraphId;
     if (link.effectGraphId !== undefined && isLocal(link.effectGraphId, target)) delete link.effectGraphId;
-    return {
-      index,
-      originalId: entity.id,
-      ...decide('relationship', entity.id),
-      data: link,
-      cause: link.causeGraphId ? link.cause_event_id : finalId('event', link.cause_event_id),
-      effect: link.effectGraphId ? link.effect_event_id : finalId('event', link.effect_event_id),
-    };
+    const cause = link.causeGraphId ? link.cause_event_id : finalId('event', link.cause_event_id);
+    const effect = link.effectGraphId ? link.effect_event_id : finalId('event', link.effect_event_id);
+    // An end in this graph that the import leaves out: the link goes with it.
+    const missing = !link.causeGraphId && !present.has(cause) ? 'cause' : !link.effectGraphId && !present.has(effect) ? 'effect' : undefined;
+    if (missing) {
+      const eventId = missing === 'cause' ? link.cause_event_id : link.effect_event_id;
+      return { index, originalId: entity.id, action: 'skip', id: entity.id, data: link, cause, effect, leftOut: { end: missing, eventId } };
+    }
+    return { index, originalId: entity.id, ...decide('relationship', entity.id), data: link, cause, effect };
   });
   const pressures = entries<ExportedPressure>(data.inferredPressures).map(({ entity, index }) => ({
     index,
@@ -277,6 +301,108 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
       const moved = redated.get(link.cause_event_id) ?? redated.get(link.effect_event_id)!;
       refuse(`$.data.events[${moved}].timestamp`, link.cause_event_id, link.effect_event_id);
     }
+  }
+  if (errors.length > 0) return errors;
+  return cycleErrors(plan, graph, final, redated);
+}
+
+/**
+ * Cycles in the graph a plan ends with. A cause may share its effect's moment,
+ * so links between events at one moment can close a loop, which no link in
+ * order can (every other link moves forward in time). A cycle the import
+ * closes -- through a link it writes, or a link the graph keeps between events
+ * it re-dates to one moment -- is refused; one the graph already held is left
+ * to the validator, as every write leaves it.
+ */
+function cycleErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyMap<string, Date>, redated: ReadonlyMap<string, number>): ImportError[] {
+  type Edge = { cause: string; effect: string; path?: string; label: [string, string] };
+  const edges: Edge[] = [];
+  const sameMoment = (cause: string, effect: string): boolean => {
+    const [causeTime, effectTime] = [final.get(cause), final.get(effect)];
+    return causeTime !== undefined && effectTime !== undefined && isSimultaneous(causeTime, effectTime);
+  };
+  for (const link of plan.links) {
+    if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
+    if (sameMoment(link.cause, link.effect)) {
+      edges.push({ cause: link.cause, effect: link.effect, path: `$.data.causalRelationships[${link.index}]`, label: [link.data.cause_event_id, link.data.effect_event_id] });
+    }
+  }
+  if (plan.mode === 'merge') {
+    // The graph's links the plan does not write over.
+    const replaced = new Set(plan.links.filter((link) => link.action === 'overwrite').map((link) => link.id));
+    for (const link of graph.relationships) {
+      const { cause_event_id: cause, effect_event_id: effect, causeGraphId, effectGraphId } = link;
+      if (replaced.has(link.id) || typeof cause !== 'string' || typeof effect !== 'string') continue;
+      if (!isLocal(causeGraphId, plan.graphId) || !isLocal(effectGraphId, plan.graphId)) continue;
+      if (!sameMoment(cause, effect)) continue;
+      const moved = redated.get(cause) ?? redated.get(effect);
+      edges.push({ cause, effect, path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`, label: [cause, effect] });
+    }
+  }
+  if (!edges.some((edge) => edge.path)) return [];
+
+  // The strongly connected components of the same-moment links (Tarjan's,
+  // with its own stack: a long chain must not overflow the call stack). A
+  // link closes a cycle when its two ends are in one component.
+  const next = new Map<string, string[]>();
+  for (const edge of edges) {
+    const effects = next.get(edge.cause);
+    if (effects) effects.push(edge.effect);
+    else next.set(edge.cause, [edge.effect]);
+  }
+  const order = new Map<string, number>();
+  const low = new Map<string, number>();
+  const component = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  let counter = 0;
+  let components = 0;
+  for (const start of next.keys()) {
+    if (order.has(start)) continue;
+    const frames: Array<{ node: string; child: number }> = [{ node: start, child: 0 }];
+    order.set(start, counter);
+    low.set(start, counter++);
+    stack.push(start);
+    onStack.add(start);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1]!;
+      const children = next.get(frame.node) ?? [];
+      if (frame.child < children.length) {
+        const child = children[frame.child++]!;
+        if (!order.has(child)) {
+          order.set(child, counter);
+          low.set(child, counter++);
+          stack.push(child);
+          onStack.add(child);
+          frames.push({ node: child, child: 0 });
+        } else if (onStack.has(child)) {
+          low.set(frame.node, Math.min(low.get(frame.node)!, order.get(child)!));
+        }
+        continue;
+      }
+      frames.pop();
+      const parent = frames[frames.length - 1];
+      if (parent) low.set(parent.node, Math.min(low.get(parent.node)!, low.get(frame.node)!));
+      if (low.get(frame.node) === order.get(frame.node)) {
+        let member: string;
+        do {
+          member = stack.pop()!;
+          onStack.delete(member);
+          component.set(member, components);
+        } while (member !== frame.node);
+        components++;
+      }
+    }
+  }
+
+  const errors: ImportError[] = [];
+  const said = new Set<string>();
+  for (const edge of edges) {
+    if (!edge.path || component.get(edge.cause) !== component.get(edge.effect)) continue;
+    const message = `Causal cycle detected: the link "${edge.label[0]}" -> "${edge.label[1]}" closes a cycle among events at the same moment`;
+    if (said.has(`${edge.path}\u0000${message}`)) continue;
+    said.add(`${edge.path}\u0000${message}`);
+    errors.push({ path: edge.path, message, code: 'CAUSAL_PARADOX' });
   }
   return errors;
 }

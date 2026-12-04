@@ -158,8 +158,15 @@ and is written without that id; an end in another graph is not judged here,
 even when this graph holds an event with the same id. A cause after its effect
 is not a conflict with a resolution to choose: no choice makes it valid, so it
 is refused (`CAUSAL_PARADOX`, with the path of the link, or of the event whose
-new date inverts one of the graph's links). Both engines judge the same plan,
-and the dry checks make and judge it without writing it, so `valid` says
+new date inverts one of the graph's links). So is a cycle the import closes
+among events at one moment (the one way links in order can loop): a link it
+writes, or a link of the graph's between events an overwrite moves to one
+moment; a cycle the graph already held is left to the validator. A conflict
+on an event the graph does not hold (one outside the arc it names) settled
+`rename` writes it under its own id, and settled `skip` leaves it out, with
+every link of the document's that joins it (a `LINK_LEFT_OUT` warning says
+which), so no link is written to an event that is not there. Both engines make
+and write the same plan (`ImportService.planDocument`), and the dry checks make and judge it without writing it, so `valid` says
 whether that import would go in: `POST /api/import/validate` with
 `targetGraphId`, `mode` and the `conflictResolution` the import will use, and
 `POST /api/import/validate-incremental` with `conflictResolution` and, under
@@ -311,7 +318,9 @@ mode the daemon does, exactly as above. In direct mode the CLI runs the same
 checks, by the server importer's own code, with three allowances for a
 document without a `version` -- a fragment, such as a `data` section merged
 into a graph with `-g`: it need not state a version, carry the rest of
-`metadata` (a field it gives must have the right type), or give its links ids (the CLI gives such a link a fresh one). For
+`metadata` (a field it gives must have the right type), or give its links ids (such a link is known by its two events: the graph's link
+between them is that link, which the strategy settles; one the graph has none
+for gets a fresh id). For
 any document, a link's event or an arc's parent may be in the `-g` graph
 rather than in the document (one in neither is refused, not skipped), and a
 link with an end in the graph -- or an end `skip` leaves as the graph holds
@@ -325,9 +334,11 @@ the API importer does: an entity's `sourceRef`, a link's own id (unless the
 graph already has a link by that id, as a copy made under `rename` may; then
 it gets a fresh one) and the inferred pressures, checked as the server checks
 them (a pressure's events and arcs may also be in the `-g` graph) and under
-the same conflict strategy. It does not write a link that names another graph
-for an end (even when the target graph holds events with the same ids); it
-says so in a warning for each. A `data` section whose
+the same conflict strategy. A link that names another graph for an end is
+written as the API importer writes it: to the graph's version (and so its
+export) as a link to that graph's event, even when the target graph holds an
+event with the same id; the live store, which holds the graph's own events,
+does not list it. A `data` section whose
 `events`, `arcs`, `causalRelationships` or `inferredPressures` is not a list
 is refused with `INVALID_TYPE`, by the API and the CLI alike.
 

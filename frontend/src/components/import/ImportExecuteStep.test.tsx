@@ -294,10 +294,11 @@ describe('ImportExecuteStep', () => {
       expect(mockOnExecute).toHaveBeenCalled()
     })
 
-    it('should show Start Over button on failure', () => {
+    it('offers Back, not Start Over, on failure: the button goes back one step (sixth review)', () => {
       renderComponent({ result: failedResult })
       
-      expect(screen.getByRole('button', { name: 'Start Over' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Start Over' })).not.toBeInTheDocument()
     })
   })
 

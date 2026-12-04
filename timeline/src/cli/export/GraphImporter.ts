@@ -12,7 +12,8 @@ import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { ImportService } from '@/services/ImportService';
-import { type ImportGraphState, emptyGraphState, judgeImportPlan, planImport } from '@/services/importPlan';
+import { type ImportGraphState, type ImportPlan, emptyGraphState, leftOutMessage } from '@/services/importPlan';
+import { randomUUID } from 'crypto';
 import { importRefusal, type ImportReason } from './importRefusal';
 import type { AlthistoryExport, ExportMetadata } from '@/services/ExportService';
 
@@ -54,16 +55,32 @@ function linkRequest(relData: Record<string, unknown>): { link: CausalRelationsh
   };
 }
 
-/** The -g graph as the importer finds it, for its plan: its events (with their dates) and its links. */
-async function liveGraphState(scope: Awaited<ReturnType<ServiceContainer['graphScopedRepositories']>>): Promise<ImportGraphState> {
-  const events = await scope.eventRepository.findAll();
-  const links = (await scope.causalService.getAllRelationships()) as StoredCausalRelationship[];
-  return {
-    events: events.map((event) => ({ id: event.id, timestamp: event.timestamp })),
-    arcs: [],
-    relationships: links.map((link) => ({ id: link.id, cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id })),
-    pressures: [],
-  };
+/**
+ * A fragment's link without an id is known by its two events: the graph's
+ * link between them (within this graph) is that link, so it takes that
+ * link's id, and the strategy settles it as it settles any link the graph
+ * already holds. One the graph has no link for keeps no id (it gets a fresh one).
+ */
+function withAdoptedLinkIds(document: AlthistoryExport, graph: ImportGraphState, graphId: string | undefined): AlthistoryExport {
+  const links = document.data?.causalRelationships;
+  if (!Array.isArray(links) || !links.some((link) => link && !link.id)) return document;
+  const elsewhere = (named: unknown): boolean => typeof named === 'string' && named !== '' && named !== graphId;
+  const pairKey = (cause: unknown, effect: unknown): string => JSON.stringify([cause, effect]);
+  const byPair = new Map<string, string>();
+  for (const link of graph.relationships) {
+    if (elsewhere(link.causeGraphId) || elsewhere(link.effectGraphId)) continue;
+    const key = pairKey(link.cause_event_id, link.effect_event_id);
+    if (!byPair.has(key)) byPair.set(key, link.id);
+  }
+  const taken = new Set(links.map((link) => link?.id).filter((id): id is string => typeof id === 'string' && id !== ''));
+  const adopted = links.map((link) => {
+    if (!link || link.id || link.causeGraphId || link.effectGraphId) return link;
+    const id = byPair.get(pairKey(link.cause_event_id, link.effect_event_id));
+    if (!id || taken.has(id)) return link;
+    taken.add(id);
+    return { ...link, id };
+  });
+  return { ...document, data: { ...document.data, causalRelationships: adopted } };
 }
 
 export class GraphImporter {
@@ -302,24 +319,56 @@ export class GraphImporter {
     const documentErrors = [...service.validateTemporalConstraints(readDocument), ...(await service.validateCrossGraphReferences(readDocument))];
     if (documentErrors.length > 0) throw importRefusal(documentErrors);
 
-    // The causal order of the graph the import ends with, judged as the API
-    // importer judges it: on the plan of what is written (the API importer's
-    // own planner), at the dates each event ends with -- the document's for an
-    // event written or renamed (a link joins the copy), the stored one for an
-    // event the graph keeps under `skip` or alone holds -- and every link the
-    // graph keeps whose event `overwrite` re-dates (#59). An event, or a link
-    // (by its id), that the graph already holds is a conflict the strategy settles.
-    const graph = targetScope ? await liveGraphState(targetScope) : emptyGraphState();
-    const held = { event: new Set(graph.events.map((event) => event.id)), relationship: new Set(graph.relationships.map((link) => link.id)) };
-    const plan = planImport({
-      document: readDocument,
-      graph,
-      mode: existingTarget ? 'merge' : 'create-new',
-      graphId: existingTarget?.id,
-      settle: (kind, id) => ((kind === 'event' || kind === 'relationship') && held[kind].has(id) ? strategy : undefined),
-    });
-    const paradoxes = judgeImportPlan(plan, graph);
-    if (paradoxes.length > 0) throw importRefusal(paradoxes);
+    // The plan of what is written, made by the API importer's own planner
+    // (`ImportService.planDocument`), on the graph as its head holds it -- a
+    // link to another graph's event too, which the live store does not: the
+    // document's conflicts with it (an id it already holds, an event outside
+    // its arc) settled by the strategy, each entity's final id, what becomes
+    // of it (new, overwritten, a renamed copy, or skipped so the graph keeps
+    // its own) and its date, each link's ends; and the judgement of the graph
+    // it ends with, its causal order and its cycles (#59). The write below
+    // follows the plan and decides nothing again, so both engines write the same.
+    const graph = existingTarget ? await service.graphState(existingTarget.id) : emptyGraphState();
+    // An id the target graph already uses for the other kind of entity is refused.
+    if (existingTarget) {
+      const graphArcs = new Set(graph.arcs.map((arc) => arc.id));
+      const graphEvents = new Set(graph.events.map((event) => event.id));
+      const otherKind: string[] = [];
+      arcs.forEach((arcData, index) => {
+        const id = String(arcData.id || '');
+        if (id && graphEvents.has(id)) otherKind.push(`arc id "${id}" (arcs[${index}]) is already used by an event in the graph`);
+      });
+      events.forEach((evtData, index) => {
+        const id = String(evtData.id || '');
+        if (id && graphArcs.has(id)) otherKind.push(`event id "${id}" (events[${index}]) is already used by an arc in the graph`);
+      });
+      if (otherKind.length > 0) {
+        throw new ValidationErrorCLI(`Import refused: ${otherKind.slice(0, 5).join('; ')}${otherKind.length > 5 ? `; and ${otherKind.length - 5} more` : ''}`);
+      }
+    }
+    const planned = await service.planDocument(
+      withAdoptedLinkIds(readDocument, graph, existingTarget?.id),
+      { mode: existingTarget ? 'merge' : 'create-new', graphId: existingTarget?.id, conflictResolution: strategy },
+      graph
+    );
+    if (!planned.ok) throw importRefusal(planned.errors);
+    const { plan } = planned;
+    for (const link of plan.links) {
+      const message = leftOutMessage(link);
+      if (message) warnings.push(message);
+    }
+    // `conflicts` counts what the document names that the graph already held.
+    const held = {
+      event: new Set(graph.events.map((entity) => entity.id)),
+      arc: new Set(graph.arcs.map((entity) => entity.id)),
+      relationship: new Set(graph.relationships.map((entity) => entity.id)),
+      pressure: new Set(graph.pressures.map((entity) => entity.id)),
+    };
+    const conflicts =
+      plan.events.filter((entity) => held.event.has(entity.originalId)).length +
+      plan.arcs.filter((entity) => held.arc.has(entity.originalId)).length +
+      plan.links.filter((entity) => held.relationship.has(entity.originalId)).length +
+      plan.pressures.filter((entity) => held.pressure.has(entity.originalId)).length;
 
     // Everything below is undone if any of it fails (Req 6.5: an import is
     // all or nothing), and a graph this import made is removed.
@@ -356,7 +405,7 @@ export class GraphImporter {
     }
 
     try {
-      return await this.write(targetGraphId, container, strategy, { arcs, events, rels, pressures, arcTimes, eventTimes, warnings }, undo);
+      return await this.write(targetGraphId, container, strategy, plan, { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts }, undo);
     } catch (error) {
       const left = [...((error as { notUndone?: string[] }).notUndone ?? []), ...(await rollBack())];
       if (left.length === 0) throw error;
@@ -365,39 +414,25 @@ export class GraphImporter {
     }
   }
 
-  /** Write the document's entities into the graph, recording how to undo each write in `undo`. */
+  /** Write the plan into the graph, recording how to undo each write in `undo`. */
   private async write(
     targetGraphId: string,
     container: ServiceContainer,
     strategy: 'skip' | 'overwrite' | 'rename',
+    plan: ImportPlan,
     document: {
       arcs: Array<Record<string, unknown>>;
       events: Array<Record<string, unknown>>;
-      rels: Array<Record<string, unknown>>;
       pressures: Array<Record<string, unknown>>;
       arcTimes: ReadonlyMap<Record<string, unknown>, { start: ImportedTime; end: ImportedTime }>;
       eventTimes: ReadonlyMap<Record<string, unknown>, ImportedTime>;
       warnings: string[];
+      conflicts: number;
     },
     undo: UndoStep[]
   ): Promise<ImportResultDto> {
-    const { arcs, events, rels, pressures, arcTimes, eventTimes, warnings } = document;
+    const { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts } = document;
     const scoped = await container.graphScopedRepositories(targetGraphId);
-
-    // The same refusal for an id the target graph already uses for the other kind.
-    const otherKind: string[] = [];
-    for (const [index, arcData] of arcs.entries()) {
-      const id = String(arcData.id || '');
-      if (id && (await scoped.eventRepository.findById(id))) otherKind.push(`arc id "${id}" (arcs[${index}]) is already used by an event in the graph`);
-    }
-    for (const [index, evtData] of events.entries()) {
-      const id = String(evtData.id || '');
-      if (id && (await scoped.arcRepository.findById(id))) otherKind.push(`event id "${id}" (events[${index}]) is already used by an arc in the graph`);
-    }
-    if (otherKind.length > 0) {
-      throw new ValidationErrorCLI(`Import refused: ${otherKind.slice(0, 5).join('; ')}${otherKind.length > 5 ? `; and ${otherKind.length - 5} more` : ''}`);
-    }
-    const idMap = new Map<string, string>();
 
     const imported = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
     const skipped = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
@@ -407,12 +442,13 @@ export class GraphImporter {
     const keepSource = (type: 'event' | 'arc' | 'relationship', id: string, data: Record<string, unknown>): void => {
       if (typeof data.sourceRef === 'string' && data.sourceRef !== '') versionOnly.set(`${type}:${id}`, { sourceRef: data.sourceRef });
     };
-    let conflicts = 0;
 
     // What the import wrote, to record as one version once it is done.
     const wroteArcs = new Set<string>();
     const wroteEvents = new Set<string>();
     const wroteLinks = new Map<string, { cause_event_id: string; effect_event_id: string }>();
+    const replacedLinks = new Set<string>();
+    const crossGraphLinks = new Map<string, Record<string, unknown>>();
     const steps: BatchStep[] = [];
     let deletedLinks = false;
     const wrote = (type: 'arc' | 'event', id: string, operation: 'create' | 'update'): void => {
@@ -420,26 +456,15 @@ export class GraphImporter {
       steps.push({ operation, type, id });
     };
 
-    // A renamed arc's new id is settled before any arc is written, so a child
-    // listed before its parent still names the parent's new id.
-    if (strategy === 'rename') {
-      for (const arcData of arcs) {
-        const origId = String(arcData.id || '');
-        if (origId && (await scoped.arcRepository.findById(origId))) {
-          idMap.set(origId, `arc_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`);
-        }
-      }
-    }
-
     // An arc's metadata with its parent recorded where the live store keeps
     // one (`metadata.parentArcId`): the export's `parent_arc_id` field when it
-    // carries one, else the metadata's own, either remapped by the id map the
-    // same way. Left naming the original, a renamed copy sent its subtree back
-    // to the original parent.
+    // carries one, else the metadata's own, either as the plan ends it (a
+    // renamed parent's copy). Left naming the original, a renamed copy sent
+    // its subtree back to the original parent.
     const arcMetadata = (arcData: Record<string, unknown>): Record<string, unknown> => {
       const metadata = { ...((arcData.metadata as Record<string, unknown> | undefined) || {}) };
       const named = [arcData.parent_arc_id, metadata.parentArcId].find((value): value is string => typeof value === 'string' && value !== '');
-      if (named !== undefined) metadata.parentArcId = idMap.get(named) ?? named;
+      if (named !== undefined) metadata.parentArcId = plan.finalId('arc', named);
       return metadata;
     };
 
@@ -460,31 +485,22 @@ export class GraphImporter {
       metadata: Record<string, unknown>;
     };
     const arcOps: Array<{ kind: 'create' | 'update'; id: string; request: ArcRequest; data: Record<string, unknown> }> = [];
-    for (const arcData of arcs) {
-      const origId = String(arcData.id || '');
-      if (!origId) continue;
-      const request = (): ArcRequest => ({
+    for (const planned of plan.arcs) {
+      const arcData = arcs[planned.index];
+      if (!arcData || !planned.originalId) continue;
+      if (planned.action === 'skip') {
+        skipped.arcs++;
+        continue;
+      }
+      const request: ArcRequest = {
         name: String(arcData.name || ''),
         description: arcData.description ? String(arcData.description) : undefined,
         start_time: instantOfAxisTime(arcTimes.get(arcData)!.start.time) ?? new Date(NaN),
         end_time: instantOfAxisTime(arcTimes.get(arcData)!.end.time) ?? new Date(NaN),
         level: typeof arcData.level === 'number' ? arcData.level : 0,
         metadata: arcMetadata(arcData),
-      });
-
-      const existing = await scoped.arcRepository.findById(origId);
-      if (!existing) {
-        arcOps.push({ kind: 'create', id: origId, request: request(), data: arcData });
-        continue;
-      }
-      conflicts++;
-      if (strategy === 'skip') {
-        skipped.arcs++;
-      } else if (strategy === 'overwrite') {
-        arcOps.push({ kind: 'update', id: origId, request: request(), data: arcData });
-      } else if (strategy === 'rename') {
-        arcOps.push({ kind: 'create', id: idMap.get(origId)!, request: request(), data: arcData });
-      }
+      };
+      arcOps.push({ kind: planned.action === 'overwrite' ? 'update' : 'create', id: planned.id, request, data: arcData });
     }
     const hierarchy = new ArcHierarchyService(container.graphWriteVersioningService).open(targetGraphId, scoped);
     try {
@@ -513,233 +529,172 @@ export class GraphImporter {
     for (const id of hierarchy.moved()) wrote('arc', id, 'update');
 
     // 2. Process Events
-    for (const evtData of events) {
-      const origId = String(evtData.id || '');
-      if (!origId) continue;
-
-      const existing = await scoped.eventRepository.findById(origId);
+    for (const planned of plan.events) {
+      const evtData = events[planned.index];
+      if (!evtData || !planned.originalId) continue;
+      if (planned.action === 'skip') {
+        skipped.events++;
+        continue;
+      }
+      const id = planned.id;
       const time = eventTimes.get(evtData)!;
-      // A month's or a year's precision as the API records it (an export's stated one is kept).
+      // A month's or a year's precision as the API records it (an export's
+      // stated one is kept), and the arc it sits in as the plan ends it.
       const meta = { ...importedMetadata(evtData.metadata, time) };
-      if (meta.arcId && idMap.has(String(meta.arcId))) {
-        meta.arcId = idMap.get(String(meta.arcId));
-      }
+      if (typeof meta.arcId === 'string') meta.arcId = plan.finalId('arc', meta.arcId);
+      if (Array.isArray(meta.arc_ids)) meta.arc_ids = meta.arc_ids.map((arcId) => (typeof arcId === 'string' ? plan.finalId('arc', arcId) : arcId));
+      const fields = { ...eventRequest(evtData), timestamp: instantOfAxisTime(time.time) ?? new Date(NaN), metadata: meta };
 
-      if (existing) {
-        conflicts++;
-        if (strategy === 'skip') {
-          skipped.events++;
-          continue;
-        } else if (strategy === 'overwrite') {
-          const before = existing;
-          undo.push({ what: `event ${origId} (to put back as it was)`, run: async () => {
-            await scoped.eventRepository.update(origId, {
-              description: before.description,
-              timestamp: before.timestamp,
-              actor: before.actor,
-              target: before.target,
-              metadata: before.metadata,
-            });
-          } });
-          await scoped.eventRepository.update(origId, {
-            ...eventRequest(evtData),
-            timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
-            metadata: meta,
+      if (planned.action === 'overwrite') {
+        const before = await scoped.eventRepository.findById(id);
+        if (!before) throw new CLIError(`The event ${id} could not be overwritten: the graph's version holds it, but its live store does not`);
+        undo.push({ what: `event ${id} (to put back as it was)`, run: async () => {
+          await scoped.eventRepository.update(id, {
+            description: before.description,
+            timestamp: before.timestamp,
+            actor: before.actor,
+            target: before.target,
+            metadata: before.metadata,
           });
-          keepSource('event', origId, evtData);
-          wrote('event', origId, 'update');
-          imported.events++;
-          continue;
-        } else if (strategy === 'rename') {
-          const newId = `evt_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-          idMap.set(origId, newId);
-          undo.push({ what: `event ${newId} (to delete)`, run: () => scoped.eventRepository.delete(newId).then(() => undefined) });
-          await scoped.eventRepository.create({
-            id: newId,
-            ...eventRequest(evtData),
-            timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
-            metadata: meta,
-          });
-          keepSource('event', newId, evtData);
-          wrote('event', newId, 'create');
-          imported.events++;
-          continue;
-        }
+        } });
+        await scoped.eventRepository.update(id, fields);
+        wrote('event', id, 'update');
       } else {
-        undo.push({ what: `event ${origId} (to delete)`, run: () => scoped.eventRepository.delete(origId).then(() => undefined) });
-        await scoped.eventRepository.create({
-          id: origId,
-          ...eventRequest(evtData),
-          timestamp: (instantOfAxisTime(time.time) ?? new Date(NaN)),
-          metadata: meta,
-        });
-        keepSource('event', origId, evtData);
-        wrote('event', origId, 'create');
-        imported.events++;
+        undo.push({ what: `event ${id} (to delete)`, run: () => scoped.eventRepository.delete(id).then(() => undefined) });
+        await scoped.eventRepository.create({ id, ...fields });
+        wrote('event', id, 'create');
       }
+      keepSource('event', id, evtData);
+      imported.events++;
     }
 
     // 3. Process Causal Relationships
-    const existingRels = await scoped.causalService.getAllRelationships();
-    // A link keeps the document's id unless the graph already has a link by it
-    // (a copy made under `rename`, say); one without an id gets a fresh one.
-    const usedLinkIds = new Set((existingRels as StoredCausalRelationship[]).map((link) => link.id));
-    const linkId = (relData: Record<string, unknown>, freed?: string): string | undefined => {
-      const id = relData.id;
-      return typeof id === 'string' && id !== '' && (id === freed || !usedLinkIds.has(id)) ? id : undefined;
-    };
+    //
+    // Each as the plan ends it: under its final id, between its final ends
+    // (a renamed event's copy). One that the plan writes over replaces the
+    // graph's link of that id, whatever that one joined -- one to another
+    // graph's event too, which only the version holds.
+    const liveLinks = new Map(((await scoped.causalService.getAllRelationships()) as StoredCausalRelationship[]).map((link) => [link.id, link]));
     // Links the export holds without evidence (an old export): kept, with a
     // placeholder, and counted in one warning rather than failing the import.
     let linksWithoutEvidence = 0;
-    for (const relData of rels) {
-      let causeId = String(relData.cause_event_id || '');
-      let effectId = String(relData.effect_event_id || '');
-
-      if (idMap.has(causeId)) causeId = idMap.get(causeId)!;
-      if (idMap.has(effectId)) effectId = idMap.get(effectId)!;
-
-      const causeExists = await scoped.eventRepository.findById(causeId);
-      const effectExists = await scoped.eventRepository.findById(effectId);
-
-      // A link that names another graph for an end is a link to that graph's
-      // event, even when this graph holds an event with the same id: it is
-      // the API importer's to write (the CLI writes links within a graph).
-      const otherGraph = [relData.causeGraphId, relData.effectGraphId].find(
-        (graphId) => typeof graphId === 'string' && graphId !== '' && graphId !== targetGraphId
-      );
-      if (otherGraph) {
+    for (const planned of plan.links) {
+      if (planned.action === 'skip') {
         skipped.relationships++;
-        warnings.push(
-          `The link ${causeId} -> ${effectId} names an event of another graph (${String(otherGraph)}) and was not imported: the CLI importer writes links within one graph (POST /api/import, or the CLI in remote mode, keeps it)`
-        );
         continue;
       }
-      if (!causeExists || !effectExists) {
-        // The document's checks found both events in the document or the
-        // graph, so this one went missing while the import ran.
-        throw new CLIError(`The link ${causeId} -> ${effectId} could not be imported: its ${!causeExists ? 'cause' : 'effect'} event is not in the graph`);
-      }
-
-      // A link is known by its id, as the API importer knows it: the graph's
-      // link by the document's id is the same link (a conflict the strategy
-      // settles), whatever it joins, and a link under a new id is a new link,
-      // even between two events the graph already links (two links between
-      // one pair are two links). A fragment's link without an id has only its
-      // events to go by: one the graph already has between them is the same.
-      const hasId = typeof relData.id === 'string' && relData.id !== '';
-      const existingRel = hasId
-        ? existingRels.find((r) => (r as StoredCausalRelationship).id === relData.id)
-        : existingRels.find((r) => r.cause_event_id === causeId && r.effect_event_id === effectId);
-
+      const relData = planned.data as unknown as Record<string, unknown>;
+      const { cause: causeId, effect: effectId } = planned;
       const { link: replacement, placeholder } = linkRequest(relData);
-      // A link the service refuses (a cycle among events at one moment, say)
-      // fails the import, which is then undone (Req 6.5: all or nothing).
-      const refused = (error: unknown, notUndone: string[] = []): CLIError => {
-        const reason = error instanceof Error ? error.message : String(error);
-        const failure = new ValidationErrorCLI(`Import refused: the link ${causeId} -> ${effectId} cannot be written: ${reason}`);
-        return Object.assign(failure, { notUndone });
+      // The graph's link this one writes over, as the live store holds it (a
+      // link to another graph's event is in the version only).
+      const old = planned.action === 'overwrite' ? liveLinks.get(planned.id) : undefined;
+      // The old link is deleted, then its replacement made (a link has one
+      // cause and one effect). If the replacement is refused, the old link is
+      // put back as it was, its id too, and the import fails.
+      const putBack = async (notUndone: string[]): Promise<void> => {
+        if (!old) return;
+        await scoped.causalService.restoreCausalLink(old).catch((restoreError: unknown) => {
+          notUndone.push(
+            `the link ${old.cause_event_id} -> ${old.effect_event_id} (${old.id}) was deleted and could not be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`
+          );
+        });
+      };
+      const deleteOld = async (): Promise<void> => {
+        if (!old) return;
+        await scoped.causalService.deleteCausalLinkById(old);
+        liveLinks.delete(old.id);
+        deletedLinks = true;
       };
 
-      if (existingRel) {
-        conflicts++;
-        if (strategy === 'skip') {
-          skipped.relationships++;
-          continue;
-        } else if (strategy === 'overwrite') {
-          // The old link is deleted, then its replacement made (a link has
-          // one cause and one effect). If the replacement is refused, the old
-          // link is put back as it was, its id too, and the import fails.
-          const old = existingRel as StoredCausalRelationship;
-          await scoped.causalService.deleteCausalLinkById(old);
-          let created: StoredCausalRelationship;
-          try {
-            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true, id: linkId(relData, old.id) });
-          } catch (error) {
-            const notUndone: string[] = [];
-            await scoped.causalService.restoreCausalLink(old).catch((restoreError: unknown) => {
-              notUndone.push(
-                `the link ${causeId} -> ${effectId} (${old.id}) was deleted and could not be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`
-              );
-            });
-            throw refused(error, notUndone);
-          }
-          undo.push({
-            what: `the link ${causeId} -> ${effectId} (to put back as it was)`,
-            run: async () => {
-              await scoped.causalService.deleteCausalLinkById(created);
-              await scoped.causalService.restoreCausalLink(old);
-            },
-          });
-          deletedLinks = true;
-          usedLinkIds.add(created.id);
-          keepSource('relationship', created.id, relData);
-          wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
-          steps.push({ operation: 'update', type: 'relationship', id: `${causeId}_${effectId}` });
-          imported.relationships++;
-          if (placeholder) linksWithoutEvidence++;
-        } else if (strategy === 'rename') {
-          if (!hasId) {
-            // A fragment's link the same two events already have.
-            skipped.relationships++;
-            continue;
-          }
-          // A copy under a fresh id, as the API importer writes it.
-          let created: StoredCausalRelationship;
-          try {
-            created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true });
-          } catch (error) {
-            throw refused(error);
-          }
-          usedLinkIds.add(created.id);
-          keepSource('relationship', created.id, relData);
-          undo.push({ what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) });
-          wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
-          steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
-          imported.relationships++;
-          if (placeholder) linksWithoutEvidence++;
-        }
-      } else {
-        let created: StoredCausalRelationship;
-        try {
-          created = await scoped.causalService.createCausalLink(causeExists, effectExists, replacement, { storedText: true, id: linkId(relData) });
-        } catch (error) {
-          throw refused(error);
-        }
-        usedLinkIds.add(created.id);
-        keepSource('relationship', created.id, relData);
-        undo.push({ what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) });
-        wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
-        steps.push({ operation: 'create', type: 'relationship', id: `${causeId}_${effectId}` });
+      if (relData.causeGraphId || relData.effectGraphId) {
+        // A link to another graph's event: the live store cannot hold it, so
+        // it is written to the version alone, as the API importer writes it.
+        const id = planned.id || `link_${randomUUID()}`;
+        await deleteOld();
+        if (old) undo.push({ what: `the link ${old.cause_event_id} -> ${old.effect_event_id} (to put back as it was)`, run: () => scoped.causalService.restoreCausalLink(old).then(() => undefined) });
+        crossGraphLinks.set(id, {
+          id,
+          cause_event_id: causeId,
+          effect_event_id: effectId,
+          ...(relData.causeGraphId ? { causeGraphId: relData.causeGraphId } : {}),
+          ...(relData.effectGraphId ? { effectGraphId: relData.effectGraphId } : {}),
+          weight: replacement.weight,
+          evidence: replacement.evidence,
+          confidence: replacement.confidence,
+          relationship_type: replacement.relationship_type,
+        });
+        keepSource('relationship', id, relData);
+        steps.push({ operation: planned.action === 'overwrite' ? 'update' : 'create', type: 'relationship', id });
         imported.relationships++;
         if (placeholder) linksWithoutEvidence++;
+        continue;
       }
+
+      const causeEvent = await scoped.eventRepository.findById(causeId);
+      const effectEvent = await scoped.eventRepository.findById(effectId);
+      if (!causeEvent || !effectEvent) {
+        // The plan found both events in the document or the graph, so this
+        // one went missing while the import ran.
+        throw new CLIError(`The link ${causeId} -> ${effectId} could not be imported: its ${!causeEvent ? 'cause' : 'effect'} event is not in the graph`);
+      }
+      await deleteOld();
+      // A link the service refuses (a cycle among events at one moment, say)
+      // fails the import, which is then undone (Req 6.5: all or nothing).
+      let created: StoredCausalRelationship;
+      try {
+        // The plan's id; a link without one (a fragment's) gets a fresh one.
+        const id = planned.id !== '' && !liveLinks.has(planned.id) ? planned.id : undefined;
+        created = await scoped.causalService.createCausalLink(causeEvent, effectEvent, replacement, { storedText: true, id });
+      } catch (error) {
+        const notUndone: string[] = [];
+        await putBack(notUndone);
+        const reason = error instanceof Error ? error.message : String(error);
+        throw Object.assign(new ValidationErrorCLI(`Import refused: the link ${causeId} -> ${effectId} cannot be written: ${reason}`), { notUndone });
+      }
+      liveLinks.set(created.id, created);
+      undo.push(
+        old
+          ? {
+              what: `the link ${causeId} -> ${effectId} (to put back as it was)`,
+              run: async () => {
+                await scoped.causalService.deleteCausalLinkById(created);
+                await scoped.causalService.restoreCausalLink(old);
+              },
+            }
+          : { what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) }
+      );
+      if (planned.action === 'overwrite') {
+        // It replaces the graph's link whole: one that joined another graph's event leaves no graph id behind.
+        replacedLinks.add(created.id);
+        deletedLinks = true;
+      }
+      keepSource('relationship', created.id, relData);
+      wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
+      steps.push({ operation: planned.action === 'overwrite' ? 'update' : 'create', type: 'relationship', id: `${causeId}_${effectId}` });
+      imported.relationships++;
+      if (placeholder) linksWithoutEvidence++;
     }
 
     // 4. Pressures. They live in the version store only, so they are written
-    // with the version below; the conflict strategy applies to them as to the
-    // rest, and their events and arcs follow a rename.
-    const headPressures = new Set(pressures.length > 0 ? await container.graphRepository.getHeadIds(targetGraphId, 'pressure') : []);
+    // with the version below, as the plan has them: under its id, naming
+    // events and arcs as it ends them (a renamed one's copy).
     const pressureWrites = new Map<string, Record<string, unknown>>();
-    const ids = (value: unknown): string[] => (Array.isArray(value) ? value.map((id) => idMap.get(String(id)) ?? String(id)) : []);
-    for (const pressure of pressures) {
-      const origId = String(pressure?.id || '');
-      if (!origId) continue;
-      let id = origId;
-      if (headPressures.has(origId)) {
-        conflicts++;
-        if (strategy === 'skip') {
-          skipped.pressures++;
-          continue;
-        }
-        if (strategy === 'rename') id = `pressure_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+    const ids = (value: unknown, kind: 'event' | 'arc'): string[] => (Array.isArray(value) ? value.map((id) => plan.finalId(kind, String(id))) : []);
+    for (const planned of plan.pressures) {
+      const pressure = pressures[planned.index];
+      if (!pressure || !planned.originalId) continue;
+      if (planned.action === 'skip') {
+        skipped.pressures++;
+        continue;
       }
-      pressureWrites.set(id, {
-        id,
+      pressureWrites.set(planned.id, {
+        id: planned.id,
         description: pressure.description,
         confidence_score: pressure.confidence_score,
         pressure_type: pressure.pressure_type,
-        evidence_event_ids: ids(pressure.evidence_event_ids),
-        affected_arc_ids: ids(pressure.affected_arc_ids),
+        evidence_event_ids: ids(pressure.evidence_event_ids, 'event'),
+        affected_arc_ids: ids(pressure.affected_arc_ids, 'arc'),
       });
       imported.pressures++;
     }
@@ -753,9 +708,17 @@ export class GraphImporter {
     // routes do. The live store is written directly above, so without this the
     // head and every export stayed as they were, and a rollback, merge or
     // branch (which rebuild the live store from the head) lost the import.
-    // What is recorded is what the live store now holds of what was written.
-    if (steps.length > 0 || deletedLinks || pressureWrites.size > 0) {
-      const state: BatchLiveState = { deletesLinks: deletedLinks, parents: hierarchy.parents(), versionOnly, pressures: pressureWrites };
+    // What is recorded is what the live store now holds of what was written,
+    // and the links to other graphs' events, which only the version holds.
+    if (steps.length > 0 || deletedLinks || pressureWrites.size > 0 || crossGraphLinks.size > 0) {
+      const state: BatchLiveState = {
+        deletesLinks: deletedLinks,
+        parents: hierarchy.parents(),
+        versionOnly,
+        pressures: pressureWrites,
+        crossGraphLinks,
+        replacedLinks,
+      };
       if (wroteArcs.size > 0) {
         state.arcs = new Map();
         for (const id of wroteArcs) state.arcs.set(id, await scoped.arcRepository.findById(id));

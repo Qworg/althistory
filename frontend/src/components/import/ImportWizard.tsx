@@ -23,7 +23,7 @@ import { ImportExecuteStep } from './ImportExecuteStep'
 import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, SyncImportResponse } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
-import { MAX_LISTED_IMPORT_ERRORS, refusalErrorsOf } from './importRefusal'
+import { MAX_LISTED_IMPORT_ERRORS, jobRefusalErrorsOf, refusalErrorsOf } from './importRefusal'
 import { resolutionDependentCheck } from './resolutionDependentCheck'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { ModalBase } from '@/components/modals/ModalBase'
@@ -261,11 +261,25 @@ export function ImportWizard({
   }, [state.preview])
 
   // Handle conflict resolution
+  // One entity can raise two conflicts (an id the graph holds, and a date
+  // outside its arc), and the import settles the entity once: a choice for
+  // one is the choice for every conflict of that entity, so the rows agree.
   const handleResolve = useCallback(
     (conflictId: string, resolution: ConflictResolution) => {
-      dispatch({ type: 'SET_RESOLUTION', payload: { conflictId, resolution } })
+      const conflicts = state.preview?.conflicts ?? []
+      const chosen = conflicts.find((conflict) => conflict.id === conflictId)
+      const sameEntity = chosen
+        ? conflicts.filter((conflict) => conflict.entityType === chosen.entityType && conflict.entityId === chosen.entityId)
+        : []
+      if (sameEntity.length <= 1) {
+        dispatch({ type: 'SET_RESOLUTION', payload: { conflictId, resolution } })
+        return
+      }
+      for (const conflict of sameEntity) {
+        dispatch({ type: 'SET_RESOLUTION', payload: { conflictId: conflict.id, resolution } })
+      }
     },
-    []
+    [state.preview]
   )
 
   // Handle resolve all
@@ -360,6 +374,8 @@ export function ImportWizard({
               if (job.status === 'completed' && job.result) {
                 dispatch({ type: 'SET_RESULT', payload: job.result as ImportResult })
               } else if (job.status === 'failed') {
+                // A refused import lists why, as a refused sync import does.
+                setRefusalErrors(jobRefusalErrorsOf(job))
                 dispatch({
                   type: 'SET_ERROR',
                   payload: job.error || 'Import failed',
