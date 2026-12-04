@@ -84,12 +84,15 @@ export class NotFoundError extends AppError {
 }
 
 /**
- * The machine-readable `code` of an application error: its class name in
- * upper snake case without the `Error` (`NotFoundError` is `NOT_FOUND`,
- * `CausalParadoxError` `CAUSAL_PARADOX`, as the batch routes already name it),
- * except that a `ValidationError` is `VALIDATION_ERROR`, as there. Every error the
- * handler answers carries one (#116), so a client can branch on it rather
- * than on the wording of `message`.
+ * The machine-readable `code` of an application error: the class's own
+ * `code` when it names one (`SimulationRecordError` is
+ * `SIMULATION_NOT_RECORDED`, `GraphRepairFailedError` `GRAPH_REPAIR_FAILED`),
+ * else its class name in upper snake case without the `Error`
+ * (`NotFoundError` is `NOT_FOUND`, `CausalParadoxError` `CAUSAL_PARADOX`, as
+ * the batch routes already name it), except that a `ValidationError` is
+ * `VALIDATION_ERROR`, as there. Every error the handler answers carries one
+ * (#116), and the CLI exits with the same in either engine, so a client can
+ * branch on it rather than on the wording of `message`.
  */
 export function errorCodeOf(error: AppError): string {
   if (error instanceof ValidationError) return 'VALIDATION_ERROR';

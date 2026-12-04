@@ -20,11 +20,18 @@ import * as path from 'path';
  * writes the same shape) in the call; and `.status(4xx|5xx).end()` and
  * `sendStatus(4xx|5xx)`, which send no envelope at all, are refused.
  *
+ * Brackets, quotes and keys inside a string or a comment are text, so they
+ * neither end a literal early nor count as a key. A regular-expression
+ * literal is not read as one: a quote or a slash in it can still mislead the
+ * scan (listed below with the other gaps).
+ *
  * What it cannot see, and is left to review:
  * - a status set in one statement and the body sent in another
  *   (`res.status(400); ...; res.json(body)`), or a status held in a variable;
  * - an `errorBody(...)` that is in the call but not the body's own envelope
- *   (nested inside some other object, say).
+ *   (nested inside some other object, say);
+ * - a body whose literal holds a regular expression with a quote, a slash or
+ *   a bracket in it.
  */
 const SOURCE_ROOT = path.resolve(__dirname, '..');
 const SCANNED = [path.join(SOURCE_ROOT, 'api'), path.join(SOURCE_ROOT, 'websocket'), path.join(SOURCE_ROOT, 'index.ts')];
@@ -48,6 +55,20 @@ function pastString(text: string, start: number): number {
 
 const QUOTES = new Set(["'", '"', '`']);
 
+/** The index just past the comment that opens at `start` (`//` or `/*`), or `start` when none opens there. */
+function pastComment(text: string, start: number): number {
+  if (text[start] !== '/') return start;
+  if (text[start + 1] === '/') {
+    const end = text.indexOf('\n', start + 2);
+    return end === -1 ? text.length : end;
+  }
+  if (text[start + 1] === '*') {
+    const end = text.indexOf('*/', start + 2);
+    return end === -1 ? text.length : end + 2;
+  }
+  return start;
+}
+
 /** The text of the bracketed span that opens at `start` (a `{` or a `(`), brackets balanced and strings skipped. */
 function literalAt(text: string, start: number): string {
   const open = text[start] === '(' ? '(' : '{';
@@ -56,6 +77,11 @@ function literalAt(text: string, start: number): string {
   for (let i = start; i < text.length; i++) {
     if (QUOTES.has(text[i]!)) {
       i = pastString(text, i) - 1;
+      continue;
+    }
+    const comment = pastComment(text, i);
+    if (comment > i) {
+      i = comment - 1;
       continue;
     }
     if (text[i] === open) depth++;
@@ -80,6 +106,11 @@ function hasOwnErrorKey(literal: string): boolean {
       // A quoted key: `'error':` or `"error":`, at the literal's own depth.
       if (depth === 1 && /^\s*:/.test(literal.slice(end)) && literal.slice(i + 1, end - 1) === 'error' && char !== '`') return true;
       i = end - 1;
+      continue;
+    }
+    const comment = pastComment(literal, i);
+    if (comment > i) {
+      i = comment - 1;
       continue;
     }
     if (char === '{' || char === '[' || char === '(') depth++;
@@ -165,5 +196,15 @@ describe('the error envelope', () => {
     expect(hasOwnErrorKey(literalAt("{ message: 'a } b', error: x }", 0))).toBe(true);
     expect(hasOwnErrorKey(literalAt('{ note: `error: ${x}` }', 0))).toBe(false);
     expect(handWrittenIn("res.status(400).json(sendLater('(', body))")).toHaveLength(1);
+  });
+
+  it('reads comments as text, not as code', () => {
+    // An apostrophe in a comment opens no string, so the key after it is still seen.
+    expect(hasOwnErrorKey(literalAt("{\n  // the graph's own\n  error: x,\n}", 0))).toBe(true);
+    expect(hasOwnErrorKey(literalAt("{ /* don't */ error: x }", 0))).toBe(true);
+    // A key or a brace in a comment is neither a key nor the literal's end.
+    expect(hasOwnErrorKey(literalAt('{\n  // error: x }\n  ok: true,\n}', 0))).toBe(false);
+    expect(hasOwnErrorKey(literalAt('{ /* } error: x */ ok: true }', 0))).toBe(false);
+    expect(handWrittenIn("res.status(404).json(\n  // the caller's mistake\n  errorBody(where, code, message)\n)")).toHaveLength(0);
   });
 });

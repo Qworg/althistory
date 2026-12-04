@@ -637,11 +637,16 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
+| `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
+| `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
 | `INTERNAL_ERROR` | `500` | The server failed. |
 
 An error a route raises is named after its class (`NotFoundError` is
-`NOT_FOUND`, `GraphBeingCopiedError` `GRAPH_BEING_COPIED`), so the list can
-grow; treat a code you do not know by its status. A body refused before the
+`NOT_FOUND`, `GraphBeingCopiedError` `GRAPH_BEING_COPIED`), unless the class
+names a code of its own, which wins over its name (`SimulationRecordError` is
+`SIMULATION_NOT_RECORDED`, and that code is in `details.code` as well). So the
+list can grow; treat a code you do not know by its status. The CLI gives the
+same codes under `--json`, in direct mode and remote. A body refused before the
 request was routed (`INVALID_JSON`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_ENCODING`)
 still gets a `requestId`.
 

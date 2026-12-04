@@ -299,11 +299,11 @@ export class CausalService {
     }
     return this.localExecution;
   }
+
   /**
-   * Create a causal link between two events
-   * Validates the relationship and prevents temporal paradoxes
-   */
-  /**
+   * Create a causal link between two events: validates the relationship and
+   * prevents temporal paradoxes.
+   *
    * @param options `storedText` for a link that carries text a graph already
    * held (an import, a repair); `id`, the id to give the link, for an importer
    * that keeps a document's: the caller makes sure the graph has no link by
