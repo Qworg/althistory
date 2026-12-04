@@ -38,11 +38,16 @@ beforeEach(() => {
 })
 afterEach(() => cleanup())
 
+// Every selection is made on one mounted timeline, as a click from mark to
+// mark makes it: a fresh mount per selection draws the same (each fixture
+// here was checked selection by selection) at several times the cost.
+
 /** Every plate drawn for a selection of each event: how many, and the highest top. */
 function plates(events: Event[], arcs: Arc[], ghost?: { label: string; events: Event[]; divergence: Date }) {
   const found: Array<{ id: string; top: number; markY: number; clipTop: number; clipBottom: number; bottom: number }> = []
+  const { container, rerender } = render(<Timeline events={events} arcs={arcs} ghost={ghost} width={1000} height={500} />)
   for (const ev of events) {
-    const { container } = render(<Timeline events={events} arcs={arcs} ghost={ghost} width={1000} height={500} selectedEventId={ev.id} />)
+    rerender(<Timeline events={events} arcs={arcs} ghost={ghost} width={1000} height={500} selectedEventId={ev.id} />)
     const rect = container.querySelector('[data-pinned-label-for] rect.event-label-plate')
     const clip = container.querySelector('clipPath rect')!
     const mark = container.querySelector(`[data-event-id="${ev.id}"]`)!
@@ -51,8 +56,8 @@ function plates(events: Event[], arcs: Arc[], ghost?: { label: string; events: E
       const top = Number(rect.getAttribute('y'))
       found.push({ id: ev.id, top, bottom: top + Number(rect.getAttribute('height')), markY, clipTop: Number(clip.getAttribute('y')), clipBottom: Number(clip.getAttribute('y')) + Number(clip.getAttribute('height')) })
     }
-    cleanup()
   }
+  cleanup()
   return found
 }
 
@@ -69,14 +74,16 @@ describe('a plate stays inside the plot and clear of the bands above the labels'
       }
     }
     expect(risen, 'some plate rises into the margin').toBeGreaterThan(0)
+    // 150 selections: about 0.65 s alone, but past 3 s on a heavily loaded runner.
   }, 120_000)
 
   it('with no arcs and a divergence band: clear of its diamond and label', () => {
     const events = crowd(40)
     for (const at of [3, 12, 30]) {
       const ghost = { label: 'Baseline', events: events.slice(0, 5), divergence: new Date(events[at]!.timestamp) }
+      const { container, rerender } = render(<Timeline events={events} arcs={[]} ghost={ghost} width={1000} height={500} />)
       for (const ev of events) {
-        const { container } = render(<Timeline events={events} arcs={[]} ghost={ghost} width={1000} height={500} selectedEventId={ev.id} />)
+        rerender(<Timeline events={events} arcs={[]} ghost={ghost} width={1000} height={500} selectedEventId={ev.id} />)
         const rect = container.querySelector('[data-pinned-label-for] rect.event-label-plate')
         if (rect) {
           const plate = { left: Number(rect.getAttribute('x')), right: Number(rect.getAttribute('x')) + Number(rect.getAttribute('width')), top: Number(rect.getAttribute('y')), bottom: Number(rect.getAttribute('y')) + Number(rect.getAttribute('height')) }
@@ -96,10 +103,10 @@ describe('a plate stays inside the plot and clear of the bands above the labels'
             expect(apart, `the plate of ${ev.id} covers the divergence band at event ${at}`).toBe(true)
           }
         }
-        cleanup()
       }
+      cleanup()
     }
-  }, 180_000)
+  })
 
   it('with an arc: under its bar, within the tolerance the band under it allows', () => {
     const found = plates(crowd(40), [arc])
@@ -111,7 +118,7 @@ describe('a plate stays inside the plot and clear of the bands above the labels'
     }
     // With the room above the labels, some plate takes it (the row at -75, its top the bar's foot).
     expect(found.some((plate) => plate.top < plate.markY - 80)).toBe(true)
-  }, 120_000)
+  })
 
   it('with arcs and a band: under both', () => {
     const events = crowd(40)
@@ -120,15 +127,16 @@ describe('a plate stays inside the plot and clear of the bands above the labels'
       expect(plate.top).toBeGreaterThanOrEqual(plate.markY - 84)
       expect(plate.top).toBeGreaterThanOrEqual(DIVERGENCE_BAND_HEIGHT)
     }
-  }, 120_000)
+  })
 })
 
 describe('the plate\'s own box', () => {
   /** Each plate's rect against its text's baseline, over every selection of a crowd. */
   function boxes(events: Event[], arcs: Arc[], margin?: { top: number; right: number; bottom: number; left: number }) {
     const out: Array<{ id: string; offset: number; ascent: number; height: number }> = []
+    const { container, rerender } = render(<Timeline events={events} arcs={arcs} margin={margin} width={1000} height={500} />)
     for (const ev of events) {
-      const { container } = render(<Timeline events={events} arcs={arcs} margin={margin} width={1000} height={500} selectedEventId={ev.id} />)
+      rerender(<Timeline events={events} arcs={arcs} margin={margin} width={1000} height={500} selectedEventId={ev.id} />)
       const rect = container.querySelector('[data-pinned-label-for] rect.event-label-plate')
       const text = container.querySelector('[data-pinned-label-for] text')
       const mark = container.querySelector(`[data-event-id="${ev.id}"]`)!
@@ -136,8 +144,8 @@ describe('the plate\'s own box', () => {
         const markY = Number(/translate\(\s*[-\d.e]+\s*,\s*([-\d.e]+)\)/.exec(mark.getAttribute('transform')!)![1])
         out.push({ id: ev.id, offset: Number(text.getAttribute('y')) - markY, ascent: Number(text.getAttribute('y')) - Number(rect.getAttribute('y')), height: Number(rect.getAttribute('height')) })
       }
-      cleanup()
     }
+    cleanup()
     return out
   }
 
@@ -150,7 +158,7 @@ describe('the plate\'s own box', () => {
       if (box.offset === -75) expect(box).toMatchObject({ ascent: 9, height: 12 })
       else expect(box, `${box.id} at ${box.offset}`).toMatchObject({ ascent: 10.5, height: 14 })
     }
-  }, 120_000)
+  })
 
   it('the clip keeps its bottom where the axis is, whether or not it reaches into the margin', () => {
     for (const arcs of [[], [arc]]) {
@@ -180,8 +188,9 @@ describe('the plate\'s own box', () => {
     const sliver: Arc = { ...arc, id: 'sliver', start_time: '2024-01-01T16:00:00Z', end_time: '2024-01-01T20:00:00Z' }
     const events = crowd(40)
     let beside = 0
+    const { container, rerender } = render(<Timeline events={events} arcs={[sliver]} width={1000} height={500} />)
     for (const ev of events) {
-      const { container } = render(<Timeline events={events} arcs={[sliver]} width={1000} height={500} selectedEventId={ev.id} />)
+      rerender(<Timeline events={events} arcs={[sliver]} width={1000} height={500} selectedEventId={ev.id} />)
       const rect = container.querySelector('[data-pinned-label-for] rect.event-label-plate')
       const ring = container.querySelector('[data-arc-id="sliver"] rect.arc-focus-ring')!
       const mark = container.querySelector(`[data-event-id="${ev.id}"]`)!
@@ -192,8 +201,7 @@ describe('the plate\'s own box', () => {
         const [left, right] = [Number(rect.getAttribute('x')), Number(rect.getAttribute('x')) + Number(rect.getAttribute('width'))]
         expect(right <= barLeft || left >= barRight, `the plate of ${ev.id} sits under the sliver`).toBe(true)
       }
-      cleanup()
     }
     expect(beside, 'a selection beside the sliver with a plate in the plate-only row').toBeGreaterThan(0)
-  }, 120_000)
+  })
 })

@@ -35,6 +35,10 @@ beforeEach(() => {
 })
 afterEach(() => cleanup())
 
+// Every selection is made on one mounted timeline, as a click from mark to
+// mark makes it: a fresh mount per selection draws the same (each fixture
+// here was checked selection by selection) at several times the cost.
+
 interface Drawn {
   y: string | null
   anchor: string | null
@@ -80,18 +84,17 @@ describe('labels stay put when an event is selected or highlighted', () => {
     let plates = 0
     for (const count of [10, 14, 18, 22, 26, 30]) {
       const events = crowd(count)
-      const base = render(<Timeline events={events} arcs={[]} width={1000} height={500} />)
-      const before = labelBoxes(base.container)
-      cleanup()
+      const { container, rerender } = render(<Timeline events={events} arcs={[]} width={1000} height={500} />)
+      const before = labelBoxes(container)
       for (const ev of events) {
         if (before.has(ev.id)) continue
-        const { container } = render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
+        rerender(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
         expectPlateClean(container, ev.id, before)
         if (container.querySelector('[data-pinned-label-for]')) {
           plates++
         }
-        cleanup()
       }
+      cleanup()
     }
     expect(plates).toBeGreaterThan(0)
   })
@@ -118,17 +121,15 @@ describe('labels stay put when an event is selected or highlighted', () => {
       { id: 'l1', causeId: 'e03', effectId: 'e30', type: 'direct', weight: 0.8 },
       { id: 'l2', causeId: 'e03', effectId: 'e12', type: 'direct', weight: 0.8 },
     ]
-    const plain = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} />)
-    const before = labelBoxes(plain.container)
+    const { container, rerender } = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} />)
+    const before = labelBoxes(container)
     const named = new Set(before.keys())
-    cleanup()
     const unnamed = events.map((ev) => ev.id).filter((id) => !named.has(id))
     for (const id of unnamed) {
-      const { container } = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} selectedEventId={id} highlightedEventIds={new Set(['e00', 'e20'])} />)
+      rerender(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} selectedEventId={id} highlightedEventIds={new Set(['e00', 'e20'])} />)
       // Protected: the highlighted events' labels, and the traced causes and effects of the selection.
       const traced = ['e03', 'e30', 'e12'].filter((key) => key === id || links.some((l) => (l.causeId === id && l.effectId === key) || (l.effectId === id && l.causeId === key)))
       expectPlateClean(container, id, before, ['e00', 'e20', ...traced])
-      cleanup()
     }
   })
 
@@ -275,12 +276,11 @@ describe('plates under the track', () => {
   it('stay clear of every link, stem and kept leader wherever they are, and keep a leader from the mark to the plate', () => {
     for (const [name, count, links] of fixtures) {
       const events = crowd(count)
-      const base = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} />)
-      const before = labelBoxes(base.container)
-      cleanup()
+      const { container, rerender } = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} />)
+      const before = labelBoxes(container)
       for (const ev of events) {
         if (before.has(ev.id)) continue
-        const { container } = render(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} selectedEventId={ev.id} />)
+        rerender(<Timeline events={events} arcs={[]} links={links} width={1000} height={500} selectedEventId={ev.id} />)
         const covered = expectPlateClean(container, ev.id, before, [], 1000, links.map((l) => l.id))
         // Under the track, in the first pass, a plate covers no link at all.
         const text = container.querySelector('[data-pinned-label-for] text')
@@ -288,8 +288,8 @@ describe('plates under the track', () => {
           const markY = Number(/translate\(\s*[-\d.e]+\s*,\s*([-\d.e]+)\)/.exec(container.querySelector(`[data-event-id="${ev.id}"]`)!.getAttribute('transform')!)![1])
           if (Number(text.getAttribute('y')) > markY) expect(covered, `${name}: the plate of ${ev.id} covers ${covered.join(',')}`).toEqual([])
         }
-        cleanup()
       }
+      cleanup()
     }
   })
 })
@@ -300,26 +300,27 @@ describe('the point of divergence', () => {
     let plates = 0
     for (const at of [4, 9, 14, 19, 24, 29, 34]) {
       const ghost = { label: 'Baseline', events: events.slice(0, at), divergence: new Date(events[at]!.timestamp) }
-      const base = render(<Timeline events={events} arcs={[]} width={1000} height={500} ghost={ghost} />)
-      const before = labelBoxes(base.container)
-      cleanup()
+      const { container, rerender } = render(<Timeline events={events} arcs={[]} width={1000} height={500} ghost={ghost} />)
+      const before = labelBoxes(container)
       const atDivergence = events[at]!.id
       for (const ev of events) {
-        const { container } = render(<Timeline events={events} arcs={[]} width={1000} height={500} ghost={ghost} selectedEventId={ev.id} />)
+        rerender(<Timeline events={events} arcs={[]} width={1000} height={500} ghost={ghost} selectedEventId={ev.id} />)
         if (container.querySelector('[data-pinned-label-for]')) plates++
         if (before.has(atDivergence)) expect(container.querySelector(`[data-event-id="${atDivergence}"] text.event-label`), `selecting ${ev.id} hid the label of the point of divergence (event ${at})`).not.toBeNull()
-        cleanup()
       }
+      cleanup()
     }
     expect(plates).toBeGreaterThan(0)
+    // 280 selections: under a second alone, but near 5 s on a heavily loaded runner.
   }, 120_000)
 })
 
 describe('the plate\'s leader', () => {
   it('is a heavier accent stroke, so that it stays continuous and apart from the divergence line', () => {
     const events = crowd(40)
+    const { container, rerender } = render(<Timeline events={events} arcs={[]} width={1000} height={500} />)
     for (const ev of events) {
-      const { container } = render(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
+      rerender(<Timeline events={events} arcs={[]} width={1000} height={500} selectedEventId={ev.id} />)
       const leader = container.querySelector('line[data-pinned-leader-for]')
       if (leader) {
         expect(Number(leader.getAttribute('stroke-width'))).toBeGreaterThanOrEqual(1.5)
@@ -327,7 +328,6 @@ describe('the plate\'s leader', () => {
         expect(leader.getAttribute('stroke-dasharray')).toBeNull()
         return
       }
-      cleanup()
     }
     throw new Error('no selection got a plate')
   })
