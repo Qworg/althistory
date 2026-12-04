@@ -80,8 +80,8 @@ export interface ImportError {
   code: ImportErrorCode;
   /**
    * Set on a refusal of the graph a merge ends with that a choice on one of
-   * its conflicts could change: it involves an entity the document gives
-   * under an id the graph already holds. The wizard checks before the
+   * its conflicts could change: it involves an entity of the document's with
+   * a conflict (an id the graph holds, or a new arc outside its parent). The wizard checks before the
    * choices are made, and shows only these as warnings.
    */
   settleable?: boolean;
@@ -2894,15 +2894,15 @@ export class ImportService {
       const sanitizedArc = this.sanitizeObject(arc.data);
       const parentId = arc.data.parent_arc_id ? plan.finalId('arc', arc.data.parent_arc_id) : null;
 
-      // FIX B#26: Preserve original metadata
-      const originalMetadata = sanitizedArc.metadata || {};
+      // FIX B#26: Preserve original metadata -- except the parent it records,
+      // which is the parent the plan ends it with, always. The live store (and
+      // the app) read an arc's parent from `metadata.parentArcId`: left as the
+      // document gave it (a stale one, or the original's id on a renamed
+      // copy), the live store drew the arc under another parent than the
+      // head's `parent_arc_id` (the CLI writes the same).
+      const { parentArcId: _givenParent, ...originalMetadata } = (sanitizedArc.metadata || {}) as Record<string, unknown>;
       const storedCrossRefs = storedCrossRefsFor('arc', arc.originalId);
-      // The parent the CLI, MCP and the generator record in the metadata is
-      // remapped with parent_arc_id: left naming the old id, it sent a
-      // renamed copy back to the original parent on its next edit.
-      const recordedParent = (originalMetadata as Record<string, unknown>).parentArcId;
-      const remappedParent =
-        typeof recordedParent === 'string' && recordedParent !== '' ? { parentArcId: plan.finalId('arc', recordedParent) } : {};
+      const remappedParent = parentId ? { parentArcId: parentId } : {};
 
       arcsToImport.push({
         id: newId,
@@ -3181,9 +3181,11 @@ function readableCalendar(value: unknown) {
  */
 /**
  * The document with each arc's parent as the importers read it: its
- * `parent_arc_id`, or, when that is absent or null, the `parentArcId` its
- * metadata records (as the CLI, MCP and the generator record it). Both
- * importers check and write that parent.
+ * `parent_arc_id` when that names one, and otherwise (absent, null or empty)
+ * the `parentArcId` its metadata records (as the CLI, MCP and the generator
+ * record it). When both name one and they differ, the field wins. Both
+ * importers check and write that parent, and record it in the metadata too,
+ * so the head's field and the live store's metadata agree.
  */
 export function withRecordedParents<T>(document: T): T {
   const data = (document as { data?: unknown } | null)?.data as { arcs?: unknown } | undefined;
@@ -3192,7 +3194,10 @@ export function withRecordedParents<T>(document: T): T {
   const recorded = (arc: unknown): string | undefined => {
     if (!arc || typeof arc !== 'object') return undefined;
     const { parent_arc_id: field, metadata } = arc as { parent_arc_id?: unknown; metadata?: unknown };
-    if (field !== undefined && field !== null) return undefined;
+    // The field wins whenever it names a parent; the metadata counts only when
+    // it does not (absent, null or empty), as the export reads an arc's parent
+    // (`ExportService.parentArcIdOf`), so a round trip keeps it.
+    if (typeof field === 'string' && field !== '') return undefined;
     const parent = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
     return typeof parent === 'string' && parent !== '' ? parent : undefined;
   };

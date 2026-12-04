@@ -399,25 +399,39 @@ export class GraphImporter {
       createdGraphId = created.id;
     }
 
+    // The plan is made on the head, and judged acceptable above. If the live
+    // store lacks something of the head the plan builds on -- the parent of an
+    // arc it writes, an end of a link it writes -- the two have drifted apart,
+    // and the live store is rebuilt from the head first (as the API's import
+    // leaves it), so the write ends where the API's does rather than failing
+    // on the store. The rebuild is said in the warnings, and in the error of a
+    // write that then fails: it is not undone with the import.
+    const rebuilt = existingTarget ? await this.catchUpLiveStore(targetGraphId, container, plan, graph) : undefined;
+    if (rebuilt) warnings.push(...rebuilt);
+
     try {
       return await this.write(targetGraphId, container, strategy, plan, graph, { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts }, undo);
     } catch (error) {
       const left = [...((error as { notUndone?: string[] }).notUndone ?? []), ...(await rollBack())];
-      if (left.length === 0) throw error;
-      const message = `${error instanceof Error ? error.message : String(error)}. The import was undone except for: ${left.join('; ')}`;
+      if (left.length === 0 && !rebuilt) throw error;
+      const parts = [
+        error instanceof Error ? error.message : String(error),
+        ...(left.length > 0 ? [`The import was undone except for: ${left.join('; ')}`] : []),
+        ...(rebuilt ? [`${rebuilt[0]} That rebuild is kept: the live store now matches the head`] : []),
+      ];
+      const message = parts.join('. ');
       throw error instanceof CLIError ? new CLIError(message, error.exitCode, error.code, error.details) : new CLIError(message);
     }
   }
 
-  /** Rebuild the live store from the head when the plan builds on something of the head it lacks. */
-  private async catchUpLiveStore(
-    graphId: string,
-    container: ServiceContainer,
-    plan: ImportPlan,
-    graph: ImportGraphState,
-    scoped: Awaited<ReturnType<ServiceContainer['graphScopedRepositories']>>
-  ): Promise<void> {
-    if (plan.mode !== 'merge') return;
+  /**
+   * Rebuild the live store from the head when the plan builds on something of
+   * the head it lacks. Returns what to say of it (the rebuild first, then what
+   * it reported, as the API returns `rebuild`), or undefined when it was not needed.
+   */
+  private async catchUpLiveStore(graphId: string, container: ServiceContainer, plan: ImportPlan, graph: ImportGraphState): Promise<string[] | undefined> {
+    if (plan.mode !== 'merge') return undefined;
+    const scoped = await container.graphScopedRepositories(graphId);
     const headArcs = new Set(graph.arcs.map((arc) => arc.id));
     const headEvents = new Set(graph.events.map((event) => event.id));
     const written = (list: ReadonlyArray<{ action: string; id: string }>): Set<string> => new Set(list.filter((entity) => entity.action !== 'skip').map((entity) => entity.id));
@@ -436,12 +450,19 @@ export class GraphImporter {
       if (!link.data.causeGraphId && headEvents.has(link.cause) && !writtenEvents.has(link.cause)) eventsNeeded.add(link.cause);
       if (!link.data.effectGraphId && headEvents.has(link.effect) && !writtenEvents.has(link.effect)) eventsNeeded.add(link.effect);
     }
-    for (const id of arcsNeeded) {
-      if (!(await scoped.arcRepository.findById(id))) return void (await container.liveStoreSyncService.materialize(graphId, 'sync'));
-    }
-    for (const id of eventsNeeded) {
-      if (!(await scoped.eventRepository.findById(id))) return void (await container.liveStoreSyncService.materialize(graphId, 'sync'));
-    }
+    let lacking: string | undefined;
+    for (const id of arcsNeeded) if (!lacking && !(await scoped.arcRepository.findById(id))) lacking = `the arc ${id}`;
+    for (const id of eventsNeeded) if (!lacking && !(await scoped.eventRepository.findById(id))) lacking = `the event ${id}`;
+    if (!lacking) return undefined;
+    // A report an earlier rebuild left that nobody collected is not this one's.
+    container.liveStoreSyncService.takeReport(graphId);
+    const result = await container.liveStoreSyncService.materialize(graphId, 'sync');
+    const report = container.liveStoreSyncService.takeReport(graphId);
+    return [
+      `The live store had drifted from the graph's head (it lacked ${lacking}, which the import builds on), so it was rebuilt from the head before the import; anything only the live store held is gone.`,
+      ...(report?.skipped ?? result.skipped).map((entry) => `The rebuild could not write ${entry.type} ${entry.id}: ${entry.reason}`),
+      ...(report?.warnings ?? result.warnings ?? []),
+    ];
   }
 
   /** Write the plan into the graph, recording how to undo each write in `undo`. */
@@ -464,13 +485,6 @@ export class GraphImporter {
   ): Promise<ImportResultDto> {
     const { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts } = document;
     const scoped = await container.graphScopedRepositories(targetGraphId);
-
-    // The plan is made on the head. If the live store lacks something of the
-    // head the plan builds on -- the parent of an arc it writes, an end of a
-    // link it writes -- the two have drifted apart, and the live store is
-    // first rebuilt from the head (as the API's import leaves it), so the
-    // write ends where the API's does rather than failing on the store.
-    await this.catchUpLiveStore(targetGraphId, container, plan, graph, scoped);
 
     const imported = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
     const skipped = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
@@ -499,10 +513,14 @@ export class GraphImporter {
     // carries one, else the metadata's own, either as the plan ends it (a
     // renamed parent's copy). Left naming the original, a renamed copy sent
     // its subtree back to the original parent.
+    // The parent is read as both importers read it (`withRecordedParents`:
+    // the field when it names one, else the metadata's), and recorded as the
+    // plan ends it, or not at all for a top-level arc.
     const arcMetadata = (arcData: Record<string, unknown>): Record<string, unknown> => {
-      const metadata = { ...((arcData.metadata as Record<string, unknown> | undefined) || {}) };
-      const named = [arcData.parent_arc_id, metadata.parentArcId].find((value): value is string => typeof value === 'string' && value !== '');
-      if (named !== undefined) metadata.parentArcId = plan.finalId('arc', named);
+      const [read] = (withRecordedParents({ data: { arcs: [arcData] } }) as { data: { arcs: Array<Record<string, unknown>> } }).data.arcs;
+      const { parentArcId: _given, ...metadata } = (arcData.metadata as Record<string, unknown> | undefined) || {};
+      const named = read?.parent_arc_id;
+      if (typeof named === 'string' && named !== '') metadata.parentArcId = plan.finalId('arc', named);
       return metadata;
     };
 

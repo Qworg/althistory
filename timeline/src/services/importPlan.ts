@@ -173,6 +173,12 @@ export interface ImportPlan {
   readonly calendar?: WorldCalendarSet;
   /** The arcs as the plan leaves them, built once for the plan and its judgement. */
   readonly arcHierarchy?: FinalHierarchy;
+  /**
+   * The document's entities a conflict was raised for (`kind:originalId`):
+   * an id the graph holds, or a new arc outside its parent. A choice on one
+   * of them may change the judgement.
+   */
+  readonly conflicted?: ReadonlySet<string>;
 }
 
 /** The arcs as a plan leaves them, and what does not fit. */
@@ -250,8 +256,10 @@ export function planImport(input: PlanInput): ImportPlan {
     }
     return `${originalId}_imported_${crypto.randomUUID()}`;
   };
+  const conflicted = new Set<string>();
   const decide = (kind: ImportEntityKind, id: string): { action: PlannedAction; id: string } => {
     const settled = id === '' ? undefined : input.settle(kind, id);
+    if (settled !== undefined) conflicted.add(`${kind}:${id}`);
     if (settled === 'skip') return { action: 'skip', id };
     // A copy is of something the graph holds: a conflict on an entity it does
     // not (an event outside its arc, say) settled `rename` writes it under its own id.
@@ -267,11 +275,12 @@ export function planImport(input: PlanInput): ImportPlan {
 
   // Arcs first: an event in a renamed arc follows it to the copy.
   const arcs = entries<ExportedArc>(data.arcs).map(({ entity, index }) => ({ index, originalId: entity.id, ...decide('arc', entity.id), data: entity }));
-  // An arc an event names that neither the document nor the graph holds is
-  // taken out of it (with a warning): one the graph holds, or the document
-  // gives, is judged on the arcs the import ends with (so an event in an arc
-  // `replace` drops, or one the import skips, is refused).
-  const namedArcs = new Set<string>([...arcs.map((arc) => arc.originalId), ...held.arc]);
+  // An arc an event names that the graph will not hold, and that the
+  // document does not give, is taken out of it (with a warning): in a merge
+  // one the graph holds stays; in `replace` only the document's arcs exist,
+  // so one it leaves out is gone. An arc the document gives is judged on the
+  // arcs the import ends with (an event in one the import skips is refused).
+  const namedArcs = new Set<string>([...arcs.map((arc) => arc.originalId), ...(mode === 'merge' ? held.arc : [])]);
   const events = entries<ExportedEvent>(data.events).map(({ entity, index }): PlannedEvent => {
     const planned = { index, originalId: entity.id, ...decide('event', entity.id), data: entity, time: instantOf(entity.timestamp) };
     const dropped = arcsOf(entity.metadata).filter((id) => !namedArcs.has(id));
@@ -362,7 +371,7 @@ export function planImport(input: PlanInput): ImportPlan {
     }
   }
 
-  return { mode, graphId: target, events, arcs, links, pressures, finalId, deletes, relevelled, calendar: input.calendar, arcHierarchy };
+  return { mode, graphId: target, events, arcs, links, pressures, finalId, deletes, relevelled, calendar: input.calendar, arcHierarchy, conflicted };
 }
 
 /**
@@ -431,10 +440,10 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
 }
 
 /**
- * Whether a choice could change a refusal: one that involves an entity the
- * document gives under an id the graph already holds (in a merge), whose
- * conflict the user settles. A refusal that involves only new entities, or
- * only the graph's, stands whatever is chosen. The wizard checks a merge
+ * Whether a choice could change a refusal: one that involves an entity of
+ * the document's with a conflict the user settles (in a merge): an id the
+ * graph already holds, or a new arc outside its parent. A refusal that
+ * involves only entities without one stands whatever is chosen. The wizard checks a merge
  * before the choices are made, and shows only these as warnings.
  */
 interface Settleable {
@@ -444,13 +453,16 @@ interface Settleable {
 }
 function settleableOf(plan: ImportPlan, graph: ImportGraphState): Settleable {
   if (plan.mode !== 'merge') return { event: () => false, arc: () => false, link: () => false };
-  const conflicted = (planned: ReadonlyArray<{ originalId: string }>, held: StoredRecord[]): Set<string> => {
+  // Every entity of the document's with a conflict the user settles (an id
+  // the graph holds, or a new arc outside its parent), and every one the
+  // graph holds that the document gives.
+  const conflicted = (kind: ImportEntityKind, planned: ReadonlyArray<{ originalId: string }>, held: StoredRecord[]): Set<string> => {
     const holds = new Set(held.map((entity) => entity.id));
-    return new Set(planned.map((entity) => entity.originalId).filter((id) => id !== '' && holds.has(id)));
+    return new Set(planned.map((entity) => entity.originalId).filter((id) => id !== '' && (holds.has(id) || plan.conflicted?.has(`${kind}:${id}`))));
   };
-  const events = conflicted(plan.events, graph.events);
-  const arcs = conflicted(plan.arcs, graph.arcs);
-  const links = conflicted(plan.links, graph.relationships);
+  const events = conflicted('event', plan.events, graph.events);
+  const arcs = conflicted('arc', plan.arcs, graph.arcs);
+  const links = conflicted('relationship', plan.links, graph.relationships);
   // A renamed copy is the conflicted original's.
   const original = new Map<string, string>();
   for (const arc of plan.arcs) original.set(arc.id, arc.originalId);

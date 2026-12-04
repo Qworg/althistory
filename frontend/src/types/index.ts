@@ -673,8 +673,8 @@ export interface ImportError {
   code: string
   /**
    * The server sets it on a refusal of the graph a merge ends with that a
-   * choice on one of its conflicts could change (it involves an entity the
-   * graph already holds).
+   * choice on one of its conflicts could change (it involves an entity with a
+   * conflict: an id the graph holds, or a new arc outside its parent).
    */
   settleable?: boolean
 }

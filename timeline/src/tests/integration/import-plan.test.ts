@@ -16,7 +16,7 @@
  * dry checks saying what the import did.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
@@ -31,6 +31,7 @@ import { errorHandler, injectContainer } from '@/api/middleware';
 import { DirectEngine } from '@/cli/engine/DirectEngine';
 import { RemoteEngine } from '@/cli/engine/RemoteEngine';
 import { ImportService } from '@/services/ImportService';
+import { CausalService } from '@/services/CausalService';
 import type { AlthistoryExport } from '@/services/ExportService';
 
 type Strategy = 'skip' | 'overwrite' | 'rename';
@@ -566,18 +567,25 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     }
   });
 
-  it('replace refuses an event placed in an arc it drops, and the check says so (seventh review, fuzz)', async () => {
+  it('replace imports an event placed in an arc it drops without it, with a warning (seventh review, fuzz; ninth)', async () => {
     const created = await importer.executeImport(documentOf({ E: 1850 }, [], '') as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
     const graphId = created.graphId;
     const withArc = documentOf({ E: 1850 }, [], '') as unknown as { data: { arcs: unknown[] } };
     withArc.data.arcs = [{ id: 'R', name: 'R', description: 'r', start_time: Y(1800), end_time: Y(1900), level: 0 }];
     expect((await importer.executeImport(withArc as unknown as AlthistoryExport, { mode: 'merge', graphId, conflictResolution: 'skip' })).success).toBe(true);
-    // The document names R, but holds no arc: replaced by it, the graph would hold N in an arc it no longer has.
+    // The document names R, but holds no arc: in replace only the document's
+    // arcs exist (a filtered export re-imported into its own graph, say), so
+    // N is imported without R, with a warning, as create-new imports it.
     const doc = documentOf({ N: 1850 }, []);
     (doc.data.events[0] as unknown as { metadata: unknown }).metadata = { arcId: 'R' };
-    const said = expect.objectContaining({ path: '$.data.events[0].timestamp', code: 'ARC_HIERARCHY_VIOLATION', message: expect.stringMatching(/placed in arc "R", which the graph would not hold/) });
-    expect((await importer.checkImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' })).errors).toEqual([said]);
-    expect((await importer.executeImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' })).errors).toEqual([said]);
+    const said = expect.objectContaining({ path: '$.data.events[0].metadata', code: 'ARC_LEFT_OUT', message: expect.stringMatching(/The event N names arc R, which neither the document nor the graph holds/) });
+    const checked = await importer.checkImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' });
+    expect([checked.errors, checked.warnings]).toEqual([[], expect.arrayContaining([said])]);
+    const replaced = await importer.executeImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' });
+    expect([replaced.errors, replaced.warnings]).toEqual([[], expect.arrayContaining([said])]);
+    const head = await container.graphRepository.checkout(graphId);
+    expect(Object.keys(head.arcs)).toEqual([]);
+    expect((head.events.N!.metadata as Record<string, unknown> | undefined)?.arcId).toBeUndefined();
   });
 
   it('an event naming an arc neither the document nor the graph holds is imported without it, with the same warning in both engines (eighth review)', async () => {
@@ -700,7 +708,11 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
       await scoped.arcRepository.delete('P');
       expect(Object.keys((await container.graphRepository.checkout(graphId)).arcs)).toEqual(['P']);
       if (engine === 'api') expect((await importer.executeImport(doc([C]), { mode: 'merge', graphId, conflictResolution: 'skip' })).errors).toEqual([]);
-      else await new DirectEngine().importGraph(JSON.stringify(doc([C])), { strategy: 'skip', graphId });
+      else {
+        // The CLI says it rebuilt the live store (ninth review).
+        const result = await new DirectEngine().importGraph(JSON.stringify(doc([C])), { strategy: 'skip', graphId });
+        expect(result.warnings).toContainEqual(expect.stringMatching(/The live store had drifted from the graph's head \(it lacked the arc P, which the import builds on\), so it was rebuilt from the head/));
+      }
       const head = await container.graphRepository.checkout(graphId);
       heads.push(Object.values(head.arcs).map((arc) => [arc.id, arc.level, arc.parent_arc_id ?? null]).sort());
       // The live store holds both again.
@@ -709,6 +721,93 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     }
     expect(heads[0]).toEqual([['C', 1, 'P'], ['P', 0, null]]);
     expect(heads[1]).toEqual(heads[0]);
+  });
+
+  it('a CLI write that fails after the live store was rebuilt says the rebuild is kept (ninth review, drift)', async () => {
+    const d = documentOf({}, [ln('l9', 'A', 'B')]) as unknown as { data: { arcs: unknown[] } };
+    d.data.arcs = [{ id: 'C', name: 'C', description: 'c', start_time: Y(1100), end_time: Y(1200), level: 1, parent_arc_id: 'P' }];
+    const graphId = await seeded({ events: { A: 1700, B: 1800 } });
+    const withP = documentOf({}, []) as unknown as { data: { arcs: unknown[] } };
+    withP.data.arcs = [{ id: 'P', name: 'P', description: 'p', start_time: Y(1000), end_time: Y(2000), level: 0 }];
+    expect((await importer.executeImport(withP as unknown as AlthistoryExport, { mode: 'merge', graphId, conflictResolution: 'skip' })).success).toBe(true);
+    const scoped = await container.graphScopedRepositories(graphId);
+    await scoped.arcRepository.delete('P');
+    vi.spyOn(CausalService.prototype, 'createCausalLink').mockRejectedValueOnce(new Error('the service said no'));
+    try {
+      await expect(new DirectEngine().importGraph(JSON.stringify(d), { strategy: 'skip', graphId })).rejects.toThrow(
+        /cannot be written: the service said no\. The live store had drifted .* rebuilt from the head .* That rebuild is kept/
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+    // The import is undone; the rebuild is not.
+    const head = await container.graphRepository.checkout(graphId);
+    expect(Object.keys(head.arcs)).toEqual(['P']);
+    expect((await scoped.arcRepository.findById('P'))?.id).toBe('P');
+    expect(await scoped.arcRepository.findById('C')).toBeNull();
+  });
+
+  it('both engines record the parent the plan ends an arc with in its metadata, so the live store agrees with the head (ninth review)', async () => {
+    const arcDoc = (arcs: unknown[]): AlthistoryExport => {
+      const d = documentOf({}, []) as unknown as { data: { arcs: unknown[] } };
+      d.data.arcs = arcs;
+      return d as unknown as AlthistoryExport;
+    };
+    const arc = (id: string, level: number, parent: string | null, metadata: Record<string, unknown> = {}) => ({ id, name: id, description: id, start_time: Y(level === 0 ? 1000 : 1100), end_time: Y(level === 0 ? 2000 : 1200), level, parent_arc_id: parent, metadata });
+    const seed = arcDoc([arc('P', 0, null), arc('Q', 0, null), arc('C', 1, 'Q', { parentArcId: 'Q' })]);
+    // C moved under P by its field; its metadata still says Q. The field wins, and is recorded.
+    const moved = (): AlthistoryExport => arcDoc([arc('C', 1, 'P', { parentArcId: 'Q', note: 'kept' })]);
+    for (const engine of ['api', 'cli'] as const) {
+      const graphId = (await importer.executeImport(seed, { mode: 'create-new', conflictResolution: 'skip' })).graphId;
+      if (engine === 'api') expect((await importer.executeImport(moved(), { mode: 'merge', graphId, conflictResolution: 'overwrite' })).errors).toEqual([]);
+      else await new DirectEngine().importGraph(JSON.stringify(moved()), { strategy: 'overwrite', graphId });
+      const head = await container.graphRepository.checkout(graphId);
+      expect([head.arcs.C!.parent_arc_id, (head.arcs.C!.metadata as Record<string, unknown>).parentArcId]).toEqual(['P', 'P']);
+      const live = await (await container.graphScopedRepositories(graphId)).arcRepository.findById('C');
+      expect(live?.metadata).toMatchObject({ parentArcId: 'P', note: 'kept' });
+      // Moved to the top: no parent is recorded anywhere.
+      const lifted = arcDoc([arc('C', 0, null, { parentArcId: '' })]);
+      if (engine === 'api') expect((await importer.executeImport(lifted, { mode: 'merge', graphId, conflictResolution: 'overwrite' })).errors).toEqual([]);
+      else await new DirectEngine().importGraph(JSON.stringify(lifted), { strategy: 'overwrite', graphId });
+      const after = await container.graphRepository.checkout(graphId);
+      expect([after.arcs.C!.parent_arc_id ?? null, (after.arcs.C!.metadata as Record<string, unknown>).parentArcId]).toEqual([null, undefined]);
+      expect(((await (await container.graphScopedRepositories(graphId)).arcRepository.findById('C'))?.metadata as Record<string, unknown>).parentArcId).toBeUndefined();
+    }
+  });
+
+  // The import wizard checks a merge before the conflicts are settled, and
+  // blocks on a refusal that is not `settleable`. Each case here (from the
+  // review's wizard-verdict fuzz) has a set of choices the import accepts,
+  // so the wizard must not block it (ninth review).
+  describe('a refusal some choice settles is marked settleable, so the wizard does not block it (ninth review)', () => {
+    type ArcRow = { id: string; from: number; to: number; level?: number; parent?: string };
+    const docOf = (arcs: ArcRow[], events: Record<string, [number, string?]>): AlthistoryExport => {
+      const d = documentOf(Object.fromEntries(Object.entries(events).map(([id, [year]]) => [id, year])), []) as unknown as {
+        data: { arcs: unknown[]; events: Array<{ id: string; metadata?: unknown }> };
+      };
+      d.data.arcs = arcs.map(({ id, from, to, level = 0, parent }) => ({ id, name: id, description: id, start_time: Y(from), end_time: Y(to), level, parent_arc_id: parent ?? null }));
+      for (const event of d.data.events) if (events[event.id]![1]) event.metadata = { arcId: events[event.id]![1] };
+      return d as unknown as AlthistoryExport;
+    };
+    const cases: Array<[string, AlthistoryExport, AlthistoryExport]> = [
+      // The graph's P (1000-1500); the document widens it, and adds N under it past its old end, with E in N.
+      ['a new arc outside its held parent, with an event in it', docOf([{ id: 'P', from: 1000, to: 1500 }], {}), docOf([{ id: 'P', from: 1000, to: 2000 }, { id: 'N', from: 1600, to: 1700, level: 1, parent: 'P' }], { E: [1650, 'N'] })],
+      ['a new arc under a new arc outside its held parent', docOf([{ id: 'P', from: 1000, to: 1500 }], {}), docOf([{ id: 'P', from: 1000, to: 2000 }, { id: 'N', from: 1600, to: 1700, level: 1, parent: 'P' }, { id: 'C', from: 1600, to: 1650, level: 2, parent: 'N' }], {})],
+      // The settle fuzz's counterexample (seed 8, #24): U is outside the graph's V, T is under U.
+      ['a chain under a held arc the document moves', docOf([{ id: 'V', from: 1200, to: 1500 }], {}), docOf([{ id: 'V', from: 1000, to: 1100 }, { id: 'U', from: 1000, to: 1100, level: 1, parent: 'V' }, { id: 'T', from: 1000, to: 1100, level: 2, parent: 'U' }], { F: [1000, 'T'] })],
+    ];
+    for (const [name, seed, doc] of cases) {
+      it(name, async () => {
+        const graphId = (await importer.executeImport(seed, { mode: 'create-new', conflictResolution: 'skip' })).graphId;
+        const checked = await importer.checkImport(doc, { mode: 'merge', graphId, conflictResolution: 'skip' });
+        expect(checked.valid).toBe(false);
+        expect(checked.errors.filter((error) => error.settleable !== true)).toEqual([]);
+        const preview = await importer.preview(doc, { mode: 'merge', graphId, conflictResolution: 'manual' });
+        const choices = Object.fromEntries(preview.conflicts.map((conflict) => [conflict.id, 'overwrite' as const]));
+        const imported = await importer.executeImport(doc, { mode: 'merge', graphId, conflictResolution: 'manual', manualResolutions: choices });
+        expect(imported.errors).toEqual([]);
+      });
+    }
   });
 
   it('a link the import moves to another pair, while a new link takes its old pair, stays in the head in both engines (seventh review, fuzz)', async () => {

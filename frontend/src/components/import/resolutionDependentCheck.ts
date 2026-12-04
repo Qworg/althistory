@@ -5,8 +5,9 @@ import type { ImportMode, ImportValidationResult } from '@/types'
  *
  * A cause after its effect, judged at the dates the graph keeps, or the arc
  * hierarchy as the import ends it (an arc against the span its parent keeps,
- * an event against its arc's), when it involves an entity the graph already
- * holds: overwriting or renaming that entity may change it. The server marks
+ * an event against its arc's), when it involves an entity of the document's
+ * with a conflict (an id the graph holds, or a new arc outside its parent):
+ * the choice made on that conflict may change it. The server marks
  * those (`settleable`); one among new entities alone, or within the document,
  * stands whatever is chosen, so it still blocks.
  */

@@ -164,6 +164,16 @@ export class ArcHierarchyPlan {
   /** Each arc's children, kept as arcs are put and deleted (rebuilding it per move made a run of moves quadratic). */
   private children = new Map<string, Set<string>>();
 
+  /**
+   * The arcs with an arc somewhere below them whose level is not its parent's
+   * + 1 (stored data can hold one, and an edit can make one). A cascade stops
+   * at a child already at the right level only when the child is not in it,
+   * so a wrong level deeper down is still repaired. Each arc's ancestors are
+   * in it whenever it is: marking stops at the first one already marked, and a
+   * cascade unmarks what it walks, which keeps a run of moves linear.
+   */
+  private badBelow = new Set<string>();
+
   /** How a message names a moment: in the graph's calendar when it has world calendars. */
   private readonly when: (date: Date | undefined) => string;
 
@@ -171,6 +181,23 @@ export class ArcHierarchyPlan {
     this.when = when;
     this.state = new Map(nodes);
     for (const node of this.state.values()) if (node) this.adopt(node.id, node.parent);
+    for (const node of this.state.values()) if (node && this.misplaced(node)) this.markFrom(node.parent);
+  }
+
+  /** Whether an arc's level is not its parent's + 1 (false for a top-level arc, or a parent that is gone). */
+  private misplaced(node: ArcNode): boolean {
+    if (node.parent === null) return false;
+    const parent = this.get(node.parent);
+    return parent !== null && node.level !== parent.level + 1;
+  }
+
+  /** Mark `id` and its ancestors as having a misplaced arc below them, up to the first already marked. */
+  private markFrom(id: string | null): void {
+    const seen = new Set<string>();
+    for (let cursor = id; cursor !== null && !this.badBelow.has(cursor) && !seen.has(cursor); cursor = this.get(cursor)?.parent ?? null) {
+      seen.add(cursor);
+      this.badBelow.add(cursor);
+    }
   }
 
   private adopt(id: string, parent: string | null): void {
@@ -210,6 +237,8 @@ export class ArcHierarchyPlan {
     this.state.set(node.id, node);
     this.log.push(node.id);
     if (validate) this.touched.add(node.id);
+    // Its new parent's line holds a misplaced arc if it is one, or has one below it.
+    if (this.misplaced(node) || this.badBelow.has(node.id)) this.markFrom(node.parent);
   }
 
   /** Each arc's children, from the state as it is now. */
@@ -234,8 +263,9 @@ export class ArcHierarchyPlan {
 
   /**
    * Set every descendant of `rootId` to its parent's level + 1. A child
-   * already at that level keeps its subtree as it is: only what the move
-   * changed is walked, so a run of moves down a deep chain costs what it moves.
+   * already at that level, with nothing misplaced below it, keeps its subtree
+   * as it is: only what the move changed (or what was already wrong) is
+   * walked, so a run of moves down a deep chain costs what it moves.
    */
   private cascade(rootId: string): void {
     const children = this.index();
@@ -249,11 +279,13 @@ export class ArcHierarchyPlan {
         seen.add(childId);
         const child = this.get(childId);
         if (!child) continue;
-        if (child.level === current.level + 1) continue;
-        this.put({ ...child, level: current.level + 1 }, true);
+        if (child.level === current.level + 1 && !this.badBelow.has(childId)) continue;
+        if (child.level !== current.level + 1) this.put({ ...child, level: current.level + 1 }, true);
         queue.push(childId);
       }
     }
+    // Everything below what it walked now sits at its parent's level + 1.
+    for (const id of queue) this.badBelow.delete(id);
   }
 
   /** A new arc. `id` is its own, or a stand-in when the store will make one. */

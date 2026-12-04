@@ -319,27 +319,34 @@ in either mode.
    (`ARC_HIERARCHY_VIOLATION`) -- each arc it writes within the span of the
    parent it ends with and a level below it, the graph's arcs under one it
    re-spans still within it, each event it writes (or whose arc it writes)
-   within its arc's final span, and no event placed in an arc the import
-   skips or `replace` drops. An arc it moves takes the graph's arcs
-   under it along, one level apart. An arc's parent is its `parent_arc_id`,
-   or, when that is absent or null, the `metadata.parentArcId` the CLI, MCP
-   and the generator record, in both engines. Each entity has one conflict at
+   within its arc's final span, and no event placed in an arc of the
+   document's that the import skips. An arc it moves takes the graph's arcs
+   under it along, one level apart. An arc's parent is its `parent_arc_id`
+   when that names one; only when it does not (absent, null or empty) is the
+   `metadata.parentArcId` the CLI, MCP and the generator record read, as the
+   export reads it, in both engines -- when the two disagree, the field
+   wins. Both engines record the parent the arc ends with in its
+   `metadata.parentArcId` too (and none for a top-level arc), so the live
+   store, which reads the parent from there, agrees with the head. Each entity has one conflict at
    most: an id the graph holds is its `duplicate-id` conflict, and the choice
    made for it is the one applied; an arc the graph does not hold that lies
    outside its parent (as the document gives the parent or as the graph holds
    it) is flagged instead, since which one it ends under depends on how the
    parent's conflict is settled. The dates a refusal names are in the graph's
-   world calendar (then ISO 8601) when it has one. A refusal that involves an
-   entity the graph already holds, in a merge, carries `settleable: true`: a
-   choice on its conflict may change it, so the import wizard, which checks
+   world calendar (then ISO 8601) when it has one. A refusal in a merge that
+   involves an entity of the document's with a conflict (an id the graph
+   holds, or a new arc outside its parent) carries `settleable: true`: a
+   choice on that conflict may change it, so the import wizard, which checks
    before the choices are made, shows only those as warnings and still blocks
    the rest. A link to an event the import skips (and the graph does not hold)
    is left out with a warning (`LINK_LEFT_OUT`); a pressure lets go of such an
    event or arc, with a warning (`PRESSURE_LEFT_OUT`), and is left out if it
    is left naming none of its events, or none of its arcs. An event placed in
-   an arc that neither the document nor the graph holds (a filtered export
-   leaves out arcs its events may name) is imported without that arc, with a
-   warning (`ARC_LEFT_OUT`). A document arc written whole by `overwrite` is
+   an arc that the import does not end with and the document does not give
+   -- one neither holds, which a filtered export can leave out, or, in
+   `replace`, any arc the document leaves out, since only the document's
+   arcs exist after it -- is imported without that arc, with a warning
+   (`ARC_LEFT_OUT`). A document arc written whole by `overwrite` is
    judged as written: a parent it names at level 0 is refused, not taken as
    a promotion to the top.
 
