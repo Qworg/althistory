@@ -21,7 +21,11 @@ import {
   ImportResultDto,
 } from '../types';
 import { GraphValidator, CrossGraphLookup } from '../validation/GraphValidator';
-import { GraphExporter } from '../export/GraphExporter';
+import { exportResult, renderExport } from '../export/GraphExporter';
+import type { ExportOptions } from '@/services/ExportService';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { GraphImporter } from '../export/GraphImporter';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, getContainer, Container } from '@/container';
@@ -1214,6 +1218,13 @@ export class DirectEngine implements IEngine {
 
   /**
    * Export a graph in the format the caller asked for.
+   *
+   * The document is the server's: built by `ExportService`, as `GET
+   * /api/export` builds it (in memory up to the entity threshold, streamed
+   * to a file above it), so a direct export is the remote one, field for
+   * field -- sources, pressures, cross-graph references and the version it
+   * was read from included. The other formats are rendered from it, as the
+   * remote engine renders them.
    */
   async exportGraph(
     graphId: string,
@@ -1222,23 +1233,23 @@ export class DirectEngine implements IEngine {
   ): Promise<ExportResultDto> {
     const container = await this.getInitializedContainer();
     const graph = await container.graphRepository.findById(graphId);
-    const scoped = await container.graphScopedRepositories(graphId);
-    const events = await scoped.eventRepository.findAll();
-    const arcs = await scoped.arcRepository.findAll();
-    const rels = await scoped.causalService.getAllRelationships();
-
-    const exporter = new GraphExporter();
-    return exporter.export(
-      graphId,
-      graph?.name || graphId,
-      graph?.description,
-      events,
-      arcs,
-      rels,
-      format,
-      outputPath,
-      graph?.calendar
-    );
+    if (!graph) {
+      throw new NotFoundErrorCLI(`Graph not found: ${graphId}`);
+    }
+    const options: ExportOptions = { graphId, scope: 'full', includeProvenance: false };
+    const service = container.exportService;
+    let document: string;
+    if ((await service.shouldUseAsyncExport(options)).useAsync) {
+      const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'althistory-export-'));
+      try {
+        document = await fs.promises.readFile(await service.exportToFile(options, path.join(dir, 'export.json')), 'utf8');
+      } finally {
+        await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    } else {
+      document = JSON.stringify((await service.exportGraph(options)).export);
+    }
+    return exportResult(graphId, format, renderExport(document, format), outputPath);
   }
 
   async importGraph(

@@ -260,14 +260,55 @@ describe('althistory import (direct)', () => {
       }
     });
 
-    it('says the pressures in a document were not imported', async () => {
-      const { document } = await source();
-      const withPressure = edited(document, (d) => {
-        (d.data as Record<string, unknown>).inferredPressures = [{ id: 'p1' }];
-      });
-      const result = await engine.importGraph(withPressure);
+    it('imports the pressures in a document, and checks them as the server does (#90)', async () => {
+      const { document, causeId } = await source();
+      const pressure = { id: 'p1', description: 'Grain prices', confidence_score: 0.6, pressure_type: 'economic', evidence_event_ids: [causeId], affected_arc_ids: [] };
+      const result = await engine.importGraph(edited(document, (d) => {
+        (d.data as Record<string, unknown>).inferredPressures = [pressure];
+      }));
       made.push(result.graphId);
-      expect(result.warnings).toContainEqual(expect.stringMatching(/1 inferred pressure was not imported/));
+      expect(result.imported.pressures).toBe(1);
+      expect(result.warnings ?? []).not.toContainEqual(expect.stringMatching(/pressure/));
+      const reExported = JSON.parse((await engine.exportGraph(result.graphId, 'json')).content!) as ExportDocument & { data: { inferredPressures: unknown[] } };
+      expect(reExported.data.inferredPressures).toEqual([pressure]);
+
+      // One that names no event is refused, as the server refuses it.
+      await expect(
+        engine.importGraph(edited(document, (d) => {
+          (d.data as Record<string, unknown>).inferredPressures = [{ ...pressure, evidence_event_ids: ['nowhere'] }];
+        }))
+      ).rejects.toMatchObject({ exitCode: ExitCode.VALIDATION_FAILED });
+    });
+
+    it('keeps the sources and the link ids of a document, and applies the strategy to its pressures (#90)', async () => {
+      const { document, causeId } = await source();
+      const pressure = { id: 'p1', description: 'Grain prices', confidence_score: 0.6, pressure_type: 'economic', evidence_event_ids: [causeId], affected_arc_ids: [] };
+      const sourced = edited(document, (d) => {
+        d.data.events[0]!.sourceRef = 'https://example.com/cause';
+        d.data.causalRelationships[0]!.id = 'rel-1';
+        d.data.causalRelationships[0]!.sourceRef = 'https://example.com/link';
+        (d.data as Record<string, unknown>).inferredPressures = [pressure];
+      });
+      const first = await engine.importGraph(sourced);
+      made.push(first.graphId);
+      const exported = JSON.parse((await engine.exportGraph(first.graphId, 'json')).content!) as ExportDocument;
+      const cause = exported.data.events.find((event) => event.id === causeId);
+      expect(cause?.sourceRef).toBe('https://example.com/cause');
+      expect(exported.data.causalRelationships).toEqual([expect.objectContaining({ id: 'rel-1', sourceRef: 'https://example.com/link' })]);
+
+      // Again into the same graph: under skip the pressure stays as it was.
+      const changed = JSON.parse(sourced) as ExportDocument & { data: { inferredPressures: Array<Record<string, unknown>> } };
+      changed.data.inferredPressures[0]!.description = 'OVERWRITTEN UNDER SKIP';
+      const skipped = await engine.importGraph(JSON.stringify(changed), { graphId: first.graphId, strategy: 'skip' });
+      expect(skipped.skipped.pressures).toBe(1);
+      // Under rename the copy points at the renamed event.
+      const renamed = await engine.importGraph(JSON.stringify(changed), { graphId: first.graphId, strategy: 'rename' });
+      expect(renamed.imported.pressures).toBe(1);
+      const after = JSON.parse((await engine.exportGraph(first.graphId, 'json')).content!) as { data: { inferredPressures: Array<{ id: string; description: string; evidence_event_ids: string[] }> } };
+      expect(after.data.inferredPressures.find((p) => p.id === 'p1')?.description).toBe('Grain prices');
+      const copy = after.data.inferredPressures.find((p) => p.id !== 'p1');
+      expect(copy?.description).toBe('OVERWRITTEN UNDER SKIP');
+      expect(copy?.evidence_event_ids[0]).not.toBe(causeId);
     });
 
     it('refuses an event without a description before writing any entity, and leaves no graph behind', async () => {
@@ -286,7 +327,7 @@ describe('althistory import (direct)', () => {
     const result = await engine.importGraph(JSON.stringify(document));
     made.push(result.graphId);
     expect(result.graphId).not.toBe(graphId);
-    expect(result.imported).toEqual({ events: 2, arcs: 0, relationships: 1 });
+    expect(result.imported).toEqual({ events: 2, arcs: 0, relationships: 1, pressures: 0 });
     // The source graph is as it was: no link added a second time.
     expect(await engine.listEvents(graphId)).toHaveLength(2);
     expect(await engine.listCausalLinks(graphId)).toHaveLength(1);

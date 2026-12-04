@@ -157,11 +157,13 @@ export interface ImportResultDto {
     events: number;
     arcs: number;
     relationships: number;
+    pressures: number;
   };
   skipped: {
     events: number;
     arcs: number;
     relationships: number;
+    pressures: number;
   };
   /**
    * Entities whose id the target graph already held. In direct mode every one

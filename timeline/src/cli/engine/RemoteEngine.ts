@@ -34,10 +34,9 @@ import {
 } from '../utils/exitCodes';
 import { MS_PER_MONTH, toGenerationResultDto } from './simulationMapper';
 import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../validation/GraphValidator';
-import { GraphExporter } from '../export/GraphExporter';
+import { exportResult, renderExport } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
-import { parseExportDocument } from '../export/exportDocument';
-import { readDocumentArgument, resolveUserPath } from '../utils/userPath';
+import { readDocumentArgument } from '../utils/userPath';
 import { importRefusal } from '../export/importRefusal';
 import { DEFAULT_STALE_JOB_THRESHOLD_MS } from '@/services/ImportService';
 import { Event } from '@/models/Event';
@@ -1534,41 +1533,9 @@ export class RemoteEngine implements IEngine {
       const document =
         res.status === 202 ? await this.awaitExportJob(res.data, graphId) : res.data;
 
-      let content: string;
-      if (format === 'json') {
-        // Validated for every format: a document that is not an export
-        // document must not be written to a file as if it were one.
-        parseExportDocument(document);
-        // Compact: a large export is already held whole, and indenting it
-        // doubles that again for no benefit to a machine-read file.
-        content = typeof document === 'string' ? document : JSON.stringify(document);
-      } else {
-        const parsed = parseExportDocument(document);
-        const exporter = new GraphExporter();
-        // Every format with the document's calendars, so a world's dates are its own, as the direct engine writes them.
-        content =
-          format === 'markdown'
-            ? exporter.generateMarkdown(parsed.graphId, parsed.graphName, parsed.description, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar)
-            : format === 'dot'
-              ? exporter.generateDot(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar)
-              : exporter.generateGraphML(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
-      }
-
-      if (outputPath) {
-        const fs = await import('fs');
-        const path = await import('path');
-        const resolvedPath = resolveUserPath(outputPath);
-        await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
-        await fs.promises.writeFile(resolvedPath, content, 'utf8');
-      }
-
-      return {
-        graphId,
-        format,
-        content,
-        outputPath: outputPath ? resolveUserPath(outputPath) : undefined,
-        bytesWritten: Buffer.byteLength(content, 'utf8'),
-      };
+      // The document as the daemon wrote it for `json`, else rendered from it,
+      // exactly as the direct engine renders its own (`renderExport`).
+      return await exportResult(graphId, format, renderExport(document, format), outputPath);
     } catch (err) {
       return this.handleError(err, 'exporting graph');
     }
@@ -1854,18 +1821,20 @@ function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename')
   const skippedEvents = readNumber(skipped.events, 0);
   const skippedArcs = readNumber(skipped.arcs, 0);
   const skippedLinks = readNumber(skipped.relationships, 0);
+  const skippedPressures = readNumber(skipped.pressures, 0);
   return {
     graphId,
     imported: {
       events: readNumber(imported.events, 0),
       arcs: readNumber(imported.arcs, 0),
       relationships: readNumber(imported.relationships, 0),
+      pressures: readNumber(imported.pressures, 0),
     },
-    skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks },
+    skipped: { events: skippedEvents, arcs: skippedArcs, relationships: skippedLinks, pressures: skippedPressures },
     // The daemon's result counts what it skipped, not what it overwrote or
     // renamed: under `skip` this is every conflict, as in direct mode; under
     // `overwrite` and `rename` it is 0 (ImportResultDto.conflicts says so).
-    conflicts: skippedEvents + skippedArcs + skippedLinks,
+    conflicts: skippedEvents + skippedArcs + skippedLinks + skippedPressures,
     strategy,
     // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
     ...(Array.isArray(body.warnings) && body.warnings.length > 0

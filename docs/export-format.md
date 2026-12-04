@@ -223,6 +223,12 @@ althistory export <graph-id> --format graphml       # GraphML for graph tools
 ```
 
 Only `json` is this format. The others are renderings of the same data.
+Both CLI engines write the same document: in remote mode it is the daemon's,
+and in direct mode the CLI builds it with the server's own code
+(`ExportService`, in memory up to the entity threshold and streamed above
+it), so the two differ only in `exportedAt`. Both render the other formats
+from that document. A graph that does not exist is refused with exit code `4`
+in either mode.
 
 ## Importing
 
@@ -250,7 +256,7 @@ mode the daemon does, exactly as above. In direct mode the CLI runs the same
 checks, by the server importer's own code, with three allowances for a
 document without a `version` -- a fragment, such as a `data` section merged
 into a graph with `-g`: it need not state a version, carry the rest of
-`metadata` (a field it gives must have the right type), or give its links ids (the CLI gives each link a fresh one). For
+`metadata` (a field it gives must have the right type), or give its links ids (the CLI gives such a link a fresh one). For
 any document, a link's event or an arc's parent may be in the `-g` graph
 rather than in the document (one in neither is refused, not skipped), and a
 link with an end in the graph -- or an end `skip` leaves as the graph holds
@@ -259,9 +265,14 @@ time. Without `-g` the CLI imports into a new graph, as
 `POST /api/import` does by default. A CLI import is all or nothing: a write
 that fails, or a link the causal service refuses, undoes the others and
 removes a graph the import made, and anything that could not be undone is
-named in the error. The CLI does not write inferred pressures or a link that
-names another graph for an end (even when the target graph holds events with
-the same ids); it says so in a warning for each. A `data` section whose
+named in the error. The CLI keeps what the document says of each entity as
+the API importer does: an entity's `sourceRef`, a link's own id (unless the
+graph already has a link by that id, as a copy made under `rename` may; then
+it gets a fresh one) and the inferred pressures, checked as the server checks
+them (a pressure's events and arcs may also be in the `-g` graph) and under
+the same conflict strategy. It does not write a link that names another graph
+for an end (even when the target graph holds events with the same ids); it
+says so in a warning for each. A `data` section whose
 `events`, `arcs`, `causalRelationships` or `inferredPressures` is not a list
 is refused with `INVALID_TYPE`, by the API and the CLI alike.
 

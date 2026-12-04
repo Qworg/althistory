@@ -1,19 +1,19 @@
 /**
  * Reading an Althistory export document back into the CLI's object model.
  *
- * The daemon serves an export document (`GET /api/export`), and the CLI
- * exports the same document shape from `GraphExporter`. The remote engine
- * therefore receives a document rather than model instances, and the text
- * formats (Markdown, Graphviz DOT, GraphML) have to be rendered from it.
+ * The daemon serves an export document (`GET /api/export`), and the direct
+ * engine builds the same document with the same code (`ExportService`). Both
+ * engines therefore hold a document rather than model instances, and the text
+ * formats (Markdown, Graphviz DOT, GraphML) are rendered from it.
  *
- * The document is untrusted input: it comes from a remote process. Every field
+ * The document is untrusted input: it can come from a remote process. Every field
  * is therefore narrowed before use, and a document that does not have the
  * expected shape is rejected rather than silently producing an empty export.
  */
 
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
-import { ExportRelationship } from './GraphExporter';
+import type { ExportRelationship } from './GraphExporter';
 import { type WorldCalendarSet, storedCalendarSet, toInstant } from '@althistory/calendar';
 
 export interface ParsedExportDocument {
