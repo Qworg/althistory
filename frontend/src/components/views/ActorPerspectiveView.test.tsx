@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router'
 import { ActorPerspectiveView } from './ActorPerspectiveView'
 import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
@@ -10,7 +11,6 @@ import type { ActorEventData, ActorTimelineProps } from '@/components/timeline/A
 import type { ActorSelectorProps } from '@/components/actor/ActorSelector'
 import type { ActorStatsProps } from '@/components/actor/ActorStats'
 
-type GlobalStoreState = ReturnType<typeof useGlobalStore>
 type EventsQuery = ReturnType<typeof useEvents>
 type ArcsQuery = ReturnType<typeof useArcs>
 
@@ -26,16 +26,9 @@ const eventsResult = (fields: Pick<EventsQuery, 'data' | 'isLoading' | 'error'>)
 const arcsResult = (fields: Pick<ArcsQuery, 'data' | 'isLoading' | 'error'>): ArcsQuery =>
   fields as ArcsQuery
 
-/**
- * `mockGlobalStore` carries only `activeFilters`, the single slice this view
- * reads, so the partial store is bridged to the automocked hook once, here.
- */
-const asStore = (partial: Partial<GlobalStoreState>) => partial as GlobalStoreState
-
 // Mock the hooks
 vi.mock('@/hooks/useEvents')
 vi.mock('@/hooks/useArcs')
-vi.mock('@/stores/globalStore')
 
 // Mock the child components
 vi.mock('@/components/timeline/ActorTimeline', () => ({
@@ -164,7 +157,14 @@ const mockGlobalStore = {
   }
 }
 
-const renderWithQueryClient = (component: React.ReactElement) => {
+/** Where the view's address is now: the actor is in it (`?actor=`). */
+let currentSearch = ''
+function LocationProbe() {
+  currentSearch = useLocation().search
+  return null
+}
+
+const renderWithQueryClient = (component: React.ReactElement, initialEntry = '/actor-perspective') => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -175,7 +175,10 @@ const renderWithQueryClient = (component: React.ReactElement) => {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      {component}
+      <MemoryRouter initialEntries={[initialEntry]}>
+        {component}
+        <LocationProbe />
+      </MemoryRouter>
     </QueryClientProvider>
   )
 }
@@ -197,7 +200,8 @@ describe('ActorPerspectiveView', () => {
       error: null
     }))
     
-    vi.mocked(useGlobalStore).mockReturnValue(asStore(mockGlobalStore))
+    // The real store: the view reads the filters and the shared selection from it.
+    useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters }, selectedEvents: [], selectedArcs: [] })
   })
 
   describe('Initial Render', () => {
@@ -270,10 +274,7 @@ describe('ActorPerspectiveView', () => {
     })
 
     it('applies the global actor filter to the rendered timeline', async () => {
-      vi.mocked(useGlobalStore).mockReturnValue(asStore({
-        ...mockGlobalStore,
-        activeFilters: { ...mockGlobalStore.activeFilters, actors: ['Alice'] }
-      }))
+      useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters, actors: ['Alice'] } })
 
       renderWithQueryClient(<ActorPerspectiveView />)
 
@@ -417,6 +418,39 @@ describe('ActorPerspectiveView', () => {
       renderWithQueryClient(<ActorPerspectiveView />)
       
       expect(screen.queryByText('Layout:')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('Linked from the other views', () => {
+    it('opens on the actor its address names (?actor=)', () => {
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Charlie')
+      expect(screen.getByTestId('timeline-actor')).toHaveTextContent('Charlie')
+      expect(screen.getByTestId('timeline-events-count')).toHaveTextContent('2')
+    })
+
+    it('writes the actor picked into the address', async () => {
+      renderWithQueryClient(<ActorPerspectiveView />)
+      fireEvent.change(screen.getByTestId('actor-select'), { target: { value: 'Bob' } })
+      await waitFor(() => expect(currentSearch).toBe('?actor=Bob'))
+    })
+
+    it('shows the event selected in another view as selected, and shares one selected here', () => {
+      useGlobalStore.setState({ selectedEvents: ['3'] })
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Alice')
+      const selected = screen.getByRole('region', { name: 'Selected event' })
+      expect(within(selected).getByText('Event 3')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('timeline-event-1'))
+      expect(useGlobalStore.getState().selectedEvents).toEqual(['1'])
+    })
+
+    it('keeps a shared selection that is one of the new actor\'s events when the actor changes', async () => {
+      useGlobalStore.setState({ selectedEvents: ['4'] })
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Alice')
+      fireEvent.change(screen.getByTestId('actor-select'), { target: { value: 'Charlie' } })
+      await waitFor(() => expect(screen.getByTestId('timeline-actor')).toHaveTextContent('Charlie'))
+      expect(useGlobalStore.getState().selectedEvents).toEqual(['4'])
+      expect(within(screen.getByRole('region', { name: 'Selected event' })).getByText('Event 4')).toBeInTheDocument()
     })
   })
 

@@ -41,7 +41,8 @@ import type { UpdateArcRequest } from '@/types'
 import { formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import { useEditHistory } from '@/hooks/useEditHistory'
-import { useKeptRef, useKeptState } from '@/hooks/useKeptState'
+import { useKeptRef } from '@/hooks/useKeptState'
+import { ActorLink } from './ActorLink'
 import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { confidenceTier } from '@/components/timeline/confidenceTier'
 import { editShortcutLabels } from '@/utils/platform'
@@ -123,10 +124,40 @@ export function TimelineView() {
     [fetchedArcs, activeFilters]
   )
   const filtersActive = hasActiveFilters(activeFilters)
-  // Kept when the view is remounted to show another of the world's calendars.
-  const selectionGraphId = useActiveGraphId()
-  const [selectedEvent, setSelectedEvent] = useKeptState<Event | null>('timeline.selectedEvent', selectionGraphId, null)
-  const [selectedArc, setSelectedArc] = useKeptState<Arc | null>('timeline.selectedArc', selectionGraphId, null)
+  // The selection is the app's, not this view's (the store's selectedEvents
+  // and selectedArcs): an event selected here is still selected in the causal
+  // graph and the actor view, the toolbar's Clear Selection clears it, and it
+  // outlives a remount for another of the world's calendars. Opening another
+  // graph clears it (openGraphInTab).
+  const selectedEventId = useGlobalStore((state) => state.selectedEvents[0] ?? null)
+  const selectedArcId = useGlobalStore((state) => state.selectedArcs[0] ?? null)
+  const setStoreSelectedEvents = useGlobalStore((state) => state.setSelectedEvents)
+  const setStoreSelectedArcs = useGlobalStore((state) => state.setSelectedArcs)
+  // What was picked, as it was picked: shown until the graph's data holds it
+  // (an event just created, while the refetch is on its way).
+  const [picked, setPicked] = useState<{ event: Event | null; arc: Arc | null }>({ event: null, arc: null })
+  const setSelectedEvent = useCallback((event: Event | null) => {
+    setPicked((current) => ({ ...current, event }))
+    setStoreSelectedEvents(event ? [event.id] : [])
+  }, [setStoreSelectedEvents])
+  const setSelectedArc = useCallback((arc: Arc | null) => {
+    setPicked((current) => ({ ...current, arc }))
+    setStoreSelectedArcs(arc ? [arc.id] : [])
+  }, [setStoreSelectedArcs])
+  const selectedEvent = useMemo(
+    () =>
+      selectedEventId
+        ? fetchedEvents.find((e) => e.id === selectedEventId) ?? (picked.event?.id === selectedEventId ? picked.event : null)
+        : null,
+    [selectedEventId, fetchedEvents, picked.event]
+  )
+  const selectedArc = useMemo(
+    () =>
+      selectedArcId
+        ? fetchedArcs.find((a) => a.id === selectedArcId) ?? (picked.arc?.id === selectedArcId ? picked.arc : null)
+        : null,
+    [selectedArcId, fetchedArcs, picked.arc]
+  )
 
   // A selection the filter has just hidden leaves the inspector: it would
   // otherwise describe a mark that is no longer on the canvas. (Only once it
@@ -1183,13 +1214,14 @@ export function TimelineView() {
                 <dt className="text-xs font-medium text-ink-muted">Description</dt>
                 <dd className="text-ink">{inspectedEvent.description}</dd>
               </div>
+              {/* Each name opens the actor view on it, with this event still selected. */}
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Actor</dt>
-                <dd className="text-ink">{inspectedEvent.actor}</dd>
+                <dd className="text-ink"><ActorLink name={inspectedEvent.actor} /></dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Target</dt>
-                <dd className="text-ink">{inspectedEvent.target}</dd>
+                <dd className="text-ink"><ActorLink name={inspectedEvent.target} /></dd>
               </div>
               <div>
                 <dt className="text-xs font-medium text-ink-muted">Timestamp</dt>

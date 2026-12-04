@@ -175,7 +175,7 @@ describe('TimelineView: the selected event and why it is there', () => {
     mocks.timelineProps.current = null
     mocks.comparisonProps.current = null
     mocks.relationships = [link('r1', 'lloyds', 'wire-ev', 0.55), link('r2', 'wire-ev', 'moltke', 0.6)]
-    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters } })
+    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue({ data: events, isLoading: false, error: null } as ReturnType<typeof useEvents>)
     vi.mocked(useArcs).mockReturnValue({ data: arcs, isLoading: false, error: null } as ReturnType<typeof useArcs>)
     vi.mocked(useBaselineGhost).mockReturnValue(notABranch)
@@ -251,6 +251,30 @@ describe('TimelineView: the selected event and why it is there', () => {
     expect(window.location.search).toBe('')
   })
 
+  it('shares the selection with the other views: the store holds it, and clearing it there clears it here', () => {
+    renderView()
+    select(wire)
+    expect(useGlobalStore.getState().selectedEvents).toEqual(['wire-ev'])
+    act(() => useGlobalStore.getState().clearSelection())
+    expect(screen.queryByRole('heading', { name: 'Selected event' })).not.toBeInTheDocument()
+    expect(timelineProps().selectedEventId).toBeNull()
+  })
+
+  it('opens on an event selected in another view', () => {
+    useGlobalStore.setState({ selectedEvents: ['moltke'] })
+    renderView()
+    expect(timelineProps().selectedEventId).toBe('moltke')
+    expect(screen.getByRole('heading', { name: 'Selected event' })).toBeInTheDocument()
+  })
+
+  it('links the actor and the target to the actor view', () => {
+    renderView()
+    select(wire)
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    expect(within(inspector).getByRole('link', { name: 'Actor' })).toHaveAttribute('href', '/actor-perspective?actor=Actor')
+    expect(within(inspector).getByRole('link', { name: 'Target' })).toHaveAttribute('href', '/actor-perspective?actor=Target')
+  })
+
   it('selects an arc from the inspector', async () => {
     const user = userEvent.setup()
     renderView()
@@ -323,7 +347,7 @@ describe('TimelineView on a branch', () => {
     mocks.timelineProps.current = null
     mocks.comparisonProps.current = null
     mocks.relationships = []
-    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters } })
+    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue({ data: [...events, ban], isLoading: false, error: null } as ReturnType<typeof useEvents>)
     vi.mocked(useArcs).mockReturnValue({ data: arcs, isLoading: false, error: null } as ReturnType<typeof useArcs>)
     vi.mocked(useBaselineGhost).mockReturnValue({

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from './CausalGraphView'
 import { useEvents, useCausalRelationships } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -88,7 +89,7 @@ function renderWithClient(ui: React.ReactElement) {
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      {ui}
+      <MemoryRouter>{ui}</MemoryRouter>
     </QueryClientProvider>
   )
 }
@@ -97,6 +98,7 @@ describe('CausalGraphView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useGlobalStore.getState().clearFilters()
+    useGlobalStore.getState().clearSelection()
   })
 
   it('renders loading state when queries are loading', () => {
@@ -202,8 +204,28 @@ describe('CausalGraphView', () => {
     fireEvent.click(screen.getByTestId('select-first-event'))
     const inspector = screen.getByTestId('causal-inspector')
     expect(within(inspector).getByText('Event One')).toBeInTheDocument()
-    expect(within(inspector).getByText(/Actor A → Target B/)).toBeInTheDocument()
+    // The actor and the target each open the actor view on them.
+    expect(within(inspector).getByRole('link', { name: 'Actor A' })).toHaveAttribute('href', '/actor-perspective?actor=Actor%20A')
+    expect(within(inspector).getByRole('link', { name: 'Target B' })).toHaveAttribute('href', '/actor-perspective?actor=Target%20B')
     fireEvent.click(within(inspector).getByRole('button', { name: /Close the inspector/ }))
+    expect(screen.queryByTestId('causal-inspector')).not.toBeInTheDocument()
+  })
+
+  it('shares the selected event with the other views, through the store', () => {
+    mockUseEvents.mockReturnValue({ data: sampleEvents, isLoading: false } as unknown as ReturnType<typeof useEvents>)
+    mockUseCausalRelationships.mockReturnValue({ data: sampleRelationships, isLoading: false } as unknown as ReturnType<typeof useCausalRelationships>)
+
+    // Selected in another view: it is selected here on arrival.
+    useGlobalStore.getState().setSelectedEvents(['e2'])
+    renderWithClient(<CausalGraphView />)
+    expect(within(screen.getByTestId('causal-inspector')).getByText('Event Two')).toBeInTheDocument()
+
+    // Selected here: the store holds it for the next view.
+    fireEvent.click(screen.getByTestId('select-first-event'))
+    expect(useGlobalStore.getState().selectedEvents).toEqual(['e1'])
+
+    // The toolbar's Clear Selection clears it here too.
+    act(() => useGlobalStore.getState().clearSelection())
     expect(screen.queryByTestId('causal-inspector')).not.toBeInTheDocument()
   })
 

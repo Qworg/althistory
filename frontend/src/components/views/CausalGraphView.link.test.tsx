@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from '@/components/views/CausalGraphView'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateCausalLink } from '@/hooks/useAPI'
 import { apiClient } from '@/services/api'
@@ -40,7 +41,7 @@ const rels: CausalRelationship[] = [
 
 function renderView() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>)
+  return render(<QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>)
 }
 
 describe('Causal graph view acts on the link the user picked', () => {

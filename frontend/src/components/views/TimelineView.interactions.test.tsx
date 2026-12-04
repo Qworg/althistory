@@ -163,7 +163,7 @@ describe('TimelineView direct-manipulation handlers', () => {
     mocks.updateArc.mockResolvedValue(undefined)
     // useCreateEvent resolves to an offline-aware outcome, not the bare event.
     mocks.createEvent.mockResolvedValue({ delivery: 'sent', value: { id: 'created', description: 'A new battle', actor: 'Someone', target: 'Somewhere', timestamp: '2020-06-01T10:00:00.000Z', created_at: '', updated_at: '' } })
-    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters } })
+    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue(
       eventsResult({ data: events, isLoading: false, error: null })
     )
@@ -707,7 +707,7 @@ describe('undoing a move before the events are fetched again (an offline queue, 
     vi.clearAllMocks()
     mocks.timelineProps.current = null
     mocks.updateEvent.mockResolvedValue(undefined)
-    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters } })
+    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useArcs).mockReturnValue(arcsResult({ data: arcs, isLoading: false, error: null }))
   })
 
@@ -733,7 +733,7 @@ describe('undo messages in a world with several calendars', () => {
     mocks.timelineProps.current = null
     mocks.updateEvent.mockResolvedValue(undefined)
     mocks.updateArc.mockResolvedValue(undefined)
-    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters } })
+    useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue(eventsResult({ data: events, isLoading: false, error: null }))
     vi.mocked(useArcs).mockReturnValue(arcsResult({ data: arcs, isLoading: false, error: null }))
     useWorldCalendarStore.getState().setCalendar(VAEL)
