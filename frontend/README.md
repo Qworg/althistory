@@ -52,7 +52,12 @@ npm run dev
 ## Available Scripts
 
 - `npm run dev` - Start development server
-- `npm run build` - Build for production
+- `npm run build` - Build for production. Each view, and the larger dialogs
+  (import, ingestion, export, versions, Compare branches, API keys), is its own
+  chunk, fetched when first opened; the views are also fetched once the app is
+  idle (`src/components/routing/viewChunks.ts`), so the service worker caches
+  them for offline use. Cytoscape loads only with the causal graph view or
+  Compare branches.
 - `npm run preview` - Preview production build
 - `npm run test` - Run tests
 - `npm run test:watch` - Run tests in watch mode

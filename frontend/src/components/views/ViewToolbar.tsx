@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
 import { ViewMode, CreateEventRequest, CreateArcRequest } from '@/types'
@@ -11,15 +11,11 @@ import {
   ArcDetailPanel
 } from '@/components/modals'
 import { PanelBase } from '@/components/modals/ModalBase'
-import { ExportPanel, VersionHistoryPanel } from '@/components/graphs'
-import { ImportWizard } from '@/components/import'
 import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
-import { IngestionWizard } from '@/components/ingestion'
 import { useCreateArc } from '@/hooks/useAPI'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { useActiveGraphId, useActiveGraph, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
 import { StreamingStatusBadge, type LiveSyncBadgeStatus } from '@/components/streaming/StreamingStatusBadge'
-import { SimulationLauncherPanel } from '@/components/branch/SimulationLauncherPanel'
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
 import { DEMO_MODE } from '@/demo/flag'
 import { MoreSheet } from '@/components/layout/MoreSheet'
@@ -28,6 +24,25 @@ import { useFeedbackStore } from '@/components/feedback/feedbackStore'
 import { CalendarSwitcher } from '@/components/layout/CalendarSwitcher'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { useMoreSheetStore } from '@/components/layout/moreSheetStore'
+
+// The wizards and panels below are their own chunks, fetched when first
+// opened (#103): most sessions never open them.
+const ImportWizard = lazy(() => import('@/components/import/ImportWizard').then((m) => ({ default: m.ImportWizard })))
+const IngestionWizard = lazy(() => import('@/components/ingestion/IngestionWizard').then((m) => ({ default: m.IngestionWizard })))
+const ExportPanel = lazy(() => import('@/components/graphs/ExportPanel').then((m) => ({ default: m.ExportPanel })))
+const VersionHistoryPanel = lazy(() => import('@/components/graphs/VersionHistoryPanel').then((m) => ({ default: m.VersionHistoryPanel })))
+const SimulationLauncherPanel = lazy(() =>
+  import('@/components/branch/SimulationLauncherPanel').then((m) => ({ default: m.SimulationLauncherPanel }))
+)
+
+/** In an open panel while its contents are fetched. */
+function PanelChunkLoading() {
+  return (
+    <p role="status" className="py-6 text-center text-sm text-ink-secondary">
+      Loading…
+    </p>
+  )
+}
 
 interface ViewToolbarProps {
   viewMode: ViewMode
@@ -796,21 +811,25 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
 
       {/* Import Wizard (Req 18) */}
       {showImportWizard && (
-        <ImportWizard
-          isOpen
-          onClose={() => setShowImportWizard(false)}
-          targetGraphId={activeGraphId ?? undefined}
-          targetGraphName={activeGraph?.name}
-        />
+        <Suspense fallback={null}>
+          <ImportWizard
+            isOpen
+            onClose={() => setShowImportWizard(false)}
+            targetGraphId={activeGraphId ?? undefined}
+            targetGraphName={activeGraph?.name}
+          />
+        </Suspense>
       )}
 
       {/* Ingestion Wizard (Req 19) */}
       {showIngestionWizard && (
-        <IngestionWizard
-          isOpen
-          onClose={() => setShowIngestionWizard(false)}
-          targetGraphId={activeGraphId ?? undefined}
-        />
+        <Suspense fallback={null}>
+          <IngestionWizard
+            isOpen
+            onClose={() => setShowIngestionWizard(false)}
+            targetGraphId={activeGraphId ?? undefined}
+          />
+        </Suspense>
       )}
 
       {/* Export Panel (Req 5) */}
@@ -820,7 +839,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         title="Export graph"
         width="28rem"
       >
-        <ExportPanel collapsible={false} />
+        <Suspense fallback={<PanelChunkLoading />}>
+          <ExportPanel collapsible={false} />
+        </Suspense>
       </PanelBase>
 
       {/* Simulate forward, for the open graph (moved out of Compare branches). */}
@@ -830,10 +851,12 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         title="Simulate forward"
         width="34rem"
       >
-        <SimulationLauncherPanel
-          graphId={activeGraphId ?? ''}
-          graphName={activeGraph?.name ?? 'this graph'}
-        />
+        <Suspense fallback={<PanelChunkLoading />}>
+          <SimulationLauncherPanel
+            graphId={activeGraphId ?? ''}
+            graphName={activeGraph?.name ?? 'this graph'}
+          />
+        </Suspense>
       </PanelBase>
 
       {/* Version History Panel (Req 17.5). The panel titles it, so the
@@ -844,7 +867,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         title="Version history"
         width="28rem"
       >
-        <VersionHistoryPanel hideHeader maxVersions={100} />
+        <Suspense fallback={<PanelChunkLoading />}>
+          <VersionHistoryPanel hideHeader maxVersions={100} />
+        </Suspense>
       </PanelBase>
 
       {/* Create Event Modal */}

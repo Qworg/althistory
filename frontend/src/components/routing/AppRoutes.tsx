@@ -1,7 +1,12 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router'
-import { TimelineView } from '@/components/views/TimelineView'
-import { CausalGraphView } from '@/components/views/CausalGraphView'
-import { ActorPerspectiveView } from '@/components/views/ActorPerspectiveView'
+import { NotFoundView } from './NotFoundView'
+import { loadActorPerspectiveView, loadCausalGraphView, loadTimelineView } from './viewChunks'
+
+// Each view is loaded on demand (#103); see viewChunks.
+const TimelineView = lazy(() => loadTimelineView().then((m) => ({ default: m.TimelineView })))
+const CausalGraphView = lazy(() => loadCausalGraphView().then((m) => ({ default: m.CausalGraphView })))
+const ActorPerspectiveView = lazy(() => loadActorPerspectiveView().then((m) => ({ default: m.ActorPerspectiveView })))
 
 /** "/" -> "/timeline", keeping a shared link's filters (query) and fragment. */
 function RootRedirect() {
@@ -9,15 +14,28 @@ function RootRedirect() {
   return <Navigate to={{ pathname: '/timeline', search, hash }} replace />
 }
 
+/** While a view's chunk is fetched (the first visit only). */
+function ViewChunkLoading() {
+  return (
+    <p role="status" className="py-12 text-center text-sm text-ink-secondary">
+      Loading view…
+    </p>
+  )
+}
+
 export function AppRoutes() {
   return (
-    <Routes>
-      {/* One address per view: "/" is the timeline, so it goes there, and
-          the navigation's Timeline item is the active one. */}
-      <Route path="/" element={<RootRedirect />} />
-      <Route path="/timeline" element={<TimelineView />} />
-      <Route path="/causal-graph" element={<CausalGraphView />} />
-      <Route path="/actor-perspective" element={<ActorPerspectiveView />} />
-    </Routes>
+    <Suspense fallback={<ViewChunkLoading />}>
+      <Routes>
+        {/* One address per view: "/" is the timeline, so it goes there, and
+            the navigation's Timeline item is the active one. */}
+        <Route path="/" element={<RootRedirect />} />
+        <Route path="/timeline" element={<TimelineView />} />
+        <Route path="/causal-graph" element={<CausalGraphView />} />
+        <Route path="/actor-perspective" element={<ActorPerspectiveView />} />
+        {/* Any other address: say so, with a way back, not an empty page. */}
+        <Route path="*" element={<NotFoundView />} />
+      </Routes>
+    </Suspense>
   )
 }

@@ -1,8 +1,12 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, lazy, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
-import { ApiKeyDashboard } from '@/components/api-keys/ApiKeyDashboard'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
+
+// Its own chunk, fetched when the dialog is first opened (#103).
+const ApiKeyDashboard = lazy(() =>
+  import('@/components/api-keys/ApiKeyDashboard').then((m) => ({ default: m.ApiKeyDashboard }))
+)
 
 interface UserProfileMenuProps {
   variant?: 'header' | 'sidebar'
@@ -286,7 +290,9 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
       )}
 
       {showApiKeys && (
-        <ApiKeyDashboard isOpen onClose={() => setShowApiKeys(false)} />
+        <Suspense fallback={null}>
+          <ApiKeyDashboard isOpen onClose={() => setShowApiKeys(false)} />
+        </Suspense>
       )}
     </div>
   )
