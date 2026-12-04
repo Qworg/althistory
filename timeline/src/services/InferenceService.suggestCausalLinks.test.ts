@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { InferenceService } from './InferenceService';
+import { InferenceService, SUGGESTION_PAIR_BUDGET } from './InferenceService';
 import { Event } from '@/models/Event';
 
 /**
@@ -134,5 +134,78 @@ describe('InferenceService.suggestRelationships cuts after it filters', () => {
       includeIndirect: false,
     });
     expect(directOnly.length).toBe(asked);
+  });
+});
+
+describe('InferenceService.rankCausalLinks on a dense graph', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** `count` events within one day of one another: every pair is inside the window. */
+  function dense(count: number): Event[] {
+    return Array.from(
+      { length: count },
+      (_, i) =>
+        new Event({
+          id: `d${i}`,
+          description: `Edict ${i % 7} of the grain council`,
+          actor: `Guild ${i % 5}`,
+          target: `Guild ${(i + 1) % 5}`,
+          timestamp: new Date(START + i * 60_000),
+        })
+    );
+  }
+
+  it('stops at the pair budget and says so, evaluating no more pairs than it allows', () => {
+    const service = new InferenceService();
+    const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
+    // 1,200 events: 719,400 pairs inside the window.
+    const ranking = service.rankCausalLinks(dense(1200), undefined, { limit: 20, maxPairs: 5_000 });
+    expect(ranking.truncated).toBe(true);
+    expect(ranking.pairsEvaluated).toBe(5_000);
+    expect(scorer).toHaveBeenCalledTimes(5_000);
+    expect(ranking.suggestions).toHaveLength(20);
+    expect(ranking.total).toBeGreaterThan(20);
+    expect(ranking.total).toBeLessThanOrEqual(5_000);
+  });
+
+  it('holds only the best `limit` while scanning, in the order a full sort would give', () => {
+    const service = new InferenceService();
+    const events = dense(120);
+    const all = service.rankCausalLinks(events);
+    expect(all.truncated).toBe(false);
+    expect(all.total).toBe(all.suggestions.length);
+    for (const limit of [1, 7, 50]) {
+      const best = service.rankCausalLinks(events, undefined, { limit });
+      expect(best.suggestions).toEqual(all.suggestions.slice(0, limit));
+      expect(best.total).toBe(all.total);
+    }
+  });
+
+  it('scans one event nearest first, so a budget that runs out leaves the closest pairs', () => {
+    const service = new InferenceService();
+    const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
+    const focus = service.rankCausalLinks(dense(41), undefined, { focusEventId: 'd20', maxPairs: 4 });
+    expect(focus.truncated).toBe(true);
+    expect(scorer.mock.calls.map(([cause, effect]) => `${cause.id}>${effect.id}`)).toEqual([
+      'd19>d20',
+      'd20>d21',
+      'd18>d20',
+      'd20>d22',
+    ]);
+  });
+
+  it('suggestRelationships spends the default budget, and rankRelationships says when it ran out', () => {
+    const service = new InferenceService();
+    const events = dense(1100); // 604,450 pairs: more than the budget.
+    const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
+    const ranked = service.rankRelationships(events, { minConfidence: 0, maxSuggestions: 5 });
+    expect(ranked.truncated).toBe(true);
+    expect(scorer).toHaveBeenCalledTimes(SUGGESTION_PAIR_BUDGET);
+    expect(ranked.suggestions).toHaveLength(5);
+
+    const small = service.rankRelationships(events.slice(0, 50), { minConfidence: 0, maxSuggestions: 5, maxPairs: 10_000 });
+    expect(small.truncated).toBe(false);
   });
 });

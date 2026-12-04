@@ -547,7 +547,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   CausalSuggestion: {
     type: 'object',
-    description: 'A causal link the graph suggests. Accept it by posting it to `POST /api/causal/link`.',
+    description:
+      'A causal link the graph suggests. To accept it, create the link with `POST /api/causal/link`: ' +
+      '`causeEventId` = `cause_event_id`, `effectEventId` = `effect_event_id`, and `relationship` = ' +
+      '`{ type: suggested_relationship.relationship_type, strength: suggested_relationship.weight, ' +
+      'confidence: suggested_relationship.confidence, evidence: reasoning }` (the route requires evidence). ' +
+      'To decline it, `POST /api/causal/suggestions/feedback` with `rejected: true`.',
     properties: {
       cause_event_id: { type: 'string' },
       effect_event_id: { type: 'string' },
@@ -580,7 +585,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   SuggestionFeedback: {
     type: 'object',
-    description: 'What is kept for a suggested pair. Once rejected it stays rejected.',
+    description:
+      'What is kept for a suggested pair. Once rejected it stays rejected until the record is removed ' +
+      '(`DELETE /api/causal/suggestions/feedback`). A branch or full copy of the graph carries it; a partial ' +
+      'copy, an export and an import do not.',
     properties: {
       causeEventId: { type: 'string' },
       effectEventId: { type: 'string' },
@@ -592,6 +600,16 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       updatedAt: { type: 'string', format: 'date-time' },
     },
     required: ['causeEventId', 'effectEventId', 'rejected', 'createdAt', 'updatedAt'],
+  },
+  SuggestionFeedbackRemoved: {
+    type: 'object',
+    description: 'The pair whose feedback was forgotten.',
+    properties: {
+      causeEventId: { type: 'string' },
+      effectEventId: { type: 'string' },
+      removed: { type: 'boolean', enum: [true] },
+    },
+    required: ['causeEventId', 'effectEventId', 'removed'],
   },
   InferredPressure: {
     type: 'object',
@@ -878,6 +896,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     description: 'A set of suggestions.',
     properties: {
       suggestions: { type: 'array', items: { type: 'object' } },
+      truncated: {
+        type: 'boolean',
+        description:
+          'Relationship suggestions only: the graph has more pairs within 30 days of one another than one scan ' +
+          'evaluates (500,000), so the scan stopped and better suggestions may lie among the pairs it skipped.',
+      },
     },
   },
   ArcEvents: {

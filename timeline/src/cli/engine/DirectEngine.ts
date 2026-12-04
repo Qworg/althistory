@@ -49,6 +49,7 @@ import {
 import { MS_PER_MONTH, toGenerationResultDto } from './simulationMapper';
 import type { SimulationRequest } from '@/services/SimulationService';
 import { isTemporalInversion } from '@/utils/causalOrder';
+import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import { formatTypedDate } from '@/utils/historicalDate';
 import { addInstantMs, calendarIn, calendarSetInstructions, compareInstants, type WorldCalendarSet, toInstant, dateCalendarOf, datePrecisionMetadata, datePrecisionOf, formatHistoricalDateAt } from '@althistory/calendar';
 import type { CalendarInput } from '../../models/Graph';
@@ -722,7 +723,10 @@ export class DirectEngine implements IEngine {
           })
       );
       // The ten most confident, as before the service stopped cutting its answer to ten.
-      const suggestions = container.inferenceService.suggestCausalLinks(tempEvents, calendar, { limit: 10 });
+      const suggestions = container.inferenceService.suggestCausalLinks(tempEvents, calendar, {
+        limit: 10,
+        maxPairs: SUGGESTION_PAIR_BUDGET,
+      });
       for (const s of suggestions) {
         relationships.push({
           tempId: `rel-${s.cause_event_id}-${s.effect_event_id}`,

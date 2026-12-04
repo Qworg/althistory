@@ -438,8 +438,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/causal/suggestions': {
     summary:
       'Relationships the graph suggests but does not have, the most confident first. ' +
-      'Every event of the graph is a candidate; a pair already linked (either way round) or rejected ' +
-      'through `POST /api/causal/suggestions/feedback` is left out. `pagination.total` counts them all.',
+      'Every event of the graph is a candidate; only pairs at most 30 days apart are considered, ' +
+      "counted in the graph's own days (a world calendar's day length when it has one). A pair already " +
+      'linked or rejected through `POST /api/causal/suggestions/feedback` is left out, either way round. ' +
+      '`pagination.total` counts them all. Without `eventId` the scan evaluates at most 500,000 pairs: a ' +
+      'denser graph answers `truncated: true` beside `pagination`, and `total` counts the pairs reached.',
     response: 'CausalSuggestion',
     responseIsList: true,
     auth: ENTITY_AUTH,
@@ -465,6 +468,33 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 201,
     auth: ENTITY_AUTH,
     graphScoped: true,
+    responses: {
+      409: 'The graph already keeps feedback on 10,000 pairs, the most it keeps: remove some first.',
+    },
+  },
+  'GET /api/causal/suggestions/feedback': {
+    summary: 'The feedback kept in the graph, one record per pair, the most recently changed first.',
+    response: 'SuggestionFeedback',
+    responseIsList: true,
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      { name: 'limit', type: 'integer', description: 'How many to return (1 to 1000, default 100).' },
+      { name: 'offset', type: 'integer', description: 'How many to skip (default 0).' },
+    ],
+  },
+  'DELETE /api/causal/suggestions/feedback': {
+    summary:
+      'Forget the feedback on one pair, either way round (undo a rejection): the pair can be suggested again. ' +
+      'The events need not exist any more.',
+    response: 'SuggestionFeedbackRemoved',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      { name: 'causeEventId', type: 'string', required: true, description: 'One event of the pair.' },
+      { name: 'effectEventId', type: 'string', required: true, description: 'The other event of the pair.' },
+    ],
+    responses: { 404: 'No feedback is kept on that pair.' },
   },
   'GET /api/causal/relationships': {
     summary: 'Every causal relationship of the graph.',
