@@ -110,7 +110,8 @@ keyRoutes.get(
  * The rate limits are the ones configured on the key; the usage is what the
  * rate limiter has counted against them in the window that is still running.
  * A key that has not been used yet has no window, and its usage reads as zero
- * with no reset time.
+ * with no reset time. `history` is the requests in each clock hour of the
+ * last day, oldest first (Req 20.4).
  */
 keyRoutes.get(
   '/:id/usage',
@@ -153,6 +154,7 @@ keyRoutes.get(
           hour: window_(state?.hour),
           day: window_(state?.day),
         },
+        history: req.container.rateLimitService.getHistory(id, now),
       });
     } catch (error) {
       logger.error('Error getting key usage', error);

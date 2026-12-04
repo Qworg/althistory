@@ -22,7 +22,8 @@ const mockOperations: [CopyOperation, CopyOperation, CopyOperation] = [
     progress: 100,
     created_at: '2023-01-01T00:00:00Z',
     completed_at: '2023-01-01T00:05:00Z',
-    parameters: {}
+    parameters: {},
+    sourceGraphId: 'graph-source'
   },
   {
     id: '2',
@@ -304,7 +305,9 @@ describe('CopyHistoryPanel', () => {
     // The copy's graph id is passed too: without it the comparison falls back
     // to "the first graph that is not the active one", which is not
     // necessarily the copy that was clicked.
-    expect(mockOnCompareGraphs).toHaveBeenCalledWith('Original', 'Test Copy 1', '1')
+    // And the graph it was copied from: the original to compare with, not
+    // whichever graph is open now (#111).
+    expect(mockOnCompareGraphs).toHaveBeenCalledWith('Original', 'Test Copy 1', '1', 'graph-source')
   })
 
   it('should call onDeleteCopy when Delete button is clicked', async () => {

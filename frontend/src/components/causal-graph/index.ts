@@ -14,9 +14,6 @@ export type { CausalGraphOverviewProps } from './CausalGraphOverview'
 export { CausalGraphPerformanceManager, type PerformanceMetrics } from './CausalGraphPerformanceManager'
 export type { CausalGraphPerformanceManagerProps } from './CausalGraphPerformanceManager'
 
-export { default as CausalPathExplorer } from './CausalPathExplorer'
-export type { CausalPathExplorerProps } from './CausalPathExplorer'
-
 export { default as CausalPathHighlighter } from './CausalPathHighlighter'
 export type { CausalPathHighlighterProps } from './CausalPathHighlighter'
 

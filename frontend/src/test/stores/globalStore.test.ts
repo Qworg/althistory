@@ -26,6 +26,7 @@ type PersistenceManagerApi = Pick<PersistenceManager, keyof PersistenceManager>
 // compile error here rather than a silent runtime miss.
 vi.mock('@/utils/persistence', () => {
   const createPersistenceStub = (): PersistenceManagerApi => ({
+    key: 'stub',
     save: vi.fn(),
     load: <T>(): T | null => null,
     clear: vi.fn(),

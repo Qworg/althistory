@@ -66,8 +66,6 @@ export const queryKeys = {
     sample: (graphId: GraphKey) => [...queryKeys.events.all, 'sample', graphPart(graphId)] as const,
     /** The events of a stretch of time (the timeline's window, #106), by the stretch read. */
     window: (graphId: GraphKey, stretch: string | null) => [...queryKeys.events.all, 'window', graphPart(graphId), stretch] as const,
-    searches: () => [...queryKeys.events.all, 'search'] as const,
-    search: (graphId: GraphKey, query: string, filters?: EventFilters) => [...queryKeys.events.searches(), graphPart(graphId), query, filters] as const,
   },
   arcs: {
     all: ['arcs'] as const,
@@ -75,11 +73,10 @@ export const queryKeys = {
     list: (graphId: GraphKey, filters?: ArcFilters) => [...queryKeys.arcs.lists(), graphPart(graphId), filters] as const,
     details: () => [...queryKeys.arcs.all, 'detail'] as const,
     detail: (graphId: GraphKey, id: string) => [...queryKeys.arcs.details(), graphPart(graphId), id] as const,
-    hierarchy: (graphId: GraphKey) => [...queryKeys.arcs.all, 'hierarchy', graphPart(graphId)] as const,
   },
   causal: {
     all: CAUSAL_QUERY_KEY,
-    relationships: (graphId: GraphKey, eventId?: string) => [...queryKeys.causal.all, 'relationships', graphPart(graphId), eventId] as const,
+    relationships: (graphId: GraphKey) => [...queryKeys.causal.all, 'relationships', graphPart(graphId)] as const,
     chains: (graphId: GraphKey, startEventId: string, maxDepth?: number) => [...queryKeys.causal.all, 'chains', graphPart(graphId), startEventId, maxDepth] as const,
     suggestions: (graphId: GraphKey, eventId: string) => [...queryKeys.causal.all, 'suggestions', graphPart(graphId), eventId] as const,
   },
@@ -127,16 +124,6 @@ export function useEvent(id: string, options?: Omit<UseQueryOptions<Event, APIEr
     queryKey: queryKeys.events.detail(graphId, id),
     queryFn: () => apiClient.events.getById(id, { graphId }),
     enabled: !!id,
-    ...options
-  })
-}
-
-export function useSearchEvents(query: string, filters?: EventFilters, options?: Omit<UseQueryOptions<Event[], APIError>, 'queryKey' | 'queryFn'>) {
-  const graphId = useActiveGraphId()
-  return useQuery({
-    queryKey: queryKeys.events.search(graphId, query, filters),
-    queryFn: () => apiClient.events.search(query, filters, { graphId }),
-    enabled: query.length > 0,
     ...options
   })
 }
@@ -471,16 +458,6 @@ export function useArc(id: string, options?: Omit<UseQueryOptions<Arc, APIError>
   })
 }
 
-export function useArcHierarchy(options?: Omit<UseQueryOptions<Arc[], APIError>, 'queryKey' | 'queryFn'>) {
-  const graphId = useActiveGraphId()
-  return useQuery({
-    queryKey: queryKeys.arcs.hierarchy(graphId),
-    queryFn: () => apiClient.arcs.getHierarchy({ graphId }),
-    staleTime: 5 * 60 * 1000, // 5 minutes
-    ...options
-  })
-}
-
 export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, CreateArcRequest>) {
   const queryClient = useQueryClient()
   const addArc = useGlobalStore(state => state.addArc)
@@ -570,11 +547,11 @@ export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<vo
 // them would mean duplicating that transform outside `services/api.ts`, so an
 // offline call fails and is surfaced by the caller instead. It is NOT reported
 // as saved. See src/offline/README.md.
-export function useCausalRelationships(eventId?: string, options?: Omit<UseQueryOptions<CausalRelationship[], APIError>, 'queryKey' | 'queryFn'>) {
+export function useCausalRelationships(options?: Omit<UseQueryOptions<CausalRelationship[], APIError>, 'queryKey' | 'queryFn'>) {
   const graphId = useActiveGraphId()
   return useQuery({
-    queryKey: queryKeys.causal.relationships(graphId, eventId),
-    queryFn: () => apiClient.causal.getRelationships(eventId, { graphId }),
+    queryKey: queryKeys.causal.relationships(graphId),
+    queryFn: () => apiClient.causal.getRelationships({ graphId }),
     staleTime: 5 * 60 * 1000, // 5 minutes
     ...options
   })

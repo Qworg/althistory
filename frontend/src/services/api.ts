@@ -672,18 +672,6 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
-
-        search: async (query: string, filters?: EventFilters, options?: GraphScope): Promise<Event[]> => {
-            try {
-                const response: AxiosResponse<{ success: boolean; data: Event[] }> = await this.client.get('/events/search', {
-                    params: { q: query, ...filters },
-                    ...scopedTo(options)
-                })
-                return response.data.data
-            } catch (error) {
-                handleAPIError(error as AxiosError)
-            }
-        },
     }
 
     // Arc operations
@@ -739,28 +727,14 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
-
-        getHierarchy: async (options?: GraphScope): Promise<Arc[]> => {
-            try {
-                const response: AxiosResponse<{ success: boolean; data: Arc[] }> = await this.client.get('/arcs/hierarchy', scopedTo(options))
-                return response.data.data.map(arcFromServer)
-            } catch (error) {
-                handleAPIError(error as AxiosError)
-            }
-        },
     }
 
     // Causal operations
     causal = {
-        getRelationships: async (eventId?: string, options?: GraphScope): Promise<CausalRelationship[]> => {
+        /** Every causal link of the graph (the route takes no filter). */
+        getRelationships: async (options?: GraphScope): Promise<CausalRelationship[]> => {
             try {
-                const config: { params?: { event_id: string }; headers?: Record<string, string> } = {
-                    params: eventId ? { event_id: eventId } : undefined
-                }
-                if (options?.graphId) {
-                    config.headers = { 'X-Graph-Id': options.graphId }
-                }
-                const response: AxiosResponse<{ success: boolean; data: CausalRelationship[] }> = await this.client.get('/causal/relationships', config)
+                const response: AxiosResponse<{ success: boolean; data: CausalRelationship[] }> = await this.client.get('/causal/relationships', scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1272,6 +1246,22 @@ class APIClient {
                         : []
                     return { success: false, conflicts, anomalies, dryRun: request.dryRun === true }
                 }
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /**
+         * A graph's events as they stood at one of its versions (`GET
+         * /graphs/:id/data?version=`): a branch's parent at its branch point
+         * is the history the branch started from. A version's events carry no
+         * created/updated times; they read as empty.
+         */
+        getEventsAt: async (id: string, version: number): Promise<Event[]> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> } }> =
+                    await this.client.get(`/graphs/${id}/data`, { params: { version } })
+                return response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event }))
+            } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },

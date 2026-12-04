@@ -13,6 +13,7 @@ import React from 'react'
 import { useApiKeyUsage } from '@/hooks/useApiKeys'
 import { APIError } from '@/services/api'
 import { KeyUsageStats } from './KeyUsageStats'
+import { KeyUsageHistory } from './KeyUsageHistory'
 
 export interface KeyUsagePanelProps {
   /** The key whose usage to show. */
@@ -51,6 +52,16 @@ export const KeyUsagePanel: React.FC<KeyUsagePanelProps> = ({ keyId }) => {
 
   if (!data) return null
 
+  // The rate limiter does not count the app's own key: its counts would read
+  // zero however much it is used.
+  if (data.rateLimitExempt) {
+    return (
+      <div className="mt-3 pt-3 border-t border-line text-xs text-ink-muted" data-testid="usage-exempt">
+        Requests not counted: this key is exempt from rate limits.
+      </div>
+    )
+  }
+
   return (
     <div className="mt-3 pt-3 border-t border-line">
       <KeyUsageStats
@@ -58,6 +69,7 @@ export const KeyUsagePanel: React.FC<KeyUsagePanelProps> = ({ keyId }) => {
         rateLimit={data.rateLimit}
         currentUsage={data.currentUsage}
       />
+      {data.history && <KeyUsageHistory history={data.history} />}
     </div>
   )
 }

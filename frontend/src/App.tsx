@@ -14,6 +14,11 @@ function App() {
   // Load persisted preferences/session data and keep them in sync with storage.
   useStoreInitialization()
 
+  // The views are loaded on demand (#103), each when first opened. None is
+  // imported ahead: Chromium keeps a failed import() for the life of the
+  // page, so one that failed in the background would fail the view when
+  // opened. Offline, the service worker has them all from its install.
+
   return (
     <Router>
       {/* The last resort: a view that throws is caught inside MainLayout,

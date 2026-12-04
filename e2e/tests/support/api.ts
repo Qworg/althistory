@@ -385,9 +385,6 @@ export async function installApiStub(
       state.events.push(created)
       return json(route, 201, { success: true, data: created })
     }
-    if (path === '/events/search' && method === 'GET') {
-      return json(route, 200, { success: true, data: state.events })
-    }
     const eventMatch = /^\/events\/([^/]+)$/.exec(path)
     if (eventMatch && method === 'GET') {
       const found = state.events.find((event) => event.id === eventMatch[1])

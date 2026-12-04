@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, FilterState } from '@/types'
 import { viewModeForPath } from '@/hooks/useViewShortcuts'
 import { instantOfMs, toInstant } from '@althistory/calendar'
@@ -35,7 +36,7 @@ const STATE_EXPIRY_TIME = 30 * 60 * 1000 // 30 minutes
  */
 export function useRouteViewModeSync() {
   const { pathname } = useLocation()
-  const { viewMode, setViewMode } = useGlobalStore()
+  const { viewMode, setViewMode } = useGlobalStore(useShallow((state) => ({ viewMode: state.viewMode, setViewMode: state.setViewMode })))
   const routeViewMode = viewModeForPath(pathname)
 
   useEffect(() => {
@@ -61,7 +62,7 @@ export function useViewStateManager() {
     setSelectedEvents,
     setSelectedArcs,
     setFilters
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ viewMode: state.viewMode, selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData, setSelectedEvents: state.setSelectedEvents, setSelectedArcs: state.setSelectedArcs, setFilters: state.setFilters })))
 
   const previousViewMode = useRef<ViewMode | null>(null)
   const scrollRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)

@@ -1,5 +1,5 @@
 import React from 'react'
-import { BranchComparisonModal, BranchComparisonModalProps } from '@/components/branch/BranchComparisonModal'
+import { BranchComparisonModal, type BranchComparisonModalProps } from '@/components/branch/LazyBranchComparisonModal'
 
 export type GraphComparisonModalProps = BranchComparisonModalProps
 

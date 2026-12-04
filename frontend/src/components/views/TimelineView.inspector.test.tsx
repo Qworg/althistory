@@ -388,7 +388,8 @@ describe('TimelineView on a branch', () => {
     renderView()
     expect(screen.queryByRole('dialog', { name: 'Compare branches' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Compare branches' }))
-    expect(screen.getByRole('dialog', { name: 'Compare branches' })).toBeInTheDocument()
+    // Loaded on first open (#103).
+    expect(await screen.findByRole('dialog', { name: 'Compare branches' })).toBeInTheDocument()
     expect(mocks.comparisonProps.current).toMatchObject({
       isOpen: true,
       initialBaselineGraphId: 'engine',

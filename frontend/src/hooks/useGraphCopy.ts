@@ -1,7 +1,9 @@
 import { useState, useCallback, useMemo } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
+import { getTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { isCopyDone, useCopyStore } from '@/stores/copyStore'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -143,7 +145,7 @@ interface UseGraphCopyReturn {
 }
 
 export const useGraphCopy = (): UseGraphCopyReturn => {
-  const { addError, addLoadingOperation, removeLoadingOperation } = useGlobalStore()
+  const { addError, addLoadingOperation, removeLoadingOperation } = useGlobalStore(useShallow((state) => ({ addError: state.addError, addLoadingOperation: state.addLoadingOperation, removeLoadingOperation: state.removeLoadingOperation })))
 
   // The operations are shared state, so every component that asks for them
   // sees the same ones. The form state (name, time range, filter) stays
@@ -224,7 +226,9 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         removeLoadingOperation('create-copy')
       }
     },
-    onSuccess: (result, variables) => {
+    // The graph the request copies: the tab's, named on the request.
+    onMutate: () => ({ sourceGraphId: getTabGraphId() }),
+    onSuccess: (result, variables, context) => {
       const operation: CopyOperation = {
         id: result.id,
         name: result.name,
@@ -241,6 +245,7 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         },
         // A copy is of the open graph, so its calendar is the source's.
         sourceCalendar: getActiveCalendar(),
+        ...(context?.sourceGraphId ? { sourceGraphId: context.sourceGraphId } : {}),
       }
 
       addOperation(operation)

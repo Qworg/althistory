@@ -12,7 +12,7 @@ import {
 } from '@/hooks/useGraphs'
 import { Graph, GraphStatus, CreateGraphRequest } from '@/types'
 import { ModalBase } from '@/components/modals/ModalBase'
-import { BranchComparisonModal } from '@/components/branch/BranchComparisonModal'
+import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { CreateGraphModal } from './CreateGraphModal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { reportApiError } from '@/services/rateLimitNotice'

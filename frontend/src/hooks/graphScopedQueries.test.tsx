@@ -31,7 +31,7 @@ describe('graph-scoped queries', () => {
     localStorage.clear()
     vi.mocked(apiClient.events.getAll).mockImplementation(async (_filters, scope) => byGraph(scope?.graphId) as never)
     vi.mocked(apiClient.arcs.getAll).mockImplementation(async (_filters, scope) => byGraph(scope?.graphId) as never)
-    vi.mocked(apiClient.causal.getRelationships).mockImplementation(async (_id, scope) => byGraph(scope?.graphId) as never)
+    vi.mocked(apiClient.causal.getRelationships).mockImplementation(async (scope) => byGraph(scope?.graphId) as never)
   })
 
   it('show the graph that is opened, asking for it by name, without waiting for the old data to go stale', async () => {
