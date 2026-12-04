@@ -76,5 +76,6 @@ exec docker run --rm --network "$NETWORK" \
   -e NEO4J_TEST_PASSWORD="$PASSWORD" -e NEO4J_TEST_DATABASE=neo4j \
   -e REDIS_HOST=redis-test -e REDIS_PORT=6379 -e REDIS_PASSWORD= \
   -e REDIS_TEST_HOST=redis-test -e REDIS_TEST_PORT=6379 -e REDIS_TEST_PASSWORD= \
+  -e TAIL_LINES \
   node:24-bookworm \
   bash -c 'set -o pipefail; cd timeline && npm run test:cloud -- "$@" 2>&1 | tail -"${TAIL_LINES:-80}"' _ "$@"
