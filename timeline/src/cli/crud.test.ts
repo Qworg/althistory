@@ -86,6 +86,27 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
     });
   });
 
+  describe('Re-dating a linked event (#59)', () => {
+    it('refuses a new date that puts a cause after its effect, as link creation does', async () => {
+      const p1 = await engine.createEvent(graphId, { description: 'P1', timestamp: '1600-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      const p2 = await engine.createEvent(graphId, { description: 'P2', timestamp: '1601-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      await engine.createCausalLink(graphId, { causeId: p1.id, effectId: p2.id, reasoning: 'P1 led to P2' });
+
+      await expect(engine.updateEvent(graphId, p1.id, { timestamp: '1915-01-01T00:00:00Z' })).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        message: expect.stringMatching(/Causal paradox detected/),
+      });
+      await expect(engine.updateEvent(graphId, p2.id, { timestamp: '1599-01-01T00:00:00Z' })).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+      });
+      expect((await engine.getEvent(graphId, p1.id)).timestamp).toBe('1600-01-01T00:00:00.000Z');
+
+      // A date that keeps the order, and the same moment, are fine.
+      expect((await engine.updateEvent(graphId, p1.id, { timestamp: '1550-01-01T00:00:00Z' })).timestamp).toBe('1550-01-01T00:00:00.000Z');
+      expect((await engine.updateEvent(graphId, p2.id, { timestamp: '1550-01-01T00:00:00Z' })).timestamp).toBe('1550-01-01T00:00:00.000Z');
+    });
+  });
+
   describe('Causal Relationship Links & Paths', () => {
     it('creates causal link and traces paths between events', async () => {
       const e1 = await engine.createEvent(graphId, {

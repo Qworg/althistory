@@ -2,7 +2,7 @@
  * Batch operations API routes
  */
 
-import { type WorldCalendarSet, compareAxisTime, toAxisTime } from '@althistory/calendar';
+import { type WorldCalendarSet, compareAxisTime, toAxisTime, toInstant } from '@althistory/calendar';
 import { newDateMetadata, readRequestTime } from '../worldDates';
 import { ValidationError } from '@/utils/errors';
 import { Router, Request, Response, RequestHandler } from 'express';
@@ -978,6 +978,10 @@ batchRoutes.post(
             // A new date keeps the event's other metadata, replacing only its date's precision (as PUT does).
             const current = eventUpdates.timestamp !== undefined ? await eventRepository.findById(eventId) : null;
             const dated = await readStepDates(eventUpdates, calendarOf, 'event', current ? { metadata: current.metadata } : { metadata: {} });
+            // A new date must not put a cause after its effect (#59), as PUT refuses.
+            if (current && typeof dated.timestamp === 'string') {
+              await causalService.assertRetimingKeepsCausalOrder(current, toInstant(dated.timestamp));
+            }
             const updatedEvent = await eventRepository.update(eventId, dated);
             if (updatedEvent) touched.events.add(eventId);
             opResult = { success: !!updatedEvent, id: eventId };

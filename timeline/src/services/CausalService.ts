@@ -12,14 +12,15 @@ import { isTemporalInversion, isSimultaneous } from '@/utils/causalOrder';
 import { readInstantValue } from '@/utils/temporal';
 import { createLogger } from '@/utils/logger';
 import { canonicalCycles, findCausalCycles, walkCausalChains } from './causalWalks';
-
-const logger = createLogger('CausalService');
 import {
   addGraphCondition,
   causalRelationshipPattern,
+  graphPatternProperty,
   graphPropertyEntry,
   whereClause
 } from '@/repositories/graphScope';
+
+const logger = createLogger('CausalService');
 
 /**
  * Property bag accepted by `LocalGraphStore.updateRelationship` for a CAUSES edge.
@@ -1040,6 +1041,105 @@ export class CausalService {
   }
 
   /**
+   * Refuse moving `event` to `newTimestamp` when that would put the cause of
+   * one of its links after the effect (#59).
+   *
+   * Link creation refuses such a link; before this, changing a date afterwards
+   * made one with no check at all, and the graph's own export then failed to
+   * import with `CAUSAL_PARADOX`. The rule and the message are link creation's
+   * (`preventTemporalParadox`). Every path that re-dates an event asks this
+   * first: `PUT /api/events/:id`, the batch `update_event` and the CLI's
+   * `event update`.
+   *
+   * Only a link the move would invert counts. One that was inverted before
+   * (imported, or from before this check) is the validator's to report, and
+   * refusing every move of its events would also refuse the move that
+   * repairs it.
+   */
+  async assertRetimingKeepsCausalOrder(event: Event, newTimestamp: Date): Promise<void> {
+    const links = await this.linksWithTimes(event.id);
+    for (const link of links) {
+      const causeIsEvent = link.causeId === event.id;
+      const effectIsEvent = link.effectId === event.id;
+      if (causeIsEvent && effectIsEvent) continue;
+      const before = {
+        cause: causeIsEvent ? event.timestamp : link.causeTime,
+        effect: effectIsEvent ? event.timestamp : link.effectTime,
+      };
+      const after = {
+        cause: causeIsEvent ? newTimestamp : link.causeTime,
+        effect: effectIsEvent ? newTimestamp : link.effectTime,
+      };
+      if (!after.cause || !after.effect) continue;
+      if (before.cause && before.effect && isTemporalInversion(before.cause, before.effect)) continue;
+      const cause = causeIsEvent ? { id: event.id, timestamp: after.cause } : { id: link.causeId, timestamp: after.cause };
+      const effect = effectIsEvent ? { id: event.id, timestamp: after.effect } : { id: link.effectId, timestamp: after.effect };
+      this.preventTemporalParadox(cause, effect);
+    }
+  }
+
+  /** Every link to or from an event, with the times of both of its events. */
+  private async linksWithTimes(eventId: string): Promise<Array<{
+    causeId: string;
+    effectId: string;
+    causeTime: Date | null;
+    effectTime: Date | null;
+  }>> {
+    const timeOf = (value: unknown): Date | null => {
+      if (value === undefined || value === null) return null;
+      try {
+        return readInstantValue(value, 'timestamp');
+      } catch {
+        return null;
+      }
+    };
+
+    if (this.isLocalExecution()) {
+      const graphStore = this.getLocalGraphStore();
+      const links = (await graphStore.findRelationshipsByType('CAUSES')).filter(
+        (rel) => rel.startNodeId === eventId || rel.endNodeId === eventId
+      );
+      return Promise.all(links.map(async (rel) => ({
+        causeId: rel.startNodeId,
+        effectId: rel.endNodeId,
+        causeTime: timeOf((await graphStore.getNode(rel.startNodeId))?.properties.timestamp),
+        effectTime: timeOf((await graphStore.getNode(rel.endNodeId))?.properties.timestamp),
+      })));
+    }
+
+    const session = getDatabaseManager().getNeo4jSession();
+    const graphId = this.cloudGraphId();
+    const parameters: Record<string, unknown> = { eventId };
+    const conditions: string[] = [];
+    // The event, its links and the events at their other ends, all in this graph.
+    addGraphCondition(conditions, 'r', graphId, parameters);
+    addGraphCondition(conditions, 'other', graphId, parameters);
+    try {
+      const result = await session.run(
+        `
+          MATCH (e:Event {id: $eventId${graphPatternProperty(parameters, graphId)}})
+          MATCH (e)-[r:CAUSES]-(other:Event)
+          ${whereClause(conditions)}
+          RETURN startNode(r).id AS causeId, endNode(r).id AS effectId,
+                 startNode(r).timestamp AS causeTime, endNode(r).timestamp AS effectTime
+        `,
+        parameters
+      );
+      return result.records.map((record) => ({
+        causeId: String(record.get('causeId')),
+        effectId: String(record.get('effectId')),
+        causeTime: timeOf(record.get('causeTime')),
+        effectTime: timeOf(record.get('effectTime')),
+      }));
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new DatabaseError('Failed to read the links of an event', 'linksWithTimes', error as Error);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
    * Validates a causal relationship between two events
    */
   private validateCausalRelationship(cause: Event, effect: Event, relationship: CausalRelationship): CausalValidationResult {
@@ -1072,7 +1172,7 @@ export class CausalService {
    * of the same occurrence. The rule lives in `@/utils/causalOrder`, which
    * every other path uses too.
    */
-  private preventTemporalParadox(cause: Event, effect: Event): void {
+  private preventTemporalParadox(cause: Pick<Event, 'id' | 'timestamp'>, effect: Pick<Event, 'id' | 'timestamp'>): void {
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
       throw new CausalParadoxError(
         `Causal paradox detected: cause event "${cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.id}" at ${effect.timestamp.toISOString()}`,

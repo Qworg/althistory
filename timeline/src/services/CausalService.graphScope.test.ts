@@ -178,6 +178,18 @@ describe('graph-scoped causal queries (#59)', () => {
     expect(recorded[0]!.parameters.graphId).toBe(GRAPH_ID);
   });
 
+  it('reads a re-dated event’s links inside its own graph (#59)', async () => {
+    const service = new CausalService({ graphId: GRAPH_ID });
+
+    await service.assertRetimingKeepsCausalOrder(event('event-1', '2020-01-01T00:00:00.000Z'), new Date('2021-01-01T00:00:00.000Z'));
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.query).toContain('(e:Event {id: $eventId, graphId: $graphId})');
+    expect(recorded[0]!.query).toContain('r.graphId = $graphId');
+    expect(recorded[0]!.query).toContain('other.graphId = $graphId');
+    expect(recorded[0]!.parameters).toMatchObject({ eventId: 'event-1', graphId: GRAPH_ID });
+  });
+
   it('creates a link whose endpoints and edge are its own graph', async () => {
     const service = new CausalService({ graphId: GRAPH_ID });
 

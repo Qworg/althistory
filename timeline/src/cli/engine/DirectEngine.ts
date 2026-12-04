@@ -1,5 +1,5 @@
 import { ArcHierarchyService } from '@/services/ArcHierarchyService';
-import { ValidationError } from '@/utils/errors';
+import { CausalParadoxError, ValidationError } from '@/utils/errors';
 import { IEngine, type GenerationRunHooks } from './IEngine';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import type { GenerationHooks } from '../generator/GenerationHooks';
@@ -396,7 +396,16 @@ export class DirectEngine implements IEngine {
       const read = readAgentTimestamp(data.timestamp, await this.worldCalendarFor(graphId, data.timestamp));
       updatePayload.timestamp = toInstant(read.iso);
       const existing = await scoped.eventRepository.findById(eventId);
-      if (existing) updatePayload.metadata = withNewDatePrecision(existing.metadata, read);
+      if (existing) {
+        updatePayload.metadata = withNewDatePrecision(existing.metadata, read);
+        // A new date must not put a cause after its effect, as the API refuses (#59).
+        try {
+          await scoped.causalService.assertRetimingKeepsCausalOrder(existing, updatePayload.timestamp);
+        } catch (error) {
+          if (error instanceof CausalParadoxError) throw new ValidationErrorCLI(error.message);
+          throw error;
+        }
+      }
     }
 
     const updated = await scoped.eventRepository.update(eventId, updatePayload);

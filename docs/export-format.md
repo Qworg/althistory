@@ -129,7 +129,13 @@ present only when the graph has any.
 same instant as its effect is allowed — the two can be part of the same
 occurrence, and day-level timestamps make such pairs common. This is the one
 rule the whole project uses (`timeline/src/utils/causalOrder.ts`), and the
-importer, the merge, the validator and the CLI all apply it.
+importer, the merge, the validator and the CLI all apply it. A new date for an
+event is held to it too: `PUT /api/events/:id`, the batch `update_event` and
+the CLI's `event update` refuse a date that would put one of the event's
+causes after it, or one of its effects before it, with the message link
+creation gives, so a graph's own export keeps importing. A link that was
+already inverted (imported, or made before this check) does not block a move;
+the validator reports it.
 
 ### `data.inferredPressures[]`
 
