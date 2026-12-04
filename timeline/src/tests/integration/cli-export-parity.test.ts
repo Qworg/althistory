@@ -16,7 +16,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
-import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
 import { DirectEngine } from '@/cli/engine/DirectEngine';
 import { RemoteEngine } from '@/cli/engine/RemoteEngine';
@@ -26,10 +25,10 @@ import type { AlthistoryExport } from '@/services/ExportService';
 describe('the CLI export, direct and remote (#90)', () => {
   let container: Container;
   let server: Server;
-  let testDataDir: string;
   let direct: DirectEngine;
   let remote: RemoteEngine;
   let graphId: string;
+  let testDataDir: string;
   let importer: ImportService;
 
   beforeAll(async () => {
@@ -48,6 +47,9 @@ describe('the CLI export, direct and remote (#90)', () => {
         rateLimit: { requestsPerMinute: 100000, requestsPerHour: 1000000, requestsPerDay: 10000000, batchSizeLimit: 1000 },
       })
     ).key;
+    // Loaded now, not with the imports: `routes.ts` reads its data directory
+    // when it loads, and the daemon's importer must see this test's graphs.
+    const { apiRouter } = await import('@/api/routes');
     const app = express();
     app.use(express.json({ limit: '10mb' }));
     app.use(injectContainer);
@@ -68,7 +70,10 @@ describe('the CLI export, direct and remote (#90)', () => {
     remote = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, key);
 
     // A graph with what the old direct export dropped: sources, a pressure,
-    // a link with an id of its own and a link into another graph.
+    // a link with an id of its own and a link into another graph. And a
+    // nested arc with metadata, and a moment past a Date's range: reading a
+    // remote export once set the arc's parent on the document itself, which
+    // was then written out under a checksum that no longer matched.
     const other = await container.graphService.createGraph({ name: 'Elsewhere' });
     const created = await importer.executeImport(
       {
@@ -78,8 +83,12 @@ describe('the CLI export, direct and remote (#90)', () => {
           events: [
             { id: 'e1', description: 'Cause | with a pipe', actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z', metadata: { arcId: 'a1' }, sourceRef: 'https://example.com/e1' },
             { id: 'e2', description: 'Effect', actor: 'B', target: 'C', timestamp: '1901-01-01T00:00:00.000Z', metadata: { arcId: 'a1' } },
+            { id: 'e3', description: 'A reef forms', actor: 'Coral', target: 'Sea', timestamp: '-200000000-01-01T00:00:00.001Z' },
           ],
-          arcs: [{ id: 'a1', name: 'An arc', description: 'Span', start_time: '1899-01-01T00:00:00.000Z', end_time: '1902-01-01T00:00:00.000Z', level: 0, parent_arc_id: null, sourceRef: 'https://example.com/a1' }],
+          arcs: [
+            { id: 'a1', name: 'An arc', description: 'Span', start_time: '1899-01-01T00:00:00.000Z', end_time: '1902-01-01T00:00:00.000Z', level: 0, parent_arc_id: null, sourceRef: 'https://example.com/a1' },
+            { id: 'a2', name: 'A nested arc', description: 'Inside', start_time: '1900-01-01T00:00:00.000Z', end_time: '1901-06-01T00:00:00.000Z', level: 1, parent_arc_id: 'a1', metadata: { theme: 'nested' } },
+          ],
           causalRelationships: [
             { id: 'rel-1', cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.7, evidence: 'Seen', confidence: 0.8, relationship_type: 'direct', sourceRef: 'https://example.com/rel' },
             { id: 'rel-x', cause_event_id: 'far', effect_event_id: 'e2', weight: 0.5, evidence: 'Afar', confidence: 0.5, relationship_type: 'indirect', causeGraphId: other.id },
@@ -136,8 +145,33 @@ describe('the CLI export, direct and remote (#90)', () => {
       expect(checked.warnings.map((warning) => warning.code)).not.toContain('MISSING_CHECKSUM');
       const imported = await importer.executeImport(document, { mode: 'create-new', conflictResolution: 'skip' });
       expect(imported.success).toBe(true);
-      expect(imported.imported).toMatchObject({ events: 2, arcs: 1, relationships: 2, pressures: 1 });
+      expect(imported.imported).toMatchObject({ events: 3, arcs: 2, relationships: 2, pressures: 1 });
     }
+  });
+
+  it('writes a document whose checksum verifies, whatever the format was rendered from it first', async () => {
+    const exported = JSON.parse((await remote.exportGraph(graphId, 'json')).content!) as AlthistoryExport;
+    expect(exported.data.arcs.find((arc) => arc.id === 'a2')?.parent_arc_id).toBeDefined();
+    for (const engine of [direct, remote]) {
+      // Rendered first and then written: neither may change the document.
+      await engine.exportGraph(graphId, 'markdown');
+      const document = JSON.parse((await engine.exportGraph(graphId, 'json')).content!) as AlthistoryExport;
+      const checked = await importer.validateFormat(document);
+      expect(checked.errors.map((error) => error.code)).not.toContain('CHECKSUM_MISMATCH');
+      expect(checked.errors).toEqual([]);
+    }
+  });
+
+  it("shows the server check's warnings in either engine, a missing checksum among them", async () => {
+    const document = JSON.parse((await direct.exportGraph(graphId, 'json')).content!) as AlthistoryExport;
+    const unchecked = JSON.stringify({ ...document, metadata: { ...document.metadata, checksum: '' } });
+    const missing = 'The document carries no checksum, so its data could not be verified against the export it came from';
+    const fromDirect = await direct.importGraph(unchecked);
+    const fromRemote = await remote.importGraph(unchecked);
+    expect(fromRemote.warnings).toContain(missing);
+    expect(fromDirect.warnings).toContain(missing);
+    // One that carries its checksum is not warned about.
+    expect((await direct.importGraph(JSON.stringify(document))).warnings ?? []).not.toContain(missing);
   });
 
   it('refuses a graph that does not exist, in either engine', async () => {

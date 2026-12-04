@@ -1018,7 +1018,7 @@ export function createProgram(): Command {
     .description('Advance timeline sequentially into the future based on causal pressures')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-s, --steps <steps>', 'Simulation steps (default: 3)', '3')
-    .option('-m, --months <months>', "Months of the graph's own calendar to advance per step (a world's, when it has one; default: 12)", '12')
+    .option('-m, --months <months>', "Months of the graph's own calendar to advance per step, a whole number (default: one year of that calendar, a world's when it has one)")
     .option(
       '-d, --domain <domain>',
       'Domain to evolve: political|military|economic|scientific|social|environmental'
@@ -1032,6 +1032,14 @@ export function createProgram(): Command {
       const ctx = new ExecutionContext(opts);
       const start = Date.now();
       try {
+        // A whole number of months, at least 1, refused here in either engine
+        // ("abc" or 1.5 used to run as some other span). Without it a hop is a
+        // year of the graph's calendar, which is not 12 months in a world of 13.
+        const monthsText = cmdOpts?.months === undefined ? undefined : String(cmdOpts.months).trim();
+        if (monthsText !== undefined && (!/^\d+$/.test(monthsText) || Number(monthsText) < 1 || !Number.isSafeInteger(Number(monthsText)))) {
+          throw new CLIError(`--months must be a whole number of months, at least 1 (got '${monthsText}')`, ExitCode.VALIDATION_FAILED);
+        }
+
         const engine = await ctx.getEngine();
         const domainValue = typeof cmdOpts?.domain === 'string' ? cmdOpts.domain : undefined;
         if (domainValue !== undefined && !isSimulationDomain(domainValue)) {
@@ -1053,7 +1061,7 @@ export function createProgram(): Command {
         const result = await engine.generateSimulate({
           graphId: String(cmdOpts?.graphId || ''),
           steps: cmdOpts?.steps ? parseInt(String(cmdOpts.steps), 10) : 3,
-          timeAdvanceMonths: cmdOpts?.months ? parseInt(String(cmdOpts.months), 10) : 12,
+          ...(monthsText !== undefined ? { timeAdvanceMonths: Number(monthsText) } : {}),
           domain: domainValue,
           anchorEventId: cmdOpts?.anchor as string | undefined,
           aggressiveness: aggressivenessValue,

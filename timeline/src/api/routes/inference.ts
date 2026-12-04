@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { ValidationError, NotFoundError } from '@/utils/errors';
+import { ValidationError, NotFoundError, ErrorHandler } from '@/utils/errors';
 import { TimeRange } from '@/models/Event';
 import { PressureType } from '@/models/InferredPressure';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
@@ -621,6 +621,11 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
 
   // Months of the graph's own calendar (a world's, when it has one), stepped
   // there: not 30.4-day spans. The service refuses it beside stepDurationMs.
+  // A value that is not a number (the string "6") is refused, not ignored: a
+  // run of the default year instead would look like success.
+  if (body.timeAdvanceMonths !== undefined && typeof body.timeAdvanceMonths !== 'number') {
+    throw new ValidationError('timeAdvanceMonths must be a whole number of months, at least 1', 'timeAdvanceMonths', body.timeAdvanceMonths);
+  }
   const timeAdvanceMonths = readOptionalNumber(body, 'timeAdvanceMonths');
   if (timeAdvanceMonths !== undefined) request.step = { unit: 'month', count: timeAdvanceMonths };
 
@@ -683,8 +688,13 @@ async function streamSimulation(
     });
     writeFrame('simulation_complete', serializeSimulation(result));
   } catch (error) {
+    // With the details the error handler would have sent for an error of the
+    // app's own: a step that could not be versioned says what was kept and
+    // what was undone.
+    const details = error instanceof Error ? ErrorHandler.formatErrorResponse(error).details : undefined;
     writeFrame('simulation_error', {
-      message: error instanceof Error ? error.message : 'Simulation failed'
+      message: error instanceof Error ? error.message : 'Simulation failed',
+      ...(details ? { details } : {})
     });
   } finally {
     res.end();

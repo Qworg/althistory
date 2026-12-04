@@ -58,6 +58,11 @@ export interface CalendarStep {
  * it. A day the target month does not have that year is cut to its last day.
  * A year keeps the part, as {@link yearBeforeIn} does. Null past the axis's
  * bound, or for a count that is not a whole number.
+ *
+ * For a series of steps, take each from the start (`count × n`), not from the
+ * step before: a day cut to a short month is cut again by every later step
+ * taken from it (Jan 31, Feb 28, Mar 28...), where from the start it is not
+ * (Jan 31, Feb 28, Mar 31).
  */
 export function addCalendarStepIn(calendar: CompiledCalendar, position: AxisTime, step: CalendarStep): AxisTime | null {
   if (!Number.isSafeInteger(step.count)) return null

@@ -1421,6 +1421,63 @@ describe('ImportService', () => {
     });
   });
 
+  describe('replace under skip keeps what it skips', () => {
+    const everyKind = (pressureDescription: string, withoutEvent2 = false): AlthistoryExport =>
+      createValidExport({
+        data: {
+          events: [
+            { id: 'event-1', description: 'In the arc', actor: 'A', target: 'B', timestamp: '2023-01-01T00:00:00Z', metadata: { arcId: 'arc-1' } },
+            ...(withoutEvent2 ? [] : [{ id: 'event-2', description: 'Also there', actor: 'B', target: 'C', timestamp: '2023-01-02T00:00:00Z' }]),
+          ],
+          arcs: [{ id: 'arc-1', name: 'Arc', description: 'An arc', start_time: '2023-01-01T00:00:00Z', end_time: '2023-12-31T00:00:00Z', level: 0, parent_arc_id: null }],
+          causalRelationships: withoutEvent2
+            ? []
+            : [{ id: 'rel-1', cause_event_id: 'event-1', effect_event_id: 'event-2', weight: 0.5, evidence: 'Seen', confidence: 0.5, relationship_type: 'direct' }],
+          inferredPressures: [
+            { id: 'p1', description: pressureDescription, confidence_score: 0.7, pressure_type: 'political', evidence_event_ids: ['event-1'], affected_arc_ids: ['arc-1'] },
+          ],
+        },
+      });
+
+    const seed = async (): Promise<{ graphId: string; repository: GraphRepository }> => {
+      const created = await importService.executeImport(everyKind('The original'), { mode: 'create-new', conflictResolution: 'skip' });
+      expect(created.success).toBe(true);
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      return { graphId: created.graphId, repository };
+    };
+
+    it('leaves every kind of entity in place when a graph is replaced with its own document', async () => {
+      const { graphId, repository } = await seed();
+      const options = { graphId, mode: 'replace' as const, conflictResolution: 'skip' as const };
+      const preview = await importService.preview(everyKind('Again'), options);
+      const result = await importService.executeImport(everyKind('Again'), options);
+      expect(result.success).toBe(true);
+      expect(result.deleted).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+      expect(result.deleted).toEqual(preview.toDelete);
+      const data = await repository.checkout(graphId);
+      expect(Object.keys(data.events).sort()).toEqual(['event-1', 'event-2']);
+      expect(Object.keys(data.arcs)).toEqual(['arc-1']);
+      expect(Object.keys(data.relationships)).toEqual(['rel-1']);
+      expect(data.pressures.p1?.description).toBe('The original');
+    });
+
+    it('deletes what the document leaves out, as the preview said it would', async () => {
+      const { graphId, repository } = await seed();
+      const options = { graphId, mode: 'replace' as const, conflictResolution: 'skip' as const };
+      const preview = await importService.preview(everyKind('Again', true), options);
+      const result = await importService.executeImport(everyKind('Again', true), options);
+      expect(result.success).toBe(true);
+      expect(preview.toDelete).toEqual({ events: 1, arcs: 0, relationships: 1, pressures: 0 });
+      expect(result.deleted).toEqual(preview.toDelete);
+      const data = await repository.checkout(graphId);
+      expect(Object.keys(data.events)).toEqual(['event-1']);
+      expect(Object.keys(data.relationships)).toEqual([]);
+      expect(Object.keys(data.arcs)).toEqual(['arc-1']);
+      expect(Object.keys(data.pressures)).toEqual(['p1']);
+    });
+  });
+
   describe('rename conflict resolution', () => {
     it('should generate new IDs when using rename resolution', async () => {
       // First create a graph

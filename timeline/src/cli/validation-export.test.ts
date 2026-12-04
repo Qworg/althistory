@@ -626,6 +626,27 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       expect(simulate.code).toBe(ExitCode.VALIDATION_FAILED);
     });
 
+    it('refuses --months that is not a whole number of months in either engine, and sends no months by default', async () => {
+      for (const months of ['abc', '1.5', '0', '-2']) {
+        const direct = await cli(['generate', 'simulate', '-g', testGraphId, '--months', months, '--direct', '--json']);
+        expect(direct.code).toBe(ExitCode.VALIDATION_FAILED);
+        // Refused before any request: no daemon listens here.
+        const remote = await cli(['generate', 'simulate', '-g', testGraphId, '--months', months, '--url', 'http://127.0.0.1:9', '--json']);
+        expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
+        expect(remote.body.meta.mode).toBe('remote');
+      }
+      const simulate = vi.spyOn(DirectEngine.prototype, 'generateSimulate');
+      try {
+        await engine.createEvent(testGraphId, { description: 'Anchor', timestamp: '1800-01-01T00:00:00.000Z' });
+        const run = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', '1', '--dry-run', '--direct', '--json']);
+        expect(run.code).toBe(0);
+        // A year of the graph's calendar, as the service decides: not 12 months.
+        expect(simulate.mock.calls[0]![0].timeAdvanceMonths).toBeUndefined();
+      } finally {
+        simulate.mockRestore();
+      }
+    });
+
     it('refuses to export a graph that does not exist, and writes no file (#92)', async () => {
       const file = path.join(tempDir, 'missing.json');
       const result = await cli(['export', 'no-such-graph', '-o', file, '--direct', '--json']);

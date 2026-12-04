@@ -250,6 +250,10 @@ in either mode.
    every reference to a renamed entity follows it: an arc's parent, an event's
    arc (`metadata.arcId` and `metadata.arc_ids`), a link's events and a
    pressure's events and arcs.
+4. In `replace` mode, deletes what the graph holds and the document does not
+   name. A duplicate the strategy skips (or renames) keeps the graph's own
+   entity, so it is not deleted: replacing a graph with its own export under
+   `skip` changes nothing. The preview's `toDelete` counts the same way.
 
 `althistory import` checks a document before it writes anything. In remote
 mode the daemon does, exactly as above. In direct mode the CLI runs the same

@@ -43,6 +43,10 @@ interface Harness {
   create: Mock<CreateArgs, Promise<Event>>;
   createCausalLink: Mock<LinkArgs, Promise<StoredCausalRelationship>>;
   preventTemporalParadox: Mock<ParadoxArgs, boolean>;
+  deleteEvent: Mock<[id: string], Promise<boolean>>;
+  deleteCausalLinkById: Mock<[link: StoredCausalRelationship], Promise<void>>;
+  /** What the live store holds now. */
+  persisted: Event[];
 }
 
 function makeHarness(seedEvents: Event[]): Harness {
@@ -74,13 +78,21 @@ function makeHarness(seedEvents: Event[]): Harness {
     return true;
   });
 
+  const deleteEvent = vi.fn(async (id: string): Promise<boolean> => {
+    const at = persisted.findIndex((event) => event.id === id);
+    if (at >= 0) persisted.splice(at, 1);
+    return at >= 0;
+  });
+  const deleteCausalLinkById = vi.fn(async (_link: StoredCausalRelationship): Promise<void> => undefined);
+
   const scoped = {
     eventRepository: {
       findAll: vi.fn(async () => [...persisted]),
       findById: vi.fn(async (id: string) => persisted.find((event) => event.id === id) ?? null),
       create,
+      delete: deleteEvent,
     },
-    causalService: { createCausalLink },
+    causalService: { createCausalLink, deleteCausalLinkById },
     temporalService: { preventTemporalParadox },
   } as unknown as GraphScopedRepositories;
 
@@ -95,6 +107,9 @@ function makeHarness(seedEvents: Event[]): Harness {
     create,
     createCausalLink,
     preventTemporalParadox,
+    deleteEvent,
+    deleteCausalLinkById,
+    persisted,
   };
 }
 
@@ -152,9 +167,19 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
     expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([[312, 11, 30, 3], [313, 0, 30, 3], [313, 1, 30, 3]]);
   });
 
-  it('steps Gregorian months in a graph without world calendars', async () => {
-    const result = await inWorld(null, new Date('1871-01-31T00:00:00Z')).preview({ graphId: 'g1', steps: 2, step: { unit: 'month', count: 1 } });
-    expect(result.events.map((event) => event.timestamp.toISOString())).toEqual(['1871-02-28T00:00:00.000Z', '1871-03-28T00:00:00.000Z']);
+  it('steps Gregorian months in a graph without world calendars, each hop from the anchor so a short month does not carry on', async () => {
+    const result = await inWorld(null, new Date('1871-01-31T00:00:00Z')).preview({ graphId: 'g1', steps: 3, step: { unit: 'month', count: 1 } });
+    // Not Feb 28, Mar 28, Apr 28: a day cut to February is not cut again.
+    expect(result.events.map((event) => event.timestamp.toISOString())).toEqual(['1871-02-28T00:00:00.000Z', '1871-03-31T00:00:00.000Z', '1871-04-30T00:00:00.000Z']);
+  });
+
+  it('refuses a run whose last hop passes the end of the timeline before writing any of it', async () => {
+    const harness = makeHarness([makeEvent({ timestamp: instantOfAxisTime(toAxisTime('+280000000-06-01T00:00:00.000Z')!)! })]);
+    // Five hops of a million years fit before the axis's bound (about 285 million years); the sixth passes it.
+    await expect(harness.service.simulate({ graphId: 'g1', steps: 8, step: { unit: 'year', count: 1_000_000 } })).rejects.toThrow(
+      /of 8 steps would pass the end of the timeline at step 6/
+    );
+    expect(harness.create).not.toHaveBeenCalled();
   });
 
   it('keeps a fixed span when one is asked for, and refuses both at once or a step that is not whole', async () => {
@@ -169,9 +194,10 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
 });
 
 describe('SimulationService write recording', () => {
+  let harness: Harness;
   function withRecorder(recorder: SimulationServiceDependencies['recorder']): SimulationService {
-    const base = makeHarness([makeEvent()]);
-    const deps = (base.service as unknown as { graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'] });
+    harness = makeHarness([makeEvent()]);
+    const deps = (harness.service as unknown as { graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'] });
     return new SimulationService({
       inferenceService: new InferenceService(),
       validationService: new ValidationService(),
@@ -190,30 +216,63 @@ describe('SimulationService write recording', () => {
     expect(calls).toEqual(['event:g1:sim-1', 'link:g1:sim-1', 'event:g1:sim-2', 'link:g1:sim-2']);
   });
 
-  it('reports nothing for a preview, and stops with an error naming the write when the recorder fails (#93)', async () => {
+  it('reports nothing for a preview, and undoes and reports a milestone it cannot version (#93)', async () => {
+    let calls = 0;
     const recordEvent = vi.fn(async () => {
-      throw new Error('version store down');
+      calls += 1;
+      if (calls === 2) throw new Error('version store down');
     });
     const recordRelationship = vi.fn(async () => undefined);
     const service = withRecorder({ recordEvent, recordRelationship });
-    await service.preview({ graphId: 'g1', steps: 2 });
+    await service.preview({ graphId: 'g1', steps: 3 });
     expect(recordEvent).not.toHaveBeenCalled();
     // Swallowed, it left a milestone no version holds while the run said it succeeded.
-    const run = service.simulate({ graphId: 'g1', steps: 2 });
-    await expect(run).rejects.toBeInstanceOf(SimulationRecordError);
-    await expect(run).rejects.toThrow(/step 1: the event .* was written but could not be recorded as a version \(version store down\)/);
-    expect(recordEvent).toHaveBeenCalledTimes(1);
-    expect(recordRelationship).not.toHaveBeenCalled();
+    const error = await service.simulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SimulationRecordError);
+    expect((error as Error).message).toMatch(/step 2: the milestone sim-2 could not be recorded as a version \(version store down\); it was undone/);
+    expect(error).toMatchObject({
+      statusCode: 500,
+      code: 'SIMULATION_NOT_RECORDED',
+      step: 2,
+      kept: { events: ['sim-1'], relationships: ['rel-event-anchor-sim-1'] },
+      undone: { events: ['sim-2'], relationships: [] },
+      notVersioned: { events: [], relationships: [] },
+    });
+    // The live store no longer holds the milestone its versions do not.
+    expect(harness.deleteEvent).toHaveBeenCalledWith('sim-2');
+    expect(harness.persisted.map((event) => event.id)).toEqual(['event-anchor', 'sim-1']);
+    expect(recordRelationship).toHaveBeenCalledTimes(1);
+    // undoneOnFailure: the bridge announces nothing for a write that is undone.
+    expect(recordEvent).toHaveBeenCalledWith('g1', expect.anything(), 'create', { undoneOnFailure: true });
   });
 
-  it('stops too when a link cannot be recorded', async () => {
+  it('undoes a link it cannot version, keeping its versioned milestone', async () => {
     const recordEvent = vi.fn(async () => undefined);
     const recordRelationship = vi.fn(async () => {
       throw new Error('commit refused');
     });
     const service = withRecorder({ recordEvent, recordRelationship });
-    await expect(service.simulate({ graphId: 'g1', steps: 2 })).rejects.toThrow(/the link .* could not be recorded/);
+    const error = await service.simulate({ graphId: 'g1', steps: 2 }).catch((caught: unknown) => caught);
+    expect((error as Error).message).toMatch(/the link rel-event-anchor-sim-1 to milestone sim-1 could not be recorded/);
+    expect(error).toMatchObject({ kept: { events: ['sim-1'], relationships: [] }, undone: { events: [], relationships: ['rel-event-anchor-sim-1'] } });
+    expect(harness.deleteCausalLinkById).toHaveBeenCalledWith(expect.objectContaining({ id: 'rel-event-anchor-sim-1' }));
     expect(recordRelationship).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so, and announces it, when the undo fails too', async () => {
+    const announceNotVersioned = vi.fn();
+    const service = withRecorder({
+      recordEvent: async () => {
+        throw new Error('version store down');
+      },
+      recordRelationship: async () => undefined,
+      announceNotVersioned,
+    });
+    harness.deleteEvent.mockRejectedValueOnce(new Error('store down too'));
+    const error = await service.simulate({ graphId: 'g1', steps: 1 }).catch((caught: unknown) => caught);
+    expect((error as Error).message).toMatch(/could not be undone, so the live graph holds it unversioned/);
+    expect(error).toMatchObject({ undone: { events: [] }, notVersioned: { events: ['sim-1'] } });
+    expect(announceNotVersioned).toHaveBeenCalledWith('g1', 'create', 'event', 'sim-1');
   });
 });
 

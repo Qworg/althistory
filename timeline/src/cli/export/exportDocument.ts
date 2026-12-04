@@ -43,8 +43,13 @@ function readNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+/**
+ * A copy of a metadata object: the document is never written to. A remote
+ * export is the daemon's document, written out under its checksum, and a
+ * field set on it here (an arc's parent) would make that checksum a lie.
+ */
 function readMetadata(value: unknown): Record<string, unknown> | undefined {
-  return isRecord(value) ? value : undefined;
+  return isRecord(value) ? (structuredClone(value) as Record<string, unknown>) : undefined;
 }
 
 /**
@@ -107,10 +112,8 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
     // An arc whose bounds are unusable cannot be rendered; it is dropped and
     // the export says so through the count it reports.
     if (isNaN(start.getTime()) || isNaN(end.getTime())) continue;
-    const metadata = readMetadata(raw.metadata);
-    if (readOptionalString(raw.parent_arc_id) && metadata) {
-      metadata.parent_arc_id = raw.parent_arc_id;
-    }
+    const parent = readOptionalString(raw.parent_arc_id);
+    const metadata = parent ? { ...readMetadata(raw.metadata), parent_arc_id: parent } : readMetadata(raw.metadata);
     arcs.push(
       new Arc({
         id,

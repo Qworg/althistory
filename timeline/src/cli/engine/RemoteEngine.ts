@@ -55,6 +55,18 @@ import type { SimulationResult } from '@/services/SimulationService';
 export /** How long the export download may take: a large graph is a large file. */
 const DOWNLOAD_TIMEOUT_MS = 120000;
 
+/** Request options that leave a response body as the text the daemon sent. */
+const AS_TEXT = { responseType: 'text' as const, transformResponse: [(data: unknown) => data] };
+
+/** JSON text read as a value, or the text itself when it is not JSON. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
 const GRAPH_ID_HEADER = 'X-Graph-Id';
 
 /** Tells the app what kind of client is writing, so a watcher can say who changed what. */
@@ -200,7 +212,8 @@ export class RemoteEngine implements IEngine {
         throw new ConnectionErrorCLI(`Cannot connect to Althistory daemon at ${this.baseUrl} (${error.message})`);
       }
       const status = error.response?.status;
-      const body = error.response?.data;
+      // A request made with AS_TEXT has its error body as text too.
+      const body = typeof error.response?.data === 'string' ? parseJson(error.response.data) : error.response?.data;
       const message =
         (isRecord(body) && isRecord(body.error) ? readString(body.error.message) : '') ||
         (isRecord(body) ? readString(body.message) : '') ||
@@ -1519,8 +1532,12 @@ export class RemoteEngine implements IEngine {
     outputPath?: string
   ): Promise<ExportResultDto> {
     try {
-      const res = await this.client.get('/api/export', {
+      // As text: the document is written out exactly as the daemon sent it,
+      // since its checksum covers that text and a parse-and-restringify could
+      // not promise to keep it.
+      const res = await this.client.get<string>('/api/export', {
         headers: this.graphHeaders(graphId),
+        ...AS_TEXT,
       });
 
       // A graph above the daemon's entity threshold is exported as a job
@@ -1529,7 +1546,7 @@ export class RemoteEngine implements IEngine {
       // answer as a document would write a well-formed, empty graph and
       // report success.
       const document =
-        res.status === 202 ? await this.awaitExportJob(res.data, graphId) : res.data;
+        res.status === 202 ? await this.awaitExportJob(parseJson(res.data), graphId) : res.data;
 
       // The document as the daemon wrote it for `json`, else rendered from it,
       // exactly as the direct engine renders its own (`renderExport`).
@@ -1546,7 +1563,7 @@ export class RemoteEngine implements IEngine {
    * too large to render synchronously. The job's status is polled until it
    * finishes, and the finished export is downloaded.
    */
-  private async awaitExportJob(answer: unknown, graphId: string): Promise<unknown> {
+  private async awaitExportJob(answer: unknown, graphId: string): Promise<string> {
     const jobId = isRecord(answer) && isRecord(answer.data)
       ? answer.data.jobId ?? answer.data.id
       : undefined;
@@ -1578,9 +1595,10 @@ export class RemoteEngine implements IEngine {
       if (jobStatus === 'completed') {
         // The download is the whole document, which is the reason the job
         // ran: the default request timeout would cut a large export off.
-        const download = await this.client.get(`/api/export/jobs/${jobId}/download`, {
+        const download = await this.client.get<string>(`/api/export/jobs/${jobId}/download`, {
           headers: this.graphHeaders(graphId),
           timeout: DOWNLOAD_TIMEOUT_MS,
+          ...AS_TEXT,
         });
         return download.data;
       }

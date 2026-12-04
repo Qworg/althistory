@@ -9,6 +9,7 @@ import { inferenceRoutes } from './inference';
 import { errorHandler } from '@/api/middleware';
 import { Event } from '@/models';
 import type { SimulationResult } from '@/services/SimulationService';
+import { SimulationRecordError } from '@/utils/errors';
 
 /** The middleware augmentation adds `isAuthenticated`; the test sets it by hand. */
 type AuthRequest = Request & { isAuthenticated?: boolean };
@@ -143,6 +144,51 @@ describe('Inference simulation route', () => {
     );
     const [request0] = simulationService.simulate.mock.calls[0] as [Record<string, unknown>];
     expect(request0.stepDurationMs).toBeUndefined();
+  });
+
+  it('refuses a timeAdvanceMonths that is not a number, rather than running the default year', async () => {
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .send({ steps: 2, timeAdvanceMonths: '6' })
+      .expect(400);
+    expect(response.body.error.message).toContain('timeAdvanceMonths');
+    expect(simulationService.simulate).not.toHaveBeenCalled();
+  });
+
+  it('answers a step that could not be versioned with what was kept and undone, not a bare 500', async () => {
+    simulationService.simulate.mockRejectedValue(
+      new SimulationRecordError(
+        'Simulation step 2: the milestone sim-2 could not be recorded as a version (disk full); it was undone, and the run stopped there',
+        2,
+        { events: ['sim-1'], relationships: ['rel-1'] },
+        { events: ['sim-2'], relationships: [] },
+        { events: [], relationships: [] }
+      )
+    );
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .send({ steps: 3 })
+      .expect(500);
+    expect(response.body.error.message).toContain('the milestone sim-2 could not be recorded as a version');
+    expect(response.body.error.details).toEqual({
+      code: 'SIMULATION_NOT_RECORDED',
+      step: 2,
+      kept: { events: ['sim-1'], relationships: ['rel-1'] },
+      undone: { events: ['sim-2'], relationships: [] },
+      notVersioned: { events: [], relationships: [] },
+    });
+
+    // And on the stream, in its error frame.
+    const streamed = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .set('Accept', 'text/event-stream')
+      .send({ steps: 3 })
+      .expect(200);
+    expect(streamed.text).toContain('event: simulation_error');
+    expect(streamed.text).toContain('"code":"SIMULATION_NOT_RECORDED"');
   });
 
   it('routes a dry run through preview instead of simulate', async () => {

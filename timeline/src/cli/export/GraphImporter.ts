@@ -232,6 +232,19 @@ export class GraphImporter {
       targetScope !== undefined && (await (kind === 'event' ? targetScope.eventRepository : targetScope.arcRepository).findById(id)) !== null;
     const validation = await service.validateFormat(asRead, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
     const fragment = parsed.version === undefined;
+    // What the server's check warns of, as the daemon reports it in remote
+    // mode -- except what this importer says in words of its own (a calendar
+    // the graph does not keep, links without evidence), and the checksum,
+    // which was checked above on the document as written (`asRead` leaves it
+    // out). A fragment is not an export, so it is not expected to carry one.
+    for (const warning of validation.warnings) {
+      if (warning.code === 'CALENDAR_MISMATCH' || warning.code === 'MISSING_EVIDENCE' || warning.code === 'MISSING_CHECKSUM') continue;
+      warnings.push(warning.message);
+    }
+    if (!carriesChecksum && !fragment) {
+      const missing = validation.warnings.find((warning) => warning.code === 'MISSING_CHECKSUM');
+      if (missing) warnings.push(missing.message);
+    }
     // Under `skip`, an event the graph already holds keeps its own time: a
     // link to it is checked against that, not the document's.
     const skippedEvents = new Set<string>();

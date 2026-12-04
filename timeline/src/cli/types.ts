@@ -327,7 +327,7 @@ export interface GenerateExpandOptions {
 export interface GenerateSimulateOptions {
   graphId: string;
   steps?: number;
-  /** Months of the graph's own calendar each hop advances (a world's, when it has one); default 12. */
+  /** Months of the graph's own calendar each hop advances (a world's, when it has one); default: one year of that calendar. */
   timeAdvanceMonths?: number;
   dryRun?: boolean;
   /** Point of divergence; defaults to the latest event in the graph. */

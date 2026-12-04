@@ -1,7 +1,7 @@
 import { type CalendarStep, type WorldCalendarSet, addCalendarStep, addInstantMs, compareInstants, msApart } from '@althistory/calendar';
 import { Event, InferredPressure, PressureType } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
-import { NotFoundError, ValidationError } from '@/utils/errors';
+import { NotFoundError, SimulationRecordError, ValidationError, type SimulationEntityIds } from '@/utils/errors';
 import { InferenceService } from './InferenceService';
 import { ValidationService } from './ValidationService';
 import type { StoredCausalRelationship } from './CausalService';
@@ -27,13 +27,7 @@ export type SimulationDomain =
 /** A hop when the request names no span: one year of the graph's own calendar. */
 export const DEFAULT_SIMULATION_STEP: CalendarStep = { unit: 'year', count: 1 };
 
-/** A milestone was written but its version could not be recorded; the run stopped. */
-export class SimulationRecordError extends Error {
-  constructor(message: string, readonly cause?: Error) {
-    super(message);
-    this.name = 'SimulationRecordError';
-  }
-}
+export { SimulationRecordError };
 
 /** Hard bounds, so a request cannot ask the engine to run away. */
 export const MIN_SIMULATION_STEPS = 1;
@@ -148,6 +142,8 @@ export interface SimulationRepositories {
   eventRepository: {
     findAll(): Promise<Event[]>;
     findById(id: string): Promise<Event | null>;
+    /** Undoes a milestone whose version could not be recorded. */
+    delete(id: string): Promise<boolean>;
     create(data: {
       description: string;
       actor: string;
@@ -162,6 +158,8 @@ export interface SimulationRepositories {
       effect: Event,
       relationship: CausalRelationship
     ): Promise<StoredCausalRelationship>;
+    /** Undoes a link whose version could not be recorded. */
+    deleteCausalLinkById(link: StoredCausalRelationship): Promise<void>;
   };
   temporalService: {
     preventTemporalParadox(cause: Event, effect: Event): boolean;
@@ -177,8 +175,8 @@ export interface SimulationServiceDependencies {
    * the version history. The container binds it to the versioning bridge, which
    * commits a version and announces the change on the live feed, so a person
    * with the graph open sees a simulation's milestones as they land. A failure
-   * here stops the run with an error naming what was written but not versioned
-   * (the write itself stays: the live store holds it).
+   * here undoes that write and stops the run with a {@link SimulationRecordError}
+   * saying what was kept and what was undone.
    */
   recorder?: SimulationWriteRecorder;
   /** The graph's world calendars, if any, to step a hop of months or years in. */
@@ -187,12 +185,16 @@ export interface SimulationServiceDependencies {
 
 /** What a persisted simulation step is reported through. */
 export interface SimulationWriteRecorder {
-  recordEvent(graphId: string, event: Event, operation: 'create'): Promise<void>;
+  /** `undoneOnFailure`: the engine undoes a write it cannot version, so nothing is announced for it. */
+  recordEvent(graphId: string, event: Event, operation: 'create', options?: { undoneOnFailure?: boolean }): Promise<void>;
   recordRelationship(
     graphId: string,
     relationship: StoredCausalRelationship,
-    operation: 'create'
+    operation: 'create',
+    options?: { undoneOnFailure?: boolean }
   ): Promise<void>;
+  /** Tells the live feed of a write that could be neither versioned nor undone. */
+  announceNotVersioned?(graphId: string, operation: 'create', type: 'event' | 'relationship', id: string): void;
 }
 
 /**
@@ -260,15 +262,6 @@ export class SimulationService {
       this.resolveOptions(request);
     // A hop of months or years is taken in the graph's own calendar.
     const calendar = calendarStep ? ((await this.graphCalendar?.(graphId)) ?? null) : null;
-    const advance = (from: Date): Date => {
-      if (!calendarStep) return addInstantMs(from, stepDurationMs!);
-      const next = addCalendarStep(from, calendar, calendarStep);
-      if (isNaN(next.getTime())) {
-        throw new ValidationError('A simulation step would pass the end of the timeline', 'step', calendarStep);
-      }
-      return next;
-    };
-    let firstStepMs: number | undefined;
 
     const scoped = await this.graphScopedRepositories(graphId);
     const repositories: SimulationRepositories = {
@@ -278,7 +271,25 @@ export class SimulationService {
     };
 
     const anchor = await this.resolveAnchor(request.anchorEventId, repositories);
+    // Every hop's moment, before anything is written: a run whose last hop
+    // would pass the end of the timeline is refused whole, not after its first
+    // milestones. Hop n is n steps from the anchor (not one step from hop n-1),
+    // so a day cut to a short month is not carried on: Jan 31, Feb 29, Mar 31.
+    const hopTimes = Array.from({ length: steps }, (_, index) => {
+      const at = calendarStep
+        ? addCalendarStep(anchor.timestamp, calendar, { unit: calendarStep.unit, count: calendarStep.count * (index + 1) })
+        : addInstantMs(anchor.timestamp, stepDurationMs! * (index + 1));
+      if (isNaN(at.getTime())) {
+        throw new ValidationError(
+          `A simulation of ${steps} steps would pass the end of the timeline at step ${index + 1}`,
+          calendarStep ? 'step' : 'stepDurationMs',
+          calendarStep ?? stepDurationMs
+        );
+      }
+      return at;
+    });
     const history = await repositories.eventRepository.findAll();
+    const kept: SimulationEntityIds = { events: [], relationships: [] };
 
     const generatedEvents: Event[] = [];
     const relationships: StoredCausalRelationship[] = [];
@@ -300,7 +311,7 @@ export class SimulationService {
       const event = this.buildCandidateEvent({
         domain: stepDomain,
         pressure,
-        timestamp: advance(cursorTime),
+        timestamp: hopTimes[index]!,
         window,
         anchor,
         aggressiveness,
@@ -328,7 +339,6 @@ export class SimulationService {
       repositories.temporalService.preventTemporalParadox(precursor, event);
 
       const step: SimulationStep = { index, event, pressure };
-      firstStepMs ??= msApart(cursorTime, event.timestamp);
 
       if (!dryRun) {
         const persisted = await repositories.eventRepository.create({
@@ -338,7 +348,10 @@ export class SimulationService {
           timestamp: event.timestamp,
           metadata: event.metadata,
         });
-        await this.record(index, `event ${persisted.id}`, () => this.recorder?.recordEvent(graphId, persisted, 'create'));
+        await this.record(graphId, index, kept, 'event', persisted.id, persisted.id,
+          () => this.recorder?.recordEvent(graphId, persisted, 'create', { undoneOnFailure: true }),
+          async () => void (await repositories.eventRepository.delete(persisted.id)));
+        kept.events.push(persisted.id);
 
         const relationship = this.buildRelationship(
           stepDomain,
@@ -350,7 +363,10 @@ export class SimulationService {
           persisted,
           relationship
         );
-        await this.record(index, `link ${link.id}`, () => this.recorder?.recordRelationship(graphId, link, 'create'));
+        await this.record(graphId, index, kept, 'relationship', link.id, persisted.id,
+          () => this.recorder?.recordRelationship(graphId, link, 'create', { undoneOnFailure: true }),
+          () => repositories.causalService.deleteCausalLinkById(link));
+        kept.relationships.push(link.id);
 
         step.event = persisted;
         step.causalLink = link;
@@ -376,7 +392,7 @@ export class SimulationService {
       anchorEventId: anchor.id,
       domain: domain ?? this.dominantDomain(observedPressures),
       steps,
-      stepDurationMs: stepDurationMs ?? firstStepMs ?? 0,
+      stepDurationMs: stepDurationMs ?? msApart(anchor.timestamp, hopTimes[0]!),
       ...(calendarStep ? { step: calendarStep } : {}),
       aggressiveness,
       dryRun,
@@ -389,16 +405,43 @@ export class SimulationService {
   /**
    * Version a persisted write. A failure stops the run: swallowed, it left a
    * milestone in the graph that no version holds (a rollback, branch or merge
-   * then lost it) while the run reported success. The write itself stands --
-   * the live store holds it -- and the error says which one it is.
+   * then lost it) while the run reported success. The write is undone, as the
+   * write routes undo one they cannot version, so the live graph and its
+   * versions agree; what the run wrote before it stays, versioned. A link that
+   * fails leaves its milestone, versioned, without the link to its precursor.
    */
-  private async record(index: number, what: string, report: () => Promise<void> | undefined): Promise<void> {
+  private async record(
+    graphId: string,
+    index: number,
+    kept: SimulationEntityIds,
+    type: 'event' | 'relationship',
+    id: string,
+    milestoneId: string,
+    report: () => Promise<void> | undefined,
+    undo: () => Promise<void>
+  ): Promise<void> {
     try {
       await report();
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const undone: SimulationEntityIds = { events: [], relationships: [] };
+      const notVersioned: SimulationEntityIds = { events: [], relationships: [] };
+      const ids = type === 'event' ? 'events' : 'relationships';
+      try {
+        await undo();
+        undone[ids].push(id);
+      } catch {
+        notVersioned[ids].push(id);
+        this.recorder?.announceNotVersioned?.(graphId, 'create', type, id);
+      }
+      const what = type === 'event' ? `milestone ${id}` : `link ${id} to milestone ${milestoneId}`;
+      const fate = undone[ids].length > 0 ? 'it was undone' : 'it could not be undone, so the live graph holds it unversioned';
       throw new SimulationRecordError(
-        `Simulation step ${index + 1}: the ${what} was written but could not be recorded as a version (${reason}); the run stopped there`,
+        `Simulation step ${index + 1}: the ${what} could not be recorded as a version (${reason}); ${fate}, and the run stopped there`,
+        index + 1,
+        { events: [...kept.events], relationships: [...kept.relationships] },
+        undone,
+        notVersioned,
         error instanceof Error ? error : undefined
       );
     }

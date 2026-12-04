@@ -2947,10 +2947,17 @@ export class ImportService {
     if (mode === 'replace') {
       try {
         const graphData = await this.loadExistingGraph(graphId);
-        const incomingEventIds = new Set(eventsToImport.map((e) => e.id));
-        const incomingArcIds = new Set(arcsToImport.map((a) => a.id));
-        const incomingRelIds = new Set(relationshipsToImport.map((r) => r.id));
-        const incomingPressureIds = new Set(pressuresToImport.map((p) => p.id));
+        // Kept: what this import writes, and what the document names at all.
+        // A duplicate the resolution skips (or renames) keeps the graph's own
+        // entity -- that is what skipping means -- so it is not deleted with
+        // the rest; replacing a graph with its own export under `skip` once
+        // emptied it. The preview (`previewImport`) counts the same way.
+        const kept = (written: Array<{ id: string }>, named: Array<{ id: string }> | undefined): Set<string> =>
+          new Set([...written.map((entity) => entity.id), ...(named ?? []).map((entity) => entity.id)]);
+        const incomingEventIds = kept(eventsToImport, exportData.events);
+        const incomingArcIds = kept(arcsToImport, exportData.arcs);
+        const incomingRelIds = kept(relationshipsToImport, exportData.causalRelationships);
+        const incomingPressureIds = kept(pressuresToImport, exportData.inferredPressures);
 
         // Find entities to delete (exist in graph but not in import)
         entitiesToDelete.events = graphData.events

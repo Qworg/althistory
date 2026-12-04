@@ -26,9 +26,13 @@ export const SIMULATION_DOMAINS: readonly SimulationDomain[] = [
 export interface SimulationRequestOptions {
   /** Number of forward hops (1-10). */
   steps?: number
-  /** Wall-clock span of each hop, in milliseconds. */
+  /** A fixed span of each hop, in milliseconds. */
   stepDurationMs?: number
-  /** Convenience alternative to `stepDurationMs`, in 30.4-day months. */
+  /**
+   * Each hop as a whole number of the graph's own months, stepped in its
+   * calendar (a world's, when it has one). With neither, a hop is one year of
+   * that calendar.
+   */
   timeAdvanceMonths?: number
   /** Point of divergence; defaults to the latest event in the graph. */
   anchorEventId?: string
@@ -74,7 +78,10 @@ export interface SimulationResult {
   anchorEventId?: string
   domain: SimulationDomain
   steps: number
+  /** The first hop's span in milliseconds (a calendar step's hops can differ). */
   stepDurationMs: number
+  /** The calendar step each hop took, when the hops were stepped in the graph's calendar. */
+  step?: { unit: 'year' | 'month'; count: number }
   aggressiveness: number
   dryRun: boolean
   events: SimulatedEventPayload[]

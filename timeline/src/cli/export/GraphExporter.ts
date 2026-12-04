@@ -45,14 +45,15 @@ function markdownDate(
  * else a rendering of it. Both engines render from the document, so a
  * Markdown, DOT or GraphML export is the same whichever engine made it.
  */
-export function renderExport(document: unknown, format: ExportFormat): string {
+export function renderExport(document: string, format: ExportFormat): string {
   // Read for every format: something that is not an export document must not
-  // be written to a file as if it were one.
-  const parsed = parseExportDocument(typeof document === 'string' ? JSON.parse(document) : document);
+  // be written to a file as if it were one. It is read from a parse of its
+  // own, so nothing done here can reach the text.
+  const parsed = parseExportDocument(JSON.parse(document));
   if (format === 'json') {
-    // Compact: a large export is already held whole, and indenting it doubles
-    // that again for no benefit to a machine-read file.
-    return typeof document === 'string' ? document : JSON.stringify(document);
+    // The document exactly as it was made (by the daemon, or by the server's
+    // ExportService in process), so its checksum still verifies.
+    return document;
   }
   const exporter = new GraphExporter();
   // Every format with the document's calendars, so a world's dates are its own.
