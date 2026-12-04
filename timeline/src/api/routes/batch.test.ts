@@ -174,15 +174,43 @@ describe('Batch Routes', () => {
       expect(response.body.error.message).toBe('API key is required');
     });
 
-    it('should require graphId', async () => {
+    it('takes the graph from X-Graph-Id, without a body graphId, and stamps that graph (#86)', async () => {
+      await request(app)
+        .post('/api/batch/events')
+        .set('X-API-Key', 'valid-write-key')
+        .set('X-Graph-Id', 'test-graph')
+        .send({ events: [{ description: 'Event 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }] })
+        .expect(201);
+
+      expect(scopedGraphIds).toContain('test-graph');
+      expect(mockEventRepository.create.mock.calls[0]![0].metadata.graphId).toBe('test-graph');
+    });
+
+    it('refuses a body graphId that is not the graph the request is scoped to, and writes nothing (#86)', async () => {
       const response = await request(app)
         .post('/api/batch/events')
         .set('X-API-Key', 'valid-write-key')
         .set('X-Graph-Id', 'test-graph')
-        .send({ events: [{ description: 'Test' }] })
+        .send({ graphId: 'other', events: [{ description: 'Event 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }] })
         .expect(400);
 
-      expect(response.body.error.message).toBe('graphId is required');
+      expect(response.body.error.code).toBe('VALIDATION_ERROR');
+      expect(response.body.error.message).toMatch(/does not match the graph the request is scoped to/);
+      expect(mockEventRepository.create).not.toHaveBeenCalled();
+
+      for (const [path, body] of [
+        ['/api/batch/arcs', { graphId: 'other', arcs: [{}] }],
+        ['/api/batch/relationships', { graphId: 'other', relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' }] }],
+        ['/api/batch/transaction', { graphId: 'other', operations: [] }],
+      ] as const) {
+        const refused = await request(app)
+          .post(path)
+          .set('X-API-Key', 'valid-write-key')
+          .set('X-Graph-Id', 'test-graph')
+          .send(body)
+          .expect(400);
+        expect(refused.body.error.message).toMatch(/does not match/);
+      }
     });
 
     it('should require non-empty events array', async () => {
@@ -190,7 +218,7 @@ describe('Batch Routes', () => {
         .post('/api/batch/events')
         .set('X-API-Key', 'valid-write-key')
         .set('X-Graph-Id', 'test-graph')
-        .send({ graphId: 'test', events: [] })
+        .send({ graphId: 'test-graph', events: [] })
         .expect(400);
 
       expect(response.body.error.message).toBe('events array cannot be empty');

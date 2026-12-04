@@ -221,7 +221,10 @@ X-Graph-Id: 7f3c...
 
 For those routes the header is the only thing that scopes a request. A graph
 id in a body or a query string is not read as the scope; when a body carries
-one it must match the header or the request is rejected. With no header the
+one it must match the header or the request is rejected. The batch routes
+(`POST /api/batch/*`) take `graphId` in the body as an optional check of that
+kind: leave it out, or give the same graph, or get a `400` with nothing
+written; every entity they create records the scoped graph. With no header the
 request uses the *active* graph; if there is no active graph the request fails
 rather than silently operating on the wrong one.
 

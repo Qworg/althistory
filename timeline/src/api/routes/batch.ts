@@ -289,21 +289,22 @@ type ValidationMode = 'strict' | 'lenient' | 'skip';
 type ErrorHandlingMode = 'abort' | 'skip' | 'collect';
 
 interface BatchEventRequest {
-  graphId: string;
+  /** Optional; when given it must be the graph `X-Graph-Id` scopes the request to. */
+  graphId?: string;
   events: Array<Omit<IEvent, 'id' | 'created_at' | 'updated_at'>>;
   validation?: ValidationMode;
   onError?: ErrorHandlingMode;
 }
 
 interface BatchArcRequest {
-  graphId: string;
+  graphId?: string;
   arcs: Array<Omit<IArc, 'id' | 'created_at' | 'updated_at'>>;
   validation?: ValidationMode;
   onError?: ErrorHandlingMode;
 }
 
 interface BatchRelationshipRequest {
-  graphId: string;
+  graphId?: string;
   relationships: Array<{
     cause_event_id: string;
     effect_event_id: string;
@@ -332,7 +333,7 @@ interface BatchOperation {
 }
 
 interface BatchTransactionRequest {
-  graphId: string;
+  graphId?: string;
   operations: BatchOperation[];
   atomic?: boolean;
 }
@@ -417,14 +418,15 @@ batchRoutes.post(
     const request = req.body as BatchEventRequest;
 
     // Validate request
-    const validationError = validateBatchRequest(request, 'events', batchSizeLimitOf(req));
+    const validationError = validateBatchRequest(request, 'events', batchSizeLimitOf(req), requireGraphId(req));
     if (validationError) {
       return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
     }
 
     const validation = request.validation || 'strict';
     const onError = request.onError || 'abort';
-    const { graphId, events } = request;
+    const { events } = request;
+    const graphId = requireGraphId(req);
 
     const result: BatchResult = {
       success: true,
@@ -519,14 +521,15 @@ batchRoutes.post(
     const request = req.body as BatchArcRequest;
 
     // Validate request
-    const validationError = validateBatchRequest(request, 'arcs', batchSizeLimitOf(req));
+    const validationError = validateBatchRequest(request, 'arcs', batchSizeLimitOf(req), requireGraphId(req));
     if (validationError) {
       return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
     }
 
     const validation = request.validation || 'strict';
     const onError = request.onError || 'abort';
-    const { graphId, arcs } = request;
+    const { arcs } = request;
+    const graphId = requireGraphId(req);
 
     const result: BatchResult = {
       success: true,
@@ -656,7 +659,7 @@ batchRoutes.post(
     const request = req.body as BatchRelationshipRequest;
 
     // Validate request
-    const validationError = validateBatchRequest(request, 'relationships', batchSizeLimitOf(req));
+    const validationError = validateBatchRequest(request, 'relationships', batchSizeLimitOf(req), requireGraphId(req));
     if (validationError) {
       return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
     }
@@ -858,8 +861,9 @@ batchRoutes.post(
     }
 
     // Validate request
-    if (!request.graphId) {
-      return res.status(400).json(createBatchError('VALIDATION_ERROR', 'graphId is required'));
+    const graphMismatch = bodyGraphMismatch(request.graphId, requireGraphId(req));
+    if (graphMismatch) {
+      return res.status(400).json(createBatchError('VALIDATION_ERROR', graphMismatch));
     }
 
     if (!request.operations || !Array.isArray(request.operations)) {
@@ -1174,13 +1178,27 @@ batchRoutes.post(
 
 // Validation helpers
 
+/**
+ * A batch is scoped by `X-Graph-Id` (or the active graph), like every other
+ * route; a `graphId` in the body is optional, and when it is given it must name
+ * that same graph (#86). It used to be required, never compared, and stamped on
+ * every entity, so a body naming another graph wrote into the header's graph
+ * with the other graph's id in its metadata.
+ */
+function bodyGraphMismatch(bodyGraphId: unknown, resolvedGraphId: string): string | null {
+  if (bodyGraphId === undefined || bodyGraphId === null || bodyGraphId === resolvedGraphId) return null;
+  return `graphId in the body (${JSON.stringify(bodyGraphId)}) does not match the graph the request is scoped to ("${resolvedGraphId}"); send X-Graph-Id, and leave graphId out or make it the same`;
+}
+
 function validateBatchRequest(
   request: BatchEventRequest | BatchArcRequest | BatchRelationshipRequest,
   type: 'events' | 'arcs' | 'relationships',
-  maxItems: number
+  maxItems: number,
+  resolvedGraphId: string
 ): string | null {
-  if (!request.graphId) {
-    return 'graphId is required';
+  const graphMismatch = bodyGraphMismatch(request.graphId, resolvedGraphId);
+  if (graphMismatch) {
+    return graphMismatch;
   }
 
   const items = (request as unknown as Record<string, unknown[]>)[type];

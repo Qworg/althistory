@@ -1107,30 +1107,36 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['token', 'expiresIn', 'graphId', 'permissions', 'mode'],
   },
+  BatchGraphId: {
+    type: 'string',
+    description:
+      'Optional. The batch is scoped by `X-Graph-Id` (or the active graph); a `graphId` given here must name that same graph, ' +
+      'or the batch is refused with a 400 and nothing is written.',
+  },
   BatchEventsRequest: {
     type: 'object',
     properties: {
-      graphId: { type: 'string' },
+      graphId: { $ref: '#/components/schemas/BatchGraphId' },
       events: { type: 'array', items: { type: 'object' } },
       validation: { type: 'string', enum: ['strict', 'lenient', 'skip'] },
-      onError: { type: 'string', enum: ['abort', 'continue'] },
+      onError: { type: 'string', enum: ['abort', 'skip', 'collect'] },
     },
-    required: ['graphId', 'events'],
+    required: ['events'],
   },
   BatchArcsRequest: {
     type: 'object',
     properties: {
-      graphId: { type: 'string' },
+      graphId: { $ref: '#/components/schemas/BatchGraphId' },
       arcs: { type: 'array', items: { type: 'object' } },
       validation: { type: 'string', enum: ['strict', 'lenient', 'skip'] },
-      onError: { type: 'string', enum: ['abort', 'continue'] },
+      onError: { type: 'string', enum: ['abort', 'skip', 'collect'] },
     },
-    required: ['graphId', 'arcs'],
+    required: ['arcs'],
   },
   BatchRelationshipsRequest: {
     type: 'object',
     properties: {
-      graphId: { type: 'string' },
+      graphId: { $ref: '#/components/schemas/BatchGraphId' },
       relationships: {
         type: 'array',
         items: {
@@ -1153,14 +1159,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         },
       },
       validation: { type: 'string', enum: ['strict', 'lenient', 'skip'] },
-      onError: { type: 'string', enum: ['abort', 'continue'] },
+      onError: { type: 'string', enum: ['abort', 'skip', 'collect'] },
     },
-    required: ['graphId', 'relationships'],
+    required: ['relationships'],
   },
   BatchTransactionRequest: {
     type: 'object',
     properties: {
-      graphId: { type: 'string' },
+      graphId: { $ref: '#/components/schemas/BatchGraphId' },
       operations: {
         type: 'array',
         description:
@@ -1169,7 +1175,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       },
       atomic: { type: 'boolean' },
     },
-    required: ['graphId', 'operations'],
+    required: ['operations'],
   },
   BatchTransactionResult: {
     type: 'object',
