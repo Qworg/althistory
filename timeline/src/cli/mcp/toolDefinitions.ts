@@ -421,13 +421,12 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         steps: {
           type: 'number',
-          description: 'Number of forward hops to simulate (1-10)',
+          description: 'Number of forward hops to simulate: a whole number from 1 to 10 (anything else is refused)',
           default: 3,
         },
         timeAdvanceMonths: {
           type: 'number',
-          description: 'Months of history advanced per hop',
-          default: 12,
+          description: "Whole months advanced per hop, in the graph's own calendar (a world's months when it has world calendars). Default: one year of that calendar",
         },
         anchorEventId: {
           type: 'string',

@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { storedCalendarSet } from '@althistory/calendar';
 import type { StoredCausalRelationship } from './services/CausalService';
 import { liveDiffersFromHead } from './services/GraphWriteVersioningService';
 import { GraphRepairFailedError } from './utils/errors';
@@ -248,6 +249,8 @@ export class Container implements ServiceContainer {
         graphScopedRepositories: (graphId: string) => this.graphScopedRepositories(graphId),
         // Versions each milestone and announces it on the live feed.
         recorder: this.graphWriteVersioningService,
+        // A hop of months or years is stepped in the graph's own calendar.
+        graphCalendar: async (graphId: string) => storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar),
       });
     }
     return this._simulationService;
