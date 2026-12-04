@@ -49,6 +49,9 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
 }) => {
   const suggestionEdgeIds = useRef<Set<string>>(new Set())
   const animationRef = useRef<number | null>(null)
+  // The suggestion edge under the pointer, so its readout can be taken down
+  // when the edge goes or moves under it.
+  const hoveredEdgeIdRef = useRef<string | null>(null)
 
   // The edges are redrawn when what they show changes, not whenever the
   // parent renders: the suggestions arrive as a new array on every render
@@ -186,11 +189,13 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
           'z-index': 100
         })
         const middle = edge.renderedMidpoint()
+        hoveredEdgeIdRef.current = edgeId
         onSuggestionHoverRef.current?.(suggestion, { x: middle.x, y: middle.y })
       })
 
       edge.on('mouseout', () => {
         edge.style(getSuggestionEdgeStyle(suggestion.confidence))
+        hoveredEdgeIdRef.current = null
         onSuggestionHoverRef.current?.(null)
       })
     })
@@ -204,6 +209,12 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
   // Remove suggestion edges from the graph
   const removeSuggestionEdges = useCallback(() => {
     if (!cytoscapeInstance) return
+
+    // The edge under the pointer is going: so is what it showed.
+    if (hoveredEdgeIdRef.current !== null) {
+      hoveredEdgeIdRef.current = null
+      onSuggestionHoverRef.current?.(null)
+    }
 
     // Remove all suggestion edges
     suggestionEdgeIds.current.forEach(edgeId => {
@@ -313,6 +324,28 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
       cy.off('add', 'node', onNodeAdded)
     }
   }, [cytoscapeInstance, addSuggestionEdges])
+
+  // The readout sits where the edge was: a pan or a zoom moves the edge from
+  // under it, and an edge removed with its node (a filter, a refetch) leaves it
+  // pointing at nothing. Either takes it down.
+  useEffect(() => {
+    const cy = cytoscapeInstance
+    if (!cy || typeof cy.on !== 'function') return
+    const clear = () => {
+      if (hoveredEdgeIdRef.current === null) return
+      hoveredEdgeIdRef.current = null
+      onSuggestionHoverRef.current?.(null)
+    }
+    const onEdgeRemoved = (event: { target: { id: () => string } }) => {
+      if (event.target.id() === hoveredEdgeIdRef.current) clear()
+    }
+    cy.on('viewport', clear)
+    cy.on('remove', 'edge', onEdgeRemoved)
+    return () => {
+      cy.off('viewport', clear)
+      cy.off('remove', 'edge', onEdgeRemoved)
+    }
+  }, [cytoscapeInstance])
 
   // Cleanup on unmount
   useEffect(() => {

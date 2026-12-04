@@ -892,6 +892,21 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
+
+        /**
+         * Forget what was said about a pair of events, either way round: a
+         * rejected pair can be suggested again (undo).
+         */
+        removeSuggestionFeedback: async (causeEventId: string, effectEventId: string, options?: GraphScope): Promise<void> => {
+            try {
+                await this.client.delete('/causal/suggestions/feedback', {
+                    params: { causeEventId, effectEventId },
+                    ...scopedTo(options)
+                })
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
     }
 
     // Inference operations

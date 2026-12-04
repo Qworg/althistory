@@ -2,7 +2,8 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { CausalSuggestion, CausalRelationship, CausalRelationshipData, Event } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { reportApiError } from '@/services/rateLimitNotice'
-import { apiClient } from '@/services/api'
+import { APIError, apiClient } from '@/services/api'
+import { useActiveGraphId } from '@/hooks/useGraphs'
 import { isTemporalInversion } from '@/utils/causalOrder'
 import { compareInstants, toInstant } from '@althistory/calendar'
 
@@ -77,10 +78,23 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastFocusEventId, setLastFocusEventId] = useState<string | null>(null)
+  // The suggestion rejected last, while it can still be taken back.
+  const [recentlyRejected, setRecentlyRejected] = useState<SuggestionWithState | null>(null)
 
   const feedbackCache = useRef<Map<string, SuggestionFeedback>>(new Map())
   const addError = useGlobalStore(state => state.addError)
   const { events, causalRelationships } = graph
+
+  // Everything held here is about one graph: the tab's open one. A request is
+  // sent for the graph it was made in, and what comes back after the tab has
+  // opened another graph is dropped (a branch has the same event ids, so a
+  // stale answer would look like the new graph's).
+  const graphId = useActiveGraphId()
+  const graphIdRef = useRef(graphId)
+  graphIdRef.current = graphId
+  // Bumped when the graph changes: an action started before then no longer
+  // touches what is shown.
+  const generationRef = useRef(0)
 
   const eventsById = useMemo(() => {
     const index = new Map<string, Event>()
@@ -166,35 +180,67 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
     return filtered.slice(0, filters.maxSuggestions)
   }, [suggestions, filters, eventsById])
 
-  // Ref to track if suggestions have been loaded (avoids dependency on suggestions.length)
+  // The graph and event the suggestions shown were loaded for.
+  const loadedForRef = useRef<string | null>(null)
   const hasLoadedRef = useRef(false)
   // The request in flight: a newer one (another event) supersedes it.
   const requestRef = useRef<AbortController | null>(null)
-  // The suggestions being accepted, or accepted: each is sent to the server once.
-  const settlingRef = useRef<Set<string>>(new Set())
+  // The suggestions being accepted, and those accepted: each is sent to the
+  // server once. Kept across loads (a reload while an accept is in flight
+  // shows it still in flight, rather than offering it to be made again);
+  // replaced only when the graph changes.
+  const pendingRef = useRef<Set<string>>(new Set())
+  const acceptedRef = useRef<Set<string>>(new Set())
+  // Each rejection being saved, resolving to whether it was: an undo waits for it.
+  const rejectionsRef = useRef<Map<string, Promise<boolean>>>(new Map())
 
   useEffect(() => () => requestRef.current?.abort(), [])
 
+  // Another graph opened: nothing held is about it.
+  const shownGraphRef = useRef(graphId)
+  useEffect(() => {
+    if (shownGraphRef.current === graphId) return
+    shownGraphRef.current = graphId
+    generationRef.current++
+    requestRef.current?.abort()
+    requestRef.current = null
+    pendingRef.current = new Set()
+    acceptedRef.current = new Set()
+    rejectionsRef.current = new Map()
+    feedbackCache.current = new Map()
+    loadedForRef.current = null
+    hasLoadedRef.current = false
+    setSuggestions([])
+    setLastFocusEventId(null)
+    setRecentlyRejected(null)
+    setError(null)
+    setIsLoading(false)
+  }, [graphId])
+
   /** The suggestions for an event, from the server, with the state this keeps for them. */
   const fetchSuggestions = useCallback(async (eventId: string, signal: AbortSignal): Promise<SuggestionWithState[]> => {
-    const raw = await apiClient.causal.getSuggestions(eventId, signal, undefined, {
+    const raw = await apiClient.causal.getSuggestions(eventId, signal, { graphId: graphIdRef.current }, {
       minConfidence: filtersRef.current.minConfidence,
       limit: SUGGESTION_REQUEST_LIMIT,
     })
-    return raw.map(suggestion => ({
-      ...suggestion,
-      isVisible: true,
-      isProcessing: false,
-      userFeedback: feedbackCache.current.get(suggestion.id),
-      isAccepted: false,
-      isRejected: false
-    }))
+    return raw.map(suggestion => {
+      const accepted = acceptedRef.current.has(suggestion.id)
+      return {
+        ...suggestion,
+        isVisible: !accepted || filtersRef.current.includeProcessed,
+        isProcessing: pendingRef.current.has(suggestion.id),
+        userFeedback: feedbackCache.current.get(suggestion.id),
+        isAccepted: accepted,
+        isRejected: false
+      }
+    })
   }, [])
 
   // Load suggestions for a specific event
   const loadSuggestions = useCallback(async (eventId: string, force = false) => {
-    // Don't reload if same event and not forced (use ref to avoid dependency cycle)
-    if (!force && lastFocusEventId === eventId && hasLoadedRef.current) {
+    const key = `${graphIdRef.current ?? ''}\u0000${eventId}`
+    // Not again for the same event of the same graph, unless forced.
+    if (!force && loadedForRef.current === key && hasLoadedRef.current) {
       return
     }
 
@@ -205,12 +251,13 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
     setIsLoading(true)
     setError(null)
     setLastFocusEventId(eventId)
+    if (loadedForRef.current !== key) setRecentlyRejected(null)
 
     try {
       const loaded = await fetchSuggestions(eventId, request.signal)
       if (request.signal.aborted) return
-      settlingRef.current = new Set()
       setSuggestions(loaded)
+      loadedForRef.current = key
       hasLoadedRef.current = true
     } catch (err) {
       if (request.signal.aborted) return
@@ -224,14 +271,18 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
         setIsLoading(false)
       }
     }
-  }, [lastFocusEventId, addError, fetchSuggestions])
+  }, [addError, fetchSuggestions])
 
   // Accept a suggestion and create causal relationship
   const acceptSuggestion = useCallback(async (suggestion: CausalSuggestion) => {
     // One request per suggestion: a second click while it is saving, or after
     // it was made, does nothing.
-    if (settlingRef.current.has(suggestion.id)) return undefined
-    settlingRef.current.add(suggestion.id)
+    const pending = pendingRef.current
+    const accepted = acceptedRef.current
+    if (pending.has(suggestion.id) || accepted.has(suggestion.id)) return undefined
+    pending.add(suggestion.id)
+    const generation = generationRef.current
+    const stillShown = () => generation === generationRef.current
     setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, isProcessing: true } : s
     ))
@@ -273,33 +324,41 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
         relationshipData
       )
 
+      pending.delete(suggestion.id)
+      accepted.add(suggestion.id)
       // Mark suggestion as accepted
-      setSuggestions(prev => prev.map(s =>
-        s.id === suggestion.id
-          ? { ...s, isProcessing: false, isAccepted: true, isVisible: filtersRef.current.includeProcessed }
-          : s
-      ))
+      if (stillShown()) {
+        setSuggestions(prev => prev.map(s =>
+          s.id === suggestion.id
+            ? { ...s, isProcessing: false, isAccepted: true, isVisible: filtersRef.current.includeProcessed }
+            : s
+        ))
+      }
 
       return newRelationship
 
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to accept suggestion'
-      setError(errorMessage)
+      pending.delete(suggestion.id)
+      if (stillShown()) {
+        const errorMessage = err instanceof Error ? err.message : 'Failed to accept suggestion'
+        setError(errorMessage)
+        // Remove processing state: it can be tried again.
+        setSuggestions(prev => prev.map(s =>
+          s.id === suggestion.id ? { ...s, isProcessing: false } : s
+        ))
+      }
       reportApiError(null, err, 'validation', addError)
-
-      // Remove processing state
-      settlingRef.current.delete(suggestion.id)
-      setSuggestions(prev => prev.map(s =>
-        s.id === suggestion.id ? { ...s, isProcessing: false } : s
-      ))
 
       throw err
     }
   }, [addError])
 
-  /** Send what the person said to the server; a failure is reported, not thrown. */
-  const sendFeedback = useCallback((suggestion: CausalSuggestion, feedback: { rejected?: boolean } & Partial<SuggestionFeedback>) => {
-    apiClient.causal
+  /**
+   * Send what the person said to the server, to the graph it was said in.
+   * Resolves to whether it was saved; a failure is reported, not thrown.
+   */
+  const sendFeedback = useCallback((suggestion: CausalSuggestion, feedback: { rejected?: boolean } & Partial<SuggestionFeedback>): Promise<boolean> => {
+    return apiClient.causal
       .sendSuggestionFeedback({
         causeEventId: suggestion.cause_event_id,
         effectEventId: suggestion.effect_event_id,
@@ -307,8 +366,8 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
         ...(feedback.rating ? { rating: feedback.rating } : {}),
         ...(feedback.comment?.trim() ? { comment: feedback.comment.trim() } : {}),
         ...(feedback.improvementSuggestion?.trim() ? { improvementSuggestion: feedback.improvementSuggestion.trim() } : {}),
-      })
-      .catch(err => {
+      }, { graphId: graphIdRef.current })
+      .then(() => true, err => {
         reportApiError(
           feedback.rejected
             ? 'The rejection could not be saved, so this link may be suggested again'
@@ -317,12 +376,16 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
           'network',
           addError
         )
+        return false
       })
   }, [addError])
 
   // Reject a suggestion: it leaves the view, and the server is told, so it is
-  // not suggested again for this graph (Req 12.4).
+  // not suggested again for this graph (Req 12.4). Not one being accepted, or
+  // accepted: the link is being made, and rejecting it then would hide a link
+  // the graph has.
   const rejectSuggestion = useCallback((suggestion: CausalSuggestion, reason?: string) => {
+    if (pendingRef.current.has(suggestion.id) || acceptedRef.current.has(suggestion.id)) return
     setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id
         ? {
@@ -336,8 +399,43 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
           }
         : s
     ))
-    sendFeedback(suggestion, { rejected: true, ...(reason ? { comment: reason } : {}) })
+    setRecentlyRejected({ ...suggestion, isVisible: false, isProcessing: false, isRejected: true })
+    rejectionsRef.current.set(
+      suggestion.id,
+      sendFeedback(suggestion, { rejected: true, ...(reason ? { comment: reason } : {}) })
+    )
   }, [sendFeedback])
+
+  /**
+   * Take a rejection back: the suggestion is shown again, and the server
+   * forgets the pair's feedback, so it can be suggested again. Resolves to
+   * whether it was undone.
+   */
+  const undoRejection = useCallback(async (suggestion: CausalSuggestion): Promise<boolean> => {
+    const generation = generationRef.current
+    const scope = graphIdRef.current
+    const saving = rejectionsRef.current.get(suggestion.id)
+    rejectionsRef.current.delete(suggestion.id)
+    setRecentlyRejected(current => (current?.id === suggestion.id ? null : current))
+    // A rejection that was never saved has nothing to forget.
+    if (await (saving ?? Promise.resolve(true))) {
+      try {
+        await apiClient.causal.removeSuggestionFeedback(suggestion.cause_event_id, suggestion.effect_event_id, { graphId: scope })
+      } catch (err) {
+        // Already forgotten is what was asked for.
+        if (!(err instanceof APIError && err.status === 404)) {
+          reportApiError('The rejection could not be undone', err, 'network', addError)
+          return false
+        }
+      }
+    }
+    if (generation === generationRef.current) {
+      setSuggestions(prev => prev.map(s =>
+        s.id === suggestion.id ? { ...s, isRejected: false, isVisible: true } : s
+      ))
+    }
+    return true
+  }, [addError])
 
   // Hide a suggestion temporarily
   const hideSuggestion = useCallback((suggestion: CausalSuggestion) => {
@@ -372,18 +470,20 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
     setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, userFeedback: feedback } : s
     ))
-    sendFeedback(suggestion, feedback)
+    void sendFeedback(suggestion, feedback)
   }, [sendFeedback])
 
-  // Clear all suggestions
+  // Clear all suggestions. An accept in flight stays in flight (it is not
+  // offered again when the suggestions come back).
   const clearSuggestions = useCallback(() => {
-    settlingRef.current = new Set()
     requestRef.current?.abort()
     requestRef.current = null
     setIsLoading(false)
     setSuggestions([])
     setLastFocusEventId(null)
+    setRecentlyRejected(null)
     setError(null)
+    loadedForRef.current = null
     hasLoadedRef.current = false
   }, [])
 
@@ -418,7 +518,8 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
       s.confidence <= maxConfidence &&
       s.isVisible &&
       !s.isAccepted &&
-      !s.isRejected
+      !s.isRejected &&
+      !s.isProcessing
     )
 
     toReject.forEach(suggestion => {
@@ -453,10 +554,11 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
 
     if (relationshipsChanged && lastFocusEventId && hasLoadedRef.current) {
       const refresh = new AbortController()
+      const generation = generationRef.current
       const timeoutId = setTimeout(() => {
         fetchSuggestions(lastFocusEventId, refresh.signal)
           .then(loaded => {
-            if (refresh.signal.aborted) return
+            if (refresh.signal.aborted || generation !== generationRef.current) return
             // What was rejected or accepted meanwhile stays so.
             setSuggestions(prev => {
               const settled = new Map(prev.filter(s => s.isRejected || s.isAccepted).map(s => [s.id, s]))
@@ -483,11 +585,13 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
     isLoading,
     error,
     stats: calculateStats(),
+    recentlyRejected,
 
     // Actions
     loadSuggestions,
     acceptSuggestion,
     rejectSuggestion,
+    undoRejection,
     hideSuggestion,
     showSuggestion,
     showAllSuggestions,

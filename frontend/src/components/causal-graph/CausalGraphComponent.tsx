@@ -319,6 +319,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     loadSuggestions,
     acceptSuggestion,
     rejectSuggestion,
+    undoRejection,
+    recentlyRejected,
     hideSuggestion,
     showAllSuggestions,
     addFeedback
@@ -336,9 +338,17 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   const handleSuggestionHover = useCallback((suggestion: CausalSuggestion | null, position?: { x: number; y: number }) => {
     setHoveredSuggestion(suggestion && position ? { suggestion, position } : null)
   }, [])
+  // Gone with its edge: the tool closed, or the suggestion was accepted,
+  // rejected or hidden (the overlay clears it on a pan, a zoom or a removed edge).
   useEffect(() => {
-    if (activeTool !== 'suggestions') setHoveredSuggestion(null)
-  }, [activeTool])
+    if (activeTool !== 'suggestions') {
+      setHoveredSuggestion(null)
+      return
+    }
+    setHoveredSuggestion(current =>
+      current && !drawnSuggestions.some(s => s.id === current.suggestion.id) ? null : current
+    )
+  }, [activeTool, drawnSuggestions])
   const handleSuggestionAccept = useCallback(async (suggestion: CausalSuggestion) => {
     const link = await acceptSuggestion(suggestion)
     if (link) onSuggestionAccept?.(suggestion)
@@ -1235,7 +1245,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       void toolRunnersRef.current.loadSuggestions(toolTargetEventId)
     }
     // The chain depth is read by startExploration: a new depth explores again.
-  }, [activeTool, toolTargetEventId, chainDepth])
+    // Another graph (a branch has the same event ids) runs it again for that graph.
+  }, [activeTool, toolTargetEventId, chainDepth, activeGraphId])
 
   // Handle keyboard shortcuts
   const handleKeyDown = useCallback((event: KeyboardEvent) => {
@@ -1782,10 +1793,12 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         {/* Suggestion Manager panel (Suggest Links) */}
         {enableSuggestions && showSuggestionManager && activeTool === 'suggestions' && toolTargetEventId && !suggestionsLoading && (
           <div className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto">
-            {suggestions.length > 0 ? (
+            {suggestions.length > 0 || recentlyRejected ? (
               <CausalSuggestionManager
                 suggestions={suggestions}
                 events={events}
+                recentlyRejected={recentlyRejected}
+                onUndoReject={undoRejection}
                 onSuggestionAccept={handleSuggestionAccept}
                 onSuggestionReject={handleSuggestionReject}
                 onSuggestionFeedback={addFeedback}
@@ -1899,12 +1912,15 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           </div>
         )}
 
-        {/* A suggested link's reasoning, on hover (Req 12.2) */}
+        {/* A suggested link's reasoning, on hover (Req 12.2). For the pointer
+            only: a canvas edge cannot be focused, and the panel lists the same
+            confidence, weight, type and reasoning as text. */}
         {hoveredSuggestion && activeTool === 'suggestions' && (
           <div
             className="absolute z-50 bg-card border border-line rounded-lg shadow-lg p-3 text-sm text-ink max-w-xs pointer-events-none"
             style={hoverReadoutPlacement(hoveredSuggestion.position, canvasSize())}
-            role="tooltip"
+            aria-hidden="true"
+            data-testid="suggestion-hover"
           >
             <div className="font-semibold text-ink mb-2">Suggested link</div>
             <div className="space-y-1">

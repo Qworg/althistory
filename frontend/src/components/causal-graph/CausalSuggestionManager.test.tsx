@@ -183,4 +183,55 @@ describe('CausalSuggestionManager', () => {
     render(<CausalSuggestionManager suggestions={[suggestion({ isVisible: false })]} events={events} />)
     expect(screen.getByText('No suggestions available')).toBeInTheDocument()
   })
+
+  it('says the kind of link in words', () => {
+    render(
+      <CausalSuggestionManager
+        suggestions={[suggestion(), suggestion({ id: '2->3', cause_event_id: '2', effect_event_id: '3', relationship_type: 'contributory' })]}
+        events={events}
+      />
+    )
+    expect(screen.getByText('Type: Direct')).toBeInTheDocument()
+    expect(screen.getByText('Type: Contributory')).toBeInTheDocument()
+  })
+
+  it('offers to undo the last rejection, in a polite live region, even with no suggestion left', () => {
+    const onUndoReject = vi.fn()
+    const rejected = suggestion({ isRejected: true, isVisible: false })
+    const { rerender } = render(
+      <CausalSuggestionManager suggestions={[suggestion()]} events={events} onUndoReject={onUndoReject} />
+    )
+    // The region is there before anything is announced in it.
+    const status = screen.getByRole('status')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status).toBeEmptyDOMElement()
+
+    rerender(<CausalSuggestionManager suggestions={[]} events={events} recentlyRejected={rejected} onUndoReject={onUndoReject} />)
+    expect(within(screen.getByRole('status')).getByText('Rejected')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }))
+    expect(onUndoReject).toHaveBeenCalledWith(rejected)
+  })
+
+  it('does not leave a failed undo unhandled (the hook reports it)', async () => {
+    const onUndoReject = vi.fn().mockRejectedValue(new Error('offline'))
+    render(
+      <CausalSuggestionManager suggestions={[]} events={events} recentlyRejected={suggestion()} onUndoReject={onUndoReject} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await Promise.resolve()
+    expect(onUndoReject).toHaveBeenCalled()
+  })
+
+  it('uses the theme tokens, not raw colours that do not follow dark mode', () => {
+    const { container } = render(
+      <CausalSuggestionManager
+        suggestions={[suggestion({ userFeedback: { rating: 'helpful', comment: 'Good' } }), suggestion({ id: '2->3', cause_event_id: '2', effect_event_id: '3', isVisible: false })]}
+        events={events}
+        recentlyRejected={suggestion({ id: '1->3' })}
+        onUndoReject={vi.fn()}
+      />
+    )
+    const classes = Array.from(container.querySelectorAll('[class]')).map(el => el.getAttribute('class') ?? '').join(' ')
+    expect(classes).not.toMatch(/\b(?:bg|text|border|ring)-(?:blue|green|purple|red|yellow|gray|slate)-\d/)
+  })
 })

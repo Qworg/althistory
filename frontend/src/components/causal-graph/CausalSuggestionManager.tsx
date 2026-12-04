@@ -32,6 +32,16 @@ export interface CausalSuggestionManagerProps {
   onSuggestionFeedback?: (suggestion: CausalSuggestion, feedback: SuggestionFeedback) => void
   onSuggestionHide?: (suggestion: CausalSuggestion) => void
   onShowAllSuggestions?: () => void
+  /** The suggestion rejected last, offered to be taken back. */
+  recentlyRejected?: CausalSuggestion | null
+  /** Take the rejection back. May return a promise; a failure is the caller's to report. */
+  onUndoReject?: (suggestion: CausalSuggestion) => unknown
+}
+
+const TYPE_LABELS: Record<CausalSuggestion['relationship_type'], string> = {
+  direct: 'Direct',
+  indirect: 'Indirect',
+  contributory: 'Contributory'
 }
 
 export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = ({
@@ -42,7 +52,9 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
   onSuggestionReject,
   onSuggestionFeedback,
   onSuggestionHide,
-  onShowAllSuggestions
+  onShowAllSuggestions,
+  recentlyRejected = null,
+  onUndoReject
 }) => {
   const [selectedSuggestion, setSelectedSuggestion] = useState<SuggestionWithState | null>(null)
   const [showFeedbackModal, setShowFeedbackModal] = useState(false)
@@ -58,6 +70,10 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
     // The hook reports a failure itself; it is not left unhandled here.
     void Promise.resolve(onSuggestionAccept?.(suggestion)).catch(() => undefined)
   }, [onSuggestionAccept])
+
+  const undoReject = useCallback((suggestion: CausalSuggestion) => {
+    void Promise.resolve(onUndoReject?.(suggestion)).catch(() => undefined)
+  }, [onUndoReject])
 
   // Show feedback modal for a suggestion
   const showFeedbackForSuggestion = useCallback((suggestion: SuggestionWithState) => {
@@ -78,7 +94,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
   const visibleSuggestions = suggestions.filter(s => s.isVisible)
   const hiddenSuggestions = suggestions.filter(s => !s.isVisible)
 
-  if (suggestions.length === 0) {
+  if (suggestions.length === 0 && !recentlyRejected) {
     return null
   }
 
@@ -97,12 +113,30 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
             {hiddenSuggestions.length > 0 && (
               <button
                 onClick={onShowAllSuggestions}
-                className="text-purple-600 hover:text-purple-800 underline"
+                className="text-ink-secondary hover:text-ink underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded"
               >
                 Show {hiddenSuggestions.length} hidden
               </button>
             )}
           </div>
+        </div>
+
+        {/* What was just rejected, and the way back. Always mounted, so a
+            screen reader hears it arrive. */}
+        <div role="status" aria-live="polite">
+          {onUndoReject && recentlyRejected && (
+            <div className="flex items-center gap-2 px-4 py-2 border-b border-line bg-subtle text-sm text-ink-secondary">
+              <span>Rejected</span>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => undoReject(recentlyRejected)}
+                className="font-medium text-ink underline hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded"
+              >
+                Undo
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Suggestions List */}
@@ -126,13 +160,14 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                         Suggested Causal Link
                       </span>
                       <div className="flex items-center space-x-1">
-                        <div className="w-2 h-2 bg-purple-400 rounded-full"></div>
-                        <span className="text-xs text-purple-600">AI Generated</span>
+                        <div className="w-2 h-2 bg-selected rounded-full" aria-hidden="true"></div>
+                        <span className="text-xs text-ink-muted">AI Generated</span>
                       </div>
                     </div>
-                    <div className="flex items-center space-x-2 text-xs text-ink-muted">
+                    <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
                       <span>Confidence: {(suggestion.confidence * 100).toFixed(0)}%</span>
                       <span>Weight: {suggestion.suggested_weight.toFixed(2)}</span>
+                      <span>Type: {TYPE_LABELS[suggestion.relationship_type] ?? suggestion.relationship_type}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-1">
@@ -152,34 +187,36 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                 <div className="mb-3">
                   <div className="flex items-center space-x-3">
                     {/* Cause Event */}
-                    <div className="flex-1 p-2 bg-blue-50 rounded-lg border border-blue-200">
-                      <div className="text-sm font-medium text-blue-800">
+                    <div className="flex-1 min-w-0 p-2 bg-subtle rounded-lg border border-line border-l-4 border-l-baseline">
+                      <div className="text-xs text-ink-muted">Cause</div>
+                      <div className="text-sm font-medium text-ink">
                         {causeEvent.actor} → {causeEvent.target}
                       </div>
-                      <div className="text-xs text-baseline truncate">
+                      <div className="text-xs text-ink-secondary truncate">
                         {causeEvent.description}
                       </div>
-                      <div className="text-xs text-blue-500 mt-1">
+                      <div className="text-xs text-ink-muted font-mono-code mt-1">
                         {formatEventDate(causeEvent)}
                       </div>
                     </div>
 
                     {/* Arrow */}
-                    <div className="flex-shrink-0 text-purple-500">
+                    <div className="flex-shrink-0 text-ink-muted" aria-hidden="true">
                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                       </svg>
                     </div>
 
                     {/* Effect Event */}
-                    <div className="flex-1 p-2 bg-green-50 rounded-lg border border-green-200">
-                      <div className="text-sm font-medium text-green-800">
+                    <div className="flex-1 min-w-0 p-2 bg-subtle rounded-lg border border-line border-l-4 border-l-divergence">
+                      <div className="text-xs text-ink-muted">Effect</div>
+                      <div className="text-sm font-medium text-ink">
                         {effectEvent.actor} → {effectEvent.target}
                       </div>
-                      <div className="text-xs text-green-600 truncate">
+                      <div className="text-xs text-ink-secondary truncate">
                         {effectEvent.description}
                       </div>
-                      <div className="text-xs text-green-500 mt-1">
+                      <div className="text-xs text-ink-muted font-mono-code mt-1">
                         {formatEventDate(effectEvent)}
                       </div>
                     </div>
@@ -236,15 +273,15 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
 
                 {/* User Feedback Display */}
                 {suggestion.userFeedback && (
-                  <div className="mt-3 p-2 bg-blue-50 rounded-lg border border-blue-200">
+                  <div className="mt-3 p-2 bg-subtle rounded-lg border border-line">
                     <div className="flex items-center space-x-2 mb-1">
-                      <span className="text-xs font-medium text-blue-800">Your Feedback:</span>
+                      <span className="text-xs font-medium text-ink-secondary">Your Feedback:</span>
                       <span className={`text-xs px-2 py-1 rounded-full ${getFeedbackRatingStyle(suggestion.userFeedback.rating).bgColor} ${getFeedbackRatingStyle(suggestion.userFeedback.rating).textColor}`}>
                         {formatRatingForDisplay(suggestion.userFeedback.rating)}
                       </span>
                     </div>
                     {suggestion.userFeedback.comment && (
-                      <div className="text-xs text-baseline">
+                      <div className="text-xs text-ink-secondary">
                         "{suggestion.userFeedback.comment}"
                       </div>
                     )}
@@ -316,7 +353,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                         ...prev,
                         comment: e.target.value
                       }))}
-                      className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected"
                       rows={3}
                       placeholder="Tell us more about your experience with this suggestion..."
                     />
@@ -333,7 +370,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                         ...prev,
                         improvementSuggestion: e.target.value
                       }))}
-                      className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected"
                       rows={2}
                       placeholder="Suggest improvements for future AI suggestions..."
                     />

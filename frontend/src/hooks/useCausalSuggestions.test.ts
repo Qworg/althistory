@@ -1,16 +1,23 @@
 import { renderHook, act, waitFor } from '@testing-library/react'
-import { vi, describe, it, expect, beforeEach } from 'vitest'
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { useCausalSuggestions, type SuggestionGraph } from './useCausalSuggestions'
 import { apiClient } from '@/services/api'
+import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import { CausalRelationship, CausalSuggestion, Event } from '@/types'
 
 vi.mock('@/services/api', () => ({
+  APIError: class APIError extends Error {
+    constructor(message: string, public status: number) {
+      super(message)
+    }
+  },
   apiClient: {
     causal: {
       getSuggestions: vi.fn(),
       createLink: vi.fn(),
-      sendSuggestionFeedback: vi.fn()
+      sendSuggestionFeedback: vi.fn(),
+      removeSuggestionFeedback: vi.fn()
     }
   }
 }))
@@ -18,6 +25,7 @@ vi.mock('@/services/api', () => ({
 const getSuggestions = vi.mocked(apiClient.causal.getSuggestions)
 const createLink = vi.mocked(apiClient.causal.createLink)
 const sendSuggestionFeedback = vi.mocked(apiClient.causal.sendSuggestionFeedback)
+const removeSuggestionFeedback = vi.mocked(apiClient.causal.removeSuggestionFeedback)
 
 const event = (id: string, day: number): Event => ({
   id,
@@ -66,12 +74,18 @@ describe('useCausalSuggestions', () => {
     getSuggestions.mockResolvedValue([suggestion('a', 'b'), suggestion('a', 'c', 0.6)])
     createLink.mockResolvedValue(link)
     sendSuggestionFeedback.mockResolvedValue(undefined)
+    removeSuggestionFeedback.mockResolvedValue(undefined)
+    setTabGraphId('graph-1')
+  })
+
+  afterEach(() => {
+    resetTabGraphForTests()
   })
 
   it('asks the server for the event, at the confidence it filters by', async () => {
     const { result } = setUp()
     await act(() => result.current.loadSuggestions('a'))
-    expect(getSuggestions).toHaveBeenCalledWith('a', expect.any(AbortSignal), undefined, { minConfidence: 0.3, limit: 50 })
+    expect(getSuggestions).toHaveBeenCalledWith('a', expect.any(AbortSignal), { graphId: 'graph-1' }, { minConfidence: 0.3, limit: 50 })
     expect(result.current.suggestions.map(s => s.id)).toEqual(['a->b', 'a->c'])
   })
 
@@ -116,7 +130,7 @@ describe('useCausalSuggestions', () => {
       effectEventId: 'b',
       rejected: true,
       comment: 'Unrelated'
-    })
+    }, { graphId: 'graph-1' })
   })
 
   it('sends feedback to the server', async () => {
@@ -128,7 +142,7 @@ describe('useCausalSuggestions', () => {
       effectEventId: 'c',
       rating: 'needs_improvement',
       comment: 'close'
-    })
+    }, { graphId: 'graph-1' })
     expect(result.current.suggestions[1]!.userFeedback?.rating).toBe('needs_improvement')
   })
 
@@ -167,5 +181,131 @@ describe('useCausalSuggestions', () => {
     })
 
     expect(result.current.suggestions.map(s => s.id)).toEqual(['b->c'])
+  })
+
+  it('leaves a failed accept in the list, says why, and lets it be tried again', async () => {
+    createLink.mockRejectedValueOnce(new Error('The server is down'))
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    const first = result.current.suggestions[0]!
+
+    await act(async () => {
+      await expect(result.current.acceptSuggestion(first)).rejects.toThrow('The server is down')
+    })
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->b', 'a->c'])
+    expect(result.current.suggestions[0]!.isProcessing).toBe(false)
+    expect(result.current.error).toBe('The server is down')
+    expect(useGlobalStore.getState().errors.length).toBeGreaterThan(0)
+
+    await act(async () => {
+      await result.current.acceptSuggestion(result.current.suggestions[0]!)
+    })
+    expect(createLink).toHaveBeenCalledTimes(2)
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
+  })
+
+  it('does not reject a suggestion while it is being accepted', async () => {
+    let finish: (value: CausalRelationship) => void = () => undefined
+    createLink.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    const first = result.current.suggestions[0]!
+
+    let accepting: Promise<unknown> = Promise.resolve()
+    act(() => { accepting = result.current.acceptSuggestion(first) })
+    act(() => result.current.rejectSuggestion(first))
+    expect(sendSuggestionFeedback).not.toHaveBeenCalled()
+    expect(result.current.recentlyRejected).toBeNull()
+
+    await act(async () => {
+      finish(link)
+      await accepting
+    })
+    // Nor once it was accepted.
+    act(() => result.current.rejectSuggestion(first))
+    expect(sendSuggestionFeedback).not.toHaveBeenCalled()
+    expect(result.current.allSuggestions.find(s => s.id === first.id)).toMatchObject({ isAccepted: true, isRejected: false })
+  })
+
+  it('keeps an accept in flight across a reload, so it is not made twice', async () => {
+    let finish: (value: CausalRelationship) => void = () => undefined
+    createLink.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    const first = result.current.suggestions[0]!
+
+    let accepting: Promise<unknown> = Promise.resolve()
+    act(() => { accepting = result.current.acceptSuggestion(first) })
+    // The suggestions come back while the link is being made.
+    await act(() => result.current.loadSuggestions('a', true))
+    expect(result.current.suggestions.find(s => s.id === first.id)?.isProcessing).toBe(true)
+    await act(async () => {
+      await result.current.acceptSuggestion(result.current.suggestions.find(s => s.id === first.id)!)
+    })
+    expect(createLink).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      finish(link)
+      await accepting
+    })
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
+  })
+
+  it('undoes a rejection: the server forgets it, after it was saved, and the suggestion is back', async () => {
+    let saved: () => void = () => undefined
+    sendSuggestionFeedback.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve }))
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    act(() => result.current.rejectSuggestion(result.current.suggestions[0]!))
+    expect(result.current.recentlyRejected?.id).toBe('a->b')
+
+    let undoing: Promise<boolean> = Promise.resolve(false)
+    act(() => { undoing = result.current.undoRejection(result.current.recentlyRejected!) })
+    // Not before the rejection it undoes has reached the server.
+    expect(removeSuggestionFeedback).not.toHaveBeenCalled()
+    await act(async () => {
+      saved()
+      expect(await undoing).toBe(true)
+    })
+    expect(removeSuggestionFeedback).toHaveBeenCalledWith('a', 'b', { graphId: 'graph-1' })
+    expect(result.current.recentlyRejected).toBeNull()
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->b', 'a->c'])
+  })
+
+  it('keeps a rejection it could not undo', async () => {
+    removeSuggestionFeedback.mockRejectedValueOnce(new Error('offline'))
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    act(() => result.current.rejectSuggestion(result.current.suggestions[0]!))
+    await act(async () => {
+      expect(await result.current.undoRejection(result.current.recentlyRejected!)).toBe(false)
+    })
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
+    expect(useGlobalStore.getState().errors.map(e => e.message)).toContainEqual(expect.stringMatching(/could not be undone/))
+  })
+
+  it('belongs to the open graph: another graph drops what was held, and loads the same event again', async () => {
+    const { result } = setUp()
+    await act(() => result.current.loadSuggestions('a'))
+    expect(getSuggestions).toHaveBeenLastCalledWith('a', expect.any(AbortSignal), { graphId: 'graph-1' }, expect.anything())
+
+    // A request for the first graph still out when the second opens.
+    let answerLate: (value: CausalSuggestion[]) => void = () => undefined
+    getSuggestions.mockImplementationOnce(() => new Promise(resolve => { answerLate = resolve }))
+    let late: Promise<void> = Promise.resolve()
+    act(() => { late = result.current.loadSuggestions('a', true) })
+
+    act(() => setTabGraphId('graph-2'))
+    expect(result.current.suggestions).toEqual([])
+
+    getSuggestions.mockResolvedValueOnce([suggestion('a', 'c')])
+    // The same event id (a branch has it too) is loaded again, for the new graph.
+    await act(() => result.current.loadSuggestions('a'))
+    expect(getSuggestions).toHaveBeenLastCalledWith('a', expect.any(AbortSignal), { graphId: 'graph-2' }, expect.anything())
+    await act(async () => {
+      answerLate([suggestion('a', 'b')])
+      await late
+    })
+    expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
   })
 })
