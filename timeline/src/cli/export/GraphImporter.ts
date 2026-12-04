@@ -620,13 +620,16 @@ export class GraphImporter {
         throw new CLIError(`The link ${causeId} -> ${effectId} could not be imported: its ${!causeExists ? 'cause' : 'effect'} event is not in the graph`);
       }
 
-      // The graph's link by the document's id is the same link (a conflict the
-      // strategy settles, as the API importer settles it), whatever it joins;
-      // else one between the same two events.
-      const sameId = typeof relData.id === 'string' && relData.id !== '' ? existingRels.find((r) => (r as StoredCausalRelationship).id === relData.id) : undefined;
-      const existingRel = sameId ?? existingRels.find(
-        (r) => r.cause_event_id === causeId && r.effect_event_id === effectId
-      );
+      // A link is known by its id, as the API importer knows it: the graph's
+      // link by the document's id is the same link (a conflict the strategy
+      // settles), whatever it joins, and a link under a new id is a new link,
+      // even between two events the graph already links (two links between
+      // one pair are two links). A fragment's link without an id has only its
+      // events to go by: one the graph already has between them is the same.
+      const hasId = typeof relData.id === 'string' && relData.id !== '';
+      const existingRel = hasId
+        ? existingRels.find((r) => (r as StoredCausalRelationship).id === relData.id)
+        : existingRels.find((r) => r.cause_event_id === causeId && r.effect_event_id === effectId);
 
       const { link: replacement, placeholder } = linkRequest(relData);
       // A link the service refuses (a cycle among events at one moment, say)
@@ -675,8 +678,8 @@ export class GraphImporter {
           imported.relationships++;
           if (placeholder) linksWithoutEvidence++;
         } else if (strategy === 'rename') {
-          if (existingRel.cause_event_id === causeId && existingRel.effect_event_id === effectId) {
-            // The same two events are already linked.
+          if (!hasId) {
+            // A fragment's link the same two events already have.
             skipped.relationships++;
             continue;
           }

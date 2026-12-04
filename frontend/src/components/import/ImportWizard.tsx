@@ -24,6 +24,7 @@ import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, Execute
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
 import { MAX_LISTED_IMPORT_ERRORS, refusalErrorsOf } from './importRefusal'
+import { resolutionDependentCheck } from './resolutionDependentCheck'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { ModalBase } from '@/components/modals/ModalBase'
 
@@ -150,7 +151,10 @@ export function ImportWizard({
       // them again.
       const seq = ++checkSeq.current
       try {
-        const validation = await validateMutation.mutateAsync({ data, targetGraphId: state.targetGraphId, mode: state.mode })
+        const validation = resolutionDependentCheck(
+          await validateMutation.mutateAsync({ data, targetGraphId: state.targetGraphId, mode: state.mode }),
+          state.mode
+        )
         if (seq !== checkSeq.current) return
         dispatch({ type: 'SET_VALIDATION', payload: validation })
         shownMode.current = state.mode
@@ -209,7 +213,12 @@ export function ImportWizard({
       try {
         // Its dates read with the calendars this mode reads them with: a new
         // graph's own, or the target's. If they no longer read, say so.
-        const validation = await validateMutation.mutateAsync({ data: state.data, targetGraphId: state.targetGraphId, mode })
+        // A cause after its effect at the graph's dates waits for the
+        // resolutions chosen on the Conflicts step (see resolutionDependentCheck).
+        const validation = resolutionDependentCheck(
+          await validateMutation.mutateAsync({ data: state.data, targetGraphId: state.targetGraphId, mode }),
+          mode
+        )
         if (seq !== checkSeq.current) return
         if (!validation.valid || then === 'validate') {
           dispatch({ type: 'SET_VALIDATION', payload: validation })

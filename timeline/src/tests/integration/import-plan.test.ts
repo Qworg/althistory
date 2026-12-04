@@ -85,6 +85,9 @@ const CASES: Case[] = [
   { name: 'I6 re-dating a cause past its effect, in deep time', seed: { events: { A: DEEP(300000), B: DEEP(299999) }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { A: DEEP(299998) } }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'accept' } },
   { name: 'I6b re-dating an effect a millisecond before its cause, in deep time', seed: { events: { A: DEEP(300000), B: DEEP(299999) }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { B: DEEP(300001, 1) } }), expect: { skip: 'accept', overwrite: 'refuse', rename: 'accept' } },
   // The document's link under the graph's link's id is that link: overwritten, it no longer joins A to B.
+  // A link under a new id between two events the graph already links is a second link, in both engines.
+  { name: 'L1 a new link between two events the graph already links', seed: { events: { A: 1900, B: 2000 }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: {}, links: [ln('l2', 'A', 'B')] }), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
+  { name: 'L2 a new link between two events the graph already links, with the events', seed: { events: { A: 1900, B: 2000 }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { A: 1900, B: 2000 }, links: [ln('l2', 'A', 'B')] }), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
   { name: 'I7 a link the document gives under the id of the graph’s link', seed: { events: { A: 1700, B: 1710, C: 1650 }, links: [ln('l1', 'A', 'B')] }, doc: () => ({ events: { A: 1800 }, links: [ln('l1', 'C', 'A')] }), expect: { skip: 'accept', overwrite: 'accept', rename: 'accept' } },
 ];
 

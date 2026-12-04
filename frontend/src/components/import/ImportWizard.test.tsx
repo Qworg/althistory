@@ -455,6 +455,71 @@ describe('ImportWizard', () => {
     })
   })
 
+  // J5: the graph holds E at 2000; the document has E at 1900 causing N at
+  // 1950. Kept (skip, the check's default), E comes after N; overwritten or
+  // renamed, it is in order. The resolution is chosen on the Conflicts step,
+  // after the check (fifth review).
+  describe('a cause after its effect only at the dates the graph keeps', () => {
+    const paradox = { path: '$.data.causalRelationships[0]', message: 'Causal paradox: cause event (E) occurs after effect event (N)', code: 'CAUSAL_PARADOX' as const }
+    const underSkip: ImportValidationResult = { ...validValidationResult, valid: false, errors: [paradox] }
+    const conflictOnE: ImportPreview = {
+      ...validPreviewResult,
+      conflicts: [
+        {
+          id: 'conflict-event-E',
+          type: 'duplicate-id',
+          severity: 'error',
+          entityType: 'event',
+          entityId: 'E',
+          incomingEntity: { id: 'E' },
+          suggestedResolution: 'skip',
+          message: 'Event with ID "E" already exists',
+        },
+      ],
+    }
+    const checkMerge = async () => {
+      vi.mocked(mockValidateMutation.mutateAsync).mockImplementation(async ({ mode }) => (mode === 'merge' ? underSkip : validValidationResult))
+      renderComponent({ targetGraphId: 'vael' })
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('radio', { name: 'Merged into this graph' }))
+      await waitFor(() => expect(mockValidateMutation.mutateAsync).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'merge' })))
+    }
+
+    it('is not blocked at Validate, and is imported with Overwrite All', async () => {
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue(conflictOnE)
+      await checkMerge()
+      // Shown, as a warning the chosen resolution may settle; not an error.
+      expect(await screen.findByText(/Causal paradox: cause event \(E\) occurs after effect event \(N\), at the dates the graph keeps/)).toBeInTheDocument()
+      const toPreview = screen.getByRole('button', { name: 'Continue to Preview' })
+      expect(toPreview).toBeEnabled()
+      await user.click(toPreview)
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      await user.click(await screen.findByRole('button', { name: 'Overwrite All' }))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      await waitFor(() =>
+        expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ mode: 'merge', conflictResolution: 'manual', manualResolutions: { 'conflict-event-E': 'overwrite' } })
+        )
+      )
+      expect(await screen.findByText('Import Complete')).toBeInTheDocument()
+    })
+
+    it('still blocks on every other problem', async () => {
+      const orphan = { path: '$.data.causalRelationships[0].cause_event_id', message: 'Relationship references non-existent cause event: Q', code: 'ORPHAN_REFERENCE' as const }
+      vi.mocked(mockValidateMutation.mutateAsync).mockImplementation(async ({ mode }) =>
+        mode === 'merge' ? { ...underSkip, errors: [paradox, orphan] } : validValidationResult
+      )
+      renderComponent({ targetGraphId: 'vael' })
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('radio', { name: 'Merged into this graph' }))
+      expect(await screen.findByText(/non-existent cause event: Q/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Continue to Preview' })).toBeDisabled()
+    })
+  })
+
   describe('running the import (#100)', () => {
     const toExecute = async () => {
       fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
