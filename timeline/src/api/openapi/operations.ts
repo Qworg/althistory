@@ -855,6 +855,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [
       { name: 'targetGraphId', type: 'string', description: "The graph it would go into: its dates are read with that graph's calendars (with mode merge or replace)." },
       { name: 'mode', type: 'string', description: 'merge, replace or create-new (the default: the document is read with its own calendars).' },
+      {
+        name: 'conflictResolution',
+        type: 'string',
+        description:
+          'With mode merge, checks as the import will: a link to an event only the graph holds is no orphan, and under skip a link with an end the graph keeps is judged at its stored date.',
+      },
     ],
     request: 'ExportDocument',
     requestRequired: true,

@@ -1,6 +1,26 @@
 import { compareInstants, msApart, toAxisTime, toInstant } from '@althistory/calendar';
 
 /**
+ * The Arc model's rule for a level: a non-negative integer. The importer and
+ * the ingestion review check it before an arc reaches the model, so what they
+ * pass the live store can hold.
+ */
+export function isArcLevel(level: unknown): level is number {
+  return typeof level === 'number' && Number.isInteger(level) && level >= 0;
+}
+
+/**
+ * The Arc model's rule for a span, given the sign of comparing its start with
+ * its end (`compareInstants(start, end)`, or start minus end): it must end
+ * after it starts. Null when it does; otherwise which way it fails.
+ */
+export function arcSpanProblem(order: number | bigint): 'starts after it ends' | 'does not last' | null {
+  if (order > 0) return 'starts after it ends';
+  if (order === 0 || order === BigInt(0)) return 'does not last';
+  return null;
+}
+
+/**
  * Arc represents a historical phase or period that can contain events and other arcs
  */
 export interface IArc {
@@ -106,7 +126,7 @@ export class Arc implements IArc {
     // Level validation
     if (data.level === undefined || data.level === null) {
       errors.push('Level is required');
-    } else if (typeof data.level !== 'number' || !Number.isInteger(data.level) || data.level < 0) {
+    } else if (!isArcLevel(data.level)) {
       errors.push('Level must be a non-negative integer');
     }
 

@@ -144,8 +144,13 @@ that overwrites its events (`POST /api/import` with `mode: "merge"` and
 in either engine) refuse a date that would put one of the event's causes after
 it, or one of its effects before it, with the message link creation gives, so
 a graph's own export keeps importing. The graph's own links count as well as
-the document's. An import is judged once, at the dates the document ends
-with, before anything is written, and a refused import writes nothing. A batch
+the document's. An import is judged once, at the dates it ends with, before
+anything is written, and a refused import writes nothing: an event of the
+document's has the document's date under `overwrite` and `rename` (a renamed
+event is a new copy, which the document's links join), and the graph's own date
+under `skip`; an event only the graph holds has its stored date. Both engines,
+and the dry check (`POST /api/import/validate` with `mode=merge` and the
+`conflictResolution` the import will use), judge it alike. A batch
 is judged step by step, atomic or not: each `update_event` is held to the
 graph as that step finds it, as `PUT` would be, and each `create_relationship`
 to its events' dates as they are then. A failed atomic batch does not undo its

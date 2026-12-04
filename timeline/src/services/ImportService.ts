@@ -43,8 +43,9 @@ import {
 } from './ExportService';
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
-import { type CausalPair, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
+import { type CausalPair, type CausalTime, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import type { VersionRef } from '../models/Graph';
+import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 
@@ -1107,14 +1108,14 @@ export class ImportService {
       if (a.start_time && a.end_time) {
         const start = toInstant(readImportedTime(a.start_time, world, 'start')?.iso ?? NaN);
         const end = toInstant(readImportedTime(a.end_time, world, 'end')?.iso ?? NaN);
-        const order = !isNaN(start.getTime()) && !isNaN(end.getTime()) ? compareInstants(start, end) : -1;
-        if (order > 0) {
+        const problem = !isNaN(start.getTime()) && !isNaN(end.getTime()) ? arcSpanProblem(compareInstants(start, end)) : null;
+        if (problem === 'starts after it ends') {
           errors.push({
             path: `${path}`,
             message: `Arc start_time (${a.start_time}) is after end_time (${a.end_time})`,
             code: 'TEMPORAL_VIOLATION',
           });
-        } else if (order === 0) {
+        } else if (problem === 'does not last') {
           // The Arc model refuses one that does not last, so the live store could not hold it.
           errors.push({
             path: `${path}`,
@@ -1133,7 +1134,7 @@ export class ImportService {
       }
 
       // Validate level
-      if (typeof a.level !== 'number' || !Number.isInteger(a.level) || a.level < 0) {
+      if (!isArcLevel(a.level)) {
         errors.push({
           path: `${path}.level`,
           message: 'Arc level must be a non-negative integer',
@@ -1729,37 +1730,78 @@ export class ImportService {
    */
   /**
    * `validateFormat` for a document going into an existing graph (`merge`),
-   * as the direct engine's importer reads it: a link may join an event the
-   * graph already holds, so that is no orphan reference; and under `skip`, a
-   * link with an end the graph holds is judged at that end's stored date
-   * (`detectConflicts`), not the document's, so the format check's judgment
-   * of it at the document's dates does not count.
+   * judged as the direct engine's importer judges it, so the dry checks
+   * (`POST /api/import/validate`, `validate-incremental`) and the import agree:
+   *
+   * - a link may join an event the graph already holds, so that is no orphan
+   *   reference;
+   * - a link with an end the import leaves at its stored date -- an event
+   *   only the graph holds, or one the graph keeps under `skip` -- is judged
+   *   at that date (and the document's date for the other end, unless it too
+   *   is kept), and refused when its cause ends up after its effect. Under
+   *   `overwrite` and `rename` an event of the document's has the document's
+   *   date (a renamed one is a new event, which the link joins).
+   *
+   * Without a resolution an event the graph holds is judged as `skip` keeps
+   * it, the import's default; under `manual` each conflict decides, so only
+   * the orphan rule applies.
    */
   async validateFormatInto(
     data: unknown,
     calendar: WorldCalendarSet | null | undefined,
-    target: Pick<ImportOptions, 'graphId' | 'mode' | 'conflictResolution'>
+    target: Pick<ImportOptions, 'graphId' | 'mode'> & Partial<Pick<ImportOptions, 'conflictResolution'>>
   ): Promise<ImportValidationResult> {
     const validation = await this.validateFormat(data, calendar);
-    if (target.mode !== 'merge' || !target.graphId || validation.errors.length === 0) return validation;
-    const links = (data as { data?: { causalRelationships?: unknown } } | null)?.data?.causalRelationships;
-    if (!Array.isArray(links)) return validation;
-    let held: Set<string>;
+    if (target.mode !== 'merge' || !target.graphId) return validation;
+    const document = (data as { data?: { causalRelationships?: unknown; events?: unknown }; metadata?: { calendar?: unknown } } | null)?.data;
+    const links = document?.causalRelationships;
+    if (!Array.isArray(links) || links.length === 0) return validation;
+    let stored: Map<string, unknown>;
     try {
-      held = new Set((await this.loadExistingGraph(target.graphId)).events.map((event) => event.id));
+      stored = new Map((await this.loadExistingGraph(target.graphId)).events.map((event) => [event.id, event.timestamp]));
     } catch {
       return validation;
     }
+    const resolution = target.conflictResolution ?? 'skip';
+    const keeps = (id: string): boolean => stored.has(id) && resolution === 'skip';
     const endOf = (index: string, end: string): unknown => (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`];
     const errors = validation.errors.filter((error) => {
       const end = /^\$\.data\.causalRelationships\[(\d+)\]\.(cause|effect)_event_id$/.exec(error.path);
-      if (error.code === 'ORPHAN_REFERENCE' && end) return !held.has(String(endOf(end[1]!, end[2]!)));
+      if (error.code === 'ORPHAN_REFERENCE' && end) return !stored.has(String(endOf(end[1]!, end[2]!)));
+      // Judged below, at the date the graph keeps for it.
       const link = /^\$\.data\.causalRelationships\[(\d+)\]$/.exec(error.path);
-      if (error.code === 'CAUSAL_PARADOX' && link && target.conflictResolution === 'skip') {
-        return !held.has(String(endOf(link[1]!, 'cause'))) && !held.has(String(endOf(link[1]!, 'effect')));
-      }
+      if (error.code === 'CAUSAL_PARADOX' && link) return !keeps(String(endOf(link[1]!, 'cause'))) && !keeps(String(endOf(link[1]!, 'effect')));
       return true;
     });
+    if (resolution !== 'manual') {
+      const world = calendar !== undefined ? calendar ?? undefined : readableCalendar((data as { metadata?: { calendar?: unknown } }).metadata?.calendar);
+      const documentTimes = new Map<string, unknown>();
+      for (const event of Array.isArray(document?.events) ? document.events : []) {
+        const { id, timestamp } = (event ?? {}) as { id?: unknown; timestamp?: unknown };
+        if (typeof id === 'string') documentTimes.set(id, timestamp);
+      }
+      const fromDocument = (id: string): boolean => documentTimes.has(id) && !keeps(id);
+      const timeOf = (id: string): CausalTime | undefined => {
+        if (fromDocument(id)) return readImportedTime(documentTimes.get(id), world, 'start')?.time;
+        const value = stored.get(id);
+        return typeof value === 'string' || typeof value === 'number' ? toInstant(value) : undefined;
+      };
+      links.forEach((entry, index) => {
+        const linkData = (entry ?? {}) as Record<string, unknown>;
+        if (linkData.causeGraphId || linkData.effectGraphId) return;
+        const [causeId, effectId] = [String(linkData.cause_event_id ?? ''), String(linkData.effect_event_id ?? '')];
+        // Both ends at the document's dates: the format check judged it.
+        if (fromDocument(causeId) && fromDocument(effectId)) return;
+        const [causeTime, effectTime] = [timeOf(causeId), timeOf(effectId)];
+        if (causeTime !== undefined && effectTime !== undefined && isTemporalInversion(causeTime, effectTime)) {
+          errors.push({
+            path: `$.data.causalRelationships[${index}]`,
+            message: `Causal paradox: cause event (${causeId}) occurs after effect event (${effectId})`,
+            code: 'CAUSAL_PARADOX',
+          });
+        }
+      });
+    }
     return { ...validation, errors, valid: errors.length === 0 };
   }
 
@@ -2014,11 +2056,12 @@ export class ImportService {
       });
 
       // Check for causal paradoxes with existing data, at the dates the
-      // import ends with: an event the document overwrites takes its date,
-      // as the direct engine's importer judges it; otherwise the graph's
-      // event keeps its own.
+      // import ends with, as the direct engine's importer judges them: an
+      // event of the document's that is overwritten, or renamed (the link
+      // joins its new copy), has the document's date; an event the graph
+      // keeps (`skip`), or that only the graph holds, has its stored one.
       const allEvents = new Map<string, Date>();
-      if (conflictResolution === 'overwrite') {
+      if (conflictResolution === 'overwrite' || conflictResolution === 'rename') {
         (exportData.events || []).forEach((e) => allEvents.set(e.id, toInstant(e.timestamp)));
       }
       graphData.events.forEach((e) => {
@@ -2638,12 +2681,11 @@ export class ImportService {
       }
     } else if (errorConflicts.length > 0) {
       // A link out of order at the dates the import ends with is refused, not
-      // dropped: under `skip` an event the graph holds keeps its date, and a
-      // link of the document's to it is judged there, as the direct engine
-      // judges it. (`rename` makes new events, at the document's dates, which
-      // the format check judged.)
+      // dropped, whatever the resolution: an end the graph keeps (`skip`) or
+      // that only the graph holds is judged at its stored date, as the direct
+      // engine judges it (see `detectConflicts`).
       const paradoxes = errorConflicts.filter((c) => c.type === 'causal-paradox');
-      if (paradoxes.length > 0 && options.conflictResolution !== 'rename') {
+      if (paradoxes.length > 0) {
         return {
           ...emptyResult(),
           errors: paradoxes.map((c) => ({

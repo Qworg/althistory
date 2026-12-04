@@ -1174,6 +1174,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       graphId: { type: 'string' },
       additions: { type: 'object' },
+      conflictResolution: {
+        type: 'string',
+        enum: ['skip', 'overwrite', 'rename', 'manual'],
+        description: 'As the import will use it: under skip, a link to an event the graph keeps is judged at its stored date. (POST /api/import/validate-incremental only.)',
+      },
     },
     required: ['graphId', 'additions'],
   },

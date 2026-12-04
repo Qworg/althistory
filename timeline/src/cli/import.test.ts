@@ -219,8 +219,12 @@ describe('althistory import (direct)', () => {
         paradox.data.events[0]!.timestamp = '1950-01-01T00:00:00.000Z';
         const refused = await service.executeImport(paradox as never, { ...options, conflictResolution: 'overwrite' });
         expect(refused.errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
-        // The route's dry check agrees.
-        expect((await service.validateFormat(withoutOwnGraphIds(paradox, graphId))).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
+        // The route's dry check agrees, under either resolution.
+        const dry = (conflictResolution: 'skip' | 'overwrite') =>
+          service.validateFormatInto(withoutOwnGraphIds(paradox, graphId), undefined, { ...options, conflictResolution });
+        expect((await dry('overwrite')).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
+        expect((await dry('skip')).errors).toEqual([]);
+        expect((await service.executeImport(paradox as never, options)).errors).toEqual([]);
       } finally {
         await service.destroy();
       }

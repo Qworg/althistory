@@ -157,6 +157,41 @@ describe('Import API Routes', () => {
       expect(into.body.errors).toEqual([]);
     });
 
+    it('checks a merge as the import will, in both dry checks (fourth review)', async () => {
+      // The graph holds event-1 (2023-01-01) and event-2 (2023-01-02).
+      const created = await request(app).post('/api/import').send({ data: createValidExport(), mode: 'create-new' }).expect(201);
+      const graphId = created.body.graphId as string;
+      const event = (id: string, timestamp: string) => ({ id, description: id, actor: 'A', target: 'B', timestamp });
+      const link = (id: string, cause: string, effect: string) => ({
+        id, cause_event_id: cause, effect_event_id: effect, weight: 0.5, evidence: 'e', confidence: 0.5, relationship_type: 'direct' as const,
+      });
+      // A link from an event only the graph holds: no orphan, as the import takes it.
+      const toHeld = createValidExport({ data: { events: [event('event-3', '2023-02-01T00:00:00Z')], arcs: [], causalRelationships: [link('l-3', 'event-1', 'event-3')], inferredPressures: [] } });
+      // event-2 given at 2022 (the graph keeps 2023-01-02 under skip) and linked from event-1: in order where it ends.
+      const kept = createValidExport({
+        data: { events: [event('event-2', '2022-01-01T00:00:00Z')], arcs: [], causalRelationships: [link('l-2', 'event-1', 'event-2')], inferredPressures: [] },
+      });
+
+      for (const doc of [toHeld, kept]) {
+        const dry = await request(app).post('/api/import/validate').query({ targetGraphId: graphId, mode: 'merge', conflictResolution: 'skip' }).send(doc).expect(200);
+        expect(dry.body.errors).toEqual([]);
+        const incremental = await request(app)
+          .post('/api/import/validate-incremental')
+          .send({ graphId, conflictResolution: 'skip', additions: { events: doc.data.events, relationships: doc.data.causalRelationships } })
+          .expect(200);
+        expect(incremental.body.errors ?? []).toEqual([]);
+        // Only that the graph already holds event-2 (a conflict skip resolves), never a paradox.
+        expect(incremental.body.conflicts.map((conflict: { type: string }) => conflict.type)).toEqual(doc === kept ? ['duplicate-id'] : []);
+        // And the import agrees.
+        await request(app).post('/api/import').send({ data: doc, targetGraphId: graphId, mode: 'merge', conflictResolution: 'skip' }).expect(201);
+      }
+
+      // Overwriting, the document's date is the one it ends with: out of order, and both say so.
+      const dry = await request(app).post('/api/import/validate').query({ targetGraphId: graphId, mode: 'merge', conflictResolution: 'overwrite' }).send(kept).expect(200);
+      expect(dry.body.errors.map((error: { code: string }) => error.code)).toContain('CAUSAL_PARADOX');
+      await request(app).post('/api/import').send({ data: kept, targetGraphId: graphId, mode: 'merge', conflictResolution: 'overwrite' }).expect(400);
+    });
+
     it('refuses a graph a copy is still filling, at every door that names one (#47)', async () => {
       const repository = new GraphRepository({ dataDir: testDataDir });
       await repository.initialize();

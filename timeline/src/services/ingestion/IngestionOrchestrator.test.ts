@@ -281,6 +281,18 @@ describe('IngestionOrchestrator.approve', () => {
     expect(importExecutor.calls).toHaveLength(0);
   });
 
+  it('refuses, in review, an edit that leaves an arc no length, and keeps the job for another try (fourth review)', async () => {
+    const { orchestrator, importExecutor } = makeOrchestrator();
+    const preview = await orchestrator.ingest({ source: 'text', text: { text: 'x' } });
+    const [arc] = preview.extraction.arcs;
+
+    await expect(
+      orchestrator.approve(preview.jobId, { targetGraphId: 'g', edits: { [arc!.tempId]: { end_time: arc!.start_time } } })
+    ).rejects.toBeInstanceOf(IngestionValidationError);
+    expect(importExecutor.calls).toHaveLength(0);
+    expect(orchestrator.getJob(preview.jobId)?.status).toBe('review');
+  });
+
   it('allows an edit to fix a validation error', async () => {
     const invalid = makeExtraction({ events: [makeEvent({ actor: '' })], relationships: [], arcs: [] });
     const { orchestrator, importExecutor } = makeOrchestrator(invalid);
@@ -376,6 +388,17 @@ describe('validateExtraction', () => {
     const errors = validateExtraction(extraction).filter((issue) => issue.severity === 'error');
     expect(errors.some((issue) => issue.entityType === 'event' && issue.message.includes('timestamp'))).toBe(true);
     expect(errors.some((issue) => issue.entityType === 'arc' && issue.message.includes('valid timestamps'))).toBe(true);
+  });
+
+  it('flags an arc that does not last, or whose level is not a whole number, as the importer does (fourth review)', () => {
+    const extraction = makeExtraction({
+      events: [],
+      relationships: [],
+      arcs: [makeArc({ tempId: 'a-instant', start_time: '1066-01-01T00:00:00Z', end_time: '1066-01-01T00:00:00Z' }), makeArc({ tempId: 'a-half', level: 0.5 })],
+    });
+    const errors = validateExtraction(extraction).filter((issue) => issue.severity === 'error');
+    expect(errors.some((issue) => issue.entityTempId === 'a-instant' && /same instant/.test(issue.message))).toBe(true);
+    expect(errors.some((issue) => issue.entityTempId === 'a-half' && /non-negative integer/.test(issue.message))).toBe(true);
   });
 
   it('flags an arc whose start is after its end', () => {

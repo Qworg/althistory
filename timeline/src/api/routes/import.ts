@@ -656,6 +656,11 @@ async function checkConcurrentImport(req: Request, res: Response, next: NextFunc
  */
 export type ImportRouter = Router & { cleanup?: () => Promise<void> };
 
+/** A dry check's `conflictResolution`, when it names one the import takes. */
+function resolutionOf(value: unknown): ImportOptions['conflictResolution'] | undefined {
+  return value === 'skip' || value === 'overwrite' || value === 'rename' || value === 'manual' ? value : undefined;
+}
+
 export function createImportRouter(config: ImportRouterConfig): Router {
   const router = Router();
   const importService = new ImportService({ dataDir: config.dataDir, onHeadReplaced: config.onHeadReplaced });
@@ -713,7 +718,10 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * POST /api/import/validate
    * 
    * Validate import data format and structure without executing the import.
-   * `?targetGraphId=&mode=merge|replace` reads its dates with that graph's calendars.
+   * `?targetGraphId=&mode=merge|replace` reads its dates with that graph's calendars,
+   * and with `&conflictResolution=` checks a merge as the import will: a link to
+   * an event only the graph holds is no orphan, and under `skip` a link with an
+   * end the graph keeps is judged at that end's stored date, not here.
    * 
    * Request body: AlthistoryExport JSON
    * Response: ImportValidationResult
@@ -736,7 +744,11 @@ export function createImportRouter(config: ImportRouterConfig): Router {
       const calendar = targetGraphId && mode !== 'create-new'
         ? (await importService.readDates(data as AlthistoryExport, { graphId: targetGraphId, mode })).calendar ?? null
         : undefined;
-      const result = await importService.validateFormat(withoutOwnGraphIds(data, mode === 'create-new' ? undefined : targetGraphId), calendar);
+      const result = await importService.validateFormatInto(withoutOwnGraphIds(data, mode === 'create-new' ? undefined : targetGraphId), calendar, {
+        graphId: targetGraphId,
+        mode,
+        conflictResolution: resolutionOf(req.query.conflictResolution),
+      });
 
       res.json(result);
     } catch (error) {
@@ -1078,7 +1090,12 @@ export function createImportRouter(config: ImportRouterConfig): Router {
 
       // Validate format, its dates read with the calendars of the graph they go into
       const read = await importService.readDates(importData, { graphId, mode: 'merge' });
-      const validation = await importService.validateFormat(withoutOwnGraphIds(importData, graphId), read.calendar ?? null);
+      const conflictResolution = resolutionOf(req.body.conflictResolution);
+      const validation = await importService.validateFormatInto(withoutOwnGraphIds(importData, graphId), read.calendar ?? null, {
+        graphId,
+        mode: 'merge',
+        conflictResolution,
+      });
 
       if (!validation.valid) {
         res.json({
@@ -1091,7 +1108,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
       }
 
       // Detect conflicts with existing data
-      const conflicts = await importService.detectConflicts(read.data, graphId, 'merge');
+      const conflicts = await importService.detectConflicts(read.data, graphId, 'merge', conflictResolution);
 
       // Filter to only error-level conflicts
       const errorConflicts = conflicts.filter((c) => c.severity === 'error');
