@@ -545,6 +545,77 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['causeEventId', 'effectEventId'],
   },
+  CausalSuggestion: {
+    type: 'object',
+    description:
+      'A causal link the graph suggests. To accept it, create the link with `POST /api/causal/link`: ' +
+      '`causeEventId` = `cause_event_id`, `effectEventId` = `effect_event_id`, and `relationship` = ' +
+      '`{ type: suggested_relationship.relationship_type, strength: suggested_relationship.weight, ' +
+      'confidence: suggested_relationship.confidence, evidence: reasoning }` (the route requires evidence). ' +
+      'To decline it, `POST /api/causal/suggestions/feedback` with `rejected: true`.',
+    properties: {
+      cause_event_id: { type: 'string' },
+      effect_event_id: { type: 'string' },
+      suggested_relationship: {
+        type: 'object',
+        properties: {
+          weight: { type: 'number', minimum: 0, maximum: 1 },
+          confidence: { type: 'number', minimum: 0, maximum: 1 },
+          evidence: { type: 'string' },
+          relationship_type: { type: 'string', enum: ['direct', 'indirect', 'contributory'] },
+        },
+        required: ['weight', 'confidence', 'evidence', 'relationship_type'],
+      },
+      reasoning: { type: 'string', description: 'Why the link is suggested, in words.' },
+    },
+    required: ['cause_event_id', 'effect_event_id', 'suggested_relationship', 'reasoning'],
+  },
+  SuggestionFeedbackRequest: {
+    type: 'object',
+    description: 'Needs `rejected: true`, a `rating`, or both. Both events must be in the graph.',
+    properties: {
+      causeEventId: { type: 'string' },
+      effectEventId: { type: 'string' },
+      rejected: { type: 'boolean', description: 'Rejected: the pair is not suggested again in this graph.' },
+      rating: { type: 'string', enum: ['helpful', 'not_helpful', 'needs_improvement'] },
+      comment: { type: 'string', maxLength: 500 },
+      improvementSuggestion: { type: 'string', maxLength: 500 },
+    },
+    required: ['causeEventId', 'effectEventId'],
+  },
+  SuggestionFeedback: {
+    type: 'object',
+    description:
+      'What is kept for a suggested pair. Once rejected it stays rejected, whatever is said of it later, until ' +
+      'the rejection is taken back (`DELETE /api/causal/suggestions/feedback`, which keeps the rating and ' +
+      'comments) or the pair is forgotten (the same with `what=all`). A branch or full copy of the graph ' +
+      'carries it; a partial copy, an export and an import do not.',
+    properties: {
+      causeEventId: { type: 'string' },
+      effectEventId: { type: 'string' },
+      rejected: { type: 'boolean' },
+      rating: { type: 'string', enum: ['helpful', 'not_helpful', 'needs_improvement'] },
+      comment: { type: 'string' },
+      improvementSuggestion: { type: 'string' },
+      createdAt: { type: 'string', format: 'date-time' },
+      updatedAt: { type: 'string', format: 'date-time' },
+    },
+    required: ['causeEventId', 'effectEventId', 'rejected', 'createdAt', 'updatedAt'],
+  },
+  SuggestionFeedbackRemoved: {
+    type: 'object',
+    description: 'The pair whose feedback was taken back, and what is still kept about it.',
+    properties: {
+      causeEventId: { type: 'string' },
+      effectEventId: { type: 'string' },
+      remaining: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/SuggestionFeedback' },
+        description: 'The records still kept about the pair, either way round (none after `what=all`).',
+      },
+    },
+    required: ['causeEventId', 'effectEventId', 'remaining'],
+  },
   InferredPressure: {
     type: 'object',
     properties: {
@@ -830,6 +901,13 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     description: 'A set of suggestions.',
     properties: {
       suggestions: { type: 'array', items: { type: 'object' } },
+      truncated: {
+        type: 'boolean',
+        description:
+          'Relationship suggestions only: the graph has more pairs within 30 days of one another than one scan ' +
+          'evaluates (500,000), so an even sample of them, spread over the whole timeline, was evaluated; better ' +
+          'suggestions may lie among the pairs it skipped.',
+      },
     },
   },
   ArcEvents: {
@@ -1360,7 +1438,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
           name: parameter.name,
           in: 'query',
           required: parameter.required ?? false,
-          schema: { type: parameter.type ?? 'string' },
+          schema: { type: parameter.type ?? 'string', ...(parameter.enum ? { enum: [...parameter.enum] } : {}) },
           description: parameter.description ?? '',
         })),
       ],

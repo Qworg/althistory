@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback, useId } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useId, useMemo } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import cytoscape, { Core, NodeSingular, EdgeSingular, EventObject } from 'cytoscape'
 import '@/utils/cytoscapeSetup' // Register layout extensions (dagre, cose-bilkent)
@@ -301,21 +301,62 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     nextPath,
     previousPath,
     toggleAutoAdvance,
-    setAutoAdvanceInterval
+    setAutoAdvanceInterval,
+    explorationOptions,
+    updateExplorationOptions
   } = useCausalPathExploration({ maxDepth })
+  // How far Explore Paths follows a chain: `maxDepth` to start with, then the
+  // reader's choice (Req 10.2).
+  const chainDepth = explorationOptions.maxDepth
+  const chainDepthId = useId()
 
-  // Causal suggestions hook
+  // Causal suggestions: the one owner of loading, accepting, rejecting and
+  // feedback. It reads the graph this canvas draws, not the global store.
+  const suggestionGraph = useMemo(() => ({ events, causalRelationships }), [events, causalRelationships])
   const {
     suggestions,
     isLoading: suggestionsLoading,
     loadSuggestions,
     acceptSuggestion,
     rejectSuggestion,
+    undoRejection,
+    recentlyRejected,
+    hideSuggestion,
+    showAllSuggestions,
     addFeedback
-  } = useCausalSuggestions({
+  } = useCausalSuggestions(suggestionGraph, {
     maxSuggestions: 5,
     minConfidence: 0.3
   })
+  // The suggested edges drawn on the canvas: the visible ones, while Suggest Links is open.
+  const drawnSuggestions = useMemo(
+    () => (activeTool === 'suggestions' ? suggestions.filter(s => s.isVisible) : NO_SUGGESTIONS),
+    [activeTool, suggestions]
+  )
+  // The suggested edge under the pointer, for its reasoning (Req 12.2).
+  const [hoveredSuggestion, setHoveredSuggestion] = useState<{ suggestion: CausalSuggestion; position: { x: number; y: number } } | null>(null)
+  const handleSuggestionHover = useCallback((suggestion: CausalSuggestion | null, position?: { x: number; y: number }) => {
+    setHoveredSuggestion(suggestion && position ? { suggestion, position } : null)
+  }, [])
+  // Gone with its edge: the tool closed, or the suggestion was accepted,
+  // rejected or hidden (the overlay clears it on a pan, a zoom or a removed edge).
+  useEffect(() => {
+    if (activeTool !== 'suggestions') {
+      setHoveredSuggestion(null)
+      return
+    }
+    setHoveredSuggestion(current =>
+      current && !drawnSuggestions.some(s => s.id === current.suggestion.id) ? null : current
+    )
+  }, [activeTool, drawnSuggestions])
+  const handleSuggestionAccept = useCallback(async (suggestion: CausalSuggestion) => {
+    const link = await acceptSuggestion(suggestion)
+    if (link) onSuggestionAccept?.(suggestion)
+  }, [acceptSuggestion, onSuggestionAccept])
+  const handleSuggestionReject = useCallback((suggestion: CausalSuggestion) => {
+    rejectSuggestion(suggestion)
+    onSuggestionReject?.(suggestion)
+  }, [rejectSuggestion, onSuggestionReject])
 
   // The live change feed's highlight comes and goes while the graph is drawn:
   // ring what just arrived and un-ring what has rested, without redrawing it.
@@ -1203,7 +1244,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     } else {
       void toolRunnersRef.current.loadSuggestions(toolTargetEventId)
     }
-  }, [activeTool, toolTargetEventId])
+    // The chain depth is read by startExploration: a new depth explores again.
+    // Another graph (a branch has the same event ids) runs it again for that graph.
+  }, [activeTool, toolTargetEventId, chainDepth, activeGraphId])
 
   // Handle keyboard shortcuts
   const handleKeyDown = useCallback((event: KeyboardEvent) => {
@@ -1692,16 +1735,35 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         {enableSuggestions && (
           <CausalSuggestionOverlay
             cytoscapeInstance={cyRef.current}
-            suggestions={activeTool === 'suggestions' ? suggestions : NO_SUGGESTIONS}
+            suggestions={drawnSuggestions}
+            onSuggestionHover={handleSuggestionHover}
             showConfidenceLabels={true}
             animateSuggestions={true}
           />
         )}
 
         {/* Path Navigation panel (Explore Paths) */}
-        {enablePathExploration && showNavigationControls && activeTool === 'paths' && !pathExplorationLoading && (
-          <div className="absolute top-14 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto">
-            {navigationState.isNavigating ? (
+        {enablePathExploration && showNavigationControls && activeTool === 'paths' && (
+          <div className="absolute top-14 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2">
+            {/* Mounted while the paths load, so the choice keeps its focus. */}
+            <div className="bg-card border border-line rounded-lg shadow-lg px-3 py-2 flex items-center justify-between gap-3 text-sm">
+              <label htmlFor={chainDepthId} className="text-ink-secondary">
+                Follow chains up to
+              </label>
+              <select
+                id={chainDepthId}
+                value={chainDepth}
+                onChange={(e) => updateExplorationOptions({ maxDepth: Number(e.target.value) })}
+                className="rounded border border-line bg-card px-2 py-1 text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+              >
+                {CHAIN_DEPTHS.map(depth => (
+                  <option key={depth} value={depth}>
+                    {depth} {depth === 1 ? 'link' : 'links'}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {pathExplorationLoading ? null : navigationState.isNavigating ? (
               <CausalChainNavigationControls
                 events={events}
                 availablePaths={availablePaths}
@@ -1722,7 +1784,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
               />
             ) : (
               <ToolEmptyState onClose={closeTool}>
-                No causal paths lead on from this event.
+                No causal paths lead on from this event within {chainDepth} {chainDepth === 1 ? 'link' : 'links'}.
               </ToolEmptyState>
             )}
           </div>
@@ -1731,22 +1793,17 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         {/* Suggestion Manager panel (Suggest Links) */}
         {enableSuggestions && showSuggestionManager && activeTool === 'suggestions' && toolTargetEventId && !suggestionsLoading && (
           <div className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto">
-            {suggestions.length > 0 ? (
+            {suggestions.length > 0 || recentlyRejected ? (
               <CausalSuggestionManager
-                focusEventId={toolTargetEventId}
-                onSuggestionAccept={(suggestion) => {
-                  // Convert CausalSuggestion back to SuggestionWithState for hook
-                  acceptSuggestion({ ...suggestion, isVisible: true, isProcessing: false })
-                  onSuggestionAccept?.(suggestion)
-                }}
-                onSuggestionReject={(suggestion) => {
-                  rejectSuggestion({ ...suggestion, isVisible: true, isProcessing: false })
-                  onSuggestionReject?.(suggestion)
-                }}
-                onSuggestionFeedback={(suggestion, feedback) => {
-                  addFeedback({ ...suggestion, isVisible: true, isProcessing: false }, feedback)
-                }}
-                maxSuggestions={5}
+                suggestions={suggestions}
+                events={events}
+                recentlyRejected={recentlyRejected}
+                onUndoReject={undoRejection}
+                onSuggestionAccept={handleSuggestionAccept}
+                onSuggestionReject={handleSuggestionReject}
+                onSuggestionFeedback={addFeedback}
+                onSuggestionHide={hideSuggestion}
+                onShowAllSuggestions={showAllSuggestions}
               />
             ) : (
               <ToolEmptyState onClose={closeTool}>
@@ -1852,6 +1909,40 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
                   : 'Click to make this the cause'}
               </div>
             )}
+          </div>
+        )}
+
+        {/* A suggested link's reasoning, on hover (Req 12.2). For the pointer
+            only: a canvas edge cannot be focused, and the panel lists the same
+            confidence, weight, type and reasoning as text. */}
+        {hoveredSuggestion && activeTool === 'suggestions' && (
+          <div
+            className="absolute z-50 bg-card border border-line rounded-lg shadow-lg p-3 text-sm text-ink max-w-xs pointer-events-none"
+            style={hoverReadoutPlacement(hoveredSuggestion.position, canvasSize())}
+            aria-hidden="true"
+            data-testid="suggestion-hover"
+          >
+            <div className="font-semibold text-ink mb-2">Suggested link</div>
+            <div className="space-y-1">
+              <div className="flex justify-between">
+                <span className="text-ink-muted">Confidence:</span>
+                <span className="font-medium font-mono-code">{Math.round(hoveredSuggestion.suggestion.confidence * 100)}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-ink-muted">Weight:</span>
+                <span className="font-medium font-mono-code">{hoveredSuggestion.suggestion.suggested_weight.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-ink-muted">Type:</span>
+                <span className="font-medium capitalize">{hoveredSuggestion.suggestion.relationship_type}</span>
+              </div>
+              {hoveredSuggestion.suggestion.reasoning && (
+                <div className="mt-2 pt-2 border-t border-line">
+                  <div className="text-ink-muted text-xs mb-1">Why:</div>
+                  <div className="text-ink-secondary text-xs">{hoveredSuggestion.suggestion.reasoning}</div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -2066,6 +2157,9 @@ function isKeyboardControl(target: EventTarget | null): boolean {
 
 /** Stable empty list, so the overlay is not re-run by a fresh `[]` each render. */
 const NO_SUGGESTIONS: CausalSuggestion[] = []
+
+/** The chain depths Explore Paths offers: the server follows a chain at most 10 links. */
+const CHAIN_DEPTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
 
 interface CanvasToolButtonProps {
   label: string

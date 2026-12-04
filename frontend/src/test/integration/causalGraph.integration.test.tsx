@@ -195,48 +195,39 @@ describe('Causal Graph Integration Tests', () => {
   describe('Suggestion Manager Integration', () => {
     const testEvents = generateEventSequence(5)
 
-    const mockStore: Partial<GlobalStoreState> = {
-      events: testEvents,
-      causalRelationships: [],
-      addCausalRelationship: vi.fn(),
-      addError: vi.fn()
-    }
-
     beforeEach(() => {
-      mockUseGlobalStore.mockReturnValue(mockStore as GlobalStoreState)
+      // The store's copy of the graph is empty, as it is in the app (#95): the
+      // panel describes the events it is given.
+      mockUseGlobalStore.mockReturnValue({ events: [], causalRelationships: [], addError: vi.fn() } as unknown as GlobalStoreState)
     })
 
-    it('does not render when no focus event is provided', () => {
+    it('does not render without suggestions', () => {
       render(
         <TestProviders>
-          <CausalSuggestionManager />
+          <CausalSuggestionManager suggestions={[]} events={testEvents} />
         </TestProviders>
       )
 
       expect(screen.queryByText('AI Suggestions')).not.toBeInTheDocument()
     })
 
-    it('renders suggestion header when suggestions are loaded', async () => {
-      const { apiClient } = await import('@/services/api')
-      const suggestions = generateSuggestions(3)
-
-      // Make suggestions use events from our test events
-      suggestions.forEach((s, i) => {
-        s.cause_event_id = testEvents[i]!.id
-        s.effect_event_id = testEvents[i + 1]!.id
-      })
-
-      ;(apiClient.causal.getSuggestions as ReturnType<typeof vi.fn>).mockResolvedValue(suggestions)
+    it('lists a row for each suggestion between the events it is given', () => {
+      const suggestions = generateSuggestions(3).map((s, i) => ({
+        ...s,
+        cause_event_id: testEvents[i]!.id,
+        effect_event_id: testEvents[i + 1]!.id,
+        isVisible: true,
+        isProcessing: false
+      }))
 
       render(
         <TestProviders>
-          <CausalSuggestionManager focusEventId={testEvents[0]!.id} />
+          <CausalSuggestionManager suggestions={suggestions} events={testEvents} />
         </TestProviders>
       )
 
-      await waitFor(() => {
-        expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-      })
+      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(3)
     })
   })
 

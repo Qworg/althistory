@@ -83,9 +83,9 @@ describe('Suggest Routes', () => {
       // InferenceService now, so the route delegates. The mock forwards to a
       // real instance -- whose `suggestCausalLinks` is the mocked one below --
       // so the HTTP assertions exercise the production filtering.
-      suggestRelationships: vi.fn(
+      rankRelationships: vi.fn(
         (events: GraphEvent[], options?: RelationshipSuggestionOptions) =>
-          realInferenceService.suggestRelationships(events, options)
+          realInferenceService.rankRelationships(events, options)
       ),
       clusterEventsIntoArcs: vi.fn(
         (events: ArcClusterEvent[], temporalWindowDays: number, minClusterSize: number) =>
@@ -100,9 +100,13 @@ describe('Suggest Routes', () => {
     // The real service's own `suggestCausalLinks` is the one the route's
     // suggestions come from, so it has to be the mock: the fixtures below
     // replace the mock's copy, and the filtering is what is under test.
-    vi.spyOn(realInferenceService, 'suggestCausalLinks').mockImplementation(
-      (...args: Parameters<typeof mockInferenceService.suggestCausalLinks>) =>
-        mockInferenceService.suggestCausalLinks(...args)
+    // The relationship route ranks through `rankCausalLinks`, which answers
+    // the fixture's suggestions as one whole, untruncated ranking.
+    vi.spyOn(realInferenceService, 'rankCausalLinks').mockImplementation(
+      (...args: Parameters<typeof mockInferenceService.suggestCausalLinks>) => {
+        const suggestions = mockInferenceService.suggestCausalLinks(...args);
+        return { suggestions, total: suggestions.length, truncated: false, pairsEvaluated: suggestions.length };
+      }
     );
 
     // The route reads `causalService` from here. Without it the call throws
@@ -203,7 +207,7 @@ describe('Suggest Routes', () => {
 
       // The options belong to the service now: the route must hand them over
       // rather than applying its own defaults.
-      expect(mockInferenceService.suggestRelationships).toHaveBeenCalledWith(
+      expect(mockInferenceService.rankRelationships).toHaveBeenCalledWith(
         expect.any(Array),
         { minConfidence: 0.42, maxSuggestions: 3, includeIndirect: false },
         undefined
