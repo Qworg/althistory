@@ -42,12 +42,16 @@ import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
 import { acquireRepairLock, repairLiveStores, type LiveOnlyPlan } from '@/services/liveStoreRepair';
 import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
-
-/** The labels of a graph's live entities in cloud mode: the nodes that carry its `graphId`. */
-const LIVE_ENTITY_LABELS = ['Event', 'Arc'] as const;
+import { GRAPH_SCOPED_LABELS } from '@/repositories/graphScope';
 
 /** Nodes deleted per transaction when a graph's cloud live data is cleared. */
 const LIVE_CLEAR_BATCH_SIZE = 1000;
+
+/** The Cypher that deletes one label of a graph's cloud live data (`$graphId`); see `clearLiveStore`. */
+export function liveClearQuery(label: (typeof GRAPH_SCOPED_LABELS)[number]): string {
+  return `MATCH (n:${label}) WHERE n.graphId = $graphId AND n.id IS NOT NULL
+           CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF ${LIVE_CLEAR_BATCH_SIZE} ROWS`;
+}
 
 /**
  * Repositories and services bound to exactly one graph.
@@ -615,20 +619,20 @@ export class Container implements ServiceContainer {
       }
       return;
     }
-    // Cloud mode: one database, with the graph stamped on every row. One
-    // label at a time, so the match reads that label's graph index instead of
-    // every node in the database, and in batches of their own transactions, so
-    // a graph of any size stays inside Neo4j's transaction memory (#87). A
-    // batch that fails leaves the rest for the rebuild's next attempt, which
-    // its marker guarantees.
+    // Cloud mode: one database, with the graph stamped on every row. Every
+    // label a graph copy writes (the same list), one at a time, and in batches
+    // of their own transactions, so a graph of any size stays inside Neo4j's
+    // transaction memory (#87). `n.id IS NOT NULL` is what lets the match seek
+    // the label's `(graphId, id)` index -- the Event and Arc uniqueness
+    // constraints, InferredPressure's own index: with the graph alone, no
+    // index applies and Neo4j scans every node of the label in the database
+    // (the cloud suite checks the plan). Every entity has an id. A batch that
+    // fails leaves the rest for the rebuild's next attempt, which its marker
+    // guarantees.
     const session = this.databaseManager.getNeo4jSession();
     try {
-      for (const label of LIVE_ENTITY_LABELS) {
-        await session.run(
-          `MATCH (n:${label}) WHERE n.graphId = $graphId
-           CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF ${LIVE_CLEAR_BATCH_SIZE} ROWS`,
-          { graphId }
-        );
+      for (const label of GRAPH_SCOPED_LABELS) {
+        await session.run(liveClearQuery(label), { graphId });
       }
     } finally {
       await session.close();
@@ -797,10 +801,6 @@ export class Container implements ServiceContainer {
       if (!health.neo4j || !health.redis) {
         throw new Error(`Database health check failed: Neo4j=${health.neo4j}, Redis=${health.redis}`);
       }
-
-      // The optimisation indexes (cloud mode only; #87: there was no
-      // `initialize()` to call before, so they were never created).
-      await this.databaseOptimizationService.initialize();
 
       // Initialize Phase 1 I/O services in every mode.
       //

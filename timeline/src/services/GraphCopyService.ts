@@ -2,7 +2,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Session, Integer } from 'neo4j-driver';
 import { TimeRange } from '../models/Event';
 import { getDatabaseManager } from '../utils/database';
+import { GRAPH_SCOPED_LABELS } from '../repositories/graphScope';
 import { runTemporal } from '../utils/temporal';
+
+/** The graph-scoped labels as a Cypher list literal, for a node key. */
+const SCOPED_LABEL_LIST = `[${GRAPH_SCOPED_LABELS.map((label) => `'${label}'`).join(', ')}]`;
 
 /**
  * Result of a graph copy operation
@@ -533,7 +537,7 @@ export class GraphCopyService {
   ): Promise<IntegrityReport> {
     const report: IntegrityReport = { isValid: true, missingNodes: [], missingRelationships: [], orphanedRelationships: [], violations: [] };
     try {
-      const labels = ['Event', 'Arc', 'InferredPressure'];
+      const labels = GRAPH_SCOPED_LABELS;
       const nodeQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId}) RETURN count(n) AS total`).join(' UNION ALL ');
       const relationshipQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->() RETURN count(r) AS total`).join(' UNION ALL ');
       const sum = async (query: string): Promise<number> => {
@@ -866,7 +870,7 @@ export class GraphCopyService {
         // InferredPressures (include all for now, could be filtered by related arcs)
         (n:InferredPressure)
       )
-      RETURN head([l IN labels(n) WHERE l IN ['Event', 'Arc', 'InferredPressure']]) + ':' + n.id AS nodeKey
+      RETURN head([l IN labels(n) WHERE l IN ${SCOPED_LABEL_LIST}]) + ':' + n.id AS nodeKey
     `;
 
     const parameters = {
@@ -915,7 +919,7 @@ export class GraphCopyService {
       MATCH (n)
       WHERE (n.graphId = $graphId OR $graphId = 'default')
       AND (${conditions.join(' OR ')})
-      RETURN head([l IN labels(n) WHERE l IN ['Event', 'Arc', 'InferredPressure']]) + ':' + n.id AS nodeKey
+      RETURN head([l IN labels(n) WHERE l IN ${SCOPED_LABEL_LIST}]) + ':' + n.id AS nodeKey
     `;
 
     try {

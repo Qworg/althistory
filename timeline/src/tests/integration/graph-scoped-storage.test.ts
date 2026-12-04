@@ -24,10 +24,11 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { Session } from 'neo4j-driver';
-import { Container, initializeContainer, cleanupContainer } from '@/container';
+import { Container, initializeContainer, cleanupContainer, liveClearQuery } from '@/container';
 import { AppConfig, loadConfig } from '@/utils/config';
 import { getDatabaseManager, initializeDatabaseManager } from '@/utils/database';
-import { initializeSchema } from '@/utils/schema';
+import { RETIRED_INDEXES, SCHEMA_INDEXES, indexName, initializeSchema, validateSchema } from '@/utils/schema';
+import { GRAPH_SCOPED_LABELS } from '@/repositories/graphScope';
 import { GraphScopedRepositories } from '@/container';
 import { CausalParadoxError } from '@/utils/errors';
 import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
@@ -566,6 +567,62 @@ describe('graph-scoped cloud storage (#59)', () => {
       expect(await container.liveStoreSyncService.resumeInterrupted()).toEqual({ resumed: [graph.id], failed: [] });
       expect((await scopedGraph.eventRepository.findAll()).map((e) => e.id)).toEqual([event.id]);
       expect(await markers.list()).toEqual([]);
+    });
+
+    it('clears a graph by index seeks, never by scanning a label (#87 review)', async () => {
+      const operators = (plan: { operatorType: string; children?: unknown[] }): string[] => [
+        plan.operatorType,
+        ...((plan.children ?? []) as Array<{ operatorType: string; children?: unknown[] }>).flatMap(operators),
+      ];
+      for (const label of GRAPH_SCOPED_LABELS) {
+        const explained = await session.run(`EXPLAIN ${liveClearQuery(label)}`, { graphId: 'any-graph' });
+        const plan = explained.summary.plan;
+        expect(plan, label).toBeTruthy();
+        const used = operators(plan as { operatorType: string; children?: unknown[] });
+        expect(used.filter((operator) => /LabelScan|AllNodesScan/.test(operator)), `${label}: ${used.join(' > ')}`).toEqual([]);
+        expect(used.some((operator) => /NodeIndexSeek|NodeUniqueIndexSeek/.test(operator)), `${label}: ${used.join(' > ')}`).toBe(true);
+      }
+    });
+
+    it('clears a graph’s pressures with its events and arcs, as a copy writes them, and no other graph’s (#87 review)', async () => {
+      const graphA = nextGraphId('clear-p-a');
+      const graphB = nextGraphId('clear-p-b');
+      await session.run(
+        `CREATE (:InferredPressure {id: $a, graphId: $graphA}), (:InferredPressure {id: $b, graphId: $graphB})`,
+        { a: `${graphA}-p`, b: `${graphB}-p`, graphA, graphB }
+      );
+      try {
+        await container.clearLiveStore(graphA);
+        const left = await session.run(
+          'MATCH (p:InferredPressure) WHERE p.graphId IN [$graphA, $graphB] RETURN p.graphId AS graphId',
+          { graphA, graphB }
+        );
+        expect(left.records.map((record) => record.get('graphId'))).toEqual([graphB]);
+      } finally {
+        await session.run('MATCH (p:InferredPressure) WHERE p.graphId IN [$graphA, $graphB] DETACH DELETE p', { graphA, graphB });
+      }
+    });
+  });
+
+  describe('indexes (#87 review)', () => {
+    it('creates each index the schema lists, once, and drops the ones it retired', async () => {
+      // An index an older release made, under a retired name.
+      await session.run('CREATE INDEX event_timestamp_actor IF NOT EXISTS FOR (e:Event) ON (e.timestamp, e.actor)');
+      await session.run('CREATE FULLTEXT INDEX event_description_fulltext IF NOT EXISTS FOR (e:Event) ON EACH [e.description]');
+
+      await initializeSchema();
+
+      const shown = await session.run(
+        'SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties WHERE type <> "LOOKUP" RETURN name, entityType, labelsOrTypes, properties'
+      );
+      const names = shown.records.map((record) => record.get('name') as string);
+      for (const statement of SCHEMA_INDEXES) expect(names).toContain(indexName(statement));
+      expect(names.filter((name) => RETIRED_INDEXES.includes(name))).toEqual([]);
+      const keys = shown.records.map(
+        (record) => `${record.get('entityType')} ${(record.get('labelsOrTypes') as string[]).join(',')} ${(record.get('properties') as string[]).join(',')}`
+      );
+      expect(keys.filter((key, index) => keys.indexOf(key) !== index)).toEqual([]);
+      expect((await validateSchema()).indexes.missing).toEqual([]);
     });
   });
 

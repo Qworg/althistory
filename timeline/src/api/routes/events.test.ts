@@ -124,7 +124,9 @@ describe('Event API Endpoints', () => {
       })
     );
     vi.mocked(getContainer).mockReturnValue({
-      graphRepository: mockGraphLookup
+      graphRepository: mockGraphLookup,
+      // No graph here has a failed rebuild to finish before it is served.
+      liveStoreSyncService: { ensureLive: vi.fn().mockResolvedValue(undefined) },
     } as unknown as Container);
   });
 

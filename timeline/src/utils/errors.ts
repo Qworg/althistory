@@ -149,6 +149,27 @@ export class GraphRepairFailedError extends AppError {
 }
 
 /**
+ * A cloud graph's live data is being rebuilt from its version head, and the
+ * last attempt in this process failed (#87): it may be half cleared, so it is
+ * not served until a rebuild succeeds. Each request after a short wait tries
+ * again; the server log says why the last one failed.
+ */
+export class LiveStoreRebuildPendingError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'LIVE_STORE_REBUILD_PENDING';
+  /** Reaches the client as it is through a repository's wrapping `catch` (see `rethrowCancellation`). */
+  readonly passThrough = true;
+
+  constructor(public readonly graphId: string) {
+    super(
+      `Graph '${graphId}' is unavailable: rebuilding its live data from its version head failed and is being retried ` +
+        '(the server log says why). Try again shortly.'
+    );
+  }
+}
+
+/**
  * An upstream service (Wikipedia, Wikidata) refused or failed a request the
  * server made on the caller's behalf. 503 when it is limiting load, so the
  * client knows to wait rather than to fix its request; 502 otherwise.
@@ -462,6 +483,9 @@ export class ErrorHandler {
       details.undone = error.undone;
       details.notVersioned = error.notVersioned;
     } else if (error instanceof GraphRepairFailedError) {
+      details.code = error.code;
+      details.graphId = error.graphId;
+    } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;
       details.graphId = error.graphId;
     } else if (error instanceof UpstreamServiceError) {

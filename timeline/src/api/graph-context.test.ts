@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import express, { Express, Request, Response, NextFunction } from 'express';
 import { errorHandler, requireGraphId, resolveGraphContext, GraphLookup } from '@/api/middleware';
+import { LiveStoreRebuildPendingError } from '@/utils/errors';
 
 /**
  * A small in-memory stand-in for the two GraphRepository lookups that graph
@@ -236,5 +237,40 @@ describe('resolveGraphContext', () => {
         path: '/scoped',
       },
     });
+  });
+  it('brings the graph back before it is served, and refuses it with a 503 while its rebuild still fails (#87)', async () => {
+    const lookup = new FakeGraphLookup(new Map([['graph-a', { id: 'graph-a' }]]), null);
+    const ensured: string[] = [];
+    let failing = true;
+    const app = express();
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      req.requestId = 'test-request-id';
+      req.startTime = Date.now();
+      next();
+    });
+    app.use(
+      resolveGraphContext(
+        () => lookup,
+        async (graphId) => {
+          ensured.push(graphId);
+          if (failing) throw new LiveStoreRebuildPendingError(graphId);
+        }
+      )
+    );
+    const handlerCalls: string[] = [];
+    app.get('/scoped', (req: Request, res: Response) => {
+      handlerCalls.push(req.graphId);
+      res.json({ graphId: req.graphId });
+    });
+    app.use(errorHandler);
+
+    const refused = await request(app).get('/scoped').set('X-Graph-Id', 'graph-a').expect(503);
+    expect(refused.body.error.details).toMatchObject({ code: 'LIVE_STORE_REBUILD_PENDING', graphId: 'graph-a' });
+    expect(handlerCalls).toEqual([]);
+
+    failing = false;
+    await request(app).get('/scoped').set('X-Graph-Id', 'graph-a').expect(200);
+    expect(handlerCalls).toEqual(['graph-a']);
+    expect(ensured).toEqual(['graph-a', 'graph-a']);
   });
 });

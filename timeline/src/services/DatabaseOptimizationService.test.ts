@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DatabaseOptimizationService } from './DatabaseOptimizationService';
 import { getDatabaseManager } from '@/utils/database';
+import { RETIRED_INDEXES, SCHEMA_INDEXES, indexName } from '@/utils/schema';
 
 // Mock the database manager
 vi.mock('@/utils/database', () => ({
@@ -28,65 +29,46 @@ describe('DatabaseOptimizationService', () => {
     });
   });
 
-  describe('initialize (#87)', () => {
-    it('creates the indexes at startup in cloud mode, and nothing in local mode', async () => {
-      const previous = process.env.LOCAL_EXECUTION_ENABLED;
-      try {
-        mockSession.run.mockResolvedValue({ records: [] });
-        process.env.LOCAL_EXECUTION_ENABLED = 'true';
-        await new DatabaseOptimizationService().initialize();
-        expect(mockSession.run).not.toHaveBeenCalled();
-
-        process.env.LOCAL_EXECUTION_ENABLED = 'false';
-        await new DatabaseOptimizationService().initialize();
-        expect(mockSession.run).toHaveBeenCalledTimes(19);
-        expect(mockSession.run.mock.calls.every(([query]: [string]) => /^CREATE (FULLTEXT )?INDEX \w+ IF NOT EXISTS/.test(query))).toBe(true);
-      } finally {
-        process.env.LOCAL_EXECUTION_ENABLED = previous;
-      }
-    });
-  });
-
   describe('createOptimizedIndexes', () => {
-    it('should create all required indexes', async () => {
+    it('creates the schema\'s indexes, the one list, and none it has retired (#87 review)', async () => {
       mockSession.run.mockResolvedValue({ records: [] });
 
       await service.createOptimizedIndexes();
 
-      // Verify that multiple index creation queries were executed
-      // 14 temporal/causal/inference indexes plus the 5 graph-scoped ones #59
-      // added, so a graph-filtered query has an index that starts with `graphId`.
-      expect(mockSession.run).toHaveBeenCalledTimes(19);
+      const indexQueries: string[] = mockSession.run.mock.calls.map((call: [string]) => call[0]);
+      expect(indexQueries).toEqual([...SCHEMA_INDEXES]);
       expect(mockSession.close).toHaveBeenCalled();
-
-      // Check some specific index creations
-      const indexQueries: string[] = mockSession.run.mock.calls.map(
-        (call: [string]) => call[0]
-      );
-
-      expect(indexQueries.some(query => 
-        query.includes('event_timestamp_actor')
-      )).toBe(true);
-      
-      expect(indexQueries.some(query => 
-        query.includes('arc_temporal_compound')
-      )).toBe(true);
-      
-      expect(indexQueries.some(query => 
-        query.includes('causal_weight_confidence')
-      )).toBe(true);
 
       // Graph-scoped indexes (#59): every cloud read names a graph, so the graph
       // property has to be indexed or the filter is a label scan plus a discard.
       for (const name of [
         'event_graph_timestamp',
         'event_graph_actor',
+        'event_graph_target',
         'arc_graph_level',
         'arc_graph_start_time',
-        'causal_graph'
+        'causal_graph',
+        'pressure_graph_id'
       ]) {
-        expect(indexQueries.some(query => query.includes(name))).toBe(true);
+        expect(indexQueries.some(query => query.includes(` ${name} `))).toBe(true);
       }
+      for (const retired of RETIRED_INDEXES) {
+        expect(indexQueries.some(query => query.includes(` ${retired} `))).toBe(false);
+      }
+    });
+
+    it('declares no two indexes over the same label and properties, and no fulltext index', () => {
+      const keys = SCHEMA_INDEXES.map((statement) => {
+        const match = /FOR (\(\w*:\w+\)|\(\)-\[\w*:\w+\]-\(\)) ON \(([^)]*)\)/.exec(statement);
+        expect(match, statement).not.toBeNull();
+        const target = match![1]!.replace(/\w+:/, ':');
+        const properties = match![2]!.split(',').map((property) => property.trim().replace(/^\w+\./, ''));
+        return `${target} ${properties.join(',')}`;
+      });
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(SCHEMA_INDEXES.some((statement) => /FULLTEXT/i.test(statement))).toBe(false);
+      expect(new Set(SCHEMA_INDEXES.map(indexName)).size).toBe(SCHEMA_INDEXES.length);
+      expect(SCHEMA_INDEXES.map(indexName).filter((name) => RETIRED_INDEXES.includes(name))).toEqual([]);
     });
 
     it('should handle index creation errors gracefully', async () => {

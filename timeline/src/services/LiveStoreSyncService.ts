@@ -31,6 +31,10 @@ import type { ReplacedReason } from './ChangeFeedService';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
+import { LiveStoreRebuildPendingError } from '@/utils/errors';
+
+/** How long after a failed retry of a graph's rebuild the next may start. */
+export const RETRY_INTERVAL_MS = 10_000;
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
@@ -58,7 +62,7 @@ export interface LiveStoreSyncConfig {
   onReplaced?(graphId: string, result: MaterializeResult, reason: ReplacedReason): void;
   /**
    * Where a rebuild that has begun and not finished is recorded (#87): before
-   * the live data is cleared, and removed once the head is back in it, so
+   * the head is read or the live data cleared, and removed once the head is back in it, so
    * `resumeInterrupted` can finish one a crash or a refused transaction cut
    * short. Cloud mode only; local mode's startup repair does this for it.
    */
@@ -136,6 +140,16 @@ export class LiveStoreSyncService {
   private readonly inFlight = new Map<string, Promise<MaterializeResult>>();
   /** What the last rebuild of each graph could not write or kept against a rule, until a response takes it. */
   private readonly reports = new Map<string, RebuildReport>();
+  /**
+   * Cloud graphs whose rebuild failed in this process, with the reason it ran
+   * for: their live data may be half cleared, so `ensureLive` rebuilds them
+   * again before a request reads them.
+   */
+  private readonly unfinished = new Map<string, ReplacedReason>();
+  /** The retry under way for a graph, which concurrent requests share. */
+  private readonly retrying = new Map<string, Promise<void>>();
+  /** When each graph's last retry failed: another waits `RETRY_INTERVAL_MS`. */
+  private readonly lastFailure = new Map<string, number>();
 
   constructor(config: LiveStoreSyncConfig) {
     this.config = config;
@@ -172,12 +186,60 @@ export class LiveStoreSyncService {
    * still matches the head (#56).
    */
   private async replace(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
-    return deferLiveStoreSaves(async () => {
-      const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
-      const result = await this.rebuild(graphId, reason);
-      if (version !== undefined) await this.config.markSynced?.(graphId, version);
+    try {
+      // Recorded first, before the head is read or anything is deleted, so a
+      // rebuild cut short at any point after this is found and finished
+      // (#87). The version commit lands before `materialize` is called; a
+      // crash in the moment between the two is the one it cannot see.
+      await this.config.markers?.begin(graphId, reason);
+      const result = await deferLiveStoreSaves(async () => {
+        const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
+        const rebuilt = await this.rebuild(graphId, reason);
+        if (version !== undefined) await this.config.markSynced?.(graphId, version);
+        return rebuilt;
+      });
+      this.unfinished.delete(graphId);
+      this.lastFailure.delete(graphId);
       return result;
-    });
+    } catch (error) {
+      // Cloud mode: the graph's live data may now be half cleared. It is not
+      // served as it is: its next request rebuilds it first (`ensureLive`).
+      if (this.config.markers) this.unfinished.set(graphId, reason);
+      throw error;
+    }
+  }
+
+  /**
+   * Before a request reads or writes a graph: if its rebuild failed in this
+   * process (cloud mode), try it again now, and refuse the request with a 503
+   * while it still fails -- half-cleared live data is never served as the
+   * graph. Concurrent requests share one retry, and after a failed one the
+   * next waits `RETRY_INTERVAL_MS`, refused meanwhile. A graph with no failed
+   * rebuild costs a map lookup.
+   */
+  async ensureLive(graphId: string): Promise<void> {
+    const reason = this.unfinished.get(graphId);
+    if (reason === undefined) return;
+    let retry = this.retrying.get(graphId);
+    if (!retry) {
+      const failedAt = this.lastFailure.get(graphId);
+      if (failedAt !== undefined && Date.now() - failedAt < RETRY_INTERVAL_MS) throw new LiveStoreRebuildPendingError(graphId);
+      this.logger.warn('Rebuilding a live store whose last rebuild failed, before serving it', { graphId, reason });
+      retry = this.materialize(graphId, reason).then(
+        () => undefined,
+        (error: unknown) => {
+          this.lastFailure.set(graphId, Date.now());
+          this.logger.error('A live-store rebuild failed again; the graph is refused until one succeeds', { graphId, error: reasonOf(error) });
+          throw new LiveStoreRebuildPendingError(graphId);
+        }
+      );
+      this.retrying.set(graphId, retry);
+      void retry.then(
+        () => this.retrying.delete(graphId),
+        () => this.retrying.delete(graphId)
+      );
+    }
+    await retry;
   }
 
   /**
@@ -185,7 +247,8 @@ export class LiveStoreSyncService {
    * live data may be half deleted or half written, and the head it was
    * replacing is already committed. Run at startup, before requests. A graph
    * that has since been deleted loses its marker; a rebuild that fails again
-   * keeps it, for the next start, and does not stop the others.
+   * keeps it, for the next start, is tried again before the graph's next
+   * request (`ensureLive`), and does not stop the others.
    */
   async resumeInterrupted(): Promise<{ resumed: string[]; failed: string[] }> {
     const outcome = { resumed: [] as string[], failed: [] as string[] };
@@ -205,7 +268,7 @@ export class LiveStoreSyncService {
         await this.materialize(marker.graphId, marker.reason);
         outcome.resumed.push(marker.graphId);
       } catch (error) {
-        this.logger.error('Could not finish an interrupted live-store rebuild; it is tried again at the next start', {
+        this.logger.error('Could not finish an interrupted live-store rebuild; it is tried again before the graph is next served, and at the next start', {
           graphId: marker.graphId,
           error: reasonOf(error),
         });
@@ -219,8 +282,6 @@ export class LiveStoreSyncService {
     const missing: Array<{ type: string; id: string }> = [];
     const tree = await this.config.checkout(graphId, { missing });
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
-    // Recorded before anything is deleted, so a rebuild cut short is found and finished (#87).
-    await this.config.markers?.begin(graphId, reason);
     await this.config.clearLiveStore(graphId);
 
     const result: MaterializeResult = { events: 0, arcs: 0, relationships: 0, skipped: [], warnings: [] };

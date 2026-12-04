@@ -201,15 +201,38 @@ version head at startup; see the durability notes in
 [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
 
 In cloud mode a rollback, merge, import or branch commits its version and then
-rebuilds the graph's Neo4j data from it: the graph's `Event` and `Arc` nodes
-are deleted a label at a time, in transactions of 1,000 nodes (so a large graph
-stays inside Neo4j's transaction memory), and the head is written back. A
-marker in `/data/live-rebuilds/` is written before the delete and removed once
-the head is back, so a rebuild that a crash or a refused transaction cut short
-is finished when the server next starts, before it takes requests; one that
-fails again is logged and tried at the following start. The optimisation
-indexes (`DatabaseOptimizationService`) are created at startup too, next to the
-schema's.
+rebuilds the graph's Neo4j data from it: the graph's `Event`, `Arc` and
+`InferredPressure` nodes (every label a graph copy writes) are deleted a label
+at a time, through each label's `(graphId, id)` index, in transactions of 1,000
+nodes (so a large graph stays inside Neo4j's transaction memory), and the head
+is written back. A marker in `/data/live-rebuilds/` is written before the head
+is read and removed once it is back, so a rebuild that a crash or a refused
+transaction cut short is finished when the server next starts, before it takes
+requests. One that fails while the server runs, or fails again at startup, is
+retried before the graph's next request; while it still fails, that graph's
+requests get a 503 (`LIVE_STORE_REBUILD_PENDING`) rather than its half-cleared
+data, with at most one attempt every 10 seconds. The one moment no marker
+covers is between the version commit and the start of the rebuild, in the same
+process: a crash exactly there leaves the graph as it was before the operation,
+behind its head, until it is next rebuilt.
+
+**Indexes.** The startup schema (`timeline/src/utils/schema.ts`,
+`SCHEMA_INDEXES`) is the only list; each index is there because a query uses
+it:
+
+| Index | Serves |
+| --- | --- |
+| `event_graph_timestamp`, `event_graph_actor`, `event_graph_target` | A graph's events by time range and order, by actor, by target. |
+| `arc_graph_level`, `arc_graph_start_time` | A graph's arcs by level, and in order of their start. |
+| `causal_graph`, `causal_id` | A graph's links (the cycle and chain walks filter each hop), and a link by its id (delete, undo). |
+| `pressure_graph_id` | A graph's pressures, when the graph is cleared or copied. |
+| `event_timestamp`, `event_actor`, `event_target`, `arc_timerange`, `arc_level`, `arc_start_time`, `arc_end_time` | The same filters in the whole-database reads (export, import and the CLI's unscoped repositories). |
+
+Event and arc ids are indexed by their `(graphId, id)` uniqueness constraints.
+Indexes an older release made that no query uses -- the three fulltext indexes
+(description search is `CONTAINS`), the composite event and arc indexes that
+repeated a kept one or each other, and the link-weight and pressure-field ones
+-- are dropped at startup (`RETIRED_INDEXES`), since each costs every write.
 
 ### Container hardening
 

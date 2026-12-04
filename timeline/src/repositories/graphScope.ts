@@ -142,6 +142,13 @@ export function causalRelationshipPattern(graphId: string | undefined, length: s
   return `[:CAUSES*${length} {${GRAPH_ID_PROPERTY}: $${GRAPH_ID_PARAMETER}}]`;
 }
 
+/**
+ * Every node label cloud mode stamps with a `graphId`: what a graph copy
+ * copies and what clearing a graph's live data deletes. One list, so the two
+ * cannot disagree.
+ */
+export const GRAPH_SCOPED_LABELS = ['Event', 'Arc', 'InferredPressure'] as const;
+
 /** The two kinds of entity that share one id space within a graph. */
 export type EntityLabel = 'Event' | 'Arc';
 

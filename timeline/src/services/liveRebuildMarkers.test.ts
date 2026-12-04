@@ -8,7 +8,8 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { FileLiveRebuildMarkers } from './liveRebuildMarkers';
-import { LiveStoreSyncService } from './LiveStoreSyncService';
+import { LiveStoreSyncService, RETRY_INTERVAL_MS } from './LiveStoreSyncService';
+import { LiveStoreRebuildPendingError } from '@/utils/errors';
 import type { GraphScopedRepositories } from '@/container';
 import type { ResolvedGraphData } from '@/repositories/VersionRepository';
 import { SilentLogger } from '@/utils/logger';
@@ -97,6 +98,82 @@ describe('live-store rebuild markers (#87)', () => {
 
     expect(await markers.list()).toEqual([{ graphId: '../odd/id with spaces', reason: 'sync', startedAt: '' }]);
     await markers.end('../odd/id with spaces');
+    expect(await markers.list()).toEqual([]);
+  });
+  it('records the rebuild before it reads the head, so a failure there is finished too (#87 review)', async () => {
+    let markedAtCheckout: string[] = [];
+    const sync = new LiveStoreSyncService({
+      checkout: async () => {
+        markedAtCheckout = (await markers.list()).map((marker) => marker.graphId);
+        throw new Error('the version store is unreadable');
+      },
+      scopedRepositories: async () => ({}) as GraphScopedRepositories,
+      clearLiveStore: async () => undefined,
+      markers,
+      logger: new SilentLogger(),
+    });
+
+    await expect(sync.materialize('g1', 'rollback')).rejects.toThrow(/unreadable/);
+    expect(markedAtCheckout).toEqual(['g1']);
+    expect(await markers.list()).toEqual([expect.objectContaining({ graphId: 'g1', reason: 'rollback' })]);
+  });
+
+  it('rebuilds a graph whose rebuild failed before serving it, and refuses it while that fails (#87 review)', async () => {
+    let clears = 0;
+    let refuse = 2;
+    const { sync, created } = service(async () => {
+      clears += 1;
+      if (refuse > 0) {
+        refuse -= 1;
+        throw new Error('Neo4j refused the transaction');
+      }
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await expect(sync.materialize('g1', 'merge')).rejects.toThrow(/refused/);
+      // Another graph is served as it is.
+      await sync.ensureLive('g2');
+      expect(clears).toBe(1);
+
+      // Two requests at once share one retry, which fails: both are refused.
+      const both = await Promise.allSettled([sync.ensureLive('g1'), sync.ensureLive('g1')]);
+      expect(both.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      expect(both.every((outcome) => outcome.status === 'rejected' && outcome.reason instanceof LiveStoreRebuildPendingError)).toBe(true);
+      expect(clears).toBe(2);
+
+      // Within the interval a request is refused without another attempt.
+      await expect(sync.ensureLive('g1')).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+      expect(clears).toBe(2);
+
+      // After it, the next request rebuilds the graph and is served.
+      vi.setSystemTime(Date.now() + RETRY_INTERVAL_MS);
+      await sync.ensureLive('g1');
+      expect(clears).toBe(3);
+      expect(created).toEqual(['e1']);
+      expect(await markers.list()).toEqual([]);
+      await sync.ensureLive('g1');
+      expect(clears).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves a graph whose interrupted rebuild failed again at startup only once it is rebuilt', async () => {
+    await markers.begin('g1', 'import');
+    let refuse = true;
+    const { sync, created } = service(async () => {
+      if (refuse) throw new Error('still refused');
+    });
+
+    expect(await sync.resumeInterrupted()).toEqual({ resumed: [], failed: ['g1'] });
+    refuse = false;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await sync.ensureLive('g1');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(created).toEqual(['e1']);
     expect(await markers.list()).toEqual([]);
   });
 });
