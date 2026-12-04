@@ -1,9 +1,7 @@
-import { useEffect } from 'react'
 import { BrowserRouter, HashRouter } from 'react-router'
 import { DEMO_MODE } from '@/demo/flag'
 import { MainLayout } from '@/components/layout/MainLayout'
 import { AppRoutes } from '@/components/routing/AppRoutes'
-import { preloadViews } from '@/components/routing/viewChunks'
 import { ErrorBoundary } from '@/components/notifications/ErrorBoundary'
 import { NotificationCenter } from '@/components/notifications/NotificationCenter'
 import { useStoreInitialization } from '@/hooks/useStoreInitialization'
@@ -16,16 +14,10 @@ function App() {
   // Load persisted preferences/session data and keep them in sync with storage.
   useStoreInitialization()
 
-  // The views are loaded on demand (#103); fetch the rest once the browser
-  // is idle after the first one, so switching stays instant and works offline.
-  useEffect(() => {
-    if (typeof window.requestIdleCallback === 'function') {
-      const id = window.requestIdleCallback(preloadViews, { timeout: 5000 })
-      return () => window.cancelIdleCallback(id)
-    }
-    const id = window.setTimeout(preloadViews, 2000)
-    return () => window.clearTimeout(id)
-  }, [])
+  // The views are loaded on demand (#103), each when first opened. None is
+  // imported ahead: Chromium keeps a failed import() for the life of the
+  // page, so one that failed in the background would fail the view when
+  // opened. Offline, the service worker has them all from its install.
 
   return (
     <Router>

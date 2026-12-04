@@ -131,6 +131,51 @@ describe('two tabs, one saved session (#126)', () => {
     expect(stored().lastViewMode).toBe('causal')
   })
 
+  it('writes a choice this tab makes again, though it equals what the tab last read', async () => {
+    const tabA = await openTab()
+    const tabB = await openTab()
+    act(() => tabB.getState().setViewMode('causal'))
+    expect(stored().lastViewMode).toBe('causal')
+
+    // Tab A never left the timeline, and picks it again: its latest choice.
+    act(() => tabA.getState().setViewMode('timeline'))
+    expect(stored().lastViewMode).toBe('timeline')
+    // And tab B's other fields are still kept.
+    arrange(tabB, 'graph-b', arranged(200, 2))
+    act(() => tabA.getState().setViewMode('timeline'))
+    expect(stored().viewportState.causalGraph.causalLayouts?.['graph-b']).toEqual(arranged(200, 2))
+  })
+
+  it('takes alternating choices of two tabs as each one’s latest', async () => {
+    const tabA = await openTab()
+    const tabB = await openTab()
+    const range = (end: number) => ({ start: new Date('1800-01-01T00:00:00Z'), end: new Date(`${end}-01-01T00:00:00Z`) })
+    act(() => tabA.getState().setFilters({ ...tabA.getState().activeFilters, dateRange: range(1950) }))
+    act(() => tabB.getState().setViewMode('causal'))
+    act(() => tabB.getState().setFilters({ ...tabB.getState().activeFilters, dateRange: range(1850) }))
+    act(() => tabA.getState().setViewMode('timeline'))
+    act(() => tabA.getState().setFilters({ ...tabA.getState().activeFilters, dateRange: range(1960) }))
+
+    expect(stored().lastViewMode).toBe('timeline')
+    expect(stored().lastActiveFilters.dateRange?.end).toBe('1960-01-01T00:00:00.000Z')
+  })
+
+  it('does not restore a stored selection, which may be another tab’s, of another graph', async () => {
+    localStorage.setItem(
+      'timeline-interface-session',
+      JSON.stringify({
+        state: { lastViewMode: 'causal', lastSelectedEvents: ['event-of-graph-a'], lastSelectedArcs: ['arc-of-graph-a'] },
+        version: 1,
+        timestamp: Date.now(),
+      }),
+    )
+    const tab = await openTab()
+    // The record was read: its view is restored.
+    expect(tab.getState().viewMode).toBe('causal')
+    expect(tab.getState().selectedEvents).toEqual([])
+    expect(tab.getState().selectedArcs).toEqual([])
+  })
+
   it('ignores a storage event for another key', async () => {
     await openTab()
     const tabB = await openTab()

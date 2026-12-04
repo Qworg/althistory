@@ -25,17 +25,17 @@ import { useFeedbackStore } from '@/components/feedback/feedbackStore'
 import { CalendarSwitcher } from '@/components/layout/CalendarSwitcher'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { useMoreSheetStore } from '@/components/layout/moreSheetStore'
-import { lazyWithRetry } from '@/utils/lazyWithRetry'
+import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
 // The wizards and panels below are their own chunks, fetched when first
 // opened (#103): most sessions never open them. Each sits in a
 // ChunkLoadBoundary, so one that cannot be fetched says so where it opened.
-const ImportWizard = lazyWithRetry(() => import('@/components/import/ImportWizard'), (m) => m.ImportWizard)
-const IngestionWizard = lazyWithRetry(() => import('@/components/ingestion/IngestionWizard'), (m) => m.IngestionWizard)
-const ExportPanel = lazyWithRetry(() => import('@/components/graphs/ExportPanel'), (m) => m.ExportPanel)
-const VersionHistoryPanel = lazyWithRetry(() => import('@/components/graphs/VersionHistoryPanel'), (m) => m.VersionHistoryPanel)
-const SimulationLauncherPanel = lazyWithRetry(
+const ImportWizard = lazyChunk(() => import('@/components/import/ImportWizard'), (m) => m.ImportWizard)
+const IngestionWizard = lazyChunk(() => import('@/components/ingestion/IngestionWizard'), (m) => m.IngestionWizard)
+const ExportPanel = lazyChunk(() => import('@/components/graphs/ExportPanel'), (m) => m.ExportPanel)
+const VersionHistoryPanel = lazyChunk(() => import('@/components/graphs/VersionHistoryPanel'), (m) => m.VersionHistoryPanel)
+const SimulationLauncherPanel = lazyChunk(
   () => import('@/components/branch/SimulationLauncherPanel'),
   (m) => m.SimulationLauncherPanel
 )

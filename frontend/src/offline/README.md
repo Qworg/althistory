@@ -123,17 +123,29 @@ whole list matters because each view and dialog is a chunk of its own (#103),
 fetched only when opened, and the first view's chunk is fetched before the
 worker controls the page: from the document alone, an offline reload could
 not show the view or open a dialog. Static assets are also cached on first
-fetch, and matched ignoring `Vary` (a built asset's name changes with its
-content). A navigation response is only written to the cache when
-`response.ok`, so a 404/500 page cannot replace the cached shell, and a page
-served in place of a script, stylesheet or font (a server's SPA fallback for a
-chunk a deploy removed) is never cached as that file.
+fetch; the built files under `/assets/` are matched ignoring `Vary` (their
+names change with their content). A navigation response is only written to
+the cache when `response.ok`, so a 404/500 page cannot replace the cached
+shell, and a page served in place of a script, stylesheet or font (a server's
+SPA fallback for a chunk a deploy removed) is never cached as that file.
+
+The same plugin stamps the copied `sw.js` with an id of the build's files
+(`serviceWorkerBuild.ts`), which is part of the cache's name. A browser only
+installs a new worker when the worker's bytes change, so without the stamp a
+deploy would never install one: its new chunks would not be cached for
+offline, and the old build's files would stay in the cache for ever. With it,
+each deploy's worker caches that deploy's files, and its activation deletes
+the previous build's cache (only caches named `althistory-shell-*`).
 
 A tab open across a deploy may still ask for a removed chunk: Vite's
 `vite:preloadError` reloads the page once a minute at most
 (`utils/chunkReload.ts`), and past that the part that needed the chunk says it
-could not load, with "Try again" (`utils/lazyWithRetry.ts`,
-`ChunkLoadBoundary`).
+could not load (`utils/lazyChunk.ts`, `ChunkLoadBoundary`, the view's
+`ErrorBoundary`). Its Try again reloads the page: Chromium keeps a failed
+dynamic `import()` for the life of the page, so importing the chunk again in
+the same page fails at once. Offline it says this part needs a connection the
+first time it opens. For the same reason no view is imported ahead of being
+opened.
 
 Its behaviour is tested by evaluating the script in a sandbox with fake
 `caches`/`fetch` (`serviceWorker.test.ts`): install-time precache, the
@@ -141,5 +153,10 @@ Its behaviour is tested by evaluating the script in a sandbox with fake
 requests. That is not a browser test; `e2e/tests/offline-shell.spec.ts` is:
 it lets the real worker install, goes offline, reloads, and opens a dialog not
 opened before. Registration is production-only (`import.meta.env.PROD`) so
-`vite dev` never runs it. Cache invalidation is the
-manual `CACHE_NAME` version bump; there is no revision hash per asset.
+`vite dev` never runs it.
+
+Limits: a deploy reaches an open tab's cache when the browser next checks for
+a new worker (on a navigation, and at most a day apart); until then, offline,
+the tab has the build it last cached. A file of the build that could not be
+fetched during the install (the connection dropped) is not cached, and the
+rest of the install goes on. The cache holds the app, not its data.

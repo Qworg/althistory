@@ -27,12 +27,19 @@ export const VIEW_SHORTCUT_CONFIGS: readonly ViewShortcutConfig[] = [
  * mode: `/` renders the timeline, and so does any path no view claims.
  */
 export function viewModeForPath(pathname: string): ViewMode {
-  return VIEW_SHORTCUT_CONFIGS.find((c) => c.path === pathname)?.mode ?? 'timeline'
+  const path = withoutTrailingSlash(pathname)
+  return VIEW_SHORTCUT_CONFIGS.find((c) => c.path === path)?.mode ?? 'timeline'
+}
+
+/** `/timeline/` is `/timeline`, as the router matches it. */
+function withoutTrailingSlash(pathname: string): string {
+  return pathname.replace(/\/+$/, '') || '/'
 }
 
 /** Whether a view lives at the path (`/` is the timeline's); any other path is the not-found page. */
 export function isViewPath(pathname: string): boolean {
-  return pathname === '/' || VIEW_SHORTCUT_CONFIGS.some((c) => c.path === pathname)
+  const path = withoutTrailingSlash(pathname)
+  return path === '/' || VIEW_SHORTCUT_CONFIGS.some((c) => c.path === path)
 }
 
 /**

@@ -178,6 +178,15 @@ const initialSessionData: SessionData = {
  */
 let sessionBase: SessionData = initialSessionData
 
+/**
+ * The session's fields this tab has set since its last write. A field set
+ * is this tab's to write, even to the value it last read: tab A switching
+ * back to the timeline after tab B chose the causal view is A's latest
+ * choice, though it equals A's base. (The viewport is left to the merge,
+ * field by field, so one graph's layout does not carry another tab's away.)
+ */
+const claimedFields = new Set<keyof SessionData>()
+
 /** A stored record, filled out as `loadSessionData` fills it. */
 const storedSession = (): SessionData | null => {
   const saved = sessionDataPersistence.load<SessionData>()
@@ -368,6 +377,9 @@ export const useGlobalStore = create<GlobalState>()(
       },
       
       updateSessionData: (updates) => {
+        for (const field of Object.keys(updates) as (keyof SessionData)[]) {
+          if (field !== 'viewportState') claimedFields.add(field)
+        }
         set((state) => ({
           sessionData: { ...state.sessionData, ...updates }
         }))
@@ -440,13 +452,16 @@ export const useGlobalStore = create<GlobalState>()(
         // so its changes are kept rather than written over (#126).
         const ours = get().sessionData
         const theirs = storedSession()
-        const merged = theirs ? mergeSessionRecords(sessionBase, ours, theirs) : ours
+        const merged: SessionData = theirs ? { ...mergeSessionRecords(sessionBase, ours, theirs) } : ours
+        // What this tab set is its own, whatever the merge made of it.
+        for (const field of claimedFields) (merged as unknown as Record<string, unknown>)[field] = ours[field]
         // Nothing to write when storage already holds it (as after taking in
         // another tab's save), so two tabs do not answer each other's writes.
         const written = (theirs !== null && sameJson(merged, theirs)) || sessionDataPersistence.save(merged)
         // A write that failed (storage full) changes nothing here: the next
         // save tries this tab's changes again.
         if (!written) return
+        claimedFields.clear()
         // This tab keeps its own filters, view and viewport, and takes the
         // shared part (the causal arrangements) as merged; what it holds is
         // then the base of its next merge.
@@ -468,14 +483,16 @@ export const useGlobalStore = create<GlobalState>()(
       
       loadSessionData: () => {
         const savedSessionData = sessionDataPersistence.load<SessionData>()
+        claimedFields.clear()
         if (savedSessionData) {
           sessionBase = { ...initialSessionData, ...savedSessionData }
+          // The selection is not restored: the record is shared by every
+          // tab, so a stored selection may be another tab's, of another
+          // graph's events, and nothing says which graph it was made in.
           set({ 
             sessionData: sessionBase,
             activeFilters: savedSessionData.lastActiveFilters || initialFilters,
             viewMode: savedSessionData.lastViewMode || 'timeline',
-            selectedEvents: savedSessionData.lastSelectedEvents || [],
-            selectedArcs: savedSessionData.lastSelectedArcs || []
           })
         }
       },
@@ -484,6 +501,7 @@ export const useGlobalStore = create<GlobalState>()(
         userPreferencesPersistence.clear()
         sessionDataPersistence.clear()
         sessionBase = initialSessionData
+        claimedFields.clear()
         set((state) => ({
           userPreferences: initialUserPreferences,
           sessionData: initialSessionData,

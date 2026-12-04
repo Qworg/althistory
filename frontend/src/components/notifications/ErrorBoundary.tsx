@@ -1,7 +1,8 @@
 import { Component, ErrorInfo, ReactNode } from 'react'
 import { recordBoundaryError } from '@/components/feedback/diagnostics'
 import { ViewCrashNote } from './ViewCrashNote'
-import { retryFailedChunks } from '@/utils/lazyWithRetry'
+import { ChunkLoadError } from '@/utils/lazyChunk'
+import { retryChunkLoad } from '@/utils/chunkReload'
 
 export interface ErrorBoundaryProps {
   children: ReactNode
@@ -36,8 +37,8 @@ interface ErrorBoundaryState {
  * around the routed view (keyed on the route and the graph, so moving to
  * either starts it afresh) and App keeps an `app` one around everything as
  * the last resort. The default fallback has a "Reload page" affordance and a
- * "Try again" reset that retries rendering without a full navigation, and
- * fetches again a view's chunk that failed to load.
+ * "Try again" reset that retries rendering without a full navigation (for a
+ * view whose chunk failed to load, a reload: see utils/lazyChunk).
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { hasError: false, error: null }
@@ -64,9 +65,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleRetry = (): void => {
-    // A view whose chunk failed to load fetches it again (lazyWithRetry);
-    // otherwise React would rethrow the failure it kept.
-    retryFailedChunks()
+    // A view whose chunk failed to load needs a new page (utils/lazyChunk):
+    // rendering again would fail again. Offline, the message says why not.
+    if (this.state.error instanceof ChunkLoadError) {
+      if (!retryChunkLoad()) this.forceUpdate()
+      return
+    }
     this.setState({ hasError: false, error: null })
   }
 
@@ -121,6 +125,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                     An unexpected error stopped this part of the interface from rendering.
                   </p>
                 </>
+              )}
+              {error instanceof ChunkLoadError && typeof navigator !== 'undefined' && !navigator.onLine && (
+                <p className="mt-1 text-sm text-ink-secondary">
+                  You’re offline, and this view needs a connection the first time it opens.
+                </p>
               )}
               {error?.message && (
                 <pre className="font-mono-code mt-3 overflow-x-auto rounded bg-subtle p-2 text-xs text-ink-secondary">

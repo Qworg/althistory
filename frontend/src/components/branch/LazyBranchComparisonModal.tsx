@@ -1,11 +1,11 @@
 import { Suspense, useState } from 'react'
 import type { BranchComparisonModalProps } from './BranchComparisonModal'
-import { lazyWithRetry } from '@/utils/lazyWithRetry'
+import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
 // The comparison draws both graphs with Cytoscape, so the dialog is its own
 // chunk, with Cytoscape, fetched the first time it opens (#103).
-const LoadedBranchComparisonModal = lazyWithRetry(() => import('./BranchComparisonModal'), (m) => m.BranchComparisonModal)
+const LoadedBranchComparisonModal = lazyChunk(() => import('./BranchComparisonModal'), (m) => m.BranchComparisonModal)
 
 /**
  * The Compare branches dialog, loaded on first open. Once opened it stays

@@ -3,11 +3,11 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
-import { lazyWithRetry } from '@/utils/lazyWithRetry'
+import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
 // Its own chunk, fetched when the dialog is first opened (#103).
-const ApiKeyDashboard = lazyWithRetry(() => import('@/components/api-keys/ApiKeyDashboard'), (m) => m.ApiKeyDashboard)
+const ApiKeyDashboard = lazyChunk(() => import('@/components/api-keys/ApiKeyDashboard'), (m) => m.ApiKeyDashboard)
 
 interface UserProfileMenuProps {
   variant?: 'header' | 'sidebar'

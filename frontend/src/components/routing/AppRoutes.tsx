@@ -2,13 +2,13 @@ import { Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router'
 import { NotFoundView } from './NotFoundView'
 import { loadActorPerspectiveView, loadCausalGraphView, loadTimelineView } from './viewChunks'
-import { lazyWithRetry } from '@/utils/lazyWithRetry'
+import { lazyChunk } from '@/utils/lazyChunk'
 
 // Each view is loaded on demand (#103); see viewChunks. A view whose chunk
-// fails to load is fetched again by the view boundary's "Try again".
-const TimelineView = lazyWithRetry(loadTimelineView, (m) => m.TimelineView)
-const CausalGraphView = lazyWithRetry(loadCausalGraphView, (m) => m.CausalGraphView)
-const ActorPerspectiveView = lazyWithRetry(loadActorPerspectiveView, (m) => m.ActorPerspectiveView)
+// fails to load is loaded by the view boundary's "Try again" (a reload).
+const TimelineView = lazyChunk(loadTimelineView, (m) => m.TimelineView)
+const CausalGraphView = lazyChunk(loadCausalGraphView, (m) => m.CausalGraphView)
+const ActorPerspectiveView = lazyChunk(loadActorPerspectiveView, (m) => m.ActorPerspectiveView)
 
 /** "/" -> "/timeline", keeping a shared link's filters (query) and fragment. */
 function RootRedirect() {

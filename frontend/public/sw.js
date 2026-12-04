@@ -26,13 +26,19 @@
  * worker has no access to localStorage, and this worker uses no IndexedDB).
  *
  * Limits: this is a cache of the shell, not offline data sync. It does not do
- * background sync, does not resolve data conflicts, does not verify that a
- * cached shell matches the deployed build beyond the cache-version bump below,
- * and does not guarantee that every asset of a fresh deploy was fetched before
- * the connection dropped.
+ * background sync and does not resolve data conflicts. A deploy reaches the
+ * cache when the browser next checks for a new worker (on a navigation, at
+ * most a day apart): until then an offline tab has the build it last cached.
+ * A file of the build that could not be fetched at install (the connection
+ * dropped) is not cached; the rest of the install goes on.
  */
 
-const CACHE_NAME = 'althistory-shell-v3'
+// Stamped by the build with an id of its files (src/offline/serviceWorkerBuild.ts),
+// so every deploy changes this file: the browser installs the new worker, which
+// caches the new build's files, and its activation deletes the old cache.
+const BUILD_ID = 'unbuilt'
+const CACHE_PREFIX = 'althistory-shell-'
+const CACHE_NAME = `${CACHE_PREFIX}v3-${BUILD_ID}`
 const SHELL_URLS = ['/', '/index.html', '/favicon.svg']
 
 /** Same-origin asset URLs referenced by the document, e.g. `/assets/index-abc.js`. */
@@ -129,7 +135,9 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+        Promise.all(
+          keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key)),
+        ),
       )
       .then(() => self.clients.claim()),
   )
@@ -177,12 +185,14 @@ self.addEventListener('fetch', (event) => {
   // successful responses are stored, so a 404 for a removed asset does not
   // poison the cache with an error page -- nor a page served in a removed
   // chunk's place.
-  // `ignoreVary`: a server that sends `Vary: Origin` (as `vite preview` does)
-  // would otherwise miss every entry cached at install, which was fetched
-  // without the Origin header a module script is requested with. A built
-  // asset's name changes with its content, so no variant can be stale.
+  // A built file (under /assets/) is matched ignoring `Vary`: a server that
+  // sends `Vary: Origin` (as `vite preview` does) would otherwise miss every
+  // one cached at install, which was fetched without the Origin header a
+  // module script is requested with. Its name changes with its content, so no
+  // variant of it can be stale. Any other file is matched as usual.
+  const ignoreVary = url.pathname.startsWith('/assets/')
   event.respondWith(
-    caches.match(request, { ignoreVary: true }).then((cached) => {
+    caches.match(request, { ignoreVary }).then((cached) => {
       if (cached) return cached
       return fetch(request).then((response) => {
         if (isCacheable(request.url, response)) {

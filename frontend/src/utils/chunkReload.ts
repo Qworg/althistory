@@ -18,8 +18,13 @@ export interface ChunkReloadEnvironment {
   storage: Pick<Storage, 'getItem' | 'setItem'>
 }
 
+/** The page's reload, behind an object so a test can stand in for it (jsdom cannot reload). */
+export const page = {
+  reload: (): void => window.location.reload(),
+}
+
 const browser = (): ChunkReloadEnvironment => ({
-  reload: () => window.location.reload(),
+  reload: () => page.reload(),
   now: () => Date.now(),
   online: () => navigator.onLine,
   storage: window.sessionStorage,
@@ -44,9 +49,20 @@ export function reloadForMissingChunk(event: Event, env: ChunkReloadEnvironment 
     return false
   }
   // Vite then resolves the import with nothing instead of throwing; the lazy
-  // components wait for the reload (utils/lazyWithRetry).
+  // components wait for the reload (utils/lazyChunk).
   event.preventDefault()
   env.reload()
+  return true
+}
+
+/**
+ * "Try again" after a chunk failed to load: a new page, the only way to load
+ * it (see utils/lazyChunk), with no once-a-minute guard since the user asked.
+ * Offline it would fail the same way, so nothing happens: false.
+ */
+export function retryChunkLoad(online: boolean = navigator.onLine): boolean {
+  if (!online) return false
+  page.reload()
   return true
 }
 

@@ -17,6 +17,12 @@ describe('Header', () => {
     expect(await screen.findByRole('toolbar', { name: 'View toolbar' })).toBeInTheDocument()
     unmount()
 
+    // With a trailing slash it is still the timeline, as the router reads it.
+    window.history.pushState({}, '', '/timeline/')
+    const again = renderWithProviders(<Header {...defaultProps} />)
+    expect(await screen.findByRole('toolbar', { name: 'View toolbar' })).toBeInTheDocument()
+    again.unmount()
+
     window.history.pushState({}, '', '/no-such-view')
     renderWithProviders(<Header {...defaultProps} />)
     expect(screen.getByRole('banner')).toBeInTheDocument()

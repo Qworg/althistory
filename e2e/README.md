@@ -18,6 +18,7 @@ Vitest setup.
 | `tests/ingestion.spec.ts` | Open the Req 19 ingestion wizard and reach the review table | The wizard opens from the toolbar, `POST /api/ingest/url` is sent, the editable review table renders the extraction, and approving imports the selection (`POST /api/ingest/jobs/:id/approve`) |
 | `tests/offline.spec.ts` | Go offline | The `offline-indicator` appears with `data-online="false"` while the browser is offline and disappears on reconnect |
 | `tests/offline-shell.spec.ts` | Reload offline after one online visit, with the service worker running | The timeline renders from the worker's cache, and a dialog never opened before (its own chunk) opens |
+| `tests/chunk-retry.spec.ts` | A dialog's chunk fails to load (route abort), then the network comes back | The failure stays in the dialog's message with the toolbar still there, and Try again (a reload) ends with the wizard open |
 | `tests/live-sync.spec.ts` | The live sync badge over a real browser WebSocket (`page.routeWebSocket` speaks the stream protocol) | A refused feed offers Retry and does not retry by itself; Retry reconnects and the badge says "Live sync on". After the open graph's access is revoked, the app reconnects with a graph-list token, watches only `*`, and the badge says "Live sync: not watching this graph" |
 | `tests/visual.spec.ts` | Visual regression (`@visual`) | `toHaveScreenshot` for two views only: the timeline SVG and the ingestion review dialog |
 

@@ -8,7 +8,7 @@
  * "Cancelled": the panel never reports a cancel the server has not made.
  */
 
-import React, { useRef } from 'react'
+import React from 'react'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { formatHistoricalRange } from '@/utils/historicalTime'
@@ -17,6 +17,22 @@ import { CopyOperation } from '@/types'
 import { COPY_TYPE_LABELS } from './copyTypeLabels'
 import { copyTimeLeft, formatTimeLeft, type CopyObservation } from '@/utils/copyEstimate'
 import { CopyStatusBadge } from './CopyStatusBadge'
+
+/**
+ * Where each running copy stood when this tab first saw it, on this browser's
+ * clock: its time left is read from the rate since then (Req 11.3). Kept for
+ * the tab, not the panel, so closing and reopening the panel keeps the rate.
+ */
+const firstSeen = new Map<string, CopyObservation>()
+
+/** A running copy's time left, re-read at each status poll (every 2 s). */
+function timeLeftText(operation: CopyOperation): string {
+  const latest = { progress: operation.progress ?? 0, at: Date.now() }
+  const first = firstSeen.get(operation.id)
+  if (!first) firstSeen.set(operation.id, latest)
+  const left = first ? copyTimeLeft(first, latest) : null
+  return left === null ? 'estimating the time left' : formatTimeLeft(left)
+}
 
 interface GraphCopyProgressPanelProps {
   isOpen: boolean
@@ -44,18 +60,6 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
     cancelCopy,
     clearCompletedOperations
   } = useGraphCopy()
-
-  // Where each running copy stood when this panel first saw it, on this
-  // browser's clock: its time left is read from the rate since then (Req 11.3).
-  const firstSeen = useRef(new Map<string, CopyObservation>())
-  /** A running copy's time left, re-read at each status poll (every 2 s). */
-  const timeLeftText = (operation: CopyOperation): string => {
-    const latest = { progress: operation.progress ?? 0, at: Date.now() }
-    const first = firstSeen.current.get(operation.id)
-    if (!first) firstSeen.current.set(operation.id, latest)
-    const left = first ? copyTimeLeft(first, latest) : null
-    return left === null ? 'estimating the time left' : formatTimeLeft(left)
-  }
 
   const iconButton =
     'p-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected'

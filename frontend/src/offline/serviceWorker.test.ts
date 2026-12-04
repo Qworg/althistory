@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // The worker is a plain script in `public/`, copied verbatim into `dist/` by
 // Vite. `?raw` imports its text so it can be evaluated in a sandbox below.
 import swSource from '../../public/sw.js?raw'
+import { buildIdOf, stampServiceWorker } from './serviceWorkerBuild'
 
 /**
  * Behavioural tests for `public/sw.js`, the app-shell service worker.
@@ -19,7 +20,8 @@ import swSource from '../../public/sw.js?raw'
  */
 
 const ORIGIN = 'https://app.example'
-const CACHE_NAME = 'althistory-shell-v3'
+/** The unstamped worker's cache: the build writes its own id in place of `unbuilt`. */
+const CACHE_NAME = 'althistory-shell-v3-unbuilt'
 
 /**
  * The subset of `Request` the worker reads. `mode: 'navigate'` requests cannot
@@ -42,7 +44,7 @@ type SwListener = (event: SwEvent) => void
 
 interface FakeCaches {
   open: (name: string) => Promise<FakeCache>
-  match: (key: string | Request) => Promise<Response | undefined>
+  match: (key: string | Request, options?: { ignoreVary?: boolean }) => Promise<Response | undefined>
   keys: () => Promise<string[]>
   delete: (name: string) => Promise<boolean>
 }
@@ -54,8 +56,10 @@ interface FakeCache {
   match: (key: string | Request) => Promise<Response | undefined>
 }
 
+/** A same-origin URL as its path, as the browser's cache treats `/x` and `${ORIGIN}/x` alike. */
 function keyOf(key: string | Request): string {
-  return typeof key === 'string' ? key : key.url
+  const url = typeof key === 'string' ? key : key.url
+  return url.startsWith(ORIGIN) ? url.slice(ORIGIN.length) : url
 }
 
 interface Sandbox {
@@ -63,15 +67,17 @@ interface Sandbox {
   store: Map<string, Map<string, Response>>
   caches: FakeCaches
   fetchMock: ReturnType<typeof vi.fn<(input: string | Request) => Promise<Response>>>
+  /** The options of each `caches.match`, in order. */
+  matchOptions: ({ ignoreVary?: boolean } | undefined)[]
 }
-
-const source = swSource
 
 function loadServiceWorker(
   fetchImpl: (input: string | Request) => Promise<Response>,
+  // A later deploy's worker shares the browser's caches with the one before.
+  { source = swSource, store = new Map<string, Map<string, Response>>() } = {},
 ): Sandbox {
-  const store = new Map<string, Map<string, Response>>()
   const fetchMock = vi.fn(fetchImpl)
+  const matchOptions: ({ ignoreVary?: boolean } | undefined)[] = []
 
   const cacheFor = (name: string): FakeCache => {
     const entries = store.get(name) ?? new Map<string, Response>()
@@ -98,7 +104,8 @@ function loadServiceWorker(
 
   const caches: FakeCaches = {
     open: async (name) => cacheFor(name),
-    match: async (key) => {
+    match: async (key, options) => {
+      matchOptions.push(options)
       for (const entries of store.values()) {
         const hit = entries.get(keyOf(key))
         if (hit) return hit
@@ -122,7 +129,7 @@ function loadServiceWorker(
   const factory = new Function('self', 'caches', 'fetch', 'Response', source)
   factory(fakeSelf, caches, fetchMock, Response)
 
-  return { listeners, store, caches, fetchMock }
+  return { listeners, store, caches, fetchMock, matchOptions }
 }
 
 function installWork(sandbox: Sandbox): Promise<unknown>[] {
@@ -130,6 +137,12 @@ function installWork(sandbox: Sandbox): Promise<unknown>[] {
   const install = sandbox.listeners.get('install')
   expect(install).toBeDefined()
   install?.({ waitUntil: (work) => pending.push(work) })
+  return pending
+}
+
+function activateWork(sandbox: Sandbox): Promise<unknown>[] {
+  const pending: Promise<unknown>[] = []
+  sandbox.listeners.get('activate')?.({ waitUntil: (work) => pending.push(work) })
   return pending
 }
 
@@ -230,6 +243,64 @@ describe('app-shell service worker', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await Promise.all(installWork(installing))
     expect(installing.store.get(CACHE_NAME)?.has('/assets/gone.js')).toBe(false)
+  })
+
+  it('after a later deploy, caches that deploy’s new chunks and drops the old build’s', async () => {
+    const deploy1 = ['assets/index-1.js', 'assets/TimelineView-1.js']
+    const deploy2 = ['assets/index-2.js', 'assets/TimelineView-1.js', 'assets/NewDialog-2.js']
+    const serve = (manifest: string[]) => async (input: string | Request) => {
+      const url = String(input)
+      if (url === '/precache-manifest.json') return Response.json(manifest)
+      if (url.startsWith('/assets/')) {
+        return new Response(`/* ${url} */`, { status: 200, headers: { 'content-type': 'text/javascript' } })
+      }
+      return new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html' } })
+    }
+    const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1))
+    const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2))
+    // The bytes differ, so the browser installs deploy 2's worker.
+    expect(worker2).not.toBe(worker1)
+
+    // Deploy 1, visited online: its worker installs and caches its build.
+    const first = loadServiceWorker(serve(deploy1), { source: worker1 })
+    await Promise.all(installWork(first))
+    await Promise.all(activateWork(first))
+
+    // Deploy 2: the browser installs its worker over the same caches.
+    const second = loadServiceWorker(serve(deploy2), { source: worker2, store: first.store })
+    await Promise.all(installWork(second))
+    await Promise.all(activateWork(second))
+
+    // One cache, deploy 2's, with the chunk new in deploy 2.
+    expect([...first.store.keys()]).toEqual([`althistory-shell-v3-${buildIdOf(deploy2)}`])
+    const entries = [...first.store.values()][0]!
+    expect(entries.has('/assets/NewDialog-2.js')).toBe(true)
+    expect(entries.has('/assets/index-1.js')).toBe(false)
+
+    // Offline, the new chunk is served from it.
+    const offline = loadServiceWorker(
+      async () => {
+        throw new Error('offline')
+      },
+      { source: worker2, store: first.store },
+    )
+    const response = await runFetch(offline, { method: 'GET', url: `${ORIGIN}/assets/NewDialog-2.js`, mode: 'cors' })
+    await expect(response?.text()).resolves.toBe('/* /assets/NewDialog-2.js */')
+  })
+
+  it('leaves caches that are not the app shell’s alone on activation', async () => {
+    const sandbox = loadServiceWorker(async () => new Response('ok', { status: 200 }))
+    await sandbox.caches.open('someone-else')
+    await sandbox.caches.open('althistory-shell-v2')
+    await Promise.all(activateWork(sandbox))
+    expect([...sandbox.store.keys()]).toEqual(['someone-else'])
+  })
+
+  it('ignores Vary only for the built files under /assets/', async () => {
+    const sandbox = loadServiceWorker(async () => new Response('ok', { status: 200 }))
+    await runFetch(sandbox, { method: 'GET', url: `${ORIGIN}/assets/index-abc.js`, mode: 'cors' })
+    await runFetch(sandbox, { method: 'GET', url: `${ORIGIN}/favicon.svg`, mode: 'no-cors' })
+    expect(sandbox.matchOptions).toEqual([{ ignoreVary: true }, { ignoreVary: false }])
   })
 
   it('does not let a failed navigation overwrite the cached shell', async () => {

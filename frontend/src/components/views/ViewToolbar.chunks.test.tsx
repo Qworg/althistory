@@ -110,21 +110,19 @@ vi.mock('@/hooks/useExport', async (importOriginal) => {
   }
 })
 import { ErrorBoundary } from '@/components/notifications/ErrorBoundary'
+import { page } from '@/utils/chunkReload'
 
-// The import wizard's chunk: missing the first time, there the next.
-const chunk = vi.hoisted(() => ({ missing: true }))
+// The import wizard's chunk cannot be fetched; once failed, Chromium fails
+// every later import of it at once, so the mock fails every time too.
 vi.mock('@/components/import/ImportWizard', () => {
-  if (chunk.missing) {
-    chunk.missing = false
-    throw new TypeError('Failed to fetch dynamically imported module: /assets/ImportWizard-old.js')
-  }
-  return { ImportWizard: () => <div role="dialog" aria-label="Import">the import wizard</div> }
+  throw new TypeError('Failed to fetch dynamically imported module: /assets/ImportWizard-old.js')
 })
 
 describe('a dialog whose chunk cannot be loaded', () => {
-  it('says so in place of the dialog, keeps the toolbar, and loads it on Try again', async () => {
+  it('says so in place of the dialog, keeps the toolbar, and reloads the page on Try again', async () => {
     const user = userEvent.setup()
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
     renderWithProviders(
       <ErrorBoundary>
         <div>the header</div>
@@ -140,6 +138,6 @@ describe('a dialog whose chunk cannot be loaded', () => {
     expect(screen.getByRole('toolbar', { name: 'View toolbar' })).toBeInTheDocument()
 
     await user.click(within(alert).getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByRole('dialog', { name: 'Import' })).toBeInTheDocument()
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })

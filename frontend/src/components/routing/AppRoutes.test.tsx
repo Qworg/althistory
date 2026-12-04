@@ -3,7 +3,6 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
 import { AppRoutes } from './AppRoutes'
-import { preloadViews } from './viewChunks'
 import { Sidebar } from '@/components/layout/Sidebar'
 
 vi.mock('@/components/views/TimelineView', () => ({ TimelineView: () => <div>Timeline view</div> }))
@@ -69,12 +68,5 @@ describe('AppRoutes', () => {
     await userEvent.setup().click(screen.getByRole('link', { name: 'Go to the timeline' }))
     expect(await screen.findByText('Timeline view')).toBeInTheDocument()
     expect(screen.getByLabelText('location')).toHaveTextContent(/^\/timeline$/)
-  })
-
-  it('can fetch every view ahead of a visit, and a view so fetched shows without a loading step', async () => {
-    preloadViews()
-    await vi.dynamicImportSettled()
-    renderAt('/actor-perspective')
-    expect(await screen.findByText('Actor view')).toBeInTheDocument()
   })
 })
