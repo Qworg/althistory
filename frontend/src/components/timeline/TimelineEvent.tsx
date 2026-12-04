@@ -83,6 +83,8 @@ export interface TimelineEventProps {
    * new timestamp via the shared d3 time scale.
    */
   onDragStart?: (event: Event, native: React.MouseEvent) => void
+  /** A finger came down on the mark: Timeline picks it up if it is held. */
+  onTouchDragStart?: (event: Event, native: React.PointerEvent) => void
   /**
    * Called when the event mark is hovered or focused. `position` is the mark's
    * inner-SVG coordinate, used by the parent to place a tooltip.
@@ -121,6 +123,7 @@ export const TimelineEvent = memo(function TimelineEvent({
   onClick,
   onContextMenu,
   onDragStart,
+  onTouchDragStart,
   onHoverEnter,
   onHoverLeave
 }: TimelineEventProps) {
@@ -138,6 +141,11 @@ export const TimelineEvent = memo(function TimelineEvent({
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     onDragStart?.(event, e)
   }, [onDragStart, event])
+
+  // A finger drags after a hold (a mouse or a pen goes by mousedown, above).
+  const handlePointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') onTouchDragStart?.(event, e)
+  }, [onTouchDragStart, event])
 
   const handleHoverEnter = useCallback(() => {
     onHoverEnter?.(event, { x, y })
@@ -201,6 +209,7 @@ export const TimelineEvent = memo(function TimelineEvent({
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       onMouseDown={handleMouseDown}
+      onPointerDown={handlePointerDown}
       onMouseEnter={handleHoverEnter}
       onMouseLeave={handleHoverLeave}
       onFocus={handleHoverEnter}

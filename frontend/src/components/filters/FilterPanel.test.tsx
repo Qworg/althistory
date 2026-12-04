@@ -91,6 +91,26 @@ describe('FilterPanel', () => {
     })
   })
 
+  describe('the address', () => {
+    beforeEach(() => window.history.replaceState(null, '', '/'))
+
+    it('writes only its own keys, keeping the view\'s (?actor=, ?event=)', () => {
+      window.history.replaceState(null, '', '/actor-perspective?actor=Ada%20Lovelace&event=e1')
+      renderWithRouter(<FilterPanel {...mockProps} filters={{ ...mockFilters, searchQuery: 'engine', actors: ['Actor 1'] }} />)
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('actor')).toBe('Ada Lovelace')
+      expect(params.get('event')).toBe('e1')
+      expect(params.get('search')).toBe('engine')
+      expect(params.get('actors')).toBe('Actor 1')
+    })
+
+    it('leaves the address alone when it already says the same', () => {
+      window.history.replaceState(null, '', '/actor-perspective?actor=Ada')
+      renderWithRouter(<FilterPanel {...mockProps} />)
+      expect(window.location.search).toBe('?actor=Ada')
+    })
+  })
+
   describe('historical date bounds', () => {
     // The panel mirrors its filters into the URL, and jsdom keeps the URL
     // between tests.

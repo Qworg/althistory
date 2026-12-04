@@ -53,6 +53,9 @@ const DEFAULT_FILTERS: FilterState = {
 /** Actors and targets listed before "Show all". */
 const LIST_PREVIEW = 8
 
+/** The query keys the panel writes (and the only ones it touches). */
+const FILTER_URL_KEYS = ['search', 'actors', 'targets', 'eventTypes', 'startDate', 'endDate', 'confidence'] as const
+
 export function FilterPanel({
   filters,
   onFiltersChange,
@@ -121,7 +124,15 @@ export function FilterPanel({
     }
   }, [searchParams])
 
-  // Update URL when filters change
+  // Write the filters into the address. Only the panel's own keys: the rest
+  // of the query belongs to the view (`?actor=` on the actor view, `?event=`
+  // on the timeline), and replacing the whole query wiped them. Nothing is
+  // written when the address already says the same, so a navigation (which
+  // re-runs this) does not navigate again.
+  const searchParamsRef = useRef(searchParams)
+  useEffect(() => {
+    searchParamsRef.current = searchParams
+  }, [searchParams])
   useEffect(() => {
     const newParams = new URLSearchParams()
     
@@ -148,7 +159,12 @@ export function FilterPanel({
       newParams.set('confidence', filters.confidenceThreshold.toString())
     }
     
-    setSearchParams(newParams, { replace: true })
+    const current = searchParamsRef.current
+    if (FILTER_URL_KEYS.every((key) => current.get(key) === newParams.get(key))) return
+    const next = new URLSearchParams(current)
+    for (const key of FILTER_URL_KEYS) next.delete(key)
+    newParams.forEach((value, key) => next.set(key, value))
+    setSearchParams(next, { replace: true })
   }, [filters, setSearchParams, worldCalendar])
 
   const handleFilterChange = (key: keyof FilterState, value: unknown) => {

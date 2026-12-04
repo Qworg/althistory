@@ -137,3 +137,67 @@ export function findEscapedParentArc(
     ? null
     : parent
 }
+
+/**
+ * The ids of every arc under `arcId`: its children, their children, and so on.
+ * A stored cycle cannot loop: each arc is visited once.
+ */
+export function descendantArcIds(arcId: string, arcs: readonly Arc[]): Set<string> {
+  const childrenOf = new Map<string, string[]>()
+  for (const arc of arcs) {
+    if (!arc.parent_arc_id) continue
+    const siblings = childrenOf.get(arc.parent_arc_id)
+    if (siblings) siblings.push(arc.id)
+    else childrenOf.set(arc.parent_arc_id, [arc.id])
+  }
+  const found = new Set<string>()
+  const queue = [...(childrenOf.get(arcId) ?? [])]
+  while (queue.length > 0) {
+    const id = queue.shift()!
+    if (found.has(id) || id === arcId) continue
+    found.add(id)
+    queue.push(...(childrenOf.get(id) ?? []))
+  }
+  return found
+}
+
+/**
+ * The arcs that could be the parent of an arc, by structure alone: every arc
+ * but the arc itself and its own descendants (a parent there would make a
+ * loop). `arcId` is null for an arc not made yet. The server refuses the same.
+ */
+export function possibleParentArcs(arcId: string | null, arcs: readonly Arc[]): Arc[] {
+  if (!arcId) return [...arcs]
+  const below = descendantArcIds(arcId, arcs)
+  return arcs.filter((arc) => arc.id !== arcId && !below.has(arc.id))
+}
+
+/** Whether `parent`'s window holds the whole of `span`, both edges included. */
+export function arcSpanContains(parent: Arc, span: { start: Date; end: Date }): boolean {
+  return windowContains(parent.start_time, parent.end_time, span.start, span.end)
+}
+
+/**
+ * Why `parentId` cannot be the parent of the arc `arcId` (null for a new arc)
+ * spanning `span`, or null when it can (or when no parent is named).
+ *
+ * The rule a drag keeps (an arc lies within its parent), and the server's:
+ * the parent is another arc of the graph, not one of the arc's own
+ * descendants, and its span holds the arc's.
+ */
+export function parentArcRefusal(
+  arcId: string | null,
+  parentId: string | null | undefined,
+  span: { start: Date; end: Date },
+  arcs: readonly Arc[]
+): string | null {
+  if (!parentId) return null
+  if (parentId === arcId) return 'an arc cannot be its own parent'
+  const parent = arcs.find((arc) => arc.id === parentId)
+  if (!parent) return 'the chosen parent is no longer an arc of this graph'
+  if (arcId && descendantArcIds(arcId, arcs).has(parentId)) {
+    return `"${parent.name}" is one of this arc's own sub-arcs`
+  }
+  if (!arcSpanContains(parent, span)) return `it would extend outside its parent arc "${parent.name}"`
+  return null
+}

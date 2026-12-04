@@ -39,6 +39,17 @@ describe('demo server', () => {
     expect(links.data.data).toHaveLength(24)
   })
 
+  it('lists the events of a window of time, both ends included, as the route does', async () => {
+    const { respond } = await load()
+    const all = (await respond(request('get', '/events'))).data.data as Array<{ timestamp: string }>
+    const [, second, third, fourth] = all
+    const window = await respond(
+      request('get', `/events?startTime=${encodeURIComponent(second!.timestamp)}&endTime=${encodeURIComponent(fourth!.timestamp)}`)
+    )
+    expect((window.data.data as Array<{ timestamp: string }>).map((e) => e.timestamp)).toEqual([second, third, fourth].map((e) => e!.timestamp))
+    expect(window.data.pagination.total).toBe(3)
+  })
+
   it('keeps an edit for the tab, and every read sees it', async () => {
     const { respond } = await load()
     const created = await respond(

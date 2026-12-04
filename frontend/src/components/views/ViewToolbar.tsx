@@ -14,6 +14,7 @@ import {
 import { PanelBase } from '@/components/modals/ModalBase'
 import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
 import { useCreateArc } from '@/hooks/useAPI'
+import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { useActiveGraphId, useActiveGraph, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
 import { StreamingStatusBadge, type LiveSyncBadgeStatus } from '@/components/streaming/StreamingStatusBadge'
@@ -131,12 +132,14 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     selectedArcs, 
     activeFilters,
     clearSelection,
+    setSelectedArcs,
+    setSelectedEvents,
     clearFilters,
     sessionData,
     updateSessionData,
     setFilterPanelOpen,
     uiState
-  } = useGlobalStore(useShallow((state) => ({ selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, clearSelection: state.clearSelection, clearFilters: state.clearFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData, setFilterPanelOpen: state.setFilterPanelOpen, uiState: state.uiState })))
+  } = useGlobalStore(useShallow((state) => ({ selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, clearSelection: state.clearSelection, setSelectedArcs: state.setSelectedArcs, setSelectedEvents: state.setSelectedEvents, clearFilters: state.clearFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData, setFilterPanelOpen: state.setFilterPanelOpen, uiState: state.uiState })))
 
   // Modal states
   const [showCopyModal, setShowCopyModal] = useState(false)
@@ -910,18 +913,32 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
       />
 
       {/* Create Arc Panel */}
-      <ArcDetailPanel
-        arc={null}
-        isOpen={showCreateArcPanel}
-        onClose={() => setShowCreateArcPanel(false)}
-        onSave={async () => {}}
-        onCreate={async (arcData: CreateArcRequest) => {
-          await createArcMutation.mutateAsync(arcData)
-        }}
-      />
+      {showCreateArcPanel && (
+        <CreateArcPanel
+          onClose={() => setShowCreateArcPanel(false)}
+          onCreate={async (arcData: CreateArcRequest) => {
+            const outcome = await createArcMutation.mutateAsync(arcData)
+            // Select the new arc (the timeline then opens the arcs above a
+            // sub-arc, rather than leave it folded under its parent).
+            if (outcome.delivery === 'sent') {
+              setSelectedEvents([])
+              setSelectedArcs([outcome.value.id])
+            }
+          }}
+        />
+      )}
 
     </>
   )
+}
+
+/**
+ * The toolbar's Create Arc panel, with the graph's arcs as the parents it can
+ * be put under. Mounted only while open, so the arcs are read only then.
+ */
+function CreateArcPanel({ onClose, onCreate }: { onClose: () => void; onCreate: (data: CreateArcRequest) => Promise<void> }) {
+  const { data: arcs = [] } = useArcs()
+  return <ArcDetailPanel arc={null} isOpen={true} onClose={onClose} onSave={async () => {}} onCreate={onCreate} arcs={arcs} />
 }
 
 interface GraphMenuProps {

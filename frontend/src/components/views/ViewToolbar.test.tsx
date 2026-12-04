@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, act } from '@testing-library/react'
+import { screen, fireEvent, act, within, waitFor } from '@testing-library/react'
+import { apiClient } from '@/services/api'
 import { axe } from 'vitest-axe'
 import { renderWithProviders } from '../../test/utils'
 import { ViewToolbar } from './ViewToolbar'
@@ -37,6 +38,8 @@ describe('ViewToolbar', () => {
       searchQuery: '',
     },
     clearSelection: vi.fn(),
+    setSelectedArcs: vi.fn(),
+    setSelectedEvents: vi.fn(),
     clearFilters: vi.fn(),
     sessionData: {
       viewportState: {
@@ -92,6 +95,35 @@ describe('ViewToolbar', () => {
   })
 
   describe('Timeline view toolbar', () => {
+    it('selects an arc made with Create Arc, so the timeline shows it even under a collapsed parent', async () => {
+      const made = {
+        id: 'arc-new', name: 'Hastings campaign', description: 'The march south',
+        start_time: '1066-10-01T00:00:00.000Z', end_time: '1066-11-01T00:00:00.000Z',
+        level: 0, parent_arc_id: null, created_at: '', updated_at: '',
+      }
+      // The create hook reads the store through a selector (addArc).
+      const store = asStore({ ...mockStore, addArc: vi.fn() })
+      mockUseGlobalStore.mockImplementation(((selector?: (state: GlobalStoreState) => unknown) =>
+        selector ? selector(store) : store) as typeof useGlobalStore)
+      const create = vi.spyOn(apiClient.arcs, 'create').mockResolvedValue(made)
+      const list = vi.spyOn(apiClient.arcs, 'getAll').mockResolvedValue([])
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create Arc' }))
+      const panel = await screen.findByRole('dialog')
+      fireEvent.change(within(panel).getByLabelText(/^name/i), { target: { value: made.name } })
+      fireEvent.change(within(panel).getByLabelText(/^description/i), { target: { value: made.description } })
+      fireEvent.change(within(panel).getByLabelText(/start time/i), { target: { value: '1066-10-01T00:00' } })
+      fireEvent.change(within(panel).getByLabelText(/end time/i), { target: { value: '1066-11-01T00:00' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Create Arc' }))
+
+      await waitFor(() => expect(mockStore.setSelectedArcs).toHaveBeenCalledWith(['arc-new']))
+      expect(create).toHaveBeenCalled()
+      expect(mockStore.setSelectedEvents).toHaveBeenCalledWith([])
+      create.mockRestore()
+      list.mockRestore()
+    })
+
     it('renders timeline-specific actions', () => {
       renderWithProviders(<ViewToolbar viewMode="timeline" />)
       

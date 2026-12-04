@@ -13,17 +13,10 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import ArcCreationModal from './ArcCreationModal'
 import EventArcAssignment from './EventArcAssignment'
 import ArcDetailPanel from '@/components/modals/ArcDetailPanel'
 import { EventDetailModal } from '@/components/modals/EventDetailModal'
 import type { Arc, Event } from '@/types'
-
-const mutateAsync = vi.fn()
-vi.mock('@/hooks/useAPI', () => ({
-  useCreateArc: () => ({ mutateAsync, isPending: false }),
-}))
 
 const engine: Event = {
   id: 'e1',
@@ -102,46 +95,39 @@ describe('historical dates in the arc and event dialogs', () => {
     expect(screen.queryByText(/would be outside the new time range/)).not.toBeInTheDocument()
   })
 
-  it('ArcCreationModal shows the selected range and contained events in UTC', () => {
-    const queryClient = new QueryClient()
+  it('ArcDetailPanel creating from a range fills its dates in UTC', () => {
     render(
-      <QueryClientProvider client={queryClient}>
-        <ArcCreationModal
-          isOpen
-          onClose={vi.fn()}
-          timeRange={{ start: new Date('1843-11-20T00:00:00.000Z'), end: new Date('1844-01-01T00:00:00.000Z') }}
-          containedEvents={[engine]}
-          parentArcs={[]}
-        />
-      </QueryClientProvider>
+      <ArcDetailPanel
+        arc={null}
+        isOpen
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        onCreate={vi.fn()}
+        initialRange={{ start: new Date('1843-11-20T00:00:00.000Z'), end: new Date('1844-01-01T00:00:00.000Z') }}
+      />
     )
-    const range = screen.getByText('Selected Time Range').parentElement!
-    expect(range).toHaveTextContent('Start: Nov 20, 1843')
-    expect(range).toHaveTextContent('End: Jan 1, 1844')
     expect(screen.getByLabelText(/start time/i)).toHaveValue('1843-11-20T00:00')
-    expectUtcDate(screen.getByText('Babbage completes the Engine').parentElement!)
+    expect(screen.getByLabelText(/end time/i)).toHaveValue('1844-01-01T00:00')
   })
 
-  it('ArcCreationModal saves the range it showed, to the second', async () => {
-    mutateAsync.mockResolvedValue(era)
-    const queryClient = new QueryClient()
+  it('ArcDetailPanel creating from a range saves the range it showed, to the second', async () => {
+    const onCreate = vi.fn().mockResolvedValue(undefined)
     render(
-      <QueryClientProvider client={queryClient}>
-        <ArcCreationModal
-          isOpen
-          onClose={vi.fn()}
-          timeRange={{ start: new Date('1843-11-20T00:00:00.000Z'), end: new Date('1844-01-01T00:00:00.000Z') }}
-          containedEvents={[]}
-          parentArcs={[]}
-        />
-      </QueryClientProvider>
+      <ArcDetailPanel
+        arc={null}
+        isOpen
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        onCreate={onCreate}
+        initialRange={{ start: new Date('1843-11-20T00:00:00.000Z'), end: new Date('1844-01-01T00:00:00.000Z') }}
+      />
     )
     fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'The Engine' } })
     fireEvent.change(screen.getByLabelText(/^description/i), { target: { value: 'Its construction' } })
-    fireEvent.submit(screen.getByLabelText(/^name/i).closest('form')!)
+    fireEvent.click(screen.getByRole('button', { name: 'Create Arc' }))
 
     await waitFor(() =>
-      expect(mutateAsync).toHaveBeenCalledWith(
+      expect(onCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           start_time: '1843-11-20T00:00:00.000Z',
           end_time: '1844-01-01T00:00:00.000Z',

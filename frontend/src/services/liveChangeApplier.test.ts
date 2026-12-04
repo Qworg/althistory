@@ -9,6 +9,7 @@ import {
   GRAPH_COUNTS_REFRESH_MS,
   LiveChangeApplier,
 } from './liveChangeApplier'
+import { notePatchedEvent, resetPatchedForTests } from './timelinePages'
 
 let seq = 0
 function added(graphId: string, type: 'event' | 'arc' | 'relationship', id: string, extra: Partial<LiveChange> = {}): LiveChange {
@@ -369,6 +370,52 @@ describe('LiveChangeApplier', () => {
     applier.push(added('g1', 'event', 'e2', { origin: 'tab-2' }))
     await vi.advanceTimersByTimeAsync(DATA_REFRESH_MS + 150)
     expect(sink.markFresh).toHaveBeenCalled()
+  })
+
+  describe("the timeline's pages, which the tab's own event writes patch in place (#106)", () => {
+    /** The events queries each 'events' refetch would read again. */
+    function refetchedEvents(): string[][] {
+      const calls = vi.mocked(queryClient.invalidateQueries).mock.calls
+        .map(([filters]) => filters as { queryKey?: readonly unknown[]; predicate?: (q: unknown) => boolean })
+        .filter((filters) => filters?.queryKey?.[0] === 'events')
+      return calls.map((filters) =>
+        queryClient.getQueryCache().findAll({ queryKey: ['events'] })
+          .filter((query) => !filters.predicate || filters.predicate(query))
+          .map((query) => String(query.queryKey[1]))
+          .sort()
+      )
+    }
+
+    beforeEach(() => {
+      resetPatchedForTests()
+      queryClient.setQueryData(['events', 'list', 'g1', { limit: 1000 }], [])
+      queryClient.setQueryData(['events', 'sample', 'g1'], { events: [], total: 5000 })
+      queryClient.setQueryData(['events', 'window', 'g1', 'a/b/c/d'], { events: [], inView: null })
+    })
+
+    it("leaves them be for the echo of the tab's own write, which patched them", async () => {
+      notePatchedEvent('g1', 'e1')
+      applier.push(added('g1', 'event', 'e1', { origin: 'tab-1' }))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(refetchedEvents()).toEqual([['list']])
+    })
+
+    it('refetches them for anyone else, and for a tag naming this tab on an event it did not write', async () => {
+      notePatchedEvent('g1', 'e1')
+      applier.push(added('g1', 'event', 'e2', { origin: 'tab-1' }))
+      await vi.advanceTimersByTimeAsync(500)
+      applier.push(added('g1', 'event', 'e1'))
+      await vi.advanceTimersByTimeAsync(DATA_REFRESH_MS + 500)
+      // The tab's own echo and another writer's change in one refresh: all of it.
+      applier.push(added('g1', 'event', 'e1', { origin: 'tab-1' }))
+      applier.push(added('g1', 'event', 'e3', { origin: 'tab-2' }))
+      await vi.advanceTimersByTimeAsync(DATA_REFRESH_MS + 500)
+      expect(refetchedEvents()).toEqual([
+        ['list', 'sample', 'window'],
+        ['list', 'sample', 'window'],
+        ['list', 'sample', 'window'],
+      ])
+    })
   })
 
   it('does not highlight a deletion', () => {

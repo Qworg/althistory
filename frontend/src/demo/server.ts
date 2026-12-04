@@ -350,10 +350,19 @@ function events(method: string, path: string, params: URLSearchParams, body: Jso
   if (path === '/events' && method === 'GET') {
     const actor = params.get('actor')
     const target = params.get('target')
+    // A window of time, both ends included, as the route takes it: only with both.
+    const startTime = params.get('startTime')
+    const endTime = params.get('endTime')
+    const window = startTime && endTime ? { start: toInstant(startTime), end: toInstant(endTime) } : null
+    const inWindow = (e: DemoEvent) => {
+      if (!window) return true
+      const at = toInstant(e.timestamp)
+      return compareInstants(window.start, at) <= 0 && compareInstants(at, window.end) <= 0
+    }
     const found = graph.events
-      .filter((e) => (!actor || e.actor === actor) && (!target || e.target === target))
+      .filter((e) => (!actor || e.actor === actor) && (!target || e.target === target) && inWindow(e))
       .sort(byTime)
-    return list(found, params, { filters: { actor, target, timeRange: null } })
+    return list(found, params, { filters: { actor, target, timeRange: window ? { startTime, endTime } : null } })
   }
   if (path === '/events' && method === 'POST') {
     if (typeof body.description !== 'string' || typeof body.timestamp !== 'string') {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { Timeline } from './Timeline'
 import type { Arc, Event } from '@/types'
@@ -432,6 +432,10 @@ const translateX = (el: Element): number => {
   return Number(match[1])
 }
 const spanOf = (range: { start: Date; end: Date }) => range.end.getTime() - range.start.getTime()
+const zoomTransform = (): { k: number; x: number } => {
+  const host = canvas() as SVGSVGElement & { __zoom?: { k: number; x: number } }
+  return host.__zoom ?? { k: 1, x: 0 }
+}
 
 // #69: the extent was memoised on the identity of the arrays, so any refetch,
 // edit or live update reset the view to the whole history, while d3 kept its
@@ -455,17 +459,122 @@ describe('Timeline viewport across data changes', () => {
     expect(Math.abs(translateX(mark('event:mid')) - x)).toBeLessThan(10)
   })
 
-  it("resets d3's zoom along with the view when the extent changes", () => {
+  it('keeps a zoomed view when the extent grows (a create, a page arriving), with d3 matching it', () => {
     const onTimeRangeChange = vi.fn()
     const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
     for (let i = 0; i < 3; i++) fireEvent.keyDown(canvas(), { key: '+' })
-    expect(zoomK()).toBeGreaterThan(1.9)
+    const before = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    const x = translateX(mark('event:mid'))
 
+    const later = [...events, { ...events[0]!, id: 'new', timestamp: '2025-06-01T00:00:00Z' }]
+    rerender(<Timeline events={later} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+
+    // The same stretch of time, and the same marks where they were.
+    const kept = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    expect(kept.start.getTime()).toBe(before.start.getTime())
+    expect(kept.end.getTime()).toBe(before.end.getTime())
+    expect(Math.abs(translateX(mark('event:mid')) - x)).toBeLessThan(1)
+
+    // The next zoom starts from that view (d3's transform matches it), about its centre.
+    fireEvent.keyDown(canvas(), { key: '+' })
+    const next = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    expect(spanOf(next) / spanOf(kept)).toBeCloseTo(1 / 1.25, 2)
+    const centre = (r: { start: Date; end: Date }) => (r.start.getTime() + r.end.getTime()) / 2
+    expect(Math.abs(centre(next) - centre(kept)) / spanOf(kept)).toBeLessThan(0.01)
+  })
+
+  it('keeps a view zoomed in all the way, at an edge, inside the new extent and where d3 allows', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 16; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBe(20)
+    for (let i = 0; i < 60; i++) fireEvent.keyDown(canvas(), { key: 'PageUp' })
+    expect(zoomTransform().x).toBe(0)
+
+    // The extent grows tenfold: the same stretch would be 200x, so it is 20x
+    // about the same centre, which would start before the new extent does.
+    const longer = [...events, { ...events[0]!, id: 'far', timestamp: '2034-06-01T00:00:00Z' }]
+    rerender(<Timeline events={longer} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    expect(zoomK()).toBe(20)
+    expect(zoomTransform().x).toBeLessThanOrEqual(0)
+    const kept = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+
+    // d3 holds what is shown: a step towards the edge it is already at moves nothing.
+    fireEvent.keyDown(canvas(), { key: 'PageUp' })
+    const after = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    expect(Math.abs(after.start.getTime() - kept.start.getTime())).toBeLessThan(spanOf(kept) / 1000)
+  })
+
+  it('keeps the stretch in view across a resize, with d3 matching it', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    fireEvent.keyDown(canvas(), { key: 'PageDown' })
+    const before = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+
+    rerender(<Timeline events={events} arcs={arcs} width={1200} onTimeRangeChange={onTimeRangeChange} />)
+
+    // The next zoom starts from the stretch that was in view, about its centre.
+    fireEvent.keyDown(canvas(), { key: '+' })
+    const next = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    const centre = (r: { start: Date; end: Date }) => (r.start.getTime() + r.end.getTime()) / 2
+    expect(spanOf(next) / spanOf(before)).toBeCloseTo(1 / 1.25, 2)
+    expect(Math.abs(centre(next) - centre(before)) / spanOf(before)).toBeLessThan(0.01)
+  })
+
+  it('keeps the stretch in view when the extent and the width change together', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    fireEvent.keyDown(canvas(), { key: 'PageDown' })
+
+    const later = [...events, { ...events[0]!, id: 'new', timestamp: '2025-06-01T00:00:00Z' }]
+    rerender(<Timeline events={later} arcs={arcs} width={1200} onTimeRangeChange={onTimeRangeChange} />)
+    const kept = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+
+    // d3 holds that stretch at the new width (its transform scaled once, not twice).
+    fireEvent.keyDown(canvas(), { key: '+' })
+    const next = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    const centre = (r: { start: Date; end: Date }) => (r.start.getTime() + r.end.getTime()) / 2
+    expect(spanOf(next) / spanOf(kept)).toBeCloseTo(1 / 1.25, 2)
+    expect(Math.abs(centre(next) - centre(kept)) / spanOf(kept)).toBeLessThan(0.01)
+  })
+
+  it('keeps a zoomed view when a resize makes the canvas narrow', () => {
+    const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
+    const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} />)
+    expect(zoomK()).toBe(1)
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    const k = zoomK()
+    expect(k).toBeCloseTo(1.5625)
+
+    // Narrow, a canvas opens zoomed to a touch target per event: not over the user's zoom.
+    rerender(<Timeline events={many} arcs={[]} width={500} />)
+    expect(zoomK()).toBe(k)
+  })
+
+  it('opens zoomed on a canvas made narrow after Fit to View undid the user\'s zoom', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
+    const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={0} />)
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBeGreaterThan(1)
+
+    rerender(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={1} />)
+    await waitFor(() => expect(zoomTransform()).toMatchObject({ k: 1, x: 0 }), { timeout: 3000 })
+
+    // The whole history again, as on opening: a narrow canvas zooms to a touch target per event.
+    rerender(<Timeline events={many} arcs={[]} width={500} fitToViewTrigger={1} />)
+    expect(zoomK()).toBeGreaterThan(1.2)
+  })
+
+  it('shows the new whole extent when the view was the whole extent', () => {
+    const onTimeRangeChange = vi.fn()
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
     const later = events.map((ev) => (ev.id === 'last' ? { ...ev, timestamp: '2025-06-01T00:00:00Z' } : ev))
     rerender(<Timeline events={later} arcs={arcs} width={800} onTimeRangeChange={onTimeRangeChange} />)
     expect(zoomK()).toBe(1)
-
-    // The next zoom starts from the fitted view, not the old transform.
+    const shown = onTimeRangeChange.mock.lastCall?.[0] as { start: Date; end: Date }
+    expect(shown.end.getTime()).toBeGreaterThan(new Date('2025-06-01T00:00:00Z').getTime())
     fireEvent.keyDown(canvas(), { key: '+' })
     expect(zoomK()).toBeCloseTo(1.25)
   })
