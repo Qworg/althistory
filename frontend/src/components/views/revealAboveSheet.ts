@@ -158,6 +158,23 @@ export function revealSelectedMark(eventId: string): boolean {
 let inFlight: { scroller: Window | HTMLElement; target: number; at: number } | null = null
 const IN_FLIGHT_MS = 1000
 const SAME_TARGET_PX = 1
+/** How long after it starts a reveal's scroll is still expected to come to rest. */
+const REST_WITHIN_MS = 3000
+/** How far from its target a reveal's scroll may stop (a re-aimed smooth scroll stops a pixel or two off) and still be the reveal's. */
+const REST_TOLERANCE_PX = 4
+
+function restingOffset(scroller: Window | HTMLElement): number {
+  return scroller === window ? window.scrollY : (scroller as HTMLElement).scrollTop
+}
+
+/** `target`, held to the range the scroller can reach: a reveal aimed past the end stops at the end. */
+function reachable(scroller: Window | HTMLElement, target: number): number {
+  const max =
+    scroller === window
+      ? document.documentElement.scrollHeight - window.innerHeight
+      : (scroller as HTMLElement).scrollHeight - (scroller as HTMLElement).clientHeight
+  return Math.min(Math.max(0, target), Math.max(0, max))
+}
 
 /** Forget a scroll in flight (tests, and when a selection ends). */
 export function resetRevealInFlight(): void {
@@ -169,8 +186,9 @@ export function resetRevealInFlight(): void {
  * settles after the selection renders (its content loads), so the check runs
  * again while the sheet resizes during a short window; it scrolls only if the
  * mark is still covered, so it never fights the person who has started to
- * scroll on their own. When a scroll it started comes to rest, it checks once
- * more, so the trace ends where the still page says it should.
+ * scroll on their own. When a scroll it started comes to rest where it was
+ * sent, it checks once more, so the trace ends where the still page says it
+ * should; one that comes to rest elsewhere was taken over by the person.
  */
 export function useRevealSelectionAboveSheet(selectedEventId: string | null): void {
   // The room kept for the sheet goes when the view does.
@@ -204,10 +222,22 @@ export function useRevealSelectionAboveSheet(selectedEventId: string | null): vo
     // past the guard. Only that scroll: one the person makes later starts
     // nothing.
     const onScrollEnd = (event: Event) => {
-      if (!inFlight) return
-      const ended = inFlight.scroller === window ? event.target === document || event.target === window : event.target === inFlight.scroller
+      const flight = inFlight
+      if (!flight) return
+      const ended = flight.scroller === window ? event.target === document || event.target === window : event.target === flight.scroller
       if (!ended) return
       inFlight = null
+      // A scroll that could not move the page (it was at its end already)
+      // fires no scrollend, and its record would wait for whatever scroll
+      // ends next: one this long after is not the reveal's.
+      if (Date.now() - flight.at > REST_WITHIN_MS) return
+      // The person can take the page elsewhere mid-flight without a wheel or a
+      // touch (a key, the scrollbar): the one scrollend then comes where they
+      // left it, not where the reveal was going. That is their scroll; leave it.
+      if (Math.abs(restingOffset(flight.scroller) - reachable(flight.scroller, flight.target)) > REST_TOLERANCE_PX) {
+        userMoved = true
+        return
+      }
       run()
     }
     // Capture: an element's scrollend does not bubble.
