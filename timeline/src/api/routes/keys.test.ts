@@ -14,7 +14,7 @@ let mockAuthService: any;
 
 // Mock the rate limiter, which counts the requests per key.
 let mockCancelOwnedBy: ReturnType<typeof vi.fn>;
-let mockRateLimitService: { getState: ReturnType<typeof vi.fn> };
+let mockRateLimitService: { getState: ReturnType<typeof vi.fn>; getHistory: ReturnType<typeof vi.fn> };
 
 // The key the auth service returns, so a test can make it return a different
 // one for a given id.
@@ -121,6 +121,7 @@ describe('Keys Routes', () => {
         hour: { count: 340, resetAt },
         day: { count: 5600, resetAt },
       }),
+      getHistory: vi.fn().mockReturnValue([{ start: 0, count: 0 }, { start: 3_600_000, count: 7 }]),
     };
 
     mockCancelOwnedBy = vi.fn().mockReturnValue(0);
@@ -241,6 +242,9 @@ describe('Keys Routes', () => {
       expect(response.body.currentUsage.day.count).toBe(5600);
       // The windows are running, so they keep their reset times.
       expect(response.body.currentUsage.minute.resetAt).toBe(mockWindowResetAt);
+      // Requests over time (Req 20.4): the key's hours, as the limiter kept them.
+      expect(mockRateLimitService.getHistory).toHaveBeenCalledWith('test-key-id', expect.any(Number));
+      expect(response.body.history).toEqual([{ start: 0, count: 0 }, { start: 3_600_000, count: 7 }]);
     });
 
     it('should read the usage of the key that was asked for', async () => {

@@ -13,6 +13,7 @@ import React from 'react'
 import { useApiKeyUsage } from '@/hooks/useApiKeys'
 import { APIError } from '@/services/api'
 import { KeyUsageStats } from './KeyUsageStats'
+import { KeyUsageHistory } from './KeyUsageHistory'
 
 export interface KeyUsagePanelProps {
   /** The key whose usage to show. */
@@ -58,6 +59,7 @@ export const KeyUsagePanel: React.FC<KeyUsagePanelProps> = ({ keyId }) => {
         rateLimit={data.rateLimit}
         currentUsage={data.currentUsage}
       />
+      {data.history && <KeyUsageHistory history={data.history} />}
     </div>
   )
 }

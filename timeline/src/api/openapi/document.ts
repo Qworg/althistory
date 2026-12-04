@@ -644,6 +644,21 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           day: { $ref: '#/components/schemas/ApiKeyUsageWindow' },
         },
       },
+      history: {
+        type: 'array',
+        description:
+          'The requests counted in each clock hour (UTC) of the last 24, oldest first and the ' +
+          'current hour last; an hour with none reads 0. Kept with the rate-limit counters, so a ' +
+          'key the rate limiter does not count (rateLimitExempt) reads all zeros.',
+        items: {
+          type: 'object',
+          required: ['start', 'count'],
+          properties: {
+            start: { type: 'integer', description: 'When the hour starts (epoch ms).' },
+            count: { type: 'integer' },
+          },
+        },
+      },
     },
   },
   ApiKeyRateLimit: {

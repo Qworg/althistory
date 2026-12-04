@@ -863,6 +863,13 @@ export interface ApiKeyUsageWindow {
   resetAt: number | null
 }
 
+/** The requests one API key made in one clock hour. */
+export interface ApiKeyUsageBucket {
+  /** When the hour starts (epoch ms). */
+  start: number
+  count: number
+}
+
 /**
  * The current usage of one API key.
  *
@@ -876,6 +883,11 @@ export interface ApiKeyUsage {
     hour: ApiKeyUsageWindow
     day: ApiKeyUsageWindow
   }
+  /**
+   * The requests in each clock hour of the last 24, oldest first (Req 20.4).
+   * Absent from a server that does not keep it.
+   */
+  history?: ApiKeyUsageBucket[]
 }
 
 // Web Ingestion Types (Req 19). Mirrors the shapes returned by
