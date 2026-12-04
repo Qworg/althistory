@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import * as d3 from 'd3'
 import { Timeline } from './Timeline'
@@ -318,5 +318,156 @@ describe('Timeline event labels', () => {
     const pinned = document.querySelector('[data-pinned-label-for="c7"]')
     expect(selected.getAttribute('aria-label')).toContain('Event c7')
     if (pinned || selected.querySelector('.event-label')) expect(within((pinned ?? selected) as HTMLElement).getByText('Event c7')).toBeInTheDocument()
+  })
+})
+
+describe('Timeline: touch drags a mark after a hold, and pans or pinches otherwise', () => {
+  // jsdom has no PointerEvent; this one carries what the timeline reads.
+  class TestPointerEvent extends MouseEvent {
+    pointerId: number
+    pointerType: string
+    isPrimary: boolean
+    constructor(type: string, init: MouseEventInit & { pointerId?: number; pointerType?: string; isPrimary?: boolean } = {}) {
+      super(type, { bubbles: true, cancelable: true, ...init })
+      this.pointerId = init.pointerId ?? 1
+      this.pointerType = init.pointerType ?? 'touch'
+      this.isPrimary = init.isPrimary ?? true
+    }
+  }
+  const pointer = (target: EventTarget, type: string, init: ConstructorParameters<typeof TestPointerEvent>[1] = {}) =>
+    act(() => {
+      target.dispatchEvent(new TestPointerEvent(type, { pointerId: 7, pointerType: 'touch', clientY: 100, ...init }))
+    })
+  const fingerTo = (clientX: number, pointerId = 7) => {
+    pointer(window, 'pointermove', { clientX, pointerId })
+    act(() => {
+      frames.splice(0).forEach(cb => cb(0))
+    })
+  }
+  const hold = () => act(() => {
+    vi.advanceTimersByTime(350)
+  })
+  const eventMark = (id: string) => document.querySelector(`[data-event-id="${id}"]`) as Element
+  const isHighlighted = (el: Element) => /drop-shadow/.test(el.getAttribute('style') ?? '')
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('lets a touch that starts on a mark through to d3, but not a mouse press', () => {
+    render(<Timeline events={events} arcs={[]} width={800} height={400} />)
+    expect(d3Control.filter!({ target: eventMark('e1'), type: 'touchstart', button: 0 })).toBe(true)
+    expect(d3Control.filter!({ target: eventMark('e1'), type: 'mousedown', button: 0 })).toBe(false)
+  })
+
+  it('picks the event up after a hold, previews the move and saves it on lift', () => {
+    const onEventDrag = vi.fn()
+    render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
+
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    expect(isHighlighted(eventMark('e1'))).toBe(false)
+    hold()
+    expect(isHighlighted(eventMark('e1'))).toBe(true)
+
+    fingerTo(420)
+    expect(screen.getByTestId('timeline-drag-preview')).toBeInTheDocument()
+    pointer(window, 'pointerup', { clientX: 420 })
+
+    expect(onEventDrag).toHaveBeenCalledTimes(1)
+    const [moved, written] = onEventDrag.mock.calls[0] as [Event, Date]
+    expect(moved.id).toBe('e1')
+    expect(written.toISOString()).toBe(expectedDateAtClientX(420).toISOString())
+    expect(screen.queryByTestId('timeline-drag-preview')).not.toBeInTheDocument()
+  })
+
+  it('keeps a held finger\'s moves from the canvas, so d3 does not pan under the drag', () => {
+    render(<Timeline events={events} arcs={[]} onEventDrag={vi.fn()} width={800} height={400} />)
+    const canvas = screen.getByRole('application', { name: /timeline with/i })
+    const canvasMoves = vi.fn()
+    canvas.addEventListener('touchmove', canvasMoves)
+
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    eventMark('e1').dispatchEvent(new window.Event('touchmove', { bubbles: true, cancelable: true }))
+    expect(canvasMoves).toHaveBeenCalledTimes(1)
+
+    hold()
+    const held = new window.Event('touchmove', { bubbles: true, cancelable: true })
+    eventMark('e1').dispatchEvent(held)
+    expect(canvasMoves).toHaveBeenCalledTimes(1)
+    expect(held.defaultPrevented).toBe(true)
+    pointer(window, 'pointerup', { clientX: 56 })
+  })
+
+  it('pans instead when the finger moves before the hold', () => {
+    const onEventDrag = vi.fn()
+    render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
+
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    fingerTo(90)
+    hold()
+    expect(isHighlighted(eventMark('e1'))).toBe(false)
+    fingerTo(420)
+    pointer(window, 'pointerup', { clientX: 420 })
+
+    expect(screen.queryByTestId('timeline-drag-preview')).not.toBeInTheDocument()
+    expect(onEventDrag).not.toHaveBeenCalled()
+  })
+
+  it('lets go when a second finger comes down: that is a pinch', () => {
+    const onEventDrag = vi.fn()
+    render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
+
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    hold()
+    fingerTo(300)
+    expect(screen.getByTestId('timeline-drag-preview')).toBeInTheDocument()
+
+    pointer(window, 'pointerdown', { clientX: 500, pointerId: 8, isPrimary: false })
+    expect(screen.queryByTestId('timeline-drag-preview')).not.toBeInTheDocument()
+    expect(isHighlighted(eventMark('e1'))).toBe(false)
+    pointer(window, 'pointerup', { clientX: 300 })
+    expect(onEventDrag).not.toHaveBeenCalled()
+  })
+
+  it('opens the event\'s actions when it is held and lifted without moving', () => {
+    const onEventContextMenu = vi.fn()
+    const onEventDrag = vi.fn()
+    render(
+      <Timeline events={events} arcs={[]} onEventDrag={onEventDrag} onEventContextMenu={onEventContextMenu} width={800} height={400} />
+    )
+
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56 })
+    hold()
+    pointer(window, 'pointerup', { clientX: 56 })
+
+    expect(onEventDrag).not.toHaveBeenCalled()
+    expect(onEventContextMenu).toHaveBeenCalledTimes(1)
+    expect((onEventContextMenu.mock.calls[0] as [Event])[0].id).toBe('e1')
+  })
+
+  it('resizes an arc from an edge handle after a hold', () => {
+    const onArcResize = vi.fn()
+    render(<Timeline events={[]} arcs={[parentArc]} onArcResize={onArcResize} width={800} height={400} />)
+    const handle = document.querySelector('[data-arc-id="parent"] [data-resize-edge="end"]') as Element
+
+    pointer(handle, 'pointerdown', { clientX: 784 })
+    hold()
+    fingerTo(500)
+    expect(screen.getByTestId('timeline-drag-readout')).toHaveTextContent(/End →/)
+    pointer(window, 'pointerup', { clientX: 500 })
+
+    expect(onArcResize).toHaveBeenCalledTimes(1)
+    const [, bounds] = onArcResize.mock.calls[0] as [Arc, { start: Date; end: Date }]
+    expect(bounds.end.toISOString()).toBe(expectedDateAtClientX(500).toISOString())
+  })
+
+  it('leaves a mouse to its own press-and-drag, without a hold', () => {
+    render(<Timeline events={events} arcs={[]} onEventDrag={vi.fn()} width={800} height={400} />)
+    pointer(eventMark('e1'), 'pointerdown', { clientX: 56, pointerType: 'mouse' })
+    hold()
+    expect(isHighlighted(eventMark('e1'))).toBe(false)
   })
 })

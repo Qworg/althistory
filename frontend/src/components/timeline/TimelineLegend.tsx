@@ -185,6 +185,9 @@ export const TimelineLegend = memo(function TimelineLegend({
         <p className="hidden [@media(pointer:fine)]:block">
           Double-click to add an event · Drag to retime (Esc cancels, {undoKey} undoes) · Shift+drag to make an arc · Right-click for actions
         </p>
+        <p className="hidden [@media(pointer:coarse)]:block">
+          Hold an event, or an arc’s edge, then drag to retime or resize · Hold and lift for actions · Two fingers zoom
+        </p>
       </div>
       {truncatedAt !== undefined && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary">

@@ -220,6 +220,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Drag across empty space on the timeline to create an arc over that span',
     note: 'With a mouse; Esc cancels',
   },
+  {
+    id: 'timeline-touch-drag',
+    scope: 'timeline',
+    combos: [['Hold', 'Drag']],
+    description: 'Hold an event, or an arc\'s edge, until it lifts, then drag to retime or resize it',
+    note: 'On a touch screen; lift without dragging for its actions. A drag that starts at once pans, and two fingers zoom',
+  },
 
   // ── Timeline canvas ───────────────────────────────────────────────────
   {
@@ -450,6 +457,7 @@ const KEY_DISPLAY: Record<string, { label: string; spoken: string }> = {
   PageDown: { label: 'PgDn', spoken: 'Page down' },
   ContextMenu: { label: 'Menu', spoken: 'Context menu key' },
   Drag: { label: 'drag', spoken: 'drag' },
+  Hold: { label: 'hold', spoken: 'touch and hold' },
   '[': { label: '[', spoken: 'Left bracket' },
   ']': { label: ']', spoken: 'Right bracket' },
   Cmd: { label: '⌘', spoken: 'Command' },

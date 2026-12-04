@@ -177,13 +177,43 @@ function resizedBounds(arc: Arc, edge: ArcResizeEdge, timestamp: Date): { start:
   return resizedArcBounds(arc.start_time, arc.end_time, edge, timestamp)
 }
 
-/** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 /** Below this canvas width the timeline opens zoomed in rather than fitted. */
 const NARROW_CANVAS_PX = 600
 /** The spacing per event that zoom aims for on a narrow canvas: a touch target. */
 const TOUCH_SPACING_PX = 44
 
+/** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 3
+
+/**
+ * A finger (or pen) on a mark picks it up once it has been held this long
+ * without moving; moving sooner pans the timeline, and a second finger
+ * pinches. Shorter than a browser's own long press (about 500 ms), so the
+ * hold arms before the browser would open its context menu.
+ */
+const TOUCH_HOLD_MS = 350
+/** Finger travel (px) that turns a hold into a pan (d3-zoom's own tap distance). */
+const TOUCH_SLOP_PX = 10
+/** How long after lifting a held finger its stray click is swallowed. */
+const TOUCH_CLICK_ECHO_MS = 500
+
+/**
+ * Swallow the click a browser may still send once a held finger lifts: it
+ * would select the mark under it, or close the menu the hold just opened.
+ */
+function swallowNextClick() {
+  const swallow = (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    done()
+  }
+  const timer = setTimeout(done, TOUCH_CLICK_ECHO_MS)
+  function done() {
+    clearTimeout(timer)
+    window.removeEventListener('click', swallow, true)
+  }
+  window.addEventListener('click', swallow, true)
+}
 
 /** Inline-style highlight applied to the mark being dragged (see beginDrag). */
 const DRAG_HIGHLIGHT_FILTER = 'drop-shadow(0 0 4px rgba(37, 99, 235, 0.95))'
@@ -929,7 +959,18 @@ const Timeline = memo(function Timeline({
   // element the gesture started on; its mark gets the transient drag highlight.
   // While dragging, a ghost preview shows where the mark would land (updated at
   // most once per animation frame), and Escape abandons the gesture unsaved.
-  const beginDrag = useCallback((drag: TimelineDrag, startClientX: number, source: Element | null) => {
+  //
+  // `touch` is a finger or pen that a hold has already picked the mark up with
+  // (see beginTouchHold): the gesture follows that pointer's events instead of
+  // the mouse's, keeps d3 from panning under it, ends without saving if a
+  // second finger comes down, and, lifted without moving, opens the mark's
+  // actions as a right-click does.
+  const beginDrag = useCallback((
+    drag: TimelineDrag,
+    startClientX: number,
+    source: Element | null,
+    touch?: { pointerId: number; clientY: number }
+  ) => {
     let moved = false
     let lastClientX = startClientX
     let frame: number | null = null
@@ -971,6 +1012,32 @@ const Timeline = memo(function Timeline({
       setDragPreview(computePreview(lastClientX))
     }
 
+    const track = (clientX: number) => {
+      if (!moved && Math.abs(clientX - startClientX) < DRAG_THRESHOLD_PX) return
+      moved = true
+      lastClientX = clientX
+      if (typeof window.requestAnimationFrame !== 'function') {
+        flushPreview()
+      } else if (frame === null) {
+        frame = window.requestAnimationFrame(flushPreview)
+      }
+    }
+
+    const commit = (clientX: number) => {
+      if (drag.type === 'event') {
+        const timestamp = draggedTime(drag.event, startClientX, clientX)
+        if (!timestamp) return
+        // Move away and back lands on the original timestamp; that write would
+        // change nothing, so it is skipped rather than sent to the API.
+        if (compareInstants(timestamp, toInstant(drag.event.timestamp)) === 0) return
+        onEventDragRef.current?.(drag.event, timestamp)
+        return
+      }
+      const timestamp = clientXToDate(clientX)
+      if (!timestamp) return
+      onArcResizeRef.current?.(drag.arc, resizedBounds(drag.arc, drag.edge, timestamp))
+    }
+
     const handleMouseMove = (native: MouseEvent) => {
       // The button is no longer held: its mouseup was lost (released outside
       // the window, or over another app after Alt+Tab). Cancel, or the next
@@ -979,32 +1046,55 @@ const Timeline = memo(function Timeline({
         cleanup()
         return
       }
-      if (!moved && Math.abs(native.clientX - startClientX) < DRAG_THRESHOLD_PX) return
-      moved = true
-      lastClientX = native.clientX
-      if (typeof window.requestAnimationFrame !== 'function') {
-        flushPreview()
-      } else if (frame === null) {
-        frame = window.requestAnimationFrame(flushPreview)
-      }
+      track(native.clientX)
     }
 
     const handleMouseUp = (native: MouseEvent) => {
       const wasMoved = moved
       cleanup()
-      if (!wasMoved) return
-      if (drag.type === 'event') {
-        const timestamp = draggedTime(drag.event, startClientX, native.clientX)
-        if (!timestamp) return
-        // Move away and back lands on the original timestamp; that write would
-        // change nothing, so it is skipped rather than sent to the API.
-        if (compareInstants(timestamp, toInstant(drag.event.timestamp)) === 0) return
-        onEventDragRef.current?.(drag.event, timestamp)
+      if (wasMoved) commit(native.clientX)
+    }
+
+    const handlePointerMove = (native: PointerEvent) => {
+      if (native.pointerId === touch?.pointerId) track(native.clientX)
+    }
+
+    const handlePointerUp = (native: PointerEvent) => {
+      if (native.pointerId !== touch?.pointerId) return
+      const wasMoved = moved
+      cleanup()
+      swallowNextClick()
+      if (wasMoved) {
+        commit(native.clientX)
         return
       }
-      const timestamp = clientXToDate(native.clientX)
-      if (!timestamp) return
-      onArcResizeRef.current?.(drag.arc, resizedBounds(drag.arc, drag.edge, timestamp))
+      // Held and lifted where it was: the mark's actions, as a right-click
+      // (or a long press anywhere else) would open them.
+      source?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: startClientX, clientY: touch.clientY })
+      )
+    }
+
+    // The browser took the pointer over (a system gesture), or a second
+    // finger came down to pinch: either way this is no longer a drag.
+    const handlePointerCancel = (native: PointerEvent) => {
+      if (native.pointerId === touch?.pointerId) cleanup()
+    }
+    const handleOtherPointerDown = (native: PointerEvent) => {
+      if (native.pointerId !== touch?.pointerId) cleanup()
+    }
+
+    // d3-zoom took the touch when it began (so that a pan or pinch can start
+    // on a mark). While the mark is held its moves are the drag's, not a pan:
+    // stop them on the way down, before they reach the canvas. The browser's
+    // own long-press menu is held back too.
+    const blockTouchMove = (native: TouchEvent) => {
+      if (native.cancelable) native.preventDefault()
+      native.stopPropagation()
+    }
+    const blockContextMenu = (native: MouseEvent) => {
+      native.preventDefault()
+      native.stopPropagation()
     }
 
     // Capture phase, so the toolbar's document-level Escape (clear selection)
@@ -1020,8 +1110,17 @@ const Timeline = memo(function Timeline({
     const handleBlur = () => cleanup()
 
     cleanup = () => {
-      window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
+      if (touch) {
+        window.removeEventListener('pointermove', handlePointerMove)
+        window.removeEventListener('pointerup', handlePointerUp)
+        window.removeEventListener('pointercancel', handlePointerCancel)
+        window.removeEventListener('pointerdown', handleOtherPointerDown, true)
+        window.removeEventListener('touchmove', blockTouchMove, true)
+        window.removeEventListener('contextmenu', blockContextMenu, true)
+      } else {
+        window.removeEventListener('mousemove', handleMouseMove)
+        window.removeEventListener('mouseup', handleMouseUp)
+      }
       window.removeEventListener('keydown', handleKeyDown, true)
       window.removeEventListener('blur', handleBlur)
       if (frame !== null && typeof window.cancelAnimationFrame === 'function') {
@@ -1033,12 +1132,73 @@ const Timeline = memo(function Timeline({
       restoreMark()
     }
 
-    window.addEventListener('mousemove', handleMouseMove)
-    window.addEventListener('mouseup', handleMouseUp)
+    if (touch) {
+      window.addEventListener('pointermove', handlePointerMove)
+      window.addEventListener('pointerup', handlePointerUp)
+      window.addEventListener('pointercancel', handlePointerCancel)
+      window.addEventListener('pointerdown', handleOtherPointerDown, true)
+      window.addEventListener('touchmove', blockTouchMove, { capture: true, passive: false })
+      window.addEventListener('contextmenu', blockContextMenu, true)
+    } else {
+      window.addEventListener('mousemove', handleMouseMove)
+      window.addEventListener('mouseup', handleMouseUp)
+    }
     window.addEventListener('keydown', handleKeyDown, true)
     window.addEventListener('blur', handleBlur)
     dragCleanupRef.current = cleanup
   }, [clientXToDate, draggedTime])
+
+  // A finger or pen on a mark: held still for TOUCH_HOLD_MS it picks the mark
+  // up (beginDrag in touch mode); moved sooner, lifted sooner or joined by a
+  // second finger, it lets go, and d3-zoom (which the zoom filter let take the
+  // touch) pans or pinches as from anywhere else on the canvas. A mouse never
+  // comes this way: it drags on mousedown, as before.
+  const beginTouchHold = useCallback((drag: TimelineDrag, native: React.PointerEvent) => {
+    if (native.pointerType === 'mouse' || native.isPrimary === false) return
+    const { pointerId, clientX: startX, clientY: startY } = native
+    const source = native.currentTarget
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const handleMove = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > TOUCH_SLOP_PX) release()
+    }
+    const handleEnd = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) release()
+    }
+    const handleOtherDown = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) release()
+    }
+    // A browser whose long press came first: take it as the hold.
+    const handleContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      arm()
+    }
+    function release() {
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', handleEnd)
+      window.removeEventListener('pointercancel', handleEnd)
+      window.removeEventListener('pointerdown', handleOtherDown, true)
+      window.removeEventListener('contextmenu', handleContextMenu, true)
+      if (dragCleanupRef.current === release) dragCleanupRef.current = null
+    }
+    function arm() {
+      release()
+      beginDrag(drag, startX, source, { pointerId, clientY: startY })
+    }
+
+    dragCleanupRef.current?.()
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', handleEnd)
+    window.addEventListener('pointercancel', handleEnd)
+    window.addEventListener('pointerdown', handleOtherDown, true)
+    window.addEventListener('contextmenu', handleContextMenu, true)
+    timer = setTimeout(arm, TOUCH_HOLD_MS)
+    dragCleanupRef.current = release
+  }, [beginDrag])
 
   // Shift+drag across empty plot space draws the span of a new arc; on
   // release the parent opens the arc form with both dates filled in. Escape,
@@ -1124,6 +1284,14 @@ const Timeline = memo(function Timeline({
     if (native.button !== 0) return
     beginDrag({ type: 'arc-resize', arc, edge, y: yScale(arc.renderLevel) }, native.clientX, native.currentTarget)
   }, [beginDrag, yScale])
+
+  const handleEventTouchStart = useCallback((event: Event, native: React.PointerEvent) => {
+    beginTouchHold({ type: 'event', event }, native)
+  }, [beginTouchHold])
+
+  const handleArcResizeTouchStart = useCallback((arc: ArcWithUIState, edge: ArcResizeEdge, native: React.PointerEvent) => {
+    beginTouchHold({ type: 'arc-resize', arc, edge, y: yScale(arc.renderLevel) }, native)
+  }, [beginTouchHold, yScale])
 
   // Clear any in-flight window listeners if Timeline unmounts mid-gesture.
   useEffect(() => () => {
@@ -1213,16 +1381,19 @@ const Timeline = memo(function Timeline({
         })
       })
 
-    // Keep zoom/pan from starting on a timeline mark: otherwise d3 calls
+    // Keep a mouse pan from starting on a timeline mark: otherwise d3 calls
     // stopImmediatePropagation on mousedown and React never sees the gesture.
-    // Wheel-zoom over a mark is still allowed. `.filter` is public d3 API and
-    // every d3 test double registers it, so this is a direct call: an optional
-    // call would silently run a different interaction model in a suite whose
-    // mock omitted it.
+    // Wheel-zoom over a mark is still allowed, and so is a touch: a finger
+    // that lands on a mark pans or pinches like one anywhere else, unless it
+    // is held still long enough to pick the mark up (beginTouchHold), which
+    // React hears through the pointerdown that comes before the touchstart.
+    // `.filter` is public d3 API and every d3 test double registers it, so
+    // this is a direct call: an optional call would silently run a different
+    // interaction model in a suite whose mock omitted it.
     zoom.filter((event: MouseEvent) => {
       const onMark =
         event.target instanceof Element && event.target.closest('[data-timeline-mark]') !== null
-      if (onMark && event.type !== 'wheel') return false
+      if (onMark && event.type !== 'wheel' && event.type !== 'touchstart') return false
       // Shift+drag on the plot draws a new arc's span (see beginRangeSelect),
       // when the parent takes one; it does not pan.
       if (event.type === 'mousedown' && event.shiftKey && onArcCreateRef.current) return false
@@ -1613,8 +1784,10 @@ const Timeline = memo(function Timeline({
         onMouseDown={handleSvgMouseDown}
         // Chrome colours are theme tokens so the canvas follows html.dark. No
         // inline outline: the global :focus-visible ring (index.css) marks
-        // keyboard focus on the canvas itself.
-        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)' }}
+        // keyboard focus on the canvas itself. Every touch gesture on the
+        // canvas is the timeline's (d3 pans and pinches, a hold drags), so the
+        // browser keeps its own panning, callout and text selection out.
+        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)', touchAction: 'none', WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
       >
         {/* Clip path to constrain content to inner area */}
         <defs>
@@ -1874,6 +2047,7 @@ const Timeline = memo(function Timeline({
                   onContextMenu={handleArcContextMenu}
                   onToggleExpand={handleArcToggle}
                   onResizeStart={handleArcResizeStart}
+                  onResizeTouchStart={handleArcResizeTouchStart}
                   isFresh={fresh.arc[arc.id] !== undefined}
                   isTabStop={tabStopKey === arcMarkKey(arc.id)}
                   onHoverEnter={handleArcHoverEnter}
@@ -1995,6 +2169,7 @@ const Timeline = memo(function Timeline({
                   onClick={handleEventClick}
                   onContextMenu={handleEventContextMenu}
                   onDragStart={handleEventDragStart}
+                  onTouchDragStart={handleEventTouchStart}
                   onHoverEnter={handleEventHoverEnter}
                   onHoverLeave={handleHoverLeave}
                 />
