@@ -182,7 +182,10 @@ export const BranchGraphModal = memo(function BranchGraphModal({
               ${touched.branchName && errors.branchName ? 'border-red-300 bg-red-50' : 'border-line'}
             `}
             disabled={isBranching}
-            autoFocus
+            // Not autoFocus: that focuses before the dialog records its
+            // opener, which was then this field, and focus fell to <body>
+            // on close.
+            data-autofocus
           />
           {touched.branchName && errors.branchName && (
             <p className="mt-1 text-xs text-red-600">{errors.branchName}</p>

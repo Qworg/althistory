@@ -79,6 +79,7 @@ describe('Causal graph view acts on the link the user picked', () => {
     fireEvent.click(screen.getByTestId('ctx-link_new'))
     fireEvent.click(screen.getByText('Edit'))
     fireEvent.click(await screen.findByText('Delete Relationship'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete link' }))
     await waitFor(() => expect(apiClient.causal.deleteLink).toHaveBeenCalledTimes(1))
     expect(apiClient.causal.deleteLink).toHaveBeenCalledWith('e1', 'e2', 'link_new')
     await waitFor(() => expect(screen.queryByText('Delete Relationship')).not.toBeInTheDocument())

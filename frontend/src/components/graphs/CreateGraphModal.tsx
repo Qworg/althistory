@@ -163,7 +163,10 @@ export const CreateGraphModal = memo(function CreateGraphModal({
               ${touched.name && errors.name ? 'border-red-300 bg-red-50' : 'border-line'}
             `}
             disabled={isCreating}
-            autoFocus
+            // Not autoFocus: that focuses before the dialog records its
+            // opener, which was then this field, and focus fell to <body>
+            // on close.
+            data-autofocus
           />
           {touched.name && errors.name && (
             <p className="mt-1 text-xs text-red-600">{errors.name}</p>

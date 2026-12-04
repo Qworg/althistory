@@ -3,6 +3,7 @@ import { CausalRelationship, Event, CausalRelationshipData } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
 import { formatEventDate } from '@/utils/historicalTime'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Portal } from '@/components/ui/Portal'
 import { useDialog } from './useDialog'
 
@@ -231,12 +232,14 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     }
   }
 
-  const handleDelete = async () => {
-    if (!relationship) return
+  // Delete asks in the app's own dialog, over this one (not window.confirm).
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const handleDelete = () => {
+    if (relationship) setConfirmingDelete(true)
+  }
 
-    if (!confirm('Are you sure you want to delete this causal relationship?')) {
-      return
-    }
+  const deleteRelationship = async () => {
+    if (!relationship) return
 
     try {
       setIsLoading(true)
@@ -248,11 +251,13 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       deleteCausalRelationship(relationship.id)
       
       // Notify parent
+      setConfirmingDelete(false)
       onDelete?.(relationship.id)
       
       onClose()
     } catch (error) {
       console.error('Failed to delete causal relationship:', error)
+      setConfirmingDelete(false)
       addError({
         message: 'Failed to delete causal relationship',
         type: 'network'
@@ -516,6 +521,16 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        isOpen={confirmingDelete}
+        title="Delete link"
+        message="Are you sure you want to delete this causal relationship? Version history keeps the graph as it was, so you can restore it from Versions."
+        confirmLabel="Delete link"
+        onConfirm={deleteRelationship}
+        onCancel={() => setConfirmingDelete(false)}
+        isLoading={isLoading}
+        loadingLabel="Deleting…"
+      />
     </Portal>
   )
 }

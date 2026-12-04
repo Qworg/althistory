@@ -215,4 +215,16 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     )
     expect(screen.getByLabelText(/^Name/)).toHaveValue('Vael')
   })
+
+  it('New Graph: focus in on its name, and back on New Graph after Escape (review)', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    const newGraph = screen.getByRole('button', { name: 'New Graph' })
+    await user.click(newGraph)
+    expect(document.activeElement).toBe(screen.getByLabelText(/^Name/))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByLabelText(/^Name/)).not.toBeInTheDocument())
+    expect(document.activeElement).toBe(newGraph)
+  })
 })

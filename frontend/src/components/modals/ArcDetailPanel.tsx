@@ -10,6 +10,7 @@ import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toInstant } from '@althistory/calendar'
 import { ArcEditRefused } from './arcEditRefused'
 import { useDialog } from './useDialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 export interface ArcDetailPanelProps {
   arc: Arc | null
@@ -52,6 +53,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   // from it, so it cannot write stale values over a change made meanwhile.
   const initialForm = useRef<UpdateArcRequest>({})
   const [isLoading, setIsLoading] = useState(false)
+  // Delete asks in the app's own dialog, over the panel (not window.confirm).
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   // The dates' fields: a UTC picker, or the world's notation (see useDateFieldText).
   const dates = useDateFieldText('datetime')
@@ -246,20 +249,23 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
   }
 
-  const handleDelete = async () => {
+  const deleteMessage = childArcs.length > 0
+    ? `This arc has ${childArcs.length} child arcs. Deleting it keeps them: they move up a level, to this arc's parent. Its events stay, without the arc. Are you sure?`
+    : 'Are you sure you want to delete this arc?'
+
+  const handleDelete = () => {
+    if (onDelete) setConfirmingDelete(true)
+  }
+
+  const deleteArc = async () => {
     if (!onDelete) return
-
-    const confirmMessage = childArcs.length > 0 
-      ? `This arc has ${childArcs.length} child arcs. Deleting it keeps them: they move up a level, to this arc's parent. Its events stay, without the arc. Are you sure?`
-      : 'Are you sure you want to delete this arc?'
-
-    if (!confirm(confirmMessage)) return
-
     setIsLoading(true)
     try {
       await onDelete()
+      setConfirmingDelete(false)
       onClose()
     } catch {
+      setConfirmingDelete(false)
       setErrors({ general: 'Failed to delete arc. Please try again.' })
     } finally {
       setIsLoading(false)
@@ -497,6 +503,16 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        isOpen={confirmingDelete}
+        title="Delete arc"
+        message={deleteMessage}
+        confirmLabel="Delete arc"
+        onConfirm={deleteArc}
+        onCancel={() => setConfirmingDelete(false)}
+        isLoading={isLoading}
+        loadingLabel="Deleting…"
+      />
     </Portal>
   )
 }
