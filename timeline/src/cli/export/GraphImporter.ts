@@ -11,7 +11,7 @@ import { ValidationError } from '@/utils/errors';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
-import { ImportService } from '@/services/ImportService';
+import { ImportService, withRecordedParents } from '@/services/ImportService';
 import { type ImportGraphState, type ImportPlan, emptyGraphState, planWarnings } from '@/services/importPlan';
 import { randomUUID } from 'crypto';
 import { importRefusal, type ImportReason } from './importRefusal';
@@ -252,22 +252,21 @@ export class GraphImporter {
     if (refusals.length > 0) throw importRefusal(refusals);
 
     // The parent an arc names in `metadata.parentArcId` only is the parent this
-    // importer writes, so it is the one the hierarchy is checked with.
-    const arcsAsRead = arcs.map((arc) => {
-      const metadataParent = (arc?.metadata as Record<string, unknown> | undefined)?.parentArcId;
-      return arc && typeof arc === 'object' && (arc.parent_arc_id === undefined || arc.parent_arc_id === null) && typeof metadataParent === 'string' && metadataParent !== ''
-        ? { ...arc, parent_arc_id: metadataParent }
-        : arc;
-    });
+    // importer writes, so it is the one the hierarchy is checked with -- read
+    // as the API importer reads it (`withRecordedParents`).
+    const arcsAsRead = (withRecordedParents({ data: { arcs } }) as { data: { arcs: typeof arcs } }).data.arcs;
     const asRead = {
       version: parsed.version,
       metadata: metadataObj && typeof metadataObj === 'object' ? { ...metadataObj, checksum: undefined } : metadataObj,
       provenance: parsed.provenance,
       data: { ...dataObj, events, arcs: arcsAsRead, causalRelationships: rels, inferredPressures: pressures },
     };
-    const targetScope = existingTarget ? await container.graphScopedRepositories(existingTarget.id) : undefined;
-    const inTarget = async (kind: 'event' | 'arc', id: string): Promise<boolean> =>
-      targetScope !== undefined && (await (kind === 'event' ? targetScope.eventRepository : targetScope.arcRepository).findById(id)) !== null;
+    // The graph as its head holds it: what the plan is made on, so a reference
+    // the document makes into the graph is checked as the API importer checks
+    // it, whatever the live store has drifted to.
+    const graph = existingTarget ? await service.graphState(existingTarget.id) : emptyGraphState();
+    const headIds = { event: new Set(graph.events.map((entity) => entity.id)), arc: new Set(graph.arcs.map((entity) => entity.id)) };
+    const inTarget = async (kind: 'event' | 'arc', id: string): Promise<boolean> => headIds[kind].has(id);
     const validation = await service.validateFormat(asRead, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
     const fragment = parsed.version === undefined;
     // What the server's check warns of, as the daemon reports it in remote
@@ -328,7 +327,6 @@ export class GraphImporter {
     // its own) and its date, each link's ends; and the judgement of the graph
     // it ends with, its causal order and its cycles (#59). The write below
     // follows the plan and decides nothing again, so both engines write the same.
-    const graph = existingTarget ? await service.graphState(existingTarget.id) : emptyGraphState();
     // An id the target graph already uses for the other kind of entity is refused.
     if (existingTarget) {
       const graphArcs = new Set(graph.arcs.map((arc) => arc.id));
@@ -402,12 +400,47 @@ export class GraphImporter {
     }
 
     try {
-      return await this.write(targetGraphId, container, strategy, plan, { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts }, undo);
+      return await this.write(targetGraphId, container, strategy, plan, graph, { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts }, undo);
     } catch (error) {
       const left = [...((error as { notUndone?: string[] }).notUndone ?? []), ...(await rollBack())];
       if (left.length === 0) throw error;
       const message = `${error instanceof Error ? error.message : String(error)}. The import was undone except for: ${left.join('; ')}`;
       throw error instanceof CLIError ? new CLIError(message, error.exitCode, error.code, error.details) : new CLIError(message);
+    }
+  }
+
+  /** Rebuild the live store from the head when the plan builds on something of the head it lacks. */
+  private async catchUpLiveStore(
+    graphId: string,
+    container: ServiceContainer,
+    plan: ImportPlan,
+    graph: ImportGraphState,
+    scoped: Awaited<ReturnType<ServiceContainer['graphScopedRepositories']>>
+  ): Promise<void> {
+    if (plan.mode !== 'merge') return;
+    const headArcs = new Set(graph.arcs.map((arc) => arc.id));
+    const headEvents = new Set(graph.events.map((event) => event.id));
+    const written = (list: ReadonlyArray<{ action: string; id: string }>): Set<string> => new Set(list.filter((entity) => entity.action !== 'skip').map((entity) => entity.id));
+    const writtenArcs = written(plan.arcs);
+    const writtenEvents = written(plan.events);
+    const arcsNeeded = new Set<string>();
+    for (const arc of plan.arcs) {
+      if (arc.action === 'skip') continue;
+      const named = arc.data.parent_arc_id ?? (arc.data.metadata as Record<string, unknown> | undefined)?.parentArcId;
+      const parent = typeof named === 'string' && named !== '' ? plan.finalId('arc', named) : undefined;
+      if (parent && headArcs.has(parent) && !writtenArcs.has(parent)) arcsNeeded.add(parent);
+    }
+    const eventsNeeded = new Set<string>();
+    for (const link of plan.links) {
+      if (link.action === 'skip') continue;
+      if (!link.data.causeGraphId && headEvents.has(link.cause) && !writtenEvents.has(link.cause)) eventsNeeded.add(link.cause);
+      if (!link.data.effectGraphId && headEvents.has(link.effect) && !writtenEvents.has(link.effect)) eventsNeeded.add(link.effect);
+    }
+    for (const id of arcsNeeded) {
+      if (!(await scoped.arcRepository.findById(id))) return void (await container.liveStoreSyncService.materialize(graphId, 'sync'));
+    }
+    for (const id of eventsNeeded) {
+      if (!(await scoped.eventRepository.findById(id))) return void (await container.liveStoreSyncService.materialize(graphId, 'sync'));
     }
   }
 
@@ -417,6 +450,7 @@ export class GraphImporter {
     container: ServiceContainer,
     strategy: 'skip' | 'overwrite' | 'rename',
     plan: ImportPlan,
+    graph: ImportGraphState,
     document: {
       arcs: Array<Record<string, unknown>>;
       events: Array<Record<string, unknown>>;
@@ -430,6 +464,13 @@ export class GraphImporter {
   ): Promise<ImportResultDto> {
     const { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts } = document;
     const scoped = await container.graphScopedRepositories(targetGraphId);
+
+    // The plan is made on the head. If the live store lacks something of the
+    // head the plan builds on -- the parent of an arc it writes, an end of a
+    // link it writes -- the two have drifted apart, and the live store is
+    // first rebuilt from the head (as the API's import leaves it), so the
+    // write ends where the API's does rather than failing on the store.
+    await this.catchUpLiveStore(targetGraphId, container, plan, graph, scoped);
 
     const imported = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
     const skipped = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
@@ -545,6 +586,15 @@ export class GraphImporter {
       // A month's or a year's precision as the API records it (an export's
       // stated one is kept), and the arc it sits in as the plan ends it.
       const meta = { ...importedMetadata(evtData.metadata, time) };
+      // An arc neither the document nor the graph holds is not written (the plan warns of it).
+      for (const arcId of planned.droppedArcs ?? []) {
+        if (meta.arcId === arcId) delete meta.arcId;
+        if (Array.isArray(meta.arc_ids)) {
+          const kept = (meta.arc_ids as unknown[]).filter((id) => id !== arcId);
+          if (kept.length > 0) meta.arc_ids = kept;
+          else delete meta.arc_ids;
+        }
+      }
       if (typeof meta.arcId === 'string') meta.arcId = plan.finalId('arc', meta.arcId);
       if (Array.isArray(meta.arc_ids)) meta.arc_ids = meta.arc_ids.map((arcId) => (typeof arcId === 'string' ? plan.finalId('arc', arcId) : arcId));
       const fields = { ...eventRequest(evtData), timestamp: instantOfAxisTime(time.time) ?? new Date(NaN), metadata: meta };

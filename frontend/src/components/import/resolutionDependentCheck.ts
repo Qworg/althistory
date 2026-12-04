@@ -3,17 +3,15 @@ import type { ImportMode, ImportValidationResult } from '@/types'
 /**
  * Whether a check's error is one the resolutions chosen later may settle.
  *
- * A cause after its effect, judged at the dates the graph keeps; and the arc
- * hierarchy as the import ends it -- an arc against the span its parent keeps,
- * an event against the span its arc keeps -- which overwriting or renaming the
- * graph's arcs may change. A fault within the document alone (an arc's level
- * against its parent's in it, or a cycle of parents) is not: no resolution
- * changes it.
+ * A cause after its effect, judged at the dates the graph keeps, or the arc
+ * hierarchy as the import ends it (an arc against the span its parent keeps,
+ * an event against its arc's), when it involves an entity the graph already
+ * holds: overwriting or renaming that entity may change it. The server marks
+ * those (`settleable`); one among new entities alone, or within the document,
+ * stands whatever is chosen, so it still blocks.
  */
-function dependsOnResolution(error: { path: string; code: string; message: string }): boolean {
-  if (error.code === 'CAUSAL_PARADOX') return true
-  if (error.code !== 'ARC_HIERARCHY_VIOLATION') return false
-  return !error.path.endsWith('.level') && !error.message.startsWith('Circular arc reference')
+function dependsOnResolution(error: { code: string; settleable?: boolean }): boolean {
+  return error.settleable === true && (error.code === 'CAUSAL_PARADOX' || error.code === 'ARC_HIERARCHY_VIOLATION')
 }
 
 /**

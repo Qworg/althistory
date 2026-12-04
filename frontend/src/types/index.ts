@@ -671,6 +671,12 @@ export interface ImportError {
   path: string
   message: string
   code: string
+  /**
+   * The server sets it on a refusal of the graph a merge ends with that a
+   * choice on one of its conflicts could change (it involves an entity the
+   * graph already holds).
+   */
+  settleable?: boolean
 }
 
 export interface ImportWarning {

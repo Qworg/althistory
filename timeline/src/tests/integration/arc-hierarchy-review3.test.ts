@@ -344,13 +344,22 @@ describe('the arc hierarchy, third review', () => {
           expect(response.body.success).toBe(false);
         });
 
-        it('M13: importing an arc that no longer holds its existing children is flagged', async () => {
+        it('M13: importing an arc that no longer holds its existing children is refused when written over', async () => {
           const target = await graphOf(kind, tree);
           const service = new ImportService({ dataDir: testDataDir });
           const shrunk = { id: 'P', name: 'P', description: 'P', start_time: iso(1860), end_time: iso(1900), level: 1, parent_arc_id: 'G', metadata: {} };
-          const conflicts = await service.detectConflicts({ metadata: {}, data: { arcs: [shrunk], events: [], causalRelationships: [] } } as never, target, 'merge');
-          expect(conflicts.filter((conflict) => conflict.type === 'temporal-violation').map((conflict) => conflict.entityId)).toEqual(['P']);
-          expect(conflicts.find((conflict) => conflict.type === 'temporal-violation')?.message).toMatch(/no longer contains its existing child arc "C"/);
+          const document = {
+            version: '1.0',
+            metadata: { graphId: 'm13', graphName: 'm13', description: '', exportedAt: iso(2000), sourceVersion: '1.0.0', graphVersion: 0, checksum: '' },
+            data: { arcs: [shrunk], events: [], causalRelationships: [], inferredPressures: [] },
+          };
+          // P is held: its one conflict is its id (eighth review), and the choice made for it settles it.
+          const conflicts = await service.detectConflicts(document as never, target, 'merge');
+          expect(conflicts.map((conflict) => `${conflict.type}:${conflict.entityId}`)).toEqual(['duplicate-id:P']);
+          // Written over, P would no longer hold its child C: the import judges the end state and refuses it.
+          const overwritten = await service.checkImport(document, { mode: 'merge', graphId: target, conflictResolution: 'overwrite' });
+          expect(overwritten.errors).toContainEqual(expect.objectContaining({ code: 'ARC_HIERARCHY_VIOLATION', message: expect.stringMatching(/Arc "C" .* must lie within its parent "P"/) }));
+          expect((await service.checkImport(document, { mode: 'merge', graphId: target, conflictResolution: 'skip' })).valid).toBe(true);
         });
       });
 

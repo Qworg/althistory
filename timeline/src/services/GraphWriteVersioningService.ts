@@ -37,7 +37,7 @@ import { Arc } from '@/models/Arc';
 import { createLogger, ILogger } from '@/utils/logger';
 import { StoredCausalRelationship } from './CausalService';
 import type { ChangeBody, ChangedEntity, ChangeRecord } from './ChangeFeedService';
-import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatHistoricalDateAt } from '@althistory/calendar';
+import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatHistoricalDateAt, storedCalendarSet } from '@althistory/calendar';
 
 /** A write to a live entity that should be reflected in one named graph's version. */
 export type EntityWriteOperation = 'create' | 'update';
@@ -634,6 +634,15 @@ export class GraphWriteVersioningService {
    * Reads only those arcs, never the whole head. Unless `strict`, it never fails: the
    * caller (the arc hierarchy) treats an unreadable arc as one with no recorded parent.
    */
+  /** The graph's world calendars, for the dates a message names; none when it has none or cannot be read. */
+  async calendarOf(graphId: string): Promise<WorldCalendarSet | undefined> {
+    try {
+      return storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async headArcs(graphId: string, ids: string[], { strict = false }: { strict?: boolean } = {}): Promise<Record<string, Record<string, unknown>>> {
     return strict ? this.requireHeadEntities(graphId, 'arc', ids) : this.headEntities(graphId, 'arc', ids);
   }

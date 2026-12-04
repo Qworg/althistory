@@ -460,7 +460,8 @@ describe('ImportWizard', () => {
   // renamed, it is in order. The resolution is chosen on the Conflicts step,
   // after the check (fifth review).
   describe('a cause after its effect only at the dates the graph keeps', () => {
-    const paradox = { path: '$.data.causalRelationships[0]', message: 'Causal paradox: cause event (E) occurs after effect event (N)', code: 'CAUSAL_PARADOX' as const }
+    // E is in a conflict, so the server marks the refusal as one a choice may settle.
+    const paradox = { path: '$.data.causalRelationships[0]', message: 'Causal paradox: cause event (E) occurs after effect event (N)', code: 'CAUSAL_PARADOX' as const, settleable: true }
     const underSkip: ImportValidationResult = { ...validValidationResult, valid: false, errors: [paradox] }
     const conflictOnE: ImportPreview = {
       ...validPreviewResult,

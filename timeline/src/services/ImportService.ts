@@ -78,6 +78,13 @@ export interface ImportError {
   path: string;
   message: string;
   code: ImportErrorCode;
+  /**
+   * Set on a refusal of the graph a merge ends with that a choice on one of
+   * its conflicts could change: it involves an entity the document gives
+   * under an id the graph already holds. The wizard checks before the
+   * choices are made, and shows only these as warnings.
+   */
+  settleable?: boolean;
 }
 
 export type ImportErrorCode =
@@ -112,7 +119,9 @@ export type ImportWarningCode =
   | 'INVALID_VALUE'
   | 'CALENDAR_MISMATCH'
   | 'MISSING_CHECKSUM'
-  | 'LINK_LEFT_OUT';
+  | 'LINK_LEFT_OUT'
+  | 'PRESSURE_LEFT_OUT'
+  | 'ARC_LEFT_OUT';
 
 export interface ImportSummary {
   eventCount: number;
@@ -1770,7 +1779,9 @@ export class ImportService {
     // that names that graph for an end names the graph it lands in: the
     // document is read so once, for the checks and the plan alike.
     const calendar = await this.targetCalendar(importData, options);
-    const local = withoutOwnGraphIds(importData, target);
+    // An arc's parent named only in its metadata is its parent, for every
+    // check and the write, as the CLI's import reads it.
+    const local = withRecordedParents(withoutOwnGraphIds(importData, target));
     let graph = emptyGraphState();
     if (target) {
       try {
@@ -1833,7 +1844,7 @@ export class ImportService {
     if (!planned.ok) return refused(planned.errors);
     // A link or a pressure left out with an event the import skips (or a
     // pressure's event or arc taken out of it) is said, not dropped silently.
-    const leftOut = planWarnings(planned.plan).map((warning): ImportWarning => ({ ...warning, code: 'LINK_LEFT_OUT' }));
+    const leftOut = planWarnings(planned.plan).map((warning): ImportWarning => ({ ...warning }));
     return { ok: true, plan: planned.plan, document, warnings: [...warnings, ...leftOut], summary, conflicts };
   }
 
@@ -1876,14 +1887,18 @@ export class ImportService {
       }
     }
     // A conflict settles its entity: with a strategy, by the strategy; under
-    // `manual`, by the choice made for it. The last conflict named for an
-    // entity decides it.
+    // `manual`, by the choice made for it. An entity has one conflict at most
+    // (`conflictsWith`), so no choice is overridden by another.
     const settled = new Map<string, SettledConflict>();
     for (const conflict of conflicts) {
       const choice = options.conflictResolution === 'manual' ? options.manualResolutions?.[conflict.id] || conflict.suggestedResolution : options.conflictResolution;
-      settled.set(`${conflict.entityType}:${conflict.entityId}`, choice);
+      const key = `${conflict.entityType}:${conflict.entityId}`;
+      if (settled.has(key)) throw new Error(`Import conflicts: ${key} has two conflicts; each entity must have one at most`);
+      settled.set(key, choice);
     }
-    const plan = planImport({ document, graph: state, mode: options.mode, graphId: target, settle: (kind, id) => settled.get(`${kind}:${id}`) });
+    // Its dates are named, in what the judgement says, in the graph's world calendars (a new graph's: the document's).
+    const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
+    const plan = planImport({ document, graph: state, mode: options.mode, graphId: target, settle: (kind, id) => settled.get(`${kind}:${id}`), calendar });
     // A cause after its effect, or a cycle, in the graph the import ends with
     // is refused, whatever settled the conflicts: no choice makes either valid.
     const paradoxes = judgeImportPlan(plan, state);
@@ -1992,8 +2007,15 @@ export class ImportService {
       return conflicts;
     }
 
+    // One conflict per entity, so the one choice made for it is the one that
+    // settles it. An entity the graph already holds has its id conflict; a
+    // span that does not fit is not a second one (whose suggested `skip`
+    // would override the choice made for the first): the import judges the
+    // spans the settled plan ends with (`judgeImportPlan`). A temporal
+    // conflict is raised only for an entity the graph does not hold, where
+    // it is the only one.
     const addConflict = (conflict: ImportConflict) => {
-      const key = `${conflict.type}-${conflict.entityType}-${conflict.entityId}`;
+      const key = `${conflict.entityType}-${conflict.entityId}`;
       if (!seenConflictKeys.has(key)) {
         seenConflictKeys.add(key);
         conflicts.push(conflict);
@@ -3157,6 +3179,31 @@ function readableCalendar(value: unknown) {
  * as a link that names none (its events must be in the document, and its
  * cause must not come after its effect). What is written is not changed.
  */
+/**
+ * The document with each arc's parent as the importers read it: its
+ * `parent_arc_id`, or, when that is absent or null, the `parentArcId` its
+ * metadata records (as the CLI, MCP and the generator record it). Both
+ * importers check and write that parent.
+ */
+export function withRecordedParents<T>(document: T): T {
+  const data = (document as { data?: unknown } | null)?.data as { arcs?: unknown } | undefined;
+  const arcs = data?.arcs;
+  if (!Array.isArray(arcs)) return document;
+  const recorded = (arc: unknown): string | undefined => {
+    if (!arc || typeof arc !== 'object') return undefined;
+    const { parent_arc_id: field, metadata } = arc as { parent_arc_id?: unknown; metadata?: unknown };
+    if (field !== undefined && field !== null) return undefined;
+    const parent = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
+    return typeof parent === 'string' && parent !== '' ? parent : undefined;
+  };
+  if (!arcs.some((arc) => recorded(arc) !== undefined)) return document;
+  const read = arcs.map((arc) => {
+    const parent = recorded(arc);
+    return parent === undefined ? arc : { ...(arc as object), parent_arc_id: parent };
+  });
+  return { ...(document as object), data: { ...(data as object), arcs: read } } as T;
+}
+
 export function withoutOwnGraphIds<T>(document: T, graphId: string | undefined): T {
   const data = (document as { data?: unknown } | null)?.data as { causalRelationships?: unknown } | undefined;
   const links = data?.causalRelationships;
