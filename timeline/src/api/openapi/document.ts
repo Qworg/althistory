@@ -882,7 +882,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       targetGraphId: { type: 'string' },
       data: { type: 'object' },
-      mode: { type: 'string', enum: ['merge', 'replace', 'create-new'] },
+      mode: {
+        type: 'string',
+        enum: ['merge', 'replace', 'create-new'],
+        description: 'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
+      },
     },
     required: ['targetGraphId', 'data'],
   },
@@ -891,10 +895,15 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       targetGraphId: { type: 'string' },
       data: { type: 'object' },
-      mode: { type: 'string', enum: ['merge', 'replace', 'create-new'] },
+      mode: {
+        type: 'string',
+        enum: ['merge', 'replace', 'create-new'],
+        description: 'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
+      },
       conflictResolution: {
         type: 'string',
         enum: ['skip', 'overwrite', 'rename', 'manual'],
+        description: 'How a merge settles an id the graph already holds; replace has no conflicts to settle',
       },
       manualResolutions: { type: 'object' },
     },

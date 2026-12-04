@@ -223,9 +223,9 @@ in.
 
 `generate simulate` works through the daemon too, on
 `POST /api/inference/simulate`; it is a mechanical model and never calls a
-language model, so it takes no `--provider` or `--model`. `--months` is a whole
-number of months of the graph's own calendar, at least 1 (anything else exits
-`2`, in either mode), stepped there: in a world graph, the world's months, not
+language model, so it takes no `--provider` or `--model`. `--steps` and
+`--months` are whole numbers, at least 1 (anything else exits `2`, in either
+mode); `--months` is months of the graph's own calendar, stepped there: in a world graph, the world's months, not
 30.4-day spans. Without it a hop is one year of the graph's calendar, in either
 mode. Each hop is that many months from the anchor (so January 31 monthly is
 February 28, March 31, April 30), and a run whose last hop would pass the end of

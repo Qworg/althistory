@@ -173,6 +173,15 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
     expect(result.events.map((event) => event.timestamp.toISOString())).toEqual(['1871-02-28T00:00:00.000Z', '1871-03-31T00:00:00.000Z', '1871-04-30T00:00:00.000Z']);
   });
 
+  it('steps a fixed span exactly, where a double holds no whole milliseconds', async () => {
+    const anchor = toAxisTime('-200000000-01-01T00:00:00.001Z')!;
+    const harness = makeHarness([makeEvent({ timestamp: instantOfAxisTime(anchor)! })]);
+    // About 127,000 years, odd: three of it pass 2^53, where 3 x span as a double rounds to even.
+    const span = 4_000_000_000_000_001;
+    const result = await harness.service.preview({ graphId: 'g1', steps: 3, stepDurationMs: span });
+    expect(result.events.map((event) => axisOf(event.timestamp))).toEqual([anchor + 4_000_000_000_000_001n, anchor + 8_000_000_000_000_002n, anchor + 12_000_000_000_000_003n]);
+  });
+
   it('refuses a run whose last hop passes the end of the timeline before writing any of it', async () => {
     const harness = makeHarness([makeEvent({ timestamp: instantOfAxisTime(toAxisTime('+280000000-06-01T00:00:00.000Z')!)! })]);
     // Five hops of a million years fit before the axis's bound (about 285 million years); the sixth passes it.
@@ -229,7 +238,9 @@ describe('SimulationService write recording', () => {
     // Swallowed, it left a milestone no version holds while the run said it succeeded.
     const error = await service.simulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SimulationRecordError);
-    expect((error as Error).message).toMatch(/step 2: the milestone sim-2 could not be recorded as a version \(version store down\); it was undone/);
+    expect((error as Error).message).toBe('Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there');
+    // The store's own words stay in the server's log.
+    expect((error as Error).message).not.toContain('version store down');
     expect(error).toMatchObject({
       statusCode: 500,
       code: 'SIMULATION_NOT_RECORDED',
@@ -253,10 +264,26 @@ describe('SimulationService write recording', () => {
     });
     const service = withRecorder({ recordEvent, recordRelationship });
     const error = await service.simulate({ graphId: 'g1', steps: 2 }).catch((caught: unknown) => caught);
-    expect((error as Error).message).toMatch(/the link rel-event-anchor-sim-1 to milestone sim-1 could not be recorded/);
+    expect((error as Error).message).toMatch(/^Simulation step 1: the link to its milestone could not be recorded as a version; it was undone/);
+    expect((error as Error).message).not.toContain('commit refused');
     expect(error).toMatchObject({ kept: { events: ['sim-1'], relationships: [] }, undone: { events: [], relationships: ['rel-event-anchor-sim-1'] } });
     expect(harness.deleteCausalLinkById).toHaveBeenCalledWith(expect.objectContaining({ id: 'rel-event-anchor-sim-1' }));
     expect(recordRelationship).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a stream client the milestone it kept when its link cannot be versioned, before the error', async () => {
+    const service = withRecorder({
+      recordEvent: async () => undefined,
+      recordRelationship: async () => {
+        throw new Error('commit refused');
+      },
+    });
+    const sent: Array<{ index: number; event: string; link?: string }> = [];
+    const error = await service
+      .simulate({ graphId: 'g1', steps: 2 }, (step) => void sent.push({ index: step.index, event: step.event.id, link: step.causalLink?.id }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ kept: { events: ['sim-1'] } });
+    expect(sent).toEqual([{ index: 0, event: 'sim-1', link: undefined }]);
   });
 
   it('says so, and announces it, when the undo fails too', async () => {

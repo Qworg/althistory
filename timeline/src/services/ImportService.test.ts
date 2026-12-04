@@ -1421,7 +1421,7 @@ describe('ImportService', () => {
     });
   });
 
-  describe('replace under skip keeps what it skips', () => {
+  describe('replace: the graph becomes the document', () => {
     const everyKind = (pressureDescription: string, withoutEvent2 = false): AlthistoryExport =>
       createValidExport({
         data: {
@@ -1447,19 +1447,90 @@ describe('ImportService', () => {
       return { graphId: created.graphId, repository };
     };
 
-    it('leaves every kind of entity in place when a graph is replaced with its own document', async () => {
-      const { graphId, repository } = await seed();
-      const options = { graphId, mode: 'replace' as const, conflictResolution: 'skip' as const };
-      const preview = await importService.preview(everyKind('Again'), options);
-      const result = await importService.executeImport(everyKind('Again'), options);
+    it("keeps every entity the document names, as the document has it, whatever the resolution", async () => {
+      for (const conflictResolution of ['skip', 'rename', 'overwrite', 'manual'] as const) {
+        const { graphId, repository } = await seed();
+        const options = { graphId, mode: 'replace' as const, conflictResolution };
+        const preview = await importService.preview(everyKind('Again'), options);
+        // A shared id is not a conflict here: there is nothing to choose.
+        expect(preview.conflicts).toEqual([]);
+        expect(preview.toCreate).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+        expect(preview.toUpdate).toEqual({ events: 2, arcs: 1, relationships: 1, pressures: 1 });
+        const result = await importService.executeImport(everyKind('Again'), options);
+        expect(result.success).toBe(true);
+        expect(result.deleted).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+        expect(result.deleted).toEqual(preview.toDelete);
+        expect(result.skipped).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+        const data = await repository.checkout(graphId);
+        // Not doubled under rename.
+        expect(Object.keys(data.events).sort()).toEqual(['event-1', 'event-2']);
+        expect(Object.keys(data.arcs)).toEqual(['arc-1']);
+        expect(Object.keys(data.relationships)).toEqual(['rel-1']);
+        expect(Object.keys(data.pressures)).toEqual(['p1']);
+        expect(data.pressures.p1?.description).toBe('Again');
+      }
+    });
+
+    it('leaves a head that checks out when an older export replaces a graph whose entities moved under a newer arc', async () => {
+      const span = { start_time: '2023-01-01T00:00:00Z', end_time: '2023-12-31T00:00:00Z' };
+      // The older export: arc Q holds child arc C and event E; X causes E.
+      const older = createValidExport({
+        data: {
+          events: [
+            { id: 'X', description: 'X', actor: 'A', target: 'B', timestamp: '2023-01-01T00:00:00Z' },
+            { id: 'E', description: 'E', actor: 'A', target: 'B', timestamp: '2023-02-01T00:00:00Z', metadata: { arcId: 'Q' } },
+          ],
+          arcs: [
+            { id: 'Q', name: 'Q', description: 'q', ...span, level: 0, parent_arc_id: null },
+            { id: 'C', name: 'C', description: 'c', start_time: '2023-01-15T00:00:00Z', end_time: '2023-06-30T00:00:00Z', level: 1, parent_arc_id: 'Q' },
+          ],
+          causalRelationships: [{ id: 'R', cause_event_id: 'X', effect_event_id: 'E', weight: 0.5, evidence: 'e', confidence: 0.5, relationship_type: 'direct' }],
+          inferredPressures: [{ id: 'p1', description: 'p', confidence_score: 0.5, pressure_type: 'social', evidence_event_ids: ['X'], affected_arc_ids: ['Q'] }],
+        },
+      });
+      // The graph now: a newer arc N holds C and E; Q and X are gone; F is new.
+      const now = createValidExport({
+        data: {
+          events: [
+            { id: 'E', description: 'E', actor: 'A', target: 'B', timestamp: '2023-02-01T00:00:00Z', metadata: { arcId: 'N' } },
+            { id: 'F', description: 'F', actor: 'A', target: 'B', timestamp: '2023-03-01T00:00:00Z' },
+          ],
+          arcs: [
+            { id: 'N', name: 'N', description: 'n', ...span, level: 0, parent_arc_id: null },
+            { id: 'C', name: 'C', description: 'c', start_time: '2023-01-15T00:00:00Z', end_time: '2023-06-30T00:00:00Z', level: 1, parent_arc_id: 'N' },
+          ],
+          causalRelationships: [{ id: 'R', cause_event_id: 'E', effect_event_id: 'F', weight: 0.5, evidence: 'e', confidence: 0.5, relationship_type: 'direct' }],
+          inferredPressures: [{ id: 'p1', description: 'p', confidence_score: 0.5, pressure_type: 'social', evidence_event_ids: ['E'], affected_arc_ids: ['N'] }],
+        },
+      });
+      const created = await importService.executeImport(now, { mode: 'create-new', conflictResolution: 'skip' });
+      expect(created.success).toBe(true);
+      const options = { graphId: created.graphId, mode: 'replace' as const, conflictResolution: 'skip' as const };
+      const preview = await importService.preview(older, options);
+      const result = await importService.executeImport(older, options);
       expect(result.success).toBe(true);
-      expect(result.deleted).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+      // The graph minus the document: arc N and event F.
+      expect(preview.toDelete).toEqual({ events: 1, arcs: 1, relationships: 0, pressures: 0 });
       expect(result.deleted).toEqual(preview.toDelete);
-      const data = await repository.checkout(graphId);
-      expect(Object.keys(data.events).sort()).toEqual(['event-1', 'event-2']);
-      expect(Object.keys(data.arcs)).toEqual(['arc-1']);
-      expect(Object.keys(data.relationships)).toEqual(['rel-1']);
-      expect(data.pressures.p1?.description).toBe('The original');
+
+      const exportService = new ExportService({ dataDir: testDataDir });
+      await exportService.initialize();
+      const head = (await exportService.exportGraph({ graphId: created.graphId, scope: 'full', includeProvenance: false })).export;
+      const checked = await importService.validateFormat(head);
+      expect(checked.errors).toEqual([]);
+      const arcIds = new Set(head.data.arcs.map((arc) => arc.id));
+      const eventIds = new Set(head.data.events.map((event) => event.id));
+      expect([...arcIds].sort()).toEqual(['C', 'Q']);
+      expect([...eventIds].sort()).toEqual(['E', 'X']);
+      expect(head.data.arcs.find((arc) => arc.id === 'C')?.parent_arc_id).toBe('Q');
+      expect((head.data.events.find((event) => event.id === 'E')?.metadata as { arcId?: string }).arcId).toBe('Q');
+      for (const link of head.data.causalRelationships) {
+        expect(eventIds.has(link.cause_event_id) && eventIds.has(link.effect_event_id)).toBe(true);
+      }
+      for (const pressure of head.data.inferredPressures) {
+        expect(pressure.evidence_event_ids.every((id) => eventIds.has(id))).toBe(true);
+        expect(pressure.affected_arc_ids.every((id) => arcIds.has(id))).toBe(true);
+      }
     });
 
     it('deletes what the document leaves out, as the preview said it would', async () => {
@@ -1469,6 +1540,7 @@ describe('ImportService', () => {
       const result = await importService.executeImport(everyKind('Again', true), options);
       expect(result.success).toBe(true);
       expect(preview.toDelete).toEqual({ events: 1, arcs: 0, relationships: 1, pressures: 0 });
+      expect(preview.toUpdate).toEqual({ events: 1, arcs: 1, relationships: 0, pressures: 1 });
       expect(result.deleted).toEqual(preview.toDelete);
       const data = await repository.checkout(graphId);
       expect(Object.keys(data.events)).toEqual(['event-1']);

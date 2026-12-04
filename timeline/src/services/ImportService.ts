@@ -1775,8 +1775,13 @@ export class ImportService {
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
 
-    if (mode === 'create-new') {
-      // No conflicts possible when creating new graph
+    // No conflicts possible when creating a new graph. Nor in `replace`: the
+    // graph becomes the document, so an id it shares with the graph is the
+    // document's version (an overwrite, whatever the resolution says) and
+    // what the graph holds is no measure of it. Keeping the graph's own copy
+    // (`skip`) left it pointing at entities the same import deleted, and
+    // `rename` kept both copies.
+    if (mode === 'create-new' || mode === 'replace') {
       return conflicts;
     }
 
@@ -1800,14 +1805,14 @@ export class ImportService {
           addConflict({
             id: `conflict-event-${event.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'event',
             entityId: event.id,
             existingEntity: existing,
             // SAFETY: ExportedEvent has no index signature, but every field is
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: event as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Event with ID "${event.id}" already exists`,
           });
         }
@@ -1821,14 +1826,14 @@ export class ImportService {
           addConflict({
             id: `conflict-arc-${arc.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'arc',
             entityId: arc.id,
             existingEntity: existing,
             // SAFETY: ExportedArc has no index signature, but every field is
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: arc as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Arc with ID "${arc.id}" already exists`,
           });
         }
@@ -1861,14 +1866,14 @@ export class ImportService {
           addConflict({
             id: `conflict-rel-${rel.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'relationship',
             entityId: rel.id,
             existingEntity: existing,
             // SAFETY: ExportedRelationship has no index signature, but every field
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: rel as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Relationship with ID "${rel.id}" already exists`,
           });
         }
@@ -1883,14 +1888,14 @@ export class ImportService {
           addConflict({
             id: `conflict-pressure-${pressure.id}`,
             type: 'duplicate-id',
-            severity: mode === 'replace' ? 'warning' : 'error',
+            severity: 'error',
             entityType: 'pressure',
             entityId: pressure.id,
             existingEntity: existing,
             // SAFETY: ExportedPressure has no index signature, but every field
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: pressure as unknown as Record<string, unknown>,
-            suggestedResolution: mode === 'merge' ? 'skip' : 'overwrite',
+            suggestedResolution: 'skip',
             message: `Pressure with ID "${pressure.id}" already exists`,
           });
         }
@@ -2955,17 +2960,14 @@ export class ImportService {
     if (mode === 'replace') {
       try {
         const graphData = await this.loadExistingGraph(graphId);
-        // Kept: what this import writes, and what the document names at all.
-        // A duplicate the resolution skips (or renames) keeps the graph's own
-        // entity -- that is what skipping means -- so it is not deleted with
-        // the rest; replacing a graph with its own export under `skip` once
-        // emptied it. The preview (`previewImport`) counts the same way.
-        const kept = (written: Array<{ id: string }>, named: Array<{ id: string }> | undefined): Set<string> =>
-          new Set([...written.map((entity) => entity.id), ...(named ?? []).map((entity) => entity.id)]);
-        const incomingEventIds = kept(eventsToImport, exportData.events);
-        const incomingArcIds = kept(arcsToImport, exportData.arcs);
-        const incomingRelIds = kept(relationshipsToImport, exportData.causalRelationships);
-        const incomingPressureIds = kept(pressuresToImport, exportData.inferredPressures);
+        // The graph becomes the document: every entity it names is written
+        // (replace mode has no conflicts to skip or rename, see
+        // `detectConflicts`), and everything else goes. The preview counts
+        // the same way.
+        const incomingEventIds = new Set(eventsToImport.map((e) => e.id));
+        const incomingArcIds = new Set(arcsToImport.map((a) => a.id));
+        const incomingRelIds = new Set(relationshipsToImport.map((r) => r.id));
+        const incomingPressureIds = new Set(pressuresToImport.map((p) => p.id));
 
         // Find entities to delete (exist in graph but not in import)
         entitiesToDelete.events = graphData.events

@@ -635,6 +635,13 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
         expect(remote.body.meta.mode).toBe('remote');
       }
+      // --steps too: remote mode once sent null for "abc", and the daemon ran three steps.
+      for (const steps of ['abc', '2.5', '0']) {
+        const direct = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', steps, '--direct', '--json']);
+        expect(direct.code).toBe(ExitCode.VALIDATION_FAILED);
+        const remote = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', steps, '--url', 'http://127.0.0.1:9', '--json']);
+        expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
+      }
       const simulate = vi.spyOn(DirectEngine.prototype, 'generateSimulate');
       try {
         await engine.createEvent(testGraphId, { description: 'Anchor', timestamp: '1800-01-01T00:00:00.000Z' });

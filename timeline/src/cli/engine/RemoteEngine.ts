@@ -233,7 +233,15 @@ export class RemoteEngine implements IEngine {
       if (status === 400 || status === 422) {
         throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, body);
       }
-      throw new CLIError(`Remote request failed (${status || 'unknown'}): ${message}`, ExitCode.GENERAL_ERROR);
+      // The daemon's details and code, when it sends them (a simulation step
+      // that could not be versioned says what was kept), as direct mode gives them.
+      const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+      throw new CLIError(
+        `Remote request failed (${status || 'unknown'}): ${message}`,
+        ExitCode.GENERAL_ERROR,
+        typeof failure?.code === 'string' ? failure.code : 'CLI_ERROR',
+        failure?.details
+      );
     }
     throw error as Error;
   }

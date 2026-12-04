@@ -1,4 +1,4 @@
-import { type CalendarStep, type WorldCalendarSet, addCalendarStep, addInstantMs, compareInstants, msApart } from '@althistory/calendar';
+import { type CalendarStep, type WorldCalendarSet, addCalendarStep, axisOf, compareInstants, inAxisRange, instantOfAxisTime, msApart } from '@althistory/calendar';
 import { Event, InferredPressure, PressureType } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
 import { NotFoundError, SimulationRecordError, ValidationError, type SimulationEntityIds } from '@/utils/errors';
@@ -6,6 +6,7 @@ import { InferenceService } from './InferenceService';
 import { ValidationService } from './ValidationService';
 import type { StoredCausalRelationship } from './CausalService';
 import type { GraphScopedRepositories } from '@/container';
+import { createLogger } from '@/utils/logger';
 import { deferLiveStoreSaves, flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 /**
@@ -29,6 +30,8 @@ export type SimulationDomain =
 export const DEFAULT_SIMULATION_STEP: CalendarStep = { unit: 'year', count: 1 };
 
 export { SimulationRecordError };
+
+const simulationLogger = createLogger('SimulationService');
 
 /** Hard bounds, so a request cannot ask the engine to run away. */
 export const MIN_SIMULATION_STEPS = 1;
@@ -278,10 +281,15 @@ export class SimulationService {
     // would pass the end of the timeline is refused whole, not after its first
     // milestones. Hop n is n steps from the anchor (not one step from hop n-1),
     // so a day cut to a short month is not carried on: Jan 31, Feb 29, Mar 31.
+    // A fixed span is added on the axis (AxisTime, a bigint), so a hop in deep
+    // time, where a double holds no whole milliseconds, lands exactly.
+    const anchorAt = axisOf(anchor.timestamp);
+    const span = stepDurationMs === undefined ? 0n : BigInt(Math.round(stepDurationMs));
     const hopTimes = Array.from({ length: steps }, (_, index) => {
+      const fixed = anchorAt === null ? null : anchorAt + span * BigInt(index + 1);
       const at = calendarStep
         ? addCalendarStep(anchor.timestamp, calendar, { unit: calendarStep.unit, count: calendarStep.count * (index + 1) })
-        : addInstantMs(anchor.timestamp, stepDurationMs! * (index + 1));
+        : ((fixed !== null && inAxisRange(fixed) ? instantOfAxisTime(fixed) : null) ?? new Date(NaN));
       if (isNaN(at.getTime())) {
         throw new ValidationError(
           `A simulation of ${steps} steps would pass the end of the timeline at step ${index + 1}`,
@@ -366,9 +374,16 @@ export class SimulationService {
           persisted,
           relationship
         );
-        await this.record(graphId, index, kept, 'relationship', link.id, persisted.id,
-          () => this.recorder?.recordRelationship(graphId, link, 'create', { undoneOnFailure: true }),
-          () => repositories.causalService.deleteCausalLinkById(link));
+        try {
+          await this.record(graphId, index, kept, 'relationship', link.id, persisted.id,
+            () => this.recorder?.recordRelationship(graphId, link, 'create', { undoneOnFailure: true }),
+            () => repositories.causalService.deleteCausalLinkById(link));
+        } catch (error) {
+          // The milestone stays, versioned (the error's `kept` names it): a
+          // stream client is sent it, without its link, before the error.
+          if (onStep) await onStep({ index, event: persisted, pressure });
+          throw error;
+        }
         kept.relationships.push(link.id);
 
         step.event = persisted;
@@ -439,10 +454,13 @@ export class SimulationService {
         notVersioned[ids].push(id);
         this.recorder?.announceNotVersioned?.(graphId, 'create', type, id);
       }
-      const what = type === 'event' ? `milestone ${id}` : `link ${id} to milestone ${milestoneId}`;
+      // The store's own words (paths, a database's messages) go to the log,
+      // not to the caller: the message names the step, `details` the ids.
+      simulationLogger.error('A simulation write could not be recorded as a version', { graphId, step: index + 1, type, id, milestoneId, reason });
+      const what = type === 'event' ? 'its milestone' : 'the link to its milestone';
       const fate = undone[ids].length > 0 ? 'it was undone' : 'it could not be undone, so the live graph holds it unversioned';
       throw new SimulationRecordError(
-        `Simulation step ${index + 1}: the ${what} could not be recorded as a version (${reason}); ${fate}, and the run stopped there`,
+        `Simulation step ${index + 1}: ${what} could not be recorded as a version; ${fate}, and the run stopped there`,
         index + 1,
         { events: [...kept.events], relationships: [...kept.relationships] },
         undone,

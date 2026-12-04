@@ -613,20 +613,17 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
   const seedContext = readOptionalString(body, 'seedContext');
   if (seedContext !== undefined) request.seedContext = seedContext;
 
-  const steps = readOptionalNumber(body, 'steps');
+  // A value that is not a number (the string "6", or null for a NaN) is
+  // refused, not ignored: running the default instead would look like success.
+  const steps = readRequestNumber(body, 'steps', 'steps must be a whole number from 1 to 10');
   if (steps !== undefined) request.steps = steps;
 
-  const stepDurationMs = readOptionalNumber(body, 'stepDurationMs');
+  const stepDurationMs = readRequestNumber(body, 'stepDurationMs', 'stepDurationMs must be a positive number of milliseconds');
   if (stepDurationMs !== undefined) request.stepDurationMs = stepDurationMs;
 
   // Months of the graph's own calendar (a world's, when it has one), stepped
   // there: not 30.4-day spans. The service refuses it beside stepDurationMs.
-  // A value that is not a number (the string "6") is refused, not ignored: a
-  // run of the default year instead would look like success.
-  if (body.timeAdvanceMonths !== undefined && typeof body.timeAdvanceMonths !== 'number') {
-    throw new ValidationError('timeAdvanceMonths must be a whole number of months, at least 1', 'timeAdvanceMonths', body.timeAdvanceMonths);
-  }
-  const timeAdvanceMonths = readOptionalNumber(body, 'timeAdvanceMonths');
+  const timeAdvanceMonths = readRequestNumber(body, 'timeAdvanceMonths', 'timeAdvanceMonths must be a whole number of months, at least 1');
   if (timeAdvanceMonths !== undefined) request.step = { unit: 'month', count: timeAdvanceMonths };
 
   const aggressiveness = readOptionalNumber(body, 'aggressiveness');
@@ -778,6 +775,14 @@ function isUnknownRecord(value: unknown): value is Record<string, unknown> {
 function readOptionalString(body: Record<string, unknown>, key: string): string | undefined {
   const value = body[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** A number the request gives, or undefined when it gives none; anything else is a 400. */
+function readRequestNumber(body: Record<string, unknown>, key: string, message: string): number | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number') throw new ValidationError(message, key, value);
+  return value;
 }
 
 function readOptionalNumber(body: Record<string, unknown>, key: string): number | undefined {

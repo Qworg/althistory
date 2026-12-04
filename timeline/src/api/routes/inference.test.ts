@@ -156,10 +156,22 @@ describe('Inference simulation route', () => {
     expect(simulationService.simulate).not.toHaveBeenCalled();
   });
 
+  it('refuses steps or stepDurationMs that are not numbers, rather than running the defaults', async () => {
+    for (const body of [{ steps: 'abc' }, { steps: null }, { steps: '3' }, { stepDurationMs: '1000' }, { stepDurationMs: null }]) {
+      const response = await request(app)
+        .post('/api/inference/simulate')
+        .set('X-API-Key', 'valid-read-key')
+        .send(body)
+        .expect(400);
+      expect(response.body.error.message).toContain(Object.keys(body)[0]);
+    }
+    expect(simulationService.simulate).not.toHaveBeenCalled();
+  });
+
   it('answers a step that could not be versioned with what was kept and undone, not a bare 500', async () => {
     simulationService.simulate.mockRejectedValue(
       new SimulationRecordError(
-        'Simulation step 2: the milestone sim-2 could not be recorded as a version (disk full); it was undone, and the run stopped there',
+        'Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there',
         2,
         { events: ['sim-1'], relationships: ['rel-1'] },
         { events: ['sim-2'], relationships: [] },
@@ -171,9 +183,9 @@ describe('Inference simulation route', () => {
       .set('X-API-Key', 'valid-read-key')
       .send({ steps: 3 })
       .expect(500);
-    expect(response.body.error.message).toContain('the milestone sim-2 could not be recorded as a version');
+    expect(response.body.error.message).toContain('Simulation step 2: its milestone could not be recorded as a version');
+    // The code is the envelope's, not a detail.
     expect(response.body.error.details).toEqual({
-      code: 'SIMULATION_NOT_RECORDED',
       step: 2,
       kept: { events: ['sim-1'], relationships: ['rel-1'] },
       undone: { events: ['sim-2'], relationships: [] },
@@ -188,7 +200,7 @@ describe('Inference simulation route', () => {
       .send({ steps: 3 })
       .expect(200);
     expect(streamed.text).toContain('event: simulation_error');
-    expect(streamed.text).toContain('"code":"SIMULATION_NOT_RECORDED"');
+    expect(streamed.text).toContain('"undone":{"events":["sim-2"],"relationships":[]}');
   });
 
   it('routes a dry run through preview instead of simulate', async () => {

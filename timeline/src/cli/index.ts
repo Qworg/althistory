@@ -5,7 +5,7 @@ import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from './utils/exitCodes';
-import { CausalParadoxError, NotFoundError, TemporalConstraintError, ValidationError } from '@/utils/errors';
+import { CausalParadoxError, ErrorHandler, NotFoundError, SimulationRecordError, TemporalConstraintError, ValidationError } from '@/utils/errors';
 import { isSimulationDomain } from '@/services/SimulationService';
 import { logger } from './utils/logger';
 import { McpServer } from './mcp/McpServer';
@@ -1032,13 +1032,20 @@ export function createProgram(): Command {
       const ctx = new ExecutionContext(opts);
       const start = Date.now();
       try {
-        // A whole number of months, at least 1, refused here in either engine
-        // ("abc" or 1.5 used to run as some other span). Without it a hop is a
-        // year of the graph's calendar, which is not 12 months in a world of 13.
-        const monthsText = cmdOpts?.months === undefined ? undefined : String(cmdOpts.months).trim();
-        if (monthsText !== undefined && (!/^\d+$/.test(monthsText) || Number(monthsText) < 1 || !Number.isSafeInteger(Number(monthsText)))) {
-          throw new CLIError(`--months must be a whole number of months, at least 1 (got '${monthsText}')`, ExitCode.VALIDATION_FAILED);
-        }
+        // Whole numbers, at least 1, refused here in either engine ("abc" or
+        // 1.5 used to run as something else: remote mode sent null, and the
+        // daemon ran its default). Without --months a hop is a year of the
+        // graph's calendar, which is not 12 months in a world of 13.
+        const wholeOption = (name: string, value: unknown, what: string): number | undefined => {
+          if (value === undefined) return undefined;
+          const text = String(value).trim();
+          if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) || Number(text) < 1) {
+            throw new CLIError(`--${name} must be a whole number of ${what}, at least 1 (got '${text}')`, ExitCode.VALIDATION_FAILED);
+          }
+          return Number(text);
+        };
+        const steps = wholeOption('steps', cmdOpts?.steps, 'steps');
+        const months = wholeOption('months', cmdOpts?.months, 'months');
 
         const engine = await ctx.getEngine();
         const domainValue = typeof cmdOpts?.domain === 'string' ? cmdOpts.domain : undefined;
@@ -1060,8 +1067,8 @@ export function createProgram(): Command {
 
         const result = await engine.generateSimulate({
           graphId: String(cmdOpts?.graphId || ''),
-          steps: cmdOpts?.steps ? parseInt(String(cmdOpts.steps), 10) : 3,
-          ...(monthsText !== undefined ? { timeAdvanceMonths: Number(monthsText) } : {}),
+          steps: steps ?? 3,
+          ...(months !== undefined ? { timeAdvanceMonths: months } : {}),
           domain: domainValue,
           anchorEventId: cmdOpts?.anchor as string | undefined,
           aggressiveness: aggressivenessValue,
@@ -1326,6 +1333,10 @@ export function asCLIError(err: unknown): CLIError {
     return new ValidationErrorCLI(message);
   }
   if (err instanceof NotFoundError) return new NotFoundErrorCLI(message);
+  // Exit 1, as the daemon's 500 is in remote mode, with what was kept and undone.
+  if (err instanceof SimulationRecordError) {
+    return new CLIError(message, ExitCode.GENERAL_ERROR, err.code, ErrorHandler.formatErrorResponse(err).details);
+  }
   return new CLIError(message, ExitCode.GENERAL_ERROR);
 }
 

@@ -246,9 +246,12 @@ export class GraphImporter {
     // mode -- except what this importer says in words of its own (a calendar
     // the graph does not keep, links without evidence), and the checksum,
     // which was checked above on the document as written (`asRead` leaves it
-    // out). A fragment is not an export, so it is not expected to carry one.
+    // out). A fragment is not an export, so it is not told it lacks what an
+    // export carries: a checksum, provenance, or (when it adds only arcs, say)
+    // events.
     for (const warning of validation.warnings) {
       if (warning.code === 'CALENDAR_MISMATCH' || warning.code === 'MISSING_EVIDENCE' || warning.code === 'MISSING_CHECKSUM') continue;
+      if (fragment && (warning.code === 'MISSING_PROVENANCE' || warning.code === 'EMPTY_COLLECTION')) continue;
       warnings.push(warning.message);
     }
     if (!carriesChecksum && !fragment) {

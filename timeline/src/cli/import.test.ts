@@ -236,6 +236,17 @@ describe('althistory import (direct)', () => {
       expect((await engine.listEvents(graphId)).map((event) => event.id)).not.toContain('earlier');
     });
 
+    it('does not warn a fragment that it is not an export: no provenance, no events, no checksum', async () => {
+      const { graphId } = await source();
+      const arcsOnly = { data: { events: [], arcs: [{ id: 'frag-arc', name: 'Arc', description: 'A span', start_time: '1890-01-01T00:00:00.000Z', end_time: '1910-01-01T00:00:00.000Z', level: 0, parent_arc_id: null }], causalRelationships: [] } };
+      const written = await engine.importGraph(JSON.stringify(arcsOnly), { graphId, strategy: 'skip' });
+      expect(written.imported).toMatchObject({ arcs: 1 });
+      const warnings = (written.warnings ?? []).join('\n');
+      expect(warnings).not.toMatch(/provenance/i);
+      expect(warnings).not.toMatch(/Events array is empty/);
+      expect(warnings).not.toMatch(/checksum/);
+    });
+
     it('refuses a metadata field a fragment gives with the wrong type, with exit 2', async () => {
       const fragment = { metadata: { graphName: { not: 'a string' } }, data: { events: [{ id: 'e1', description: 'x', timestamp: '1900-01-01T00:00:00.000Z', actor: 'A', target: 'B' }], arcs: [], causalRelationships: [] } };
       const before = await graphIds();

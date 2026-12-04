@@ -27,6 +27,8 @@ import { errorHandler, injectContainer } from '@/api/middleware';
 import { generateRoutes } from '@/api/routes/generate';
 import { attributeChanges } from '@/api/changeAttribution';
 import type { ChangeRecord } from '@/services/ChangeFeedService';
+import { SimulationRecordError } from '@/utils/errors';
+import { asCLIError } from './index';
 
 const RESULT: GenerationResultDto = {
   graphId: 'g-new',
@@ -363,5 +365,39 @@ describe('RemoteEngine generation against the real routes', () => {
     await expect(
       new RemoteEngine(baseUrl, reader).generateTimeline({ premise: 'p', divergencePoint: 'd' })
     ).rejects.toThrow(/Authentication failed.*generate/);
+  });
+});
+
+describe('a simulation step that could not be versioned, in either engine', () => {
+  const kept = { events: ['sim-1'], relationships: ['rel-1'] };
+  const undone = { events: ['sim-2'], relationships: [] };
+  const notVersioned = { events: [], relationships: [] };
+  const recordError = (): SimulationRecordError =>
+    new SimulationRecordError('Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there', 2, kept, undone, notVersioned);
+
+  it('exits 1 with what was kept and undone in direct mode', () => {
+    const failure = asCLIError(recordError());
+    expect(failure.exitCode).toBe(ExitCode.GENERAL_ERROR);
+    expect(failure.code).toBe('SIMULATION_NOT_RECORDED');
+    expect(failure.details).toEqual({ step: 2, kept, undone, notVersioned });
+  });
+
+  it("exits 1 with the daemon's details in remote mode", async () => {
+    const app = express();
+    app.use(express.json());
+    app.post('/api/inference/simulate', (_req: Request, res: Response) => {
+      res.status(500).json({ error: { message: recordError().message, details: { step: 2, kept, undone, notVersioned } } });
+    });
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    try {
+      const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
+      const failure = await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
+      expect(failure).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, details: { step: 2, kept, undone, notVersioned } });
+      expect(asCLIError(failure).details).toEqual(asCLIError(recordError()).details);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
