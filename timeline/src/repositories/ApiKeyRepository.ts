@@ -109,6 +109,24 @@ export class ApiKeyRepository {
   }
 
   /**
+   * Whether the store can still be used, checked now and cheaply, for a health
+   * check: its folder readable and writable (a key is written there, through a
+   * temporary file), and its file readable when there is one. `initialize`
+   * loads the store once, so on its own it says nothing after start-up.
+   */
+  async probe(): Promise<boolean> {
+    try {
+      await fs.promises.access(this.keysDir, fs.constants.R_OK | fs.constants.W_OK);
+      await fs.promises.access(this.keysFilePath, fs.constants.R_OK).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Initialize the repository
    */
   async initialize(): Promise<void> {

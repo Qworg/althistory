@@ -76,6 +76,20 @@ function yearSteps(years: number): number[] {
   return steps
 }
 
+/** A unit a rate can be given per: the tick units, and a week. */
+export type RateUnit = TickUnit | 'week'
+
+/**
+ * A unit's mean length in the calendar, in milliseconds: its own day, its
+ * year over its leap cycle, its month as that year over its parts, its week
+ * as its own week's days (seven where it has no week). For a rate, such as
+ * events per month in a world whose months are not Gregorian ones.
+ */
+export function meanUnitMs(calendar: CompiledCalendar, unit: RateUnit): number {
+  if (unit === 'week') return (calendar.definition.week?.days.length ?? 7) * calendar.dayMs
+  return unitMs(calendar, unit)
+}
+
 /** A unit's average length in milliseconds, for estimating how many ticks a step makes. */
 function unitMs(calendar: CompiledCalendar, unit: Unit): number {
   const yearDays = calendar.cycleDays / calendar.cycleYears

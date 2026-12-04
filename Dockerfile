@@ -92,8 +92,9 @@ USER node
 EXPOSE 3000
 
 # Liveness: the process is up and serving HTTP. This deliberately probes `/`
-# and not `/health`; `/health` reports readiness and answers 503 until every
-# lazy container singleton has been resolved, so it is not a liveness signal.
+# and not `/health`: `/health` reports readiness (the store, the data
+# directory, the key store, and Redis in cloud mode) and answers 503 while one
+# of those is unusable, which a restart may not cure; it is not a liveness signal.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 \
   CMD node -e "require('http').get('http://127.0.0.1:'+(process.env.PORT||3000)+'/',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
 

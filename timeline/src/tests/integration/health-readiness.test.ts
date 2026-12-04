@@ -70,4 +70,19 @@ describe('GET /health readiness in local mode', () => {
       await fs.chmod(testDataDir, 0o700);
     }
   });
+
+  // The key store is loaded once at start-up; the check probes it each time.
+  it.skipIf(process.getuid?.() === 0)('answers 503 when the key store becomes unusable after start-up', async () => {
+    await request(expressApp(app)).get('/health').expect(200);
+    const keysDir = path.join(testDataDir, 'keys');
+    await fs.chmod(keysDir, 0o500);
+    try {
+      const response = await request(expressApp(app)).get('/health').expect(503);
+      expect(response.body.checks.apiKeys).toBe(false);
+      expect(response.body.checks.dataDirectory).toBe(true);
+    } finally {
+      await fs.chmod(keysDir, 0o700);
+    }
+    await request(expressApp(app)).get('/health').expect(200);
+  });
 });

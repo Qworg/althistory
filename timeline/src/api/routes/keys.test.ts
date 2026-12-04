@@ -479,7 +479,8 @@ describe('Keys Routes', () => {
       expect(response.body.error).toMatchObject({
         code: 'KEY_NOT_FOUND',
         message: 'API key not found: non-existent',
-        path: '/non-existent',
+        // The path as the client asked for it, not as the router saw it.
+        path: '/api/keys/non-existent',
         requestId: 'test-request-id',
       });
     });

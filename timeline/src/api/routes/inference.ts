@@ -1,5 +1,10 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { ValidationError, NotFoundError, NotImplementedError } from '@/utils/errors';
+import { AppError, ValidationError, NotFoundError, NotImplementedError, errorCodeOf } from '@/utils/errors';
+import { createLogger } from '@/utils/logger';
+import { compareInstants } from '@althistory/calendar';
+import { readTimeBounds } from './events';
+
+const logger = createLogger('InferenceRoutes');
 import { TimeRange } from '@/models/Event';
 import { PressureType } from '@/models/InferredPressure';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
@@ -64,10 +69,9 @@ function bodyRange(value: unknown, field: string): TimeRange {
  * temporal routes take one, or (as before) `?timeRange=` holding a JSON
  * object. `undefined` when it gives none.
  */
-function queryRange(query: Request['query']): TimeRange | undefined {
-  if (query.startTime !== undefined || query.endTime !== undefined) {
-    return bodyRange({ startTime: query.startTime, endTime: query.endTime }, 'startTime/endTime');
-  }
+function queryRange(query: Request['query']): { start?: Date; end?: Date } | undefined {
+  // Either bound alone, as at GET /api/events, and a reversed range refused.
+  if (query.startTime !== undefined || query.endTime !== undefined) return readTimeBounds(query);
   if (query.timeRange === undefined) return undefined;
   let parsed: unknown = query.timeRange;
   if (typeof parsed === 'string') {
@@ -77,7 +81,11 @@ function queryRange(query: Request['query']): TimeRange | undefined {
       throw new ValidationError('timeRange must be a JSON object with startTime and endTime; or send startTime and endTime as parameters', 'timeRange', query.timeRange);
     }
   }
-  return bodyRange(parsed, 'timeRange');
+  const range = bodyRange(parsed, 'timeRange');
+  if (compareInstants(range.start, range.end) > 0) {
+    throw new ValidationError('timeRange: startTime must not be after endTime', 'timeRange', parsed);
+  }
+  return range;
 }
 
 /**
@@ -298,6 +306,9 @@ inferenceRoutes.get('/pressures', ...entityPermission('read:events'), async (req
   }
 });
 
+/** The most actors one actor-relationships request may name. */
+const MAX_RELATIONSHIP_ACTORS = 100;
+
 /**
  * GET /inference/actor-relationships - Analyze relationships between actors
  */
@@ -320,6 +331,10 @@ inferenceRoutes.get('/actor-relationships', ...entityPermission('read:events'), 
     if (!Array.isArray(actorList) || actorList.length < 2 || !actorList.every((actor) => typeof actor === 'string')) {
       throw new ValidationError('actors must name at least 2 actors', 'actors', actorList);
     }
+    // Each is two reads of the graph; a hundred is far more than a question about relationships names.
+    if (actorList.length > MAX_RELATIONSHIP_ACTORS) {
+      throw new ValidationError(`actors may name at most ${MAX_RELATIONSHIP_ACTORS} actors`, 'actors', actorList.length);
+    }
     const actorSet = new Set<string>(actorList);
 
     const parsedMinInteractions = parseInt(minInteractions as string, 10);
@@ -335,12 +350,19 @@ inferenceRoutes.get('/actor-relationships', ...entityPermission('read:events'), 
     // the legacy `timeRange` JSON object.
     const parsedTimeRange = queryRange(req.query);
 
-    // Every event of the range (or of the graph), not the first thousand.
+    // Only the events in which a listed actor acts or is acted on are read
+    // (by actor and by target, within the range), not the whole graph.
     const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    const events = await eventRepository.findMatching(parsedTimeRange ?? {});
+    const range = parsedTimeRange ?? {};
+    const byId = new Map<string, Awaited<ReturnType<typeof eventRepository.findMatching>>[number]>();
+    for (const actor of actorSet) {
+      for (const event of await eventRepository.findMatching({ ...range, actor })) byId.set(event.id, event);
+      for (const event of await eventRepository.findMatching({ ...range, target: actor })) byId.set(event.id, event);
+    }
+    const involved = [...byId.values()];
 
-    // The events in which a listed actor acts or is acted on...
-    const involved = events.filter((e) => actorSet.has(e.actor) || actorSet.has(e.target));
+    // How many events each listed actor takes part in...
+    const takesPart = (event: { actor: string; target: string }, actor: string) => event.actor === actor || event.target === actor;
     // ...and, between each pair of listed actors, the events one directs at
     // the other (#83: this used to answer only the first count, with a note).
     const pairCounts = new Map<string, { actors: [string, string]; interactions: number }>();
@@ -352,10 +374,16 @@ inferenceRoutes.get('/actor-relationships', ...entityPermission('read:events'), 
       entry.interactions += 1;
       pairCounts.set(key, entry);
     }
+    // A pair's strength: its interactions over the events either of the two
+    // takes part in, so naming another actor does not change it.
     const pairs = [...pairCounts.values()]
       .filter((pair) => pair.interactions >= parsedMinInteractions)
       .sort((a, b) => b.interactions - a.interactions || a.actors.join().localeCompare(b.actors.join()))
-      .map((pair) => (withStrength ? { ...pair, strength: pair.interactions / involved.length } : pair));
+      .map((pair) => {
+        if (!withStrength) return pair;
+        const either = involved.filter((event) => takesPart(event, pair.actors[0]) || takesPart(event, pair.actors[1])).length;
+        return { ...pair, strength: pair.interactions / either };
+      });
 
     res.json({
       success: true,
@@ -577,8 +605,16 @@ async function streamSimulation(
     });
     writeFrame('simulation_complete', serializeSimulation(result));
   } catch (error) {
+    // The error envelope's fields (#116). An application error says what was
+    // wrong; anything else is the server's own failure, whose text is logged,
+    // not sent.
+    if (!(error instanceof AppError)) {
+      logger.error('Simulation stream failed', error);
+    }
     writeFrame('simulation_error', {
-      message: error instanceof Error ? error.message : 'Simulation failed'
+      code: error instanceof AppError ? errorCodeOf(error) : 'INTERNAL_ERROR',
+      message: error instanceof AppError ? error.message : 'The simulation failed',
+      requestId: req.requestId || 'unknown'
     });
   } finally {
     res.end();

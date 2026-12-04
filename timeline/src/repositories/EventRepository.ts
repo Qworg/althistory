@@ -479,7 +479,7 @@ export class EventRepository {
     let query = `
       ${this.matchingClause(filter, parameters)}
       RETURN e
-      ORDER BY e.timestamp ASC
+      ORDER BY e.timestamp ASC, e.id ASC
     `;
 
     if (limit !== undefined) {

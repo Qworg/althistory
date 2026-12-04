@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DirectEngine } from './engine/DirectEngine';
+import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
   let engine: DirectEngine;
@@ -154,6 +155,24 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
         expect(await engine.listCausalLinks(graphId)).toEqual([]);
       }
     );
+
+    it('applies the text limits the HTTP routes apply, to events, arcs and links (#86)', async () => {
+      const e1 = await engine.createEvent(graphId, { description: 'First', timestamp: '1700-01-01T00:00:00Z' });
+      const e2 = await engine.createEvent(graphId, { description: 'Second', timestamp: '1701-01-01T00:00:00Z' });
+      await expect(
+        engine.createEvent(graphId, { description: 'd'.repeat(TEXT_LIMITS.description + 1), timestamp: '1702-01-01T00:00:00Z' })
+      ).rejects.toThrow(/description is \d+ characters long/);
+      await expect(engine.updateEvent(graphId, e1.id, { actor: 'a'.repeat(TEXT_LIMITS.actor + 1) })).rejects.toThrow(/actor is \d+ characters long/);
+      await expect(
+        engine.createArc(graphId, { name: 'n'.repeat(TEXT_LIMITS.name + 1), startTime: '1700-01-01T00:00:00Z', endTime: '1710-01-01T00:00:00Z' })
+      ).rejects.toThrow(/name is \d+ characters long/);
+      // A link's evidence is limited in CausalService, so every door that makes a link applies it.
+      await expect(
+        engine.createCausalLink(graphId, { causeId: e1.id, effectId: e2.id, reasoning: 'r'.repeat(TEXT_LIMITS.evidence + 1) })
+      ).rejects.toThrow(/evidence is \d+ characters long/);
+      expect(await engine.listCausalLinks(graphId)).toEqual([]);
+      expect((await engine.listEvents(graphId)).map((event) => event.description).sort()).toEqual(['First', 'Second']);
+    });
 
     it('rejects causal links violating temporal direction (cause >= effect)', async () => {
       const e1 = await engine.createEvent(graphId, {

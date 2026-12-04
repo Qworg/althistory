@@ -5,6 +5,7 @@ import { CausalRelationship, CausalPath, CausalCycle, CausalRelationshipType, Ca
 import { getDatabaseManager, DatabaseManager, LocalDatabaseManager, LocalSession } from '@/utils/database';
 import { LocalGraphStore, GraphProperties, GraphParameters, GraphRelationship } from '@/utils/LocalGraphStore';
 import { CausalParadoxError, ValidationError, DatabaseError, NotFoundError } from '@/utils/errors';
+import { overTextLimits } from '@/utils/inputLimits';
 import { getCacheManager, CacheKeyGenerator } from '@/utils/cache';
 import { CacheInvalidationService } from './CacheInvalidationService';
 import { loadConfig } from '@/utils/config';
@@ -168,6 +169,10 @@ export function validateCausalRelationshipFields(relationship: CausalRelationshi
   if (!validTypes.includes(relationship.relationship_type)) {
     errors.push(`Relationship type must be one of: ${validTypes.join(', ')}`);
   }
+
+  // The evidence length limit, here so that every door that makes a link
+  // (the routes, batch, the stream, the CLI and MCP, generation) applies it (#86).
+  errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
 
   return errors;
 }
@@ -582,6 +587,10 @@ export class CausalService {
     // Evidence can be changed but never taken away: a link always says why.
     if (updates.evidence !== undefined && (typeof updates.evidence !== 'string' || updates.evidence.trim().length === 0)) {
       throw new ValidationError('Evidence is required and must be a non-empty string', 'evidence', updates.evidence);
+    }
+    const overLimit = overTextLimits(updates as Record<string, unknown>, ['evidence']);
+    if (overLimit.length > 0) {
+      throw new ValidationError(overLimit.join('; '), 'evidence');
     }
 
     const config = loadConfig();

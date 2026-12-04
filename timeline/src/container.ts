@@ -896,6 +896,8 @@ export class Container implements ServiceContainer {
     checks: { database: boolean; cache: boolean; dataDirectory: boolean; apiKeys: boolean };
     services: Record<string, boolean>;
     database: { neo4j: boolean; redis: boolean };
+    /** Which storage the server runs on: files (`local`) or Neo4j and Redis (`cloud`). */
+    mode: 'local' | 'cloud';
     timestamp: string;
   }> {
     const dbHealth = await this.databaseManager.healthCheck();
@@ -904,11 +906,15 @@ export class Container implements ServiceContainer {
     const dataDirectory = await fs.promises
       .access(this.config.localExecution.dataDirectory, fs.constants.W_OK)
       .then(() => true, () => false);
-    // Idempotent once it has loaded; a key file that cannot be read fails it.
-    const apiKeys = await this.authService.initialize().then(() => true, (error: unknown) => {
-      console.error('Health check: the API key store did not load:', error);
-      return false;
-    });
+    // Loaded once (a key file that cannot be read fails it), then probed each
+    // time: a folder or file that has since become unusable fails it too.
+    const apiKeys = await this.authService.initialize().then(
+      () => this.apiKeyRepository.probe(),
+      (error: unknown) => {
+        console.error('Health check: the API key store did not load:', error);
+        return false;
+      }
+    );
 
     const checks = {
       database: dbHealth.neo4j,
@@ -949,6 +955,7 @@ export class Container implements ServiceContainer {
         neo4j: dbHealth.neo4j,
         redis: dbHealth.redis
       },
+      mode: local ? 'local' : 'cloud',
       timestamp: new Date().toISOString()
     };
   }

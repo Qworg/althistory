@@ -166,18 +166,8 @@ function start(
     res.status(202).location(`/api/generate/jobs/${job.id}`).json(job);
   } catch (error) {
     if (error instanceof GenerationLimitError) {
-      res
-        .status(429)
-        .set('Retry-After', String(error.retryAfterSeconds))
-        .json({
-          error: {
-            message: error.message,
-            retryAfter: error.retryAfterSeconds,
-            timestamp: new Date().toISOString(),
-            path: req.path,
-            requestId: req.requestId || 'unknown',
-          },
-        });
+      res.set('Retry-After', String(error.retryAfterSeconds));
+      sendError(req, res, 429, 'GENERATION_LIMITED', error.message, { retryAfter: error.retryAfterSeconds });
       return;
     }
     throw error;

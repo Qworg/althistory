@@ -12,7 +12,7 @@ import type { RequestContainer } from '@/container';
 import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
 import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
-import { sendError } from '@/api/errorResponse';
+import { errorBody, generateRequestId, requestPath, sendError } from '@/api/errorResponse';
 
 /**
  * The container-injection and request-timing middleware run before every route,
@@ -303,16 +303,24 @@ export function errorHandler(
   const bodyError = bodyParserError(error);
   const statusCode = bodyError?.status ?? errorResponse.statusCode;
 
-  res.status(statusCode).json({
-    error: {
-      code: bodyError?.code ?? errorResponse.code,
-      message: bodyError?.message ?? errorResponse.message,
-      details: errorResponse.details,
-      timestamp: new Date().toISOString(),
-      path: req.path,
-      requestId
-    }
-  });
+  res.status(statusCode).json(
+    errorBody(
+      { path: requestPath(req), requestId },
+      bodyError?.code ?? errorResponse.code,
+      bodyError?.message ?? errorResponse.message,
+      { details: errorResponse.details }
+    )
+  );
+}
+
+/** Whether text parses as JSON at all (a `null` body does; `{bad` does not). */
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -325,11 +333,15 @@ function bodyParserError(error: unknown): { status: number; code: string; messag
   switch (error.type) {
     case 'entity.parse.failed': {
       // Strict JSON: only an object or an array is a body (`null`, `3` and `"x"` are not).
+      // body-parser keeps the raw text: if that parses, it was JSON of the wrong kind.
       const detail = 'message' in error && typeof error.message === 'string' ? error.message : '';
+      const notAnObject = 'body' in error && typeof error.body === 'string' && isJson(error.body);
       return {
         status: 400,
         code: 'INVALID_JSON',
-        message: `The request body is not a JSON object or array${detail ? ` (${detail})` : ''}`,
+        message: notAnObject
+          ? 'The request body must be a JSON object or array'
+          : `The request body is not valid JSON${detail ? ` (${detail})` : ''}`,
       };
     }
     case 'entity.too.large':
@@ -338,8 +350,9 @@ function bodyParserError(error: unknown): { status: number; code: string; messag
         code: 'PAYLOAD_TOO_LARGE',
         message: `The request body is larger than the server accepts${limit !== undefined ? ` (${limit} bytes)` : ''}`,
       };
+    case 'charset.unsupported':
     case 'encoding.unsupported':
-      return { status: 415, code: 'UNSUPPORTED_ENCODING', message: 'The request body\'s character encoding is not supported; send UTF-8' };
+      return { status: 415, code: 'UNSUPPORTED_ENCODING', message: 'The request body\'s character set or encoding is not supported; send UTF-8' };
     default:
       return undefined;
   }
@@ -349,15 +362,7 @@ function bodyParserError(error: unknown): { status: number; code: string; messag
  * 404 handler for unknown routes
  */
 export function notFoundHandler(req: Request, res: Response): void {
-  res.status(404).json({
-    error: {
-      code: 'ROUTE_NOT_FOUND',
-      message: `Route ${req.method} ${req.path} not found`,
-      timestamp: new Date().toISOString(),
-      path: req.path,
-      requestId: req.requestId || 'unknown'
-    }
-  });
+  sendError(req, res, 404, 'ROUTE_NOT_FOUND', `Route ${req.method} ${req.path} not found`);
 }
 
 /**
@@ -874,13 +879,6 @@ export function withAuth(...permissions: Permission[]) {
  */
 export function withOptionalAuth() {
   return [authenticate, rateLimit()];
-}
-
-/**
- * Generate unique request ID
- */
-function generateRequestId(): string {
-  return `req_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
 }
 
 /**

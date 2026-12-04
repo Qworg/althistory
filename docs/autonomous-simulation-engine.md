@@ -83,7 +83,7 @@ server-sent events and flushes each milestone **before** the next hop begins:
 | `event_created` | the milestone event, its driving pressure, and the causal link |
 | `causal_link_created` | the persisted link alone |
 | `simulation_complete` | the full serialised result |
-| `simulation_error` | `{ message }` if a hop fails mid-run |
+| `simulation_error` | `{ code, message, requestId }` if a hop fails mid-run: a refusal's own code and message (`VALIDATION_ERROR`), or `INTERNAL_ERROR` and "The simulation failed" for anything else, whose detail is in the server log under `requestId` |
 
 Because headers are committed once the first frame is written, a mid-run failure
 is reported as a `simulation_error` frame rather than an HTTP status code, and

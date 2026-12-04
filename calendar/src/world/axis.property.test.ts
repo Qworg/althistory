@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
 import * as warb from '../test/worldArbitraries'
-import { calendarIn, compileCalendar, dateAt, formatWorldFields, gregorianDefinition, gregorianTicks, positionOf, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
+import { calendarIn, compileCalendar, dateAt, daysBeforeYear, formatWorldFields, gregorianDefinition, gregorianTicks, meanUnitMs, positionOf, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
 
 /** A domain as a timeline shows one: milliseconds to tens of thousands of years wide. */
 const domain = fc
@@ -196,5 +196,28 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     expect(performance.now() - started).toBeLessThan(100)
     expect(ticks.map((tick) => tick.position - middle)).toEqual([0n, 2n, 4n, 6n, 8n, 10n])
     expect(worldLabelsDistinct(ticks.map((tick) => tick.label))).toBe(true)
+  })
+})
+
+describe('a unit\'s mean length in a world (a rate per its own month or day)', () => {
+  it('is the world\'s own day, and its year is the days of a leap cycle over its years', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: -2000, max: 2000 }), (set, year) => {
+        const calendar = calendarIn(set)
+        expect(meanUnitMs(calendar, 'day')).toBe(calendar.dayMs)
+        expect(meanUnitMs(calendar, 'hour') * calendar.time.hoursPerDay).toBeCloseTo(calendar.dayMs, 6)
+        // A cycle of years starting anywhere holds the cycle's days.
+        const cycleDays = daysBeforeYear(calendar, year + calendar.cycleYears) - daysBeforeYear(calendar, year)
+        expect(meanUnitMs(calendar, 'year') * calendar.cycleYears).toBeCloseTo(cycleDays * calendar.dayMs, 0)
+        expect(meanUnitMs(calendar, 'month') * calendar.definition.parts.length).toBeCloseTo(meanUnitMs(calendar, 'year'), 0)
+        expect(meanUnitMs(calendar, 'week')).toBe((calendar.definition.week?.days.length ?? 7) * calendar.dayMs)
+      })
+    )
+  })
+
+  it('is the Gregorian mean in the Gregorian calendar: a month of 30.436875 days', () => {
+    const calendar = compileCalendar(gregorianDefinition({ id: 'g', name: 'G', eraLabel: 'CE' }), 86_400)
+    expect(meanUnitMs(calendar, 'month')).toBeCloseTo(30.436875 * 86_400_000, 0)
+    expect(meanUnitMs(calendar, 'week')).toBe(7 * 86_400_000)
   })
 })

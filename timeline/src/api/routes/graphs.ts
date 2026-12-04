@@ -28,6 +28,7 @@ import type { EntityFilter } from '../../services/GraphCopyService';
 import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
 import { findCopyJob, isCancelling, requestCopyCancel, startCopyJob } from '../../services/graphCopyJobs';
 import { NotFoundError, ValidationError } from '../../utils/errors';
+import { sendError } from '../errorResponse';
 
 export const graphRoutes = Router();
 
@@ -75,17 +76,9 @@ const writeGraphAuth = [
  * caller never named this graph, so the refusal should not introduce it.
  */
 function refuseActiveGraph(req: RequestWithContainer, res: Response): void {
-  res.status(403).json({
-    error: {
-      message: 'The active graph is not one this API key may access',
-      // Distinct from a missing permission: the key is fine, and a client can
-      // list the graphs it may access and send X-Graph-Id for one of them.
-      code: 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE',
-      timestamp: new Date().toISOString(),
-      path: req.path,
-      requestId: req.requestId || 'unknown',
-    },
-  });
+  // Distinct from a missing permission: the key is fine, and a client can
+  // list the graphs it may access and send X-Graph-Id for one of them.
+  sendError(req, res, 403, 'ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE', 'The active graph is not one this API key may access');
 }
 
 function mayAccessGraph(req: RequestWithContainer, graphId: string): boolean {
@@ -196,12 +189,8 @@ graphRoutes.post('/', ...writeGraphsAuth, async (req: RequestWithContainer, res:
   try {
     const service = req.container.graphService;
 
+    // The service checks the name and description, by type (#86).
     const request: CreateGraphRequest = req.body;
-
-    if (!request.name || request.name.trim().length === 0) {
-      throw new ValidationError('Graph name is required', 'name');
-    }
-
     const graph = await service.createGraph(request);
 
     res.status(201).json({
@@ -414,20 +403,17 @@ graphRoutes.post(
       const outcome = requestCopyCancel(job.id);
       const target = { id: req.params.copyId, name: (job.parameters as CopyJobParams).targetName ?? '', createdAt: job.createdAt };
       if (outcome === 'not-running') {
-        res.status(409).json({
-          success: false,
-          data: toCopyResponse(target, job),
-          error: {
-            message:
-              job.status === 'pending' || job.status === 'processing'
-                ? 'The copy is already ending (finishing, or being removed after a failure) and can no longer be cancelled'
-                : `The copy has already ended (${toCopyResponse(target, job).status})`,
-            code: 'COPY_NOT_RUNNING',
-            timestamp: new Date().toISOString(),
-            path: req.path,
-            requestId: req.requestId || 'unknown',
-          },
-        });
+        sendError(
+          req,
+          res,
+          409,
+          'COPY_NOT_RUNNING',
+          job.status === 'pending' || job.status === 'processing'
+            ? 'The copy is already ending (finishing, or being removed after a failure) and can no longer be cancelled'
+            : `The copy has already ended (${toCopyResponse(target, job).status})`,
+          {},
+          { success: false, data: toCopyResponse(target, job) }
+        );
         return;
       }
       res.status(202).json({
@@ -550,17 +536,15 @@ function requireServerWideGraphAccess(req: RequestWithContainer, res: Response, 
     next();
     return;
   }
-  res.status(403).json({
-    error: {
-      message: 'Changing the active graph affects every client, so it needs a key that may access all graphs',
-      // Distinct, so a client can tell this from a missing permission and
-      // switch graphs for itself with X-Graph-Id instead.
-      code: 'ACTIVATION_NEEDS_ALL_GRAPHS',
-      timestamp: new Date().toISOString(),
-      path: req.path,
-      requestId: req.requestId || 'unknown',
-    },
-  });
+  // Distinct, so a client can tell this from a missing permission and
+  // switch graphs for itself with X-Graph-Id instead.
+  sendError(
+    req,
+    res,
+    403,
+    'ACTIVATION_NEEDS_ALL_GRAPHS',
+    'Changing the active graph affects every client, so it needs a key that may access all graphs'
+  );
 }
 
 /**
@@ -686,12 +670,8 @@ graphRoutes.post('/:id/branch', ...writeGraphAuth, async (req: RequestWithContai
   try {
     const service = req.container.graphService;
 
+    // The service checks the name and description, by type (#86).
     const request: BranchGraphRequest = req.body;
-
-    if (!request.name || request.name.trim().length === 0) {
-      throw new ValidationError('Branch name is required', 'name');
-    }
-
     const branchGraph = await service.branchGraph(req.params.id, request);
 
     res.status(201).json({
@@ -785,7 +765,8 @@ graphRoutes.post(
       const result = await service.mergeGraph(req.params.id, request);
 
       if (!result.success) {
-        res.status(409).json({
+        // The conflicts and anomalies beside the error envelope, where clients read them.
+        sendError(req, res, 409, 'MERGE_CONFLICTS', 'Merge has conflicts or validation anomalies that need resolution', {}, {
           success: false,
           conflicts: result.conflicts,
           anomalies: result.anomalies,

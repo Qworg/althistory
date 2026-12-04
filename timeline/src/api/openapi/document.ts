@@ -754,7 +754,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'object',
         description: "What the job made. An export's file is fetched from `downloadUrl` once the job has completed.",
         properties: {
-          downloadUrl: { type: 'string', description: 'The path of the file, as `/api/export/jobs/{jobId}/download`.' },
+          downloadUrl: {
+            type: 'string',
+            description:
+              'The path of the file, as `/api/export/jobs/{jobId}/download`: relative to the server it came from, ' +
+              'in the status and in the webhook alike, so a webhook receiver joins it to the base URL it calls the API at.',
+          },
           summary: { type: 'object' },
           errors: { type: 'array', items: {} },
           warnings: { type: 'array', items: {} },
@@ -852,13 +857,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     description:
       'A span of time in a body. Every route that takes one takes `startTime`/`endTime`, and `start`/`end` as the ' +
-      'same thing; a query string takes `startTime` and `endTime` as two parameters. Each bound is read as a ' +
-      "date is everywhere (the graph's notation, then ISO 8601).",
+      'same thing; a query string takes `startTime` and `endTime` as two parameters. Each bound is an ISO 8601 ' +
+      "instant (`1843-11-20` or `1843-11-20T14:30:00Z`), as the timeline's responses give one; a date alone is " +
+      'its first moment, at either end.',
     properties: {
-      startTime: { $ref: '#/components/schemas/WorldDate' },
-      endTime: { $ref: '#/components/schemas/WorldDate' },
-      start: { $ref: '#/components/schemas/WorldDate', description: 'Alias of `startTime`.' },
-      end: { $ref: '#/components/schemas/WorldDate', description: 'Alias of `endTime`.' },
+      startTime: { type: 'string', format: 'date-time' },
+      endTime: { type: 'string', format: 'date-time' },
+      start: { type: 'string', format: 'date-time', description: 'Alias of `startTime`.' },
+      end: { type: 'string', format: 'date-time', description: 'Alias of `endTime`.' },
     },
   },
   EventPlacementCheckRequest: {

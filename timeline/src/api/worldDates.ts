@@ -171,9 +171,10 @@ export function queryInstant(value: unknown): Date {
  */
 export function bodyInstant(value: unknown, calendar: WorldCalendarSet | undefined, edge: 'start' | 'end' = 'start'): Date {
   if (value instanceof Date) return value;
-  // Milliseconds since 1970, as the checking routes have always taken them
-  // (the write routes refuse a number: `readRequestTime`).
-  if (typeof value === 'number') return toInstant(value);
+  // A number names no date, here as at the write routes (`readRequestTime`),
+  // so that a check passes exactly what a write would store (#86). It used to
+  // be read as milliseconds since 1970.
+  if (typeof value === 'number') return new Date(NaN);
   // Fields, in a world, as the event routes take them.
   if (calendar && typeof value === 'object' && value !== null && !Array.isArray(value)) {
     const read = readFields(calendar, value, edge);

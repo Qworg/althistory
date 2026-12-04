@@ -528,7 +528,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/temporal/density': {
     summary:
       'How densely the events are spread over time: `eventCount` in the range, and `eventDensity` in events per ' +
-      '`granularity` unit (`densityUnit` names it; a month is the mean Gregorian month, 30.436875 days).',
+      '`granularity` unit (`densityUnit` names it; a month is the mean Gregorian month, 30.436875 days). In a ' +
+      "graph with world calendars the unit is the primary calendar's own: its day, its hour, its week, and its " +
+      'month as its mean year over its months.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -595,8 +597,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/inference/actor-relationships': {
     summary:
       'How the listed actors relate: `interactions` counts the events in which any of them acts or is acted on, and ' +
-      '`pairs` lists each pair of them with the events one directs at the other (`interactions`, and `strength`, ' +
-      'its share of all those events), most first.',
+      '`pairs` lists each pair of them with the events one directs at the other (`interactions`), most first. A ' +
+      "pair's `strength` is its interactions over the events either of the two takes part in, so it does not change " +
+      'when other actors are named. At most 100 actors; only their events are read.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -607,8 +610,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         required: true,
         description: 'The actors to relate, at least two: repeat the parameter (`?actors=A&actors=B`) or give a JSON array.',
       },
-      { name: 'startTime', type: 'string', description: 'Only the events from this instant (ISO 8601); give it with `endTime`.' },
-      { name: 'endTime', type: 'string', description: 'Only the events up to this instant (ISO 8601); give it with `startTime`.' },
+      { name: 'startTime', type: 'string', description: 'Only the events from this instant (ISO 8601), alone or with `endTime`; it must be before `endTime`.' },
+      { name: 'endTime', type: 'string', description: 'Only the events up to this instant (ISO 8601), alone or with `startTime`. A date alone is its first moment.' },
       { name: 'timeRange', type: 'string', description: 'Deprecated: the range as a JSON object with startTime and endTime. Use `startTime` and `endTime`.' },
       { name: 'minInteractions', type: 'integer', description: 'Only the pairs with at least this many events (2 by default).' },
       { name: 'includeStrength', type: 'boolean', description: 'Give each pair its `strength` (true by default).' },
@@ -623,7 +626,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'GET /api/inference/anomalies': {
     summary:
-      'Not implemented: answers 501 (`NOT_IMPLEMENTED_ERROR`). For what the server can find, see ' +
+      'Not implemented: answers 501 (`NOT_IMPLEMENTED`). For what the server can find, see ' +
       '`POST /api/inference/detect-patterns` and `GET /api/temporal/constraints`.',
     notImplemented: true,
     auth: ENTITY_AUTH,
@@ -631,7 +634,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/inference/predict': {
     summary:
-      'Not implemented: answers 501 (`NOT_IMPLEMENTED_ERROR`). `POST /api/inference/simulate` runs the graph forward.',
+      'Not implemented: answers 501 (`NOT_IMPLEMENTED`). `POST /api/inference/simulate` runs the graph forward.',
     notImplemented: true,
     auth: ENTITY_AUTH,
     graphScoped: true,

@@ -395,6 +395,18 @@ describe('Validate Routes', () => {
       expect(fields.body.conflicts).toEqual([]);
     });
 
+    it('refuses a number as an addition\'s timestamp, as the write does (#86)', async () => {
+      const response = await request(app)
+        .post('/api/validate/incremental')
+        .set('X-API-Key', 'valid-read-key')
+        .set('X-Graph-Id', 'plain')
+        .send({ additions: { events: [{ description: 'x', actor: 'a', target: 'b', timestamp: 189000000000 }] } })
+        .expect(200);
+      expect(response.body.valid).toBe(false);
+      const conflict = response.body.conflicts.find((c: { type: string }) => c.type === 'invalid_data');
+      expect(conflict.message).toMatch(/a number is not read as a date/);
+    });
+
     it('refuses a body without additions, and passes empty additions (#86)', async () => {
       const refused = await request(app)
         .post('/api/validate/incremental')

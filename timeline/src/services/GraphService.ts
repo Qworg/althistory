@@ -189,9 +189,14 @@ export class GraphService {
     /** `copying`: the graph a copy will fill; announced by `finishCopy` once it is complete (#47). */
     options: { copying?: boolean } = {}
   ): Promise<IGraph> {
-    // Validate request
-    if (!request.name || request.name.trim().length === 0) {
-      throw new ValidationError('Graph name is required', 'name');
+    // Validate request: by type first, so a number is a 400 and not a crash in trim() (#86).
+    const name: unknown = request.name;
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new ValidationError(name === undefined || name === '' ? 'Graph name is required' : 'Graph name must be a non-empty string', 'name', name);
+    }
+    const description: unknown = request.description;
+    if (description !== undefined && description !== null && typeof description !== 'string') {
+      throw new ValidationError('Graph description must be a string', 'description', description);
     }
 
     const graph = await asValidationError(() =>
@@ -461,9 +466,14 @@ export class GraphService {
     sourceGraphId: string,
     request: BranchGraphRequest
   ): Promise<IGraph> {
-    // Validate request
-    if (!request.name || request.name.trim().length === 0) {
-      throw new ValidationError('Branch name is required', 'name');
+    // Validate request, by type first (a number is a 400, not a crash in trim()).
+    const name: unknown = request.name;
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new ValidationError('Branch name is required', 'name', name);
+    }
+    const description: unknown = request.description;
+    if (description !== undefined && description !== null && typeof description !== 'string') {
+      throw new ValidationError('Branch description must be a string', 'description', description);
     }
 
     const sourceGraph = await this.usableGraph(sourceGraphId, 'Source graph not found');

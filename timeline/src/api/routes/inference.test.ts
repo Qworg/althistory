@@ -9,6 +9,7 @@ import { inferenceRoutes } from './inference';
 import { errorHandler } from '@/api/middleware';
 import { Event } from '@/models';
 import type { SimulationResult } from '@/services/SimulationService';
+import { ValidationError } from '@/utils/errors';
 
 /** The middleware augmentation adds `isAuthenticated`; the test sets it by hand. */
 type AuthRequest = Request & { isAuthenticated?: boolean };
@@ -214,6 +215,23 @@ describe('Inference simulation route', () => {
       .expect(200);
 
     expect(response.text).toContain('event: simulation_error');
-    expect(response.text).toContain('engine failed');
+    // The envelope's fields (#116), and not the server's own error text.
+    const frame = JSON.parse(/event: simulation_error\ndata: (.*)\n/.exec(response.text)![1]);
+    expect(frame).toEqual({ code: 'INTERNAL_ERROR', message: 'The simulation failed', requestId: expect.any(String) });
+    expect(response.text).not.toContain('engine failed');
+  });
+
+  it('says what was wrong in a simulation_error frame when the request was at fault', async () => {
+    simulationService.simulate.mockRejectedValue(new ValidationError('anchorEventId names no event'));
+
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .set('Accept', 'text/event-stream')
+      .send({ steps: 1 })
+      .expect(200);
+
+    const frame = JSON.parse(/event: simulation_error\ndata: (.*)\n/.exec(response.text)![1]);
+    expect(frame).toMatchObject({ code: 'VALIDATION_ERROR', message: 'anchorEventId names no event' });
   });
 });

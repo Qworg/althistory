@@ -355,11 +355,21 @@ in a query string it is two parameters, `startTime` and `endTime`, as on
 `GET /api/events` and `GET /api/inference/actor-relationships`. The JSON
 `timeRange` that `actor-relationships` took inside its query string is still
 read, but is deprecated. The OpenAPI document names the body form `TimeRange`.
+Either query bound may be given alone (from a moment on, or up to one), and a
+start that is not before the end is a `400`.
+
+> **A date alone is its first moment, at either end of a range.** A filter or
+> range bound of `1900` or `1900-01-01` means `1900-01-01T00:00:00Z`, so
+> `endTime=1900` keeps events *before* 1900 and leaves out one at
+> `1900-01-01T12:00`. To include all of a day, month or year, give the first
+> moment after it as `endTime` (`endTime=1901`), or a time
+> (`endTime=1900-12-31T23:59:59.999Z`). Only an arc's stored `end_time` is read
+> as the last moment of the period it names.
 
 ## What a write is checked for
 
 Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
-`/api/causal/link`, `POST /api/batch/*` and the [write stream](#writing-over-a-websocket))
+`/api/causal/link`, every `POST /api/batch/*` route and the [write stream](#writing-over-a-websocket))
 applies the same rules, and `POST /api/causal/validate` and
 `POST /api/validate/incremental` check by them, so a check passes exactly what a
 write would store:
@@ -367,22 +377,38 @@ write would store:
 - **Text has a length limit**, in characters: an event's `description` 50,000,
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
   50,000; a link's `evidence` 10,000. A longer value is a `400` that names the
-  field and both lengths. (The limits apply where text enters; a graph that
-  already holds longer text, or an old export, still loads.)
+  field and both lengths; a batch with one is refused whole, before anything is
+  written. Which doors apply them:
+  - a link's `evidence`, at every door that makes or changes a link (the limit
+    is in the causal service): the routes, batch, the stream, the CLI and MCP
+    tools, an approved ingestion (its `reasoning` is the evidence), a
+    generation, and `althistory import`;
+  - an event's and an arc's text, at the routes, batch, the stream, the CLI and
+    MCP tools (the direct engine), and ingestion approval (the review step
+    reports it as an error);
+  - not to the events and arcs a generation or a simulation writes (model
+    output, which the server bounds by how much it asks for), nor to
+    `POST /api/import`: a graph that already holds longer text, or an old
+    export, still loads.
 - **A date is text.** A number (`"timestamp": 1776`) is a `400`: it used to be
   read as milliseconds since 1970, so `1776` was 1.776 seconds into 1970. Send
   `"1776"` or `"1776-07-04"` (see [Dates](#dates)). The checking routes
-  (`/api/validate/*`, `/api/suggest/*`) still read a number as milliseconds.
+  (`/api/validate/*`, `/api/suggest/*`) refuse a number the same way (they used
+  to read it as milliseconds), so a check passes only what a write would store.
 - **A link's type is one of `direct`, `indirect` or `contributory`** (`type` or
   `relationship_type`; `direct` when none is given). Any other value is a `400`;
   it used to be stored as `direct`. Its `strength`/`weight` and `confidence` are
   numbers from 0 to 1, and its `evidence` is required.
-- **An arc's `level` may be left out on create**: an arc with a parent then sits
-  one level below it, and one without is a root (level 0), as an update already
-  derived it.
+- **An arc's `level` may be left out on create**, at every door (`POST /api/arcs`,
+  `POST /api/batch/arcs`, a batch `create_arc`, the stream, the CLI): an arc with
+  a parent then sits one level below it, and one without is a root (level 0),
+  as an update already derived it. In a batch the parent may come later in the
+  same batch. A `level` that is given must be a whole number that fits.
 - **A graph's `PUT`** takes `status` `active` or `archived` only (`deleted` is
   `DELETE /api/graphs/:id`'s to set), and a `name` that is a non-empty string of
-  at most 255 characters; anything else is a `400`, not a `500`.
+  at most 255 characters; anything else is a `400`, not a `500`. Creating or
+  branching a graph likewise needs a `name` that is a non-empty string and a
+  `description`, if any, that is a string.
 - **`POST /api/validate/incremental` needs `additions`** (an object of
   `events`, `arcs` and/or `relationships` lists); an empty body is a `400`, not
   a pass. It reports, as conflicts, what a write would refuse: missing fields,
@@ -531,14 +557,20 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 
 Every route answers an error in this shape, the import and key routes
 included (they used to answer `{ "error": "Conflict", "message": ... }` and a
-bare `{ "error": { "message" } }`). `code` is the machine-readable kind of
-error: branch on it rather than on the wording of `message`, and quote
+bare `{ "error": { "message" } }`), and so do the batch routes (their
+`details` say which item failed and what was rolled back), feedback, the
+generation limit, `/health` when its check itself fails (beside
+`status: "unhealthy"`), and a refused WebSocket upgrade. A route whose answer
+has more beside it keeps that next to `error`: `success: false`, or a merge's
+`conflicts` and `anomalies`. `path` is the whole path asked for
+(`/api/keys/abc`), without the query string. `code` is the machine-readable
+kind of error: branch on it rather than on the wording of `message`, and quote
 `requestId` when reporting one. The codes you will meet most:
 
 | `code` | Status | Meaning |
 | --- | --- | --- |
 | `VALIDATION_ERROR` | `400` | The request failed validation; `message` says which field. |
-| `INVALID_JSON` | `400` | The body is not JSON, or not an object or array (`null` included). |
+| `INVALID_JSON` | `400` | The body is not valid JSON ("is not valid JSON"), or is JSON but not an object or array, `null` included ("must be a JSON object or array"). |
 | `API_KEY_REQUIRED` | `401` | No key was sent. |
 | `KEY_INVALID` | `401` | A key was sent and refused: revoked, expired or unknown ("Invalid or expired API key"). |
 | `PERMISSION_DENIED` | `403` | The key lacks the permission the route needs. |
@@ -548,6 +580,10 @@ error: branch on it rather than on the wording of `message`, and quote
 | `IMPORT_IN_PROGRESS`, `IDEMPOTENCY_CONFLICT` | `409` | An import is already running for that graph; that idempotency key is in use. |
 | `PAYLOAD_TOO_LARGE` | `413` | The body is over the limit (10 MB; the import routes say theirs). |
 | `RATE_LIMITED`, `TOO_MANY_KEY_ATTEMPTS` | `429` | See [Rate limits](#rate-limits); `retryAfter` is in the body too. |
+| `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
+| `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
+| `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
+| `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `INTERNAL_ERROR` | `500` | The server failed. |
@@ -567,6 +603,7 @@ still gets a `requestId`.
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
+| `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
@@ -683,7 +720,10 @@ Poll the status, then download. `status` is one of `pending`, `processing`,
 `completed`, `failed`, `cancelled`. A completed export job's
 `result.downloadUrl` is the download route for it
 (`/api/export/jobs/:id/download`), in the status and in the webhook; the
-server's own path to the file is not shown (it was, as `outputPath`). **Do not poll faster than about once a
+server's own path to the file is not shown (it was, as `outputPath`). It is a
+path, relative to the server: the server does not know the address it is
+reached at behind a proxy, so join it to the base URL you call the API at
+(and send your key to download it). **Do not poll faster than about once a
 second**: the status route counts against your rate limit like any other, and
 a tight loop will be turned away before a large export finishes.
 
@@ -844,7 +884,9 @@ answered with an `ack` carrying the new id, or `success: false` and a `code`. Ea
 message is charged to the key's request rate limit, at most 4 are in flight, and
 the key and the graph are re-checked on every message: once the graph is deleted
 (or is being filled by a copy), the next write is refused with `GRAPH_NOT_FOUND`,
-an `error` frame with that code follows, and the socket is closed. The same
+an `error` frame with that code follows, and the socket is closed. If the
+graph's record cannot be read at that moment, the write is refused with
+`GRAPH_UNAVAILABLE` and the session stays open: send it again. The same
 socket carries the live change feed below.
 
 ## Watching a graph live

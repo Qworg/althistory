@@ -13,6 +13,7 @@ import { LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { AppConfig } from '@/utils/config';
 import type { Event } from '@/models/Event';
+import type { WorldCalendarSet } from '@althistory/calendar';
 
 /**
  * The documented routes that used to answer `success: true` with empty or
@@ -24,7 +25,7 @@ vi.mock('@/api/middleware', async () => {
   return {
     ...actual,
     resolveGraphContext: () => (req: Request, _res: Response, next: NextFunction) => {
-      req.graphId = 'graph-a';
+      req.graphId = req.get('X-Graph-Id') ?? 'graph-a';
       next();
     },
   };
@@ -137,6 +138,40 @@ describe('routes that used to be stubs (#83)', () => {
     expect(perDay.body.data.eventDensity).toBeCloseTo(3 / 28);
   });
 
+  it("GET /temporal/density counts a world's own days and months in a graph with world calendars", async () => {
+    // Days of 30 hours; twelve months of 30 days and five festival days: a year of 365 days of 30 hours.
+    const calendar: WorldCalendarSet = {
+      version: 2,
+      dayLength: 30 * 3600,
+      primary: 'reckoning',
+      calendars: [
+        {
+          id: 'reckoning',
+          name: 'the Reckoning',
+          parts: [
+            ...Array.from({ length: 12 }, (_, i) => ({ name: `Month ${i + 1}`, days: 30 })),
+            { name: 'The Drowned Days', days: 5, intercalary: true },
+          ],
+          epoch: 0,
+          eras: [{ label: 'AR', from: 1 }],
+          time: { hoursPerDay: 20, minutesPerHour: 100, secondsPerMinute: 100 },
+        },
+      ],
+    };
+    const world = await container.graphRepository.create({ name: 'A world', calendar });
+    const { eventRepository } = await container.graphScopedRepositories(world.id);
+    for (const hour of ['01', '20']) {
+      await eventRepository.create({ description: `At ${hour}`, actor: 'A', target: 'B', timestamp: new Date(`1900-01-01T${hour}:00:00Z`) });
+    }
+    // Sixty hours: two of the world's days, not two and a half.
+    const range = { startTime: '1900-01-01T00:00:00Z', endTime: '1900-01-03T12:00:00Z' };
+    const perDay = await request(app).get('/api/temporal/density').set('X-Graph-Id', world.id).query({ ...range, granularity: 'day' }).expect(200);
+    expect(perDay.body.data.eventCount).toBe(2);
+    expect(perDay.body.data.eventDensity).toBeCloseTo(1);
+    const perMonth = await request(app).get('/api/temporal/density').set('X-Graph-Id', world.id).query({ ...range, granularity: 'month' }).expect(200);
+    expect(perMonth.body.data.eventDensity).toBeCloseTo(365 / 13);
+  });
+
   it('GET /inference/actor-relationships counts the interactions of each pair', async () => {
     const response = await request(app)
       .get('/api/inference/actor-relationships')
@@ -151,6 +186,45 @@ describe('routes that used to be stubs (#83)', () => {
       .query({ actors: JSON.stringify(['Rome', 'Carthage']), startTime: '1900-01-05T00:00:00Z', endTime: '1900-01-31T00:00:00Z' })
       .expect(200);
     expect(ranged.body.data.interactions).toBe(2);
+  });
+
+  it('GET /inference/actor-relationships takes either bound alone, and refuses a reversed range', async () => {
+    const from = await request(app)
+      .get('/api/inference/actor-relationships')
+      .query({ actors: ['Rome', 'Carthage'], startTime: '1900-01-05T00:00:00Z' })
+      .expect(200);
+    expect(from.body.data.interactions).toBe(2);
+    const until = await request(app)
+      .get('/api/inference/actor-relationships')
+      .query({ actors: ['Rome', 'Carthage'], endTime: '1900-01-05T00:00:00Z' })
+      .expect(200);
+    expect(until.body.data.interactions).toBe(1);
+    const reversed = await request(app)
+      .get('/api/inference/actor-relationships')
+      .query({ actors: ['Rome', 'Carthage'], startTime: '1900-01-31T00:00:00Z', endTime: '1900-01-01T00:00:00Z' })
+      .expect(400);
+    expect(reversed.body.error.message).toMatch(/startTime must be before endTime/);
+    await request(app)
+      .get('/api/inference/actor-relationships')
+      .query({ actors: ['Rome', 'Carthage'], timeRange: JSON.stringify({ startTime: '1900-01-31', endTime: '1900-01-01' }) })
+      .expect(400);
+  });
+
+  it("GET /inference/actor-relationships gives a pair's strength over the pair's own events, whoever else is named", async () => {
+    const { eventRepository } = await container.graphScopedRepositories('graph-a');
+    await eventRepository.create({ description: 'Elsewhere', actor: 'Numidia', target: 'Gaul', timestamp: new Date('1900-01-20T00:00:00Z') });
+    const ask = async (actors: string[]) =>
+      (await request(app).get('/api/inference/actor-relationships').query({ actors }).expect(200)).body.data;
+    const two = await ask(['Rome', 'Carthage']);
+    const three = await ask(['Rome', 'Carthage', 'Numidia']);
+    expect(two.pairs).toEqual([{ actors: ['Carthage', 'Rome'], interactions: 3, strength: 1 }]);
+    // Naming Numidia adds its event to the count, not to the Rome-Carthage pair's denominator.
+    expect(three.interactions).toBe(4);
+    expect(three.pairs).toEqual(two.pairs);
+
+    // An event of Rome's with someone else does weaken the pair.
+    await eventRepository.create({ description: 'Aside', actor: 'Rome', target: 'Gaul', timestamp: new Date('1900-01-21T00:00:00Z') });
+    expect((await ask(['Rome', 'Carthage'])).pairs[0].strength).toBeCloseTo(3 / 4);
   });
 
   it('answers 501 for anomaly detection and prediction', async () => {

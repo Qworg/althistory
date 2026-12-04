@@ -67,6 +67,11 @@ interface IncrementalValidationRequest {
   };
 }
 
+/** Why a number is refused as a date, as the write routes say it (#86). */
+function numberNote(value: unknown): string {
+  return typeof value === 'number' ? ' (a number is not read as a date; send text, ISO 8601 such as "1776-07-04")' : '';
+}
+
 /** A score (weight, confidence): a number from 0 to 1. */
 function isScore(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -216,7 +221,7 @@ validateRoutes.post(
               type: 'temporal',
               entityType: 'event',
               entityId: event.id,
-              message: `Invalid timestamp format: ${event.timestamp}`,
+              message: `Invalid timestamp format: ${event.timestamp}${numberNote(event.timestamp)}`,
             });
           }
         }
@@ -507,7 +512,7 @@ validateRoutes.post(
                 type: 'invalid_data',
                 entityType: 'event',
                 entityId: event.id || 'new',
-                message: `Invalid timestamp: ${event.timestamp}`,
+                message: `Invalid timestamp: ${event.timestamp}${numberNote(event.timestamp)}`,
               });
               response.valid = false;
             }

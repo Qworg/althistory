@@ -81,6 +81,11 @@ describe('/api/feedback', () => {
     expect(second.status).toBe(429);
     expect(Number(second.headers['retry-after'])).toBeGreaterThan(0);
     expect(second.body.error.code).toBe('FEEDBACK_RATE_LIMITED');
+    // The error envelope every route answers with (#116), beside `success: false`.
+    expect(second.body.success).toBe(false);
+    expect(second.body.error).toMatchObject({ path: '/api/feedback', retryAfter: Number(second.headers['retry-after']) });
+    expect(typeof second.body.error.timestamp).toBe('string');
+    expect(typeof second.body.error.requestId).toBe('string');
   });
 
   it('answers 503 when the server has no token, so the app uses the GitHub form', async () => {

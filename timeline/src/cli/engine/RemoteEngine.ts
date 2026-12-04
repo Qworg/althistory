@@ -273,7 +273,13 @@ export class RemoteEngine implements IEngine {
       const body = isRecord(res.data) ? res.data : {};
       return {
         status: body.status === 'healthy' ? 'healthy' : 'degraded',
-        mode: isRecord(body.database) && body.database.connected ? 'cloud' : 'local',
+        // The server says which (#84: this read `database.connected`, which /health
+        // never sent, so every server read as local). An older server sends no
+        // `mode`: only cloud mode runs Redis.
+        mode:
+          body.mode === 'cloud' || body.mode === 'local'
+            ? body.mode
+            : isRecord(body.database) && body.database.redis === true ? 'cloud' : 'local',
         executionMode: 'remote',
         uptimeSeconds: readNumber(body.uptime, 0),
       };

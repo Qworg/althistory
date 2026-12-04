@@ -59,17 +59,25 @@ function queryBound(query: Request['query'], name: 'startTime' | 'endTime'): Dat
 function readEventFilter(query: Request['query']): EventFilter {
   const actor = queryText(query, 'actor');
   const target = queryText(query, 'target');
+  return {
+    ...(actor !== undefined ? { actor } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...readTimeBounds(query),
+  };
+}
+
+/**
+ * A query's `startTime` and `endTime`, either alone or both, as every route
+ * that takes a range in its query reads them: ISO 8601, and a start before
+ * the end. A date alone is its first moment, at either end.
+ */
+export function readTimeBounds(query: Request['query']): { start?: Date; end?: Date } {
   const start = queryBound(query, 'startTime');
   const end = queryBound(query, 'endTime');
   if (start && end && compareInstants(start, end) >= 0) {
     throw new ValidationError('startTime must be before endTime', 'timeRange', { startTime: query.startTime, endTime: query.endTime });
   }
-  return {
-    ...(actor !== undefined ? { actor } : {}),
-    ...(target !== undefined ? { target } : {}),
-    ...(start ? { start } : {}),
-    ...(end ? { end } : {}),
-  };
+  return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
 }
 
 /** The filters a list echoes back, as the request gave them (`null` where it gave none). */

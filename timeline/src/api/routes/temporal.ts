@@ -1,12 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { compareInstants, msApart } from '@althistory/calendar';
+import { calendarIn, compareInstants, meanUnitMs, msApart } from '@althistory/calendar';
 import { ValidationError, NotFoundError } from '@/utils/errors';
 import { TimeRange, IEvent, Event } from '@/models/Event';
 import { IArc, Arc } from '@/models/Arc';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
-import { queryInstant } from '../worldDates';
+import { queryInstant, requestCalendar } from '../worldDates';
 
 export const temporalRoutes = Router();
 
@@ -130,9 +130,11 @@ function temporalViolations(
 }
 
 /**
- * The length of one density unit (`granularity`). A month is the mean
- * Gregorian month (30.436875 days): a density is a rate, not a calendar
- * count, so it does not depend on which months the range covers.
+ * The length of one density unit (`granularity`) in a graph without world
+ * calendars. A month is the mean Gregorian month (30.436875 days): a density
+ * is a rate, not a calendar count, so it does not depend on which months the
+ * range covers. A graph with world calendars uses its primary calendar's own
+ * units instead (`meanUnitMs`): its day, its hour, its month.
  */
 const DENSITY_UNIT_MS: Record<string, number> = {
   hour: 60 * 60 * 1000,
@@ -545,7 +547,11 @@ temporalRoutes.get('/density', ...entityPermission('read:events', 'read:arcs'), 
       const events = await eventRepository.findByTimeRange(timeRange);
       density.eventCount = events.length;
       // Events per `granularity` unit (#83: the unit used to be a day whatever was asked).
-      density.eventDensity = events.length / (msApart(timeRange.start, timeRange.end) / DENSITY_UNIT_MS[granularity as string]);
+      const calendar = await requestCalendar(req);
+      const unitMs = calendar
+        ? meanUnitMs(calendarIn(calendar), granularity as 'hour' | 'day' | 'week' | 'month')
+        : DENSITY_UNIT_MS[granularity as string];
+      density.eventDensity = events.length / (msApart(timeRange.start, timeRange.end) / unitMs);
       density.densityUnit = `events per ${granularity as string}`;
     }
     

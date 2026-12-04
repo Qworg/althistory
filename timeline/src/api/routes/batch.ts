@@ -25,6 +25,7 @@ import type { ArcRepository } from '@/repositories/ArcRepository';
 import { CausalService, StoredCausalRelationship } from '@/services/CausalService';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
 import { overTextLimits } from '@/utils/inputLimits';
+import { errorBody, requestPath } from '@/api/errorResponse';
 import { createLogger } from '@/utils/logger';
 import { ArcHierarchyService, type ArcHierarchySession, type PlanStep } from '@/services/ArcHierarchyService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
@@ -378,29 +379,24 @@ interface BatchErrorResponse {
       created?: string[];
       rolledBack?: string[];
       path?: string;
-      timestamp?: string;
     };
+    timestamp: string;
+    path: string;
+    requestId: string;
   };
 }
 
 /**
- * Create standardized batch error response
+ * A batch error in the envelope every route answers with (#116): batch's own
+ * `details` (the failing index, what was rolled back) kept inside it.
  */
 function createBatchError(
+  req: Request,
   code: string,
   message: string,
   details?: BatchErrorResponse['error']['details']
 ): BatchErrorResponse {
-  return {
-    error: {
-      code,
-      message,
-      details: {
-        ...details,
-        timestamp: new Date().toISOString(),
-      },
-    },
-  };
+  return errorBody({ path: requestPath(req), requestId: req.requestId }, code, message, details ? { details } : {}) as BatchErrorResponse;
 }
 
 /**
@@ -421,7 +417,7 @@ batchRoutes.post(
     // Validate request
     const validationError = validateBatchRequest(request, 'events', batchSizeLimitOf(req), requireGraphId(req));
     if (validationError) {
-      return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
+      return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', validationError));
     }
 
     const validation = request.validation || 'strict';
@@ -482,7 +478,7 @@ batchRoutes.post(
           // Nothing, unless a rollback failed: then what it left is versioned and announced.
           const left = await stillPresent(rolledBack, (id) => eventRepository.findById(id));
           await versionAfterFailure(req, { eventRepository }, touchedOf('events', rolledBack), left.map((id) => ({ operation: 'create', type: 'event', id })));
-          return res.status(400).json(createBatchError(
+          return res.status(400).json(createBatchError(req,
             'BATCH_ABORTED',
             `Batch aborted at index ${i}: ${errorMessage}`,
             { failedIndex: i, created: [], rolledBack }
@@ -524,7 +520,7 @@ batchRoutes.post(
     // Validate request
     const validationError = validateBatchRequest(request, 'arcs', batchSizeLimitOf(req), requireGraphId(req));
     if (validationError) {
-      return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
+      return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', validationError));
     }
 
     const validation = request.validation || 'strict';
@@ -558,7 +554,7 @@ batchRoutes.post(
       }
       await arcSession.preflight(planned);
     } catch (error) {
-      if (error instanceof ValidationError) return res.status(400).json(createBatchError('VALIDATION_ERROR', error.message));
+      if (error instanceof ValidationError) return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', error.message));
       throw error;
     }
 
@@ -611,7 +607,7 @@ batchRoutes.post(
           // Nothing, unless a rollback failed: then what it left is versioned and announced.
           const left = await stillPresent(rolledBack, (id) => arcRepository.findById(id));
           await versionAfterFailure(req, { arcRepository }, touchedOf('arcs', rolledBack), left.map((id) => ({ operation: 'create', type: 'arc', id })));
-          return res.status(400).json(createBatchError(
+          return res.status(400).json(createBatchError(req,
             'BATCH_ABORTED',
             `Batch aborted at index ${i}: ${errorMessage}`,
             { failedIndex: i, created: [], rolledBack }
@@ -662,17 +658,26 @@ batchRoutes.post(
     // Validate request
     const validationError = validateBatchRequest(request, 'relationships', batchSizeLimitOf(req), requireGraphId(req));
     if (validationError) {
-      return res.status(400).json(createBatchError('VALIDATION_ERROR', validationError));
+      return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', validationError));
     }
 
     // Evidence is required of every link and cannot be waived by `validation`
     // or `onError`: the whole batch is refused, with nothing written.
     const evidenceProblems = linksWithoutEvidence(request.relationships);
     if (evidenceProblems.length > 0) {
-      return res.status(400).json(createBatchError(
+      return res.status(400).json(createBatchError(req,
         'VALIDATION_ERROR',
         `${LINK_EVIDENCE_REQUIRED} (relationships at index ${evidenceProblems.join(', ')})`,
         { failedIndex: evidenceProblems[0] }
+      ));
+    }
+    // Evidence over its length limit, likewise refused whole (#86).
+    const overLimit = linksOverTextLimits(request.relationships, (rel) => rel);
+    if (overLimit.length > 0) {
+      return res.status(400).json(createBatchError(req,
+        'VALIDATION_ERROR',
+        overLimit.map(({ index, problem }) => `relationships[${index}]: ${problem}`).join('; '),
+        { failedIndex: overLimit[0].index }
       ));
     }
 
@@ -761,7 +766,7 @@ batchRoutes.post(
           const touched = new Touched();
           made.forEach((link) => touched.link(link));
           await versionAfterFailure(req, { causalService }, touched, left.map((link) => ({ operation: 'create', type: 'relationship', id: link.id })));
-          return res.status(400).json(createBatchError(
+          return res.status(400).json(createBatchError(req,
             'BATCH_ABORTED',
             `Batch aborted at index ${i}: ${errorMessage}`,
             { failedIndex: i, created: [], rolledBack }
@@ -853,7 +858,7 @@ batchRoutes.post(
       );
       
       if (missingPermissions.length > 0) {
-        return res.status(403).json(createBatchError(
+        return res.status(403).json(createBatchError(req,
           'PERMISSION_DENIED',
           `Missing required permissions: ${missingPermissions.join(', ')}`,
           { path: req.path }
@@ -864,16 +869,16 @@ batchRoutes.post(
     // Validate request
     const graphMismatch = bodyGraphMismatch(request.graphId, requireGraphId(req));
     if (graphMismatch) {
-      return res.status(400).json(createBatchError('VALIDATION_ERROR', graphMismatch));
+      return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', graphMismatch));
     }
 
     if (!request.operations || !Array.isArray(request.operations)) {
-      return res.status(400).json(createBatchError('VALIDATION_ERROR', 'operations array is required'));
+      return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', 'operations array is required'));
     }
 
     const maxOperations = batchSizeLimitOf(req);
     if (request.operations.length > maxOperations) {
-      return res.status(400).json(createBatchError(
+      return res.status(400).json(createBatchError(req,
         'VALIDATION_ERROR',
         `Maximum ${maxOperations} operations per transaction`
       ));
@@ -883,10 +888,22 @@ batchRoutes.post(
     // the first step runs, so nothing is written and nothing needs undoing.
     const evidenceProblems = createLinksWithoutEvidence(request.operations);
     if (evidenceProblems.length > 0) {
-      return res.status(400).json(createBatchError(
+      return res.status(400).json(createBatchError(req,
         'VALIDATION_ERROR',
         `${LINK_EVIDENCE_REQUIRED} (create_relationship at operation index ${evidenceProblems.join(', ')})`,
         { failedIndex: evidenceProblems[0] }
+      ));
+    }
+    const overLimit = linksOverTextLimits(request.operations, (op) =>
+      typeof op === 'object' && op !== null && (op as { type?: unknown }).type === 'create_relationship'
+        ? (op as { data?: unknown }).data
+        : undefined
+    );
+    if (overLimit.length > 0) {
+      return res.status(400).json(createBatchError(req,
+        'VALIDATION_ERROR',
+        overLimit.map(({ index, problem }) => `operations[${index}]: ${problem}`).join('; '),
+        { failedIndex: overLimit[0].index }
       ));
     }
 
@@ -917,7 +934,7 @@ batchRoutes.post(
     try {
       await arcSession.preflight(await arcPlanSteps(operations, calendarOf));
     } catch (error) {
-      if (error instanceof ValidationError) return res.status(400).json(createBatchError('VALIDATION_ERROR', error.message));
+      if (error instanceof ValidationError) return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', error.message));
       throw error;
     }
 
@@ -1123,7 +1140,7 @@ batchRoutes.post(
           );
 
           return res.status(400).json({
-            ...createBatchError(
+            ...createBatchError(req,
               'TRANSACTION_FAILED',
               `Transaction failed at operation ${i}: ${errorMessage}`,
               { failedIndex: i }
@@ -1337,6 +1354,21 @@ function linksWithoutEvidence(relationships: unknown): number[] {
     if (!hasLinkEvidence(evidence)) missing.push(index);
   });
   return missing;
+}
+
+/**
+ * The links whose evidence is over its length limit (#86), by index: `pick`
+ * says which item is a link and gives its fields.
+ */
+function linksOverTextLimits(items: unknown, pick: (item: unknown) => unknown): Array<{ index: number; problem: string }> {
+  if (!Array.isArray(items)) return [];
+  const over: Array<{ index: number; problem: string }> = [];
+  items.forEach((item: unknown, index: number) => {
+    const link = pick(item);
+    if (typeof link !== 'object' || link === null) return;
+    for (const problem of overTextLimits(link as Record<string, unknown>, ['evidence'])) over.push({ index, problem });
+  });
+  return over;
 }
 
 /** The indices of the `create_relationship` operations of a transaction that carry no usable evidence. */

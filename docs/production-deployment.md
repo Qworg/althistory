@@ -382,7 +382,12 @@ to prevent, and it will pass the startup check if you set the variable.
   the local store is loaded), `cache` (Redis answers; always true in local
   execution), `dataDirectory` (`LOCAL_DATA_DIR` is writable: graph metadata,
   versions, jobs and keys live there in every mode) and `apiKeys` (the key
-  store loads). A freshly started server is ready at once. `services` lists
+  store loaded at start, and its folder and file can still be read and
+  written: it is probed on every check, not only once). A freshly started
+  server is ready at once. The body's `mode` says whether the server runs on
+  files (`local`) or Neo4j and Redis (`cloud`). If the check itself fails, the
+  answer is `503` with `status: "unhealthy"` and the error envelope
+  (`HEALTH_CHECK_FAILED`). `services` lists
   which lazily created singletons exist so far; it is for diagnosis and does
   not affect the status. The compose healthcheck still uses `/` for liveness.
 

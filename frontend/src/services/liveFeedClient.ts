@@ -88,8 +88,11 @@ export const GRAPH_LIST_CHANNEL = '*'
 
 const OPEN = 1
 
-/** Refusals of a subscribe that a later try can get past. */
-const RETRYABLE_SUBSCRIBE_CODES: ReadonlySet<StreamErrorCode> = new Set(['RATE_LIMITED', 'SUBSCRIPTION_LIMIT'])
+/**
+ * Refusals of a subscribe that a later try can get past: a rate limit, a full
+ * subscription table, or a graph whose record could not be read just then.
+ */
+const RETRYABLE_SUBSCRIBE_CODES: ReadonlySet<StreamErrorCode> = new Set(['RATE_LIMITED', 'SUBSCRIPTION_LIMIT', 'GRAPH_UNAVAILABLE'])
 
 /** Refusals of one graph, not of the key: the socket keeps watching the graph list. */
 const GRAPH_REFUSALS: ReadonlySet<StreamErrorCode> = new Set(['GRAPH_ACCESS_DENIED', 'GRAPH_NOT_FOUND'])

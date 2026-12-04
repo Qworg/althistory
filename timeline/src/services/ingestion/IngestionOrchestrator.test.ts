@@ -16,6 +16,7 @@ import {
   validateExtraction,
 } from './IngestionOrchestrator';
 import { TextExtractor } from './TextExtractor';
+import { TEXT_LIMITS } from '../../utils/inputLimits';
 import {
   ExtractedArc,
   ExtractedEvent,
@@ -385,6 +386,20 @@ describe('validateExtraction', () => {
     });
     const errors = validateExtraction(extraction).filter((issue) => issue.severity === 'error');
     expect(errors.some((issue) => issue.message.includes('after end_time'))).toBe(true);
+  });
+
+  it('flags text over the limits every write door applies, so approval cannot store it (#86)', () => {
+    const extraction = makeExtraction({
+      events: [makeEvent({ description: 'd'.repeat(TEXT_LIMITS.description + 1) })],
+      relationships: [makeRelationship({ reasoning: 'r'.repeat(TEXT_LIMITS.evidence + 1) })],
+      arcs: [makeArc({ name: 'n'.repeat(TEXT_LIMITS.name + 1) })],
+    });
+    const errors = validateExtraction(extraction).filter((issue) => issue.severity === 'error');
+    const flagged = (type: string, pattern: RegExp) => errors.some((issue) => issue.entityType === type && pattern.test(issue.message));
+    expect(flagged('event', /description is \d+ characters long/)).toBe(true);
+    expect(flagged('arc', /name is \d+ characters long/)).toBe(true);
+    expect(flagged('relationship', /evidence is \d+ characters long/)).toBe(true);
+    expect(validateExtraction(makeExtraction()).filter((issue) => issue.severity === 'error')).toEqual([]);
   });
 });
 

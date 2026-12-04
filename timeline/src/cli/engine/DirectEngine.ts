@@ -26,6 +26,13 @@ import { GraphImporter } from '../export/GraphImporter';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, getContainer, Container } from '@/container';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
+import { overTextLimits } from '@/utils/inputLimits';
+
+/** Refuse text over its length limit, as the HTTP routes do (#86). */
+function refuseOverTextLimits(data: Record<string, unknown>, fields: readonly ('name' | 'description' | 'actor' | 'target' | 'evidence')[]): void {
+  const problems = overTextLimits(data, fields);
+  if (problems.length > 0) throw new ValidationErrorCLI(problems.join('; '));
+}
 import { Event, UpdateEventRequest } from '@/models';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
 import { TextExtractor } from '@/services/ingestion/TextExtractor';
@@ -289,6 +296,7 @@ export class DirectEngine implements IEngine {
     graphId: string,
     data: { description: string; timestamp: string; actor?: string; target?: string; importance?: number; metadata?: Record<string, unknown> }
   ): Promise<EventDto> {
+    refuseOverTextLimits(data, ['description', 'actor', 'target']);
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     const read = readAgentTimestamp(data.timestamp, await this.worldCalendarFor(graphId, data.timestamp));
@@ -372,6 +380,7 @@ export class DirectEngine implements IEngine {
     eventId: string,
     data: Partial<{ description: string; timestamp: string; actor?: string; target?: string }>
   ): Promise<EventDto> {
+    refuseOverTextLimits(data, ['description', 'actor', 'target']);
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     const updatePayload: UpdateEventRequest = {};
@@ -420,6 +429,7 @@ export class DirectEngine implements IEngine {
     graphId: string,
     data: { name: string; startTime: string; endTime: string; description?: string; parentArcId?: string }
   ): Promise<ArcDto> {
+    refuseOverTextLimits(data, ['name', 'description']);
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     // Read as the event tools read a time, and as the remote engine reads it.

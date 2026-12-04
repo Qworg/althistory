@@ -95,7 +95,7 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
   };
 
   app.get('/health', (_req, res) => {
-    res.json({ status: 'healthy', uptime: 12 });
+    res.json(state.health ?? { status: 'healthy', uptime: 12 });
   });
 
   app.get('/api/graphs', (_req, res) => {
@@ -479,6 +479,8 @@ interface DaemonState {
   failGraphsListOnce?: boolean;
   /** Whether every request for the graphs is rate limited. */
   failGraphsListAlways?: boolean;
+  /** What `/health` answers, when a test says. */
+  health?: Record<string, unknown>;
 }
 
 describe('RemoteEngine against a stand-in daemon', () => {
@@ -499,6 +501,17 @@ describe('RemoteEngine against a stand-in daemon', () => {
 
   afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('reports the storage mode the daemon names in /health (#84)', async () => {
+    const database = { neo4j: true, redis: true };
+    daemon.state.health = { status: 'healthy', uptime: 3, database, mode: 'cloud' };
+    expect((await engine.getHealth()).mode).toBe('cloud');
+    daemon.state.health = { status: 'healthy', uptime: 3, database: { neo4j: true, redis: false }, mode: 'local' };
+    expect((await engine.getHealth()).mode).toBe('local');
+    // A server from before `mode`: only cloud mode runs Redis.
+    daemon.state.health = { status: 'healthy', uptime: 3, database };
+    expect((await engine.getHealth()).mode).toBe('cloud');
   });
 
   it('names the graph in the header the daemon reads on every graph-scoped request', async () => {
