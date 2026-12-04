@@ -237,6 +237,28 @@ describe('CausalSuggestionManager', () => {
     expect(within(status).queryByText('Could not undo. Try again.')).not.toBeInTheDocument()
   })
 
+  it('waits for an undo on its way rather than calling it failed when Undo is clicked again', async () => {
+    const rejected = suggestion({ isRejected: true, isVisible: false })
+    let undone: (value: boolean) => void = () => undefined
+    const onUndoReject = vi.fn(() => new Promise<boolean>(resolve => { undone = resolve }))
+    render(<CausalSuggestionManager suggestions={[rejected]} events={events} recentlyRejected={rejected} onUndoReject={onUndoReject} />)
+    const undo = screen.getByRole('button', { name: 'Undo' })
+    fireEvent.click(undo)
+    expect(undo).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(undo)
+    await act(async () => { await Promise.resolve() })
+    expect(onUndoReject).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Could not undo. Try again.')).not.toBeInTheDocument()
+
+    // Once it has answered, Undo can be used again.
+    await act(async () => { undone(false) })
+    expect(await screen.findByText('Could not undo. Try again.')).toBeInTheDocument()
+    expect(undo).not.toHaveAttribute('aria-disabled')
+    onUndoReject.mockReturnValueOnce(new Promise(() => undefined))
+    fireEvent.click(undo)
+    expect(onUndoReject).toHaveBeenCalledTimes(2)
+  })
+
   it('moves the focus to the suggestion an undo brought back, not to the page', async () => {
     const rejected = suggestion({ isRejected: true, isVisible: false })
     let undone: (value: boolean) => void = () => undefined

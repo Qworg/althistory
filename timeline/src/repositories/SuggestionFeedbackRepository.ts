@@ -36,8 +36,10 @@ export function isSuggestionRating(value: unknown): value is SuggestionRating {
 }
 
 /**
- * The longest comment or improvement note kept, in characters. With the
- * limit on pairs below, a graph's file stays under about 12 MB.
+ * The longest comment or improvement note kept, in characters (UTF-16 code
+ * units, as JavaScript counts them). In the file one can take up to six bytes
+ * (JSON writes a control character as `\u0000`), so each text is at most
+ * 3,000 bytes there.
  */
 export const SUGGESTION_FEEDBACK_TEXT_LIMIT = 500;
 
@@ -135,6 +137,17 @@ const fileQueues = new Map<string, Promise<unknown>>();
 /** The files of graphs removed for good: a write queued before the removal finds the graph gone. */
 const removedFiles = new Set<string>();
 
+/**
+ * How many times this process has written or removed each file. Part of what
+ * a parsed file is known by, so a write here is never missed, even one that
+ * leaves the file's size and modification time as they were.
+ */
+const generations = new Map<string, number>();
+
+function changed(file: string): void {
+  generations.set(file, (generations.get(file) ?? 0) + 1);
+}
+
 function serially<T>(file: string, run: () => Promise<T>): Promise<T> {
   const previous = fileQueues.get(file) ?? Promise.resolve();
   const next = previous.then(run, run);
@@ -168,7 +181,11 @@ export async function copySuggestionFeedback(dataDir: string, fromGraphId: strin
   await serially(to, async () => {
     if (removedFiles.has(to)) return;
     await fs.promises.mkdir(path.dirname(to), { recursive: true });
-    await writeFileAtomically(to, text);
+    try {
+      await writeFileAtomically(to, text);
+    } finally {
+      changed(to);
+    }
   });
 }
 
@@ -181,7 +198,11 @@ export async function removeSuggestionFeedback(dataDir: string, graphId: string)
   const file = suggestionFeedbackFile(dataDir, graphId);
   removedFiles.add(file);
   await serially(file, async () => {
-    await fs.promises.rm(file, { force: true });
+    try {
+      await fs.promises.rm(file, { force: true });
+    } finally {
+      changed(file);
+    }
     const directory = path.dirname(file);
     const aside = `${path.basename(file)}.corrupt-`;
     // A directory that is not there, or not readable, has nothing aside to remove.
@@ -228,9 +249,12 @@ export class SuggestionFeedbackRepository {
   private readonly dataDir: string;
   private readonly maxRecords: number;
   /**
-   * Each file's parsed records, with the file they were read from (its inode,
-   * size and modification time): a file replaced, copied in or removed beside
-   * this repository is read again; one unchanged is not parsed on every request.
+   * Each file's parsed records, known by the writes this process has made to
+   * the file and by its inode, size and modification time. A write, copy or
+   * removal made in this process is always seen. A file replaced by another
+   * process is seen when one of the three changes, which a same-size
+   * replacement within the file system's timestamp resolution may not do.
+   * An unchanged file is not parsed on every request.
    */
   private readonly parsed = new Map<string, { stamp: string; loaded: LoadedFeedback }>();
 
@@ -262,6 +286,16 @@ export class SuggestionFeedbackRepository {
   /** Keep what was said about a pair, over what was said about it before. */
   async record(graphId: string, input: SuggestionFeedbackInput, now: Date = new Date()): Promise<SuggestionFeedbackRecord> {
     const file = suggestionFeedbackFile(this.dataDir, graphId);
+    for (const field of ['comment', 'improvementSuggestion'] as const) {
+      const text = input[field];
+      if (text !== undefined && text.length > SUGGESTION_FEEDBACK_TEXT_LIMIT) {
+        throw new ValidationError(
+          `${field} must be at most ${SUGGESTION_FEEDBACK_TEXT_LIMIT} characters`,
+          field,
+          text.length
+        );
+      }
+    }
     return serially(file, async () => {
       const loaded = await this.recordsOf(graphId);
       const key = pairKey(input.causeEventId, input.effectEventId);
@@ -347,7 +381,7 @@ export class SuggestionFeedbackRepository {
     let stamp: string;
     try {
       const stat = await fs.promises.stat(file);
-      stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+      stamp = `${generations.get(file) ?? 0}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       this.parsed.delete(file);
@@ -397,7 +431,11 @@ export class SuggestionFeedbackRepository {
       logger.warn('Moved an unreadable suggestion feedback file aside', { graphId, aside });
     }
     const content: FeedbackFile = { version: 1, records: [...records.values()] };
-    await writeFileAtomically(file, JSON.stringify(content, null, 2));
-    this.parsed.delete(file);
+    try {
+      await writeFileAtomically(file, JSON.stringify(content, null, 2));
+    } finally {
+      changed(file);
+      this.parsed.delete(file);
+    }
   }
 }

@@ -57,7 +57,7 @@ export interface OperationSpec {
    */
   headers?: Array<{ name: string; required?: boolean; description: string }>
   /** Query parameters the operation takes. */
-  query?: Array<{ name: string; type?: string; required?: boolean; description?: string }>
+  query?: Array<{ name: string; type?: string; required?: boolean; description?: string; enum?: readonly string[] }>
   /** Response codes this operation can answer with, beyond the usual ones. */
   responses?: Record<string, string>
   /** Whether the operation answers with a file rather than JSON. */
@@ -500,6 +500,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'what',
         type: 'string',
+        enum: ['rejection', 'all'],
         description: '`rejection` (the default): take back the rejection only. `all`: forget everything said about the pair.',
       },
     ],

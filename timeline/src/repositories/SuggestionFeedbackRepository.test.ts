@@ -5,12 +5,13 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   SUGGESTION_FEEDBACK_DIRECTORY,
+  SUGGESTION_FEEDBACK_TEXT_LIMIT,
   SuggestionFeedbackFullError,
   SuggestionFeedbackRepository,
   copySuggestionFeedback,
   removeSuggestionFeedback,
 } from './SuggestionFeedbackRepository';
-import { NotFoundError } from '@/utils/errors';
+import { NotFoundError, ValidationError } from '@/utils/errors';
 
 describe('SuggestionFeedbackRepository', () => {
   let dataDir: string;
@@ -117,6 +118,34 @@ describe('SuggestionFeedbackRepository', () => {
     // Another repository (or a copy) writes it.
     await new SuggestionFeedbackRepository({ dataDir }).record('g', { causeEventId: 'c', effectEventId: 'd', rejected: true });
     expect((await repository.rejectedPairs('g'))('c', 'd')).toBe(true);
+  });
+
+  it('sees a write made beside it in this process even when the file looks the same from outside', async () => {
+    const repository = new SuggestionFeedbackRepository({ dataDir });
+    await repository.record('g', { causeEventId: 'a', effectEventId: 'b', rejected: true });
+    // A file system whose inode, size and time do not show the replacement.
+    const stat = await fs.stat(fileOf('g'));
+    vi.spyOn(nodeFs.promises, 'stat').mockResolvedValue(stat);
+    expect((await repository.rejectedPairs('g'))('a', 'b')).toBe(true);
+
+    await new SuggestionFeedbackRepository({ dataDir }).remove('g', 'a', 'b');
+    expect((await repository.rejectedPairs('g'))('a', 'b')).toBe(false);
+    await new SuggestionFeedbackRepository({ dataDir }).record('h', { causeEventId: 'c', effectEventId: 'd', rejected: true });
+    await copySuggestionFeedback(dataDir, 'h', 'g');
+    expect((await repository.rejectedPairs('g'))('c', 'd')).toBe(true);
+  });
+
+  it('keeps no longer a text than the limit, whoever calls it', async () => {
+    const repository = new SuggestionFeedbackRepository({ dataDir });
+    const long = 'x'.repeat(SUGGESTION_FEEDBACK_TEXT_LIMIT + 1);
+    await expect(repository.record('g', { causeEventId: 'a', effectEventId: 'b', comment: long })).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      repository.record('g', { causeEventId: 'a', effectEventId: 'b', improvementSuggestion: long })
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(await repository.list('g')).toEqual([]);
+    await expect(
+      repository.record('g', { causeEventId: 'a', effectEventId: 'b', comment: 'x'.repeat(SUGGESTION_FEEDBACK_TEXT_LIMIT) })
+    ).resolves.toBeDefined();
   });
 
   it('sees a copy or a removal made beside it', async () => {

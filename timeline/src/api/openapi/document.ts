@@ -586,9 +586,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   SuggestionFeedback: {
     type: 'object',
     description:
-      'What is kept for a suggested pair. Once rejected it stays rejected until the record is removed ' +
-      '(`DELETE /api/causal/suggestions/feedback`). A branch or full copy of the graph carries it; a partial ' +
-      'copy, an export and an import do not.',
+      'What is kept for a suggested pair. Once rejected it stays rejected, whatever is said of it later, until ' +
+      'the rejection is taken back (`DELETE /api/causal/suggestions/feedback`, which keeps the rating and ' +
+      'comments) or the pair is forgotten (the same with `what=all`). A branch or full copy of the graph ' +
+      'carries it; a partial copy, an export and an import do not.',
     properties: {
       causeEventId: { type: 'string' },
       effectEventId: { type: 'string' },
@@ -1428,7 +1429,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
           name: parameter.name,
           in: 'query',
           required: parameter.required ?? false,
-          schema: { type: parameter.type ?? 'string' },
+          schema: { type: parameter.type ?? 'string', ...(parameter.enum ? { enum: [...parameter.enum] } : {}) },
           description: parameter.description ?? '',
         })),
       ],

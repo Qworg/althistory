@@ -83,8 +83,14 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
   const [focusAfterUndo, setFocusAfterUndo] = useState<string | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
+  // An undo on its way: another click waits for it rather than failing.
+  const undoingRef = useRef(false)
+  const [undoing, setUndoing] = useState(false)
 
   const undoReject = useCallback((suggestion: CausalSuggestion) => {
+    if (undoingRef.current) return
+    undoingRef.current = true
+    setUndoing(true)
     setUndoFailedFor(null)
     void Promise.resolve(onUndoReject?.(suggestion))
       .then(undone => {
@@ -92,6 +98,10 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
         else setFocusAfterUndo(suggestion.id)
       })
       .catch(() => setUndoFailedFor(suggestion.id))
+      .finally(() => {
+        undoingRef.current = false
+        setUndoing(false)
+      })
   }, [onUndoReject])
 
   // The Undo button goes once it has worked: the focus goes to the suggestion
@@ -163,6 +173,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
               <span aria-hidden="true">·</span>
               <button
                 type="button"
+                aria-disabled={undoing || undefined}
                 onClick={() => undoReject(recentlyRejected)}
                 className="font-medium text-ink underline hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded"
               >
