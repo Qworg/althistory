@@ -186,13 +186,35 @@ export interface CausalPath {
 /** One link of a {@link CausalPath}: entry `i` connects `events[i]` to `events[i + 1]`. */
 export type CausalPathRelationship = CausalPath['relationships'][number]
 
+/**
+ * A link the graph suggests, as the app holds it.
+ *
+ * The server sends `{ cause_event_id, effect_event_id, suggested_relationship:
+ * { weight, confidence, relationship_type, evidence }, reasoning }` with no id;
+ * `apiClient.causal.getSuggestions` lifts the relationship's fields out and
+ * names the suggestion by its pair (`toCausalSuggestion`). Read raw, every
+ * suggestion had no id, weight or confidence (#65).
+ */
 export interface CausalSuggestion {
+  /** `<cause id>-><effect id>`: a graph suggests a pair at most once. */
   id: string
   cause_event_id: string
   effect_event_id: string
   suggested_weight: number
   confidence: number
+  relationship_type: 'direct' | 'indirect' | 'contributory'
   reasoning: string
+}
+
+/** What a person says of a suggested link, as `POST /causal/suggestions/feedback` takes it. */
+export interface SuggestionFeedbackRequest {
+  causeEventId: string
+  effectEventId: string
+  /** Rejected: the graph does not suggest the pair again. */
+  rejected?: boolean
+  rating?: 'helpful' | 'not_helpful' | 'needs_improvement'
+  comment?: string
+  improvementSuggestion?: string
 }
 
 export interface EventCluster {

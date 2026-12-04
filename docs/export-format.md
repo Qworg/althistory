@@ -64,6 +64,10 @@ Three versions are in play and they mean different things:
 All four arrays are always present, even when empty. `crossGraphRefs` is
 present only when the graph has any.
 
+What people said about the graph's suggested links (rejections and ratings,
+`/api/causal/suggestions/feedback`) is not part of the document. An import
+starts without any.
+
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `events` | array | See below. |

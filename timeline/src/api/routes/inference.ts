@@ -13,6 +13,7 @@ import {
   SimulationStep,
 } from '@/services/SimulationService';
 import type { StoredCausalRelationship } from '@/services/CausalService';
+import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import { requestCalendar, queryInstant } from '../worldDates';
 
 export const inferenceRoutes = Router();
@@ -158,14 +159,19 @@ inferenceRoutes.post('/detect-patterns', ...entityPermission('read:events'), asy
     // Use existing inference service to analyze clusters and suggest causal links
     const inferenceService = req.container.inferenceService;
     const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-    const causalSuggestions = inferenceService.suggestCausalLinks(events, await requestCalendar(req));
-    
-    // Confidence lives on the suggested relationship, not on the suggestion wrapper.
+    // The ten most confident of those at least `minConfidence` sure: the cut
+    // comes after the filter, so a high bar still finds ten when there are ten.
+    // A dense graph stops at the pair budget, and says so.
+    const ranking = inferenceService.rankCausalLinks(events, await requestCalendar(req), {
+      minConfidence,
+      limit: 10,
+      maxPairs: SUGGESTION_PAIR_BUDGET,
+    });
+
     const patterns = {
       pressures: pressures.map(p => p.toJSON()),
-      causalSuggestions: causalSuggestions.filter(
-        s => s.suggested_relationship.confidence >= minConfidence
-      ),
+      causalSuggestions: ranking.suggestions,
+      causalSuggestionsTruncated: ranking.truncated,
       eventCount: events.length,
       parameters: { minClusterSize, minConfidence }
     };
