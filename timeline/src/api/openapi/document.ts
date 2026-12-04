@@ -1385,6 +1385,15 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         spec.auth === 'required' ? [{ apiKey: [] }, { bearer: [] }] : [],
     }
 
+    if (spec.notImplemented) {
+      // No success to describe: the route answers 501 whatever it is sent.
+      const responses = { ...(operation.responses as Record<string, unknown>) }
+      delete responses[successStatus]
+      responses['501'] = errorResponse('Not implemented: the operation is listed but its work is not built.')
+      operation.responses = responses
+      operation['x-not-implemented'] = true
+    }
+
     if (spec.request) {
       operation.requestBody = {
         // A body is not required unless the operation says so: the routes that

@@ -438,11 +438,14 @@ causalRoutes.get('/relationships/:eventId', ...entityPermission('read:relationsh
       throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
     }
 
-    // For now, return basic structure - would need to implement relationship finding
-    const relationships: { asCause: unknown[]; asEffect: unknown[]; note: string } = {
-      asCause: [],
-      asEffect: [],
-      note: 'Relationship finding not yet implemented - would require additional service methods'
+    // The graph's links in which this event is the cause, the effect, or
+    // either: the same records `GET /causal/relationships` lists (#83; this
+    // used to answer two empty lists and a "not yet implemented" note).
+    const causalService = await graphScopedCausalService(req);
+    const all = await causalService.getAllRelationships();
+    const relationships = {
+      asCause: direction === 'effect' ? [] : all.filter((link) => link.cause_event_id === eventId),
+      asEffect: direction === 'cause' ? [] : all.filter((link) => link.effect_event_id === eventId),
     };
 
     res.json({

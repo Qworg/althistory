@@ -1,8 +1,9 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { compareInstants, msApart } from '@althistory/calendar';
 import { ValidationError, NotFoundError } from '@/utils/errors';
-import { TimeRange, IEvent } from '@/models/Event';
-import { IArc } from '@/models/Arc';
+import { TimeRange, IEvent, Event } from '@/models/Event';
+import { IArc, Arc } from '@/models/Arc';
+import { isTemporalInversion } from '@/utils/causalOrder';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { queryInstant } from '../worldDates';
@@ -39,9 +40,106 @@ interface DensityView {
   timeRange: TimeRange;
   type: string;
   eventCount?: number;
+  /** Events per `granularity` unit (an hour, a day, a week or a mean month). */
   eventDensity?: number;
+  /** What `eventDensity` counts, e.g. "events per week". */
+  densityUnit?: string;
   arcCount?: number;
 }
+
+/** One way the stored graph breaks a temporal rule (GET /temporal/constraints). */
+interface TemporalViolation {
+  rule: 'arc_order' | 'arc_parent_missing' | 'arc_within_parent' | 'arc_level' | 'causal_order';
+  entityType: 'arc' | 'relationship';
+  entityId: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+/** The parent an arc names (`metadata.parentArcId`), if any. */
+function parentArcIdOf(arc: Arc): string | undefined {
+  const parent = arc.metadata?.parentArcId;
+  return typeof parent === 'string' && parent.length > 0 ? parent : undefined;
+}
+
+/**
+ * The temporal rules the write routes enforce, checked over a graph as stored:
+ * an arc starts before it ends; a child arc names a parent that exists, sits
+ * one level below it and lies within its span; and a causal link's cause does
+ * not follow its effect. A graph rebuilt from its history may hold data
+ * written before a rule, which is what this reports.
+ */
+function temporalViolations(
+  arcs: Arc[],
+  events: Event[],
+  links: Array<{ id: string; cause_event_id: string; effect_event_id: string }>
+): TemporalViolation[] {
+  const violations: TemporalViolation[] = [];
+  const arcById = new Map(arcs.map((arc) => [arc.id, arc]));
+  for (const arc of arcs) {
+    if (compareInstants(arc.start_time, arc.end_time) >= 0) {
+      violations.push({
+        rule: 'arc_order', entityType: 'arc', entityId: arc.id,
+        message: `Arc "${arc.name}" does not start before it ends`,
+        details: { start_time: arc.start_time.toISOString(), end_time: arc.end_time.toISOString() },
+      });
+    }
+    const parentId = parentArcIdOf(arc);
+    if (parentId === undefined) continue;
+    const parent = arcById.get(parentId);
+    if (!parent) {
+      violations.push({
+        rule: 'arc_parent_missing', entityType: 'arc', entityId: arc.id,
+        message: `Arc "${arc.name}" names a parent that is not an arc of the graph`,
+        details: { parentArcId: parentId },
+      });
+      continue;
+    }
+    if (arc.level !== parent.level + 1) {
+      violations.push({
+        rule: 'arc_level', entityType: 'arc', entityId: arc.id,
+        message: `Arc "${arc.name}" is at level ${arc.level}, not one below its parent "${parent.name}" (level ${parent.level})`,
+        details: { level: arc.level, parentArcId: parent.id, parentLevel: parent.level },
+      });
+    }
+    if (compareInstants(arc.start_time, parent.start_time) < 0 || compareInstants(arc.end_time, parent.end_time) > 0) {
+      violations.push({
+        rule: 'arc_within_parent', entityType: 'arc', entityId: arc.id,
+        message: `Arc "${arc.name}" does not lie within its parent "${parent.name}"`,
+        details: {
+          span: { start_time: arc.start_time.toISOString(), end_time: arc.end_time.toISOString() },
+          parentSpan: { start_time: parent.start_time.toISOString(), end_time: parent.end_time.toISOString() },
+          parentArcId: parent.id,
+        },
+      });
+    }
+  }
+  const eventById = new Map(events.map((event) => [event.id, event]));
+  for (const link of links) {
+    const cause = eventById.get(link.cause_event_id);
+    const effect = eventById.get(link.effect_event_id);
+    if (cause && effect && isTemporalInversion(cause.timestamp, effect.timestamp)) {
+      violations.push({
+        rule: 'causal_order', entityType: 'relationship', entityId: link.id,
+        message: `The cause (${cause.id}) of link ${link.id} follows its effect (${effect.id})`,
+        details: { causeTimestamp: cause.timestamp.toISOString(), effectTimestamp: effect.timestamp.toISOString() },
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * The length of one density unit (`granularity`). A month is the mean
+ * Gregorian month (30.436875 days): a density is a rate, not a calendar
+ * count, so it does not depend on which months the range covers.
+ */
+const DENSITY_UNIT_MS: Record<string, number> = {
+  hour: 60 * 60 * 1000,
+  day: 24 * 60 * 60 * 1000,
+  week: 7 * 24 * 60 * 60 * 1000,
+  month: 30.436875 * 24 * 60 * 60 * 1000,
+};
 
 /**
  * GET /temporal/timeline - Get timeline view of events and arcs
@@ -446,7 +544,9 @@ temporalRoutes.get('/density', ...entityPermission('read:events', 'read:arcs'), 
     if (type === 'events' || type === 'both') {
       const events = await eventRepository.findByTimeRange(timeRange);
       density.eventCount = events.length;
-      density.eventDensity = events.length / (msApart(timeRange.start, timeRange.end) / (24 * 60 * 60 * 1000)); // events per day
+      // Events per `granularity` unit (#83: the unit used to be a day whatever was asked).
+      density.eventDensity = events.length / (msApart(timeRange.start, timeRange.end) / DENSITY_UNIT_MS[granularity as string]);
+      density.densityUnit = `events per ${granularity as string}`;
     }
     
     if (type === 'arcs' || type === 'both') {
@@ -471,16 +571,36 @@ temporalRoutes.get('/density', ...entityPermission('read:events', 'read:arcs'), 
 
 /**
  * GET /temporal/constraints - Check temporal constraints for the entire graph
+ *
+ * Needs `read:relationships` too: it checks (and names) the causal links.
  */
-temporalRoutes.get('/constraints', ...entityPermission('read:events', 'read:arcs'), async (req: Request, res: Response, next: NextFunction) => {
+temporalRoutes.get('/constraints', ...entityPermission('read:events', 'read:arcs', 'read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { includeDetails = 'false' } = req.query;
+    if (includeDetails !== 'true' && includeDetails !== 'false') {
+      throw new ValidationError('includeDetails must be "true" or "false"', 'includeDetails', includeDetails);
+    }
 
-    // Basic constraint validation
+    // The graph's stored entities, checked against the rules the write routes
+    // enforce (#83: this used to answer `valid: true` with a "not yet
+    // implemented" note, whatever the graph held).
+    const { eventRepository, arcRepository, causalService } = await req.container.graphScopedRepositories(
+      requireGraphId(req)
+    );
+    const [arcs, events, links] = await Promise.all([
+      arcRepository.findAll(),
+      eventRepository.findAll(),
+      causalService.getAllRelationships(),
+    ]);
+    const violations = temporalViolations(arcs, events, links);
+    const withDetails = includeDetails === 'true';
+
     const constraints = {
-      valid: true,
-      note: 'Comprehensive constraint validation not yet implemented - would require additional service methods',
-      includeDetails: includeDetails === 'true'
+      valid: violations.length === 0,
+      checked: { arcs: arcs.length, events: events.length, relationships: links.length },
+      violationCount: violations.length,
+      violations: withDetails ? violations : violations.map(({ details: _details, ...rest }) => rest),
+      includeDetails: withDetails,
     };
 
     res.json({

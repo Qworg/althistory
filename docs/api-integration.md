@@ -189,8 +189,9 @@ can supply it one of these ways:
 | `admin` | Manage API keys, including other keys' permissions. |
 
 A route that reads two kinds of entity asks for both permissions: the temporal
-timeline, overlap, gap, density, constraint and `validate-event` routes need
-`read:events` **and** `read:arcs`; `GET /api/causal/chain/:eventId` needs
+timeline, overlap, gap, density and `validate-event` routes need
+`read:events` **and** `read:arcs`, and `GET /api/temporal/constraints`, which
+checks the causal links as well, needs `read:relationships` too; `GET /api/causal/chain/:eventId` needs
 `read:relationships` **and** `read:events` (it answers the starting event as
 well as the links), and so does `GET /api/causal/relationships/:eventId` (it
 answers the event); `POST /api/causal/validate` needs `read:events` **and**
@@ -494,6 +495,7 @@ response is a valid export. See [`docs/export-format.md`](./export-format.md).
 | `413` | The body was too large. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
+| `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
 

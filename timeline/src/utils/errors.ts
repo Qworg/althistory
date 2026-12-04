@@ -84,6 +84,20 @@ export class NotFoundError extends AppError {
 }
 
 /**
+ * A documented route whose work is not built (#83). It answers 501 rather
+ * than `success: true` with empty data a client would take for a real answer;
+ * the OpenAPI document marks the operation `x-not-implemented`.
+ */
+export class NotImplementedError extends AppError {
+  readonly statusCode = 501;
+  readonly isOperational = true;
+
+  constructor(public readonly feature: string, message?: string) {
+    super(message ?? `${feature} is not implemented`);
+  }
+}
+
+/**
  * A graph that a copy is still filling (#47). It is not listed and cannot be
  * opened, read or written until the copy completes; a copy that fails or is
  * cancelled is removed instead.
@@ -402,6 +416,8 @@ export class ErrorHandler {
       details.resourceId = error.resourceId;
     } else if (error instanceof GraphBeingCopiedError) {
       details.graphId = error.graphId;
+    } else if (error instanceof NotImplementedError) {
+      details.feature = error.feature;
     } else if (error instanceof UpstreamServiceError) {
       details.service = error.service;
       details.upstreamStatus = error.upstreamStatus;
