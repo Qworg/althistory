@@ -4,7 +4,8 @@ import { ExecutionContext } from './engine/ExecutionContext';
 import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
-import { CLIError, ExitCode, ValidationErrorCLI } from './utils/exitCodes';
+import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from './utils/exitCodes';
+import { CausalParadoxError, NotFoundError, TemporalConstraintError, ValidationError } from '@/utils/errors';
 import { isSimulationDomain } from '@/services/SimulationService';
 import { logger } from './utils/logger';
 import { McpServer } from './mcp/McpServer';
@@ -35,6 +36,20 @@ async function graphCalendar(engine: { getGraph(id: string): Promise<{ calendar?
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The graph a command names: with `-g`, as every graph-scoped command takes
+ * it, or as its argument (the older form `validate` and `export` kept).
+ */
+function graphIdArgument(positional: string | undefined, cmdOpts: Record<string, unknown> | undefined): string {
+  const flag = typeof cmdOpts?.graphId === 'string' ? cmdOpts.graphId : undefined;
+  if (positional && flag && positional !== flag) {
+    throw new ValidationErrorCLI(`Two graphs were named: "${positional}" and -g "${flag}"; name one`);
+  }
+  const graphId = flag ?? positional;
+  if (!graphId) throw new ValidationErrorCLI('A graph id is required: -g <id>');
+  return graphId;
 }
 
 export function createProgram(): Command {
@@ -301,7 +316,8 @@ export function createProgram(): Command {
     .requiredOption('-t, --timestamp <date>', 'When it happened: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")')
     .requiredOption('-a, --actor <actor>', 'Primary actor or entity')
     .requiredOption('--target <target>', 'Target actor or entity')
-    .option('-d, --desc <description>', 'Event description')
+    .option('-d, --description <description>', 'Event description (as event update takes it)')
+    .option('--desc <description>', 'The older spelling of --description')
     .option('--importance <val>', 'Significance weighting (0 to 1)', '1')
     .action(async (inlineDesc?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -309,7 +325,7 @@ export function createProgram(): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const desc = inlineDesc || (cmdOpts?.desc as string) || '';
+        const desc = inlineDesc || (cmdOpts?.description as string) || (cmdOpts?.desc as string) || '';
         if (!desc.trim()) {
           throw new CLIError('Description is required', ExitCode.VALIDATION_FAILED);
         }
@@ -1068,15 +1084,17 @@ export function createProgram(): Command {
 
   // --- Validation Command ---
   program
-    .command('validate <graphId>')
+    .command('validate [graphId]')
     .description('Validate graph temporal, containment, and causal integrity')
+    .option('-g, --graph-id <id>', 'The graph to validate (or give it as the argument)')
     .option('--strict', 'Treat warnings as validation failures')
     .option('--auto-repair', 'Automatically repair detected issues')
-    .action(async (graphId: string, cmdOpts?: Record<string, unknown>) => {
+    .action(async (positional: string | undefined, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = new ExecutionContext(opts);
       const start = Date.now();
       try {
+        const graphId = graphIdArgument(positional, cmdOpts);
         const engine = await ctx.getEngine();
         const report = await engine.validateGraph(
           graphId,
@@ -1100,15 +1118,17 @@ export function createProgram(): Command {
 
   // --- Export Command ---
   program
-    .command('export <graphId>')
+    .command('export [graphId]')
     .description('Export graph data to JSON, Markdown, Graphviz DOT or GraphML')
+    .option('-g, --graph-id <id>', 'The graph to export (or give it as the argument)')
     .option('-f, --format <format>', 'Export format: json, markdown, dot or graphml', 'json')
     .option('-o, --output <path>', 'Output file path')
-    .action(async (graphId: string, cmdOpts?: Record<string, unknown>) => {
+    .action(async (positional: string | undefined, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = new ExecutionContext(opts);
       const start = Date.now();
       try {
+        const graphId = graphIdArgument(positional, cmdOpts);
         const engine = await ctx.getEngine();
         const validFormats = ['json', 'markdown', 'dot', 'graphml'] as const;
         const requestedFormat =
@@ -1295,8 +1315,34 @@ console.info = (...args: unknown[]) => {
   process.stderr.write(args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ') + '\n');
 };
 
+/**
+ * An error as the CLI reports it. A service's own refusal keeps its meaning
+ * in direct mode, as the daemon's HTTP status keeps it in remote mode: a
+ * validation, a temporal constraint or a paradox exits 2, a missing entity 4.
+ */
+export function asCLIError(err: unknown): CLIError {
+  if (err instanceof CLIError) return err;
+  const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof ValidationError || err instanceof TemporalConstraintError || err instanceof CausalParadoxError) {
+    return new ValidationErrorCLI(message);
+  }
+  if (err instanceof NotFoundError) return new NotFoundErrorCLI(message);
+  return new CLIError(message, ExitCode.GENERAL_ERROR);
+}
+
+/** The mode an error happened in: the engine's, or the one the command would have run in. */
+async function modeOfError(program: Command): Promise<'direct' | 'remote'> {
+  if (ExecutionContext.lastMode) return ExecutionContext.lastMode;
+  try {
+    return await new ExecutionContext(program.opts<GlobalCLIOptions>()).plannedMode();
+  } catch {
+    return 'direct';
+  }
+}
+
 export async function runCLI(args: string[] = process.argv): Promise<number> {
   const program = createProgram();
+  ExecutionContext.lastMode = undefined;
 
   try {
     process.exitCode = undefined;
@@ -1304,10 +1350,10 @@ export async function runCLI(args: string[] = process.argv): Promise<number> {
     return process.exitCode || ExitCode.SUCCESS;
   } catch (err: unknown) {
     const isJson = args.includes('-j') || args.includes('--json') || (!args.includes('--plain') && !args.includes('--markdown'));
-    const cliErr = err instanceof CLIError ? err : new CLIError((err as Error).message, ExitCode.GENERAL_ERROR);
+    const cliErr = asCLIError(err);
 
     if (isJson) {
-      const formatted = formatErrorJson(cliErr.message, cliErr.code, 'direct', cliErr.details);
+      const formatted = formatErrorJson(cliErr.message, cliErr.code, await modeOfError(program), cliErr.details);
       process.stdout.write(formatted + '\n');
     } else {
       logger.error(`${cliErr.code}: ${cliErr.message}`);

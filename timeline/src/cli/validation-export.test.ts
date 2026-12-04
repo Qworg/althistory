@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DirectEngine } from './engine/DirectEngine';
@@ -598,6 +598,65 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
 
       expect(await runCLI([...base, '--evidence', 'The treaty says so'])).toBe(ExitCode.SUCCESS);
       expect((await engine.listCausalLinks(testGraphId)).map((l) => l.reasoning)).toEqual(['The treaty says so']);
+    });
+
+    /** Run the CLI, returning its exit code and the JSON envelope it printed. */
+    async function cli(args: string[]): Promise<{ code: number; body: { success: boolean; meta: { mode: string }; error?: { code: string }; data?: unknown } }> {
+      let out = '';
+      const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        out += chunk.toString();
+        return true;
+      });
+      try {
+        const code = await runCLI(['node', 'althistory', ...args]);
+        return { code, body: JSON.parse(out) };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it("exits 2 for a service's own validation refusal in direct mode, as remote mode does (#92)", async () => {
+      const a = await engine.createEvent(testGraphId, { description: 'Cause', timestamp: '1800-01-01T00:00:00.000Z' });
+      const b = await engine.createEvent(testGraphId, { description: 'Effect', timestamp: '1801-01-01T00:00:00.000Z' });
+      const link = await cli(['causal', 'link', '-g', testGraphId, '-c', a.id, '-e', b.id, '-w', '5', '--evidence', 'Seen', '--direct', '--json']);
+      expect(link.code).toBe(ExitCode.VALIDATION_FAILED);
+      expect(link.body.error?.code).toBe('VALIDATION_FAILED');
+
+      const simulate = await cli(['generate', 'simulate', '-g', testGraphId, '--months', '0', '--direct', '--json']);
+      expect(simulate.code).toBe(ExitCode.VALIDATION_FAILED);
+    });
+
+    it('refuses to export a graph that does not exist, and writes no file (#92)', async () => {
+      const file = path.join(tempDir, 'missing.json');
+      const result = await cli(['export', 'no-such-graph', '-o', file, '--direct', '--json']);
+      expect(result.code).toBe(ExitCode.NOT_FOUND);
+      expect(fs.existsSync(file)).toBe(false);
+    });
+
+    it('names the mode a refusal happened in, the remote one too (#92)', async () => {
+      // Refused by the CLI before it reaches the daemon (an era label needs an epoch year).
+      const remote = await cli(['graph', 'create', 'World', '--era-label', 'AR', '--url', 'http://127.0.0.1:9', '--json']);
+      expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
+      expect(remote.body.meta.mode).toBe('remote');
+      const direct = await cli(['graph', 'create', 'World', '--era-label', 'AR', '--direct', '--json']);
+      expect(direct.body.meta.mode).toBe('direct');
+    });
+
+    it('takes the graph with -g on validate and export, as every other command does (#92)', async () => {
+      expect((await cli(['validate', '-g', testGraphId, '--direct', '--json'])).code).toBe(ExitCode.SUCCESS);
+      const exported = await cli(['export', '-g', testGraphId, '--format', 'json', '--direct', '--json']);
+      expect(exported.code).toBe(ExitCode.SUCCESS);
+      expect(JSON.stringify(exported.body.data)).toContain(testGraphId);
+      // Two different graphs is a mistake, not a choice.
+      expect((await cli(['export', testGraphId, '-g', 'another', '--direct', '--json'])).code).toBe(ExitCode.VALIDATION_FAILED);
+    });
+
+    it('takes an event description as --description on add, as update does, and the older --desc (#92)', async () => {
+      const base = ['event', 'add', '-g', testGraphId, '-t', '1900-01-01', '-a', 'A', '--target', 'B', '--direct', '--json'];
+      expect((await cli([...base, '--description', 'Spelled out'])).code).toBe(ExitCode.SUCCESS);
+      expect((await cli([...base, '-d', 'Short flag'])).code).toBe(ExitCode.SUCCESS);
+      expect((await cli([...base, '--desc', 'Older spelling'])).code).toBe(ExitCode.SUCCESS);
+      expect((await engine.listEvents(testGraphId)).map((event) => event.description).sort()).toEqual(['Older spelling', 'Short flag', 'Spelled out']);
     });
 
     it('executes export command via CLI runner to stdout', async () => {

@@ -3,7 +3,14 @@
 `althistory` is the agent-first interface to the system: every command reads
 JSON on stdout, writes its progress to stderr, and answers with a semantic
 exit code (`0` success, `1` general error, `2` validation failed, `3`
-authentication failed, `4` not found, `5` connection failed).
+authentication failed, `4` not found, `5` connection failed). The codes mean
+the same in both modes: a service's own refusal in direct mode (a weight out
+of range, a cause after its effect, a missing entity) exits `2` or `4`, as the
+daemon's answer does in remote mode, and an error's `meta.mode` names the mode
+the command ran in, or would have (a flag the CLI refuses before it chooses).
+`bin/althistory` runs the TypeScript without type-checking it each time
+(`TS_NODE_TRANSPILE_ONLY`, on unless you set it to `false`), which cuts a
+command's start-up from about four seconds to about one and a half.
 
 The CLI runs in two modes. Without flags it looks for this clone's app on
 `127.0.0.1:3000`: if althistory answers there (even 503, while its services
@@ -37,13 +44,13 @@ no file is reported as `File not found: <absolute path>`, and a directory as
 |:---|:---|
 | `status` | Reports the health and the execution mode. |
 | `graph list\|create\|info\|calendar\|branch\|merge\|diff\|rollback\|delete` | Manages the graphs. `calendar` gives a graph an invented world's calendar, or removes it with `--clear`. |
-| `event add\|list\|get\|update\|delete` | Manages the events of a graph. |
+| `event add\|list\|get\|update\|delete` | Manages the events of a graph. `add` and `update` both take the description as `-d, --description` (`add` also takes the older `--desc`, or the description as its argument). |
 | `arc create\|list\|get\|delete\|assign` | Manages the narrative arcs. `assign` puts an event inside an arc. `delete` keeps the arc's child arcs: they move to its parent (or the top) and its events stay, unassigned. |
 | `causal link\|unlink\|list\|paths` | Manages the causal links and finds the paths between two events. `causal link` requires `--evidence <text>` (`-r, --reasoning` is the same option): a link without evidence is refused. |
 | `ingest text\|url\|wikidata` | Extracts events from a text, a page or Wikidata. |
 | `generate timeline\|branch\|expand\|simulate` | Generates an alternate history or an invented world, a branch, an expansion or a simulation. |
-| `validate` | Validates a graph, and with `--auto-repair` repairs what it can. |
-| `export` | Exports a graph as `json`, `markdown`, `dot` or `graphml`. The `json` document is the server's in both modes (direct mode builds it with the server's `ExportService`), so the two differ only in `exportedAt`; the other formats are rendered from it, with ingested text kept to its Markdown table cell (a `\|` or a line break cannot add a column or a row). A graph that does not exist exits `4`. |
+| `validate` | Validates a graph, and with `--auto-repair` repairs what it can. Takes the graph with `-g`, as every other command does, or as its argument. |
+| `export` | Exports a graph as `json`, `markdown`, `dot` or `graphml`. The `json` document is the server's in both modes (direct mode builds it with the server's `ExportService`), so the two differ only in `exportedAt`; the other formats are rendered from it, with ingested text kept to its Markdown table cell (a `\|` or a line break cannot add a column or a row). A graph that does not exist exits `4`. Takes the graph with `-g`, or as its argument. |
 | `import` | Imports a graph from an export document (a file, read against the directory you ran the command in, or the JSON itself), with `--strategy skip\|overwrite\|rename` for ids the graph already holds. Without `-g` it makes a new graph, in both modes, even when the document names a graph that exists; `-g` names the graph to merge into, and one that does not exist is refused. A file whose name starts like JSON (`[draft].json`) is read as the file. The document is checked before a graph or an entity is written, by the server importer's own checks (`ImportService.validateFormat`, then its temporal and cross-graph checks): every entity's raw fields (a weight of `"5"`, a missing confidence or an unknown `relationship_type` is refused, not filled in), ids (an event without one), references, a cause after its effect (against the stored event's time when an end is in the `-g` graph, or is an event `skip` leaves as the graph holds it), the arcs' fields and hierarchy, a stated `version` and a `checksum` (drop it from an edited document) -- a refusal lists the reasons with their codes (`VERSION_MISMATCH`, `CHECKSUM_MISMATCH`, `ORPHAN_REFERENCE`, `CAUSAL_PARADOX`, ...). A document without a `version` is a fragment (a `data` section to merge with `-g`, say): it need not carry the rest of `metadata` (a field it gives must have the right type) or its links' ids, and in direct mode a link's event or an arc's parent may be in the `-g` graph rather than in the document; remote mode sends the document to the daemon, which requires a whole export. The import is all or nothing: if a write fails, or the causal service refuses a link (a cycle among events at one moment, say, or the replacement of a link under `overwrite`, whose old link is put back as it was), every write is undone, a graph the import made is removed, and the command exits non-zero; anything that could not be undone is named in the error. Direct mode keeps what the API importer keeps of each entity -- its `sourceRef`, a link's own id (a fresh one when the graph already has a link by it), and the inferred pressures, under the same strategy -- except a link that names another graph for an end (its graph is checked to exist), which is left out with a warning, even when this graph holds events with the same ids. A section of `data` that is not a list is refused (exit 2), in both modes. `conflicts` counts the ids the target graph already held; in remote mode the daemon reports only what it skipped, so it is exact under `skip` and 0 under `overwrite` and `rename`. In remote mode a document of more than 100 entities is imported by a job on the daemon; the CLI waits for it (up to ten minutes, retrying a failed read and honouring `Retry-After`) and reports its result, and a job that fails exits non-zero. If the wait ends without an outcome -- reads that keep failing, a job the daemon no longer knows, or one still running after ten minutes -- the error names the job and says it may still be running. (The CLI also stops at once if the daemon hands back a job that by its own clock began more than its 30-minute stale-job threshold ago, as an old job returned for a repeated request would be; a job the CLI started itself cannot reach that age within the ten-minute wait.) In every case the error names the job: look it up (`GET /api/import/jobs/<id>`) or list the graphs before importing again. An arc or event id listed twice in the document is refused under every strategy, before anything is written ("arc id \"X\" appears twice in the document, at arcs[0] and arcs[2]"): one entry would have to win, and the importer does not guess which. Each import is recorded as one version holding only the entities it wrote, at a cost that follows the import, not the size of the graph (a batch that deletes an event or a link still reads every link in the graph). An arc and an event with the same id are refused too, in the document or against an id the graph already uses for the other kind. |
 | `schema` | The JSON Schema of every command, with the required options and arguments marked required (`--mcp` for the MCP tool dictionary, `--tool` for one tool). The default output used to be the MCP tool dictionary; it is now the command schema, which is what the flag list has always described. |
 | `mcp` | The stdio MCP server: the tools, and the prompts below. |
@@ -89,10 +96,13 @@ The web document fetch refuses a page that is not served over HTTPS, and a
 host that is internal: a loopback, private, link-local or unique-local
 address, whether it is written as an IPv4 or an IPv6 literal, and the names
 that are reserved for internal use (`localhost`, `*.local`, `*.internal`). A
-host *name* that resolves to an internal address is not caught -- that needs
-a DNS lookup, which the client does not do -- so the guard is a check on the
-address and on the reserved names, not on where the name points. The body is
-read as a stream and the page is refused once it grows past five megabytes.
+host *name* is looked up first, and the page is refused when any address it
+resolves to is internal. The fetch then makes its own lookup, which is not
+pinned to the checked addresses, so a name whose answer changes between the
+two (DNS rebinding) can still reach an internal address; this is in-process
+mode only, where the CLI already runs with the caller's own network access.
+The body is read as a stream and the page is refused once it grows past five
+megabytes.
 
 ## The generation flags
 
