@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import userEvent from '@testing-library/user-event'
 import { CausalGraphView } from '@/components/views/CausalGraphView'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateCausalLink } from '@/hooks/useAPI'
 import { apiClient } from '@/services/api'
@@ -142,5 +143,69 @@ describe('Causal graph view acts on the link the user picked', () => {
     const confirm = await screen.findByRole('dialog', { name: 'Delete link' })
     fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' }))
+  })
+
+  it('the selected-link bar reads the link as it is now, so a second edit starts from the first (review)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>
+    const { rerender } = render(tree())
+    fireEvent.click(screen.getByTestId('pick-link_new'))
+    expect(screen.getByText('0.90')).toBeInTheDocument()
+
+    // The first edit saved weight 0.4; the query now holds it.
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[0]!, { ...rels[1]!, weight: 0.4 }], isLoading: false, error: null } as never)
+    rerender(tree())
+    expect(screen.getByText('0.40')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the selected link' }))
+    await screen.findByText('Save Changes')
+    expect(screen.getByLabelText(/Weight/)).toHaveValue('0.4')
+    fireEvent.click(screen.getByText('Cancel'))
+
+    // Deleted elsewhere: the bar goes.
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[0]!], isLoading: false, error: null } as never)
+    rerender(tree())
+    expect(screen.queryByRole('button', { name: 'Edit the selected link' })).not.toBeInTheDocument()
+  })
+
+  it("the inspector's link list says what the hover readout says: confidence, evidence, cross-graph", () => {
+    vi.mocked(useCausalRelationships).mockReturnValue({
+      data: [rels[0]!, { ...rels[1]!, effectGraphId: 'graph-elsewhere-123' }],
+      isLoading: false,
+      error: null,
+    } as never)
+    renderView()
+    fireEvent.click(screen.getByTestId('node-e1'))
+    const inspector = screen.getByTestId('causal-inspector')
+    expect(within(inspector).getAllByText('0.90').length).toBeGreaterThan(1)
+    expect(within(inspector).getByText('OLD')).toBeInTheDocument()
+    expect(within(inspector).getByText('Cross-graph (graph-el)')).toBeInTheDocument()
+  })
+
+  it('moves focus to the link now in its place when one is deleted from the inspector (review)', async () => {
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><CausalGraphView /></QueryClientProvider>
+    const { rerender } = render(tree())
+    await user.click(screen.getByTestId('node-e1'))
+    const inspector = screen.getByTestId('causal-inspector')
+    await user.click(within(inspector).getAllByRole('button', { name: /^Delete the link to/ })[0]!)
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_old' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument())
+
+    // The refetch drops it.
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [rels[1]!], isLoading: false, error: null } as never)
+    rerender(tree())
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Edit the link to/ }))
+    )
+
+    // And the last one: to the heading.
+    await user.click(screen.getByRole('button', { name: /^Delete the link to/ }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument())
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [], isLoading: false, error: null } as never)
+    rerender(tree())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Selected event' })))
   })
 })

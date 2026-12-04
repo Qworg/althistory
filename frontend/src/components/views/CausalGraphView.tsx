@@ -121,6 +121,16 @@ export function CausalGraphView() {
     [selectedEvent, filteredEvents]
   )
 
+  // The selected link as the graph holds it now, by its id: a copy kept from
+  // the click went stale once the link was edited, and editing it again from
+  // the bar sent the old values back. None once deleted or filtered out (as
+  // for the selected event).
+  const selectedRelationshipNow = useMemo(
+    () =>
+      selectedRelationship ? filteredRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
+    [selectedRelationship, filteredRelationships]
+  )
+
   // Mutation hooks
   const queryClient = useQueryClient()
   const deleteCausalLinkMutation = useDeleteCausalLink()
@@ -316,18 +326,18 @@ export function CausalGraphView() {
         </div>
 
         {/* A selected link (a selected event is described in the inspector) */}
-        {selectedRelationship && (
+        {selectedRelationshipNow && (
           <div className="mt-3 pt-3 border-t border-line text-sm flex flex-wrap items-center justify-between gap-2">
             <span className="text-ink">
               <span className="font-medium text-selected">Selected link:</span>{' '}
-              <span className="capitalize">{selectedRelationship.relationship_type}</span>
+              <span className="capitalize">{selectedRelationshipNow.relationship_type}</span>
               <span className="text-ink-secondary"> · weight </span>
-              <span className="font-mono-code">{selectedRelationship.weight.toFixed(2)}</span>
+              <span className="font-mono-code">{selectedRelationshipNow.weight.toFixed(2)}</span>
             </span>
             <span className="flex gap-1">
               <button
                 type="button"
-                onClick={() => editLink(selectedRelationship)}
+                onClick={() => editLink(selectedRelationshipNow)}
                 aria-label="Edit the selected link"
                 className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
               >
@@ -335,7 +345,7 @@ export function CausalGraphView() {
               </button>
               <button
                 type="button"
-                onClick={() => deleteLink(selectedRelationship)}
+                onClick={() => deleteLink(selectedRelationshipNow)}
                 aria-label="Delete the selected link"
                 className="rounded-md border border-danger/40 bg-card px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
               >
