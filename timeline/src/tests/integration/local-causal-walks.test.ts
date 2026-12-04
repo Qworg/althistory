@@ -191,7 +191,19 @@ describe('local causal chains and cycles (#79, #85)', () => {
   it('refuses a variable-length pattern rather than answering with nothing', async () => {
     const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'parser-probe.json') });
     try {
-      for (const pattern of ['-[:CAUSES*1..3]->', '-[r:CAUSES*]->', '<-[*2..]-', '-[:CAUSES*2.. {graphId: $g}]->']) {
+      for (const pattern of [
+        '-[:CAUSES*1..3]->',
+        '-[r:CAUSES*]->',
+        '<-[*2..]-',
+        '-[:CAUSES*2.. {graphId: $g}]->',
+        // Second review: alternation, a quoted type, a nested map, an inline WHERE, a quantifier.
+        '-[:CAUSES|:LEADS_TO*1..2]->',
+        '-[r:`CAUSES`*]->',
+        '-[r:CAUSES*1..3 {meta: {graphId: $g}}]->',
+        '-[r:CAUSES* WHERE r.weight > 0.5]->',
+        '-[:CAUSES]->{1,3}',
+        '-[:CAUSES]->+',
+      ]) {
         await expect(
           store.executeQuery(`MATCH path = (s:Event {id: $id})${pattern}(e:Event) RETURN path`, { id: 'x', g: 'g' })
         ).rejects.toThrow(/variable-length/);
@@ -200,6 +212,9 @@ describe('local causal chains and cycles (#79, #85)', () => {
       for (const query of [
         "MATCH (n:Event) WHERE n.description IN ['a*b'] RETURN n",
         'MATCH (n:Event) RETURN [x IN [1, 2] | x * 2] AS doubled',
+        "MATCH (n:Event) WHERE n.description = '(a)-[:CAUSES*]->(b)' RETURN n",
+        'MATCH (n:Event) // (a)-[:CAUSES*]->(b)\nRETURN n',
+        'MATCH (n:Event {weight: 2}) RETURN n.weight * 2 AS twice',
       ]) {
         await store.executeQuery(query, {}).catch((error: Error) => expect(error.message).not.toMatch(/variable-length/));
       }
@@ -207,6 +222,7 @@ describe('local causal chains and cycles (#79, #85)', () => {
       await store.shutdown();
     }
   });
+
   it('walks only links whose two ends are events of the graph, as the cloud query matches them', async () => {
     const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'ends-probe.json') });
     try {

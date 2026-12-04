@@ -174,4 +174,106 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
     ]).expect(200);
     expect(await timeOf(p1)).toBe('1800-01-01T00:00:00.000Z');
   });
+  /** Two events of a new graph, P1 (1600) and P2 (1601), not linked. */
+  async function unlinkedPair(name: string): Promise<{ graphId: string; p1: string; p2: string }> {
+    const graphId = (await container.graphService.createGraph({ name })).id;
+    const event = async (description: string, timestamp: string) =>
+      (
+        await request(app)
+          .post('/api/events')
+          .set('X-API-Key', key)
+          .set('X-Graph-Id', graphId)
+          .send({ description, actor: 'A', target: 'B', timestamp })
+          .expect(201)
+      ).body.data.id as string;
+    return { graphId, p1: await event('P1', '1600-01-01T00:00:00.000Z'), p2: await event('P2', '1601-01-01T00:00:00.000Z') };
+  }
+
+  const linksOf = async (graphId: string) =>
+    (await (await container.graphScopedRepositories(graphId)).causalService.getAllRelationships()).map(
+      (link) => `${link.cause_event_id}>${link.effect_event_id}`
+    );
+
+  it('judges a link a batch makes at the dates the batch ends with (second review)', async () => {
+    const { graphId, p1, p2 } = await unlinkedPair('Batch new link');
+    const scoped = await container.graphScopedRepositories(graphId);
+    const timeOf = async (id: string) => (await scoped.eventRepository.findById(id))!.timestamp.toISOString();
+
+    // In order when it is made; the next step moves its cause past its effect.
+    const refused = await request(app)
+      .post('/api/batch/transaction')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({
+        graphId,
+        operations: [
+          { type: 'create_relationship', data: { cause_event_id: p1, effect_event_id: p2, evidence: 'P1 led to P2' } },
+          { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
+        ],
+      });
+    expect(refused.status).toBe(400);
+    expect(JSON.stringify(refused.body)).toMatch(/Causal paradox detected/);
+    expect(await timeOf(p1)).toBe('1600-01-01T00:00:00.000Z');
+    expect(await linksOf(graphId)).toEqual([]);
+  });
+
+  it('does not hold a batch to a link it deletes (second review)', async () => {
+    const { graphId, p1, p2 } = await linkedPair('Batch drop link');
+    const scoped = await container.graphScopedRepositories(graphId);
+
+    await request(app)
+      .post('/api/batch/transaction')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({
+        graphId,
+        operations: [
+          { type: 'delete_relationship', data: { cause_event_id: p1, effect_event_id: p2 } },
+          { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
+        ],
+      })
+      .expect(200);
+    expect((await scoped.eventRepository.findById(p1))!.timestamp.toISOString()).toBe('1800-01-01T00:00:00.000Z');
+    expect(await linksOf(graphId)).toEqual([]);
+  });
+
+  it('holds each step of a non-atomic batch to the order, so one cut short leaves no inversion (second review)', async () => {
+    const { graphId, p1, p2 } = await linkedPair('Batch not atomic');
+    const scoped = await container.graphScopedRepositories(graphId);
+    const timeOf = async (id: string) => (await scoped.eventRepository.findById(id))!.timestamp.toISOString();
+
+    // The end state holds, but the second step fails, so it never comes.
+    const partial = await request(app)
+      .post('/api/batch/transaction')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({
+        graphId,
+        atomic: false,
+        operations: [
+          { type: 'update_event', data: { id: p1, timestamp: '1720-01-01T00:00:00.000Z' } },
+          { type: 'update_event', data: { id: p2, timestamp: '1730-01-01T00:00:00.000Z', description: '' } },
+        ],
+      });
+    expect(partial.status).toBe(207);
+    expect(partial.body.results.map((step: { success: boolean }) => step.success)).toEqual([false, false]);
+    expect(JSON.stringify(partial.body.results[0])).toMatch(/Causal paradox detected/);
+    expect([await timeOf(p1), await timeOf(p2)]).toEqual(['1600-01-01T00:00:00.000Z', '1601-01-01T00:00:00.000Z']);
+
+    // Steps that keep the order as they run still land one by one.
+    await request(app)
+      .post('/api/batch/transaction')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({
+        graphId,
+        atomic: false,
+        operations: [
+          { type: 'update_event', data: { id: p2, timestamp: '1730-01-01T00:00:00.000Z' } },
+          { type: 'update_event', data: { id: p1, timestamp: '1720-01-01T00:00:00.000Z' } },
+        ],
+      })
+      .expect(200);
+    expect([await timeOf(p1), await timeOf(p2)]).toEqual(['1720-01-01T00:00:00.000Z', '1730-01-01T00:00:00.000Z']);
+  });
 });

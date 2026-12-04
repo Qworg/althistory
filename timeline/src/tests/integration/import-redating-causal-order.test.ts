@@ -151,5 +151,22 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
 
       expect(await timesIn(graphId)).toEqual({ P1: P1_AT, P2: P2_AT });
     });
+
+    it(`${engineName}: judges the document's own link at the dates the import ends with, as both engines do`, async () => {
+      // E (2000) and X (1950), unlinked. The document moves E to 1900 and
+      // links E to X: in order at the end, out of order at the stored dates.
+      const created = await importer.executeImport(JSON.parse(documentOf(
+        [{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }, { id: 'X', timestamp: '1950-01-01T00:00:00.000Z' }]
+      )) as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
+      const graphId = created.graphId;
+
+      await engine().importGraph(
+        documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }, { id: 'X', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'X' }]),
+        { strategy: 'overwrite', graphId }
+      );
+
+      expect(await timesIn(graphId)).toEqual({ E: '1900-01-01T00:00:00.000Z', X: '1950-01-01T00:00:00.000Z' });
+      expect(await exportErrors(graphId)).toEqual([]);
+    });
   }
 });

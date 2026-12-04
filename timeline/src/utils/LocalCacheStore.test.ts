@@ -158,6 +158,17 @@ describe('LocalCacheStore', () => {
       expect(cache.getMetrics()).toMatchObject({ memoryUsage: 0, cacheSize: 0 });
     });
 
+    it('keeps the total right when two writes of one key overlap (second review)', async () => {
+      // Full enough that each write waits for an eviction, where the two interleave.
+      const big = 'x'.repeat(10 * 1024 * 1024);
+      for (let i = 0; i < 6; i++) await cache.set(`fill${i}`, big);
+      await Promise.all([cache.set('same', big), cache.set('same', big)]);
+
+      expect(await cache.get('same')).toBe(big);
+      for (const key of ['same', ...Array.from({ length: 6 }, (_, i) => `fill${i}`)]) await cache.delete(key);
+      expect(cache.getMetrics()).toMatchObject({ memoryUsage: 0, cacheSize: 0 });
+    });
+
     it('does not keep a value bigger than a quarter of the cache', async () => {
       await cache.set('small', 'kept');
       await cache.set('huge', 'x'.repeat(17 * 1024 * 1024));

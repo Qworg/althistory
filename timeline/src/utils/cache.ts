@@ -328,6 +328,9 @@ export class LocalCacheStore implements CacheManager {
       await this.evictLeastRecentlyUsed();
     }
 
+    // Again, after the await: another set of the same key may have stored its
+    // value meanwhile, and its size must leave the total with it.
+    this.remove(key);
     this.cache.set(key, item);
     this.memoryUsage += item.size;
   }

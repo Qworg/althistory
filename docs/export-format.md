@@ -144,10 +144,14 @@ that overwrites its events (`POST /api/import` with `mode: "merge"` and
 in either engine) refuse a date that would put one of the event's causes after
 it, or one of its effects before it, with the message link creation gives, so
 a graph's own export keeps importing. The graph's own links count as well as
-the document's. A batch and an import are judged once, at the dates they end
-with, before anything is written: a cause and its effect may both move, in any
-order, as long as they end in order; an event the batch deletes takes its
-links with it. A refused import or batch writes nothing. A link that was
+the document's. A batch and an import are judged once, at the dates and links
+they end with, before anything is written: a cause and its effect may both
+move, in any order, as long as they end in order; a link the batch makes is
+judged at its events' final dates, and one it deletes is not judged; an event
+the batch deletes takes its links with it. A refused import or batch writes
+nothing. A batch sent with `atomic: false` may stop short of the end state that
+was judged, so each of its steps is also held to the order as it runs: there a
+cause cannot move past its effect even for a step. A link that was
 already inverted (imported, or made before this check) does not block a move;
 the validator reports it. `replace` needs no such check: the graph becomes the
 document, whose own links the format check judges at the document's dates.

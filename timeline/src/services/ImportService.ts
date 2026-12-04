@@ -1831,7 +1831,9 @@ export class ImportService {
   async detectConflicts(
     importData: AlthistoryExport,
     targetGraphId: string,
-    mode: ImportMode
+    mode: ImportMode,
+    /** `overwrite`: the document's events replace the graph's, so its links are judged at the document's dates. */
+    conflictResolution?: ImportOptions['conflictResolution']
   ): Promise<ImportConflict[]> {
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
@@ -1962,9 +1964,16 @@ export class ImportService {
         }
       });
 
-      // Check for causal paradoxes with existing data
+      // Check for causal paradoxes with existing data, at the dates the
+      // import ends with: an event the document overwrites takes its date,
+      // as the direct engine's importer judges it; otherwise the graph's
+      // event keeps its own.
       const allEvents = new Map<string, Date>();
+      if (conflictResolution === 'overwrite') {
+        (exportData.events || []).forEach((e) => allEvents.set(e.id, toInstant(e.timestamp)));
+      }
       graphData.events.forEach((e) => {
+        if (allEvents.has(e.id)) return;
         // Stored timestamps are opaque; a value Date cannot read yields an Invalid
         // Date, which never compares greater than anything, so skipping it detects
         // exactly the same paradoxes as before.
@@ -2148,7 +2157,7 @@ export class ImportService {
     const targetCalendar = options.mode === 'create-new' || !options.graphId ? undefined : (read.calendar ?? null);
     importData = read.data;
     const conflicts = options.graphId
-      ? await this.detectConflicts(importData, options.graphId, options.mode)
+      ? await this.detectConflicts(importData, options.graphId, options.mode, options.conflictResolution)
       : [];
 
     const exportData = importData.data;
@@ -2556,7 +2565,7 @@ export class ImportService {
     // Detect conflicts (30% progress)
     await this.updateJobProgress(jobId, 25, 'Detecting conflicts...');
     const conflicts = options.graphId
-      ? await this.detectConflicts(importData, options.graphId, options.mode)
+      ? await this.detectConflicts(importData, options.graphId, options.mode, options.conflictResolution)
       : [];
 
     // FIX #10: Check for unresolved error-level conflicts more thoroughly
