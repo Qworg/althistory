@@ -22,6 +22,7 @@ import { Container, initializeContainer, cleanupContainer } from '@/container';
 import { AppConfig, loadConfig } from '@/utils/config';
 import { getDatabaseManager, initializeDatabaseManager } from '@/utils/database';
 import { initializeSchema } from '@/utils/schema';
+import { fsyncEnabled } from '@/utils/atomicWrite';
 import {
   runCausalLinkIdMigration,
   type CausalLinkIdMigrationOptions,
@@ -430,6 +431,18 @@ describe('the cloud link id migration (#30)', () => {
   });
 
   describe('at scale (Neo4j on a 1 GB heap, as docker-compose runs it)', () => {
+    // Each scale test must end, pass or fail, well inside the CI job's 20
+    // minutes (it runs after the other suites' first few minutes): a timeout
+    // longer than the job's turns a slow run into a cancelled job with no
+    // test named, which reads as a hang.
+    const SCALE_TIMEOUT_MS = 600_000;
+
+    it('writes the version store without a flush per file, as the default suite does', () => {
+      // A head of 300,000 objects fsynced file by file is what made this file
+      // outlast the job on a slow runner (the cloud setup turns it off).
+      expect(fsyncEnabled()).toBe(false);
+    }, 5_000);
+
     const seed = async (graphId: string, tag: string, pairs: number, twins: number): Promise<void> => {
       // A test names its own ids so it never meets another's (they are unique per graph, and its graph is its own).
       // ... and starts from none of its own left by an interrupted run.
@@ -498,7 +511,7 @@ describe('the cloud link id migration (#30)', () => {
       t = Date.now();
       expect((await migrate()).named).toBe(0);
       console.log(`[scale] a start with nothing to name: ${Date.now() - t} ms`);
-    }, 1_800_000);
+    }, SCALE_TIMEOUT_MS);
 
     it(`names ${PAIRS} pairs of two links each, and writes their head as one version`, async () => {
       const g = await newGraph('Scale pairs');
@@ -517,6 +530,6 @@ describe('the cloud link id migration (#30)', () => {
       expect(Object.keys(head)).toHaveLength(PAIRS * 2);
       const [count] = await neo<{ n: unknown }>(`MATCH ()-[r:CAUSES {graphId: $g}]->() WHERE r.id IS NOT NULL RETURN count(r) AS n`, { g });
       expect(Number(count!.n)).toBe(PAIRS * 2);
-    }, 1_800_000);
+    }, SCALE_TIMEOUT_MS);
   });
 });
