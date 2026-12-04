@@ -584,7 +584,7 @@ describe('InferenceService - Pattern Detection', () => {
       expect(suggestions).toHaveLength(0);
     });
 
-    it('should limit suggestions to top 10', () => {
+    it('should cut to the most confident when a limit is asked for', () => {
       // Create many events that could have causal relationships
       const events: Event[] = [];
       for (let i = 0; i < 20; i++) {
@@ -597,8 +597,11 @@ describe('InferenceService - Pattern Detection', () => {
         }));
       }
 
-      const suggestions = inferenceService.suggestCausalLinks(events);
-      expect(suggestions.length).toBeLessThanOrEqual(10);
+      // The service no longer cuts to ten on its own (#65): the cut is the
+      // caller's, made after its filters.
+      expect(inferenceService.suggestCausalLinks(events).length).toBeGreaterThan(10);
+      const suggestions = inferenceService.suggestCausalLinks(events, undefined, { limit: 10 });
+      expect(suggestions.length).toBe(10);
       
       // Should be sorted by confidence (highest first)
       for (let i = 1; i < suggestions.length; i++) {

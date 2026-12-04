@@ -182,6 +182,7 @@ except the connection settings compose fixes itself (`NEO4J_URI`,
 | Graph metadata, export/import jobs, graph versions | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
 | Rate-limit counters | in-memory, snapshotted to Redis every 30 s | **no** — each process counts separately |
 | API keys | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
+| Suggestion feedback (rejected and rated causal-link suggestions, `suggestion-feedback/<graphId>.json`) | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
 | Streaming tokens (`/api/stream`) | in-memory | **no** — a token issued on one replica is unknown to another |
 | Live change feed (the sockets' `change` messages and their catch-up history) | in-memory | **no** — a change made through one replica is never heard by a socket on another |
 | Generation jobs (`/api/generate`) | in-memory | **no** — a replica cannot see, or cancel, another's job |
