@@ -3,3 +3,9 @@ const WRITES = /\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|LOAD\s+CSV|FOREACH)\b|apo
 
 /** Whether a Cypher statement can change data. */
 export const isWriteQuery = (query: string): boolean => WRITES.test(query);
+
+/** `CALL { ... } IN TRANSACTIONS`: commits its own batches, so Neo4j runs it only outside an explicit transaction. */
+const IN_TRANSACTIONS = /\}\s*IN\s+(\d+\s+CONCURRENT\s+)?TRANSACTIONS\b/i;
+
+/** Whether a Cypher statement commits in batches of its own (and so must run as an auto-commit query). */
+export const commitsInBatches = (query: string): boolean => IN_TRANSACTIONS.test(query);
