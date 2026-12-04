@@ -27,6 +27,8 @@ import { errorHandler, injectContainer } from '@/api/middleware';
 import { generateRoutes } from '@/api/routes/generate';
 import { attributeChanges } from '@/api/changeAttribution';
 import type { ChangeRecord } from '@/services/ChangeFeedService';
+import { GraphRepairFailedError, SimulationRecordError } from '@/utils/errors';
+import { asCLIError } from './index';
 
 const RESULT: GenerationResultDto = {
   graphId: 'g-new',
@@ -363,5 +365,65 @@ describe('RemoteEngine generation against the real routes', () => {
     await expect(
       new RemoteEngine(baseUrl, reader).generateTimeline({ premise: 'p', divergencePoint: 'd' })
     ).rejects.toThrow(/Authentication failed.*generate/);
+  });
+});
+
+describe('a simulation step that could not be versioned, in either engine', () => {
+  const kept = { events: ['sim-1'], relationships: ['rel-1'] };
+  const undone = { events: ['sim-2'], relationships: [] };
+  const notVersioned = { events: [], relationships: [] };
+  const recordError = (): SimulationRecordError =>
+    new SimulationRecordError('Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there', 2, kept, undone, notVersioned);
+
+  it('exits 1 with what was kept and undone in direct mode', () => {
+    const failure = asCLIError(recordError());
+    expect(failure.exitCode).toBe(ExitCode.GENERAL_ERROR);
+    expect(failure.code).toBe('SIMULATION_NOT_RECORDED');
+    expect(failure.details).toEqual({ code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned });
+  });
+
+  it("exits 1 with the daemon's details in remote mode", async () => {
+    const app = express();
+    app.use(express.json());
+    // Answered by the app's own error handler, as the daemon answers it.
+    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(recordError()));
+    app.use(errorHandler);
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    try {
+      const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
+      const failure = await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
+      expect(failure).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned } });
+      expect(asCLIError(failure).code).toBe(asCLIError(recordError()).code);
+      expect(asCLIError(failure).details).toEqual(asCLIError(recordError()).details);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("an error of the app's own with a code, in either engine", () => {
+  it('exits with the same code and details in direct and remote mode', async () => {
+    const repairFailed = (): GraphRepairFailedError => new GraphRepairFailedError('g1');
+    const direct = asCLIError(repairFailed());
+    expect(direct).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'GRAPH_REPAIR_FAILED', details: { code: 'GRAPH_REPAIR_FAILED', graphId: 'g1' } });
+
+    const app = express();
+    app.use(express.json());
+    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(repairFailed()));
+    app.use(errorHandler);
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    try {
+      const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
+      const remote = asCLIError(await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught));
+      expect(remote.exitCode).toBe(direct.exitCode);
+      expect(remote.code).toBe(direct.code);
+      expect(remote.details).toEqual(direct.details);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

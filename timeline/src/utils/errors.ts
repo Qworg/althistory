@@ -97,6 +97,36 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/** Entity ids by kind, as a simulation error reports them. */
+export interface SimulationEntityIds {
+  events: string[];
+  relationships: string[];
+}
+
+/**
+ * A simulation milestone or link was written but could not be recorded as a
+ * version; the run stopped there. A server fault (500), but reported with what
+ * happened: which step, what the run wrote and versioned before it (`kept`),
+ * what it undid because it could not be versioned (`undone`), and anything it
+ * could neither version nor undo (`notVersioned`: in the live store only).
+ */
+export class SimulationRecordError extends AppError {
+  readonly statusCode = 500;
+  readonly isOperational = true;
+  readonly code = 'SIMULATION_NOT_RECORDED';
+
+  constructor(
+    message: string,
+    public readonly step: number,
+    public readonly kept: SimulationEntityIds,
+    public readonly undone: SimulationEntityIds,
+    public readonly notVersioned: SimulationEntityIds,
+    cause?: Error
+  ) {
+    super(message, cause);
+  }
+}
+
 /**
  * The startup repair of a graph's live store failed in this process, so its
  * store may be stale: writes to it are refused until the app is restarted
@@ -423,6 +453,14 @@ export class ErrorHandler {
       details.resourceId = error.resourceId;
     } else if (error instanceof GraphBeingCopiedError) {
       details.graphId = error.graphId;
+    } else if (error instanceof SimulationRecordError) {
+      // The code is how a client tells this error from any other 500: the
+      // envelope has no code of its own (yet), as for GraphRepairFailedError.
+      details.code = error.code;
+      details.step = error.step;
+      details.kept = error.kept;
+      details.undone = error.undone;
+      details.notVersioned = error.notVersioned;
     } else if (error instanceof GraphRepairFailedError) {
       details.code = error.code;
       details.graphId = error.graphId;

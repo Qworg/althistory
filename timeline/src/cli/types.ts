@@ -157,11 +157,13 @@ export interface ImportResultDto {
     events: number;
     arcs: number;
     relationships: number;
+    pressures: number;
   };
   skipped: {
     events: number;
     arcs: number;
     relationships: number;
+    pressures: number;
   };
   /**
    * Entities whose id the target graph already held. In direct mode every one
@@ -325,9 +327,8 @@ export interface GenerateExpandOptions {
 export interface GenerateSimulateOptions {
   graphId: string;
   steps?: number;
+  /** Months of the graph's own calendar each hop advances (a world's, when it has one); default: one year of that calendar. */
   timeAdvanceMonths?: number;
-  provider?: 'openai' | 'anthropic';
-  model?: string;
   dryRun?: boolean;
   /** Point of divergence; defaults to the latest event in the graph. */
   anchorEventId?: string;

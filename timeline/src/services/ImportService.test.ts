@@ -1325,6 +1325,229 @@ describe('ImportService', () => {
         })
       );
     });
+
+    it('says a document without a checksum was not verified', async () => {
+      const unchecked = createValidExport();
+      delete (unchecked.metadata as { checksum?: string }).checksum;
+
+      const result = await importService.validateFormat(unchecked);
+      expect(result.valid).toBe(true);
+      expect(result.warnings).toContainEqual(expect.objectContaining({ code: 'MISSING_CHECKSUM', path: '$.metadata.checksum' }));
+
+      const imported = await importService.executeImport(unchecked, { mode: 'create-new', conflictResolution: 'skip' });
+      expect(imported.success).toBe(true);
+      expect(imported.warnings).toContainEqual(expect.objectContaining({ code: 'MISSING_CHECKSUM' }));
+
+      // A document that carries one, and matches it, is not warned about.
+      const exportService = new ExportService({ dataDir: testDataDir });
+      await exportService.initialize();
+      const checked = await exportService.exportGraph({ graphId: imported.graphId, scope: 'full', includeProvenance: false });
+      const verified = await importService.validateFormat(checked.export);
+      expect(verified.warnings.map((warning) => warning.code)).not.toContain('MISSING_CHECKSUM');
+    });
+  });
+
+  describe('merge into a graph that holds the same ids (#82)', () => {
+    const withPressureAndArcMember = (pressureDescription: string): AlthistoryExport =>
+      createValidExport({
+        data: {
+          events: [
+            { id: 'event-1', description: 'In the arc', actor: 'A', target: 'B', timestamp: '2023-01-01T00:00:00Z', metadata: { arcId: 'arc-1', arc_ids: ['arc-1'] } },
+            { id: 'event-2', description: 'Also there', actor: 'B', target: 'C', timestamp: '2023-01-02T00:00:00Z' },
+          ],
+          arcs: [
+            { id: 'arc-1', name: 'Arc', description: 'An arc', start_time: '2023-01-01T00:00:00Z', end_time: '2023-12-31T00:00:00Z', level: 0, parent_arc_id: null },
+          ],
+          causalRelationships: [],
+          inferredPressures: [
+            { id: 'p1', description: pressureDescription, confidence_score: 0.7, pressure_type: 'political', evidence_event_ids: ['event-1'], affected_arc_ids: ['arc-1'] },
+          ],
+        },
+      });
+
+    const seed = async (): Promise<{ graphId: string; repository: GraphRepository }> => {
+      const created = await importService.executeImport(withPressureAndArcMember('The original'), { mode: 'create-new', conflictResolution: 'skip' });
+      expect(created.success).toBe(true);
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      return { graphId: created.graphId, repository };
+    };
+
+    it('reports a pressure the graph already holds as a conflict', async () => {
+      const { graphId } = await seed();
+      const conflicts = await importService.detectConflicts(withPressureAndArcMember('Again'), graphId, 'merge');
+      expect(conflicts).toContainEqual(expect.objectContaining({ id: 'conflict-pressure-p1', entityType: 'pressure', entityId: 'p1', severity: 'error' }));
+    });
+
+    it('leaves the pressure as it was under skip', async () => {
+      const { graphId, repository } = await seed();
+      const result = await importService.executeImport(withPressureAndArcMember('OVERWRITTEN UNDER SKIP'), { graphId, mode: 'merge', conflictResolution: 'skip' });
+      expect(result.success).toBe(true);
+      expect(result.skipped.pressures).toBe(1);
+      expect(result.imported.pressures).toBe(0);
+      const data = await repository.checkout(graphId);
+      expect(data.pressures.p1.description).toBe('The original');
+    });
+
+    it('keeps the original pressure and adds a renamed copy pointing at the renamed ids under rename', async () => {
+      const { graphId, repository } = await seed();
+      const result = await importService.executeImport(withPressureAndArcMember('The copy'), { graphId, mode: 'merge', conflictResolution: 'rename' });
+      expect(result.success).toBe(true);
+      const data = await repository.checkout(graphId);
+      expect(data.pressures.p1).toMatchObject({ description: 'The original', evidence_event_ids: ['event-1'], affected_arc_ids: ['arc-1'] });
+      const copies = Object.values(data.pressures).filter((pressure) => pressure.id !== 'p1');
+      expect(copies).toHaveLength(1);
+      expect(String(copies[0]!.id)).toMatch(/^p1_imported_/);
+      expect(copies[0]).toMatchObject({ description: 'The copy' });
+      const [evidence] = copies[0]!.evidence_event_ids as string[];
+      const [affected] = copies[0]!.affected_arc_ids as string[];
+      expect(evidence).toMatch(/^event-1_imported_/);
+      expect(affected).toMatch(/^arc-1_imported_/);
+      expect(data.events[evidence!]).toBeDefined();
+      expect(data.arcs[affected!]).toBeDefined();
+    });
+
+    it("puts a renamed event in the renamed copy of its arc, not the original", async () => {
+      const { graphId, repository } = await seed();
+      const result = await importService.executeImport(withPressureAndArcMember('x'), { graphId, mode: 'merge', conflictResolution: 'rename' });
+      expect(result.success).toBe(true);
+      const data = await repository.checkout(graphId);
+      const copyOfArc = Object.keys(data.arcs).find((id) => id.startsWith('arc-1_imported_'));
+      const copyOfEvent = Object.values(data.events).find((event) => String(event.id).startsWith('event-1_imported_'));
+      expect(copyOfArc).toBeDefined();
+      expect(copyOfEvent?.metadata).toMatchObject({ arcId: copyOfArc, arc_ids: [copyOfArc] });
+      // The original stays in the original.
+      expect(data.events['event-1']!.metadata).toMatchObject({ arcId: 'arc-1' });
+    });
+  });
+
+  describe('replace: the graph becomes the document', () => {
+    const everyKind = (pressureDescription: string, withoutEvent2 = false): AlthistoryExport =>
+      createValidExport({
+        data: {
+          events: [
+            { id: 'event-1', description: 'In the arc', actor: 'A', target: 'B', timestamp: '2023-01-01T00:00:00Z', metadata: { arcId: 'arc-1' } },
+            ...(withoutEvent2 ? [] : [{ id: 'event-2', description: 'Also there', actor: 'B', target: 'C', timestamp: '2023-01-02T00:00:00Z' }]),
+          ],
+          arcs: [{ id: 'arc-1', name: 'Arc', description: 'An arc', start_time: '2023-01-01T00:00:00Z', end_time: '2023-12-31T00:00:00Z', level: 0, parent_arc_id: null }],
+          causalRelationships: withoutEvent2
+            ? []
+            : [{ id: 'rel-1', cause_event_id: 'event-1', effect_event_id: 'event-2', weight: 0.5, evidence: 'Seen', confidence: 0.5, relationship_type: 'direct' }],
+          inferredPressures: [
+            { id: 'p1', description: pressureDescription, confidence_score: 0.7, pressure_type: 'political', evidence_event_ids: ['event-1'], affected_arc_ids: ['arc-1'] },
+          ],
+        },
+      });
+
+    const seed = async (): Promise<{ graphId: string; repository: GraphRepository }> => {
+      const created = await importService.executeImport(everyKind('The original'), { mode: 'create-new', conflictResolution: 'skip' });
+      expect(created.success).toBe(true);
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      return { graphId: created.graphId, repository };
+    };
+
+    it("keeps every entity the document names, as the document has it, whatever the resolution", async () => {
+      for (const conflictResolution of ['skip', 'rename', 'overwrite', 'manual'] as const) {
+        const { graphId, repository } = await seed();
+        const options = { graphId, mode: 'replace' as const, conflictResolution };
+        const preview = await importService.preview(everyKind('Again'), options);
+        // A shared id is not a conflict here: there is nothing to choose.
+        expect(preview.conflicts).toEqual([]);
+        expect(preview.toCreate).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+        expect(preview.toUpdate).toEqual({ events: 2, arcs: 1, relationships: 1, pressures: 1 });
+        const result = await importService.executeImport(everyKind('Again'), options);
+        expect(result.success).toBe(true);
+        expect(result.deleted).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+        expect(result.deleted).toEqual(preview.toDelete);
+        expect(result.skipped).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+        const data = await repository.checkout(graphId);
+        // Not doubled under rename.
+        expect(Object.keys(data.events).sort()).toEqual(['event-1', 'event-2']);
+        expect(Object.keys(data.arcs)).toEqual(['arc-1']);
+        expect(Object.keys(data.relationships)).toEqual(['rel-1']);
+        expect(Object.keys(data.pressures)).toEqual(['p1']);
+        expect(data.pressures.p1?.description).toBe('Again');
+      }
+    });
+
+    it('leaves a head that checks out when an older export replaces a graph whose entities moved under a newer arc', async () => {
+      const span = { start_time: '2023-01-01T00:00:00Z', end_time: '2023-12-31T00:00:00Z' };
+      // The older export: arc Q holds child arc C and event E; X causes E.
+      const older = createValidExport({
+        data: {
+          events: [
+            { id: 'X', description: 'X', actor: 'A', target: 'B', timestamp: '2023-01-01T00:00:00Z' },
+            { id: 'E', description: 'E', actor: 'A', target: 'B', timestamp: '2023-02-01T00:00:00Z', metadata: { arcId: 'Q' } },
+          ],
+          arcs: [
+            { id: 'Q', name: 'Q', description: 'q', ...span, level: 0, parent_arc_id: null },
+            { id: 'C', name: 'C', description: 'c', start_time: '2023-01-15T00:00:00Z', end_time: '2023-06-30T00:00:00Z', level: 1, parent_arc_id: 'Q' },
+          ],
+          causalRelationships: [{ id: 'R', cause_event_id: 'X', effect_event_id: 'E', weight: 0.5, evidence: 'e', confidence: 0.5, relationship_type: 'direct' }],
+          inferredPressures: [{ id: 'p1', description: 'p', confidence_score: 0.5, pressure_type: 'social', evidence_event_ids: ['X'], affected_arc_ids: ['Q'] }],
+        },
+      });
+      // The graph now: a newer arc N holds C and E; Q and X are gone; F is new.
+      const now = createValidExport({
+        data: {
+          events: [
+            { id: 'E', description: 'E', actor: 'A', target: 'B', timestamp: '2023-02-01T00:00:00Z', metadata: { arcId: 'N' } },
+            { id: 'F', description: 'F', actor: 'A', target: 'B', timestamp: '2023-03-01T00:00:00Z' },
+          ],
+          arcs: [
+            { id: 'N', name: 'N', description: 'n', ...span, level: 0, parent_arc_id: null },
+            { id: 'C', name: 'C', description: 'c', start_time: '2023-01-15T00:00:00Z', end_time: '2023-06-30T00:00:00Z', level: 1, parent_arc_id: 'N' },
+          ],
+          causalRelationships: [{ id: 'R', cause_event_id: 'E', effect_event_id: 'F', weight: 0.5, evidence: 'e', confidence: 0.5, relationship_type: 'direct' }],
+          inferredPressures: [{ id: 'p1', description: 'p', confidence_score: 0.5, pressure_type: 'social', evidence_event_ids: ['E'], affected_arc_ids: ['N'] }],
+        },
+      });
+      const created = await importService.executeImport(now, { mode: 'create-new', conflictResolution: 'skip' });
+      expect(created.success).toBe(true);
+      const options = { graphId: created.graphId, mode: 'replace' as const, conflictResolution: 'skip' as const };
+      const preview = await importService.preview(older, options);
+      const result = await importService.executeImport(older, options);
+      expect(result.success).toBe(true);
+      // The graph minus the document: arc N and event F.
+      expect(preview.toDelete).toEqual({ events: 1, arcs: 1, relationships: 0, pressures: 0 });
+      expect(result.deleted).toEqual(preview.toDelete);
+
+      const exportService = new ExportService({ dataDir: testDataDir });
+      await exportService.initialize();
+      const head = (await exportService.exportGraph({ graphId: created.graphId, scope: 'full', includeProvenance: false })).export;
+      const checked = await importService.validateFormat(head);
+      expect(checked.errors).toEqual([]);
+      const arcIds = new Set(head.data.arcs.map((arc) => arc.id));
+      const eventIds = new Set(head.data.events.map((event) => event.id));
+      expect([...arcIds].sort()).toEqual(['C', 'Q']);
+      expect([...eventIds].sort()).toEqual(['E', 'X']);
+      expect(head.data.arcs.find((arc) => arc.id === 'C')?.parent_arc_id).toBe('Q');
+      expect((head.data.events.find((event) => event.id === 'E')?.metadata as { arcId?: string }).arcId).toBe('Q');
+      for (const link of head.data.causalRelationships) {
+        expect(eventIds.has(link.cause_event_id) && eventIds.has(link.effect_event_id)).toBe(true);
+      }
+      for (const pressure of head.data.inferredPressures) {
+        expect(pressure.evidence_event_ids.every((id) => eventIds.has(id))).toBe(true);
+        expect(pressure.affected_arc_ids.every((id) => arcIds.has(id))).toBe(true);
+      }
+    });
+
+    it('deletes what the document leaves out, as the preview said it would', async () => {
+      const { graphId, repository } = await seed();
+      const options = { graphId, mode: 'replace' as const, conflictResolution: 'skip' as const };
+      const preview = await importService.preview(everyKind('Again', true), options);
+      const result = await importService.executeImport(everyKind('Again', true), options);
+      expect(result.success).toBe(true);
+      expect(preview.toDelete).toEqual({ events: 1, arcs: 0, relationships: 1, pressures: 0 });
+      expect(preview.toUpdate).toEqual({ events: 1, arcs: 1, relationships: 0, pressures: 1 });
+      expect(result.deleted).toEqual(preview.toDelete);
+      const data = await repository.checkout(graphId);
+      expect(Object.keys(data.events)).toEqual(['event-1']);
+      expect(Object.keys(data.relationships)).toEqual([]);
+      expect(Object.keys(data.arcs)).toEqual(['arc-1']);
+      expect(Object.keys(data.pressures)).toEqual(['p1']);
+    });
   });
 
   describe('rename conflict resolution', () => {

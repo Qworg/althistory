@@ -211,3 +211,43 @@ describe('generateGraphML', () => {
     expect(graphml).not.toContain('a-missing');
   });
 });
+
+describe('generateMarkdown (#92)', () => {
+  /** The cells of a table row, split as GFM splits it: on a pipe no backslash escapes. */
+  const cells = (row: string): string[] => row.split(/(?<!\\)\|/).slice(1, -1);
+
+  it('keeps ingested text to its cell: a pipe or a line break cannot add a column, a row or a heading', () => {
+    const markdown = exporter.generateMarkdown(
+      'g1',
+      'Graph\n## Injected heading',
+      'Line one\n## Not a heading',
+      [event('e|1', 'Treaty | signed\nnext row', 'Actor | X', 'Target\r\nY'), event('e2', 'Ends with a backslash \\')],
+      [arc('a`1', 'Arc | name')],
+      [relationship('e|1', 'e2', 'Evidence\nspanning lines')]
+    );
+    const lines = markdown.split('\n');
+    expect(lines.filter((line) => line.startsWith('## '))).toEqual(['## Narrative Arcs', '## Chronological Events', '## Causal Link Details']);
+    expect(lines.filter((line) => line.startsWith('### '))).toEqual(['### Description']);
+    expect(lines).toContain('> ## Not a heading');
+
+    const eventRow = lines.find((line) => line.includes('Treaty'))!;
+    expect(cells(eventRow)).toHaveLength(7);
+    expect(eventRow).toContain('Treaty \\| signed next row');
+    expect(eventRow).toContain('`e\\|1`');
+    const lastRow = lines.find((line) => line.includes('backslash'))!;
+    expect(cells(lastRow)).toHaveLength(7);
+    expect(lastRow).toContain('Ends with a backslash \\\\');
+
+    const arcRow = lines.find((line) => line.includes('Arc \\| name'))!;
+    expect(cells(arcRow)).toHaveLength(5);
+    // A backtick in an id cannot end its code span.
+    expect(arcRow).toContain('`` a`1 ``');
+    expect(markdown).toContain('*Evidence:* "Evidence spanning lines"');
+  });
+
+  it("lists each event's effects in its row", () => {
+    const markdown = exporter.generateMarkdown('g1', 'G', undefined, [event('e1', 'One'), event('e2', 'Two'), event('e3', 'Three')], [], [relationship('e1', 'e2'), relationship('e1', 'e3')]);
+    const row = markdown.split('\n').find((line) => line.includes('| One |'))!;
+    expect(row).toContain('`e2` (direct), `e3` (direct)');
+  });
+});
