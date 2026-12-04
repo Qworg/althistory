@@ -380,8 +380,17 @@ export class SimulationService {
             () => repositories.causalService.deleteCausalLinkById(link));
         } catch (error) {
           // The milestone stays, versioned (the error's `kept` names it): a
-          // stream client is sent it, without its link, before the error.
-          if (onStep) await onStep({ index, event: persisted, pressure });
+          // stream client is sent it, without its link, before the error --
+          // once it is on disk, as every step is. A failure to report it is
+          // logged; the error the caller gets is still why the run stopped.
+          if (onStep) {
+            try {
+              await flushDeferredLiveStoreSaves();
+              await onStep({ index, event: persisted, pressure });
+            } catch (reportError) {
+              simulationLogger.error('The milestone a failed link left could not be reported', { graphId, step: index + 1, milestoneId: persisted.id, reportError });
+            }
+          }
           throw error;
         }
         kept.relationships.push(link.id);
@@ -485,15 +494,16 @@ export class SimulationService {
     aggressiveness: number;
     domain?: SimulationDomain;
   } {
-    const requestedSteps = request.steps ?? 3;
-    if (!Number.isFinite(requestedSteps) || requestedSteps < MIN_SIMULATION_STEPS) {
+    // Refused, not floored or clamped: a run of other than the steps asked
+    // for would look like success.
+    const steps = request.steps ?? 3;
+    if (!Number.isInteger(steps) || steps < MIN_SIMULATION_STEPS || steps > MAX_SIMULATION_STEPS) {
       throw new ValidationError(
-        `steps must be an integer between ${MIN_SIMULATION_STEPS} and ${MAX_SIMULATION_STEPS}`,
+        `steps must be a whole number from ${MIN_SIMULATION_STEPS} to ${MAX_SIMULATION_STEPS}`,
         'steps',
         request.steps
       );
     }
-    const steps = Math.min(Math.floor(requestedSteps), MAX_SIMULATION_STEPS);
 
     if (request.stepDurationMs !== undefined && request.step !== undefined) {
       throw new ValidationError('Give stepDurationMs or a calendar step, not both', 'stepDurationMs', request.stepDurationMs);

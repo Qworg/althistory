@@ -577,7 +577,9 @@ inferenceRoutes.post('/simulate', ...entityPermission('write:events', 'write:rel
     const body = isUnknownRecord(req.body) ? req.body : {};
     const request = parseSimulationRequest(graphId, body);
 
-    if (readOptionalBoolean(body, 'dryRun') === true) {
+    // A dryRun that is not a boolean (the string "true") is refused: read as
+    // false, it would write the run it was meant only to preview.
+    if (readRequestBoolean(body, 'dryRun') === true) {
       const preview = await req.container.simulationService.preview(request);
       res.json({
         success: true,
@@ -626,7 +628,7 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
   const timeAdvanceMonths = readRequestNumber(body, 'timeAdvanceMonths', 'timeAdvanceMonths must be a whole number of months, at least 1');
   if (timeAdvanceMonths !== undefined) request.step = { unit: 'month', count: timeAdvanceMonths };
 
-  const aggressiveness = readOptionalNumber(body, 'aggressiveness');
+  const aggressiveness = readRequestNumber(body, 'aggressiveness', 'aggressiveness must be a number from 0 to 1');
   if (aggressiveness !== undefined) request.aggressiveness = aggressiveness;
 
   const domain = readOptionalString(body, 'domain');
@@ -645,7 +647,7 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
 }
 
 function wantsEventStream(req: Request, body: Record<string, unknown>): boolean {
-  if (readOptionalBoolean(body, 'stream') === true) {
+  if (readRequestBoolean(body, 'stream') === true) {
     return true;
   }
   const accept = req.get('Accept');
@@ -689,8 +691,10 @@ async function streamSimulation(
     // app's own: a step that could not be versioned says what was kept and
     // what was undone.
     const details = error instanceof Error ? ErrorHandler.formatErrorResponse(error).details : undefined;
+    const code = (details as { code?: unknown } | undefined)?.code;
     writeFrame('simulation_error', {
       message: error instanceof Error ? error.message : 'Simulation failed',
+      ...(typeof code === 'string' ? { code } : {}),
       ...(details ? { details } : {})
     });
   } finally {
@@ -785,12 +789,9 @@ function readRequestNumber(body: Record<string, unknown>, key: string, message: 
   return value;
 }
 
-function readOptionalNumber(body: Record<string, unknown>, key: string): number | undefined {
+function readRequestBoolean(body: Record<string, unknown>, key: string): boolean | undefined {
   const value = body[key];
-  return typeof value === 'number' ? value : undefined;
-}
-
-function readOptionalBoolean(body: Record<string, unknown>, key: string): boolean | undefined {
-  const value = body[key];
-  return typeof value === 'boolean' ? value : undefined;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw new ValidationError(`${key} must be true or false`, key, value);
+  return value;
 }

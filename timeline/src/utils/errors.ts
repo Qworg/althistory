@@ -454,7 +454,9 @@ export class ErrorHandler {
     } else if (error instanceof GraphBeingCopiedError) {
       details.graphId = error.graphId;
     } else if (error instanceof SimulationRecordError) {
-      // Its `code` is the envelope's, not a detail.
+      // The code is how a client tells this error from any other 500: the
+      // envelope has no code of its own (yet), as for GraphRepairFailedError.
+      details.code = error.code;
       details.step = error.step;
       details.kept = error.kept;
       details.undone = error.undone;

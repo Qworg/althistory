@@ -340,7 +340,7 @@ Branch a graph at one of its events and draft a different course from there. Lik
 #### `althistory_simulate_timeline`
 Evolve a graph forward from an event with a mechanical model of the pressures between its actors. It never calls a model: its events are terse and often repetitive, which makes them prompts for what to write rather than finished history.
 - `graphId` *(required)*
-- `steps` (1–10, default 3), `timeAdvanceMonths` (whole months of the graph's own calendar, a world's when it has one; default: one year of that calendar), `anchorEventId` (default: the latest event)
+- `steps` (a whole number, 1–10, default 3; anything else is refused), `timeAdvanceMonths` (whole months of the graph's own calendar, a world's when it has one; default: one year of that calendar), `anchorEventId` (default: the latest event)
 - `domain`: `"political"` | `"military"` | `"economic"` | `"scientific"` | `"social"` | `"environmental"`
 - `aggressiveness` (0–1, default 0.5), `seedContext`, `dryRun`.
 

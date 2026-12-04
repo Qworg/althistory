@@ -379,22 +379,23 @@ describe('a simulation step that could not be versioned, in either engine', () =
     const failure = asCLIError(recordError());
     expect(failure.exitCode).toBe(ExitCode.GENERAL_ERROR);
     expect(failure.code).toBe('SIMULATION_NOT_RECORDED');
-    expect(failure.details).toEqual({ step: 2, kept, undone, notVersioned });
+    expect(failure.details).toEqual({ code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned });
   });
 
   it("exits 1 with the daemon's details in remote mode", async () => {
     const app = express();
     app.use(express.json());
-    app.post('/api/inference/simulate', (_req: Request, res: Response) => {
-      res.status(500).json({ error: { message: recordError().message, details: { step: 2, kept, undone, notVersioned } } });
-    });
+    // Answered by the app's own error handler, as the daemon answers it.
+    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(recordError()));
+    app.use(errorHandler);
     const server = await new Promise<Server>((resolve) => {
       const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
     });
     try {
       const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
       const failure = await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
-      expect(failure).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, details: { step: 2, kept, undone, notVersioned } });
+      expect(failure).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned } });
+      expect(asCLIError(failure).code).toBe(asCLIError(recordError()).code);
       expect(asCLIError(failure).details).toEqual(asCLIError(recordError()).details);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

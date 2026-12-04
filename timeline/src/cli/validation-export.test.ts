@@ -636,7 +636,8 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         expect(remote.body.meta.mode).toBe('remote');
       }
       // --steps too: remote mode once sent null for "abc", and the daemon ran three steps.
-      for (const steps of ['abc', '2.5', '0']) {
+      // And more than the engine runs: once run as 10, as if 11 had been.
+      for (const steps of ['abc', '2.5', '0', '11']) {
         const direct = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', steps, '--direct', '--json']);
         expect(direct.code).toBe(ExitCode.VALIDATION_FAILED);
         const remote = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', steps, '--url', 'http://127.0.0.1:9', '--json']);

@@ -235,13 +235,12 @@ export class RemoteEngine implements IEngine {
       }
       // The daemon's details and code, when it sends them (a simulation step
       // that could not be versioned says what was kept), as direct mode gives them.
+      // The envelope's code where it has one, else the code in its details
+      // (as the daemon sends it today).
       const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
-      throw new CLIError(
-        `Remote request failed (${status || 'unknown'}): ${message}`,
-        ExitCode.GENERAL_ERROR,
-        typeof failure?.code === 'string' ? failure.code : 'CLI_ERROR',
-        failure?.details
-      );
+      const detailCode = isRecord(failure?.details) ? failure.details.code : undefined;
+      const code = typeof failure?.code === 'string' ? failure.code : typeof detailCode === 'string' ? detailCode : 'CLI_ERROR';
+      throw new CLIError(`Remote request failed (${status || 'unknown'}): ${message}`, ExitCode.GENERAL_ERROR, code, failure?.details);
     }
     throw error as Error;
   }

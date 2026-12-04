@@ -421,7 +421,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         steps: {
           type: 'number',
-          description: 'Number of forward hops to simulate (1-10)',
+          description: 'Number of forward hops to simulate: a whole number from 1 to 10 (anything else is refused)',
           default: 3,
         },
         timeAdvanceMonths: {

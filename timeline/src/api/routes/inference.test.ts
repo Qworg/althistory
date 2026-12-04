@@ -168,6 +168,20 @@ describe('Inference simulation route', () => {
     expect(simulationService.simulate).not.toHaveBeenCalled();
   });
 
+  it('refuses an aggressiveness that is not a number, and a dryRun or stream that is not a boolean', async () => {
+    // dryRun "true" once ran, and persisted, the simulation it meant to preview.
+    for (const body of [{ aggressiveness: null }, { aggressiveness: '0.5' }, { dryRun: 'true' }, { dryRun: 1 }, { stream: 'yes' }]) {
+      const response = await request(app)
+        .post('/api/inference/simulate')
+        .set('X-API-Key', 'valid-read-key')
+        .send(body)
+        .expect(400);
+      expect(response.body.error.message).toContain(Object.keys(body)[0]);
+    }
+    expect(simulationService.simulate).not.toHaveBeenCalled();
+    expect(simulationService.preview).not.toHaveBeenCalled();
+  });
+
   it('answers a step that could not be versioned with what was kept and undone, not a bare 500', async () => {
     simulationService.simulate.mockRejectedValue(
       new SimulationRecordError(
@@ -184,8 +198,9 @@ describe('Inference simulation route', () => {
       .send({ steps: 3 })
       .expect(500);
     expect(response.body.error.message).toContain('Simulation step 2: its milestone could not be recorded as a version');
-    // The code is the envelope's, not a detail.
+    // The code tells a client this 500 from any other.
     expect(response.body.error.details).toEqual({
+      code: 'SIMULATION_NOT_RECORDED',
       step: 2,
       kept: { events: ['sim-1'], relationships: ['rel-1'] },
       undone: { events: ['sim-2'], relationships: [] },
@@ -201,6 +216,8 @@ describe('Inference simulation route', () => {
       .expect(200);
     expect(streamed.text).toContain('event: simulation_error');
     expect(streamed.text).toContain('"undone":{"events":["sim-2"],"relationships":[]}');
+    const frame = /event: simulation_error\ndata: (.*)\n/.exec(streamed.text)?.[1];
+    expect(JSON.parse(frame!)).toMatchObject({ code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2 } });
   });
 
   it('routes a dry run through preview instead of simulate', async () => {

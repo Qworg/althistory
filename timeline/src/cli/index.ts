@@ -6,7 +6,7 @@ import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from './utils/exitCodes';
 import { CausalParadoxError, ErrorHandler, NotFoundError, SimulationRecordError, TemporalConstraintError, ValidationError } from '@/utils/errors';
-import { isSimulationDomain } from '@/services/SimulationService';
+import { MAX_SIMULATION_STEPS, isSimulationDomain } from '@/services/SimulationService';
 import { logger } from './utils/logger';
 import { McpServer } from './mcp/McpServer';
 import { MCP_TOOLS } from './mcp/toolDefinitions';
@@ -1017,7 +1017,7 @@ export function createProgram(): Command {
     .command('simulate')
     .description('Advance timeline sequentially into the future based on causal pressures')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
-    .option('-s, --steps <steps>', 'Simulation steps (default: 3)', '3')
+    .option('-s, --steps <steps>', 'Simulation steps, 1 to 10 (default: 3)', '3')
     .option('-m, --months <months>', "Months of the graph's own calendar to advance per step, a whole number (default: one year of that calendar, a world's when it has one)")
     .option(
       '-d, --domain <domain>',
@@ -1036,15 +1036,16 @@ export function createProgram(): Command {
         // 1.5 used to run as something else: remote mode sent null, and the
         // daemon ran its default). Without --months a hop is a year of the
         // graph's calendar, which is not 12 months in a world of 13.
-        const wholeOption = (name: string, value: unknown, what: string): number | undefined => {
+        const wholeOption = (name: string, value: unknown, what: string, most?: number): number | undefined => {
           if (value === undefined) return undefined;
           const text = String(value).trim();
-          if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) || Number(text) < 1) {
-            throw new CLIError(`--${name} must be a whole number of ${what}, at least 1 (got '${text}')`, ExitCode.VALIDATION_FAILED);
+          if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) || Number(text) < 1 || (most !== undefined && Number(text) > most)) {
+            const range = most === undefined ? 'at least 1' : `from 1 to ${most}`;
+            throw new CLIError(`--${name} must be a whole number of ${what}, ${range} (got '${text}')`, ExitCode.VALIDATION_FAILED);
           }
           return Number(text);
         };
-        const steps = wholeOption('steps', cmdOpts?.steps, 'steps');
+        const steps = wholeOption('steps', cmdOpts?.steps, 'steps', MAX_SIMULATION_STEPS);
         const months = wholeOption('months', cmdOpts?.months, 'months');
 
         const engine = await ctx.getEngine();

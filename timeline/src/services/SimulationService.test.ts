@@ -14,6 +14,13 @@ import {
 } from './SimulationService';
 import type { GraphScopedRepositories } from '@/container';
 import type { CausalRelationship } from '@/models/relationships';
+import { flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
+
+// Watched, not replaced: a step is reported only once the live store is on disk.
+vi.mock('@/utils/LocalGraphStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/LocalGraphStore')>();
+  return { ...actual, flushDeferredLiveStoreSaves: vi.fn(actual.flushDeferredLiveStoreSaves) };
+});
 import type { StoredCausalRelationship } from './CausalService';
 
 function makeEvent(overrides: Partial<{ id: string; actor: string; target: string; timestamp: Date; description: string }> = {}): Event {
@@ -278,12 +285,30 @@ describe('SimulationService write recording', () => {
         throw new Error('commit refused');
       },
     });
-    const sent: Array<{ index: number; event: string; link?: string }> = [];
+    const sent: Array<{ index: number; event: string; link?: string } | 'flushed'> = [];
+    vi.mocked(flushDeferredLiveStoreSaves).mockImplementationOnce(async () => void sent.push('flushed'));
     const error = await service
       .simulate({ graphId: 'g1', steps: 2 }, (step) => void sent.push({ index: step.index, event: step.event.id, link: step.causalLink?.id }))
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ kept: { events: ['sim-1'] } });
-    expect(sent).toEqual([{ index: 0, event: 'sim-1', link: undefined }]);
+    // On disk first, as every reported step is.
+    expect(sent).toEqual(['flushed', { index: 0, event: 'sim-1', link: undefined }]);
+  });
+
+  it('still throws why the run stopped when reporting the kept milestone fails too', async () => {
+    const service = withRecorder({
+      recordEvent: async () => undefined,
+      recordRelationship: async () => {
+        throw new Error('commit refused');
+      },
+    });
+    const error = await service
+      .simulate({ graphId: 'g1', steps: 2 }, () => {
+        throw new Error('client went away');
+      })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SimulationRecordError);
+    expect(error).toMatchObject({ kept: { events: ['sim-1'] }, undone: { relationships: ['rel-event-anchor-sim-1'] } });
   });
 
   it('says so, and announces it, when the undo fails too', async () => {
@@ -408,9 +433,14 @@ describe('SimulationService', () => {
     expect(onStep).not.toHaveBeenCalled();
   });
 
-  it('clamps an over-large step count to the engine bound', async () => {
+  it('refuses a step count it would not run as given: not floored, not clamped', async () => {
     const { service, create } = makeHarness([makeEvent()]);
-    const result = await service.simulate({ graphId: 'g1', steps: 999 });
+    for (const steps of [MAX_SIMULATION_STEPS + 1, 999, 1.5, 0, Number.NaN]) {
+      await expect(service.simulate({ graphId: 'g1', steps })).rejects.toBeInstanceOf(ValidationError);
+      await expect(service.preview({ graphId: 'g1', steps })).rejects.toThrow('steps must be a whole number from 1 to 10');
+    }
+    expect(create).not.toHaveBeenCalled();
+    const result = await service.simulate({ graphId: 'g1', steps: MAX_SIMULATION_STEPS });
     expect(result.steps).toBe(MAX_SIMULATION_STEPS);
     expect(create).toHaveBeenCalledTimes(MAX_SIMULATION_STEPS);
   });

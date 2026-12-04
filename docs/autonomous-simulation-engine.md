@@ -46,10 +46,11 @@ without the link. How each caller sees it is under
 
 | Input | Bound |
 | :--- | :--- |
-| `steps` | 1–10 (clamped) |
+| `steps` | a whole number, 1–10; anything else (`1.5`, `11`) is refused (400), not floored or clamped |
 | `timeAdvanceMonths` (HTTP) / `step` (service) | a whole number of the graph's own months (or, in the service, years), at least 1; a value that is not a number is refused (400) |
 | `stepDurationMs` | a fixed span in milliseconds, positive; not with the above |
-| `aggressiveness` | 0.0–1.0; biases causal weight and importance |
+| `aggressiveness` | 0.0–1.0; biases causal weight and importance; a value that is not a number (`null` included) is refused (400) |
+| `dryRun`, `stream` | `true` or `false`; anything else (the string `"true"`) is refused (400), so a preview is never run for real |
 | `domain` | `political` \| `military` \| `economic` \| `scientific` \| `social` \| `environmental` |
 
 With neither `timeAdvanceMonths` nor `stepDurationMs`, a hop is **one year of
@@ -65,8 +66,9 @@ February 28 (or 29), March 31, April 30. Every hop's moment is worked out
 before anything is written, so a run whose last hop would pass the end of the
 timeline is refused whole (400). Only `stepDurationMs` steps a fixed number of
 milliseconds, added exactly on the axis however deep the anchor (rounded to a
-whole millisecond). `steps`, `stepDurationMs` and `timeAdvanceMonths` that are
-not numbers (`"3"`, or `null`) are refused (400) rather than ignored.
+whole millisecond). `steps`, `stepDurationMs`, `timeAdvanceMonths` and
+`aggressiveness` that are not numbers (`"3"`, or `null`) are refused (400)
+rather than ignored.
 
 `preview` runs the identical algorithm without writing, so a plan and a real run
 produce the same milestones.
@@ -125,18 +127,19 @@ the write is undone and the run stops. A caller sees:
   and whether its milestone or its link failed ("Simulation step 2: its
   milestone could not be recorded as a version; it was undone, and the run
   stopped there"); the version store's own reason goes to the server log, not
-  the response. `error.details` is `{ step, kept, undone, notVersioned }`, the
-  last three each `{ events: [ids], relationships: [ids] }`. `kept` is what the
-  run wrote and versioned before it stopped; `undone` is the write that was
-  taken back; `notVersioned` is a write whose undo failed too (it is in the
-  live graph only, and the live feed is told so). The error's code,
-  `SIMULATION_NOT_RECORDED`, is not repeated in `details`.
+  the response. `error.details` is
+  `{ code: "SIMULATION_NOT_RECORDED", step, kept, undone, notVersioned }`, the
+  last three each `{ events: [ids], relationships: [ids] }`. The code is how a
+  client tells this 500 from any other (the envelope has no code of its own).
+  `kept` is what the run wrote and versioned before it stopped; `undone` is the
+  write that was taken back; `notVersioned` is a write whose undo failed too
+  (it is in the live graph only, and the live feed is told so).
 - **HTTP, streaming:** an `event_created` frame for every milestone in `kept`
   (one whose link failed has no `causal_link_created` after it), then a
-  `simulation_error` frame with that `message` and `details`.
+  `simulation_error` frame with that `message`, `code` and `details`.
 - **CLI:** exit 1 with that message (in remote mode prefixed
-  `Remote request failed (500):`) and, under `--json`, the same `details`, in
-  either mode.
+  `Remote request failed (500):`) and, under `--json`, the code
+  `SIMULATION_NOT_RECORDED` and the same `details`, in either mode.
 
 ---
 
@@ -155,8 +158,8 @@ althistory generate simulate \
 ```
 
 `--months` is a whole number of months of the graph's own calendar, at least
-1, and `--steps` a whole number of steps, at least 1 (more than 10 is run as
-10); anything else (`abc`, `1.5`, `0`) is refused with exit 2 in either mode.
+1, and `--steps` a whole number of steps from 1 to 10; anything else (`abc`,
+`1.5`, `0`, `11`) is refused with exit 2 in either mode.
 Without it a hop is one year of the graph's calendar. The command takes no
 `--provider` or `--model`: the simulation is a mechanical model of the graph's
 pressures and never calls a language model.
