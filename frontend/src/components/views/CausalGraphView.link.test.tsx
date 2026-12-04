@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CausalGraphView } from '@/components/views/CausalGraphView'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateCausalLink } from '@/hooks/useAPI'
@@ -19,10 +19,16 @@ vi.mock('@/hooks/useAPI', () => ({
 }))
 vi.mock('@/services/api')
 vi.mock('@/components/causal-graph', () => ({
-  CausalGraphComponent: ({ causalRelationships, onRelationshipContextMenu }: CausalGraphComponentProps) => (
+  CausalGraphComponent: ({ events, causalRelationships, onRelationshipContextMenu, onEdgeClick, onNodeClick }: CausalGraphComponentProps) => (
     <div>
       {causalRelationships?.map((r) => (
         <button key={r.id} data-testid={`ctx-${r.id}`} onClick={() => onRelationshipContextMenu?.(r, { x: 1, y: 1 })}>menu</button>
+      ))}
+      {causalRelationships?.map((r) => (
+        <button key={`pick-${r.id}`} data-testid={`pick-${r.id}`} onClick={() => onEdgeClick?.(r)}>pick</button>
+      ))}
+      {events?.map((e) => (
+        <button key={`node-${e.id}`} data-testid={`node-${e.id}`} onClick={() => onNodeClick?.(e)}>node</button>
       ))}
     </div>
   ),
@@ -104,5 +110,37 @@ describe('Causal graph view acts on the link the user picked', () => {
     } finally {
       events[1] = { ...events[1]!, actor: 'A', target: 'B' }
     }
+  })
+
+  // The graph's links take no focus; their actions are reachable without
+  // the pointer from the inspector and the selected-link bar (#102).
+  it("lists the selected event's links in the inspector, each with Edit and Delete by its id", async () => {
+    renderView()
+    fireEvent.click(screen.getByTestId('node-e2'))
+    const inspector = screen.getByTestId('causal-inspector')
+    const edits = within(inspector).getAllByRole('button', { name: /^Edit the link from “One”/ })
+    expect(edits).toHaveLength(2)
+    fireEvent.click(edits[1]!)
+    fireEvent.click(await screen.findByText('Save Changes'))
+    await waitFor(() => expect(apiClient.causal.updateLink).toHaveBeenCalledWith('e1', 'e2', expect.anything(), 'link_new'))
+
+    fireEvent.click(within(screen.getByTestId('causal-inspector')).getAllByRole('button', { name: /^Delete the link from “One”/ })[1]!)
+    const confirm = await screen.findByRole('dialog', { name: 'Delete link' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' }))
+  })
+
+  it('edits and deletes the selected link from the selected-link bar', async () => {
+    renderView()
+    fireEvent.click(screen.getByTestId('pick-link_new'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the selected link' }))
+    expect(await screen.findByText('Save Changes')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('NEW')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Cancel'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the selected link' }))
+    const confirm = await screen.findByRole('dialog', { name: 'Delete link' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' }))
   })
 })

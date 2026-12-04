@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
 import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks } from '@/utils/timeScale'
 import { Event, Arc, TimeRange } from '@/types'
@@ -65,6 +65,8 @@ const ARC_BAR_HEIGHT = 6
 const ARC_BAR_GAP_PX = 4
 /** A bar narrower than this is drawn without its name (it would be all ellipsis). */
 const ARC_MIN_LABEL_PX = 40
+/** How far past the plot's ends a mark may still be drawn: its largest radius and focus ring. */
+const MARK_CLIP_PAD = 14
 
 /** Role colours: the data encoding of the chart, shared by marks and legend. */
 /** Role colours (index.css tokens). Shape carries the role too: filled acts, ring is acted on. */
@@ -149,6 +151,9 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   // Calculate dimensions
   const innerWidth = width - margin.left - margin.right
   const innerHeight = height - margin.top - margin.bottom
+  // Marks and their links are clipped to the plot (with room for a mark's
+  // radius at the edge), so a zoomed-in view does not draw over the margins.
+  const plotClipId = `actor-plot-clip-${useId().replace(/:/g, '')}`
 
   // Reset visible range when original extent changes (e.g., new events loaded)
   useEffect(() => {
@@ -536,6 +541,11 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
           aria-label={`Timeline for ${actor}: ${events.length} events`}
         >
           <g className="actor-timeline-plot" transform={`translate(${margin.left},${margin.top})`}>
+            <defs>
+              <clipPath id={plotClipId}>
+                <rect x={-MARK_CLIP_PAD} y={-margin.top} width={Math.max(0, innerWidth + 2 * MARK_CLIP_PAD)} height={height} />
+              </clipPath>
+            </defs>
             {/* Axes and grid */}
             <g className="axes-layer">
               {events.length > 0 && (
@@ -681,7 +691,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
             )}
 
             {/* Event marks */}
-            <g className="events-layer">
+            <g className="events-layer" clipPath={`url(#${plotClipId})`}>
               {events.length > 0 && groups.map(([groupKey, groupEvents]) => {
                 const sorted = layoutMode === 'thematic' && groupEvents.length > 1
                   ? [...groupEvents].sort((a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)))
@@ -712,6 +722,10 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
 
                     {groupEvents.map(event => {
                       const x = timeScale(toInstant(event.timestamp))
+                      // Zoomed or panned out of the plot: not drawn, so not
+                      // in the tab order either (a hidden stop is a lost
+                      // focus).
+                      if (!(x >= -1 && x <= innerWidth + 1)) return null
                       const y = yFor(event)
                       const isSelected = state.selectedEventId === event.id
                       const isHovered = state.hoveredEventId === event.id

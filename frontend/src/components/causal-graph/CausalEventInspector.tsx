@@ -4,6 +4,7 @@ import { formatEventDate } from '@/utils/historicalTime'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { causesAndEffects, eventConfidence } from '@/components/timeline/eventInspectorUtils'
 import { computeRipple, RIPPLE_DEPTH } from '@/components/timeline/timelineLinks'
+import { formatActorTarget, truncateLabel } from './causalGraphPresentation'
 
 export interface CausalEventInspectorProps {
   event: Event | null
@@ -11,6 +12,13 @@ export interface CausalEventInspectorProps {
   relationships: readonly CausalRelationship[]
   onSelectEvent: (event: Event) => void
   onEdit: (event: Event) => void
+  /**
+   * Edit or delete one of the event's links. The graph's links take no
+   * keyboard focus, so the inspector lists them with these actions (Req 5.2,
+   * 5.4); without the callbacks the list is not shown.
+   */
+  onEditLink?: (relationship: CausalRelationship) => void
+  onDeleteLink?: (relationship: CausalRelationship) => void
   /** Clear the selection (closes the inspector beside the graph). */
   onClose?: () => void
   isLoading?: boolean
@@ -28,6 +36,8 @@ export const CausalEventInspector = memo(function CausalEventInspector({
   relationships,
   onSelectEvent,
   onEdit,
+  onEditLink,
+  onDeleteLink,
   onClose,
   isLoading = false,
 }: CausalEventInspectorProps) {
@@ -46,6 +56,24 @@ export const CausalEventInspector = memo(function CausalEventInspector({
     }))
     return computeRipple(event.id, links).effects.size
   }, [event, relationships])
+  // The event's own links, each with the event at its other end: links in,
+  // then links out.
+  const ownLinks = useMemo(() => {
+    if (!event) return []
+    const byId = new Map(events.map((e) => [e.id, e]))
+    const name = (id: string) => {
+      const other = byId.get(id)
+      return other ? truncateLabel(other.description || formatActorTarget(other) || other.id, 60) : 'an event not shown'
+    }
+    return [
+      ...relationships
+        .filter((r) => r.effect_event_id === event.id)
+        .map((r) => ({ relationship: r, direction: 'from' as const, other: name(r.cause_event_id) })),
+      ...relationships
+        .filter((r) => r.cause_event_id === event.id)
+        .map((r) => ({ relationship: r, direction: 'to' as const, other: name(r.effect_event_id) })),
+    ]
+  }, [event, events, relationships])
 
   if (!event) {
     return (
@@ -119,6 +147,54 @@ export const CausalEventInspector = memo(function CausalEventInspector({
         isLoading={isLoading}
         layout="stacked"
       />
+      {(onEditLink || onDeleteLink) && ownLinks.length > 0 && (
+        <section aria-labelledby="causal-inspector-links">
+          <h4 id="causal-inspector-links" className="text-xs font-medium text-ink-muted">
+            Its links
+          </h4>
+          <ul className="mt-1 divide-y divide-line">
+            {ownLinks.map(({ relationship, direction, other }) => {
+              const label = `the link ${direction} “${other}”`
+              return (
+                <li key={relationship.id} className="flex items-center justify-between gap-2 py-1.5">
+                  <span className="min-w-0 break-words">
+                    <span className="text-ink-secondary">{direction === 'from' ? 'From ' : 'To '}</span>
+                    {other}
+                    <span className="text-ink-secondary">
+                      {' · '}
+                      <span className="capitalize">{relationship.relationship_type}</span>
+                      {' · '}
+                    </span>
+                    <span className="font-mono-code">{relationship.weight.toFixed(2)}</span>
+                  </span>
+                  <span className="flex shrink-0 gap-1">
+                    {onEditLink && (
+                      <button
+                        type="button"
+                        onClick={() => onEditLink(relationship)}
+                        aria-label={`Edit ${label}`}
+                        className="rounded-md px-2 py-0.5 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {onDeleteLink && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteLink(relationship)}
+                        aria-label={`Delete ${label}`}
+                        className="rounded-md px-2 py-0.5 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
       {reach > neighbours.effects.length && (
         <p className="text-ink-secondary" data-testid="causal-ripple-reach">
           In all, it sets <span className="font-medium text-ink">{reach} events</span> in motion within{' '}

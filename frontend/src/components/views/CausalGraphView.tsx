@@ -164,6 +164,15 @@ export function CausalGraphView() {
     setEditModal({ type: 'event', item: event })
   }, [])
 
+  // A link's actions without the pointer: from the inspector's list of the
+  // selected event's links, and from the selected-link bar (#102).
+  const editLink = useCallback((relationship: CausalRelationship) => {
+    setEditModal({ type: 'relationship', item: relationship })
+  }, [])
+  const deleteLink = useCallback((relationship: CausalRelationship) => {
+    setDeleteConfirm({ type: 'relationship', item: relationship })
+  }, [])
+
   // Context menu handlers
   const handleNodeContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
     setContextMenu({ type: 'event', item: event, position })
@@ -308,15 +317,31 @@ export function CausalGraphView() {
 
         {/* A selected link (a selected event is described in the inspector) */}
         {selectedRelationship && (
-          <div className="mt-3 pt-3 border-t border-line text-sm">
-            {selectedRelationship && (
-              <span className="text-ink">
-                <span className="font-medium text-selected">Selected link:</span>{' '}
-                <span className="capitalize">{selectedRelationship.relationship_type}</span>
-                <span className="text-ink-secondary"> · weight </span>
-                <span className="font-mono-code">{selectedRelationship.weight.toFixed(2)}</span>
-              </span>
-            )}
+          <div className="mt-3 pt-3 border-t border-line text-sm flex flex-wrap items-center justify-between gap-2">
+            <span className="text-ink">
+              <span className="font-medium text-selected">Selected link:</span>{' '}
+              <span className="capitalize">{selectedRelationship.relationship_type}</span>
+              <span className="text-ink-secondary"> · weight </span>
+              <span className="font-mono-code">{selectedRelationship.weight.toFixed(2)}</span>
+            </span>
+            <span className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => editLink(selectedRelationship)}
+                aria-label="Edit the selected link"
+                className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteLink(selectedRelationship)}
+                aria-label="Delete the selected link"
+                className="rounded-md border border-danger/40 bg-card px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+              >
+                Delete
+              </button>
+            </span>
           </div>
         )}
       </div>
@@ -384,6 +409,8 @@ export function CausalGraphView() {
               relationships={filteredRelationships}
               onSelectEvent={handleNodeClick}
               onEdit={handleInspectorEdit}
+              onEditLink={editLink}
+              onDeleteLink={deleteLink}
               onClose={clearSelection}
               isLoading={relationshipsLoading}
             />

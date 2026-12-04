@@ -419,6 +419,23 @@ describe('ActorTimeline', () => {
       expect(mark).toHaveAttribute('aria-pressed', 'true')
     })
 
+    it('leave the tab order, and are clipped, once zoomed out of the plot (#102)', () => {
+      const spread = [
+        actorEvent('early', 'actor', 'Britain', '1700-01-01T00:00:00.000Z'),
+        actorEvent('late', 'actor', 'France', '1800-01-01T00:00:00.000Z'),
+      ]
+      const { container } = render(<ActorTimeline actor="U.S." layoutMode="chronological" events={spread} arcs={[]} />)
+      const svg = container.querySelector('svg[role="group"]')!
+      expect(container.querySelector('.events-layer')?.getAttribute('clip-path')).toMatch(/^url\(#actor-plot-clip-/)
+      expect(container.querySelectorAll('.actor-event[tabindex="0"]')).toHaveLength(2)
+
+      // Zoom far in at the left end: the late event is past the plot's right edge.
+      for (let i = 0; i < 6; i++) fireEvent.wheel(svg, { deltaY: -500, deltaMode: 0, clientX: 70, clientY: 200 })
+
+      expect(container.querySelector('.actor-event[data-event-id="late"]')).toBeNull()
+      expect(container.querySelector('.actor-event[data-event-id="early"]')).toHaveAttribute('tabindex', '0')
+    })
+
     it('shows the tooltip on keyboard focus', () => {
       const { container } = render(
         <ActorTimeline actor="U.S." layoutMode="chronological" events={twoEvents} arcs={[]} />
