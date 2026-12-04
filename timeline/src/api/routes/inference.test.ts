@@ -182,6 +182,16 @@ describe('Inference simulation route', () => {
     expect(simulationService.preview).not.toHaveBeenCalled();
   });
 
+  it('refuses a stream that is not a boolean in a preview too', async () => {
+    const response = await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .send({ dryRun: true, stream: 'yes' })
+      .expect(400);
+    expect(response.body.error.message).toContain('stream');
+    expect(simulationService.preview).not.toHaveBeenCalled();
+  });
+
   it('answers a step that could not be versioned with what was kept and undone, not a bare 500', async () => {
     simulationService.simulate.mockRejectedValue(
       new SimulationRecordError(

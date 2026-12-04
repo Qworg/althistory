@@ -27,7 +27,7 @@ import { errorHandler, injectContainer } from '@/api/middleware';
 import { generateRoutes } from '@/api/routes/generate';
 import { attributeChanges } from '@/api/changeAttribution';
 import type { ChangeRecord } from '@/services/ChangeFeedService';
-import { SimulationRecordError } from '@/utils/errors';
+import { GraphRepairFailedError, SimulationRecordError } from '@/utils/errors';
 import { asCLIError } from './index';
 
 const RESULT: GenerationResultDto = {
@@ -397,6 +397,31 @@ describe('a simulation step that could not be versioned, in either engine', () =
       expect(failure).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned } });
       expect(asCLIError(failure).code).toBe(asCLIError(recordError()).code);
       expect(asCLIError(failure).details).toEqual(asCLIError(recordError()).details);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("an error of the app's own with a code, in either engine", () => {
+  it('exits with the same code and details in direct and remote mode', async () => {
+    const repairFailed = (): GraphRepairFailedError => new GraphRepairFailedError('g1');
+    const direct = asCLIError(repairFailed());
+    expect(direct).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'GRAPH_REPAIR_FAILED', details: { code: 'GRAPH_REPAIR_FAILED', graphId: 'g1' } });
+
+    const app = express();
+    app.use(express.json());
+    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(repairFailed()));
+    app.use(errorHandler);
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    try {
+      const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
+      const remote = asCLIError(await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught));
+      expect(remote.exitCode).toBe(direct.exitCode);
+      expect(remote.code).toBe(direct.code);
+      expect(remote.details).toEqual(direct.details);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

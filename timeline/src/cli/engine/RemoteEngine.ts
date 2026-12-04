@@ -233,10 +233,10 @@ export class RemoteEngine implements IEngine {
       if (status === 400 || status === 422) {
         throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, body);
       }
-      // The daemon's details and code, when it sends them (a simulation step
-      // that could not be versioned says what was kept), as direct mode gives them.
-      // The envelope's code where it has one, else the code in its details
-      // (as the daemon sends it today).
+      // The daemon's code and details, when it sends them (a simulation step
+      // that could not be versioned says what was kept), as direct mode gives
+      // them: the envelope's code where it has one, else the code in its
+      // details (as the daemon sends it today).
       const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
       const detailCode = isRecord(failure?.details) ? failure.details.code : undefined;
       const code = typeof failure?.code === 'string' ? failure.code : typeof detailCode === 'string' ? detailCode : 'CLI_ERROR';

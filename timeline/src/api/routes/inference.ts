@@ -576,10 +576,13 @@ inferenceRoutes.post('/simulate', ...entityPermission('write:events', 'write:rel
     const graphId = requireGraphId(req);
     const body = isUnknownRecord(req.body) ? req.body : {};
     const request = parseSimulationRequest(graphId, body);
+    // Both read before either is acted on, so neither is refused only some of
+    // the time. A dryRun that is not a boolean (the string "true") is refused:
+    // read as false, it would write the run it was meant only to preview.
+    const dryRun = readRequestBoolean(body, 'dryRun') === true;
+    const stream = wantsEventStream(req, body);
 
-    // A dryRun that is not a boolean (the string "true") is refused: read as
-    // false, it would write the run it was meant only to preview.
-    if (readRequestBoolean(body, 'dryRun') === true) {
+    if (dryRun) {
       const preview = await req.container.simulationService.preview(request);
       res.json({
         success: true,
@@ -589,7 +592,7 @@ inferenceRoutes.post('/simulate', ...entityPermission('write:events', 'write:rel
       return;
     }
 
-    if (wantsEventStream(req, body)) {
+    if (stream) {
       await streamSimulation(req, res, request);
       return;
     }

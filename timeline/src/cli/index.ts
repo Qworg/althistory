@@ -5,7 +5,7 @@ import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from './utils/exitCodes';
-import { CausalParadoxError, ErrorHandler, NotFoundError, SimulationRecordError, TemporalConstraintError, ValidationError } from '@/utils/errors';
+import { AppError, CausalParadoxError, ErrorHandler, NotFoundError, TemporalConstraintError, ValidationError } from '@/utils/errors';
 import { MAX_SIMULATION_STEPS, isSimulationDomain } from '@/services/SimulationService';
 import { logger } from './utils/logger';
 import { McpServer } from './mcp/McpServer';
@@ -1334,8 +1334,10 @@ export function asCLIError(err: unknown): CLIError {
     return new ValidationErrorCLI(message);
   }
   if (err instanceof NotFoundError) return new NotFoundErrorCLI(message);
-  // Exit 1, as the daemon's 500 is in remote mode, with what was kept and undone.
-  if (err instanceof SimulationRecordError) {
+  // An error of the app's own with a code (a simulation step that could not
+  // be versioned, a graph whose live store could not be repaired) exits 1 with
+  // that code and the details the daemon would send, as it does in remote mode.
+  if (err instanceof AppError && 'code' in err && typeof err.code === 'string') {
     return new CLIError(message, ExitCode.GENERAL_ERROR, err.code, ErrorHandler.formatErrorResponse(err).details);
   }
   return new CLIError(message, ExitCode.GENERAL_ERROR);

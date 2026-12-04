@@ -16,6 +16,23 @@ import type { GraphScopedRepositories } from '@/container';
 import type { CausalRelationship } from '@/models/relationships';
 import { flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 
+// The service's logger, watched: an error is logged as the error, not as context.
+const logged = vi.hoisted(() => ({ error: undefined as unknown as ReturnType<typeof vi.fn> }));
+vi.mock('@/utils/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/logger')>();
+  return {
+    ...actual,
+    createLogger: (component: string, context?: Record<string, unknown>) => {
+      const created = actual.createLogger(component, context);
+      if (component === 'SimulationService') {
+        logged.error = vi.fn();
+        created.error = logged.error;
+      }
+      return created;
+    },
+  };
+});
+
 // Watched, not replaced: a step is reported only once the live store is on disk.
 vi.mock('@/utils/LocalGraphStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/LocalGraphStore')>();
@@ -309,6 +326,31 @@ describe('SimulationService write recording', () => {
       .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SimulationRecordError);
     expect(error).toMatchObject({ kept: { events: ['sim-1'] }, undone: { relationships: ['rel-event-anchor-sim-1'] } });
+  });
+
+  it('logs the write failure and the report failure as errors, with their ids as context', async () => {
+    logged.error.mockClear();
+    const service = withRecorder({
+      recordEvent: async () => undefined,
+      recordRelationship: async () => {
+        throw new Error('commit refused');
+      },
+    });
+    await service
+      .simulate({ graphId: 'g1', steps: 2 }, () => {
+        throw new Error('client went away');
+      })
+      .catch(() => undefined);
+    expect(logged.error).toHaveBeenCalledWith(
+      'A simulation write could not be recorded as a version',
+      expect.objectContaining({ message: 'commit refused' }),
+      expect.objectContaining({ graphId: 'g1', step: 1, type: 'relationship', milestoneId: 'sim-1' })
+    );
+    expect(logged.error).toHaveBeenCalledWith(
+      'The milestone a failed link left could not be reported',
+      expect.objectContaining({ message: 'client went away' }),
+      { graphId: 'g1', step: 1, milestoneId: 'sim-1' }
+    );
   });
 
   it('says so, and announces it, when the undo fails too', async () => {

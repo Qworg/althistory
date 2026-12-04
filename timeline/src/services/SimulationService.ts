@@ -388,7 +388,7 @@ export class SimulationService {
               await flushDeferredLiveStoreSaves();
               await onStep({ index, event: persisted, pressure });
             } catch (reportError) {
-              simulationLogger.error('The milestone a failed link left could not be reported', { graphId, step: index + 1, milestoneId: persisted.id, reportError });
+              simulationLogger.error('The milestone a failed link left could not be reported', reportError, { graphId, step: index + 1, milestoneId: persisted.id });
             }
           }
           throw error;
@@ -452,7 +452,6 @@ export class SimulationService {
     try {
       await report();
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
       const undone: SimulationEntityIds = { events: [], relationships: [] };
       const notVersioned: SimulationEntityIds = { events: [], relationships: [] };
       const ids = type === 'event' ? 'events' : 'relationships';
@@ -465,7 +464,7 @@ export class SimulationService {
       }
       // The store's own words (paths, a database's messages) go to the log,
       // not to the caller: the message names the step, `details` the ids.
-      simulationLogger.error('A simulation write could not be recorded as a version', { graphId, step: index + 1, type, id, milestoneId, reason });
+      simulationLogger.error('A simulation write could not be recorded as a version', error, { graphId, step: index + 1, type, id, milestoneId });
       const what = type === 'event' ? 'its milestone' : 'the link to its milestone';
       const fate = undone[ids].length > 0 ? 'it was undone' : 'it could not be undone, so the live graph holds it unversioned';
       throw new SimulationRecordError(
