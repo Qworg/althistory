@@ -9,6 +9,11 @@ import { getCacheManager, CacheKeyGenerator } from '@/utils/cache';
 import { CacheInvalidationService } from './CacheInvalidationService';
 import { loadConfig } from '@/utils/config';
 import { isTemporalInversion, isSimultaneous } from '@/utils/causalOrder';
+import { readInstantValue } from '@/utils/temporal';
+import { createLogger } from '@/utils/logger';
+import { canonicalCycles, findCausalCycles, walkCausalChains } from './causalWalks';
+
+const logger = createLogger('CausalService');
 import {
   addGraphCondition,
   causalRelationshipPattern,
@@ -234,7 +239,10 @@ export class CausalService {
    * store, so the query would read another graph's relationships.
    */
   private getSession(): CausalSession {
-    if (this.graphStore) {
+    // Only in local execution: in cloud mode the routes hand in the
+    // graph-context store as an empty placeholder, and running the chain and
+    // cycle queries on it answered every cloud request with nothing (#79).
+    if (this.graphStore && this.isLocalExecution()) {
       return new LocalSession(this.graphStore);
     }
     return getDatabaseManager().getNeo4jSession();
@@ -795,6 +803,29 @@ export class CausalService {
       return cachedResult;
     }
 
+    // The local store cannot run variable-length Cypher, so local mode walks
+    // the graph's links itself, with the query's semantics (#79).
+    if (this.isLocalExecution()) {
+      const links = await this.getAllRelationships();
+      const paths: CausalPath[] = walkCausalChains(startEvent.id, maxDepth, links).map((path) => {
+        const weights = path.links.map((link) => link.weight);
+        return {
+          events: path.events,
+          total_strength: this.calculatePathStrength(weights),
+          relationship_weights: weights,
+          relationships: path.links.map((link) => ({
+            weight: link.weight,
+            evidence: link.evidence,
+            confidence: link.confidence,
+            relationship_type: link.relationship_type
+          })),
+          depth: path.links.length
+        };
+      });
+      await this.cacheManager.set(cacheKey, paths);
+      return paths;
+    }
+
     const session = this.getSession();
     const graphId = this.cloudGraphId();
 
@@ -898,6 +929,33 @@ export class CausalService {
       return cachedResult;
     }
 
+    // Local mode walks the links itself (#79): see `causalWalks`.
+    if (this.isLocalExecution()) {
+      const links = await this.getAllRelationships();
+      const graphStore = this.getLocalGraphStore();
+      const times = new Map<string, Date | null>();
+      for (const node of await graphStore.getNodesByLabel('Event')) {
+        const value = node.properties.timestamp;
+        let time: Date | null = null;
+        try {
+          time = value === undefined || value === null ? null : readInstantValue(value, 'timestamp');
+        } catch {
+          // A time that cannot be read orders nothing, as in the cloud query.
+        }
+        times.set(node.id, time);
+      }
+      const timeOf = (eventId: string): Date | null => times.get(eventId) ?? null;
+      const { cycles, complete } = findCausalCycles(links, timeOf);
+      if (!complete) {
+        logger.warn('Causal cycle walk stopped at its bound; the list is partial', {
+          graphId: this.graphId,
+          found: cycles.length
+        });
+      }
+      await this.cacheManager.set(cacheKey, cycles, 60000);
+      return cycles;
+    }
+
     const session = this.getSession();
     const graphId = this.cloudGraphId();
 
@@ -944,7 +1002,9 @@ export class CausalService {
 
       const result = await session.run(query, parameters);
 
-      const cycles: CausalCycle[] = result.records.map(record => {
+      // The query matches each cycle once per event on it; keep it once, as
+      // the local walk lists it, so both modes give the same answer (#79).
+      const cycles: CausalCycle[] = canonicalCycles(result.records.map(record => {
         const eventIds = record.get('eventIds') as string[];
         const relationshipData = record.get('relationships') as StoredRelationshipProperties[];
         const paradoxSeverity = record.get('paradoxSeverity') as number;
@@ -961,7 +1021,7 @@ export class CausalService {
           relationships: relationships,
           paradox_severity: paradoxSeverity
         };
-      });
+      }));
 
       // Cache the result with shorter expiration since cycles are critical
       await this.cacheManager.set(cacheKey, cycles, 60000); // 1 minute cache

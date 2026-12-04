@@ -286,6 +286,10 @@ describe('graph-scoped causal queries (#59)', () => {
       for (const query of causal) {
         expect(query).toContain('graphId');
       }
+      // The chain and cycle queries go to Neo4j, not to the placeholder store,
+      // where they used to find nothing on every cloud request (#79).
+      expect(causal.some((query) => query.includes('[:CAUSES*2..'))).toBe(true);
+      expect(causal.some((query) => query.includes('[:CAUSES*1..2'))).toBe(true);
     } finally {
       await store.shutdown();
     }

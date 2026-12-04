@@ -160,6 +160,15 @@ export class CypherQueryParser {
   static execute(query: string, parameters: GraphParameters, graphData: GraphData): LocalQueryResult {
     const trimmedQuery = query.trim();
 
+    // A variable-length relationship (`-[:CAUSES*1..3]->`) is a pattern this
+    // interpreter has never understood. It used to fall through to the
+    // single-node matcher and answer with no rows, so a causal chain or cycle
+    // query reported success with nothing in it (#79). Refuse it instead: the
+    // next caller that needs one fails loudly and walks the store itself.
+    if (/\[[^\]]*\*[^\]]*\]/.test(trimmedQuery.replace(/\/\/[^\n]*/g, ''))) {
+      throw new Error(`Unsupported query pattern (variable-length relationship): ${query}`);
+    }
+
     // Handle CREATE queries
     if (trimmedQuery.startsWith('CREATE')) {
       return this.executeCreate(trimmedQuery, parameters, graphData);
