@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback, useMemo, useId } from 'react'
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
 import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks } from '@/utils/timeScale'
 import { Event, Arc, TimeRange } from '@/types'
@@ -482,6 +482,49 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     }
   }, [originalTimeExtent, innerWidth])
 
+  // Keyboard focus survives a zoom. A mark zoomed out of the plot is not
+  // drawn, and a focused element that leaves the page drops focus to <body>
+  // (the next Tab starts again at the top of the page). So the focused mark
+  // is remembered, and when it goes, focus moves to the drawn mark nearest it
+  // in time, or to the plot when none is drawn.
+  const focusedMarkRef = useRef<string | null>(null)
+  const handleMarkFocus = useCallback((eventId: string) => {
+    focusedMarkRef.current = eventId
+  }, [])
+  const handleMarkBlur = useCallback((eventId: string, mark: Element) => {
+    // Left for somewhere else: forgotten. Removed from the page: kept, so the
+    // layout effect below can put focus back. (Some browsers fire blur on
+    // removal and some do not; by the next task the mark is gone or not.)
+    setTimeout(() => {
+      if (mark.isConnected && focusedMarkRef.current === eventId) focusedMarkRef.current = null
+    }, 0)
+  }, [])
+  useLayoutEffect(() => {
+    const lostId = focusedMarkRef.current
+    const svg = svgRef.current
+    if (lostId === null || !svg) return
+    const marks = Array.from(svg.querySelectorAll<SVGGElement>('.actor-event[data-event-id]'))
+    if (marks.some((mark) => mark.dataset.eventId === lostId)) return
+    focusedMarkRef.current = null
+    // Focus went with the mark only if nothing else has it now.
+    const active = document.activeElement
+    if (active && active !== document.body && active.isConnected) return
+    const lost = events.find((event) => event.id === lostId)
+    const lostAt = lost ? toInstant(lost.timestamp) : null
+    let nearest: SVGGElement | null = null
+    let nearestGap = Infinity
+    for (const mark of marks) {
+      const event = events.find((e) => e.id === mark.dataset.eventId)
+      if (!event || !lostAt) continue
+      const gap = Math.abs(msApart(lostAt, toInstant(event.timestamp)))
+      if (gap < nearestGap) {
+        nearest = mark
+        nearestGap = gap
+      }
+    }
+    ;(nearest ?? svg).focus({ preventScroll: true })
+  })
+
   const handleFitToView = useCallback(() => {
     if (!svgRef.current || !zoomRef.current) return
     d3.select(svgRef.current)
@@ -536,9 +579,12 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
           ref={svgRef}
           width={width}
           height={height}
-          className="rounded-lg border border-line bg-card"
+          className="rounded-lg border border-line bg-card focus:outline-none"
           role="group"
           aria-label={`Timeline for ${actor}: ${events.length} events`}
+          // Not a tab stop: focus is put here when the focused mark is zoomed
+          // out of the plot and no other is drawn.
+          tabIndex={-1}
         >
           <g className="actor-timeline-plot" transform={`translate(${margin.left},${margin.top})`}>
             <defs>
@@ -759,8 +805,14 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
                           }}
                           onMouseEnter={() => showTooltip(placed)}
                           onMouseLeave={hideTooltip}
-                          onFocus={() => showTooltip(placed)}
-                          onBlur={hideTooltip}
+                          onFocus={() => {
+                            handleMarkFocus(event.id)
+                            showTooltip(placed)
+                          }}
+                          onBlur={(e) => {
+                            handleMarkBlur(event.id, e.currentTarget)
+                            hideTooltip()
+                          }}
                         >
                           {/* Keyboard focus ring: shown only for :focus-visible */}
                           <circle
