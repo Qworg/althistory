@@ -1,0 +1,44 @@
+import * as d3 from 'd3'
+
+/**
+ * d3-zoom on a chart whose plot sits inside the SVG, a margin from its left
+ * edge: the transform d3 keeps, and setting it to match a view the chart
+ * already shows. Shared by the timeline and the actor timeline (#128).
+ */
+
+/**
+ * d3-zoom measures the pointer in the SVG's pixels, so its transform is in
+ * them too, while the plot (and anything a chart reckons in the plot's
+ * pixels: a kept view, a pan to the selection) starts `marginLeft` further
+ * right. A view of the plot zoomed `k` and moved `x` plot pixels is, to d3,
+ * moved `x + marginLeft * (1 - k)`. Handed to d3 in its own pixels, the time
+ * under the pointer is the time d3 keeps there, so a wheel or a pinch zooms
+ * about it rather than drifting by the margin (#128).
+ */
+export function zoomTransformAt(x: number, k: number, marginLeft: number): d3.ZoomTransform {
+  return d3.zoomIdentity.translate(x + marginLeft * (1 - k), 0).scale(k)
+}
+
+/** The plot's x of d3's transform: the inverse of zoomTransformAt. */
+export function plotXOf(transform: { x: number; k: number }, marginLeft: number): number {
+  return transform.x - marginLeft * (1 - transform.k)
+}
+
+/**
+ * Sets d3's transform on the SVG to match a view the chart already shows,
+ * without the zoom handler acting on it. A fresh behaviour has no listeners
+ * (and its fixed extent spares d3 measuring the SVG), but while a gesture is
+ * under way (a wheel's last 150 ms, a drag, a pinch) d3 hands any transform
+ * set on the node to that gesture's listeners, the chart's handler among
+ * them, which would read it with the scale of the width or margin before; so
+ * `quiet` is up while it is set, and the handler stands aside.
+ */
+export function setZoomQuietly(svgEl: SVGSVGElement, transform: d3.ZoomTransform, quiet: { current: boolean }): void {
+  const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
+  quiet.current = true
+  try {
+    d3.select(svgEl).call(silent.transform, transform)
+  } finally {
+    quiet.current = false
+  }
+}

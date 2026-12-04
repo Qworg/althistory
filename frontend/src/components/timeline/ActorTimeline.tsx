@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
-import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks } from '@/utils/timeScale'
+import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks, type InstantScale } from '@/utils/timeScale'
+import { setZoomQuietly } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { axisTicks, fitAxis, formatTimeAxisTickSet, getTimeAxisInterval } from '@/utils/d3Calculations'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
@@ -109,6 +110,10 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   const containerRef = useRef<HTMLDivElement>(null)
   const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null)
   const zoomTransformRef = useRef<d3.ZoomTransform>(d3.zoomIdentity)
+  /** d3's transform is being reset to match the view (see setZoomQuietly): the zoom handler ignores it. */
+  const quietZoomRef = useRef(false)
+  /** The extent laid over the plot's pixels in the SVG, that d3's transform rescales (see the zoom effect). */
+  const zoomBaseScaleRef = useRef<InstantScale | null>(null)
 
   // Calculate original time extent from events (memoized, doesn't change with zoom)
   const originalTimeExtent = useMemo(() => {
@@ -164,11 +169,9 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     }))
     zoomTransformRef.current = d3.zoomIdentity
 
-    // Reset the stored zoom transform on the SVG silently (a fresh behaviour
-    // has no listeners), so the next gesture starts from identity.
-    if (svgRef.current) {
-      d3.select(svgRef.current).call(d3.zoom<SVGSVGElement, unknown>().transform, d3.zoomIdentity)
-    }
+    // Reset the stored zoom transform on the SVG quietly, so the next
+    // gesture starts from identity.
+    if (svgRef.current) setZoomQuietly(svgRef.current, d3.zoomIdentity, quietZoomRef)
   }, [originalTimeExtent])
 
   // Time scale over the visible (zoomed) range
@@ -443,18 +446,30 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     const svg = d3.select(svgRef.current)
 
     // A base scale from the ORIGINAL extent (not the current visible range),
-    // which prevents compounding zoom.
+    // which prevents compounding zoom. d3 measures the pointer in the SVG's
+    // pixels, so the scale lays the extent where the plot is in the SVG, and
+    // the extents d3 keeps the view inside are the plot's: the wheel and a
+    // pinch zoom about the time under the pointer, and a pan stops at the
+    // extent's ends (#128). In a ref, as the rest of a gesture already under
+    // way goes to the listener it began with.
+    const plotLeft = margin.left
+    const plotRight = margin.left + innerWidth
     const baseTimeScale = instantScale()
       .domain([originalTimeExtent.start, originalTimeExtent.end])
-      .range([0, innerWidth])
+      .range([plotLeft, plotRight])
+    zoomBaseScaleRef.current = baseTimeScale
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.1, 10])
+      .extent([[plotLeft, 0], [plotRight, height]])
+      .translateExtent([[plotLeft, 0], [plotRight, height]])
       .on('zoom', (event) => {
+        // A transform reset to match the view already shown (see setZoomQuietly).
+        if (quietZoomRef.current) return
         const { transform } = event
         zoomTransformRef.current = transform
 
-        const newDomain = rescaleInstantX(transform, baseTimeScale).domain()
+        const newDomain = rescaleInstantX(transform, zoomBaseScaleRef.current ?? baseTimeScale).domain()
 
         setState(prev => ({
           ...prev,
@@ -480,7 +495,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalTimeExtent, innerWidth])
+  }, [originalTimeExtent, innerWidth, margin.left, height])
 
   // Keyboard focus survives a zoom. A mark zoomed out of the plot is not
   // drawn, and a focused element that leaves the page drops focus to <body>
