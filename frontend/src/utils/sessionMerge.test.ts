@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeSessionRecords, sameJson } from './sessionMerge'
+import { mergeSessionRecords, sameJson, withPathsFrom } from './sessionMerge'
 
 const layout = (x: number, usedAt = 1) => ({ positions: { e1: { x, y: 0 } }, userArranged: true, usedAt })
 
@@ -59,5 +59,35 @@ describe('mergeSessionRecords (#126)', () => {
     expect(sameJson({ a: 1 }, { a: 1, b: undefined })).toBe(true)
     expect(sameJson({ a: 1 }, { a: 2 })).toBe(false)
     expect(sameJson([1, 2], [2, 1])).toBe(false)
+  })
+
+  it('tells two Dates apart by their time, as they are stored', () => {
+    const range = (end: string) => ({ dateRange: { start: new Date('1900-01-01T00:00:00Z'), end: new Date(end) } })
+    expect(sameJson(range('1950-01-01T00:00:00Z'), range('1960-01-01T00:00:00Z'))).toBe(false)
+    expect(sameJson(range('1950-01-01T00:00:00Z'), range('1950-01-01T00:00:00Z'))).toBe(true)
+    expect(sameJson([new Date(0)], [new Date(1)])).toBe(false)
+    // A reloaded record holds the Date as its text.
+    expect(sameJson({ at: new Date(0) }, { at: '1970-01-01T00:00:00.000Z' })).toBe(true)
+  })
+
+  it('keeps this tab’s second date range when only it changed the filters', () => {
+    const first = { start: new Date('1900-01-01T00:00:00Z'), end: new Date('1950-01-01T00:00:00Z') }
+    const second = { start: new Date('1900-01-01T00:00:00Z'), end: new Date('1960-01-01T00:00:00Z') }
+    const base = session({ lastActiveFilters: { dateRange: first } })
+    const ours = session({ lastActiveFilters: { dateRange: second } })
+    expect(mergeSessionRecords(base, ours, base).lastActiveFilters).toEqual({ dateRange: second })
+  })
+})
+
+describe('withPathsFrom', () => {
+  it('takes only the named paths from the source, leaving the rest of the target', () => {
+    const target = session({ lastViewMode: 'timeline' }, { a: layout(1) })
+    const source = session({ lastViewMode: 'causal' }, { b: layout(2) })
+    source.viewportState.timeline.fitToViewTrigger = 5
+    const taken = withPathsFrom(target, source, ['viewportState.causalGraph'])
+    expect(taken.lastViewMode).toBe('timeline')
+    expect(taken.viewportState.timeline.fitToViewTrigger).toBe(0)
+    expect(taken.viewportState.causalGraph.causalLayouts).toEqual({ b: layout(2) })
+    expect(target.viewportState.causalGraph.causalLayouts).toEqual({ a: layout(1) })
   })
 })

@@ -20,7 +20,8 @@ export class PersistenceManager {
     return this.config.key
   }
 
-  save<T>(state: T): void {
+  /** Write the state; false when it could not be written (storage full or refused). */
+  save<T>(state: T): boolean {
     try {
       const serializedState = JSON.stringify({
         state,
@@ -28,8 +29,10 @@ export class PersistenceManager {
         timestamp: Date.now()
       })
       localStorage.setItem(this.config.key, serializedState)
+      return true
     } catch (error) {
       console.warn('Failed to save state to localStorage:', error)
+      return false
     }
   }
 

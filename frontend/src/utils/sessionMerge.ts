@@ -7,13 +7,18 @@
  * its stale copy of everything another tab had changed: a tab on graph B
  * would drop the positions just dragged on graph A in another tab.
  *
- * So a write, and a change seen from another tab, is a three-way merge: from
- * the record as this tab last read or wrote it (`base`), this tab's record
- * (`ours`) and the stored one (`theirs`). What this tab did not change is
- * taken from storage; what it changed is its own. The merge goes down into
- * the viewport and into the causal layouts graph by graph, so two tabs that
- * arrange two graphs keep both; any other value (the filters, a selection,
- * one graph's layout) is taken whole, never stitched from two tabs.
+ * So a write is a three-way merge: from the record as this tab last read or
+ * wrote it (`base`), this tab's record (`ours`) and the stored one
+ * (`theirs`). What this tab did not change is taken from storage; what it
+ * changed is its own. The merge goes down into the viewport and into the
+ * causal layouts graph by graph, so two tabs that arrange two graphs keep
+ * both; any other value (the filters, a selection, one graph's layout) is
+ * taken whole, never stitched from two tabs.
+ *
+ * What a tab takes into memory from another is narrower (`SHARED_SESSION_PATHS`):
+ * the causal graph's arrangements. Its filters, view, selection and viewport
+ * are its own, and a transient trigger such as "fit to view" must not fire in
+ * every tab.
  */
 
 type Json = unknown
@@ -28,24 +33,34 @@ const MERGED_BY_FIELD = new Set([
   'viewportState.actorPerspective',
 ])
 
+/**
+ * What a tab takes into memory from another tab's save: the causal graph's
+ * default layout and each graph's arrangement. The rest of the session is
+ * the tab's own view of things.
+ */
+export const SHARED_SESSION_PATHS: readonly string[] = ['viewportState.causalGraph']
+
+/** A record as JSON writes one: an object made by `{}` or `Object.create(null)`, not a Date, Map or array. */
 function isPlainObject(value: Json): value is Record<string, Json> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
 }
 
-/** Equal as JSON (the session is only ever JSON), whatever the key order. */
+/** The JSON the value is stored as, its keys in order: a Date as its ISO text. */
+function canonicalJson(value: Json): string | undefined {
+  return JSON.stringify(value, (_key, item: Json) =>
+    isPlainObject(item) ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item
+  )
+}
+
+/**
+ * Equal as stored: the session is written as JSON, so two values are the same
+ * when they write the same JSON, whatever the key order. A Date compares by
+ * its time (and equals its own ISO text, as a reloaded record holds it).
+ */
 export function sameJson(a: Json, b: Json): boolean {
-  if (a === b) return true
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
-  }
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const keys = new Set([...Object.keys(a), ...Object.keys(b)].filter((key) => a[key] !== undefined || b[key] !== undefined))
-    for (const key of keys) {
-      if (!sameJson(a[key], b[key])) return false
-    }
-    return true
-  }
-  return false
+  return a === b || canonicalJson(a) === canonicalJson(b)
 }
 
 function merge(base: Json, ours: Json, theirs: Json, path: string): Json {
@@ -71,4 +86,24 @@ function merge(base: Json, ours: Json, theirs: Json, path: string): Json {
  */
 export function mergeSessionRecords<T extends object>(base: T, ours: T, theirs: T): T {
   return merge(base, ours, theirs, '') as T
+}
+
+function valueAt(record: Json, path: string): Json {
+  return path.split('.').reduce<Json>((value, key) => (isPlainObject(value) ? value[key] : undefined), record)
+}
+
+function withValueAt(record: Json, keys: string[], value: Json): Json {
+  const [key, ...rest] = keys
+  if (key === undefined) return value
+  const current = isPlainObject(record) ? record : {}
+  const next = withValueAt(current[key], rest, value)
+  const copy = { ...current }
+  if (next === undefined) delete copy[key]
+  else copy[key] = next
+  return copy
+}
+
+/** `target`, with the values at `paths` taken from `source`. */
+export function withPathsFrom<T extends object>(target: T, source: T, paths: readonly string[]): T {
+  return paths.reduce<Json>((record, path) => withValueAt(record, path.split('.'), valueAt(source, path)), target) as T
 }

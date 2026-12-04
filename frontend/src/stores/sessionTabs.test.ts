@@ -81,6 +81,56 @@ describe('two tabs, one saved session (#126)', () => {
     expect(session.recentSearches).toEqual(['Rubicon'])
   })
 
+  it('does not take another tab’s view, filters or "fit to view" from the storage event', async () => {
+    const tabA = await openTab()
+    const tabB = await openTab()
+    const { useStoreInitialization } = await import('@/hooks/useStoreInitialization')
+    renderHook(() => useStoreInitialization())
+    const timelineB = tabB.getState().sessionData.viewportState.timeline
+
+    // Tab A refits its timeline (F) and switches to the causal view.
+    act(() => {
+      const { sessionData, updateSessionData } = tabA.getState()
+      updateSessionData({
+        viewportState: {
+          ...sessionData.viewportState,
+          timeline: { ...sessionData.viewportState.timeline, fitToViewTrigger: 7 },
+        },
+      })
+      tabA.getState().setViewMode('causal')
+    })
+    arrange(tabA, 'graph-a', arranged(100, 1))
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'timeline-interface-session' }))
+    })
+
+    const session = tabB.getState().sessionData
+    expect(session.viewportState.timeline).toEqual(timelineB)
+    expect(session.lastViewMode).toBe('timeline')
+    expect(session.viewportState.causalGraph.causalLayouts?.['graph-a']).toEqual(arranged(100, 1))
+    // Tab B's next save keeps tab A's choices in storage all the same.
+    arrange(tabB, 'graph-b', arranged(200, 2))
+    expect(stored().lastViewMode).toBe('causal')
+    expect(stored().viewportState.timeline.fitToViewTrigger).toBe(7)
+    expect(tabB.getState().sessionData.viewportState.timeline.fitToViewTrigger).toBe(timelineB.fitToViewTrigger)
+  })
+
+  it('a change whose write failed (storage full) is written by the next save', async () => {
+    const tab = await openTab()
+    tab.getState().updateSessionData({ recentSearches: ['first'] })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    tab.getState().updateSessionData({ lastSelectedEvents: ['e1'] })
+    setItem.mockRestore()
+    warn.mockRestore()
+
+    tab.getState().updateSessionData({ lastViewMode: 'causal' })
+    expect(stored().lastSelectedEvents).toEqual(['e1'])
+    expect(stored().lastViewMode).toBe('causal')
+  })
+
   it('ignores a storage event for another key', async () => {
     await openTab()
     const tabB = await openTab()

@@ -13,7 +13,7 @@ import {
   UIState
 } from '@/types'
 import { userPreferencesPersistence, sessionDataPersistence } from '@/utils/persistence'
-import { mergeSessionRecords, sameJson } from '@/utils/sessionMerge'
+import { mergeSessionRecords, sameJson, SHARED_SESSION_PATHS, withPathsFrom } from '@/utils/sessionMerge'
 
 interface GlobalState {
   // Data state
@@ -443,18 +443,27 @@ export const useGlobalStore = create<GlobalState>()(
         const merged = theirs ? mergeSessionRecords(sessionBase, ours, theirs) : ours
         // Nothing to write when storage already holds it (as after taking in
         // another tab's save), so two tabs do not answer each other's writes.
-        if (!theirs || !sameJson(merged, theirs)) sessionDataPersistence.save(merged)
-        sessionBase = merged
-        if (!sameJson(merged, ours)) set({ sessionData: merged })
+        const written = (theirs !== null && sameJson(merged, theirs)) || sessionDataPersistence.save(merged)
+        // A write that failed (storage full) changes nothing here: the next
+        // save tries this tab's changes again.
+        if (!written) return
+        // This tab keeps its own filters, view and viewport, and takes the
+        // shared part (the causal arrangements) as merged; what it holds is
+        // then the base of its next merge.
+        const kept = withPathsFrom(ours, merged, SHARED_SESSION_PATHS)
+        sessionBase = kept
+        if (!sameJson(kept, ours)) set({ sessionData: kept })
       },
 
       syncSessionFromStorage: () => {
         const theirs = storedSession()
         if (!theirs) return
         const ours = get().sessionData
-        const merged = mergeSessionRecords(sessionBase, ours, theirs)
-        sessionBase = theirs
-        if (!sameJson(merged, ours)) set({ sessionData: merged })
+        // Only the shared part comes in (SHARED_SESSION_PATHS): another tab's
+        // filters, view or "fit to view" are not this tab's.
+        const kept = withPathsFrom(ours, mergeSessionRecords(sessionBase, ours, theirs), SHARED_SESSION_PATHS)
+        sessionBase = withPathsFrom(sessionBase, theirs, SHARED_SESSION_PATHS)
+        if (!sameJson(kept, ours)) set({ sessionData: kept })
       },
       
       loadSessionData: () => {
