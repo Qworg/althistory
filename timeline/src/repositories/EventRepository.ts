@@ -151,6 +151,16 @@ function readDate(value: unknown, field: string): Date {
   return readInstantValue(value, field);
 }
 
+/** The part of `CacheInvalidationService` an event write needs. */
+interface EventCacheInvalidation {
+  invalidateEventCacheById(eventId: string): Promise<void>;
+}
+
+function isEventCacheInvalidation(value: unknown): value is EventCacheInvalidation {
+  return typeof value === 'object' && value !== null
+    && 'invalidateEventCacheById' in value && typeof value.invalidateEventCacheById === 'function';
+}
+
 /**
  * Repository for Event operations using Neo4j or LocalGraphStore
  */
@@ -168,16 +178,30 @@ export class EventRepository {
    */
   protected readonly graphId?: string;
 
+  /**
+   * What clears the caches an event's update or deletion makes stale (#85):
+   * a cached causal chain or cycle set that ran through the event, which
+   * would otherwise be served for minutes after the event changed or went.
+   */
+  private readonly cacheInvalidation?: EventCacheInvalidation;
+
   constructor(
     databaseManager: DatabaseManager | LocalDatabaseManager,
-    // Kept for the DI container in src/container.ts, which still passes these.
-    // The repository never reads them, so they are typed as `unknown`.
+    // Kept for the DI container in src/container.ts, which still passes it.
+    // The repository never reads it, so it is typed as `unknown`.
     _validationService?: unknown,
-    _cacheService?: unknown,
+    // The container's CacheInvalidationService; anything else is ignored.
+    cacheService?: unknown,
     options: GraphScopedRepositoryOptions = {}
   ) {
     this.databaseManager = databaseManager;
     this.graphId = databaseManager instanceof LocalDatabaseManager ? undefined : options.graphId;
+    this.cacheInvalidation = isEventCacheInvalidation(cacheService) ? cacheService : undefined;
+  }
+
+  /** Clear the caches that held this event or a causal path through it. */
+  private async invalidateCaches(id: string): Promise<void> {
+    await this.cacheInvalidation?.invalidateEventCacheById(id);
   }
 
   /**
@@ -486,14 +510,16 @@ export class EventRepository {
       if (result.records.length === 0) {
         return null;
       }
-
-      return updatedEvent;
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to update event: ${error}`);
     } finally {
       await session.close();
     }
+
+    // A new date reorders the event's chains and can make or end a cycle.
+    await this.invalidateCaches(id);
+    return updatedEvent;
   }
 
   /**
@@ -514,15 +540,20 @@ export class EventRepository {
     `;
 
     const session = this.getSession();
+    let deleted: boolean;
     try {
       const result = await runTemporal(session, query, parameters);
-      return readCount(result, 'deletedCount') > 0;
+      deleted = readCount(result, 'deletedCount') > 0;
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to delete event: ${error}`);
     } finally {
       await session.close();
     }
+
+    // The event's links went with it, so a cached chain through it is wrong.
+    if (deleted) await this.invalidateCaches(id);
+    return deleted;
   }
 
   /**

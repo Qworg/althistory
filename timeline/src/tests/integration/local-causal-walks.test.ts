@@ -16,9 +16,9 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
-import { CypherQueryParser } from '@/utils/LocalGraphStore';
+import { LocalGraphStore } from '@/utils/LocalGraphStore';
 
-describe('local causal chains and cycles (#79)', () => {
+describe('local causal chains and cycles (#79, #85)', () => {
   let app: Express;
   let container: Container;
   let testDataDir: string;
@@ -132,15 +132,65 @@ describe('local causal chains and cycles (#79)', () => {
     expect(response.body.pagination.total).toBe(1);
   });
 
-  it('refuses a variable-length pattern rather than answering with nothing', () => {
-    const graphData = {
-      nodes: new Map(),
-      relationships: new Map(),
-      nodesByLabel: new Map(),
-      relationshipsByType: new Map(),
+  it('does not serve a cached chain through an event that was deleted (#85)', async () => {
+    const a = await event('A', '1800-01-01T00:00:00.000Z');
+    const b = await event('B', '1801-01-01T00:00:00.000Z');
+    const c = await event('C', '1802-01-01T00:00:00.000Z');
+    await link(a, b);
+    await link(b, c);
+
+    const chain = async () =>
+      (await request(app).get(`/api/causal/chain/${a}?maxDepth=3`).set('X-Graph-Id', graphId).expect(200)).body.data
+        .causalPaths.map((p: { events: string[] }) => p.events);
+
+    // Asked once, the answer is cached.
+    expect(await chain()).toEqual([[a, b], [a, b, c]]);
+
+    await request(app).delete(`/api/events/${b}`).set('X-Graph-Id', graphId).expect(200);
+
+    // B's links went with it, so there is no chain left from A.
+    expect(await chain()).toEqual([]);
+  });
+
+  it('does not serve cached cycles after an event on one changes its date (#85)', async () => {
+    const d1 = await event('D1', '1900-01-01T00:00:00.000Z');
+    const d2 = await event('D2', '1901-01-01T00:00:00.000Z');
+    await link(d1, d2);
+    const { causalService } = await container.graphScopedRepositories(graphId);
+    await causalService.restoreCausalLink({
+      id: 'link_d_back',
+      cause_event_id: d2,
+      effect_event_id: d1,
+      weight: 0.5,
+      confidence: 0.5,
+      evidence: 'restored',
+      relationship_type: 'direct',
+    });
+
+    const severityOf = async () => {
+      const cycles = (await request(app).get('/api/causal/cycles?limit=100').set('X-Graph-Id', graphId).expect(200)).body.data;
+      return cycles.find((cycle: { events: string[] }) => cycle.events.includes(d1))?.paradox_severity;
     };
-    expect(() =>
-      CypherQueryParser.execute('MATCH path = (s:Event {id: $id})-[:CAUSES*1..3]->(e:Event) RETURN path', { id: 'x' }, graphData)
-    ).toThrow(/variable-length/);
+    expect(await severityOf()).toBe(1);
+
+    // D2 moves to D1's moment: neither link goes backwards any more.
+    await request(app)
+      .put(`/api/events/${d2}`)
+      .set('X-Graph-Id', graphId)
+      .send({ timestamp: '1900-01-01T00:00:00.000Z' })
+      .expect(200);
+
+    expect(await severityOf()).toBe(0);
+  });
+
+  it('refuses a variable-length pattern rather than answering with nothing', async () => {
+    const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'parser-probe.json') });
+    try {
+      await expect(
+        store.executeQuery('MATCH path = (s:Event {id: $id})-[:CAUSES*1..3]->(e:Event) RETURN path', { id: 'x' })
+      ).rejects.toThrow(/variable-length/);
+    } finally {
+      await store.shutdown();
+    }
   });
 });

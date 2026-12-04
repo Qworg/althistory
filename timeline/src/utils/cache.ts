@@ -754,28 +754,38 @@ export class CacheKeyGenerator {
   /**
    * Generate cache key for events in time range
    */
-  static eventsInRange(timeRange: { start: Date; end: Date }, limit?: number, offset?: number): string {
+  static eventsInRange(timeRange: { start: Date; end: Date }, limit?: number, offset?: number, graphId?: string): string {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
-    return `events:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`;
+    return CacheKeyGenerator.inGraph(`events:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`, graphId);
   }
 
   /**
    * Generate cache key for overlapping arcs
    */
-  static overlappingArcs(timeRange: { start: Date; end: Date }, limit?: number, offset?: number): string {
+  static overlappingArcs(timeRange: { start: Date; end: Date }, limit?: number, offset?: number, graphId?: string): string {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
-    return `arcs:overlap:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`;
+    return CacheKeyGenerator.inGraph(`arcs:overlap:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`, graphId);
   }
 
   /**
    * Generate cache key for events by actor and time range
    */
-  static eventsByActorAndRange(actor: string, timeRange: { start: Date; end: Date }, limit?: number, offset?: number): string {
+  static eventsByActorAndRange(actor: string, timeRange: { start: Date; end: Date }, limit?: number, offset?: number, graphId?: string): string {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
-    return `events:actor:${actor}:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`;
+    return CacheKeyGenerator.inGraph(`events:actor:${actor}:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`, graphId);
+  }
+
+  /**
+   * A key confined to one graph (#85): two graphs asking the same question
+   * must not be served each other's answer. The graph id is appended, not
+   * prefixed, so the `events:*`/`arcs:*` invalidation patterns still match; a
+   * key with no graph is the process-wide, unscoped one.
+   */
+  static inGraph(key: string, graphId?: string): string {
+    return graphId === undefined ? key : `${key}:graph:${graphId}`;
   }
 
   /**

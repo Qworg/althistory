@@ -12,7 +12,15 @@ export class CacheInvalidationService {
    * Invalidate cache when an event is created, updated, or deleted
    */
   async invalidateEventCache(event: Event): Promise<void> {
-    const patterns = CacheKeyGenerator.getEventInvalidationPatterns(event.id);
+    await this.invalidateEventCacheById(event.id);
+  }
+
+  /**
+   * Invalidate what an event's change or deletion makes stale: event queries,
+   * and the causal chains and cycles that ran through it (#85).
+   */
+  async invalidateEventCacheById(eventId: string): Promise<void> {
+    const patterns = CacheKeyGenerator.getEventInvalidationPatterns(eventId);
     await this.cacheManager.invalidateByPatterns(patterns);
   }
 

@@ -714,4 +714,28 @@ describe('TemporalService', () => {
         .rejects.toThrow('Failed to find events in range');
     });
   });
+  describe('graph-scoped cache keys (#85)', () => {
+    it('does not serve one graph\'s cached range query to another', async () => {
+      const range: TimeRange = { start: new Date('2023-01-01T00:00:00Z'), end: new Date('2023-12-31T00:00:00Z') };
+      const eventIn = (description: string) => new Event({
+        description,
+        actor: 'Actor',
+        target: 'Target',
+        timestamp: new Date('2023-06-01T00:00:00Z')
+      });
+      const repositoryFor = (events: Event[]) => ({
+        findByTimeRange: vi.fn().mockResolvedValue(events),
+        findByActorAndTimeRange: vi.fn().mockResolvedValue(events),
+      }) as unknown as EventRepository;
+      const arcs = { findOverlappingArcs: vi.fn().mockResolvedValue([]) } as unknown as ArcRepository;
+
+      const graphA = new TemporalService(repositoryFor([eventIn('in graph A')]), arcs, { graphId: `cache-a-${Date.now()}` });
+      const graphB = new TemporalService(repositoryFor([eventIn('in graph B')]), arcs, { graphId: `cache-b-${Date.now()}` });
+
+      expect((await graphA.findEventsInRange(range)).map((e) => e.description)).toEqual(['in graph A']);
+      expect((await graphB.findEventsInRange(range)).map((e) => e.description)).toEqual(['in graph B']);
+      expect((await graphA.findEventsByActorAndRange('Actor', range)).map((e) => e.description)).toEqual(['in graph A']);
+      expect((await graphB.findEventsByActorAndRange('Actor', range)).map((e) => e.description)).toEqual(['in graph B']);
+    });
+  });
 });

@@ -391,7 +391,7 @@ export class Container implements ServiceContainer {
         eventRepository,
         arcRepository,
         causalService: new CausalService({ graphId }),
-        temporalService: new TemporalService(eventRepository, arcRepository),
+        temporalService: new TemporalService(eventRepository, arcRepository, { graphId }),
       };
       this._graphScopedRepositories.set(graphId, {
         repositories,
@@ -438,7 +438,7 @@ export class Container implements ServiceContainer {
       causalService: new CausalService({ graphStore: store, graphId }),
       // Constructed from the scoped repositories, so temporal queries (e.g.
       // findEventsInRange) read this graph rather than the global store.
-      temporalService: new TemporalService(eventRepository, arcRepository),
+      temporalService: new TemporalService(eventRepository, arcRepository, { graphId }),
     };
 
     this._graphScopedRepositories.set(graphId, {
