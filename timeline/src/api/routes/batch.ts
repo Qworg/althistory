@@ -415,6 +415,32 @@ interface BatchErrorResponse {
 /**
  * Create standardized batch error response
  */
+/**
+ * The dates a transaction ends with for the events it re-dates (the last one
+ * given wins), and the events it deletes (whose links go with them). A date
+ * that does not read is left to its step, which reports it.
+ */
+async function batchRedating(
+  operations: BatchOperation[],
+  calendarOf: ReturnType<typeof calendarLookup>
+): Promise<{ dates: Map<string, Date>; deleted: Set<string> }> {
+  const dates = new Map<string, Date>();
+  const deleted = new Set<string>();
+  for (const op of operations) {
+    const data = op.data as { id?: unknown; timestamp?: unknown } | undefined;
+    if (typeof data?.id !== 'string') continue;
+    if (op.type === 'delete_event') deleted.add(data.id);
+    if (op.type !== 'update_event' || data.timestamp === undefined) continue;
+    try {
+      const dated = await readStepDates({ timestamp: data.timestamp }, calendarOf, 'event', { metadata: {} });
+      if (typeof dated.timestamp === 'string') dates.set(data.id, toInstant(dated.timestamp));
+    } catch {
+      // The step reads it again and fails with the reason.
+    }
+  }
+  return { dates, deleted };
+}
+
 function createBatchError(
   code: string,
   message: string,
@@ -947,6 +973,12 @@ batchRoutes.post(
       throw error;
     }
 
+    // So are new dates (#59): a cause and its effect may both move, in either
+    // order, as long as the transaction ends with the cause no later than the
+    // effect. A refusal (CausalParadoxError) refuses it whole, before any step.
+    const redating = await batchRedating(operations, calendarOf);
+    await causalService.assertRedatingKeepsCausalOrder(redating.dates, redating.deleted);
+
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
       let opResult: { success: boolean; id?: string; error?: string } = { success: false };
@@ -977,11 +1009,8 @@ batchRoutes.post(
             const { id: eventId, ...eventUpdates } = op.data as { id: string } & Record<string, unknown>;
             // A new date keeps the event's other metadata, replacing only its date's precision (as PUT does).
             const current = eventUpdates.timestamp !== undefined ? await eventRepository.findById(eventId) : null;
+            // Its new date was judged with the transaction's others, before the first step.
             const dated = await readStepDates(eventUpdates, calendarOf, 'event', current ? { metadata: current.metadata } : { metadata: {} });
-            // A new date must not put a cause after its effect (#59), as PUT refuses.
-            if (current && typeof dated.timestamp === 'string') {
-              await causalService.assertRetimingKeepsCausalOrder(current, toInstant(dated.timestamp));
-            }
             const updatedEvent = await eventRepository.update(eventId, dated);
             if (updatedEvent) touched.events.add(eventId);
             opResult = { success: !!updatedEvent, id: eventId };

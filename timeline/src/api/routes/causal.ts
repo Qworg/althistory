@@ -226,14 +226,16 @@ causalRoutes.get('/chain/:eventId', ...entityPermission('read:relationships', 'r
 
     // Find causal chain within the request's graph.
     const causalService = await graphScopedCausalService(req);
-    const causalPaths = await causalService.findCausalChain(startEvent, parsedMaxDepth);
+    const { paths: causalPaths, complete } = await causalService.findCausalChainBounded(startEvent, parsedMaxDepth);
 
     res.json({
       success: true,
       data: {
         startEvent: startEvent.toJSON(),
         causalPaths,
-        maxDepth: parsedMaxDepth
+        maxDepth: parsedMaxDepth,
+        // False when the walk stopped at its bounds: the paths are the shortest part of the answer.
+        complete
       },
       requestId: req.requestId
     });
@@ -261,7 +263,7 @@ causalRoutes.get('/cycles', ...entityPermission('read:relationships'), async (re
     }
 
     const causalService = await graphScopedCausalService(req);
-    const cycles = await causalService.detectCausalCycles();
+    const { cycles, complete } = await causalService.detectCausalCyclesBounded();
 
     // Apply pagination
     const paginatedCycles = cycles.slice(parsedOffset, parsedOffset + parsedLimit);
@@ -269,6 +271,8 @@ causalRoutes.get('/cycles', ...entityPermission('read:relationships'), async (re
     res.json({
       success: true,
       data: paginatedCycles,
+      // False when the walk stopped at its bounds: `total` then counts the cycles found, not all there are.
+      complete,
       pagination: {
         limit: parsedLimit,
         offset: parsedOffset,

@@ -19,6 +19,8 @@ const { causalServiceMock } = vi.hoisted(() => ({
     createCausalLink: vi.fn(),
     deleteCausalLink: vi.fn(),
     getAllRelationships: vi.fn(),
+    // New dates are judged against the transaction's end state before any step (#59).
+    assertRedatingKeepsCausalOrder: vi.fn().mockResolvedValue(undefined),
   },
 }));
 

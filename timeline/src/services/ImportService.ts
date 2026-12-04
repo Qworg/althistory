@@ -43,7 +43,7 @@ import {
 } from './ExportService';
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
-import { isTemporalInversion } from '@/utils/causalOrder';
+import { type CausalPair, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import type { VersionRef } from '../models/Graph';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
@@ -1725,6 +1725,67 @@ export class ImportService {
   }
 
   /**
+   * The links a `merge` import would newly put out of causal order by giving
+   * the graph's events the document's dates (#59): every link of an event it
+   * overwrites, the graph's and the document's, judged at the dates the
+   * import ends with (the document's for an overwritten event, the stored
+   * ones otherwise). An event the resolution skips keeps its date, and one it
+   * renames is a new event, so neither re-dates anything.
+   */
+  private async redatingParadoxes(
+    importData: AlthistoryExport,
+    graphId: string,
+    conflicts: ImportConflict[],
+    resolutions: Map<string, ConflictResolution>
+  ): Promise<ImportError[]> {
+    const graphData = await this.loadExistingGraph(graphId);
+    // As `applyImportWithRollback` reads them: the last conflict named for an entity decides it.
+    const conflictOf = new Map(conflicts.map((conflict) => [`${conflict.entityType}-${conflict.entityId}`, conflict]));
+    const resolutionOf = (type: 'event', id: string): ConflictResolution | undefined => {
+      const conflict = conflictOf.get(`${type}-${id}`);
+      return conflict ? resolutions.get(conflict.id) : undefined;
+    };
+    const stored = new Map<string, Date>();
+    for (const event of graphData.events) {
+      const { timestamp } = event;
+      if (typeof timestamp === 'string' || typeof timestamp === 'number') stored.set(event.id, toInstant(timestamp));
+    }
+    const ending = new Map(stored);
+    const redated = new Map<string, number>();
+    (importData.data.events || []).forEach((event, index) => {
+      if (!stored.has(event.id)) return;
+      const resolution = resolutionOf('event', event.id);
+      if (resolution === 'skip' || resolution === 'rename') return;
+      ending.set(event.id, toInstant(event.timestamp));
+      redated.set(event.id, index);
+    });
+    if (redated.size === 0) return [];
+
+    const renamed = (id: string): boolean => stored.has(id) && resolutionOf('event', id) === 'rename';
+    const pairs = new Map<string, CausalPair>();
+    const consider = (causeId: unknown, effectId: unknown): void => {
+      if (typeof causeId !== 'string' || typeof effectId !== 'string') return;
+      if (!redated.has(causeId) && !redated.has(effectId)) return;
+      pairs.set(`${causeId}\u0000${effectId}`, { cause_event_id: causeId, effect_event_id: effectId });
+    };
+    for (const link of graphData.relationships) consider(link.cause_event_id, link.effect_event_id);
+    for (const link of importData.data.causalRelationships || []) {
+      // A link to a renamed event joins its new copy, not the graph's event.
+      if (renamed(link.cause_event_id) || renamed(link.effect_event_id)) continue;
+      consider(link.cause_event_id, link.effect_event_id);
+    }
+
+    return newlyInvertedLinks(pairs.values(), (id) => stored.get(id), (id) => ending.get(id)).map((link) => {
+      const moved = redated.get(link.cause_event_id) ?? redated.get(link.effect_event_id)!;
+      return {
+        path: `$.data.events[${moved}].timestamp`,
+        message: `Causal paradox: cause event (${link.cause_event_id}) occurs after effect event (${link.effect_event_id})`,
+        code: 'CAUSAL_PARADOX' as ImportErrorCode,
+      };
+    });
+  }
+
+  /**
    * Flatten an id-keyed entity map into a list. Entities without a string id are
    * dropped: every consumer below only ever matches and reports on `id`.
    */
@@ -2583,6 +2644,19 @@ export class ImportService {
           resolutions.set(c.id, options.conflictResolution);
         }
       });
+
+      // An event the import overwrites takes the document's date, and the
+      // graph's own links to it must stay in order at the dates the import
+      // ends with (#59). Refused whole, before anything is written. `replace`
+      // needs no such check: the graph becomes the document, whose links the
+      // format check already judged at the document's dates.
+      if (options.mode === 'merge' && targetGraphId) {
+        const paradoxes = await this.redatingParadoxes(importData, targetGraphId, conflicts, resolutions);
+        if (paradoxes.length > 0) {
+          await cleanupNewGraph();
+          return { ...emptyResult(), errors: paradoxes, warnings: validation.warnings };
+        }
+      }
 
       // FIX B#6: Check cancellation before heavy operation
       if (this.shouldCancel(jobId)) {

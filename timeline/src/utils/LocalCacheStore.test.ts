@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { LocalCacheStore } from './cache';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -138,6 +138,33 @@ describe('LocalCacheStore', () => {
   });
 
   describe('Memory Management', () => {
+    it('measures each entry once, when it is stored, and keeps the total as a running sum', async () => {
+      for (let i = 0; i < 50; i++) await cache.set(`k${i}`, { data: 'x'.repeat(100), i });
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        // Before, every write and every delete serialised every entry the cache held.
+        await cache.set('one-more', { data: 'y' });
+        await cache.delete('k0');
+        await cache.invalidateByPatterns(['k1*']);
+        expect(stringify).toHaveBeenCalledTimes(1);
+      } finally {
+        stringify.mockRestore();
+      }
+
+      const total = cache.getMetrics().memoryUsage;
+      await cache.set('one-more', { data: 'y' });
+      expect(cache.getMetrics().memoryUsage).toBe(total);
+      for (const key of ['one-more', ...Array.from({ length: 50 }, (_, i) => `k${i}`)]) await cache.delete(key);
+      expect(cache.getMetrics()).toMatchObject({ memoryUsage: 0, cacheSize: 0 });
+    });
+
+    it('does not keep a value bigger than a quarter of the cache', async () => {
+      await cache.set('small', 'kept');
+      await cache.set('huge', 'x'.repeat(17 * 1024 * 1024));
+      expect(await cache.get('huge')).toBeNull();
+      expect(await cache.get('small')).toBe('kept');
+    });
+
     it('should track memory usage', async () => {
       const initialMetrics = cache.getMetrics();
       expect(initialMetrics.memoryUsage).toBe(0);

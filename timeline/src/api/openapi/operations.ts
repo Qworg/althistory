@@ -422,14 +422,20 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'GET /api/causal/chain/:eventId': {
-    summary: 'The chain of effects that follow an event.',
+    summary:
+      'The chain of effects that follow an event: every path of 1 to `maxDepth` links, shortest first. ' +
+      'The walk is bounded (10,000 paths, 100,000 links in all); `data.complete` is false when it stopped ' +
+      'at a bound, and the paths are then the shortest part of the answer.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [{ name: 'maxDepth', type: 'integer', description: 'How far down the chain to follow.' }],
   },
   'GET /api/causal/cycles': {
-    summary: 'The causal cycles in the graph.',
+    summary:
+      'The causal cycles in the graph of at most 20 links, each once (from its smallest event id), the most ' +
+      'severe first. The search is bounded (10,000 cycles, 100,000 links in all, and a step budget); ' +
+      '`complete` is false when it stopped at a bound, and `pagination.total` then counts the cycles found.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,

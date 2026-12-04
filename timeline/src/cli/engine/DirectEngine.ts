@@ -669,7 +669,14 @@ export class DirectEngine implements IEngine {
   async deleteCausalLink(graphId: string, causeId: string, effectId: string): Promise<void> {
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
-    await scoped.causalService.deleteCausalLink(causeId, effectId);
+    const deletedId = await scoped.causalService.deleteCausalLink(causeId, effectId);
+    // Versioned as the API's delete is, or a rollback or an export would
+    // still hold the link.
+    try {
+      await container.graphWriteVersioningService.recordDeletion(graphId, 'relationship', deletedId);
+    } catch {
+      // Best-effort, as the other writes here
+    }
   }
 
   async findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }> {

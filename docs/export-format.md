@@ -137,12 +137,20 @@ same instant as its effect is allowed — the two can be part of the same
 occurrence, and day-level timestamps make such pairs common. This is the one
 rule the whole project uses (`timeline/src/utils/causalOrder.ts`), and the
 importer, the merge, the validator and the CLI all apply it. A new date for an
-event is held to it too: `PUT /api/events/:id`, the batch `update_event` and
-the CLI's `event update` refuse a date that would put one of the event's
-causes after it, or one of its effects before it, with the message link
-creation gives, so a graph's own export keeps importing. A link that was
+event is held to it too: `PUT /api/events/:id`, the CLI's `event update`, a
+batch transaction's `update_event` steps and an import into an existing graph
+that overwrites its events (`POST /api/import` with `mode: "merge"` and
+`conflictResolution: "overwrite"`, and the CLI's `import --strategy overwrite`,
+in either engine) refuse a date that would put one of the event's causes after
+it, or one of its effects before it, with the message link creation gives, so
+a graph's own export keeps importing. The graph's own links count as well as
+the document's. A batch and an import are judged once, at the dates they end
+with, before anything is written: a cause and its effect may both move, in any
+order, as long as they end in order; an event the batch deletes takes its
+links with it. A refused import or batch writes nothing. A link that was
 already inverted (imported, or made before this check) does not block a move;
-the validator reports it.
+the validator reports it. `replace` needs no such check: the graph becomes the
+document, whose own links the format check judges at the document's dates.
 
 ### `data.inferredPressures[]`
 

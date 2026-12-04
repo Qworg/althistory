@@ -6,7 +6,7 @@
  * empty and `GET /api/causal/cycles` never found a cycle in local mode.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express } from 'express';
 import * as fs from 'fs/promises';
@@ -17,6 +17,8 @@ import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
+import { CausalService } from '@/services/CausalService';
+import { Event } from '@/models/Event';
 
 describe('local causal chains and cycles (#79, #85)', () => {
   let app: Express;
@@ -84,6 +86,8 @@ describe('local causal chains and cycles (#79, #85)', () => {
       .expect(200);
 
     const paths = response.body.data.causalPaths;
+    // The walk says whether a bound stopped it (#79 review).
+    expect(response.body.data.complete).toBe(true);
     expect(paths.map((p: { events: string[] }) => p.events)).toEqual([
       [w1, w2],
       [w1, w2, w3],
@@ -130,6 +134,7 @@ describe('local causal chains and cycles (#79, #85)', () => {
       expect.objectContaining({ events: [first, second, first], paradox_severity: 1 }),
     ]);
     expect(response.body.pagination.total).toBe(1);
+    expect(response.body.complete).toBe(true);
   });
 
   it('does not serve a cached chain through an event that was deleted (#85)', async () => {
@@ -186,9 +191,66 @@ describe('local causal chains and cycles (#79, #85)', () => {
   it('refuses a variable-length pattern rather than answering with nothing', async () => {
     const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'parser-probe.json') });
     try {
-      await expect(
-        store.executeQuery('MATCH path = (s:Event {id: $id})-[:CAUSES*1..3]->(e:Event) RETURN path', { id: 'x' })
-      ).rejects.toThrow(/variable-length/);
+      for (const pattern of ['-[:CAUSES*1..3]->', '-[r:CAUSES*]->', '<-[*2..]-', '-[:CAUSES*2.. {graphId: $g}]->']) {
+        await expect(
+          store.executeQuery(`MATCH path = (s:Event {id: $id})${pattern}(e:Event) RETURN path`, { id: 'x', g: 'g' })
+        ).rejects.toThrow(/variable-length/);
+      }
+      // A star that is not a relationship's length is not refused as one.
+      for (const query of [
+        "MATCH (n:Event) WHERE n.description IN ['a*b'] RETURN n",
+        'MATCH (n:Event) RETURN [x IN [1, 2] | x * 2] AS doubled',
+      ]) {
+        await store.executeQuery(query, {}).catch((error: Error) => expect(error.message).not.toMatch(/variable-length/));
+      }
+    } finally {
+      await store.shutdown();
+    }
+  });
+  it('walks only links whose two ends are events of the graph, as the cloud query matches them', async () => {
+    const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'ends-probe.json') });
+    try {
+      const at = (year: number) => new Date(Date.UTC(year, 0, 1)).toISOString();
+      for (const [id, year] of [['E1', 1600], ['E2', 1601]] as const) {
+        await store.createNode(['Event'], { id, description: id, actor: 'A', target: 'B', timestamp: at(year) });
+      }
+      await store.createNode(['Arc'], { id: 'X', name: 'Not an event', start_time: at(1500), end_time: at(1700), level: 0 });
+      const props = { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' };
+      await store.createRelationship('E1', 'E2', 'CAUSES', props, 'l1');
+      await store.createRelationship('E1', 'X', 'CAUSES', props, 'l2');
+      await store.createRelationship('X', 'E1', 'CAUSES', props, 'l3');
+      const service = new CausalService({ graphStore: store, graphId: 'ends-probe' });
+      const start = new Event({ id: 'E1', description: 'E1', actor: 'A', target: 'B', timestamp: new Date(at(1600)) });
+
+      expect((await service.findCausalChain(start, 3)).map((p) => p.events)).toEqual([['E1', 'E2']]);
+      expect(await service.detectCausalCycles()).toEqual([]);
+    } finally {
+      await store.shutdown();
+    }
+  });
+
+  it('does not cache an answer a bound cut short, and says it is partial', async () => {
+    const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'bound-probe.json') });
+    try {
+      // Nine events at one moment, each linked to every other: well over
+      // 10,000 cycles, every one of them simultaneous.
+      const ids = Array.from({ length: 9 }, (_, i) => `K${i}`);
+      for (const id of ids) {
+        await store.createNode(['Event'], { id, description: id, actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' });
+      }
+      const props = { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' };
+      for (const from of ids) for (const to of ids) if (from !== to) await store.createRelationship(from, to, 'CAUSES', props, `${from}-${to}`);
+      const service = new CausalService({ graphStore: store, graphId: 'bound-probe' });
+      const cache = (service as unknown as { cacheManager: { set: (...args: unknown[]) => Promise<void> } }).cacheManager;
+      const set = vi.spyOn(cache, 'set');
+
+      const first = await service.detectCausalCyclesBounded();
+      expect(first.complete).toBe(false);
+      expect(first.cycles.length).toBeGreaterThan(0);
+      expect(set).not.toHaveBeenCalled();
+      // Computed again, not served from the cache as if whole.
+      expect((await service.detectCausalCyclesBounded()).complete).toBe(false);
+      set.mockRestore();
     } finally {
       await store.shutdown();
     }

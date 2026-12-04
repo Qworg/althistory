@@ -163,8 +163,22 @@ describe('graph-scoped causal queries (#59)', () => {
 
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.query).toContain('(start:Event {graphId: $graphId})');
-    expect(recorded[0]!.query).toContain('[:CAUSES*2.. {graphId: $graphId}]');
+    expect(recorded[0]!.query).toContain('[:CAUSES*2..20 {graphId: $graphId}]');
     expect(recorded[0]!.parameters.graphId).toBe(GRAPH_ID);
+  });
+
+  it('bounds the cloud cycle and chain queries as the local walks are bounded (#79)', async () => {
+    const service = new CausalService({ graphId: GRAPH_ID });
+
+    await service.detectCausalCycles();
+    await service.findCausalChain(event('event-1', '2020-01-01T00:00:00.000Z'), 2);
+
+    const [cycles, chains] = recorded.map((entry) => entry.query);
+    // Each cycle from its smallest id only, no sort before the limit.
+    expect(cycles).toContain('WHERE all(event IN nodes(path)[1..-1] WHERE event.id > start.id)');
+    expect(cycles).toMatch(/LIMIT 20001\s*$/);
+    expect(cycles).not.toContain('ORDER BY');
+    expect(chains).toMatch(/LIMIT 10001\s*$/);
   });
 
   it('walks chains inside its own graph', async () => {

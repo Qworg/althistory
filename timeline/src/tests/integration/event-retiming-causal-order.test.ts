@@ -143,4 +143,35 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
     expect(validation.errors).toEqual([]);
     expect(validation.valid).toBe(true);
   });
+
+  it('judges a batch at the dates it ends with: a cause and then its effect may both move', async () => {
+    const { graphId, p1, p2 } = await linkedPair('Batch both');
+    const transaction = (operations: unknown[]) =>
+      request(app).post('/api/batch/transaction').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, atomic: true, operations });
+    const scoped = await container.graphScopedRepositories(graphId);
+    const timeOf = async (id: string) => (await scoped.eventRepository.findById(id))!.timestamp.toISOString();
+
+    // Moved one step at a time, the cause is past its effect in between.
+    await transaction([
+      { type: 'update_event', data: { id: p1, timestamp: '1700-01-01T00:00:00.000Z' } },
+      { type: 'update_event', data: { id: p2, timestamp: '1701-01-01T00:00:00.000Z' } },
+    ]).expect(200);
+    expect([await timeOf(p1), await timeOf(p2)]).toEqual(['1700-01-01T00:00:00.000Z', '1701-01-01T00:00:00.000Z']);
+
+    // Each step looks fine against the one before; the end state does not hold.
+    const refused = await transaction([
+      { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
+      { type: 'update_event', data: { id: p2, timestamp: '1750-01-01T00:00:00.000Z' } },
+    ]);
+    expect(refused.status).toBe(400);
+    expect(JSON.stringify(refused.body)).toMatch(/Causal paradox detected/);
+    expect([await timeOf(p1), await timeOf(p2)]).toEqual(['1700-01-01T00:00:00.000Z', '1701-01-01T00:00:00.000Z']);
+
+    // An event the batch deletes takes its links with it.
+    await transaction([
+      { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
+      { type: 'delete_event', data: { id: p2 } },
+    ]).expect(200);
+    expect(await timeOf(p1)).toBe('1800-01-01T00:00:00.000Z');
+  });
 });

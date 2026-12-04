@@ -153,6 +153,9 @@ export function readEpochMillis(query: string, parameters: GraphParameters): { q
   return { query: text, parameters: read };
 }
 
+/** `-[:CAUSES*1..3]->`, `-[r*]-`, `<-[*2.. {graphId: $g}]-`: a relationship pattern with a length. */
+const VARIABLE_LENGTH_RELATIONSHIP = /-\s*\[\s*\w*\s*(?::\s*[\w|`]+\s*)?\*[\d.\s]*(?:\{[^}]*\})?\s*\]\s*-/;
+
 export class CypherQueryParser {
   /**
    * Parse and execute a simple Cypher query
@@ -165,7 +168,10 @@ export class CypherQueryParser {
     // single-node matcher and answer with no rows, so a causal chain or cycle
     // query reported success with nothing in it (#79). Refuse it instead: the
     // next caller that needs one fails loudly and walks the store itself.
-    if (/\[[^\]]*\*[^\]]*\]/.test(trimmedQuery.replace(/\/\/[^\n]*/g, ''))) {
+    // Only a relationship's length counts: a star after `-[`, an optional
+    // variable and type, in a bracket that closes into `-` (not a `*` in a
+    // string or a list).
+    if (VARIABLE_LENGTH_RELATIONSHIP.test(trimmedQuery.replace(/\/\/[^\n]*/g, ''))) {
       throw new Error(`Unsupported query pattern (variable-length relationship): ${query}`);
     }
 

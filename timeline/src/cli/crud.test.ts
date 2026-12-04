@@ -111,6 +111,18 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
       expect(Object.keys(head.relationships)).toEqual([]);
       expect(head.pressures.pr1.evidence_event_ids).toEqual([e2.id]);
     });
+
+    it('versions a link’s delete, so the head and the export lose it too', async () => {
+      const e1 = await engine.createEvent(graphId, { description: 'E1', timestamp: '1700-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      const e2 = await engine.createEvent(graphId, { description: 'E2', timestamp: '1701-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      await engine.createCausalLink(graphId, { causeId: e1.id, effectId: e2.id, reasoning: 'E1 led to E2' });
+      const container = getContainer();
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).relationships)).toHaveLength(1);
+
+      await engine.deleteCausalLink(graphId, e1.id, e2.id);
+
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).relationships)).toEqual([]);
+    });
   });
 
   describe('Re-dating a linked event (#59)', () => {

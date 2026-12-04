@@ -36,6 +36,8 @@ interface LocalCacheEntry {
   value: unknown;
   expiration: number;
   accessTime: number;
+  /** Its estimated size in bytes, measured once, when it is stored. */
+  size: number;
 }
 
 /**
@@ -294,8 +296,7 @@ export class LocalCacheStore implements CacheManager {
     }
 
     if (Date.now() > item.expiration) {
-      this.cache.delete(key);
-      this.updateMemoryUsage();
+      this.remove(key);
       this.updateMetrics(startTime, false);
       return null;
     }
@@ -313,24 +314,37 @@ export class LocalCacheStore implements CacheManager {
    */
   async set<T>(key: string, value: T, expirationMs?: number): Promise<void> {
     const expiration = Date.now() + (expirationMs || this.config.performance.cacheExpirationMs);
-    const item = { value, expiration, accessTime: Date.now() };
-    
+    const entry = { value, expiration, accessTime: Date.now() };
+    // Measured once, here: the cache's total is kept as a running sum, so a
+    // write no longer serialises every entry the cache holds.
+    const item: LocalCacheEntry = { ...entry, size: this.estimateItemSize(key, entry) };
+    this.remove(key);
+    // A value bigger than a quarter of the whole cache is not kept: it would
+    // evict everything else and still not fit.
+    if (item.size > this.maxMemoryBytes / 4) return;
+
     // Check memory usage before adding
-    const itemSize = this.estimateItemSize(key, item);
-    if (this.memoryUsage + itemSize > this.maxMemoryBytes) {
+    if (this.memoryUsage + item.size > this.maxMemoryBytes) {
       await this.evictLeastRecentlyUsed();
     }
-    
+
     this.cache.set(key, item);
-    this.updateMemoryUsage();
+    this.memoryUsage += item.size;
   }
 
   /**
    * Delete value from cache
    */
   async delete(key: string): Promise<void> {
+    this.remove(key);
+  }
+
+  /** Drop one entry, and its size from the total. */
+  private remove(key: string): void {
+    const item = this.cache.get(key);
+    if (!item) return;
     this.cache.delete(key);
-    this.updateMemoryUsage();
+    this.memoryUsage -= item.size;
   }
 
   /**
@@ -356,9 +370,8 @@ export class LocalCacheStore implements CacheManager {
         }
       }
       
-      keysToDelete.forEach(key => this.cache.delete(key));
+      keysToDelete.forEach(key => this.remove(key));
     }
-    this.updateMemoryUsage();
   }
 
   /**
@@ -397,7 +410,7 @@ export class LocalCacheStore implements CacheManager {
   /**
    * Estimate memory size of cache item
    */
-  private estimateItemSize(key: string, item: LocalCacheEntry): number {
+  private estimateItemSize(key: string, item: Omit<LocalCacheEntry, 'size'>): number {
     try {
       const serialized = JSON.stringify({ key, ...item });
       return Buffer.byteLength(serialized, 'utf8');
@@ -408,12 +421,13 @@ export class LocalCacheStore implements CacheManager {
   }
 
   /**
-   * Update memory usage tracking
+   * Update memory usage tracking: the sum of the sizes measured when each
+   * entry was stored.
    */
   private updateMemoryUsage(): void {
     let totalSize = 0;
-    for (const [key, item] of this.cache.entries()) {
-      totalSize += this.estimateItemSize(key, item);
+    for (const item of this.cache.values()) {
+      totalSize += item.size;
     }
     this.memoryUsage = totalSize;
   }
@@ -428,10 +442,8 @@ export class LocalCacheStore implements CacheManager {
     // Remove oldest 25% of entries
     const toRemove = Math.ceil(entries.length * 0.25);
     for (let i = 0; i < toRemove && i < entries.length; i++) {
-      this.cache.delete(entries[i][0]);
+      this.remove(entries[i][0]);
     }
-    
-    this.updateMemoryUsage();
   }
 
   /**
@@ -474,10 +486,7 @@ export class LocalCacheStore implements CacheManager {
       }
     }
     
-    keysToDelete.forEach(key => this.cache.delete(key));
-    if (keysToDelete.length > 0) {
-      this.updateMemoryUsage();
-    }
+    keysToDelete.forEach(key => this.remove(key));
   }
 
   /**
@@ -526,11 +535,8 @@ export class LocalCacheStore implements CacheManager {
       const now = Date.now();
       for (const item of cacheData) {
         if (now <= item.expiration) {
-          this.cache.set(item.key, {
-            value: item.value,
-            expiration: item.expiration,
-            accessTime: item.accessTime
-          });
+          const entry = { value: item.value, expiration: item.expiration, accessTime: item.accessTime };
+          this.cache.set(item.key, { ...entry, size: this.estimateItemSize(item.key, entry) });
         }
       }
       

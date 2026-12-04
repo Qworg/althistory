@@ -321,6 +321,28 @@ export class GraphImporter {
         }
       }
     }
+    // An event `overwrite` re-dates takes the document's date, and the graph's
+    // own links to it must stay in order at the dates the import ends with
+    // (#59); the document's links are judged above.
+    if (targetScope && strategy === 'overwrite') {
+      const newTimes = new Map<string, Date>();
+      const positions = new Map<string, number>();
+      for (const [index, event] of events.entries()) {
+        const id = String(event?.id || '');
+        const time = event ? eventTimes.get(event)?.time : undefined;
+        const date = time === undefined ? null : instantOfAxisTime(time);
+        if (!id || !date || !(await inTarget('event', id))) continue;
+        newTimes.set(id, date);
+        positions.set(id, index);
+      }
+      for (const link of await targetScope.causalService.findRedatingInversions(newTimes)) {
+        refusals.push({
+          path: `$.data.events[${positions.get(link.cause_event_id) ?? positions.get(link.effect_event_id)}].timestamp`,
+          message: `Causal paradox: cause event (${link.cause_event_id}) occurs after effect event (${link.effect_event_id})`,
+          code: 'CAUSAL_PARADOX',
+        });
+      }
+    }
     if (refusals.length > 0) throw importRefusal(refusals);
     const { data: readDocument } = await service.readDates(asRead as unknown as AlthistoryExport, {
       graphId: existingTarget?.id,
