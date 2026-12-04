@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { CausalSuggestion, CausalRelationshipData } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { apiClient } from '@/services/api'
 import { isTemporalInversion } from '@/utils/causalOrder'
@@ -55,7 +56,7 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
   const [lastFocusEventId, setLastFocusEventId] = useState<string | null>(null)
   
   const feedbackCache = useRef<Map<string, SuggestionFeedback>>(new Map())
-  const { events, causalRelationships, addCausalRelationship, addError } = useGlobalStore()
+  const { events, causalRelationships, addCausalRelationship, addError } = useGlobalStore(useShallow((state) => ({ events: state.events, causalRelationships: state.causalRelationships, addCausalRelationship: state.addCausalRelationship, addError: state.addError })))
 
   // Calculate suggestion statistics
   const calculateStats = useCallback((): SuggestionStats => {

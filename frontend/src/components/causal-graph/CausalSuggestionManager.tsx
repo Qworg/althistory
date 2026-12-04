@@ -2,6 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { Portal } from '@/components/ui/Portal'
 import { Event, CausalSuggestion, CausalRelationshipData } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { apiClient } from '@/services/api'
 import { SuggestionWithState, SuggestionFeedback } from '@/hooks/useCausalSuggestions'
 import {
@@ -43,7 +44,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
     causalRelationships,
     addCausalRelationship,
     addError
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ events: state.events, causalRelationships: state.causalRelationships, addCausalRelationship: state.addCausalRelationship, addError: state.addError })))
 
   // Ref for cancelling pending API requests
   const abortControllerRef = useRef<AbortController | null>(null)

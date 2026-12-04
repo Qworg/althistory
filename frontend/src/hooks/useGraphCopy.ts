@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { isCopyDone, useCopyStore } from '@/stores/copyStore'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -143,7 +144,7 @@ interface UseGraphCopyReturn {
 }
 
 export const useGraphCopy = (): UseGraphCopyReturn => {
-  const { addError, addLoadingOperation, removeLoadingOperation } = useGlobalStore()
+  const { addError, addLoadingOperation, removeLoadingOperation } = useGlobalStore(useShallow((state) => ({ addError: state.addError, addLoadingOperation: state.addLoadingOperation, removeLoadingOperation: state.removeLoadingOperation })))
 
   // The operations are shared state, so every component that asks for them
   // sees the same ones. The form state (name, time range, filter) stays

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, lazy, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
 
@@ -20,7 +21,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
   const [isOpen, setIsOpen] = useState(false)
   const [showApiKeys, setShowApiKeys] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
-  const { userPreferences, setUserPreferences } = useGlobalStore()
+  const { userPreferences, setUserPreferences } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, setUserPreferences: state.setUserPreferences })))
   const openHelp = useHelpStore((state) => state.openHelp)
 
   const { layoutMode, theme } = userPreferences

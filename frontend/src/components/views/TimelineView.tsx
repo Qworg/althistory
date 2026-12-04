@@ -20,6 +20,7 @@ import {
   useCausalRelationships,
 } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
@@ -108,7 +109,7 @@ export function TimelineView() {
     void arcsQuery.refetch()
   }
   const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
-  const { sessionData, activeFilters, addError, clearFilters } = useGlobalStore()
+  const { sessionData, activeFilters, addError, clearFilters } = useGlobalStore(useShallow((state) => ({ sessionData: state.sessionData, activeFilters: state.activeFilters, addError: state.addError, clearFilters: state.clearFilters })))
 
   // The backend event/arc routes do not accept the UI's filter vocabulary (see
   // filterUtils), so the active filters are applied to the fetched collections.

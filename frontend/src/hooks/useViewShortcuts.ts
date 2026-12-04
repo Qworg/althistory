@@ -2,6 +2,7 @@ import { useEffect, useCallback } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useNavigate, useLocation } from 'react-router'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode } from '@/types'
 
 export interface ViewShortcutConfig {
@@ -36,7 +37,7 @@ export function viewModeForPath(pathname: string): ViewMode {
 export function useViewShortcuts() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { updateSessionData, viewMode, selectedEvents, selectedArcs, activeFilters } = useGlobalStore()
+  const { updateSessionData, viewMode, selectedEvents, selectedArcs, activeFilters } = useGlobalStore(useShallow((state) => ({ updateSessionData: state.updateSessionData, viewMode: state.viewMode, selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters })))
 
   // Save current view state before switching
   const saveCurrentViewState = useCallback(() => {

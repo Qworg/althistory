@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { CausalRelationship, Event, CausalRelationshipData } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { apiClient } from '@/services/api'
 import { formatEventDate } from '@/utils/historicalTime'
 import { Portal } from '@/components/ui/Portal'
@@ -66,7 +67,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     updateCausalRelationship,
     deleteCausalRelationship,
     addError
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ updateCausalRelationship: state.updateCausalRelationship, deleteCausalRelationship: state.deleteCausalRelationship, addError: state.addError })))
 
   const findEvent = React.useCallback(
     (id: string) => eventPool.find(e => e.id === id),

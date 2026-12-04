@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { CausalPath } from '@/types'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { apiClient } from '@/services/api'
 
 export interface CausalPathHighlight {
@@ -49,7 +50,7 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
   const [error, setError] = useState<string | null>(null)
   
   const autoAdvanceTimerRef = useRef<number | null>(null)
-  const { addError } = useGlobalStore()
+  const { addError } = useGlobalStore(useShallow((state) => ({ addError: state.addError })))
 
   // Calculate path metrics
   const calculatePathMetrics = useCallback((path: CausalPath) => {

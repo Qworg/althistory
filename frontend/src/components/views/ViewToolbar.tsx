@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, CreateEventRequest, CreateArcRequest } from '@/types'
 import {
   GraphCopyModal,
@@ -131,7 +132,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     updateSessionData,
     setFilterPanelOpen,
     uiState
-  } = useGlobalStore()
+  } = useGlobalStore(useShallow((state) => ({ selectedEvents: state.selectedEvents, selectedArcs: state.selectedArcs, activeFilters: state.activeFilters, clearSelection: state.clearSelection, clearFilters: state.clearFilters, sessionData: state.sessionData, updateSessionData: state.updateSessionData, setFilterPanelOpen: state.setFilterPanelOpen, uiState: state.uiState })))
 
   // Modal states
   const [showCopyModal, setShowCopyModal] = useState(false)

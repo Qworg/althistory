@@ -9,6 +9,7 @@ import { CalendarSwitcher } from './CalendarSwitcher'
 import { HelpButton } from '@/components/help/HelpButton'
 import { FeedbackButton } from '@/components/feedback/FeedbackButton'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useShallow } from 'zustand/react/shallow'
 import { useApiAccess } from '@/hooks/useGraphs'
 import { LayoutMode } from '@/types'
 
@@ -18,7 +19,7 @@ interface HeaderProps {
 }
 
 export function Header({ isMobile, layoutMode }: HeaderProps) {
-  const { viewMode } = useGlobalStore()
+  const { viewMode } = useGlobalStore(useShallow((state) => ({ viewMode: state.viewMode })))
   // The header's height, published for the sticky sidebar beneath it (the
   // toolbar row wraps, so the height is measured, not assumed).
   const headerRef = useRef<HTMLElement>(null)
