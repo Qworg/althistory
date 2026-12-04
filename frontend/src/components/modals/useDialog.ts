@@ -11,6 +11,45 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ')
 
 /**
+ * The element focus should go back to when a dialog or menu that opens now
+ * closes: whatever has focus, HTML or SVG (a timeline mark is an SVG
+ * `<g tabindex role="button">`), but not <body>, which means "nothing".
+ */
+export function focusedOpener(): (HTMLElement | SVGElement) | null {
+  const active = document.activeElement
+  if (!active || active === document.body) return null
+  return active instanceof HTMLElement || active instanceof SVGElement ? active : null
+}
+
+/** Focus `opener` again if it is still on the page (focusing a detached node drops focus to <body>). */
+export function restoreFocus(opener: (HTMLElement | SVGElement) | null): void {
+  if (opener && opener.isConnected) opener.focus({ preventScroll: true })
+}
+
+/*
+ * The page's scroll lock is shared: dialogs stack, and a parent and its child
+ * can unmount in one commit, the parent's cleanup running first. Each dialog
+ * saving and restoring body.style.overflow then left it 'hidden' for good
+ * (the child put back the 'hidden' it had found). The first lock saves the
+ * page's own value; the last unlock restores it.
+ */
+let scrollLocks = 0
+let overflowBeforeLocks = ''
+
+export function lockPageScroll(): () => void {
+  if (scrollLocks === 0) overflowBeforeLocks = document.body.style.overflow
+  scrollLocks += 1
+  document.body.style.overflow = 'hidden'
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    scrollLocks -= 1
+    if (scrollLocks === 0) document.body.style.overflow = overflowBeforeLocks
+  }
+}
+
+/**
  * Moves focus into the dialog when it opens and back to the opener when it
  * closes. Keeping focus inside (Tab wrapping) is useStackedDialogKeys' job.
  *
@@ -26,7 +65,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(isOpen: boo
   useEffect(() => {
     if (!isOpen) return
 
-    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previouslyFocused = focusedOpener()
 
     const container = containerRef.current
     if (container) {
@@ -48,9 +87,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(isOpen: boo
       // Back to the opener, if it is still on the page (a menu item that
       // opened the dialog is gone by now; focusing a detached node would
       // drop focus to <body> instead of leaving it where it is).
-      if (previouslyFocused && previouslyFocused.isConnected) {
-        previouslyFocused.focus()
-      }
+      restoreFocus(previouslyFocused)
     }
   }, [isOpen])
 
@@ -89,11 +126,7 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(
 
   useEffect(() => {
     if (!isOpen || !lockScroll) return
-    const originalOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = originalOverflow
-    }
+    return lockPageScroll()
   }, [isOpen, lockScroll])
 
   return ref

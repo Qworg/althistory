@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
+import { focusedOpener, restoreFocus } from '@/components/modals/useDialog'
 
 export interface ContextMenuItem {
   id: string
@@ -29,11 +30,12 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
   // back to where it was when the menu closes.
   useEffect(() => {
     if (!isOpen) return
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    // An SVG mark (Shift+F10 on the timeline) counts: it is what opened it.
+    const opener = focusedOpener()
     const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
     ;(first ?? menuRef.current)?.focus()
     return () => {
-      if (opener && opener.isConnected && opener !== document.body) opener.focus()
+      restoreFocus(opener)
     }
   }, [isOpen])
 
