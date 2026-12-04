@@ -546,26 +546,47 @@ export class GraphWriteVersioningService {
       Object.assign(context, await this.linkEnds(graphId, previous));
     }
 
+    const changes: EntityChanges = { added: [], modified: [], deleted };
+    // A pressure that rests on a deleted event lets go of it (#81).
+    if (type === 'event' || type === 'arc') this.releasePressures(changes, await this.headPressures(graphId));
+
     await this.commit(
       graphId,
-      { added: [], modified: [], deleted },
+      changes,
       'delete',
       describeEntityWrite('delete', type, context)
     );
   }
 
   /**
-   * A pressure that names a deleted arc lets go of it: the export refuses a
-   * pressure whose `affected_arc_ids` names an arc that is not there.
+   * A pressure that names a deleted arc or event lets go of it: the importer
+   * refuses a pressure whose `affected_arc_ids` names an arc, or whose
+   * `evidence_event_ids` names an event, that is not there (#81), so the
+   * graph's own export would no longer import.
    */
   private releasePressures(changes: EntityChanges, pressures: Record<string, Record<string, unknown>>): void {
-    const gone = new Set(changes.deleted.filter((entity) => entity.type === 'arc').map((entity) => entity.id));
-    if (gone.size === 0) return;
+    const goneArcs = new Set(changes.deleted.filter((entity) => entity.type === 'arc').map((entity) => entity.id));
+    const goneEvents = new Set(changes.deleted.filter((entity) => entity.type === 'event').map((entity) => entity.id));
+    if (goneArcs.size === 0 && goneEvents.size === 0) return;
+    const names = (value: unknown, gone: Set<string>): value is unknown[] =>
+      Array.isArray(value) && value.some((id) => gone.has(String(id)));
     for (const [id, pressure] of Object.entries(pressures)) {
-      const named = pressure.affected_arc_ids;
-      if (!Array.isArray(named) || !named.some((arcId) => gone.has(String(arcId)))) continue;
-      changes.modified.push({ type: 'pressure', id, data: { ...pressure, affected_arc_ids: named.filter((arcId) => !gone.has(String(arcId))) } });
+      const arcs = pressure.affected_arc_ids;
+      const events = pressure.evidence_event_ids;
+      const releasesArc = names(arcs, goneArcs);
+      const releasesEvent = names(events, goneEvents);
+      if (!releasesArc && !releasesEvent) continue;
+      const data = { ...pressure };
+      if (releasesArc) data.affected_arc_ids = arcs.filter((arcId) => !goneArcs.has(String(arcId)));
+      if (releasesEvent) data.evidence_event_ids = events.filter((eventId) => !goneEvents.has(String(eventId)));
+      changes.modified.push({ type: 'pressure', id, data });
     }
+  }
+
+  /** Every pressure at the head, for `releasePressures`; a read that fails fails the version. */
+  private async headPressures(graphId: string): Promise<Record<string, Record<string, unknown>>> {
+    const ids = await this.graphRepository.getHeadIds?.(graphId, 'pressure');
+    return this.requireHeadEntities(graphId, 'pressure', ids ?? []);
   }
 
   /**
@@ -603,11 +624,7 @@ export class GraphWriteVersioningService {
         else if (!sameData(head, data)) changes.modified.push({ type: 'event', id: event.id, data });
       }
       for (const id of edit.deleted) changes.deleted.push({ type: 'arc', id });
-      if (edit.deleted.length > 0) {
-        const ids = await this.graphRepository.getHeadIds?.(graphId, 'pressure');
-        const pressures = await this.requireHeadEntities(graphId, 'pressure', ids ?? []);
-        this.releasePressures(changes, pressures);
-      }
+      if (edit.deleted.length > 0) this.releasePressures(changes, await this.headPressures(graphId));
     } catch (error) {
       this.logger.error(`Could not read the head to version an arc edit in graph ${graphId}`, error);
       if (!options.undoneOnFailure) this.announceNotVersioned(graphId, 'update', 'arc', edit.updated[0]?.id ?? edit.deleted[0] ?? '', {});
@@ -690,7 +707,7 @@ export class GraphWriteVersioningService {
     // writes by id; every link only when it deletes an event or a link (the
     // scans below look for the head's links by their two events, so a batch
     // that deletes an event or a link still reads every link in the graph);
-    // every pressure when it deletes an arc (`releasePressures`).
+    // every pressure when it deletes an arc or an event (`releasePressures`).
     const deletesEvent = [...(state.events ?? [])].some(([, event]) => !event);
     const deletesArc = [...(state.arcs ?? [])].some(([, arc]) => !arc);
     // Known consequence: a head link the live store does not hold can outlive a
@@ -703,7 +720,7 @@ export class GraphWriteVersioningService {
       events: [...(state.events?.keys() ?? [])],
       arcs: [...(state.arcs?.keys() ?? [])],
       relationships: readsAllLinks ? 'all' : [...liveLinks],
-      pressures: deletesArc ? 'all' : [],
+      pressures: deletesArc || deletesEvent ? 'all' : [],
     };
     const options = { strict: mustResolve, missing };
     const head = this.graphRepository.checkoutSelected

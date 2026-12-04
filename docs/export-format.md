@@ -211,6 +211,11 @@ auth and graph scoping. Query parameters:
 | `includeProvenance` | boolean | `false` | Add the `provenance` section. |
 | `embedReferences` | boolean | `false` | Embed referenced entities; subject to per-graph authorisation. |
 
+A filtered export is a document the importer accepts. It holds the links
+whose two events it holds, each arc's ancestors as well as the arc (an arc's
+parent must be in the document), and the pressures that name an arc it holds,
+each naming only the arcs and events the document holds.
+
 A graph above the server's entity threshold (10 000 by default) is exported
 as an **async job**: the route answers `202` with a job id instead of the
 document. Poll `GET /api/export/jobs/:id`, then download

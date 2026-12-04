@@ -437,6 +437,15 @@ export class DirectEngine implements IEngine {
     if (!deleted) {
       throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
     }
+
+    // Versioned as the API's delete is: the event, its links and the
+    // pressures' evidence that named it go from the head too (#81), or the
+    // graph's export would still hold them.
+    try {
+      await container.graphWriteVersioningService.recordDeletion(graphId, 'event', eventId);
+    } catch {
+      // Best-effort, as the other writes here
+    }
   }
 
   async createArc(

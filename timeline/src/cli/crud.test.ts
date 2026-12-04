@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DirectEngine } from './engine/DirectEngine';
+import { getContainer } from '@/container';
 
 describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
   let engine: DirectEngine;
@@ -83,6 +84,32 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
       await engine.deleteArc(graphId, arc.id);
       const remaining = await engine.listArcs(graphId);
       expect(remaining).toHaveLength(0);
+    });
+  });
+
+  describe('Deleting an event (#81)', () => {
+    it('versions the delete: the event, its links and a pressure’s evidence go from the head', async () => {
+      const e1 = await engine.createEvent(graphId, { description: 'E1', timestamp: '1700-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      const e2 = await engine.createEvent(graphId, { description: 'E2', timestamp: '1701-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      await engine.createCausalLink(graphId, { causeId: e1.id, effectId: e2.id, reasoning: 'E1 led to E2' });
+      const container = getContainer();
+      await container.graphRepository.commitChanges(
+        graphId,
+        {
+          added: [{ type: 'pressure', id: 'pr1', data: { id: 'pr1', description: 'p', confidence_score: 0.5, pressure_type: 'economic', evidence: [], evidence_event_ids: [e1.id, e2.id], affected_arc_ids: [] } }],
+          modified: [],
+          deleted: [],
+        } as never,
+        'import',
+        'A pressure'
+      );
+
+      await engine.deleteEvent(graphId, e1.id);
+
+      const head = await container.graphRepository.checkout(graphId);
+      expect(Object.keys(head.events)).toEqual([e2.id]);
+      expect(Object.keys(head.relationships)).toEqual([]);
+      expect(head.pressures.pr1.evidence_event_ids).toEqual([e2.id]);
     });
   });
 
