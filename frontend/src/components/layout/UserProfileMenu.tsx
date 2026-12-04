@@ -1,13 +1,13 @@
-import { useState, useRef, useEffect, lazy, Suspense } from 'react'
+import { useState, useRef, useEffect, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
+import { lazyWithRetry } from '@/utils/lazyWithRetry'
+import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
 // Its own chunk, fetched when the dialog is first opened (#103).
-const ApiKeyDashboard = lazy(() =>
-  import('@/components/api-keys/ApiKeyDashboard').then((m) => ({ default: m.ApiKeyDashboard }))
-)
+const ApiKeyDashboard = lazyWithRetry(() => import('@/components/api-keys/ApiKeyDashboard'), (m) => m.ApiKeyDashboard)
 
 interface UserProfileMenuProps {
   variant?: 'header' | 'sidebar'
@@ -291,9 +291,11 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
       )}
 
       {showApiKeys && (
-        <Suspense fallback={null}>
-          <ApiKeyDashboard isOpen onClose={() => setShowApiKeys(false)} />
-        </Suspense>
+        <ChunkLoadBoundary what="the API keys" placement="floating" onClose={() => setShowApiKeys(false)}>
+          <Suspense fallback={null}>
+            <ApiKeyDashboard isOpen onClose={() => setShowApiKeys(false)} />
+          </Suspense>
+        </ChunkLoadBoundary>
       )}
     </div>
   )

@@ -114,19 +114,32 @@ Nothing drains the queue while the device is offline.
 
 ## Service worker status
 
-`public/sw.js` is a static asset; Vite copies `public/` into `dist/` verbatim,
-so no Vite plugin is required to ship it. Because it is copied verbatim it
-contains no build-time precache manifest, so at install it fetches
-`/index.html`, parses the asset URLs out of it, and precaches those alongside
-`/`, `/index.html` and `/favicon.svg`. Without that step an offline reload would
-have the document but none of the hashed bundles — a blank page. Static assets
-are also cached on first fetch. A navigation response is only written to the
-cache when `response.ok`, so a 404/500 page cannot replace the cached shell.
+`public/sw.js` is a static asset; Vite copies `public/` into `dist/`
+verbatim. The build also writes `precache-manifest.json` (the
+`precache-manifest` plugin in `vite.config.ts`): every script, stylesheet and
+font it made. At install the worker caches all of them, with `/`,
+`/index.html`, `/favicon.svg` and the assets `index.html` references. The
+whole list matters because each view and dialog is a chunk of its own (#103),
+fetched only when opened, and the first view's chunk is fetched before the
+worker controls the page: from the document alone, an offline reload could
+not show the view or open a dialog. Static assets are also cached on first
+fetch, and matched ignoring `Vary` (a built asset's name changes with its
+content). A navigation response is only written to the cache when
+`response.ok`, so a 404/500 page cannot replace the cached shell, and a page
+served in place of a script, stylesheet or font (a server's SPA fallback for a
+chunk a deploy removed) is never cached as that file.
+
+A tab open across a deploy may still ask for a removed chunk: Vite's
+`vite:preloadError` reloads the page once a minute at most
+(`utils/chunkReload.ts`), and past that the part that needed the chunk says it
+could not load, with "Try again" (`utils/lazyWithRetry.ts`,
+`ChunkLoadBoundary`).
 
 Its behaviour is tested by evaluating the script in a sandbox with fake
 `caches`/`fetch` (`serviceWorker.test.ts`): install-time precache, the
 `response.ok` guard, the offline fallback, and pass-through for non-GET/API
-requests. That is not a browser test: no real service worker install, activation,
-scope or eviction behaviour is exercised, and registration is production-only
-(`import.meta.env.PROD`) so `vite dev` never runs it. Cache invalidation is the
+requests. That is not a browser test; `e2e/tests/offline-shell.spec.ts` is:
+it lets the real worker install, goes offline, reloads, and opens a dialog not
+opened before. Registration is production-only (`import.meta.env.PROD`) so
+`vite dev` never runs it. Cache invalidation is the
 manual `CACHE_NAME` version bump; there is no revision hash per asset.

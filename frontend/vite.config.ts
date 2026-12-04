@@ -58,9 +58,27 @@ const openInEditorLoopbackOnly: Plugin = {
   },
 }
 
+/**
+ * `precache-manifest.json`: every script, stylesheet and font the build made,
+ * for the service worker (public/sw.js) to cache at install (Req 14.2). The
+ * views and dialogs are their own chunks (#103), fetched only when opened, so
+ * the page's own references are not enough to open them offline. The paths
+ * are relative to the site's base, as the worker resolves them.
+ */
+const precacheManifest: Plugin = {
+  name: 'althistory:precache-manifest',
+  apply: 'build',
+  generateBundle(_options, bundle) {
+    const files = Object.keys(bundle)
+      .filter((file) => /\.(?:js|css|woff2)$/.test(file))
+      .sort()
+    this.emitFile({ type: 'asset', fileName: 'precache-manifest.json', source: `${JSON.stringify(files, null, 2)}\n` })
+  },
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), openInEditorLoopbackOnly],
+  plugins: [react(), tailwindcss(), openInEditorLoopbackOnly, precacheManifest],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_COMMIT__: JSON.stringify(appCommit),

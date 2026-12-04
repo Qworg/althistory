@@ -1,6 +1,7 @@
 import { Component, ErrorInfo, ReactNode } from 'react'
 import { recordBoundaryError } from '@/components/feedback/diagnostics'
 import { ViewCrashNote } from './ViewCrashNote'
+import { retryFailedChunks } from '@/utils/lazyWithRetry'
 
 export interface ErrorBoundaryProps {
   children: ReactNode
@@ -35,7 +36,8 @@ interface ErrorBoundaryState {
  * around the routed view (keyed on the route and the graph, so moving to
  * either starts it afresh) and App keeps an `app` one around everything as
  * the last resort. The default fallback has a "Reload page" affordance and a
- * "Try again" reset that retries rendering without a full navigation.
+ * "Try again" reset that retries rendering without a full navigation, and
+ * fetches again a view's chunk that failed to load.
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { hasError: false, error: null }
@@ -62,6 +64,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleRetry = (): void => {
+    // A view whose chunk failed to load fetches it again (lazyWithRetry);
+    // otherwise React would rethrow the failure it kept.
+    retryFailedChunks()
     this.setState({ hasError: false, error: null })
   }
 

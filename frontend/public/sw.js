@@ -6,13 +6,20 @@
  * assets (the hashed JS/CSS that the document references) -- and serves them
  * when the network is unavailable, so the app can boot offline.
  *
- * The build assets are discovered by parsing the fetched `/index.html` at
- * install time. That matters: this file is copied verbatim into `dist/` by
- * Vite, so it cannot contain a build-time precache manifest (that would need
- * `vite-plugin-pwa`). Without the parse, only `/`, `/index.html` and `/favicon.svg`
- * would be cached, and an offline reload would serve the document without its
- * hashed bundles -- a blank page. Static assets are also cached on first fetch
- * (cache-first below), which covers an asset added after install.
+ * The build assets come from `/precache-manifest.json`, which the build writes
+ * (the `precache-manifest` plugin in vite.config.ts) listing every script,
+ * stylesheet and font it made. Every one is cached at install, not only those
+ * the document references: each view and dialog is a chunk of its own (#103),
+ * fetched when first opened, and the first view's chunk is fetched before this
+ * worker controls the page, so without the list a view or dialog not yet
+ * opened -- or even the first view -- could not load offline. The assets the
+ * fetched `/index.html` references are cached too (all a build without the
+ * list has). Static assets are also cached on first fetch (cache-first below).
+ *
+ * A server that answers a missing file with the page (an SPA fallback) gives a
+ * tab open across a deploy HTML, status 200, for a chunk the deploy removed.
+ * That HTML is never cached as a script or stylesheet: cached, it would be
+ * served for that chunk from then on.
  *
  * It intentionally does NOT cache or intercept API calls: writes that happen
  * offline are handled by the JavaScript mutation queue, not here (a service
@@ -25,7 +32,7 @@
  * the connection dropped.
  */
 
-const CACHE_NAME = 'althistory-shell-v2'
+const CACHE_NAME = 'althistory-shell-v3'
 const SHELL_URLS = ['/', '/index.html', '/favicon.svg']
 
 /** Same-origin asset URLs referenced by the document, e.g. `/assets/index-abc.js`. */
@@ -45,40 +52,67 @@ function extractAssetUrls(html) {
   return [...urls]
 }
 
+/** A script, stylesheet or font answered with a page is not that file (see above). */
+function isCacheable(url, response) {
+  if (!response.ok) return false
+  const type = response.headers.get('content-type') || ''
+  const path = new URL(url, self.location.origin).pathname
+  return !(/\.(?:m?js|css|woff2?)$/.test(path) && type.includes('text/html'))
+}
+
 /** Add a URL to the cache, tolerating a single missing asset. */
 async function addIgnoringFailure(cache, url) {
   try {
-    await cache.add(url)
+    const response = await fetch(url, { cache: 'reload' })
+    if (!isCacheable(url, response)) throw new Error(`responded ${response.status} ${response.headers.get('content-type') || ''}`)
+    await cache.put(url, response)
   } catch (error) {
     // A missing asset is worth reporting, but must not fail the whole install.
     console.error('Service worker could not precache', url, error)
   }
 }
 
+/** The build's own list of its assets, as absolute paths; empty when there is none. */
+async function manifestAssetUrls() {
+  try {
+    const response = await fetch('/precache-manifest.json', { cache: 'reload' })
+    if (!response.ok) return []
+    const files = await response.json()
+    return Array.isArray(files) ? files.filter((file) => typeof file === 'string').map((file) => `/${file.replace(/^\/+/, '')}`) : []
+  } catch (error) {
+    console.error('Service worker could not read the precache manifest:', error)
+    return []
+  }
+}
+
 /**
- * Cache the shell, then the assets the shell's document references. A failing
- * fetch (offline install, 404) leaves the rest of the install working.
+ * Cache the shell, then every asset of the build and those the shell's
+ * document references. A failing fetch (offline install, 404) leaves the rest
+ * of the install working.
  */
 async function precacheShell(cache) {
   await Promise.all(SHELL_URLS.map((url) => addIgnoringFailure(cache, url)))
+  const assets = new Set([...(await manifestAssetUrls()), ...(await precacheDocument(cache))])
+  await Promise.all([...assets].map((url) => addIgnoringFailure(cache, url)))
+}
 
+/** Cache `/index.html` and return the asset URLs it references. */
+async function precacheDocument(cache) {
   let response
   try {
     response = await fetch('/index.html', { cache: 'reload' })
   } catch (error) {
     console.error('Service worker could not fetch the shell document:', error)
-    return
+    return []
   }
-  if (!response.ok) return
+  if (!response.ok) return []
 
   const copy = response.clone()
   const html = await copy.text()
   // Store the document we just parsed, so the cached shell and the cached asset
   // list belong to the same deploy.
   await cache.put('/index.html', response)
-
-  const assets = extractAssetUrls(html)
-  await Promise.all(assets.map((url) => addIgnoringFailure(cache, url)))
+  return extractAssetUrls(html)
 }
 
 self.addEventListener('install', (event) => {
@@ -141,12 +175,17 @@ self.addEventListener('fetch', (event) => {
 
   // Static assets: cache-first, with a network fetch populating the cache. Only
   // successful responses are stored, so a 404 for a removed asset does not
-  // poison the cache with an error page.
+  // poison the cache with an error page -- nor a page served in a removed
+  // chunk's place.
+  // `ignoreVary`: a server that sends `Vary: Origin` (as `vite preview` does)
+  // would otherwise miss every entry cached at install, which was fetched
+  // without the Origin header a module script is requested with. A built
+  // asset's name changes with its content, so no variant can be stale.
   event.respondWith(
-    caches.match(request).then((cached) => {
+    caches.match(request, { ignoreVary: true }).then((cached) => {
       if (cached) return cached
       return fetch(request).then((response) => {
-        if (response.ok) {
+        if (isCacheable(request.url, response)) {
           const copy = response.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
         }

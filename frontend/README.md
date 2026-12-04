@@ -55,9 +55,11 @@ npm run dev
 - `npm run build` - Build for production. Each view, and the larger dialogs
   (import, ingestion, export, versions, Compare branches, API keys), is its own
   chunk, fetched when first opened; the views are also fetched once the app is
-  idle (`src/components/routing/viewChunks.ts`), so the service worker caches
-  them for offline use. Cytoscape loads only with the causal graph view or
-  Compare branches.
+  idle (`src/components/routing/viewChunks.ts`). The build lists every chunk in
+  `precache-manifest.json`, which the service worker caches at install, so a
+  view or dialog not yet opened still opens offline. A chunk that fails to load
+  is fetched again by "Try again" (`src/utils/lazyWithRetry.ts`). Cytoscape
+  loads only with the causal graph view or Compare branches.
 - `npm run preview` - Preview production build
 - `npm run test` - Run tests
 - `npm run test:watch` - Run tests in watch mode

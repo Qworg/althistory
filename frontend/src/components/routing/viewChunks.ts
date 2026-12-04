@@ -5,10 +5,10 @@ export const loadCausalGraphView = () => import('@/components/views/CausalGraphV
 export const loadActorPerspectiveView = () => import('@/components/views/ActorPerspectiveView')
 
 /**
- * Fetch every view's chunk, after the first one is on screen. Switching
- * views is then as quick as before the split, and the service worker caches
- * each chunk as it is fetched, so a view not yet opened still opens offline.
- * A chunk that fails to load here is left to the route, which retries.
+ * Fetch every view's chunk, after the first one is on screen, so switching
+ * views is as quick as before the split. (Offline, the service worker has
+ * them all from its install: public/sw.js.) A chunk that fails to load here
+ * is left to the route, which retries.
  */
 export function preloadViews(): void {
   for (const load of [loadTimelineView, loadCausalGraphView, loadActorPerspectiveView]) {

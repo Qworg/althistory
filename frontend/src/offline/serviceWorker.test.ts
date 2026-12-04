@@ -19,7 +19,7 @@ import swSource from '../../public/sw.js?raw'
  */
 
 const ORIGIN = 'https://app.example'
-const CACHE_NAME = 'althistory-shell-v2'
+const CACHE_NAME = 'althistory-shell-v3'
 
 /**
  * The subset of `Request` the worker reads. `mode: 'navigate'` requests cannot
@@ -176,6 +176,60 @@ describe('app-shell service worker', () => {
       '/favicon.svg',
       '/index.html',
     ])
+  })
+
+  it('precaches every chunk the build lists, not only those the document references', async () => {
+    const manifest = ['assets/index-abc123.js', 'assets/TimelineView-111.js', 'assets/ImportWizard-222.js', 'assets/index-def456.css']
+    const sandbox = loadServiceWorker(async (input) => {
+      const url = String(input)
+      if (url === '/precache-manifest.json') return Response.json(manifest)
+      if (url === '/index.html' || url === '/') return new Response(indexHtml, { status: 200 })
+      if (url === '/favicon.svg') return new Response('<svg/>', { status: 200 })
+      if (url.startsWith('/assets/')) return new Response('/* built asset */', { status: 200, headers: { 'content-type': 'text/javascript' } })
+      return new Response('missing', { status: 404 })
+    })
+
+    await Promise.all(installWork(sandbox))
+
+    const keys = [...(sandbox.store.get(CACHE_NAME)?.keys() ?? [])]
+    // The first view's chunk and a dialog's: neither is in the document.
+    expect(keys).toEqual(expect.arrayContaining(['/assets/TimelineView-111.js', '/assets/ImportWizard-222.js', '/assets/index-abc123.js']))
+  })
+
+  it('caches the build’s chunks even when the document cannot be fetched', async () => {
+    const sandbox = loadServiceWorker(async (input) => {
+      const url = String(input)
+      if (url === '/precache-manifest.json') return Response.json(['assets/TimelineView-111.js'])
+      if (url.startsWith('/assets/')) return new Response('/* built asset */', { status: 200 })
+      throw new Error('offline')
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await Promise.all(installWork(sandbox))
+
+    expect(sandbox.store.get(CACHE_NAME)?.has('/assets/TimelineView-111.js')).toBe(true)
+  })
+
+  it('never caches a page served in place of a script (a chunk a deploy removed)', async () => {
+    const sandbox = loadServiceWorker(
+      async () => new Response('<!doctype html><title>app</title>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    )
+
+    const response = await runFetch(sandbox, { method: 'GET', url: `${ORIGIN}/assets/TimelineView-old.js`, mode: 'cors' })
+    expect(response?.status).toBe(200)
+    // The worker caches after answering: let it.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(await sandbox.caches.match(`${ORIGIN}/assets/TimelineView-old.js`)).toBeUndefined()
+
+    // Nor at install, from a manifest that lists a file the server lacks.
+    const installing = loadServiceWorker(async (input) => {
+      const url = String(input)
+      if (url === '/precache-manifest.json') return Response.json(['assets/gone.js'])
+      return new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html' } })
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await Promise.all(installWork(installing))
+    expect(installing.store.get(CACHE_NAME)?.has('/assets/gone.js')).toBe(false)
   })
 
   it('does not let a failed navigation overwrite the cached shell', async () => {
