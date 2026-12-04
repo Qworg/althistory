@@ -1,11 +1,8 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react'
+import React, { useState, useCallback, useMemo } from 'react'
 import { Portal } from '@/components/ui/Portal'
-import { Event, CausalSuggestion, CausalRelationshipData } from '@/types'
-import { useGlobalStore } from '@/stores/globalStore'
-import { apiClient } from '@/services/api'
+import { Event, CausalSuggestion } from '@/types'
 import { SuggestionWithState, SuggestionFeedback } from '@/hooks/useCausalSuggestions'
 import {
-  relationshipExists,
   getConfidenceStyle,
   getFeedbackRatingStyle,
   formatRatingForDisplay,
@@ -14,178 +11,53 @@ import {
 } from '@/utils/suggestionManagerUtils'
 import { formatEventDate } from '@/utils/historicalTime'
 
+/**
+ * The Suggest Links panel: it shows the suggestions it is given and says what
+ * the person chose. It neither loads nor saves anything; `useCausalSuggestions`
+ * does, once. (It used to load its own copy and create the link itself, then
+ * hand the suggestion on to the hook, which created it a second time.)
+ */
 export interface CausalSuggestionManagerProps {
   className?: string
-  focusEventId?: string
-  onSuggestionAccept?: (suggestion: CausalSuggestion) => void
+  /** The suggestions to list: hidden ones are counted, not listed. */
+  suggestions: SuggestionWithState[]
+  /**
+   * The graph's events, to describe each end of a suggested link (the view's
+   * query data; the global store's `events` is never filled, #95).
+   */
+  events: readonly Event[]
+  /** May return a promise; a failure is the caller's to report. */
+  onSuggestionAccept?: (suggestion: CausalSuggestion) => unknown
   onSuggestionReject?: (suggestion: CausalSuggestion) => void
   onSuggestionFeedback?: (suggestion: CausalSuggestion, feedback: SuggestionFeedback) => void
-  showSuggestionsAsOverlay?: boolean
-  maxSuggestions?: number
+  onSuggestionHide?: (suggestion: CausalSuggestion) => void
+  onShowAllSuggestions?: () => void
 }
 
 export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = ({
   className = '',
-  focusEventId,
+  suggestions,
+  events,
   onSuggestionAccept,
   onSuggestionReject,
   onSuggestionFeedback,
-  maxSuggestions = 5
+  onSuggestionHide,
+  onShowAllSuggestions
 }) => {
-  const [suggestions, setSuggestions] = useState<SuggestionWithState[]>([])
-  const [isLoading, setIsLoading] = useState(false)
   const [selectedSuggestion, setSelectedSuggestion] = useState<SuggestionWithState | null>(null)
   const [showFeedbackModal, setShowFeedbackModal] = useState(false)
   const [feedbackForm, setFeedbackForm] = useState<SuggestionFeedback>(createInitialFeedback())
 
-  const {
-    events,
-    causalRelationships,
-    addCausalRelationship,
-    addError
-  } = useGlobalStore()
+  const eventsById = useMemo(() => {
+    const index = new Map<string, Event>()
+    for (const event of events) index.set(event.id, event)
+    return index
+  }, [events])
 
-  // Ref for cancelling pending API requests
-  const abortControllerRef = useRef<AbortController | null>(null)
-
-  // Cleanup on unmount - cancel any pending requests
-  useEffect(() => {
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort()
-      }
-    }
-  }, [])
-
-  // Load suggestions for a specific event
-  const loadSuggestions = useCallback(async (eventId: string) => {
-    // Cancel any pending request
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-    }
-
-    // Create new abort controller for this request
-    const abortController = new AbortController()
-    abortControllerRef.current = abortController
-
-    setIsLoading(true)
-
-    try {
-      const rawSuggestions = await apiClient.causal.getSuggestions(eventId, abortController.signal)
-
-      // Check if this request was cancelled (double-check for race conditions)
-      if (abortController.signal.aborted) {
-        return
-      }
-
-      // Limit suggestions and add state
-      const suggestionsWithState: SuggestionWithState[] = rawSuggestions
-        .slice(0, maxSuggestions)
-        .map(suggestion => ({
-          ...suggestion,
-          isVisible: true,
-          isProcessing: false
-        }))
-
-      setSuggestions(suggestionsWithState)
-
-    } catch (error) {
-      // Ignore abort errors
-      if (error instanceof Error && error.name === 'AbortError') {
-        return
-      }
-      console.error('Failed to load causal suggestions:', error)
-      addError({
-        message: 'Failed to load causal suggestions',
-        type: 'network'
-      })
-    } finally {
-      // Only clear loading if this is still the active request
-      if (!abortController.signal.aborted) {
-        setIsLoading(false)
-      }
-    }
-  }, [maxSuggestions, addError])
-
-  // Accept a suggestion and create the causal relationship
-  const acceptSuggestion = useCallback(async (suggestion: SuggestionWithState) => {
-    // Mark as processing
-    setSuggestions(prev => prev.map(s => 
-      s.id === suggestion.id ? { ...s, isProcessing: true } : s
-    ))
-
-    try {
-      // Check if relationship already exists
-      if (relationshipExists(suggestion.cause_event_id, suggestion.effect_event_id, causalRelationships)) {
-        addError({
-          message: 'Causal relationship already exists between these events',
-          type: 'validation'
-        })
-        return
-      }
-
-      // Create relationship data from suggestion
-      const relationshipData: CausalRelationshipData = {
-        weight: suggestion.suggested_weight,
-        evidence: suggestion.reasoning,
-        confidence: suggestion.confidence,
-        relationship_type: 'direct' // Default, could be inferred from suggestion
-      }
-
-      // Create the relationship via API
-      const newRelationship = await apiClient.causal.createLink(
-        suggestion.cause_event_id,
-        suggestion.effect_event_id,
-        relationshipData
-      )
-
-      // Update global state
-      addCausalRelationship(newRelationship)
-
-      // Remove suggestion from list
-      setSuggestions(prev => prev.filter(s => s.id !== suggestion.id))
-
-      // Notify parent component
-      onSuggestionAccept?.({
-        id: suggestion.id,
-        cause_event_id: suggestion.cause_event_id,
-        effect_event_id: suggestion.effect_event_id,
-        suggested_weight: suggestion.suggested_weight,
-        confidence: suggestion.confidence,
-        reasoning: suggestion.reasoning
-      })
-      // Note: Success feedback removed - visual feedback (relationship appearing in graph, suggestion removed from list) is sufficient
-      // Using addError for success messages is semantically incorrect
-
-    } catch (error) {
-      console.error('Failed to accept suggestion:', error)
-      addError({
-        message: 'Failed to create causal relationship from suggestion',
-        type: 'network'
-      })
-    } finally {
-      // Remove processing state
-      setSuggestions(prev => prev.map(s => 
-        s.id === suggestion.id ? { ...s, isProcessing: false } : s
-      ))
-    }
-  }, [causalRelationships, addCausalRelationship, addError, onSuggestionAccept])
-
-  // Reject a suggestion
-  const rejectSuggestion = useCallback((suggestion: SuggestionWithState) => {
-    // Remove suggestion from list
-    setSuggestions(prev => prev.filter(s => s.id !== suggestion.id))
-    
-    // Notify parent component
-    onSuggestionReject?.({
-      id: suggestion.id,
-      cause_event_id: suggestion.cause_event_id,
-      effect_event_id: suggestion.effect_event_id,
-      suggested_weight: suggestion.suggested_weight,
-      confidence: suggestion.confidence,
-      reasoning: suggestion.reasoning
-    })
-  }, [onSuggestionReject])
+  const acceptSuggestion = useCallback((suggestion: SuggestionWithState) => {
+    // The hook reports a failure itself; it is not left unhandled here.
+    void Promise.resolve(onSuggestionAccept?.(suggestion)).catch(() => undefined)
+  }, [onSuggestionAccept])
 
   // Show feedback modal for a suggestion
   const showFeedbackForSuggestion = useCallback((suggestion: SuggestionWithState) => {
@@ -195,73 +67,18 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
   }, [])
 
   // Submit feedback for a suggestion
-  const submitFeedback = useCallback(async () => {
+  const submitFeedback = useCallback(() => {
     if (!selectedSuggestion) return
-
-    try {
-      // Update suggestion with feedback
-      setSuggestions(prev => prev.map(s => 
-        s.id === selectedSuggestion.id 
-          ? { ...s, userFeedback: feedbackForm }
-          : s
-      ))
-
-      // Notify parent component
-      onSuggestionFeedback?.({
-        id: selectedSuggestion.id,
-        cause_event_id: selectedSuggestion.cause_event_id,
-        effect_event_id: selectedSuggestion.effect_event_id,
-        suggested_weight: selectedSuggestion.suggested_weight,
-        confidence: selectedSuggestion.confidence,
-        reasoning: selectedSuggestion.reasoning
-      }, feedbackForm)
-
-      // Close modal
-      setShowFeedbackModal(false)
-      setSelectedSuggestion(null)
-      // Note: Success feedback removed - modal closing is sufficient visual feedback
-      // Using addError for success messages is semantically incorrect
-
-    } catch (error) {
-      console.error('Failed to submit feedback:', error)
-      addError({
-        message: 'Failed to submit feedback',
-        type: 'network'
-      })
-    }
-  }, [selectedSuggestion, feedbackForm, onSuggestionFeedback, addError])
-
-  // Hide a suggestion without rejecting it
-  const hideSuggestion = useCallback((suggestion: SuggestionWithState) => {
-    setSuggestions(prev => prev.map(s => 
-      s.id === suggestion.id ? { ...s, isVisible: false } : s
-    ))
-  }, [])
-
-  // Show all hidden suggestions
-  const showAllSuggestions = useCallback(() => {
-    setSuggestions(prev => prev.map(s => ({ ...s, isVisible: true })))
-  }, [])
-
-  // Get event by ID
-  const getEventById = useCallback((eventId: string): Event | undefined => {
-    return events.find(event => event.id === eventId)
-  }, [events])
-
-  // Load suggestions when focus event changes
-  useEffect(() => {
-    if (focusEventId) {
-      loadSuggestions(focusEventId)
-    } else {
-      setSuggestions([])
-    }
-  }, [focusEventId, loadSuggestions])
+    onSuggestionFeedback?.(selectedSuggestion, feedbackForm)
+    setShowFeedbackModal(false)
+    setSelectedSuggestion(null)
+  }, [selectedSuggestion, feedbackForm, onSuggestionFeedback])
 
   // Filter visible suggestions
   const visibleSuggestions = suggestions.filter(s => s.isVisible)
   const hiddenSuggestions = suggestions.filter(s => !s.isVisible)
 
-  if (!focusEventId || suggestions.length === 0) {
+  if (suggestions.length === 0) {
     return null
   }
 
@@ -274,15 +91,12 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
           <div className="flex items-center space-x-3">
             <div className="w-3 h-3 bg-selected rounded-full animate-pulse"></div>
             <h3 className="font-display text-xl font-semibold text-ink">AI Suggestions</h3>
-            {isLoading && (
-              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-purple-600"></div>
-            )}
           </div>
           <div className="flex items-center space-x-2 text-sm text-ink-secondary">
-            <span>{visibleSuggestions.length} suggestions</span>
+            <span>{visibleSuggestions.length} {visibleSuggestions.length === 1 ? 'suggestion' : 'suggestions'}</span>
             {hiddenSuggestions.length > 0 && (
               <button
-                onClick={showAllSuggestions}
+                onClick={onShowAllSuggestions}
                 className="text-purple-600 hover:text-purple-800 underline"
               >
                 Show {hiddenSuggestions.length} hidden
@@ -294,8 +108,8 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
         {/* Suggestions List */}
         <div className="max-h-96 overflow-y-auto">
           {visibleSuggestions.map((suggestion) => {
-            const causeEvent = getEventById(suggestion.cause_event_id)
-            const effectEvent = getEventById(suggestion.effect_event_id)
+            const causeEvent = eventsById.get(suggestion.cause_event_id)
+            const effectEvent = eventsById.get(suggestion.effect_event_id)
 
             if (!causeEvent || !effectEvent) return null
 
@@ -323,7 +137,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                   </div>
                   <div className="flex items-center space-x-1">
                     <button
-                      onClick={() => hideSuggestion(suggestion)}
+                      onClick={() => onSuggestionHide?.(suggestion)}
                       className="p-1 text-ink-muted hover:text-ink transition-colors"
                       title="Hide suggestion"
                     >
@@ -405,7 +219,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                       {suggestion.isProcessing ? 'Creating...' : 'Accept'}
                     </button>
                     <button
-                      onClick={() => rejectSuggestion(suggestion)}
+                      onClick={() => onSuggestionReject?.(suggestion)}
                       disabled={suggestion.isProcessing}
                       className="px-3 py-1 bg-danger text-on-accent text-sm rounded-md hover:bg-danger/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                     >
@@ -442,7 +256,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
         </div>
 
         {/* Empty State */}
-        {visibleSuggestions.length === 0 && !isLoading && (
+        {visibleSuggestions.length === 0 && (
           <div className="p-8 text-center text-ink-muted">
             <svg className="w-12 h-12 mx-auto mb-4 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />

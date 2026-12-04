@@ -422,24 +422,74 @@ describe('APIClient', () => {
       await expect(apiClient.causal.findChain('event1', 3)).rejects.toThrow(/causalPaths/)
     })
 
-    it('should get causal suggestions', async () => {
-      const mockSuggestions = [{
-        id: '1',
-        cause_event_id: 'event1',
-        effect_event_id: 'event2',
-        suggested_weight: 0.7,
-        confidence: 0.8,
-        reasoning: 'Test reasoning'
-      }]
-      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: mockSuggestions } })
+    it('should get causal suggestions in the app\'s shape from the server\'s', async () => {
+      // What GET /causal/suggestions sends: no id, and the scores inside
+      // `suggested_relationship` (#65).
+      const fromServer = [
+        {
+          cause_event_id: 'event1',
+          effect_event_id: 'event2',
+          suggested_relationship: { weight: 0.7, confidence: 0.8, relationship_type: 'contributory', evidence: 'Close in time' },
+          reasoning: 'Test reasoning'
+        },
+        {
+          cause_event_id: 'event1',
+          effect_event_id: 'event3',
+          suggested_relationship: { weight: 0.5, confidence: 0.6, relationship_type: 'indirect', evidence: 'Close in time' },
+          reasoning: 'Other reasoning'
+        },
+        // Malformed, or a pair already given: left out rather than shown wrong.
+        { cause_event_id: 'event1', effect_event_id: 'event4', suggested_relationship: { confidence: 0.9 }, reasoning: 'No weight' },
+        {
+          cause_event_id: 'event1',
+          effect_event_id: 'event2',
+          suggested_relationship: { weight: 0.1, confidence: 0.1, relationship_type: 'direct', evidence: '' },
+          reasoning: 'Twice'
+        }
+      ]
+      mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: fromServer } })
 
-      const result = await apiClient.causal.getSuggestions('event1')
+      const result = await apiClient.causal.getSuggestions('event1', undefined, undefined, { minConfidence: 0.3, limit: 50 })
 
       expect(mockAxiosInstance.get).toHaveBeenCalledWith('/causal/suggestions', {
-        params: { event_id: 'event1' },
+        params: { eventId: 'event1', minConfidence: 0.3, limit: 50 },
         signal: undefined
       })
-      expect(result).toEqual(mockSuggestions)
+      expect(result).toEqual([
+        {
+          id: 'event1->event2',
+          cause_event_id: 'event1',
+          effect_event_id: 'event2',
+          suggested_weight: 0.7,
+          confidence: 0.8,
+          relationship_type: 'contributory',
+          reasoning: 'Test reasoning'
+        },
+        {
+          id: 'event1->event3',
+          cause_event_id: 'event1',
+          effect_event_id: 'event3',
+          suggested_weight: 0.5,
+          confidence: 0.6,
+          relationship_type: 'indirect',
+          reasoning: 'Other reasoning'
+        }
+      ])
+    })
+
+    it('refuses a suggestions answer that is not a list', async () => {
+      mockAxiosInstance.get.mockResolvedValue({ status: 200, data: { success: true, data: { suggestions: [] } } })
+      await expect(apiClient.causal.getSuggestions('event1')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    })
+
+    it('should send feedback on a suggestion', async () => {
+      mockAxiosInstance.post.mockResolvedValue({ data: { success: true } })
+      await apiClient.causal.sendSuggestionFeedback({ causeEventId: 'event1', effectEventId: 'event2', rejected: true })
+      expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+        '/causal/suggestions/feedback',
+        { causeEventId: 'event1', effectEventId: 'event2', rejected: true },
+        {}
+      )
     })
   })
 

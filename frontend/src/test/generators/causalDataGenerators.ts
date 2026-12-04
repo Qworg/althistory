@@ -183,6 +183,7 @@ export function generateSuggestion(
     effect_event_id: overrides.effect_event_id ?? generateEventId(),
     suggested_weight: overrides.suggested_weight ?? Math.random() * 0.5 + 0.5,
     confidence: overrides.confidence ?? Math.random() * 0.3 + 0.7,
+    relationship_type: overrides.relationship_type ?? 'direct',
     reasoning: overrides.reasoning ?? `AI-generated reasoning for suggestion ${id}`,
     ...overrides
   }

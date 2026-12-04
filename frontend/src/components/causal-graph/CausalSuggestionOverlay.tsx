@@ -20,7 +20,11 @@ export interface CausalSuggestionOverlayProps {
   cytoscapeInstance: Core | null
   suggestions: CausalSuggestion[]
   onSuggestionClick?: (suggestion: CausalSuggestion) => void
-  onSuggestionHover?: (suggestion: CausalSuggestion | null) => void
+  /**
+   * The suggestion the pointer is over, with the middle of its edge on the
+   * canvas (rendered coordinates), or null when it leaves.
+   */
+  onSuggestionHover?: (suggestion: CausalSuggestion | null, position?: { x: number; y: number }) => void
   showConfidenceLabels?: boolean
   animateSuggestions?: boolean
 }
@@ -103,6 +107,13 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
     // Add new suggestion edges
     suggestionsRef.current.forEach(suggestion => {
       const edgeId = `suggestion-${suggestion.id}`
+
+      // Cytoscape throws on a second element with an id it already has, and
+      // nothing above would catch it: a suggestion named twice is drawn once.
+      if (suggestionEdgeIds.current.has(edgeId) || cytoscapeInstance.getElementById(edgeId).length > 0) {
+        return
+      }
+
       
       // Check if both nodes exist
       const sourceNode = cytoscapeInstance.getElementById(suggestion.cause_event_id)
@@ -174,7 +185,8 @@ export const CausalSuggestionOverlay: React.FC<CausalSuggestionOverlayProps> = (
           'width': getSuggestionEdgeStyle(suggestion.confidence).width + 2,
           'z-index': 100
         })
-        onSuggestionHoverRef.current?.(suggestion)
+        const middle = edge.renderedMidpoint()
+        onSuggestionHoverRef.current?.(suggestion, { x: middle.x, y: middle.y })
       })
 
       edge.on('mouseout', () => {

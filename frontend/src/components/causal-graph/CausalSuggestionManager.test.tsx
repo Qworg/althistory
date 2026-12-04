@@ -1,28 +1,24 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, within } from '@testing-library/react'
+import { vi, describe, it, expect, afterEach } from 'vitest'
 import CausalSuggestionManager from './CausalSuggestionManager'
-import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
-import { Event, CausalSuggestion, CausalRelationship } from '@/types'
+import { Event } from '@/types'
+import { SuggestionWithState } from '@/hooks/useCausalSuggestions'
 
-// Mock the global store
-vi.mock('@/stores/globalStore')
-const mockUseGlobalStore = vi.mocked(useGlobalStore)
-
-// Mock the API client
+// The panel only shows what it is given and says what the person chose: it
+// must never call the server itself (#65: it created the link, then the hook
+// created it again).
 vi.mock('@/services/api', () => ({
   apiClient: {
     causal: {
       getSuggestions: vi.fn(),
-      createLink: vi.fn()
+      createLink: vi.fn(),
+      sendSuggestionFeedback: vi.fn()
     }
   }
 }))
-const mockGetSuggestions = vi.mocked(apiClient.causal.getSuggestions)
-const mockCreateLink = vi.mocked(apiClient.causal.createLink)
 
-// Mock data
-const mockEvents: Event[] = [
+const events: Event[] = [
   {
     id: '1',
     description: 'Event 1',
@@ -40,464 +36,151 @@ const mockEvents: Event[] = [
     timestamp: '2023-01-02T00:00:00Z',
     created_at: '2023-01-02T00:00:00Z',
     updated_at: '2023-01-02T00:00:00Z'
-  }
-]
-
-const mockSuggestions: CausalSuggestion[] = [
+  },
   {
-    id: 'suggestion-1',
-    cause_event_id: '1',
-    effect_event_id: '2',
-    suggested_weight: 0.8,
-    confidence: 0.9,
-    reasoning: 'Strong causal connection based on temporal proximity and thematic similarity'
+    id: '3',
+    description: 'Event 3',
+    actor: 'Actor 3',
+    target: 'Target 3',
+    timestamp: '2023-01-03T00:00:00Z',
+    created_at: '2023-01-03T00:00:00Z',
+    updated_at: '2023-01-03T00:00:00Z'
   }
 ]
 
-const mockNewRelationship: CausalRelationship = {
-  id: 'rel-1',
+const suggestion = (overrides: Partial<SuggestionWithState> = {}): SuggestionWithState => ({
+  id: '1->2',
   cause_event_id: '1',
   effect_event_id: '2',
-  weight: 0.8,
-  evidence: 'Strong causal connection based on temporal proximity and thematic similarity',
+  suggested_weight: 0.8,
   confidence: 0.9,
   relationship_type: 'direct',
-  created_at: '2023-01-01T00:00:00Z',
-  updated_at: '2023-01-01T00:00:00Z'
-}
+  reasoning: 'Strong causal connection based on temporal proximity and thematic similarity',
+  isVisible: true,
+  isProcessing: false,
+  ...overrides
+})
 
 describe('CausalSuggestionManager', () => {
-  const mockAddError = vi.fn()
-  const mockAddCausalRelationship = vi.fn()
-
-  // Base mock store state for reuse in tests
-  const getBaseMockStoreState = () => ({
-    events: mockEvents,
-    causalRelationships: [] as CausalRelationship[],
-    addCausalRelationship: mockAddCausalRelationship,
-    addError: mockAddError,
-    arcs: [],
-    inferredPressures: [],
-    selectedEvents: [],
-    selectedArcs: [],
-    activeFilters: {
-      dateRange: null,
-      actors: [],
-      targets: [],
-      eventTypes: [],
-      arcLevels: [],
-      causalWeightRange: [0, 1],
-      confidenceThreshold: 0,
-      searchQuery: ''
-    },
-    viewMode: 'causal' as const,
-    uiState: {
-      sidebarCollapsed: false,
-      filterPanelOpen: true,
-      activeModal: null,
-      dragState: {
-        isDragging: false,
-        dragType: null,
-        draggedItemId: null
-      },
-      selectionState: {
-        isSelecting: false,
-        selectionType: 'single',
-        selectionBox: null
-      }
-    },
-    userPreferences: {
-      theme: 'light' as const,
-      defaultViewMode: 'timeline' as const,
-      timelineHeight: 600,
-      showEventLabels: true,
-      autoSaveFilters: true,
-      notificationSettings: {
-        showSuccess: true,
-        showErrors: true,
-        showWarnings: true
-      },
-      accessibility: {
-        highContrast: false,
-        reducedMotion: false,
-        screenReaderOptimized: false
-      }
-    },
-    sessionData: {
-      lastActiveFilters: {
-        dateRange: null,
-        actors: [],
-        targets: [],
-        eventTypes: [],
-        arcLevels: [],
-        causalWeightRange: [0, 1],
-        confidenceThreshold: 0,
-        searchQuery: ''
-      },
-      lastViewMode: 'timeline' as const,
-      lastSelectedEvents: [],
-      lastSelectedArcs: [],
-      recentSearches: [],
-      viewportState: {
-        timeline: {
-          zoomLevel: 1,
-          centerTime: null
-        },
-        causalGraph: {
-          layout: 'cose',
-          nodePositions: {}
-        }
-      }
-    },
-    isLoading: false,
-    loadingOperations: new Set<string>(),
-    errors: [],
-    setEvents: vi.fn(),
-    setArcs: vi.fn(),
-    setCausalRelationships: vi.fn(),
-    setInferredPressures: vi.fn(),
-    addEvent: vi.fn(),
-    updateEvent: vi.fn(),
-    deleteEvent: vi.fn(),
-    addArc: vi.fn(),
-    updateArc: vi.fn(),
-    deleteArc: vi.fn(),
-    updateCausalRelationship: vi.fn(),
-    deleteCausalRelationship: vi.fn(),
-    setSelectedEvents: vi.fn(),
-    setSelectedArcs: vi.fn(),
-    toggleEventSelection: vi.fn(),
-    toggleArcSelection: vi.fn(),
-    clearSelection: vi.fn(),
-    setFilters: vi.fn(),
-    updateFilters: vi.fn(),
-    clearFilters: vi.fn(),
-    setViewMode: vi.fn(),
-    setUIState: vi.fn(),
-    setSidebarCollapsed: vi.fn(),
-    setFilterPanelOpen: vi.fn(),
-    setActiveModal: vi.fn(),
-    setDragState: vi.fn(),
-    setSelectionState: vi.fn(),
-    setUserPreferences: vi.fn(),
-    updateSessionData: vi.fn(),
-    setLoading: vi.fn(),
-    addLoadingOperation: vi.fn(),
-    removeLoadingOperation: vi.fn(),
-    clearErrors: vi.fn(),
-    removeError: vi.fn(),
-    savePreferences: vi.fn(),
-    loadPreferences: vi.fn(),
-    saveSessionData: vi.fn(),
-    loadSessionData: vi.fn(),
-    clearPersistedData: vi.fn()
-  })
-
-  beforeEach(() => {
-    mockUseGlobalStore.mockReturnValue(getBaseMockStoreState())
-
-    // Mock API client
-    mockGetSuggestions.mockResolvedValue(mockSuggestions)
-    mockCreateLink.mockResolvedValue(mockNewRelationship)
-  })
-
   afterEach(() => {
     vi.clearAllMocks()
   })
 
-  it('should not render when no focus event or suggestions', () => {
-    render(<CausalSuggestionManager />)
-    
-    // Component should not render anything when no focus event
-    expect(screen.queryByText('AI Suggestions')).not.toBeInTheDocument()
+  it('renders nothing without suggestions', () => {
+    const { container } = render(<CausalSuggestionManager suggestions={[]} events={events} />)
+    expect(container.firstChild).toBeNull()
   })
 
-  it('should load and display suggestions when focusEventId is provided', async () => {
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(mockGetSuggestions).toHaveBeenCalledWith('1', expect.any(AbortSignal))
-    })
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Should show suggestion details
-    expect(screen.getByText('Suggested Causal Link')).toBeInTheDocument()
-    expect(screen.getByText('AI Generated')).toBeInTheDocument()
-    expect(screen.getByText('Confidence: 90%')).toBeInTheDocument()
-    expect(screen.getByText('Weight: 0.80')).toBeInTheDocument()
-  })
-
-  it('should display causal relationship visualization', async () => {
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Should show cause and effect events
+  it('lists a row for each suggestion, from the events it is given', () => {
+    render(
+      <CausalSuggestionManager
+        suggestions={[suggestion(), suggestion({ id: '2->3', cause_event_id: '2', effect_event_id: '3', confidence: 0.6, suggested_weight: 0.55 })]}
+        events={events}
+      />
+    )
+    expect(screen.getByText('2 suggestions')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Reject' })).toHaveLength(2)
     expect(screen.getByText('Actor 1 → Target 1')).toBeInTheDocument()
-    expect(screen.getByText('Actor 2 → Target 2')).toBeInTheDocument()
-    expect(screen.getByText('Event 1')).toBeInTheDocument()
-    expect(screen.getByText('Event 2')).toBeInTheDocument()
+    expect(screen.getByText('Weight: 0.55')).toBeInTheDocument()
+    expect(screen.getAllByText(/"Strong causal connection/)).toHaveLength(2)
   })
 
-  it('should display AI reasoning', async () => {
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Should show reasoning
-    expect(screen.getByText('AI Reasoning:')).toBeInTheDocument()
-    expect(screen.getByText('"Strong causal connection based on temporal proximity and thematic similarity"')).toBeInTheDocument()
+  it('says "1 suggestion", not "1 suggestions"', () => {
+    render(<CausalSuggestionManager suggestions={[suggestion()]} events={events} />)
+    expect(screen.getByText('1 suggestion')).toBeInTheDocument()
   })
 
-  it('should show confidence indicator with appropriate color', async () => {
-    render(<CausalSuggestionManager focusEventId="1" />)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Should show confidence level
-    expect(screen.getByText('Confidence Level')).toBeInTheDocument()
-    expect(screen.getByText('90%')).toBeInTheDocument()
-
-    // Find the confidence bar container (gray background) and verify the colored bar inside
-    const confidenceBars = document.querySelectorAll('.bg-line.rounded-full.h-2')
-    expect(confidenceBars.length).toBeGreaterThan(0)
-
-    // The inner bar should have high confidence styling (green)
-    const innerBar = confidenceBars[0]?.querySelector('div')
-    expect(innerBar).toBeInTheDocument()
-    expect(innerBar).toHaveClass('bg-success') // High confidence >= 0.8
+  it('shows the confidence as a coloured bar', () => {
+    render(<CausalSuggestionManager suggestions={[suggestion()]} events={events} />)
+    expect(screen.getAllByText('90%').length).toBeGreaterThan(0)
+    expect(document.querySelector('.bg-success')).toBeInTheDocument()
   })
 
-  it('should accept suggestion and create causal relationship', async () => {
-    const onSuggestionAccept = vi.fn()
-    
-    render(
-      <CausalSuggestionManager 
-        focusEventId="1" 
-        onSuggestionAccept={onSuggestionAccept}
-      />
-    )
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Click accept button
-    const acceptButton = screen.getByText('Accept')
-    fireEvent.click(acceptButton)
-
-    await waitFor(() => {
-      expect(mockCreateLink).toHaveBeenCalledWith(
-        '1',
-        '2',
-        {
-          weight: 0.8,
-          evidence: 'Strong causal connection based on temporal proximity and thematic similarity',
-          confidence: 0.9,
-          relationship_type: 'direct'
-        }
-      )
-    })
-
-    expect(mockAddCausalRelationship).toHaveBeenCalledWith(mockNewRelationship)
-    expect(onSuggestionAccept).toHaveBeenCalledWith(mockSuggestions[0])
-  })
-
-  it('should reject suggestion and remove it from list', async () => {
+  it('hands Accept, Reject and Hide on, and calls no server itself', () => {
+    const onSuggestionAccept = vi.fn().mockResolvedValue(undefined)
     const onSuggestionReject = vi.fn()
-    
+    const onSuggestionHide = vi.fn()
+    const only = suggestion()
     render(
-      <CausalSuggestionManager 
-        focusEventId="1" 
+      <CausalSuggestionManager
+        suggestions={[only]}
+        events={events}
+        onSuggestionAccept={onSuggestionAccept}
         onSuggestionReject={onSuggestionReject}
+        onSuggestionHide={onSuggestionHide}
       />
     )
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
 
-    // Click reject button
-    const rejectButton = screen.getByText('Reject')
-    fireEvent.click(rejectButton)
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.click(screen.getByTitle('Hide suggestion'))
 
-    // Suggestion should be removed from view
-    await waitFor(() => {
-      expect(screen.queryByText('Suggested Causal Link')).not.toBeInTheDocument()
-    })
-
-    expect(onSuggestionReject).toHaveBeenCalledWith(mockSuggestions[0])
+    expect(onSuggestionAccept).toHaveBeenCalledTimes(1)
+    expect(onSuggestionAccept).toHaveBeenCalledWith(only)
+    expect(onSuggestionReject).toHaveBeenCalledWith(only)
+    expect(onSuggestionHide).toHaveBeenCalledWith(only)
+    expect(apiClient.causal.createLink).not.toHaveBeenCalled()
+    expect(apiClient.causal.getSuggestions).not.toHaveBeenCalled()
+    expect(apiClient.causal.sendSuggestionFeedback).not.toHaveBeenCalled()
   })
 
-  it('should show feedback modal when feedback button is clicked', async () => {
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Click feedback button
-    const feedbackButton = screen.getByText('Feedback')
-    fireEvent.click(feedbackButton)
-
-    // Should show feedback modal
-    expect(screen.getByText('Provide Feedback')).toBeInTheDocument()
-    expect(screen.getByText('How helpful was this suggestion?')).toBeInTheDocument()
-    expect(screen.getByText('Helpful - Good suggestion')).toBeInTheDocument()
-    expect(screen.getByText('Not helpful - Irrelevant')).toBeInTheDocument()
-    expect(screen.getByText('Needs improvement - Could be better')).toBeInTheDocument()
+  it('does not leave a failed accept unhandled (the hook reports it)', async () => {
+    const onSuggestionAccept = vi.fn().mockRejectedValue(new Error('refused'))
+    render(<CausalSuggestionManager suggestions={[suggestion()]} events={events} onSuggestionAccept={onSuggestionAccept} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    await Promise.resolve()
+    expect(onSuggestionAccept).toHaveBeenCalledTimes(1)
   })
 
-  it('should submit feedback and close modal', async () => {
-    const onSuggestionFeedback = vi.fn()
-    
+  it('disables the actions of a suggestion being saved', () => {
+    render(<CausalSuggestionManager suggestions={[suggestion({ isProcessing: true })]} events={events} />)
+    expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled()
+  })
+
+  it('counts hidden suggestions and offers to show them', () => {
+    const onShowAllSuggestions = vi.fn()
     render(
-      <CausalSuggestionManager 
-        focusEventId="1" 
-        onSuggestionFeedback={onSuggestionFeedback}
+      <CausalSuggestionManager
+        suggestions={[suggestion(), suggestion({ id: '2->3', cause_event_id: '2', effect_event_id: '3', isVisible: false })]}
+        events={events}
+        onShowAllSuggestions={onShowAllSuggestions}
       />
     )
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
+    expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 hidden' }))
+    expect(onShowAllSuggestions).toHaveBeenCalled()
+  })
 
-    // Open feedback modal
-    const feedbackButton = screen.getByText('Feedback')
-    fireEvent.click(feedbackButton)
+  it('collects feedback in a dialog and hands it on', () => {
+    const onSuggestionFeedback = vi.fn()
+    const only = suggestion()
+    render(<CausalSuggestionManager suggestions={[only]} events={events} onSuggestionFeedback={onSuggestionFeedback} />)
 
-    // Select rating
-    const notHelpfulRadio = screen.getByLabelText('Not helpful - Irrelevant')
-    fireEvent.click(notHelpfulRadio)
+    fireEvent.click(screen.getByRole('button', { name: 'Feedback' }))
+    const dialog = screen.getByRole('dialog', { name: 'Provide Feedback' })
+    fireEvent.click(within(dialog).getByLabelText(/^Not helpful/))
+    fireEvent.change(within(dialog).getByPlaceholderText(/Tell us more/), { target: { value: 'Wrong actors' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Submit Feedback' }))
 
-    // Add comment
-    const commentTextarea = screen.getByPlaceholderText('Tell us more about your experience with this suggestion...')
-    fireEvent.change(commentTextarea, { target: { value: 'This suggestion was not relevant to my analysis' } })
+    expect(onSuggestionFeedback).toHaveBeenCalledWith(only, expect.objectContaining({ rating: 'not_helpful', comment: 'Wrong actors' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
 
-    // Submit feedback
-    const submitButton = screen.getByText('Submit Feedback')
-    fireEvent.click(submitButton)
-
-    // Modal should close
-    await waitFor(() => {
-      expect(screen.queryByText('Provide Feedback')).not.toBeInTheDocument()
-    })
-
-    expect(onSuggestionFeedback).toHaveBeenCalledWith(
-      mockSuggestions[0],
-      {
-        rating: 'not_helpful',
-        comment: 'This suggestion was not relevant to my analysis',
-        improvementSuggestion: ''
-      }
+  it('shows the feedback given', () => {
+    render(
+      <CausalSuggestionManager
+        suggestions={[suggestion({ userFeedback: { rating: 'helpful', comment: 'Spot on' } })]}
+        events={events}
+      />
     )
+    expect(screen.getByText('Your Feedback:')).toBeInTheDocument()
+    expect(screen.getByText('"Spot on"')).toBeInTheDocument()
   })
 
-  it('should hide suggestion when hide button is clicked', async () => {
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Click hide button (X button)
-    const hideButton = screen.getByTitle('Hide suggestion')
-    fireEvent.click(hideButton)
-
-    // Suggestion should be hidden but component should still show
-    expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    expect(screen.queryByText('Suggested Causal Link')).not.toBeInTheDocument()
-  })
-
-  it('should handle API errors gracefully', async () => {
-    mockGetSuggestions.mockRejectedValue(new Error('API Error'))
-    
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(mockAddError).toHaveBeenCalledWith({
-        message: 'Failed to load causal suggestions',
-        type: 'network'
-      })
-    })
-  })
-
-  it('should show empty state when no suggestions are available', async () => {
-    mockGetSuggestions.mockResolvedValue([])
-
-    render(<CausalSuggestionManager focusEventId="1" />)
-
-    // When API returns empty array, the component returns null (doesn't render)
-    // This is the expected behavior - the component only renders when there are suggestions
-    await waitFor(() => {
-      expect(mockGetSuggestions).toHaveBeenCalledWith('1', expect.any(AbortSignal))
-    })
-
-    // Component should not be rendered when there are no suggestions
-    expect(screen.queryByText('AI Suggestions')).not.toBeInTheDocument()
-    expect(screen.queryByText('No suggestions available')).not.toBeInTheDocument()
-  })
-
-  it('should prevent accepting suggestion if relationship already exists', async () => {
-    // Mock existing relationship
-    mockUseGlobalStore.mockReturnValue({
-      ...getBaseMockStoreState(),
-      causalRelationships: [mockNewRelationship]
-    })
-    
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Click accept button
-    const acceptButton = screen.getByText('Accept')
-    fireEvent.click(acceptButton)
-
-    await waitFor(() => {
-      expect(mockAddError).toHaveBeenCalledWith({
-        message: 'Causal relationship already exists between these events',
-        type: 'validation'
-      })
-    })
-
-    // Should not create new relationship
-    expect(mockCreateLink).not.toHaveBeenCalled()
-  })
-
-  it('should show processing state when accepting suggestion', async () => {
-    // Delay the API response
-    mockCreateLink.mockImplementation(() => 
-      new Promise(resolve => setTimeout(() => resolve(mockNewRelationship), 100))
-    )
-    
-    render(<CausalSuggestionManager focusEventId="1" />)
-    
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
-    })
-
-    // Click accept button
-    const acceptButton = screen.getByText('Accept')
-    fireEvent.click(acceptButton)
-
-    // Should show processing state
-    expect(screen.getByText('Creating...')).toBeInTheDocument()
-    expect(acceptButton).toBeDisabled()
-
-    // Wait for completion
-    await waitFor(() => {
-      expect(screen.queryByText('Creating...')).not.toBeInTheDocument()
-    })
+  it('shows an empty state when every suggestion is hidden', () => {
+    render(<CausalSuggestionManager suggestions={[suggestion({ isVisible: false })]} events={events} />)
+    expect(screen.getByText('No suggestions available')).toBeInTheDocument()
   })
 })

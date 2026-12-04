@@ -52,6 +52,7 @@ import {
   ArcFilters,
   CausalPath,
   CausalSuggestion,
+  SuggestionFeedbackRequest,
   EventCluster,
   Pattern,
   CopyResult,
@@ -169,6 +170,61 @@ export interface GraphScope {
 /** Request config naming `scope`'s graph, or nothing (the tab's graph is sent). */
 function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, string> } {
     return scope?.graphId ? { headers: { 'X-Graph-Id': scope.graphId } } : {}
+}
+
+const SUGGESTED_TYPES = ['direct', 'indirect', 'contributory'] as const
+
+/** A score of 0 to 1, or nothing. */
+function scoreOf(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined
+}
+
+/**
+ * A suggestion as the app holds it, from the one the server sends; nothing for
+ * one that lacks its events, its weight or its confidence.
+ *
+ * The server puts the weight, confidence and type inside
+ * `suggested_relationship` and sends no id. Read as if they were on top, the
+ * confidence filter let everything through, an accepted link went out with no
+ * strength (and was refused), every suggestion had the same (undefined) id, so
+ * accepting one acted on all, and the canvas threw on the second edge of that
+ * id (#65). A suggestion is named by its pair: a graph suggests a pair once.
+ */
+export function toCausalSuggestion(raw: unknown): CausalSuggestion | undefined {
+    if (typeof raw !== 'object' || raw === null) return undefined
+    const record = raw as Record<string, unknown>
+    const relationship = (typeof record.suggested_relationship === 'object' && record.suggested_relationship !== null
+        ? record.suggested_relationship
+        : {}) as Record<string, unknown>
+    const cause = record.cause_event_id
+    const effect = record.effect_event_id
+    const weight = scoreOf(relationship.weight)
+    const confidence = scoreOf(relationship.confidence)
+    if (typeof cause !== 'string' || !cause || typeof effect !== 'string' || !effect) return undefined
+    if (weight === undefined || confidence === undefined) return undefined
+    const type = (SUGGESTED_TYPES as readonly unknown[]).includes(relationship.relationship_type)
+        ? relationship.relationship_type as CausalSuggestion['relationship_type']
+        : 'direct'
+    const reasoning = typeof record.reasoning === 'string' && record.reasoning.trim()
+        ? record.reasoning
+        : typeof relationship.evidence === 'string' ? relationship.evidence : ''
+    return {
+        id: `${cause}->${effect}`,
+        cause_event_id: cause,
+        effect_event_id: effect,
+        suggested_weight: weight,
+        confidence,
+        relationship_type: type,
+        reasoning,
+    }
+}
+
+/** What the suggestions are read with, beyond the event they are for. */
+export interface SuggestionQuery {
+    /** Only those at least this sure (the server's default is 0.5). */
+    minConfidence?: number
+    /** At most this many, the most confident first (the server allows 100). */
+    limit?: number
 }
 
 /**
@@ -790,14 +846,48 @@ class APIClient {
             return paths
         },
 
-        getSuggestions: async (eventId: string, signal?: AbortSignal, options?: GraphScope): Promise<CausalSuggestion[]> => {
+        getSuggestions: async (
+            eventId: string,
+            signal?: AbortSignal,
+            options?: GraphScope,
+            query?: SuggestionQuery
+        ): Promise<CausalSuggestion[]> => {
+            let response: AxiosResponse<{ success: boolean; data?: unknown }>
             try {
-                const response: AxiosResponse<{ success: boolean; data: CausalSuggestion[] }> = await this.client.get('/causal/suggestions', {
-                    params: { event_id: eventId },
+                response = await this.client.get('/causal/suggestions', {
+                    params: {
+                        eventId,
+                        ...(query?.minConfidence !== undefined ? { minConfidence: query.minConfidence } : {}),
+                        ...(query?.limit !== undefined ? { limit: query.limit } : {}),
+                    },
                     signal,
                     ...scopedTo(options)
                 })
-                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+            const list = response.data?.data
+            if (!Array.isArray(list)) {
+                throw new APIError('The suggestions route answered without a list of suggestions', response.status, 'INVALID_RESPONSE')
+            }
+            const seen = new Set<string>()
+            const suggestions: CausalSuggestion[] = []
+            for (const raw of list) {
+                const suggestion = toCausalSuggestion(raw)
+                if (!suggestion || seen.has(suggestion.id)) continue
+                seen.add(suggestion.id)
+                suggestions.push(suggestion)
+            }
+            return suggestions
+        },
+
+        /**
+         * Tell the server what the person made of a suggestion. A rejection
+         * keeps the pair out of the graph's suggestions from then on (Req 12.4).
+         */
+        sendSuggestionFeedback: async (feedback: SuggestionFeedbackRequest, options?: GraphScope): Promise<void> => {
+            try {
+                await this.client.post('/causal/suggestions/feedback', feedback, scopedTo(options))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

@@ -1,5 +1,5 @@
-import { useState, useCallback, useRef, useEffect } from 'react'
-import { CausalSuggestion, CausalRelationshipData } from '@/types'
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import { CausalSuggestion, CausalRelationship, CausalRelationshipData, Event } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { apiClient } from '@/services/api'
@@ -39,7 +39,31 @@ export interface SuggestionStats {
   highConfidenceCount: number
 }
 
-export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>) => {
+/**
+ * The graph the suggestions are about: its events and its links, as the view
+ * that shows them already has them (its React Query data).
+ *
+ * Not the global store's `events` and `causalRelationships`: nothing fills
+ * those from the server, so the panel found no event to show and accepting
+ * failed with "Referenced events not found" (#95).
+ */
+export interface SuggestionGraph {
+  events: readonly Event[]
+  causalRelationships: readonly CausalRelationship[]
+}
+
+/** The most suggestions one request asks the server for. */
+const SUGGESTION_REQUEST_LIMIT = 50
+
+const linkKey = (causeId: string, effectId: string) => `${causeId}\u0000${effectId}`
+
+/**
+ * The causal link suggestions for one event, and the one place that acts on
+ * them: loading, accepting, rejecting and feedback all go through here. The
+ * panel and the canvas overlay only show what this holds. (Accept used to
+ * live in both the panel and this hook, so each accept created the link twice.)
+ */
+export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Partial<SuggestionFilters>) => {
   const [suggestions, setSuggestions] = useState<SuggestionWithState[]>([])
   const [filters, setFilters] = useState<SuggestionFilters>({
     minConfidence: 0.3,
@@ -49,13 +73,26 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
     sortOrder: 'desc',
     ...initialFilters
   })
-  
+
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastFocusEventId, setLastFocusEventId] = useState<string | null>(null)
-  
+
   const feedbackCache = useRef<Map<string, SuggestionFeedback>>(new Map())
-  const { events, causalRelationships, addCausalRelationship, addError } = useGlobalStore()
+  const addError = useGlobalStore(state => state.addError)
+  const { events, causalRelationships } = graph
+
+  const eventsById = useMemo(() => {
+    const index = new Map<string, Event>()
+    for (const event of events) index.set(event.id, event)
+    return index
+  }, [events])
+
+  // Read at the moment of an action, so the actions keep one identity.
+  const graphRef = useRef({ eventsById, causalRelationships })
+  graphRef.current = { eventsById, causalRelationships }
+  const filtersRef = useRef(filters)
+  filtersRef.current = filters
 
   // Calculate suggestion statistics
   const calculateStats = useCallback((): SuggestionStats => {
@@ -64,8 +101,8 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
     const hidden = suggestions.filter(s => !s.isVisible).length
     const accepted = suggestions.filter(s => s.isAccepted).length
     const rejected = suggestions.filter(s => s.isRejected).length
-    const avgConfidence = suggestions.length > 0 
-      ? suggestions.reduce((sum, s) => sum + s.confidence, 0) / suggestions.length 
+    const avgConfidence = suggestions.length > 0
+      ? suggestions.reduce((sum, s) => sum + s.confidence, 0) / suggestions.length
       : 0
     const highConfidenceCount = suggestions.filter(s => s.confidence >= 0.8).length
 
@@ -85,19 +122,25 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
     const filtered = suggestions.filter(suggestion => {
       // Confidence filter
       if (suggestion.confidence < filters.minConfidence) return false
-      
+
       // Processed filter
       if (!filters.includeProcessed && (suggestion.isAccepted || suggestion.isRejected)) {
         return false
       }
-      
+
+      // Only a link between two events the view shows: one whose other end is
+      // filtered out could be neither drawn nor described.
+      if (!eventsById.has(suggestion.cause_event_id) || !eventsById.has(suggestion.effect_event_id)) {
+        return false
+      }
+
       return true
     })
 
     // Sort suggestions
     filtered.sort((a, b) => {
       let comparison = 0
-      
+
       switch (filters.sortBy) {
         case 'confidence':
           comparison = a.confidence - b.confidence
@@ -107,24 +150,46 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
           break
         case 'timestamp': {
           // Sort by cause event timestamp as proxy
-          const aEvent = events.find(e => e.id === a.cause_event_id)
-          const bEvent = events.find(e => e.id === b.cause_event_id)
+          const aEvent = eventsById.get(a.cause_event_id)
+          const bEvent = eventsById.get(b.cause_event_id)
           if (aEvent && bEvent) {
             comparison = compareInstants(toInstant(aEvent.timestamp), toInstant(bEvent.timestamp))
           }
           break
         }
       }
-      
+
       return filters.sortOrder === 'desc' ? -comparison : comparison
     })
 
     // Limit results
     return filtered.slice(0, filters.maxSuggestions)
-  }, [suggestions, filters, events])
+  }, [suggestions, filters, eventsById])
 
   // Ref to track if suggestions have been loaded (avoids dependency on suggestions.length)
   const hasLoadedRef = useRef(false)
+  // The request in flight: a newer one (another event) supersedes it.
+  const requestRef = useRef<AbortController | null>(null)
+  // The suggestions being accepted, or accepted: each is sent to the server once.
+  const settlingRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => () => requestRef.current?.abort(), [])
+
+  /** The suggestions for an event, from the server, with the state this keeps for them. */
+  const fetchSuggestions = useCallback(async (eventId: string, signal: AbortSignal): Promise<SuggestionWithState[]> => {
+    const raw = await apiClient.causal.getSuggestions(eventId, signal, undefined, {
+      minConfidence: filtersRef.current.minConfidence,
+      limit: SUGGESTION_REQUEST_LIMIT,
+    })
+    return raw.map(suggestion => ({
+      ...suggestion,
+      isVisible: true,
+      isProcessing: false,
+      userFeedback: feedbackCache.current.get(suggestion.id),
+      isAccepted: false,
+      isRejected: false
+    }))
+  }, [])
 
   // Load suggestions for a specific event
   const loadSuggestions = useCallback(async (eventId: string, force = false) => {
@@ -133,93 +198,85 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
       return
     }
 
+    requestRef.current?.abort()
+    const request = new AbortController()
+    requestRef.current = request
+
     setIsLoading(true)
     setError(null)
     setLastFocusEventId(eventId)
 
     try {
-      const rawSuggestions = await apiClient.causal.getSuggestions(eventId)
-
-      // Transform to suggestions with state
-      const suggestionsWithState: SuggestionWithState[] = rawSuggestions.map(suggestion => ({
-        ...suggestion,
-        isVisible: true,
-        isProcessing: false,
-        userFeedback: feedbackCache.current.get(suggestion.id),
-        isAccepted: false,
-        isRejected: false
-      }))
-
-      setSuggestions(suggestionsWithState)
+      const loaded = await fetchSuggestions(eventId, request.signal)
+      if (request.signal.aborted) return
+      settlingRef.current = new Set()
+      setSuggestions(loaded)
       hasLoadedRef.current = true
-
     } catch (err) {
+      if (request.signal.aborted) return
       const errorMessage = err instanceof Error ? err.message : 'Failed to load suggestions'
       setError(errorMessage)
       reportApiError(null, err, 'network', addError)
       hasLoadedRef.current = false
     } finally {
-      setIsLoading(false)
+      if (requestRef.current === request) {
+        requestRef.current = null
+        setIsLoading(false)
+      }
     }
-  }, [lastFocusEventId, addError]) // Removed suggestions.length to break dependency cycle
+  }, [lastFocusEventId, addError, fetchSuggestions])
 
   // Accept a suggestion and create causal relationship
-  const acceptSuggestion = useCallback(async (suggestion: SuggestionWithState) => {
-    // Mark as processing
-    setSuggestions(prev => prev.map(s => 
+  const acceptSuggestion = useCallback(async (suggestion: CausalSuggestion) => {
+    // One request per suggestion: a second click while it is saving, or after
+    // it was made, does nothing.
+    if (settlingRef.current.has(suggestion.id)) return undefined
+    settlingRef.current.add(suggestion.id)
+    setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, isProcessing: true } : s
     ))
 
     try {
+      const { eventsById: known, causalRelationships: links } = graphRef.current
       // Check if relationship already exists
-      const existingRelationship = causalRelationships.find(rel => 
-        rel.cause_event_id === suggestion.cause_event_id && 
-        rel.effect_event_id === suggestion.effect_event_id
-      )
-      
-      if (existingRelationship) {
+      const existing = new Set(links.map(rel => linkKey(rel.cause_event_id, rel.effect_event_id)))
+      if (existing.has(linkKey(suggestion.cause_event_id, suggestion.effect_event_id))) {
         throw new Error('Causal relationship already exists between these events')
       }
 
       // Validate temporal ordering
-      const causeEvent = events.find(e => e.id === suggestion.cause_event_id)
-      const effectEvent = events.find(e => e.id === suggestion.effect_event_id)
-      
+      const causeEvent = known.get(suggestion.cause_event_id)
+      const effectEvent = known.get(suggestion.effect_event_id)
+
       if (!causeEvent || !effectEvent) {
         throw new Error('Referenced events not found')
       }
 
-      const causeTime = toInstant(causeEvent.timestamp)
-      const effectTime = toInstant(effectEvent.timestamp)
-
       // The rule the whole project uses: a cause may not follow its effect,
       // but it may happen at the same moment.
-      if (isTemporalInversion(causeTime, effectTime)) {
+      if (isTemporalInversion(toInstant(causeEvent.timestamp), toInstant(effectEvent.timestamp))) {
         throw new Error('Cause event must not occur after the effect event')
       }
 
-      // Create relationship data
+      // The suggestion's own strength, confidence and type, and its reasoning
+      // as the link's evidence (which the server requires).
       const relationshipData: CausalRelationshipData = {
         weight: suggestion.suggested_weight,
-        evidence: suggestion.reasoning,
+        evidence: suggestion.reasoning || 'Suggested from the timing and the actors of the two events',
         confidence: suggestion.confidence,
-        relationship_type: 'direct' // Could be enhanced to infer from suggestion
+        relationship_type: suggestion.relationship_type
       }
 
-      // Create via API
       const newRelationship = await apiClient.causal.createLink(
         suggestion.cause_event_id,
         suggestion.effect_event_id,
         relationshipData
       )
 
-      // Update global state
-      addCausalRelationship(newRelationship)
-
       // Mark suggestion as accepted
-      setSuggestions(prev => prev.map(s => 
-        s.id === suggestion.id 
-          ? { ...s, isProcessing: false, isAccepted: true, isVisible: filters.includeProcessed }
+      setSuggestions(prev => prev.map(s =>
+        s.id === suggestion.id
+          ? { ...s, isProcessing: false, isAccepted: true, isVisible: filtersRef.current.includeProcessed }
           : s
       ))
 
@@ -231,41 +288,67 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
       reportApiError(null, err, 'validation', addError)
 
       // Remove processing state
-      setSuggestions(prev => prev.map(s => 
+      settlingRef.current.delete(suggestion.id)
+      setSuggestions(prev => prev.map(s =>
         s.id === suggestion.id ? { ...s, isProcessing: false } : s
       ))
 
       throw err
     }
-  }, [causalRelationships, events, addCausalRelationship, addError, filters.includeProcessed])
+  }, [addError])
 
-  // Reject a suggestion
-  const rejectSuggestion = useCallback((suggestion: SuggestionWithState, reason?: string) => {
-    setSuggestions(prev => prev.map(s => 
-      s.id === suggestion.id 
-        ? { 
-            ...s, 
-            isRejected: true, 
-            isVisible: filters.includeProcessed,
-            userFeedback: reason ? { 
-              rating: 'not_helpful' as const, 
-              comment: reason 
+  /** Send what the person said to the server; a failure is reported, not thrown. */
+  const sendFeedback = useCallback((suggestion: CausalSuggestion, feedback: { rejected?: boolean } & Partial<SuggestionFeedback>) => {
+    apiClient.causal
+      .sendSuggestionFeedback({
+        causeEventId: suggestion.cause_event_id,
+        effectEventId: suggestion.effect_event_id,
+        ...(feedback.rejected ? { rejected: true } : {}),
+        ...(feedback.rating ? { rating: feedback.rating } : {}),
+        ...(feedback.comment?.trim() ? { comment: feedback.comment.trim() } : {}),
+        ...(feedback.improvementSuggestion?.trim() ? { improvementSuggestion: feedback.improvementSuggestion.trim() } : {}),
+      })
+      .catch(err => {
+        reportApiError(
+          feedback.rejected
+            ? 'The rejection could not be saved, so this link may be suggested again'
+            : 'Your feedback on the suggestion could not be saved',
+          err,
+          'network',
+          addError
+        )
+      })
+  }, [addError])
+
+  // Reject a suggestion: it leaves the view, and the server is told, so it is
+  // not suggested again for this graph (Req 12.4).
+  const rejectSuggestion = useCallback((suggestion: CausalSuggestion, reason?: string) => {
+    setSuggestions(prev => prev.map(s =>
+      s.id === suggestion.id
+        ? {
+            ...s,
+            isRejected: true,
+            isVisible: filtersRef.current.includeProcessed,
+            userFeedback: reason ? {
+              rating: 'not_helpful' as const,
+              comment: reason
             } : s.userFeedback
           }
         : s
     ))
-  }, [filters.includeProcessed])
+    sendFeedback(suggestion, { rejected: true, ...(reason ? { comment: reason } : {}) })
+  }, [sendFeedback])
 
   // Hide a suggestion temporarily
-  const hideSuggestion = useCallback((suggestion: SuggestionWithState) => {
-    setSuggestions(prev => prev.map(s => 
+  const hideSuggestion = useCallback((suggestion: CausalSuggestion) => {
+    setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, isVisible: false } : s
     ))
   }, [])
 
   // Show a hidden suggestion
-  const showSuggestion = useCallback((suggestion: SuggestionWithState) => {
-    setSuggestions(prev => prev.map(s => 
+  const showSuggestion = useCallback((suggestion: CausalSuggestion) => {
+    setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, isVisible: true } : s
     ))
   }, [])
@@ -280,19 +363,24 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
     setSuggestions(prev => prev.map(s => ({ ...s, isVisible: false })))
   }, [])
 
-  // Add feedback to a suggestion
-  const addFeedback = useCallback((suggestion: SuggestionWithState, feedback: SuggestionFeedback) => {
+  // Add feedback to a suggestion, and send it to the server
+  const addFeedback = useCallback((suggestion: CausalSuggestion, feedback: SuggestionFeedback) => {
     // Cache feedback
     feedbackCache.current.set(suggestion.id, feedback)
-    
+
     // Update suggestion state
-    setSuggestions(prev => prev.map(s => 
+    setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, userFeedback: feedback } : s
     ))
-  }, [])
+    sendFeedback(suggestion, feedback)
+  }, [sendFeedback])
 
   // Clear all suggestions
   const clearSuggestions = useCallback(() => {
+    settlingRef.current = new Set()
+    requestRef.current?.abort()
+    requestRef.current = null
+    setIsLoading(false)
     setSuggestions([])
     setLastFocusEventId(null)
     setError(null)
@@ -306,10 +394,10 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
 
   // Bulk accept suggestions above confidence threshold
   const bulkAcceptByConfidence = useCallback(async (minConfidence: number) => {
-    const toAccept = suggestions.filter(s => 
-      s.confidence >= minConfidence && 
-      s.isVisible && 
-      !s.isAccepted && 
+    const toAccept = suggestions.filter(s =>
+      s.confidence >= minConfidence &&
+      s.isVisible &&
+      !s.isAccepted &&
       !s.isRejected &&
       !s.isProcessing
     )
@@ -326,10 +414,10 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
 
   // Bulk reject suggestions below confidence threshold
   const bulkRejectByConfidence = useCallback((maxConfidence: number, reason?: string) => {
-    const toReject = suggestions.filter(s => 
-      s.confidence <= maxConfidence && 
-      s.isVisible && 
-      !s.isAccepted && 
+    const toReject = suggestions.filter(s =>
+      s.confidence <= maxConfidence &&
+      s.isVisible &&
+      !s.isAccepted &&
       !s.isRejected
     )
 
@@ -342,14 +430,14 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
 
   // Get suggestions for a specific event pair
   const getSuggestionsForEventPair = useCallback((causeEventId: string, effectEventId: string) => {
-    return suggestions.filter(s => 
+    return suggestions.filter(s =>
       s.cause_event_id === causeEventId && s.effect_event_id === effectEventId
     )
   }, [suggestions])
 
   // Check if a suggestion exists for an event pair
   const hasSuggestionForEventPair = useCallback((causeEventId: string, effectEventId: string) => {
-    return suggestions.some(s => 
+    return suggestions.some(s =>
       s.cause_event_id === causeEventId && s.effect_event_id === effectEventId
     )
   }, [suggestions])
@@ -357,36 +445,35 @@ export const useCausalSuggestions = (initialFilters?: Partial<SuggestionFilters>
   // Track previous causalRelationships length to detect actual changes
   const prevRelationshipsLengthRef = useRef(causalRelationships.length)
 
-  // Auto-refresh suggestions when causal relationships change (not on initial load or focus change)
+  // Refresh quietly when the graph's links change (the server leaves out a
+  // pair that is linked now), not on the first load or a change of event.
   useEffect(() => {
-    // Only refresh if relationships actually changed (not just on mount or focus change)
     const relationshipsChanged = prevRelationshipsLengthRef.current !== causalRelationships.length
     prevRelationshipsLengthRef.current = causalRelationships.length
 
     if (relationshipsChanged && lastFocusEventId && hasLoadedRef.current) {
-      // Debounce refresh to avoid excessive API calls
+      const refresh = new AbortController()
       const timeoutId = setTimeout(() => {
-        // Use ref to avoid dependency on loadSuggestions
-        apiClient.causal.getSuggestions(lastFocusEventId)
-          .then(rawSuggestions => {
-            const suggestionsWithState: SuggestionWithState[] = rawSuggestions.map(suggestion => ({
-              ...suggestion,
-              isVisible: true,
-              isProcessing: false,
-              userFeedback: feedbackCache.current.get(suggestion.id),
-              isAccepted: false,
-              isRejected: false
-            }))
-            setSuggestions(suggestionsWithState)
+        fetchSuggestions(lastFocusEventId, refresh.signal)
+          .then(loaded => {
+            if (refresh.signal.aborted) return
+            // What was rejected or accepted meanwhile stays so.
+            setSuggestions(prev => {
+              const settled = new Map(prev.filter(s => s.isRejected || s.isAccepted).map(s => [s.id, s]))
+              return loaded.map(s => settled.get(s.id) ?? s)
+            })
           })
           .catch(err => {
-            console.error('Failed to refresh suggestions:', err)
+            if (!refresh.signal.aborted) console.error('Failed to refresh suggestions:', err)
           })
       }, 1000)
 
-      return () => clearTimeout(timeoutId)
+      return () => {
+        clearTimeout(timeoutId)
+        refresh.abort()
+      }
     }
-  }, [causalRelationships.length, lastFocusEventId])
+  }, [causalRelationships.length, lastFocusEventId, fetchSuggestions])
 
   return {
     // State
