@@ -120,9 +120,11 @@ verbatim. The build also writes `precache-manifest.json` (the
 font it made. At install the worker caches all of them, with `/`,
 `/index.html`, `/favicon.svg` and the assets `index.html` references. The
 manifest, `/` and `/index.html` are required: if any of them cannot be fetched
-(a network error, or an error status), the install fails, its partial cache is
-deleted, and the browser keeps the worker it has with its whole cache, rather
-than activate one that could not answer an offline reload. A single chunk that
+(a network error, or an error status), the install fails, the partial cache
+it created is deleted (never a cache that was there before it), and the
+browser keeps the worker it has with its whole cache, rather than activate one
+that could not answer an offline reload. `/index.html` is fetched once, and
+the cached page is the one whose asset list was read. A single chunk that
 fails is tolerated (see the copy-across below). The
 whole list matters because each view and dialog is a chunk of its own (#103),
 fetched only when opened, and the first view's chunk is fetched before the
@@ -134,8 +136,11 @@ the cache when `response.ok`, so a 404/500 page cannot replace the cached
 shell, and a page served in place of a script, stylesheet or font (a server's
 SPA fallback for a chunk a deploy removed) is never cached as that file.
 
-The same plugin stamps the copied `sw.js` with an id of the build's files
-(`serviceWorkerBuild.ts`), which is part of the cache's name. A browser only
+The same plugin stamps the copied `sw.js` with an id of the build's files and
+of the worker's own source (`serviceWorkerBuild.ts`), which is part of the
+cache's name. The source counts so that a deploy changing only `sw.js` still
+gets a cache of its own: a new worker never installs into the cache the
+current one serves from. A browser only
 installs a new worker when the worker's bytes change, so without the stamp a
 deploy would never install one: its new chunks would not be cached for
 offline, and the old build's files would stay in the cache for ever. With it,
@@ -159,8 +164,9 @@ and the shell, so it holds its build, short of a chunk it could not fetch and
 no older cache had. A tab still running the build before a deploy, whose
 worker the deploy's worker replaced, gets the new build that way. Offline with
 no worker in control, it says this part needs a connection the first time it
-opens; offline after a reload has already landed on the same failure, Try
-again makes no other reload and says to try again when back online. For the
+opens; offline within a minute of a reload for a chunk (the guard is the
+tab's, not one chunk's), Try again makes no other reload and says to try again
+when back online. For the
 same reason no view is imported ahead of being opened.
 
 Its behaviour is tested by evaluating the script in a sandbox with fake

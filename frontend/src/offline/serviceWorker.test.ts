@@ -47,6 +47,7 @@ interface FakeCaches {
   match: (key: string | Request, options?: { ignoreVary?: boolean }) => Promise<Response | undefined>
   keys: () => Promise<string[]>
   delete: (name: string) => Promise<boolean>
+  has: (name: string) => Promise<boolean>
 }
 
 interface FakeCache {
@@ -120,6 +121,7 @@ function loadServiceWorker(
     },
     keys: async () => [...store.keys()],
     delete: async (name) => store.delete(name),
+    has: async (name) => store.has(name),
   }
 
   const listeners = new Map<string, SwListener>()
@@ -241,13 +243,13 @@ describe('app-shell service worker', () => {
       { url: '/', how: 'network' as const },
     ])('$url ($how)', async (missing) => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
-      const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1))
+      const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1, swSource))
       const first = loadServiceWorker(serve(deploy1), { source: worker1 })
       await Promise.all(installWork(first))
       await Promise.all(activateWork(first))
-      const deploy1Cache = `althistory-shell-v3-${buildIdOf(deploy1)}`
+      const deploy1Cache = `althistory-shell-v3-${buildIdOf(deploy1, swSource)}`
 
-      const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2))
+      const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2, swSource))
       const second = loadServiceWorker(serve(deploy2, missing), { source: worker2, store: first.store })
       const installing = installWork(second)
       // The install rejects: the browser discards the worker, never activates it.
@@ -265,6 +267,38 @@ describe('app-shell service worker', () => {
       await expect(Promise.all(installWork(sandbox))).resolves.toBeDefined()
       expect(sandbox.store.get(CACHE_NAME)?.has('/assets/index-2.js')).toBe(true)
     })
+
+    it('never deletes a cache it did not create: one of the same name is the live worker’s', async () => {
+      // A worker with the same cache name as the active one (as a deploy that
+      // changed only sw.js gave, before the build stamped the worker's own
+      // source into the name) fails to install.
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const worker = stampServiceWorker(swSource, buildIdOf(deploy1, swSource))
+      const first = loadServiceWorker(serve(deploy1), { source: worker })
+      await Promise.all(installWork(first))
+      await Promise.all(activateWork(first))
+      const live = `althistory-shell-v3-${buildIdOf(deploy1, swSource)}`
+
+      const second = loadServiceWorker(serve(deploy1, { url: '/precache-manifest.json', how: 'network' }), { source: worker, store: first.store })
+      await expect(Promise.all(installWork(second))).rejects.toThrow()
+
+      expect([...first.store.keys()]).toEqual([live])
+      expect(first.store.get(live)?.has('/index.html')).toBe(true)
+      expect(first.store.get(live)?.has('/')).toBe(true)
+      expect(first.store.get(live)?.has('/assets/index-1.js')).toBe(true)
+    })
+  })
+
+  it('fetches the shell document once, so the cached page and the asset list it gave are the same deploy', async () => {
+    const sandbox = loadServiceWorker(async (input) => {
+      const url = String(input)
+      if (url === '/precache-manifest.json') return Response.json([])
+      if (url.startsWith('/assets/')) return new Response('/* built asset */', { status: 200 })
+      return new Response(indexHtml, { status: 200 })
+    })
+    await Promise.all(installWork(sandbox))
+    expect(sandbox.fetchMock.mock.calls.filter(([input]) => String(input) === '/index.html')).toHaveLength(1)
+    expect(sandbox.store.get(CACHE_NAME)?.has('/index.html')).toBe(true)
   })
 
   it('never caches a page served in place of a script (a chunk a deploy removed)', async () => {
@@ -300,8 +334,8 @@ describe('app-shell service worker', () => {
       }
       return new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html' } })
     }
-    const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1))
-    const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2))
+    const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1, swSource))
+    const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2, swSource))
     // The bytes differ, so the browser installs deploy 2's worker.
     expect(worker2).not.toBe(worker1)
 
@@ -316,7 +350,7 @@ describe('app-shell service worker', () => {
     await Promise.all(activateWork(second))
 
     // One cache, deploy 2's, with the chunk new in deploy 2.
-    expect([...first.store.keys()]).toEqual([`althistory-shell-v3-${buildIdOf(deploy2)}`])
+    expect([...first.store.keys()]).toEqual([`althistory-shell-v3-${buildIdOf(deploy2, swSource)}`])
     const entries = [...first.store.values()][0]!
     expect(entries.has('/assets/NewDialog-2.js')).toBe(true)
     expect(entries.has('/assets/index-1.js')).toBe(false)
@@ -335,8 +369,8 @@ describe('app-shell service worker', () => {
   it('keeps a file this build lists but could not fetch at install, from the old build’s cache', async () => {
     const deploy1 = ['assets/index-1.js', 'assets/TimelineView-1.js']
     const deploy2 = ['assets/index-2.js', 'assets/TimelineView-1.js']
-    const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1))
-    const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2))
+    const worker1 = stampServiceWorker(swSource, buildIdOf(deploy1, swSource))
+    const worker2 = stampServiceWorker(swSource, buildIdOf(deploy2, swSource))
     const asset = (url: string) => new Response(`/* ${url} */`, { status: 200, headers: { 'content-type': 'text/javascript' } })
 
     const first = loadServiceWorker(
@@ -361,7 +395,7 @@ describe('app-shell service worker', () => {
     await Promise.all(installWork(second))
     await Promise.all(activateWork(second))
 
-    expect([...first.store.keys()]).toEqual([`althistory-shell-v3-${buildIdOf(deploy2)}`])
+    expect([...first.store.keys()]).toEqual([`althistory-shell-v3-${buildIdOf(deploy2, swSource)}`])
     const entries = [...first.store.values()][0]!
     await expect(entries.get('/assets/TimelineView-1.js')?.text()).resolves.toBe('/* /assets/TimelineView-1.js */')
     // Only what this build lists comes across.

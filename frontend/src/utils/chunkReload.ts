@@ -13,8 +13,9 @@
  * without them), and so holds that build, short of a single file it could not
  * fetch and no older cache had. A tab still running the build before a deploy
  * gets the new build that way. With no worker, an offline reload would fail
- * the same way, so none is made; nor is another once a reload offline has
- * landed on the same failure.
+ * the same way, so none is made; nor, offline, within a minute of the last
+ * reload for a chunk. That guard is the tab's, not a chunk's: it does not
+ * say this chunk was tried, only that the page has just been reloaded.
  */
 
 const RELOADED_AT_KEY = 'althistory:chunk-reload-at'
@@ -71,8 +72,8 @@ function markReload(env: ChunkReloadEnvironment): boolean {
  * What Try again can do for a chunk that failed to load:
  * - `reload`: reload the page (online, or offline under the service worker);
  * - `needs-connection`: offline with no service worker, a reload would fail;
- * - `when-online`: offline, a reload already landed on the same failure this
- *   last minute, so another would too.
+ * - `when-online`: offline, and the page reloaded for a chunk (this one or
+ *   another) within the last minute: no other reload until back online.
  */
 export type ChunkRetry = 'reload' | 'needs-connection' | 'when-online'
 
@@ -102,7 +103,7 @@ export function reloadForMissingChunk(event: Event, env: ChunkReloadEnvironment 
 /**
  * "Try again" after a chunk failed to load: a new page, the only way to load
  * it (see utils/lazyChunk), with no once-a-minute guard since the user asked,
- * except offline after a reload has just landed on the same failure. When
+ * except offline within a minute of the last reload for a chunk. When
  * Try again cannot help (`chunkRetry`), nothing happens: false.
  */
 export function retryChunkLoad(env: ChunkReloadEnvironment = browser()): boolean {

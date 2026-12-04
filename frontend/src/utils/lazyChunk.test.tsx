@@ -102,7 +102,7 @@ describe('lazyChunk with ChunkLoadBoundary', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
-  it('offline, once a reload from the service worker landed on the same failure, asks to wait for a connection', async () => {
+  it('offline, a moment after a reload for a chunk, asks to wait for a connection', async () => {
     setOnline(false)
     controlledByServiceWorker()
     // The automatic reload, a moment ago.
@@ -110,7 +110,8 @@ describe('lazyChunk with ChunkLoadBoundary', () => {
     const Dialog = lazyChunk(failedImport(), (m) => m.Dialog)
     render(floatingDialog(Dialog))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Try again when you’re back online.')
+    // The guard is the tab's: it says the page reloaded, not that this chunk was tried.
+    expect(await screen.findByRole('alert')).toHaveTextContent('You’re offline, and the page reloaded a moment ago. Try again when you’re back online.')
     expect(screen.queryByText('Try again reloads the page.')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(reload).not.toHaveBeenCalled()
@@ -249,12 +250,12 @@ describe('the view boundary’s Try again', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
-  it('offline, once a reload landed on the same failure, says to try again when back online', async () => {
+  it('offline, a moment after a reload for a chunk, says to try again when back online', async () => {
     setOnline(false)
     controlledByServiceWorker()
     sessionStorage.setItem('althistory:chunk-reload-at', String(Date.now()))
     failedView()
-    expect(await screen.findByText(/this view could not be loaded from this device either/)).toBeInTheDocument()
+    expect(await screen.findByText('You’re offline, and the page reloaded a moment ago. Try again when you’re back online.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(reload).not.toHaveBeenCalled()
   })

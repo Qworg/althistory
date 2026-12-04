@@ -129,11 +129,13 @@ test.describe('offline app shell', () => {
     await expect.poll(loads).toBe(1)
     await expect(page.locator('svg[data-timeline-canvas]')).toBeVisible()
     await openWizard(page)
-    await expect(failure).toContainText('Try again when you’re back online.')
+    await expect(failure).toContainText('the page reloaded a moment ago. Try again when you’re back online.')
     // Offline, another reload would land on the same failure: none is made.
+    // A reload starts after the click returns, so give one time to show.
     await failure.getByRole('button', { name: 'Try again' }).click()
-    await expect(failure).toBeVisible()
+    await page.waitForTimeout(1_500)
     expect(loads()).toBe(1)
+    await expect(failure).toBeVisible()
 
     // Back online, with the chunk to be had: Try again reloads, and it opens.
     available = true

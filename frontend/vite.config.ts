@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import { execSync } from 'child_process'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { buildIdOf, stampServiceWorker } from './src/offline/serviceWorkerBuild'
+import { buildServiceWorker } from './src/offline/serviceWorkerBuild'
 
 // What a feedback report says the app is (issue #49).
 const appVersion = (JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as { version: string }).version
@@ -85,7 +85,7 @@ function precacheManifest(): Plugin {
     writeBundle(options) {
       const worker = path.join(options.dir ?? path.resolve(__dirname, 'dist'), 'sw.js')
       if (!existsSync(worker)) return
-      writeFileSync(worker, stampServiceWorker(readFileSync(worker, 'utf8'), buildIdOf(files)))
+      writeFileSync(worker, buildServiceWorker(readFileSync(worker, 'utf8'), files))
     },
   }
 }

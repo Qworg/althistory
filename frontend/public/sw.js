@@ -13,8 +13,8 @@
  * fetched when first opened, and the first view's chunk is fetched before this
  * worker controls the page, so without the list a view or dialog not yet
  * opened -- or even the first view -- could not load offline. The assets the
- * fetched `/index.html` references are cached too (all a build without the
- * list has). Static assets are also cached on first fetch (cache-first below).
+ * fetched `/index.html` references are cached too. Static assets are also
+ * cached on first fetch (cache-first below).
  *
  * A server that answers a missing file with the page (an SPA fallback) gives a
  * tab open across a deploy HTML, status 200, for a chunk the deploy removed.
@@ -31,21 +31,25 @@
  * most a day apart): until then an offline tab has the build it last cached.
  * An install that cannot fetch the shell's document (`/`, `/index.html`) or
  * the manifest fails, and the browser keeps the worker it has, with its
- * cache: a worker without them could not answer an offline reload. A single
+ * cache: a worker without them could not answer an offline reload. The failed
+ * install deletes only a cache it created; the build stamps the cache's name
+ * with an id of the build's files and of this file, so a new worker never
+ * shares a name with the one it would replace. A single
  * chunk that could not be fetched (the connection dropped) is not cached, the
  * rest of the install goes on, and the activation copies it from an older
  * cache that has it.
  */
 
-// Stamped by the build with an id of its files (src/offline/serviceWorkerBuild.ts),
-// so every deploy changes this file: the browser installs the new worker, which
+// Stamped by the build with an id of its files and of this file's source
+// (src/offline/serviceWorkerBuild.ts), so every deploy changes this file and
+// the cache's name: the browser installs the new worker, which
 // caches the new build's files, and its activation deletes the old cache.
 const BUILD_ID = 'unbuilt'
 const CACHE_PREFIX = 'althistory-shell-'
 const CACHE_NAME = `${CACHE_PREFIX}v3-${BUILD_ID}`
-// The shell's document under both its addresses: without them an offline
-// reload has no page, so an install that cannot fetch them fails (below).
-const SHELL_DOCUMENTS = ['/', '/index.html']
+// The shell's document is required under both its addresses, `/` and
+// `/index.html` (precacheDocument): without them an offline reload has no
+// page, so an install that cannot fetch them fails (below).
 const SHELL_EXTRAS = ['/favicon.svg']
 
 /** Same-origin asset URLs referenced by the document, e.g. `/assets/index-abc.js`. */
@@ -149,10 +153,10 @@ async function carryOver(oldNames) {
  * cannot answer an offline reload. A single chunk that fails is tolerated.
  */
 async function precacheShell(cache) {
-  const [, , assetUrls] = await Promise.all([
-    Promise.all(SHELL_DOCUMENTS.map((url) => addRequired(cache, url))),
-    Promise.all(SHELL_EXTRAS.map((url) => addIgnoringFailure(cache, url))),
+  const [assetUrls] = await Promise.all([
     Promise.all([manifestAssetUrls(cache), precacheDocument(cache)]),
+    addRequired(cache, '/'),
+    Promise.all(SHELL_EXTRAS.map((url) => addIgnoringFailure(cache, url))),
   ])
   const assets = new Set(assetUrls.flat())
   await Promise.all([...assets].map((url) => addIgnoringFailure(cache, url)))
@@ -160,27 +164,29 @@ async function precacheShell(cache) {
 
 /** Cache `/index.html` and return the asset URLs it references; throws when it cannot. */
 async function precacheDocument(cache) {
-  // Stored as parsed, so the cached shell and the cached asset list belong to
-  // the same deploy.
+  // Fetched once, and stored as parsed, so the cached shell and the cached
+  // asset list belong to the same deploy.
   const response = await addRequired(cache, '/index.html')
   return extractAssetUrls(await response.text())
 }
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => precacheShell(cache))
-      .then(
-        () => self.skipWaiting(),
-        async (error) => {
-          // A failed install: drop its partial cache, and reject, so the
-          // browser discards this worker and keeps the one it has.
-          console.error('Service worker install failed; keeping the current one:', error)
-          await caches.delete(CACHE_NAME)
-          throw error
-        },
-      ),
+    (async () => {
+      // A cache of this name already there belongs to a worker that may be
+      // serving pages: a failed install must not take it away.
+      const existed = await caches.has(CACHE_NAME)
+      try {
+        await precacheShell(await caches.open(CACHE_NAME))
+      } catch (error) {
+        // Drop the partial cache this install made, and reject, so the
+        // browser discards this worker and keeps the one it has.
+        console.error('Service worker install failed; keeping the current one:', error)
+        if (!existed) await caches.delete(CACHE_NAME)
+        throw error
+      }
+      await self.skipWaiting()
+    })(),
   )
 })
 

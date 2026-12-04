@@ -150,8 +150,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               )}
               {error instanceof ChunkLoadError && chunkRetry() === 'when-online' && (
                 <p className="mt-1 text-sm text-ink-secondary">
-                  You’re offline, and {isView ? 'this view' : 'this part of the app'} could not be loaded from this
-                  device either. Try again when you’re back online.
+                  You’re offline, and the page reloaded a moment ago. Try again when you’re back online.
                 </p>
               )}
               {error?.message && (

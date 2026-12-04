@@ -28,7 +28,7 @@ interface ChunkLoadBoundaryState {
  * to load a chunk the browser has seen fail (utils/lazyChunk): online, or
  * offline when the service worker can answer the reload with its cached
  * build. Offline without one, it says this part needs a connection the first
- * time; offline once a reload has landed on the same failure, it says to try
+ * time; offline within a minute of a reload for a chunk, it says to try
  * again when back online (utils/chunkReload). Any other error goes on to the
  * boundary above.
  */
@@ -85,7 +85,7 @@ export class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLo
           {retry === 'needs-connection'
             ? 'You’re offline, and this part of the app needs a connection the first time it opens.'
             : retry === 'when-online'
-              ? 'You’re offline, and it could not be loaded from this device either. Try again when you’re back online.'
+              ? 'You’re offline, and the page reloaded a moment ago. Try again when you’re back online.'
               : 'Try again reloads the page.'}
         </p>
         <div className={`mt-3 flex gap-2 ${floating ? '' : 'justify-center'}`}>
