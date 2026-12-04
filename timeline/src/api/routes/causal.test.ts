@@ -11,6 +11,13 @@ import { LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { AppConfig } from '@/utils/config';
 import { Event } from '@/models/Event';
+import {
+  SUGGESTION_FEEDBACK_DIRECTORY,
+  SuggestionFeedbackFullError,
+  SuggestionFeedbackRepository,
+} from '@/repositories/SuggestionFeedbackRepository';
+import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
+import { findCopyJob, resumeCopies, runningCopies, startCopyJob } from '@/services/graphCopyJobs';
 
 /**
  * Partial mock: `getContainer` is replaced so `resolveGraphContext` (which the
@@ -393,6 +400,291 @@ describe('causal route graph scoping', () => {
         .set('X-Graph-Id', graphId)
         .send({ causeEventId: cause.id, effectEventId: effect.id, id: 7 })
         .expect(400);
+    });
+  });
+
+  describe('suggestions (#65)', () => {
+    /** A graph of `count` events a day apart, all by one actor: each pair is a candidate. */
+    async function graphOf(count: number): Promise<{ graphId: string; events: Event[] }> {
+      const graph = await container.graphRepository.create({ name: 'Suggestions' });
+      const events: Event[] = [];
+      for (let i = 0; i < count; i++) {
+        events.push(await seedEvent(graph.id, `Reform ${i} of the council`, 'council', new Date(Date.UTC(2020, 0, 1 + i))));
+      }
+      return { graphId: graph.id, events };
+    }
+
+    const suggestionsOf = (graphId: string, query: Record<string, string | number>) =>
+      request(app).get('/api/causal/suggestions').set('X-Graph-Id', graphId).query({ minConfidence: 0, limit: 100, ...query });
+
+    const pairs = (data: Array<{ cause_event_id: string; effect_event_id: string }>) =>
+      data.map((s) => `${s.cause_event_id}>${s.effect_event_id}`);
+
+    it('answers for the event named, as cause or effect', async () => {
+      const { graphId, events } = await graphOf(8);
+      const focus = events[4]!;
+      const res = await suggestionsOf(graphId, { eventId: focus.id }).expect(200);
+      expect(res.body.data.length).toBe(7);
+      for (const s of res.body.data) {
+        expect([s.cause_event_id, s.effect_event_id]).toContain(focus.id);
+      }
+      expect(res.body.filters.eventId).toBe(focus.id);
+      // The client's older spelling is read too.
+      const older = await suggestionsOf(graphId, { event_id: focus.id }).expect(200);
+      expect(pairs(older.body.data)).toEqual(pairs(res.body.data));
+    });
+
+    it('is a 404 for an event not in the graph', async () => {
+      const { graphId } = await graphOf(2);
+      await suggestionsOf(graphId, { eventId: 'no-such-event' }).expect(404);
+    });
+
+    it('considers every event, and counts them all before the page is cut', async () => {
+      // More than the hundred the route used to sample, and more than ten suggestions.
+      const { graphId, events } = await graphOf(105);
+      const last = events[104]!;
+      const res = await suggestionsOf(graphId, { eventId: last.id }).expect(200);
+      expect(res.body.data.length).toBeGreaterThan(10);
+      expect(res.body.pagination.total).toBe(res.body.data.length);
+
+      const page = await suggestionsOf(graphId, { limit: 5 }).expect(200);
+      expect(page.body.data).toHaveLength(5);
+      expect(page.body.pagination.total).toBeGreaterThan(100);
+      expect(page.body.pagination.hasMore).toBe(true);
+    });
+
+    it('leaves out a pair the graph already links', async () => {
+      const { graphId, events } = await graphOf(3);
+      await createLink(graphId, events[0]!.id, events[1]!.id);
+      const res = await suggestionsOf(graphId, {}).expect(200);
+      expect(pairs(res.body.data).sort()).toEqual([
+        `${events[0]!.id}>${events[2]!.id}`,
+        `${events[1]!.id}>${events[2]!.id}`,
+      ].sort());
+    });
+
+    it('leaves out a pair once it is rejected, and keeps a rating without doing so', async () => {
+      const { graphId, events } = await graphOf(3);
+      const [a, b, c] = events as [Event, Event, Event];
+
+      const rated = await request(app)
+        .post('/api/causal/suggestions/feedback')
+        .set('X-Graph-Id', graphId)
+        .send({ causeEventId: a.id, effectEventId: c.id, rating: 'helpful', comment: '  close  ' })
+        .expect(201);
+      expect(rated.body.data).toMatchObject({ rejected: false, rating: 'helpful', comment: 'close' });
+
+      const rejected = await request(app)
+        .post('/api/causal/suggestions/feedback')
+        .set('X-Graph-Id', graphId)
+        .send({ causeEventId: a.id, effectEventId: b.id, rejected: true, comment: 'Unrelated' })
+        .expect(201);
+      expect(rejected.body.data).toMatchObject({ causeEventId: a.id, effectEventId: b.id, rejected: true, comment: 'Unrelated' });
+
+      const res = await suggestionsOf(graphId, {}).expect(200);
+      expect(pairs(res.body.data).sort()).toEqual([`${a.id}>${c.id}`, `${b.id}>${c.id}`].sort());
+
+      // Another graph's suggestions are untouched by this one's feedback.
+      const other = await graphOf(2);
+      const otherRes = await suggestionsOf(other.graphId, {}).expect(200);
+      expect(otherRes.body.data).toHaveLength(1);
+
+      // Kept on disk: a new repository reads it back.
+      const reread = await new SuggestionFeedbackRepository({ dataDir: testDir }).rejectedPairs(graphId);
+      expect(reread(a.id, b.id)).toBe(true);
+      expect(reread(a.id, c.id)).toBe(false);
+    });
+
+    it('refuses feedback that says nothing, names no events, or events outside the graph', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      const post = (body: Record<string, unknown>) =>
+        request(app).post('/api/causal/suggestions/feedback').set('X-Graph-Id', graphId).send(body);
+      await post({ causeEventId: a.id, effectEventId: b.id }).expect(400);
+      await post({ causeEventId: a.id, effectEventId: b.id, rejected: 'yes' }).expect(400);
+      await post({ causeEventId: a.id, effectEventId: b.id, rating: 'great' }).expect(400);
+      await post({ causeEventId: a.id, effectEventId: b.id, rejected: true, comment: 'x'.repeat(2001) }).expect(400);
+      await post({ effectEventId: b.id, rejected: true }).expect(400);
+      await post({ causeEventId: a.id, effectEventId: 'elsewhere', rejected: true }).expect(404);
+    });
+
+    const feedbackOf = (graphId: string) => ({
+      post: (body: Record<string, unknown>) =>
+        request(app).post('/api/causal/suggestions/feedback').set('X-Graph-Id', graphId).send(body),
+      list: (query: Record<string, string | number> = {}) =>
+        request(app).get('/api/causal/suggestions/feedback').set('X-Graph-Id', graphId).query(query),
+      remove: (query: Record<string, string>) =>
+        request(app).delete('/api/causal/suggestions/feedback').set('X-Graph-Id', graphId).query(query),
+    });
+    const feedbackFile = (graphId: string) => path.join(testDir, SUGGESTION_FEEDBACK_DIRECTORY, `${graphId}.json`);
+
+    it('leaves out a rejected pair either way round, as it does a linked one', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      expect(pairs((await suggestionsOf(graphId, {}).expect(200)).body.data)).toEqual([`${a.id}>${b.id}`]);
+      // Rejected the other way round from the way it was suggested.
+      await feedbackOf(graphId).post({ causeEventId: b.id, effectEventId: a.id, rejected: true }).expect(201);
+      expect((await suggestionsOf(graphId, {}).expect(200)).body.data).toEqual([]);
+      expect((await suggestionsOf(graphId, { eventId: a.id }).expect(200)).body.data).toEqual([]);
+    });
+
+    it('lists the feedback, and forgets a pair on DELETE so it is suggested again', async () => {
+      const { graphId, events } = await graphOf(3);
+      const [a, b, c] = events as [Event, Event, Event];
+      const feedback = feedbackOf(graphId);
+      await feedback.post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(201);
+      await feedback.post({ causeEventId: a.id, effectEventId: c.id, rating: 'helpful' }).expect(201);
+
+      const listed = await feedback.list().expect(200);
+      expect(listed.body.pagination).toMatchObject({ total: 2, hasMore: false });
+      expect(listed.body.data.map((r: { effectEventId: string }) => r.effectEventId).sort()).toEqual([b.id, c.id].sort());
+      expect((await feedback.list({ limit: 1 }).expect(200)).body.pagination).toMatchObject({ total: 2, hasMore: true });
+      await feedback.list({ limit: 0 }).expect(400);
+
+      // Either way round, like the rejection itself.
+      const removed = await feedback.remove({ causeEventId: b.id, effectEventId: a.id }).expect(200);
+      expect(removed.body.data).toEqual({ causeEventId: b.id, effectEventId: a.id, remaining: [] });
+      expect(pairs((await suggestionsOf(graphId, {}).expect(200)).body.data)).toContain(`${a.id}>${b.id}`);
+      expect((await feedback.list().expect(200)).body.data).toHaveLength(1);
+
+      await feedback.remove({ causeEventId: a.id, effectEventId: b.id }).expect(404);
+      await feedback.remove({ causeEventId: a.id }).expect(400);
+    });
+
+    it('is a 409 when the graph keeps as much feedback as it can', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      vi.spyOn(container.suggestionFeedbackRepository, 'record').mockRejectedValueOnce(new SuggestionFeedbackFullError());
+      const res = await feedbackOf(graphId).post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(409);
+      expect(res.body.error.message).toMatch(/the most it keeps/);
+    });
+
+    it('reads a corrupt feedback file as none, and keeps it aside at the next write', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      await fs.mkdir(path.dirname(feedbackFile(graphId)), { recursive: true });
+      await fs.writeFile(feedbackFile(graphId), '{"version":1,"records":[{"cause');
+
+      expect(pairs((await suggestionsOf(graphId, {}).expect(200)).body.data)).toEqual([`${a.id}>${b.id}`]);
+      expect((await feedbackOf(graphId).list().expect(200)).body.data).toEqual([]);
+
+      await feedbackOf(graphId).post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(201);
+      expect((await suggestionsOf(graphId, {}).expect(200)).body.data).toEqual([]);
+      const kept = (await fs.readdir(path.dirname(feedbackFile(graphId)))).filter((name) =>
+        name.startsWith(`${graphId}.json.corrupt-`)
+      );
+      expect(kept).toHaveLength(1);
+      expect(await fs.readFile(path.join(path.dirname(feedbackFile(graphId)), kept[0]!), 'utf-8')).toBe(
+        '{"version":1,"records":[{"cause'
+      );
+    });
+
+    it('bounds the scan of the whole graph, holds only the page, and says when it stopped', async () => {
+      const { graphId, events } = await graphOf(4);
+      const rank = vi.spyOn(container.inferenceService, 'rankCausalLinks');
+
+      const whole = await suggestionsOf(graphId, { limit: 2, offset: 1 }).expect(200);
+      expect(whole.body.truncated).toBe(false);
+      expect(rank).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        undefined,
+        expect.objectContaining({ maxPairs: SUGGESTION_PAIR_BUDGET, limit: 3 })
+      );
+
+      // One event's pairs are as many as the events at most: no budget.
+      await suggestionsOf(graphId, { eventId: events[0]!.id }).expect(200);
+      expect(rank.mock.lastCall?.[2]).not.toHaveProperty('maxPairs');
+
+      rank.mockReturnValueOnce({ suggestions: [], total: 0, truncated: true, pairsEvaluated: SUGGESTION_PAIR_BUDGET });
+      expect((await suggestionsOf(graphId, {}).expect(200)).body.truncated).toBe(true);
+    });
+
+    it('takes its feedback to a branch and a full copy, and removes it with the graph', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      await feedbackOf(graphId).post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(201);
+
+      const branch = await container.graphService.branchGraph(graphId, { name: 'Branch' });
+      expect((await container.suggestionFeedbackRepository.rejectedPairs(branch.id))(a.id, b.id)).toBe(true);
+
+      // The copy of the nodes needs Neo4j; what is under test is what follows it.
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValue({
+        sourceGraphId: graphId,
+        targetGraphId: 'copy',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
+      });
+      await container.jobRepository.initialize();
+      const target = await container.graphService.createGraph({ name: 'Copy' }, { copying: true });
+      await startCopyJob(container, { sourceGraphId: graphId, sourceName: 'Suggestions', target, copyType: 'full' });
+      await Promise.all(runningCopies());
+      expect((await container.suggestionFeedbackRepository.rejectedPairs(target.id))(a.id, b.id)).toBe(true);
+
+      expect(await container.graphRepository.hardDelete(graphId)).toBe(true);
+      await expect(fs.access(feedbackFile(graphId))).rejects.toThrow();
+      // The branch's copy is its own.
+      expect((await container.suggestionFeedbackRepository.rejectedPairs(branch.id))(a.id, b.id)).toBe(true);
+    });
+
+    it('takes back only the rejection on DELETE, keeping the rating; what=all forgets the pair', async () => {
+      const { graphId, events } = await graphOf(2);
+      const [a, b] = events as [Event, Event];
+      const feedback = feedbackOf(graphId);
+      await feedback.post({ causeEventId: a.id, effectEventId: b.id, rating: 'needs_improvement', comment: 'Close' }).expect(201);
+      await feedback.post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(201);
+      expect((await suggestionsOf(graphId, {}).expect(200)).body.data).toEqual([]);
+
+      const undone = await feedback.remove({ causeEventId: a.id, effectEventId: b.id }).expect(200);
+      expect(undone.body.data.remaining).toEqual([
+        expect.objectContaining({ rejected: false, rating: 'needs_improvement', comment: 'Close' }),
+      ]);
+      expect(pairs((await suggestionsOf(graphId, {}).expect(200)).body.data)).toEqual([`${a.id}>${b.id}`]);
+      // Nothing rejected now; the rating is still kept.
+      await feedback.remove({ causeEventId: a.id, effectEventId: b.id }).expect(404);
+      await feedback.remove({ causeEventId: a.id, effectEventId: b.id, what: 'everything' }).expect(400);
+
+      const forgotten = await feedback.remove({ causeEventId: b.id, effectEventId: a.id, what: 'all' }).expect(200);
+      expect(forgotten.body.data.remaining).toEqual([]);
+      expect((await feedback.list().expect(200)).body.data).toEqual([]);
+    });
+
+    it('refuses a page deeper than it holds, saying how to narrow it', async () => {
+      const { graphId } = await graphOf(3);
+      await suggestionsOf(graphId, { offset: 900, limit: 100 }).expect(200);
+      const deep = await suggestionsOf(graphId, { offset: 901, limit: 100 }).expect(400);
+      expect(deep.body.error.message).toMatch(/offset \+ limit must be at most 1000/);
+      await suggestionsOf(graphId, { minConfidence: 0, offset: 1_000_000, limit: 1 }).expect(400);
+    });
+
+    it('makes a branch and a full copy even when their feedback cannot be copied', async () => {
+      const { graphId } = await graphOf(2);
+      // A feedback "file" that cannot be read.
+      await fs.mkdir(feedbackFile(graphId), { recursive: true });
+
+      const branch = await container.graphService.branchGraph(graphId, { name: 'Branch' });
+      expect(await container.graphRepository.findById(branch.id)).not.toBeNull();
+
+      vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValue({
+        sourceGraphId: graphId,
+        targetGraphId: 'copy',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      // An earlier test's container stopped the copies; this one runs them.
+      resumeCopies();
+      await container.jobRepository.initialize();
+      const target = await container.graphService.createGraph({ name: 'Copy' }, { copying: true });
+      await startCopyJob(container, { sourceGraphId: graphId, sourceName: 'Suggestions', target, copyType: 'full' });
+      await Promise.all(runningCopies());
+      expect((await findCopyJob(container, target.id))?.status).toBe('completed');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/without the suggestion feedback/), expect.anything());
     });
   });
 });

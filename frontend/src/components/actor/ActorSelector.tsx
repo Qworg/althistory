@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react'
+import React, { useState, useCallback, useMemo, useId, useRef, useEffect } from 'react'
 import { ChevronDownIcon, MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/24/outline'
 
 export interface ActorSelectorProps {
@@ -9,6 +9,14 @@ export interface ActorSelectorProps {
   placeholder?: string
 }
 
+/**
+ * Picks one actor from a searchable list. The trigger opens a search field
+ * that is a combobox over a listbox of the actors (WAI-ARIA combobox with
+ * listbox popup): the arrow keys move through the options (Home and End
+ * stay with the text), Enter picks the highlighted one (or the only match) and Escape closes the
+ * list and returns to the trigger. Clear is its own button beside the
+ * trigger, not a control nested inside it.
+ */
 export function ActorSelector({
   actors,
   selectedActor,
@@ -18,99 +26,150 @@ export function ActorSelector({
 }: ActorSelectorProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const baseId = useId()
+  const labelId = `${baseId}-label`
+  const valueId = `${baseId}-value`
+  const listId = `${baseId}-list`
+  const optionId = (index: number) => `${baseId}-option-${index}`
 
   // Filter actors based on search query
   const filteredActors = useMemo(() => {
     if (!searchQuery.trim()) return actors
-    
+
     const query = searchQuery.toLowerCase()
-    return actors.filter(actor => 
+    return actors.filter(actor =>
       actor.toLowerCase().includes(query)
     )
   }, [actors, searchQuery])
 
-  const handleActorSelect = useCallback((actor: string) => {
-    onActorSelect(actor)
+  // The highlighted option follows the list as it is filtered.
+  useEffect(() => {
+    setActiveIndex((index) => (index >= filteredActors.length ? filteredActors.length - 1 : index))
+  }, [filteredActors.length])
+
+  // Keep the highlighted option in view.
+  useEffect(() => {
+    if (activeIndex < 0) return
+    const option = listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)
+    option?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeIndex])
+
+  const close = useCallback((refocus: boolean) => {
     setIsOpen(false)
     setSearchQuery('')
-  }, [onActorSelect])
+    setActiveIndex(-1)
+    if (refocus) triggerRef.current?.focus()
+  }, [])
 
-  const handleClearSelection = useCallback((e: React.MouseEvent | React.KeyboardEvent) => {
-    e.stopPropagation()
+  const handleActorSelect = useCallback((actor: string) => {
+    onActorSelect(actor)
+    close(true)
+  }, [onActorSelect, close])
+
+  const handleClearSelection = useCallback(() => {
     onActorSelect('')
     setSearchQuery('')
+    triggerRef.current?.focus()
   }, [onActorSelect])
 
   const handleToggleDropdown = useCallback(() => {
-    setIsOpen(!isOpen)
-    if (!isOpen) {
-      setSearchQuery('')
+    if (isOpen) {
+      close(false)
+      return
     }
-  }, [isOpen])
+    setSearchQuery('')
+    setActiveIndex(selectedActor ? actors.indexOf(selectedActor) : -1)
+    setIsOpen(true)
+  }, [isOpen, close, actors, selectedActor])
 
   const handleSearchChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(e.target.value)
+    // Typing highlights nothing: Enter then picks only a sole match, as
+    // before; the arrow keys choose among several.
+    setActiveIndex(-1)
   }, [])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      setIsOpen(false)
-      setSearchQuery('')
-    } else if (e.key === 'Enter' && filteredActors.length === 1 && filteredActors[0]) {
-      handleActorSelect(filteredActors[0])
+    const last = filteredActors.length - 1
+    switch (e.key) {
+      case 'Escape':
+        e.preventDefault()
+        // Handled here: the page's own Escape (clear the selection) stays out.
+        e.stopPropagation()
+        close(true)
+        return
+      case 'ArrowDown':
+        e.preventDefault()
+        if (last >= 0) setActiveIndex((i) => (i < 0 || i >= last ? 0 : i + 1))
+        return
+      case 'ArrowUp':
+        e.preventDefault()
+        if (last >= 0) setActiveIndex((i) => (i <= 0 ? last : i - 1))
+        return
+      case 'Enter': {
+        if (e.nativeEvent.isComposing) return
+        e.preventDefault()
+        const picked = filteredActors[activeIndex] ?? (filteredActors.length === 1 ? filteredActors[0] : undefined)
+        if (picked) handleActorSelect(picked)
+        return
+      }
+      case 'Tab':
+        close(false)
+        return
     }
-  }, [filteredActors, handleActorSelect])
+  }, [filteredActors, activeIndex, handleActorSelect, close])
+
+  const activeOption = isOpen && activeIndex >= 0 && activeIndex < filteredActors.length ? optionId(activeIndex) : undefined
 
   return (
     <div className={`relative ${className}`}>
-      <label className="block text-sm font-medium text-ink-secondary mb-2">
+      <span id={labelId} className="block text-sm font-medium text-ink-secondary mb-2">
         Select Actor
-      </label>
-      
+      </span>
+
       {/* Main selector button */}
       <div className="relative">
         <button
+          ref={triggerRef}
           type="button"
           onClick={handleToggleDropdown}
-          className={`relative w-full bg-card border border-line rounded-md shadow-sm pl-3 pr-10 py-2 text-left cursor-pointer focus:outline-none focus:ring-1 focus:ring-selected focus:border-selected sm:text-sm ${
+          className={`relative w-full bg-card border border-line rounded-md shadow-sm pl-3 ${selectedActor ? 'pr-16' : 'pr-10'} py-2 text-left cursor-pointer focus:outline-none focus:ring-1 focus:ring-selected focus:border-selected sm:text-sm ${
             isOpen ? 'ring-1 ring-selected border-selected' : ''
           }`}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
-          aria-labelledby="actor-selector-label"
+          aria-controls={isOpen ? listId : undefined}
+          aria-labelledby={`${labelId} ${valueId}`}
         >
-          <span className="block truncate">
+          <span id={valueId} className="block truncate">
             {selectedActor || placeholder}
           </span>
-          
-          {/* Clear button */}
-          {selectedActor && (
-            <span
-              onClick={handleClearSelection}
-              className="absolute inset-y-0 right-8 flex items-center pr-2 hover:text-ink-secondary cursor-pointer"
-              aria-label="Clear selection"
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  handleClearSelection(e)
-                }
-              }}
-            >
-              <XMarkIcon className="h-4 w-4 text-ink-muted" />
-            </span>
-          )}
-          
+
           {/* Dropdown arrow */}
           <span className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none">
-            <ChevronDownIcon 
+            <ChevronDownIcon
+              aria-hidden="true"
               className={`h-5 w-5 text-ink-muted transition-transform duration-200 ${
                 isOpen ? 'transform rotate-180' : ''
-              }`} 
+              }`}
             />
           </span>
         </button>
+
+        {/* Clear button: a sibling of the trigger, laid over its right end. */}
+        {selectedActor && (
+          <button
+            type="button"
+            onClick={handleClearSelection}
+            className="absolute inset-y-0 right-8 flex items-center px-1 my-1 rounded text-ink-muted hover:text-ink-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+            aria-label="Clear selection"
+          >
+            <XMarkIcon className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
 
         {/* Dropdown menu */}
         {isOpen && (
@@ -119,10 +178,16 @@ export function ActorSelector({
             <div className="sticky top-0 bg-card px-3 py-2 border-b border-line">
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                  <MagnifyingGlassIcon className="h-4 w-4 text-ink-muted" />
+                  <MagnifyingGlassIcon className="h-4 w-4 text-ink-muted" aria-hidden="true" />
                 </div>
                 <input
                   type="text"
+                  role="combobox"
+                  aria-label="Search actors"
+                  aria-autocomplete="list"
+                  aria-expanded="true"
+                  aria-controls={listId}
+                  aria-activedescendant={activeOption}
                   value={searchQuery}
                   onChange={handleSearchChange}
                   onKeyDown={handleKeyDown}
@@ -134,35 +199,44 @@ export function ActorSelector({
             </div>
 
             {/* Actor list */}
-            <div className="max-h-48 overflow-y-auto">
-              {filteredActors.length > 0 ? (
-                filteredActors.map((actor) => (
-                  <button
-                    key={actor}
-                    type="button"
-                    onClick={() => handleActorSelect(actor)}
-                    className={`w-full text-left px-3 py-2 hover:bg-subtle focus:bg-subtle focus:outline-none ${
-                      actor === selectedActor ? 'bg-blue-50 text-blue-900' : 'text-ink'
-                    }`}
-                    role="option"
-                    aria-selected={actor === selectedActor}
-                  >
-                    <span className="block truncate">{actor}</span>
-                    {actor === selectedActor && (
-                      <span className="absolute inset-y-0 right-0 flex items-center pr-4 text-baseline">
-                        <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 20 20">
-                          <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                        </svg>
-                      </span>
-                    )}
-                  </button>
-                ))
-              ) : (
-                <div className="px-3 py-2 text-ink-muted text-sm">
-                  {searchQuery ? `No actors found matching "${searchQuery}"` : 'No actors available'}
-                </div>
-              )}
-            </div>
+            <ul
+              ref={listRef}
+              id={listId}
+              role="listbox"
+              aria-labelledby={labelId}
+              className="max-h-48 overflow-y-auto"
+            >
+              {filteredActors.map((actor, index) => (
+                <li
+                  key={actor}
+                  id={optionId(index)}
+                  data-index={index}
+                  role="option"
+                  aria-selected={actor === selectedActor}
+                  // The search field keeps focus; a press must not take it.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleActorSelect(actor)}
+                  onMouseMove={() => setActiveIndex(index)}
+                  className={`relative w-full cursor-pointer text-left pl-3 pr-10 py-2 ${
+                    actor === selectedActor ? 'bg-baseline/10 text-ink font-medium' : 'text-ink'
+                  } ${index === activeIndex ? 'outline outline-2 -outline-offset-2 outline-selected bg-subtle' : ''}`}
+                >
+                  <span className="block truncate">{actor}</span>
+                  {actor === selectedActor && (
+                    <span className="absolute inset-y-0 right-0 flex items-center pr-4 text-baseline">
+                      <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                        <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                      </svg>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {filteredActors.length === 0 && (
+              <div className="px-3 py-2 text-ink-muted text-sm" role="status">
+                {searchQuery ? `No actors found matching "${searchQuery}"` : 'No actors available'}
+              </div>
+            )}
 
             {/* Actor count */}
             {filteredActors.length > 0 && (
@@ -179,7 +253,7 @@ export function ActorSelector({
       {isOpen && (
         <div
           className="fixed inset-0 z-0"
-          onClick={() => setIsOpen(false)}
+          onClick={() => close(false)}
           aria-hidden="true"
         />
       )}

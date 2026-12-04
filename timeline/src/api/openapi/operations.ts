@@ -57,7 +57,7 @@ export interface OperationSpec {
    */
   headers?: Array<{ name: string; required?: boolean; description: string }>
   /** Query parameters the operation takes. */
-  query?: Array<{ name: string; type?: string; required?: boolean; description?: string }>
+  query?: Array<{ name: string; type?: string; required?: boolean; description?: string; enum?: readonly string[] }>
   /** Response codes this operation can answer with, beyond the usual ones. */
   responses?: Record<string, string>
   /** Whether the operation answers with a file rather than JSON. */
@@ -436,14 +436,75 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [...LIMIT_OFFSET],
   },
   'GET /api/causal/suggestions': {
-    summary: 'Relationships the graph suggests but does not have.',
-    response: 'GenericObject',
+    summary:
+      'Relationships the graph suggests but does not have, the most confident first. ' +
+      'Every event of the graph is a candidate; only pairs at most 30 days apart are considered, ' +
+      "counted in the graph's own days (a world calendar's day length when it has one). A pair already " +
+      'linked or rejected through `POST /api/causal/suggestions/feedback` is left out, either way round. ' +
+      '`pagination.total` counts them all. `offset + limit` may be at most 1000 (a 400 past it): narrow ' +
+      'the suggestions with `eventId` or `minConfidence` instead. Without `eventId` the scan evaluates at most ' +
+      '500,000 pairs: a denser graph has an even sample of its pairs evaluated, spread over its whole ' +
+      'timeline, answers `truncated: true` beside `pagination`, and `total` counts the pairs evaluated. ' +
+      'Ties in confidence are ordered by the events (time, then id), so pages join up.',
+    response: 'CausalSuggestion',
+    responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
-      { name: 'minConfidence', type: 'number', description: 'Only the suggestions this sure.' },
+      {
+        name: 'eventId',
+        type: 'string',
+        description:
+          'Only the links this event would be in, as cause or effect. An event not in the graph is a 404. `event_id` is accepted too.',
+      },
+      { name: 'minConfidence', type: 'number', description: 'Only the suggestions this sure (0 to 1, default 0.5).' },
       ...LIMIT_OFFSET,
     ],
+  },
+  'POST /api/causal/suggestions/feedback': {
+    summary:
+      'Say what you think of a suggested link. A rejected pair is not suggested again in this graph; ' +
+      'a rating and its notes are kept with the pair.',
+    request: 'SuggestionFeedbackRequest',
+    requestRequired: true,
+    response: 'SuggestionFeedback',
+    status: 201,
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    responses: {
+      409: 'The graph already keeps feedback on 10,000 pairs, the most it keeps: forget some first (`DELETE` with `what=all`).',
+    },
+  },
+  'GET /api/causal/suggestions/feedback': {
+    summary: 'The feedback kept in the graph, one record per pair, the most recently changed first.',
+    response: 'SuggestionFeedback',
+    responseIsList: true,
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      { name: 'limit', type: 'integer', description: 'How many to return (1 to 1000, default 100).' },
+      { name: 'offset', type: 'integer', description: 'How many to skip (default 0).' },
+    ],
+  },
+  'DELETE /api/causal/suggestions/feedback': {
+    summary:
+      'Take back the feedback on one pair, either way round (both records, if it was given both ways). ' +
+      'By default only the rejection (undo): the pair can be suggested again, and its rating and comments ' +
+      'stay. `what=all` forgets the pair. The events need not exist any more.',
+    response: 'SuggestionFeedbackRemoved',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      { name: 'causeEventId', type: 'string', required: true, description: 'One event of the pair.' },
+      { name: 'effectEventId', type: 'string', required: true, description: 'The other event of the pair.' },
+      {
+        name: 'what',
+        type: 'string',
+        enum: ['rejection', 'all'],
+        description: '`rejection` (the default): take back the rejection only. `all`: forget everything said about the pair.',
+      },
+    ],
+    responses: { 404: 'The pair is not rejected (`what=rejection`), or has no feedback (`what=all`).' },
   },
   'GET /api/causal/relationships': {
     summary: 'Every causal relationship of the graph.',
@@ -990,17 +1051,26 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'ApiKey',
     envelope: 'bare',
     auth: 'required',
+    responses: {
+      409: 'LAST_ADMIN_KEY: the change would leave no active admin key that lasts past the next hour.',
+    },
   },
   'POST /api/keys/:id/revoke': {
     summary: 'Revoke an API key, without deleting it.',
     response: 'GenericObject',
     envelope: 'bare',
     auth: 'required',
+    responses: {
+      409: 'LAST_ADMIN_KEY: no other active admin key lasts past the next hour.',
+    },
   },
   'DELETE /api/keys/:id': {
     summary: 'Delete an API key.',
     response: 'GenericObject',
     auth: 'required',
+    responses: {
+      409: 'LAST_ADMIN_KEY: no other active admin key lasts past the next hour.',
+    },
   },
 
   // --- batch ---------------------------------------------------------------

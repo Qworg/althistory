@@ -25,8 +25,6 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
   const [queryType, setQueryType] = useState<WikidataQueryType>('historical-events')
   const [personId, setPersonId] = useState('')
   const [subjectId, setSubjectId] = useState('')
-  const [startTime, setStartTime] = useState('')
-  const [endTime, setEndTime] = useState('')
   const [customQuery, setCustomQuery] = useState('')
   const [limit, setLimit] = useState(25)
 
@@ -55,13 +53,10 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
       return
     }
 
-    const parameters: Record<string, string> = {}
-    if (subjectId.trim()) parameters.subject = subjectId.trim()
-    if (startTime.trim()) parameters.startTime = startTime.trim()
-    if (endTime.trim()) parameters.endTime = endTime.trim()
-
-    if (Object.keys(parameters).length > 0) {
-      onSubmit({ queryType, parameters, limit })
+    // No date range: the extractor has no date filter, and fields for one
+    // were sent and silently ignored.
+    if (subjectId.trim()) {
+      onSubmit({ queryType, parameters: { subject: subjectId.trim() }, limit })
       return
     }
 
@@ -87,7 +82,7 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
       </div>
 
       {queryType === 'historical-events' && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div>
           <div>
             <label htmlFor="ingest-wikidata-subject" className="block text-sm font-medium text-ink">
               Subject Wikidata ID
@@ -98,32 +93,6 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
               value={subjectId}
               onChange={(event) => setSubjectId(event.target.value)}
               placeholder="e.g. Q83224 (optional)"
-              className="mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm bg-card text-ink placeholder:text-ink-muted shadow-sm focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
-            />
-          </div>
-          <div>
-            <label htmlFor="ingest-wikidata-start" className="block text-sm font-medium text-ink">
-              Start time
-            </label>
-            <input
-              id="ingest-wikidata-start"
-              type="text"
-              value={startTime}
-              onChange={(event) => setStartTime(event.target.value)}
-              placeholder="e.g. 1066-01-01"
-              className="mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm bg-card text-ink placeholder:text-ink-muted shadow-sm focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
-            />
-          </div>
-          <div>
-            <label htmlFor="ingest-wikidata-end" className="block text-sm font-medium text-ink">
-              End time
-            </label>
-            <input
-              id="ingest-wikidata-end"
-              type="text"
-              value={endTime}
-              onChange={(event) => setEndTime(event.target.value)}
-              placeholder="e.g. 1066-12-31"
               className="mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm bg-card text-ink placeholder:text-ink-muted shadow-sm focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
             />
           </div>

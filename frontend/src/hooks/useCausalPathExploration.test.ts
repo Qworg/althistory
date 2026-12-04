@@ -247,7 +247,7 @@ describe('useCausalPathExploration', () => {
       await result.current.startExploration('1')
     })
 
-    expect(mockFindChain).toHaveBeenCalledWith('1', 3)
+    expect(mockFindChain).toHaveBeenCalledWith('1', 3, expect.any(AbortSignal))
     expect(result.current.availablePaths).toHaveLength(1)
     expect(result.current.navigationState.isNavigating).toBe(true)
     expect(result.current.currentHighlight).not.toBeNull()
@@ -503,5 +503,73 @@ describe('useCausalPathExploration', () => {
     })
 
     expect(result.current.currentHighlight?.path).toBe(mockCausalPath)
+  })
+
+  it('keeps the latest exploration: an older answer that comes back later is dropped, and loading lasts until the latest settles', async () => {
+    const answers: Array<(paths: CausalPath[]) => void> = []
+    const signals: AbortSignal[] = []
+    mockFindChain.mockImplementation((_id, _depth, signal) => {
+      signals.push(signal!)
+      return new Promise(resolve => { answers.push(resolve) })
+    })
+    const deep: CausalPath = { ...mockCausalPath, events: ['1', '2', '3', '4'] }
+    const { result } = renderHook(() => useCausalPathExploration())
+
+    let first: Promise<void> = Promise.resolve()
+    let second: Promise<void> = Promise.resolve()
+    act(() => { first = result.current.startExploration('1') })
+    act(() => { second = result.current.startExploration('1') })
+    // The first is cancelled when the second is asked for.
+    expect(signals[0]!.aborted).toBe(true)
+    expect(signals[1]!.aborted).toBe(false)
+
+    // The newer answer arrives first...
+    await act(async () => {
+      answers[1]!([deep])
+      await second
+    })
+    expect(result.current.isLoading).toBe(false)
+    // ...and the older one, arriving after, changes nothing.
+    await act(async () => {
+      answers[0]!([mockCausalPath])
+      await first
+    })
+    expect(result.current.availablePaths.map(p => p.events)).toEqual([deep.events])
+  })
+
+  it('stays loading while a newer exploration is out, when an older one settles first', async () => {
+    const answers: Array<(paths: CausalPath[]) => void> = []
+    mockFindChain.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    const { result } = renderHook(() => useCausalPathExploration())
+
+    let first: Promise<void> = Promise.resolve()
+    act(() => { first = result.current.startExploration('1') })
+    act(() => { void result.current.startExploration('1') })
+    await act(async () => {
+      answers[0]!([mockCausalPath])
+      await first
+    })
+    expect(result.current.isLoading).toBe(true)
+    expect(result.current.availablePaths).toEqual([])
+  })
+
+  it('cancels an exploration still on its way when it is stopped', async () => {
+    let signal: AbortSignal | undefined
+    let answer: (paths: CausalPath[]) => void = () => undefined
+    mockFindChain.mockImplementation((_id, _depth, s) => {
+      signal = s
+      return new Promise(resolve => { answer = resolve })
+    })
+    const { result } = renderHook(() => useCausalPathExploration())
+    let started: Promise<void> = Promise.resolve()
+    act(() => { started = result.current.startExploration('1') })
+    act(() => result.current.stopExploration())
+    expect(signal!.aborted).toBe(true)
+    expect(result.current.isLoading).toBe(false)
+    await act(async () => {
+      answer([mockCausalPath])
+      await started
+    })
+    expect(result.current.navigationState.isNavigating).toBe(false)
   })
 })

@@ -20,6 +20,7 @@ import {
   EntityType,
 } from '../models/Graph';
 import { VersionRepository, EntityChanges, ResolvedGraphData, ResolveOptions, TreeSelection } from './VersionRepository';
+import { removeSuggestionFeedback } from './SuggestionFeedbackRepository';
 
 export interface GraphRepositoryConfig {
   dataDir: string;
@@ -226,6 +227,9 @@ export class GraphRepository {
 
     // Delete version data
     await this.versionRepository.deleteGraph(id);
+
+    // What people said about its suggested links goes with it.
+    await removeSuggestionFeedback(this.dataDir, id);
 
     // Delete metadata
     const metadataPath = this.getGraphMetadataPath(id);

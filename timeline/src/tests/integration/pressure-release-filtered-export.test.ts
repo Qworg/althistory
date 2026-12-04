@@ -131,6 +131,24 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
     expect(await importErrors(await exported(graphId))).toEqual([]);
   });
 
+  it('releases a deleted event from a pressure the same batch writes, in that pressure’s own entry', async () => {
+    const { graphId, e1, e2, e3, parent } = await graphWithPressure('Batch with a pressure');
+    await (await container.graphScopedRepositories(graphId)).eventRepository.delete(e1);
+
+    // An importer's batch: it brings a pressure naming e1, and e1 is gone.
+    const brought = { id: 'pr2', description: 'Brought', confidence_score: 0.5, pressure_type: 'social', evidence: [], evidence_event_ids: [e1, e2], affected_arc_ids: [parent] };
+    await container.graphWriteVersioningService.recordBatch(
+      graphId,
+      { events: new Map([[e1, null]]), deletesLinks: true, pressures: new Map([['pr2', brought]]) },
+      []
+    );
+
+    const head = await container.graphRepository.checkout(graphId);
+    expect(head.pressures.pr2).toEqual({ ...brought, evidence_event_ids: [e2] });
+    expect(head.pressures.pr1.evidence_event_ids).toEqual([e2, e3]);
+    expect(await importErrors(await exported(graphId))).toEqual([]);
+  });
+
   it('exports a child arc with its ancestors', async () => {
     const { graphId, parent, child } = await graphWithPressure('Arc filter');
 

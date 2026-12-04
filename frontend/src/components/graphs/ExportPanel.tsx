@@ -12,6 +12,7 @@ import { ExportFilters } from '@/types'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
+import { reportApiError } from '@/services/rateLimitNotice'
 
 interface ExportPanelProps {
   className?: string
@@ -38,6 +39,9 @@ export const ExportPanel = memo(function ExportPanel({
   // month or year in a world).
   const worldCalendar = useWorldCalendar()
   const [rangeText, setRangeText] = useState({ start: '', end: '' })
+  // The actors as typed. Rebuilt from the parsed list, the field ate a comma
+  // as soon as it was typed ("Napoleon, Wellington" became one name).
+  const [actorsText, setActorsText] = useState('')
 
 
   const activeGraphId = useActiveGraphId()
@@ -66,7 +70,7 @@ export const ExportPanel = memo(function ExportPanel({
         includeProvenance,
       })
     } catch (error) {
-      console.error('Export failed:', error)
+      reportApiError('Export failed', error)
     }
   }, [createExport, scope, filters, includeProvenance])
 
@@ -88,7 +92,7 @@ export const ExportPanel = memo(function ExportPanel({
       document.body.removeChild(link)
       window.URL.revokeObjectURL(url)
     } catch (error) {
-      console.error('Quick export failed:', error)
+      reportApiError('Export failed', error)
     }
   }, [syncExport, activeGraph])
 
@@ -96,7 +100,7 @@ export const ExportPanel = memo(function ExportPanel({
     try {
       await downloadExport(jobId, `${activeGraph?.name || 'export'}_${jobId}.json`)
     } catch (error) {
-      console.error('Download failed:', error)
+      reportApiError('Download failed', error)
     }
   }, [downloadExport, activeGraph])
 
@@ -162,7 +166,7 @@ export const ExportPanel = memo(function ExportPanel({
         </div>
         <div className="flex items-center gap-2">
           {hasActiveJobs && (
-            <span className="text-xs bg-blue-100 text-baseline px-2 py-0.5 rounded animate-pulse">
+            <span className="text-xs bg-baseline/15 text-ink px-2 py-0.5 rounded animate-pulse">
               Preparing…
             </span>
           )}
@@ -290,13 +294,15 @@ export const ExportPanel = memo(function ExportPanel({
 
                     {/* Actors */}
                     <div>
-                      <label className="text-xs text-ink-muted">Actors, separated by commas</label>
+                      <label htmlFor="export-actors" className="text-xs text-ink-muted">Actors, separated by commas</label>
                       <input
+                        id="export-actors"
                         type="text"
-                        value={filters.actors?.join(', ') || ''}
-                        onChange={(e) => handleFilterChange('actors', 
-                          e.target.value.split(',').map(s => s.trim()).filter(Boolean)
-                        )}
+                        value={actorsText}
+                        onChange={(e) => {
+                          setActorsText(e.target.value)
+                          handleFilterChange('actors', e.target.value.split(',').map(s => s.trim()).filter(Boolean))
+                        }}
                         placeholder="e.g., Napoleon, Wellington"
                         className="w-full px-2 py-1 border border-line bg-card text-ink rounded text-sm"
                       />
@@ -334,23 +340,24 @@ export const ExportPanel = memo(function ExportPanel({
 
           {/* Active Job Progress */}
           {activeJob && (activeJob.status === 'pending' || activeJob.status === 'processing') && (
-            <div className="border border-line rounded-lg p-3 bg-blue-50">
+            <div className="border border-line rounded-lg p-3 bg-baseline/10">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-medium text-ink">Preparing the export…</span>
                 <button
+                  type="button"
                   onClick={() => cancelExport(activeJob.id)}
-                  className="text-xs text-red-600 hover:text-red-700"
+                  className="text-xs text-danger hover:underline"
                 >
                   Cancel
                 </button>
               </div>
-              <div className="h-2 bg-blue-200 rounded-full overflow-hidden">
+              <div className="h-2 bg-baseline/20 rounded-full overflow-hidden">
                 <div 
                   className="h-full bg-baseline transition-all duration-300"
                   style={{ width: `${activeJob.progress}%` }}
                 />
               </div>
-              <div className="text-xs text-baseline mt-1">{activeJob.progress}%</div>
+              <div className="text-xs text-ink-secondary font-mono-code mt-1">{activeJob.progress}%</div>
             </div>
           )}
 

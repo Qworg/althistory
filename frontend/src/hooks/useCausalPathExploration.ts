@@ -49,7 +49,12 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
   const [error, setError] = useState<string | null>(null)
   
   const autoAdvanceTimerRef = useRef<number | null>(null)
+  // The exploration in flight. A newer one (another event, another depth)
+  // cancels it, so an older answer cannot land over a newer one.
+  const explorationRef = useRef<AbortController | null>(null)
   const { addError } = useGlobalStore()
+
+  useEffect(() => () => explorationRef.current?.abort(), [])
 
   // Calculate path metrics
   const calculatePathMetrics = useCallback((path: CausalPath) => {
@@ -89,12 +94,17 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
 
   // Start exploration from a specific event
   const startExploration = useCallback(async (startEventId: string) => {
+    explorationRef.current?.abort()
+    const request = new AbortController()
+    explorationRef.current = request
     setIsLoading(true)
     setError(null)
     
     try {
       // Fetch causal chains from API
-      const rawPaths = await apiClient.causal.findChain(startEventId, explorationOptions.maxDepth)
+      const rawPaths = await apiClient.causal.findChain(startEventId, explorationOptions.maxDepth, request.signal)
+      // Superseded while it was on its way: the newer one answers.
+      if (request.signal.aborted) return
       
       // Filter and enhance paths with metrics
       const filteredPaths = filterPaths(rawPaths)
@@ -123,11 +133,16 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
       }
 
     } catch (err) {
+      if (request.signal.aborted) return
       const errorMessage = err instanceof Error ? err.message : 'Failed to explore causal paths'
       setError(errorMessage)
       reportApiError(null, err, 'network', addError)
     } finally {
-      setIsLoading(false)
+      // Loading until the latest exploration settles, not the first to.
+      if (explorationRef.current === request) {
+        explorationRef.current = null
+        setIsLoading(false)
+      }
     }
   }, [explorationOptions, filterPaths, calculatePathMetrics, addError]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -237,6 +252,12 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
 
   // Stop exploration and clear all state
   const stopExploration = useCallback(() => {
+    // An answer still on its way would start the exploration again.
+    if (explorationRef.current) {
+      explorationRef.current.abort()
+      explorationRef.current = null
+      setIsLoading(false)
+    }
     setAvailablePaths([])
     setCurrentHighlight(null)
     setNavigationState({

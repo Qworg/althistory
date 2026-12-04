@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { storedCalendarSet } from '@althistory/calendar';
 import type { StoredCausalRelationship } from './services/CausalService';
 import { liveDiffersFromHead } from './services/GraphWriteVersioningService';
 import { GraphRepairFailedError } from './utils/errors';
@@ -36,6 +37,7 @@ import { AppConfig } from '@/utils/config';
 import { LiveStoreSyncService } from '@/services/LiveStoreSyncService';
 import { ChangeFeedService, replacedSummary } from '@/services/ChangeFeedService';
 import { FeedbackService } from '@/services/feedback/FeedbackService';
+import { SuggestionFeedbackRepository } from '@/repositories/SuggestionFeedbackRepository';
 import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
 import { acquireRepairLock, repairLiveStores, type LiveOnlyPlan } from '@/services/liveStoreRepair';
@@ -127,6 +129,7 @@ export interface ServiceContainer {
   graphRepository: GraphRepository;
   versionRepository: VersionRepository;
   jobRepository: JobRepository;
+  suggestionFeedbackRepository: SuggestionFeedbackRepository;
   
   // Phase 3: Authentication & Batch API
   authService: AuthService;
@@ -177,6 +180,7 @@ export class Container implements ServiceContainer {
   private _graphRepository?: GraphRepository;
   private _versionRepository?: VersionRepository;
   private _jobRepository?: JobRepository;
+  private _suggestionFeedbackRepository?: SuggestionFeedbackRepository;
   
   // Phase 3: Authentication & Batch API
   private _authService?: AuthService;
@@ -239,6 +243,8 @@ export class Container implements ServiceContainer {
         graphScopedRepositories: (graphId: string) => this.graphScopedRepositories(graphId),
         // Versions each milestone and announces it on the live feed.
         recorder: this.graphWriteVersioningService,
+        // A hop of months or years is stepped in the graph's own calendar.
+        graphCalendar: async (graphId: string) => storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar),
       });
     }
     return this._simulationService;
@@ -706,6 +712,19 @@ export class Container implements ServiceContainer {
       });
     }
     return this._jobService;
+  }
+
+  /**
+   * What people said about the causal links the graph suggested: files under
+   * the data directory, in every mode (singleton, read lazily per graph).
+   */
+  get suggestionFeedbackRepository(): SuggestionFeedbackRepository {
+    if (!this._suggestionFeedbackRepository) {
+      this._suggestionFeedbackRepository = new SuggestionFeedbackRepository({
+        dataDir: this.config.localExecution.dataDirectory,
+      });
+    }
+    return this._suggestionFeedbackRepository;
   }
 
   // Phase 3: Authentication & Batch API

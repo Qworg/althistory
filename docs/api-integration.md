@@ -117,6 +117,26 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
+In the app, the profile menu's **API Keys** does the same with an `admin` key:
+it creates a key (name, permissions, the graphs it may use, request limits and
+an expiry, which is sent as the UTC instant of the local time entered) and
+edits an active key's name, permissions, graphs and request limits through
+`PUT /api/keys/:id`, sending only the fields that changed. None of its
+permission presets includes `admin` ("Full access, without admin" is
+everything else); admin is chosen under Custom. Before it saves a change that takes `admin` from the
+key the browser itself is using, or narrows the graphs that key may use, it
+says so and asks again. The server's own key (`ADMIN_API_KEY`) is exempt from
+rate limits, and its form says so.
+
+**The last admin key is kept.** A key cannot revoke or delete itself (`400`).
+An update, revoke or delete that would leave no active key with `admin` that
+lasts (one that expires within the hour does not count: it would leave none
+an hour later) is refused with `409` and
+`{"error": {"code": "LAST_ADMIN_KEY", "message": "...", "requestId": "..."}}`,
+and nothing is changed: no key could manage keys any more, and only a restart
+(which generates an admin key, or re-enables `ADMIN_API_KEY`) would recover.
+Give another key `admin` first.
+
 The fields are checked before anything is stored, on create and on
 `PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
 non-empty list of the permissions below; `allowedGraphs` is `"*"` (the
@@ -252,6 +272,17 @@ takes its target from the body's `targetGraphId`, and creates a new graph when
 that is omitted. A key restricted to some graphs gets `403` for a
 `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
+
+**What an import's `mode` does.** `create-new` makes a new graph from the
+document. `merge` adds the document to `targetGraphId`: an id the graph already
+holds is a conflict, settled by `conflictResolution` (`skip` keeps the graph's
+own, `overwrite` takes the document's, `rename` imports the document's under a
+new id, `manual` asks). `replace` makes `targetGraphId` the document: an id the
+two share is the document's version, whatever `conflictResolution` says, so
+there are no conflicts to settle (the preview lists none), and everything the
+graph holds that the document does not name is deleted. The preview's
+`toUpdate` counts the shared ids, `toCreate` the new ones and `toDelete` the
+graph's others, exactly as the import does them.
 
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
 reads `X-Graph-Id` to find the graph the text is for (its world calendars tell
@@ -979,6 +1010,63 @@ starts (never by a read): for each pair of events the oldest such edge takes
 the live feed, and any further edge between the same two events takes a new
 `link_<uuid>`; the version history is then updated so it holds each of them
 under its own id. Both id forms are accepted wherever an id is.
+
+### Suggested links
+
+`GET /api/causal/suggestions` lists the links the graph suggests but does not
+have, the most confident first (`read:relationships`). With `eventId`, only the
+links that event would be in, as cause or effect. Only pairs at most **30 days**
+apart are considered, counted in the graph's own days: a world calendar with
+30-hour days has a longer window. A pair the graph already links, or one
+someone rejected, is left out either way round.
+
+```bash
+curl -s "http://localhost:3000/api/causal/suggestions?eventId=$EVENT&minConfidence=0.6&limit=20" \
+  -H "X-Graph-Id: $GRAPH" -H "X-API-Key: $KEY"
+```
+
+`pagination.total` counts every suggestion that passed the filters. A page
+reaches at most **1,000** deep: `offset + limit` past that is a `400`, because
+every suggestion above the page is held while the graph is scanned. Narrow the
+suggestions with `eventId` or a higher `minConfidence` instead. Suggestions of
+equal confidence are ordered by their events (time, then id), so consecutive
+pages join up.
+
+Without `eventId` the server evaluates at most **500,000 pairs** in one
+request. A graph with more pairs inside the window (thousands of events within
+a month of one another) has an even sample of them evaluated, spread over its
+whole timeline rather than its earliest events, and answers `truncated: true`.
+`total` then counts only the pairs evaluated. Narrow it with `eventId` to see
+every pair of one event. `POST /api/suggest/relationships` has the same budget
+and the same `truncated` flag.
+
+A suggestion is not in the link's shape. To accept one, create the link:
+
+| `POST /api/causal/link` | From the suggestion |
+| --- | --- |
+| `causeEventId` | `cause_event_id` |
+| `effectEventId` | `effect_event_id` |
+| `relationship.type` | `suggested_relationship.relationship_type` |
+| `relationship.strength` | `suggested_relationship.weight` |
+| `relationship.confidence` | `suggested_relationship.confidence` |
+| `relationship.evidence` | `reasoning` (or your own words; it is required) |
+
+To decline one, `POST /api/causal/suggestions/feedback` with
+`{ causeEventId, effectEventId, rejected: true }` (`write:relationships`).
+The pair is not suggested again in that graph. A `rating` (`helpful`,
+`not_helpful`, `needs_improvement`) with an optional `comment` and
+`improvementSuggestion` (500 characters each) is kept with the pair and
+hides nothing. `GET /api/causal/suggestions/feedback` lists what is kept, the
+most recent first. `DELETE /api/causal/suggestions/feedback?causeEventId=…&effectEventId=…`
+takes back a rejection, either way round: the pair can be suggested again, and
+its rating and comments stay. Add `what=all` to forget the pair altogether. A
+graph keeps feedback on at most 10,000 pairs; past that, new feedback is a
+`409` until some is forgotten.
+
+The feedback stays with the graph's files (`suggestion-feedback/` under the
+data directory). A branch and a full copy of the graph take it with them,
+because their events keep their ids. A partial copy, an export and an import
+do not. Deleting the graph for good removes it.
 
 ## What this API does not offer
 

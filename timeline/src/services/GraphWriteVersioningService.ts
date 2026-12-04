@@ -271,6 +271,17 @@ export interface BatchLiveState {
    * the version records what was decided and not what the overlay can infer.
    */
   parents?: ReadonlyMap<string, string | null>;
+  /**
+   * Fields the live models do not carry but the version store keeps (an
+   * entity's `sourceRef`), keyed `type:id`, laid over what is written for that
+   * entity. For an importer that writes the live store and must not lose them.
+   */
+  versionOnly?: ReadonlyMap<string, Record<string, unknown>>;
+  /**
+   * Pressures to write, by id, whole. They live in the version store only, so
+   * a batch that brings some (an import) hands them over here.
+   */
+  pressures?: ReadonlyMap<string, Record<string, unknown>>;
 }
 
 /** A value as stored (JSON), with every object's keys in order, so two spellings of one value compare equal. */
@@ -570,7 +581,16 @@ export class GraphWriteVersioningService {
     if (goneArcs.size === 0 && goneEvents.size === 0) return;
     const names = (value: unknown, gone: Set<string>): value is unknown[] =>
       Array.isArray(value) && value.some((id) => gone.has(String(id)));
-    for (const [id, pressure] of Object.entries(pressures)) {
+    // A pressure the same batch writes is released as written, in its own
+    // entry, not from the head's older copy in a second one.
+    const written = new Map(
+      [...changes.added, ...changes.modified]
+        .filter((entry) => entry.type === 'pressure')
+        .map((entry) => [entry.id, entry] as const)
+    );
+    for (const id of new Set([...Object.keys(pressures), ...written.keys()])) {
+      const entry = written.get(id);
+      const pressure = entry ? entry.data : pressures[id]!;
       const arcs = pressure.affected_arc_ids;
       const events = pressure.evidence_event_ids;
       const releasesArc = names(arcs, goneArcs);
@@ -579,7 +599,8 @@ export class GraphWriteVersioningService {
       const data = { ...pressure };
       if (releasesArc) data.affected_arc_ids = arcs.filter((arcId) => !goneArcs.has(String(arcId)));
       if (releasesEvent) data.evidence_event_ids = events.filter((eventId) => !goneEvents.has(String(eventId)));
-      changes.modified.push({ type: 'pressure', id, data });
+      if (entry) entry.data = data;
+      else changes.modified.push({ type: 'pressure', id, data });
     }
   }
 
@@ -720,7 +741,7 @@ export class GraphWriteVersioningService {
       events: [...(state.events?.keys() ?? [])],
       arcs: [...(state.arcs?.keys() ?? [])],
       relationships: readsAllLinks ? 'all' : [...liveLinks],
-      pressures: deletesArc || deletesEvent ? 'all' : [],
+      pressures: deletesArc || deletesEvent ? 'all' : [...(state.pressures?.keys() ?? [])],
     };
     const options = { strict: mustResolve, missing };
     const head = this.graphRepository.checkoutSelected
@@ -738,7 +759,7 @@ export class GraphWriteVersioningService {
       changes.deleted.push({ type, id });
     };
     const write = (type: EntityType, id: string, projection: Record<string, unknown>, current: Record<string, unknown> | undefined): void => {
-      const data = overlay(type, current, projection);
+      const data = { ...overlay(type, current, projection), ...state.versionOnly?.get(`${type}:${id}`) };
       if (type === 'arc') decideParent(data, state.parents?.get(id));
       if (!current) changes.added.push({ type, id, data });
       else if (!sameData(current, data)) changes.modified.push({ type, id, data });
@@ -773,6 +794,7 @@ export class GraphWriteVersioningService {
         if (!liveLinkIds.has(id)) remove('relationship', id);
       }
     }
+    for (const [id, pressure] of state.pressures ?? []) write('pressure', id, pressure, head.pressures[id]);
     // The live store detached every link of a deleted event.
     const goneEvents = new Set(changes.deleted.filter((entity) => entity.type === 'event').map((entity) => entity.id));
     if (goneEvents.size > 0 && missing.some((entry) => entry.type === 'relationship')) {

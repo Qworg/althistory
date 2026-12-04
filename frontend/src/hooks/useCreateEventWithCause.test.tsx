@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook } from '@testing-library/react'
-import { useCreateEventWithCause } from './useCreateEventWithCause'
+import { SKIPPED_CAUSE_LINK_NOTICE, useCreateEventWithCause } from './useCreateEventWithCause'
+import { useGlobalStore } from '@/stores/globalStore'
 import * as api from './useAPI'
 
 vi.mock('./useAPI')
@@ -29,6 +30,15 @@ describe('useCreateEventWithCause', () => {
         relationship: expect.objectContaining({ evidence: 'The treaty cut its supply' }),
       })
     )
+  })
+
+  it('says so when, offline, the event is queued without its cause link (#100)', async () => {
+    useGlobalStore.getState().clearErrors()
+    createEvent.mockResolvedValue({ delivery: 'queued' })
+    const { result } = renderHook(() => useCreateEventWithCause())
+    const outcome = await result.current(data, { cause: { eventId: 'e1', type: 'direct', evidence: 'Because' } })
+    expect(outcome).toEqual({ status: 'queued', linkSkipped: true })
+    expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual([SKIPPED_CAUSE_LINK_NOTICE])
   })
 
   it('does not create the event when its cause has no evidence', async () => {
