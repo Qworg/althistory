@@ -2,8 +2,9 @@
 
 Every environment variable the code reads, in one table: its default, what
 reads it, and what it does. `timeline/src/tests/configuration-doc.test.ts`
-scans the sources, scripts and compose files for the variables they read and
-fails if one is missing here, or if this table lists one that nothing reads.
+scans the sources, scripts, compose files, Dockerfiles and the CI workflows'
+`env:` keys for the variables they read or set, and fails if one is missing
+here, or if this table lists one that nothing reads.
 
 > [!WARNING]
 > **`LOCAL_DEV_AUTH_BYPASS=true` makes every request without an API key act
@@ -43,20 +44,21 @@ and cloud mode (Neo4j and Redis).
 | --- | --- | --- | --- |
 | **Server** | | | |
 | `LOCAL_EXECUTION_ENABLED` | `false` | API, both modes | `true` runs on JSON files under `LOCAL_DATA_DIR` with no Neo4j or Redis (local mode); `false` is cloud mode. Also changes the defaults of `HOST` and `API_AUTH_REQUIRED`. |
-| `NODE_ENV` | `development` | API, CLI | `production`: JSON logs, an auto-generated admin key is masked in the log and written to a file instead, and `LOCAL_DEV_AUTH_BYPASS` is refused. `test` (the test setup sets it): cloud settings fall back to defaults instead of being required, and the bypass is ignored. |
+| `NODE_ENV` | `development` | API, CLI | `development`: the API answers CORS for the Vite dev server's origins when `CORS_ORIGIN` is blank. `production`: JSON logs, an auto-generated admin key is masked in the log and written to a file instead, and `LOCAL_DEV_AUTH_BYPASS` is refused. `test` (the test setup sets it): cloud settings fall back to defaults instead of being required, and the bypass is ignored. |
 | `PORT` | `3000` | API | HTTP port. |
 | `HOST` | `127.0.0.1` in local mode, `0.0.0.0` in cloud mode | API | Interface the server listens on. |
 | `TRUST_PROXY` | `false` | API | Express `trust proxy`: `true`, a hop count such as `1`, or a list of trusted addresses or subnets. Set it only when every request arrives through that proxy, or a client can choose its own address with `X-Forwarded-For`. Compose sets `1`; `start-local.sh --tailscale` sets `loopback`. |
-| `CORS_ORIGIN` | blank: no CORS headers | API | Browser origins, comma-separated (`*` for any), that may call the API from another origin. A listed origin may also send requests without a key where keys are optional. See [api-integration.md](api-integration.md#authenticating). |
+| `CORS_ORIGIN` | blank: under `NODE_ENV=development` (the default), the Vite dev server's `http://localhost:5173` and `http://127.0.0.1:5173`; otherwise none, so no CORS headers | API | Browser origins, comma-separated (`*` for any), that may call the API from another origin. A listed origin may also send requests without a key where keys are optional. See [api-integration.md](api-integration.md#authenticating). |
 | `LOG_LEVEL` | `info` | API, CLI | `debug`, `info`, `warn` or `error`. |
 | `QUERY_TIMEOUT_MS` | `2000` | API | Time budget of a request (every route but `/api/ingest`) and of a database query; a request over it is answered 408. At least 100. |
 | `INGEST_TIMEOUT_MS` | `300000` | API | Time budget of an `/api/ingest` request. |
 | `MAX_QUERY_RESULTS` | `10000` | API | Most rows a temporal query returns. At least 1. |
 | `CACHE_EXPIRATION_MS` | `300000` | API | Lifetime of a cached query result, in Redis or the local cache. At least 1000. |
+| `TS_NODE_PROJECT` | `tsconfig.runtime.json`, set by `npm start` and the API image | API start (`tsconfig-paths`) | The tsconfig whose `paths` resolve the compiled backend's `@/` imports against `dist/`. Not for setting by hand. |
 | **API keys and access** | | | |
 | `API_AUTH_REQUIRED` | `true`; `false` under local execution | API | Whether `/api/events`, `/api/arcs`, `/api/causal`, `/api/temporal` and `/api/inference` require an API key. Set but empty stops the server. |
 | `ADMIN_API_KEY` | blank: one is generated | API, CLI, the image's `althistory` | A key the API trusts as `admin`. Blank: the API generates one and prints it (under `NODE_ENV=production`, masked, with the whole key in `<LOCAL_DATA_DIR>/keys/admin-key.txt`). The CLI sends it to a running app when it has no other key. A `CHANGE_ME` placeholder stops the server. |
-| `LOCAL_DEV_AUTH_BYPASS` | `false` | API, local mode only | **Dangerous; see the warning above.** `true`: a request with no key acts as `ADMIN_API_KEY`. Refused outside local execution and under `NODE_ENV=production`; ignored for a request a browser sends from an origin it does not trust. |
+| `LOCAL_DEV_AUTH_BYPASS` | `false` | API, local mode only | **Dangerous; see the warning above.** `true`: a request with no key acts as `ADMIN_API_KEY`. Only the exact value `true` turns it on (not `1` or `yes`, unlike the other switches), and it does nothing while `ADMIN_API_KEY` is blank. Refused outside local execution and under `NODE_ENV=production`; ignored for a request a browser sends from an origin it does not trust. |
 | **Cloud mode: Neo4j and Redis** | | | |
 | `NEO4J_URI` | required in cloud mode; `bolt://localhost:7687` otherwise | API | Neo4j's Bolt address. Compose sets `bolt://neo4j:7687`. |
 | `NEO4J_USERNAME` | required in cloud mode; `neo4j` otherwise | API | Neo4j user. |
@@ -132,8 +134,9 @@ and cloud mode (Neo4j and Redis).
 | `ALTHISTORY_TEST_PROJECT` | the one kept test stack | `scripts/run-cloud-tests-fast.sh` | Which kept test stack to run against, when there are several. |
 | `TAIL_LINES` | `80` | `scripts/run-cloud-tests-fast.sh` | How many lines of the suites' output to show. |
 | `CLOUD_TESTS_IMAGE` | set by `scripts/run-cloud-tests.sh` | `docker-compose.test.yml` | Name of the image the cloud suites run in. |
-| `FC_SCALE` | `1` | calendar tests | Runs every test project this many times, each with fresh inputs (`FC_SCALE=20 npm test` is the soak). |
-| `FC_SEED` | random | calendar tests | Replays the property tests with the seed a failure printed. |
+| `FC_SCALE` | `1` | calendar tests | Runs every test project this many times, each with fresh inputs (`FC_SCALE=20 npm test` is the soak). A whole number from 1 to 100; anything else stops the run. |
+| `FC_SEED` | random | calendar tests | Replays the property tests with the seed a failure printed. Under `FC_SCALE`, repetition *n* (from 0) runs with `FC_SEED + n`. |
+| `FC_REPEAT` | set per project by `vitest.config.ts` | calendar tests | Which repetition of `FC_SCALE` a project is, for its seed. Not for setting by hand. |
 | `TZ` | set per project | calendar tests | The time zone each of the five test projects runs in. |
 | `E2E_PORT` | `4173` (app), `4174` (demo), `4176` (site) | e2e | Port of the preview server a Playwright suite starts. |
 | `CI` | unset | e2e | Set (as CI does): no `.only`, one retry, one worker, GitHub annotations. |

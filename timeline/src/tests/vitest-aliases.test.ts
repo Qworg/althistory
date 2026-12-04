@@ -30,3 +30,39 @@ describe('the vitest configs', () => {
     }
   });
 });
+
+/**
+ * `npm run test:load` used to filter the default run for `*.load.test.ts`,
+ * which the default config excludes, so it found no files and failed. The load
+ * tests have a config of their own, behind the cloud suites' guards.
+ */
+describe('the load-test config', () => {
+  const read = (file: string): string => fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8');
+
+  it('is what `npm run test:load` runs', () => {
+    const scripts = JSON.parse(read('package.json')).scripts as Record<string, string>;
+    expect(scripts['test:load']).toMatch(/--config vitest\.load\.config\.ts/);
+  });
+
+  it('takes the cloud config, with its guards and aliases, and runs only the load tests', () => {
+    const source = read('vitest.load.config.ts');
+    expect(source).toMatch(/import cloud from '\.\/vitest\.cloud\.config'/);
+    expect(source).toMatch(/\.\.\.cloud,/);
+    expect(source).toMatch(/\.\.\.cloud\.test,/);
+    expect(source).toMatch(/include: \['src\/\*\*\/\*\.load\.test\.ts'\]/);
+  });
+
+  it('has load tests to run, which the default config leaves out', () => {
+    const loadTests: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.load.test.ts')) loadTests.push(full);
+      }
+    };
+    walk(path.resolve(__dirname, '..'));
+    expect(loadTests.length).toBeGreaterThan(0);
+    expect(read('vitest.config.ts')).toMatch(/'\*\*\/\*\.load\.test\.ts'/);
+  });
+});

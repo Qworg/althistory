@@ -1,5 +1,6 @@
 import fc from 'fast-check'
 import { afterEach } from 'vitest'
+import { repeatSeed } from './soak'
 
 /**
  * Every property runs 100 times per zone unless it asks for more. A failure
@@ -9,7 +10,8 @@ import { afterEach } from 'vitest'
  */
 fc.configureGlobal({
   numRuns: 100,
-  ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}),
+  // Under FC_SCALE each repetition derives its own seed from FC_SEED (soak.ts).
+  ...(process.env.FC_SEED ? { seed: repeatSeed(process.env.FC_SEED, process.env.FC_REPEAT) } : {}),
 })
 
 /**

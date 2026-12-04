@@ -12,11 +12,15 @@
  * - a cloud suite in `vitest.cloud.config.ts` is missing from
  *   docs/production-deployment.md's list of them.
  *
- * The scan is textual, so it reads the usual spellings: `process.env.NAME`,
- * `process.env['NAME']`, `import.meta.env.NAME`, `env.NAME` on an environment
- * passed in, the config helpers (`getEnvVarWithDefault('NAME', …)`), a
- * constant holding a name (`ALLOW_DIRECT_ENV = 'NAME'`), `$NAME` and
- * `${NAME:-default}` in shell, and `${NAME}` in compose files.
+ * The scan is textual, so it reads the usual spellings: `process.env.NAME`
+ * (on one line or two), `process.env['NAME']`, `import.meta.env.NAME`,
+ * `env.NAME` on an environment passed in, destructuring
+ * (`const { NAME, OTHER: x } = process.env`), the config helpers
+ * (`getEnvVarWithDefault('NAME', …)`), a constant holding a name
+ * (`ALLOW_DIRECT_ENV = 'NAME'`), `$NAME` and `${NAME:-default}` in shell,
+ * `${NAME}` and a passed-through `- NAME` in compose files, a Dockerfile's
+ * `ARG`, `ENV` and `$NAME`, and the `env:` keys of the GitHub workflows
+ * (not a service container's, which configure its image).
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -44,7 +48,9 @@ const SKIPPED_PATHS = new Set([join('timeline', 'data')]);
 
 const CODE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
-const COMPOSE_FILE = /^docker-compose.*\.ya?ml$/;
+const COMPOSE_FILE = /^(?:docker-)?compose.*\.ya?ml$/;
+const DOCKERFILE = /^Dockerfile(?:\..+)?$|\.Dockerfile$/;
+const WORKFLOWS = join(ROOT, '.github', 'workflows');
 
 /** Vite's own flags on `import.meta.env`, which are not environment variables. */
 const VITE_BUILT_INS = new Set(['DEV', 'PROD', 'MODE', 'BASE_URL', 'SSR']);
@@ -89,8 +95,8 @@ export function codeReads(text: string): Set<string> {
   const notDeleted = '(?<!delete\\s+[\\w.]*)';
   const notAssigned = '(?!\\s*=(?!=))';
   const patterns = [
-    // process.env.NAME, import.meta.env?.NAME, env.NAME
-    new RegExp(`${notDeleted}\\b\\w*[eE]nv\\??\\.(${NAME})\\b${notAssigned}`, 'g'),
+    // process.env.NAME, import.meta.env?.NAME, env.NAME, process.env\n  .NAME
+    new RegExp(`${notDeleted}\\b\\w*[eE]nv\\s*\\??\\.(${NAME})\\b${notAssigned}`, 'g'),
     // process.env['NAME'], env?.['NAME']
     new RegExp(`${notDeleted}\\b\\w*[eE]nv\\??\\.?\\[\\s*['"\`](${NAME})['"\`]\\s*\\]${notAssigned}`, 'g'),
     // getEnvVarWithDefault('NAME', …), parseBooleanEnvVar(\n 'NAME', …)
@@ -101,6 +107,14 @@ export function codeReads(text: string): Set<string> {
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
       if (!VITE_BUILT_INS.has(match[1])) names.add(match[1]);
+    }
+  }
+  // const { NAME, OTHER: alias, THIRD = 'x', ...rest } = process.env (or import.meta.env, env)
+  const destructuring = /\{([^{}]*)\}\s*=\s*(?:process\.env|import\.meta\.env|\w*[eE]nv)\b(?!\s*\??[.[])/g;
+  for (const match of text.matchAll(destructuring)) {
+    for (const item of match[1].split(',')) {
+      const name = new RegExp(`^\\s*(${NAME})\\s*(?:[:=]|$)`).exec(item)?.[1];
+      if (name && !VITE_BUILT_INS.has(name)) names.add(name);
     }
   }
   return names;
@@ -129,9 +143,77 @@ export function shellReads(text: string): Set<string> {
   return names;
 }
 
-/** Variables a compose file interpolates (`$${NAME}` is the container's, not compose's). */
+/** The indentation of a YAML line, counting a list item's `- ` as indentation. */
+function yamlIndent(line: string): number {
+  return /^[\s-]*/.exec(line)![0].length;
+}
+
+/**
+ * Variables a compose file reads from the host: those it interpolates
+ * (`$${NAME}` is the container's, not compose's), and those an `environment:`
+ * list passes through by name (`- NAME`, with no `=`).
+ */
 export function composeReads(text: string): Set<string> {
-  return new Set([...text.matchAll(new RegExp(`(?<!\\$)\\$\\{(${NAME})`, 'g'))].map((match) => match[1]));
+  const names = new Set([...text.matchAll(new RegExp(`(?<!\\$)\\$\\{(${NAME})`, 'g'))].map((match) => match[1]));
+  let environment: number | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    const indent = /^\s*/.exec(line)![0].length;
+    if (environment !== null && indent <= environment) environment = null;
+    if (environment !== null) {
+      const passed = new RegExp(`^\\s*-\\s*["']?(${NAME})["']?\\s*$`).exec(line);
+      if (passed) names.add(passed[1]);
+    } else if (/^\s*environment:\s*$/.test(line)) {
+      environment = indent;
+    }
+  }
+  return names;
+}
+
+/** Variables a Dockerfile declares (`ARG`, `ENV`) or reads (`$NAME`, `process.env.NAME` in a command). */
+export function dockerfileReads(text: string): Set<string> {
+  const names = codeReads(text);
+  const joined = text.replace(/\\\r?\n/g, ' ');
+  for (const line of joined.split(/\r?\n/)) {
+    const arg = new RegExp(`^\\s*ARG\\s+(${NAME})`).exec(line);
+    if (arg) names.add(arg[1]);
+    const env = /^\s*ENV\s+(.*)$/.exec(line);
+    if (env) {
+      const pairs = [...env[1].matchAll(new RegExp(`(?:^|\\s)(${NAME})=`, 'g'))].map((m) => m[1]);
+      if (pairs.length > 0) pairs.forEach((name) => names.add(name));
+      else {
+        const legacy = new RegExp(`^(${NAME})\\s`).exec(env[1]); // ENV NAME value
+        if (legacy) names.add(legacy[1]);
+      }
+    }
+  }
+  for (const match of text.matchAll(new RegExp(`\\$\\{?(${NAME})`, 'g'))) names.add(match[1]);
+  return names;
+}
+
+/**
+ * The `env:` keys of a GitHub workflow: what a job or step sets for the code it
+ * runs. A service container's `env:` (under `services:`) configures that image,
+ * not this code, and is left out.
+ */
+export function workflowEnv(text: string): Set<string> {
+  const names = new Set<string>();
+  const ancestors: Array<{ indent: number; key: string }> = [];
+  let env: { indent: number } | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    const indent = yamlIndent(line);
+    while (ancestors.length > 0 && ancestors[ancestors.length - 1].indent >= indent) ancestors.pop();
+    if (env !== null && indent <= env.indent) env = null;
+    const key = /^[\s-]*([A-Za-z_][\w-]*):/.exec(line)?.[1];
+    if (env !== null) {
+      if (key && new RegExp(`^${NAME}$`).test(key)) names.add(key);
+      continue;
+    }
+    if (key === 'env' && !ancestors.some((ancestor) => ancestor.key === 'services')) env = { indent };
+    if (key) ancestors.push({ indent, key });
+  }
+  return names;
 }
 
 interface Scan {
@@ -153,7 +235,13 @@ function scan({ includeTests }: { includeTests: boolean }): Scan {
     if (existsSync(join(ROOT, dir))) files.push(...walk(join(ROOT, dir)));
   }
   for (const entry of readdirSync(ROOT)) {
-    if (entry.endsWith('.sh') || entry === 'Dockerfile' || COMPOSE_FILE.test(entry)) files.push(join(ROOT, entry));
+    if (entry.endsWith('.sh') || DOCKERFILE.test(entry) || COMPOSE_FILE.test(entry)) files.push(join(ROOT, entry));
+  }
+  if (existsSync(WORKFLOWS)) {
+    for (const entry of readdirSync(WORKFLOWS)) {
+      if (/\.ya?ml$/.test(entry))
+        record(workflowEnv(readFileSync(join(WORKFLOWS, entry), 'utf8')), join(WORKFLOWS, entry));
+    }
   }
 
   for (const path of files) {
@@ -163,12 +251,8 @@ function scan({ includeTests }: { includeTests: boolean }): Scan {
       record(codeReads(readFileSync(path, 'utf8')), path);
     } else if (COMPOSE_FILE.test(name)) {
       record(composeReads(readFileSync(path, 'utf8')), path);
-    } else if (name === 'Dockerfile') {
-      const text = readFileSync(path, 'utf8');
-      record(
-        [...text.matchAll(new RegExp(`^ARG\\s+(${NAME})`, 'gm'))].map((m) => m[1]),
-        path
-      );
+    } else if (DOCKERFILE.test(name)) {
+      record(dockerfileReads(readFileSync(path, 'utf8')), path);
     } else if (name === 'Caddyfile') {
       const text = readFileSync(path, 'utf8');
       record(
@@ -260,8 +344,28 @@ describe('the scanner', () => {
       'delete process.env.HOTEL;',
       'if (import.meta.env.DEV) {}',
       'if (process.env.INDIA === "1") {}',
+      'const { JULIET, KILO: kilo, LIMA = "x", ...rest } = process.env;',
+      'const { MIKE } = import.meta.env;',
+      'const { november } = process.env;',
+      'const { DEV } = import.meta.env;',
+      'const port = process.env\n  .OSCAR;',
+      'const { PAPA } = process.env.QUEBEC_OBJECT;',
     ].join('\n');
-    expect([...codeReads(code)].sort()).toEqual(['ALPHA', 'BRAVO', 'CHARLIE', 'DELTA', 'ECHO', 'FOXTROT', 'INDIA']);
+    expect([...codeReads(code)].sort()).toEqual([
+      'ALPHA',
+      'BRAVO',
+      'CHARLIE',
+      'DELTA',
+      'ECHO',
+      'FOXTROT',
+      'INDIA',
+      'JULIET',
+      'KILO',
+      'LIMA',
+      'MIKE',
+      'OSCAR',
+      'QUEBEC_OBJECT',
+    ]);
   });
 
   it('reads what a shell script takes from its environment', () => {
@@ -278,5 +382,64 @@ describe('the scanner', () => {
 
   it('reads compose interpolation, not the container escapes', () => {
     expect([...composeReads('a: ${WEB_PORT:-8080}\nb: "$${NEO4J_AUTH#neo4j/}"')]).toEqual(['WEB_PORT']);
+  });
+
+  it('reads the names a compose environment list passes through, and not other lists', () => {
+    const compose = [
+      'services:',
+      '  api:',
+      '    environment:',
+      '      - PASSED_THROUGH',
+      '      - "QUOTED_THROUGH"',
+      '      - SET_HERE=value',
+      '    cap_drop:',
+      '      - ALL',
+      '  web:',
+      '    environment:',
+      '      MAPPED: value',
+    ].join('\n');
+    expect([...composeReads(compose)].sort()).toEqual(['PASSED_THROUGH', 'QUOTED_THROUGH']);
+  });
+
+  it("reads a Dockerfile's ARG, ENV and $NAME", () => {
+    const dockerfile = [
+      'ARG BUILD_ARG=',
+      'ENV ONE=1 \\',
+      '    TWO=2',
+      'ENV LEGACY_FORM value',
+      'RUN echo $REFERENCED ${BRACED}',
+      'HEALTHCHECK CMD node -e "process.env.CHECKED"',
+    ].join('\n');
+    expect([...dockerfileReads(dockerfile)].sort()).toEqual([
+      'BRACED',
+      'BUILD_ARG',
+      'CHECKED',
+      'LEGACY_FORM',
+      'ONE',
+      'REFERENCED',
+      'TWO',
+    ]);
+  });
+
+  it("reads a workflow's job and step env keys, not a service container's", () => {
+    const workflow = [
+      'jobs:',
+      '  test:',
+      '    env:',
+      '      JOB_LEVEL: x',
+      '    services:',
+      '      db:',
+      '        image: neo4j',
+      '        env:',
+      '          IMAGE_SETTING: x',
+      '    steps:',
+      '      - name: Run',
+      '        run: npm test',
+      '        env:',
+      "          STEP_LEVEL: 'y'",
+      '      - name: Next',
+      '        run: true',
+    ].join('\n');
+    expect([...workflowEnv(workflow)].sort()).toEqual(['JOB_LEVEL', 'STEP_LEVEL']);
   });
 });

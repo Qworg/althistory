@@ -82,6 +82,14 @@ npm run type-check
 npm run lint
 ```
 
+The soak repeats each project rather than lengthening each property, so no
+test runs past the worker's one-minute RPC timeout. The trade-off is fast-check's
+bias: it favours small and edge-case values most in a property's early runs, so
+twenty runs of 100 lean more on those cases, and less on large ones, than one
+run of 2,000 would. Under `FC_SCALE` with `FC_SEED`, each repetition runs with
+its own seed derived from `FC_SEED` (`src/test/soak.ts`), and the seed a
+failure prints replays it on its own; `FC_SCALE` above 100 is refused.
+
 `vitest.config.ts` runs every suite as five projects, one per `TZ`:
 
 - UTC;

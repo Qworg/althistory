@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config'
+import { soakRepeats } from './src/test/soak'
 
 /**
  * Every suite runs once per time zone. Historical dates are UTC instants and
@@ -23,10 +24,11 @@ export const ZONES = ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Pacif
  * as long as it runs: one that runs past a minute (the worker's RPC timeout)
  * reports "Timeout calling onTaskUpdate" whatever its result, and twenty-fold
  * properties ran for up to four minutes. Each repetition draws fresh inputs (a
- * fresh seed), so the soak searches twenty times as much of the input space
- * with every test its usual length.
+ * fresh seed; with FC_SEED, a seed derived from it, see src/test/soak.ts), so
+ * the soak searches twenty times as much of the input space with every test its
+ * usual length. FC_SCALE above 100 is refused.
  */
-const repeats = Math.max(1, Math.round(Number(process.env.FC_SCALE) || 1))
+const repeats = soakRepeats(process.env.FC_SCALE)
 
 export default defineConfig({
   test: {
@@ -43,7 +45,8 @@ export default defineConfig({
           // that contention, not for a hang, which the worker's own timeout
           // still catches.
           testTimeout: 60_000,
-          env: { TZ: zone },
+          // FC_REPEAT tells setup.ts which repetition this is, for FC_SEED.
+          env: { TZ: zone, FC_REPEAT: String(i) },
         },
       }))
     ),

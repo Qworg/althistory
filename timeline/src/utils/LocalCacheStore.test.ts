@@ -252,6 +252,32 @@ describe('LocalCacheStore', () => {
       await newCache.shutdown();
     });
 
+    it('keeps at most LOCAL_CACHE_SIZE entries from a file, the most recently used', async () => {
+      const now = Date.now();
+      const entries = [0, 1, 2, 3, 4].map((i) => ({
+        key: `saved-${i}`,
+        value: { i },
+        expiration: now + 60_000,
+        accessTime: now - (5 - i) * 1000, // saved-4 is the most recently used
+      }));
+      await fs.mkdir(testDataDir, { recursive: true });
+      await fs.writeFile(path.join(testDataDir, 'cache.json'), JSON.stringify(entries));
+
+      process.env.LOCAL_CACHE_SIZE = '3';
+      const small = new LocalCacheStore();
+      try {
+        await small.loadCache();
+        expect(small.getMetrics().cacheSize).toBe(3);
+        expect(await small.get('saved-0')).toBeNull();
+        expect(await small.get('saved-1')).toBeNull();
+        expect(await small.get('saved-2')).toEqual({ i: 2 });
+        expect(await small.get('saved-4')).toEqual({ i: 4 });
+      } finally {
+        await small.shutdown();
+        delete process.env.LOCAL_CACHE_SIZE;
+      }
+    });
+
     it('should filter out expired entries when loading', async () => {
       const shortExpiration = 100; // 100ms
       

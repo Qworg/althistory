@@ -543,6 +543,15 @@ export class LocalCacheStore implements CacheManager {
         }
       }
       
+      // A file written under a larger LOCAL_CACHE_SIZE may hold more entries
+      // than the cap now allows: keep the most recently used.
+      if (this.cache.size > this.maxEntries) {
+        const oldestFirst = Array.from(this.cache.entries()).sort((a, b) => a[1].accessTime - b[1].accessTime);
+        for (const [key] of oldestFirst.slice(0, this.cache.size - this.maxEntries)) {
+          this.cache.delete(key);
+        }
+      }
+      
       this.updateMemoryUsage();
     } catch (error) {
       // File might not exist on first run, which is fine
