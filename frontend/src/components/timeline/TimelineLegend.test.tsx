@@ -22,6 +22,18 @@ describe('TimelineLegend', () => {
     expect(within(screen.getByRole('list', { name: 'Event confidence' })).queryByText('speculative')).not.toBeInTheDocument()
   })
 
+  it('says how much of a graph past a thousand events is loaded, and of a crowded stretch drawn', () => {
+    const { rerender } = render(<TimelineLegend {...base} coverage={{ total: 1000, loaded: 1000, window: null }} />)
+    // Everything is loaded: nothing to say.
+    expect(screen.queryByTestId('timeline-coverage')).not.toBeInTheDocument()
+
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2000, window: null }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/2,000 of the graph’s 5,200 events are loaded.*Zoom in or pan/)
+
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2600, window: { total: 4001, loaded: 2000 } }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/This stretch holds 4,001 events; 2,000 of them are drawn.*Zoom in to see them all/)
+  })
+
   it('names the trace colours while a trace is on', () => {
     render(<TimelineLegend {...base} isTracing />)
     expect(screen.getByText('causes')).toBeInTheDocument()

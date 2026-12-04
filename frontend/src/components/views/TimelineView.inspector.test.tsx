@@ -260,6 +260,11 @@ describe('TimelineView: the selected event and why it is there', () => {
     expect(timelineProps().selectedEventId).toBeNull()
   })
 
+  it('tells the events loader what the timeline shows, so a larger graph loads the window in view', () => {
+    renderView()
+    expect(timelineProps().onTimeRangeChange).toEqual(expect.any(Function))
+  })
+
   it('opens on an event selected in another view', () => {
     useGlobalStore.setState({ selectedEvents: ['moltke'] })
     renderView()

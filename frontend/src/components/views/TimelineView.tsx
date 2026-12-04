@@ -10,7 +10,8 @@ import { PressureWithContext } from '@/types/pressure'
 import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
-import { useEvents, VIEW_EVENT_LIMIT as EVENT_LIMIT } from '@/hooks/useEvents'
+import { useTimelineEvents } from '@/hooks/useTimelineEvents'
+import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
 import {
   useDeleteEvent,
@@ -91,14 +92,24 @@ type EditModalState = {
   item: Event | Arc
 } | null
 
+/** No events yet: one array, so the memos that read it stay put. */
+const NO_EVENTS: Event[] = []
+
 export function TimelineView() {
-  // The pressures are inferred over the graph's events (up to a thousand of
-  // them), and the evidence of a pressure is joined against the events the
-  // view holds. With the default fifty, the evidence of a larger graph was
-  // dropped: the panel said "no evidence events" while the modal counted them.
-  const eventsQuery = useEvents({ limit: EVENT_LIMIT })
+  // A link can name the event to open on (`?event=<id>`); see the effect below.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const linkedEventId = searchParams.get('event')
+  const selectedEventId = useGlobalStore((state) => state.selectedEvents[0] ?? null)
+  // The events the timeline draws: the first thousand every view shares, and,
+  // in a larger graph, a sample over the rest and the events of the window in
+  // view (useTimelineEvents). The pressures' evidence is joined against these;
+  // with the API's default fifty, the evidence of a larger graph was dropped.
+  // A linked or shared selection outside them is fetched by its id.
+  const timelineEvents = useTimelineEvents(linkedEventId ?? selectedEventId)
+  const eventsQuery = timelineEvents.query
   const arcsQuery = useArcs()
-  const { data: fetchedEvents = [], isLoading: eventsLoading } = eventsQuery
+  const fetchedEvents = timelineEvents.events ?? NO_EVENTS
+  const eventsLoading = eventsQuery.isLoading
   const { data: fetchedArcs = [], isLoading: arcsLoading } = arcsQuery
   // A failed request must not render as an empty history (see ViewLoadError).
   const loadFailure = eventsQuery.isError
@@ -124,12 +135,31 @@ export function TimelineView() {
     [fetchedArcs, activeFilters]
   )
   const filtersActive = hasActiveFilters(activeFilters)
+
+  // The span the timeline draws (its axis, before padding): the events and
+  // arcs shown. The window of a larger graph is fetched only inside it, since
+  // an event found past it would widen the axis and reset the zoom.
+  const drawnSpanRef = useRef<TimeRange | null>(null)
+  const drawnSpan = useMemo(() => {
+    const extent = instantExtent([
+      ...events.map((e) => toInstant(e.timestamp)),
+      ...arcs.flatMap((a) => [toInstant(a.start_time), toInstant(a.end_time)]),
+    ])
+    return extent ? { start: extent[0], end: extent[1] } : null
+  }, [events, arcs])
+  useEffect(() => {
+    drawnSpanRef.current = drawnSpan
+  }, [drawnSpan])
+  const { onVisibleRangeChange } = timelineEvents
+  const handleVisibleRangeChange = useCallback(
+    (range: TimeRange) => onVisibleRangeChange(range, drawnSpanRef.current),
+    [onVisibleRangeChange]
+  )
   // The selection is the app's, not this view's (the store's selectedEvents
   // and selectedArcs): an event selected here is still selected in the causal
   // graph and the actor view, the toolbar's Clear Selection clears it, and it
   // outlives a remount for another of the world's calendars. Opening another
   // graph clears it (openGraphInTab).
-  const selectedEventId = useGlobalStore((state) => state.selectedEvents[0] ?? null)
   const selectedArcId = useGlobalStore((state) => state.selectedArcs[0] ?? null)
   const setStoreSelectedEvents = useGlobalStore((state) => state.setSelectedEvents)
   const setStoreSelectedArcs = useGlobalStore((state) => state.setSelectedArcs)
@@ -381,11 +411,11 @@ export function TimelineView() {
   // hero links into the demo this way). Select it once the events have
   // loaded (the canvas pans to a selection), then drop the parameter so a
   // reload or Back does not select it again. An id this graph does not have
-  // is dropped the same way.
-  const [searchParams, setSearchParams] = useSearchParams()
-  const linkedEventId = searchParams.get('event')
+  // is dropped the same way. In a graph past a thousand events it is looked
+  // for by its id first.
+  const linkedEventPending = timelineEvents.wantedPending
   useEffect(() => {
-    if (!linkedEventId || eventsLoading) return
+    if (!linkedEventId || eventsLoading || linkedEventPending) return
     const linked = events.find((e) => e.id === linkedEventId)
     if (linked) handleEventSelect(linked)
     setSearchParams(
@@ -395,7 +425,7 @@ export function TimelineView() {
       },
       { replace: true }
     )
-  }, [linkedEventId, eventsLoading, events, handleEventSelect, setSearchParams])
+  }, [linkedEventId, eventsLoading, linkedEventPending, events, handleEventSelect, setSearchParams])
 
   // Escape clears the inspector's selection, and with it the ripple trace.
   // (The marks stop Escape themselves while one has focus: there it returns
@@ -1051,6 +1081,7 @@ export function TimelineView() {
             onArcSelect={handleArcSelect}
             onEventCreate={handleEventCreate}
             onArcCreate={handleArcCreateFromRange}
+            onTimeRangeChange={handleVisibleRangeChange}
             onEventDrag={handleEventDrag}
             onArcResize={handleArcResize}
             getEventDragViolation={previewEventDragViolation}
@@ -1068,7 +1099,7 @@ export function TimelineView() {
           hasLinks={timelineLinks.length > 0}
           isTracing={Boolean(selectedEvent)}
           undoKey={editKeys.undo}
-          truncatedAt={fetchedEvents.length >= EVENT_LIMIT ? EVENT_LIMIT : undefined}
+          coverage={timelineEvents.coverage}
           pressureTypes={legendPressureTypes}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}

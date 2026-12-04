@@ -57,6 +57,11 @@ export const queryKeys = {
     details: () => [...queryKeys.events.all, 'detail'] as const,
     detail: (graphId: GraphKey, id: string) => [...queryKeys.events.details(), graphPart(graphId), id] as const,
     span: (graphId: GraphKey) => [...queryKeys.events.all, 'span', graphPart(graphId)] as const,
+    /** Pages spread across all of a graph's events past the first page (the timeline's overview, #106). */
+    sample: (graphId: GraphKey, total: number) => [...queryKeys.events.all, 'sample', graphPart(graphId), total] as const,
+    /** The events between two instants (the timeline's visible window, #106). */
+    window: (graphId: GraphKey, startTime: string | null, endTime: string | null) =>
+      [...queryKeys.events.all, 'window', graphPart(graphId), startTime, endTime] as const,
     searches: () => [...queryKeys.events.all, 'search'] as const,
     search: (graphId: GraphKey, query: string, filters?: EventFilters) => [...queryKeys.events.searches(), graphPart(graphId), query, filters] as const,
   },

@@ -206,6 +206,24 @@ export interface EventSpan {
     total: number
 }
 
+/**
+ * One page of the graph's events, oldest first, optionally between two
+ * instants (both included), and how many events the same query holds in all.
+ */
+export interface EventPage {
+    events: Event[]
+    total: number
+}
+
+/** What `events.getPage` asks for: the list route's own parameters. */
+export interface EventPageQuery {
+    limit: number
+    offset: number
+    /** The window's first and last instants, as ISO 8601 (`toISOString`, which an `AxisDate` answers exactly). */
+    startTime?: string
+    endTime?: string
+}
+
 /** One page of a list route, as it answers. */
 interface ListPage<T> {
     data: T[]
@@ -506,6 +524,25 @@ class APIClient {
                 }
                 const response: AxiosResponse<{ success: boolean; data: Event[] }> = await this.client.get('/events', config)
                 return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /**
+         * One page of events, with the route's count of all it would list
+         * (`pagination.total`). The timeline reads a window of a graph larger
+         * than a page this way (#106): the window's bounds are the route's
+         * `startTime` and `endTime`, which it applies only together.
+         */
+        getPage: async (query: EventPageQuery, options?: GraphScope): Promise<EventPage> => {
+            try {
+                const response: AxiosResponse<{ success: boolean } & ListPage<Event>> = await this.client.get('/events', {
+                    params: query,
+                    ...scopedTo(options),
+                })
+                const events = response.data.data
+                return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

@@ -2,6 +2,7 @@ import { memo, useId, useState } from 'react'
 import { LINK_DASH, type LinkType } from './timelineLinks'
 import { DEFAULT_PRESSURE_COLORS } from '@/types/pressure'
 import { PressureTypeMark } from './PressureIndicators'
+import type { TimelineEventsCoverage } from '@/hooks/useTimelineEvents'
 
 export type LegendPressureType = keyof typeof DEFAULT_PRESSURE_COLORS
 
@@ -70,8 +71,12 @@ export interface TimelineLegendProps {
   isTracing: boolean
   /** The platform's undo shortcut, as shown to the user. */
   undoKey: string
-  /** Set when the graph holds more events than the view fetched: the cap. */
-  truncatedAt?: number
+  /**
+   * Set when the graph holds more events than one page (a thousand): how
+   * many it holds, how many are loaded, and, when the stretch in view holds
+   * more than were read of it, how many of those.
+   */
+  coverage?: TimelineEventsCoverage | null
   /** The pressure types drawn as lines on the arc bars. */
   pressureTypes?: LegendPressureType[]
   /** The link types the canvas draws (the key lists only these); all by default. */
@@ -104,7 +109,7 @@ export const TimelineLegend = memo(function TimelineLegend({
   hasLinks,
   isTracing,
   undoKey,
-  truncatedAt,
+  coverage,
   pressureTypes = [],
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
@@ -189,10 +194,11 @@ export const TimelineLegend = memo(function TimelineLegend({
           Hold an event, or an arc’s edge, then drag to retime or resize · Hold and lift for actions · Two fingers zoom
         </p>
       </div>
-      {truncatedAt !== undefined && (
-        <p role="status" className="mt-1.5 w-full text-ink-secondary">
-          Showing {truncatedAt.toLocaleString()} events. The graph holds more than the timeline
-          draws at once; the CLI and export include all of them.
+      {coverage && (coverage.window || coverage.loaded < coverage.total) && (
+        <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">
+          {coverage.window
+            ? `This stretch holds ${coverage.window.total.toLocaleString()} events; ${coverage.window.loaded.toLocaleString()} of them are drawn, spread across it. Zoom in to see them all.`
+            : `${coverage.loaded.toLocaleString()} of the graph’s ${coverage.total.toLocaleString()} events are loaded, spread across its history. Zoom in or pan, and the events of the stretch in view load.`}
         </p>
       )}
     </div>
