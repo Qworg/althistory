@@ -32,7 +32,7 @@ import {
   CLIError,
   ExitCode,
 } from '../utils/exitCodes';
-import { MS_PER_MONTH, toGenerationResultDto } from './simulationMapper';
+import { toGenerationResultDto } from './simulationMapper';
 import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../validation/GraphValidator';
 import { exportResult, renderExport } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
@@ -1238,10 +1238,8 @@ export class RemoteEngine implements IEngine {
         '/api/inference/simulate',
         {
           steps: options.steps,
-          stepDurationMs:
-            options.timeAdvanceMonths !== undefined
-              ? options.timeAdvanceMonths * MS_PER_MONTH
-              : undefined,
+          // The daemon steps these in the graph's own calendar, as the direct engine does.
+          timeAdvanceMonths: options.timeAdvanceMonths,
           anchorEventId: options.anchorEventId,
           domain: options.domain,
           aggressiveness: options.aggressiveness,

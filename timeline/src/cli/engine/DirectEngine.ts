@@ -50,7 +50,7 @@ import {
   GenerateExpandOptions,
   GenerateSimulateOptions,
 } from '../types';
-import { MS_PER_MONTH, toGenerationResultDto } from './simulationMapper';
+import { toGenerationResultDto } from './simulationMapper';
 import type { SimulationRequest } from '@/services/SimulationService';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { formatTypedDate } from '@/utils/historicalDate';
@@ -1123,10 +1123,8 @@ export class DirectEngine implements IEngine {
     const request: SimulationRequest = {
       graphId: options.graphId,
       steps: options.steps,
-      stepDurationMs:
-        options.timeAdvanceMonths !== undefined
-          ? options.timeAdvanceMonths * MS_PER_MONTH
-          : undefined,
+      // Months of the graph's own calendar, stepped there (a world's are not 30.4 days).
+      ...(options.timeAdvanceMonths !== undefined ? { step: { unit: 'month' as const, count: options.timeAdvanceMonths } } : {}),
       anchorEventId: options.anchorEventId,
       domain: options.domain,
       aggressiveness: options.aggressiveness,

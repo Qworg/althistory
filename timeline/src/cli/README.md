@@ -214,7 +214,9 @@ in.
 
 `generate simulate` works through the daemon too, on
 `POST /api/inference/simulate`; it is a mechanical model and never calls a
-language model.
+language model, so it takes no `--provider` or `--model`. `--months` is months
+of the graph's own calendar, stepped there: in a world graph, the world's
+months and years, not 30.4-day spans.
 
 ## What the daemon cannot do
 

@@ -34,12 +34,26 @@ things:
 A run therefore cannot inject a record the write API would reject, and a
 generated milestone can never precede its cause.
 
+Each persisted milestone and link is recorded as a version, as every write
+is. When that fails, the run stops with an error naming the entity that was
+written but not versioned (the live store keeps it), rather than carrying on
+and reporting success for milestones no version holds.
+
 ### Bounds
 
 | Input | Bound |
 | :--- | :--- |
 | `steps` | 1–10 (clamped) |
-| `stepDurationMs` | positive; defaults to one year |
+| `timeAdvanceMonths` (HTTP) / `step` (service) | a whole number of the graph's own months (or, in the service, years), at least 1 |
+| `stepDurationMs` | a fixed span in milliseconds, positive; not with the above |
+
+With neither, a hop is **one year of the graph's own calendar**. Months and
+years are stepped in that calendar through `@althistory/calendar`
+(`addCalendarStep`): a world's primary calendar when the graph has world
+calendars, whose days, months and years are not Earth's, and the Gregorian
+otherwise. A hop keeps the day of the month and the time of day (the day cut
+to a shorter month); a month is never a world's festival days. Only
+`stepDurationMs` steps a fixed number of milliseconds.
 | `aggressiveness` | 0.0–1.0; biases causal weight and importance |
 | `domain` | `political` \| `military` \| `economic` \| `scientific` \| `social` \| `environmental` |
 
@@ -50,14 +64,14 @@ produce the same milestones.
 
 ## 2. HTTP API
 
-`POST /inference/simulate` — scoped to the graph named by the `X-Graph-Id`
+`POST /api/inference/simulate` — scoped to the graph named by the `X-Graph-Id`
 header (the same `resolveGraphContext` middleware every graph route uses).
 
 ```jsonc
 // Request
 {
   "steps": 3,
-  "stepDurationMs": 31536000000,   // or "timeAdvanceMonths": 12
+  "timeAdvanceMonths": 12,         // months of the graph's calendar; or "stepDurationMs": 31536000000
   "anchorEventId": "event_...",     // optional; defaults to the latest event
   "domain": "military",             // optional; defaults to dominant pressure
   "aggressiveness": 0.5,
@@ -70,7 +84,7 @@ header (the same `resolveGraphContext` middleware every graph route uses).
 The default response is the usual envelope:
 
 ```jsonc
-{ "success": true, "data": { "graphId", "domain", "steps", "events", "relationships", "pressures", ... }, "requestId": "..." }
+{ "success": true, "data": { "graphId", "domain", "steps", "stepDurationMs", "step", "events", "relationships", "pressures", ... }, "requestId": "..." }
 ```
 
 ### Streaming
@@ -105,6 +119,10 @@ althistory generate simulate \
   --dry-run
 ```
 
+`--months` is months of the graph's own calendar (default 12). The command
+takes no `--provider` or `--model`: the simulation is a mechanical model of
+the graph's pressures and never calls a language model.
+
 `--direct` runs the engine in-process; otherwise the command calls the
 `/api/inference/simulate` route over HTTP. Both paths map the engine result
 through `cli/engine/simulationMapper.ts`, so a run is described identically
@@ -129,6 +147,6 @@ tab of the *Compare branches* dialog
 When a run completes, the modal refetches the branch so the dual-lane canvas
 picks up the new milestones.
 
-`apiClient.inference.simulate(graphId, options)` translates
-`timeAdvanceMonths` into the engine's millisecond step; an explicit
-`stepDurationMs` always wins.
+`apiClient.inference.simulate(graphId, options)` sends `timeAdvanceMonths`
+as months, which the engine steps in the graph's calendar; an explicit
+`stepDurationMs` wins.

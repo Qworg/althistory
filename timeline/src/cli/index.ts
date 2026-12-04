@@ -1018,7 +1018,7 @@ export function createProgram(): Command {
     .description('Advance timeline sequentially into the future based on causal pressures')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-s, --steps <steps>', 'Simulation steps (default: 3)', '3')
-    .option('-m, --months <months>', 'Months to advance per step (default: 12)', '12')
+    .option('-m, --months <months>', "Months of the graph's own calendar to advance per step (a world's, when it has one; default: 12)", '12')
     .option(
       '-d, --domain <domain>',
       'Domain to evolve: political|military|economic|scientific|social|environmental'
@@ -1026,8 +1026,6 @@ export function createProgram(): Command {
     .option('-a, --anchor <eventId>', 'Point of divergence event ID (default: latest event)')
     .option('--aggressiveness <value>', 'Causal pressure bias between 0 and 1 (default: 0.5)')
     .option('--seed <text>', 'Premise recorded on every generated event')
-    .option('--provider <provider>', 'LLM provider')
-    .option('--model <model>', 'LLM model name')
     .option('--dry-run', 'Preview simulation without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -1035,11 +1033,6 @@ export function createProgram(): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const validProviders = ['openai', 'anthropic'] as const;
-        const provider = typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-          ? (cmdOpts.provider as 'openai' | 'anthropic')
-          : undefined;
-
         const domainValue = typeof cmdOpts?.domain === 'string' ? cmdOpts.domain : undefined;
         if (domainValue !== undefined && !isSimulationDomain(domainValue)) {
           throw new CLIError(
@@ -1065,8 +1058,6 @@ export function createProgram(): Command {
           anchorEventId: cmdOpts?.anchor as string | undefined,
           aggressiveness: aggressivenessValue,
           seedContext: cmdOpts?.seed as string | undefined,
-          provider,
-          model: cmdOpts?.model as string | undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
         });
 

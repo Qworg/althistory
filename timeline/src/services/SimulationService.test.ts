@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Mock } from 'vitest';
-import { toAxisTime, toInstant } from '@althistory/calendar';
+import { type WorldCalendarSet, axisOf, calendarIn, dateAt, instantOfAxisTime, positionOf, toAxisTime, toInstant } from '@althistory/calendar';
 import { Event } from '@/models';
 import { NotFoundError, ValidationError } from '@/utils/errors';
 import { InferenceService } from './InferenceService';
 import { ValidationService } from './ValidationService';
 import {
   MAX_SIMULATION_STEPS,
+  SimulationRecordError,
   SimulationService,
   type SimulationServiceDependencies,
   type SimulationStep,
@@ -97,6 +98,76 @@ function makeHarness(seedEvents: Event[]): Harness {
   };
 }
 
+/** Twelve months of thirty days and five festival days, each day 30 Earth hours long. */
+const VAEL: WorldCalendarSet = {
+  version: 2,
+  dayLength: 30 * 3600,
+  primary: 'reckoning',
+  calendars: [
+    {
+      id: 'reckoning',
+      name: 'the Reckoning',
+      parts: [
+        ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
+        { name: 'The Drowned Days', days: 5, intercalary: true },
+      ],
+      epoch: 0,
+      eras: [{ label: 'AR', from: 1 }],
+      time: { hoursPerDay: 20, minutesPerHour: 100, secondsPerMinute: 100 },
+    },
+  ],
+};
+
+describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
+  const vael = calendarIn(VAEL);
+  const inVael = (year: number, part: number, day: number): Date =>
+    instantOfAxisTime(positionOf(vael, { year, part, day, hour: 3, minute: 0, second: 0 })!)!;
+  const worldDate = (date: Date) => {
+    const { year, part, day, hour } = dateAt(vael, axisOf(date)!);
+    return [year, part, day, hour];
+  };
+
+  function inWorld(calendar: WorldCalendarSet | null, anchor: Date): SimulationService {
+    const base = makeHarness([makeEvent({ timestamp: anchor })]);
+    const { graphScopedRepositories } = base.service as unknown as { graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'] };
+    return new SimulationService({
+      inferenceService: new InferenceService(),
+      validationService: new ValidationService(),
+      graphScopedRepositories,
+      graphCalendar: async () => calendar,
+    });
+  }
+
+  it("steps a year of the world by default, not 365 Earth days", async () => {
+    const result = await inWorld(VAEL, inVael(312, 2, 4)).preview({ graphId: 'g1', steps: 2 });
+    expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([[313, 2, 4, 3], [314, 2, 4, 3]]);
+    expect(result.step).toEqual({ unit: 'year', count: 1 });
+    // A world year: 365 days of 30 hours.
+    expect(result.stepDurationMs).toBe(365 * 30 * 3600 * 1000);
+  });
+
+  it("steps the world's months, past its festival days, keeping the day", async () => {
+    const result = await inWorld(VAEL, inVael(312, 10, 30)).preview({ graphId: 'g1', steps: 3, step: { unit: 'month', count: 1 } });
+    // Wrack 30 -> Longnight 30 -> Lowtide 30 of the next year (the Drowned Days are no month).
+    expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([[312, 11, 30, 3], [313, 0, 30, 3], [313, 1, 30, 3]]);
+  });
+
+  it('steps Gregorian months in a graph without world calendars', async () => {
+    const result = await inWorld(null, new Date('1871-01-31T00:00:00Z')).preview({ graphId: 'g1', steps: 2, step: { unit: 'month', count: 1 } });
+    expect(result.events.map((event) => event.timestamp.toISOString())).toEqual(['1871-02-28T00:00:00.000Z', '1871-03-28T00:00:00.000Z']);
+  });
+
+  it('keeps a fixed span when one is asked for, and refuses both at once or a step that is not whole', async () => {
+    const service = inWorld(VAEL, inVael(312, 2, 4));
+    const fixed = await service.preview({ graphId: 'g1', steps: 1, stepDurationMs: 1000 });
+    expect(fixed.events[0]!.timestamp.getTime() - inVael(312, 2, 4).getTime()).toBe(1000);
+    expect(fixed.step).toBeUndefined();
+    await expect(service.preview({ graphId: 'g1', stepDurationMs: 1000, step: { unit: 'month', count: 1 } })).rejects.toBeInstanceOf(ValidationError);
+    await expect(service.preview({ graphId: 'g1', step: { unit: 'month', count: 0 } })).rejects.toBeInstanceOf(ValidationError);
+    await expect(service.preview({ graphId: 'g1', step: { unit: 'month', count: 1.5 } })).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
 describe('SimulationService write recording', () => {
   function withRecorder(recorder: SimulationServiceDependencies['recorder']): SimulationService {
     const base = makeHarness([makeEvent()]);
@@ -119,7 +190,7 @@ describe('SimulationService write recording', () => {
     expect(calls).toEqual(['event:g1:sim-1', 'link:g1:sim-1', 'event:g1:sim-2', 'link:g1:sim-2']);
   });
 
-  it('reports nothing for a preview, and keeps going when the recorder fails', async () => {
+  it('reports nothing for a preview, and stops with an error naming the write when the recorder fails (#93)', async () => {
     const recordEvent = vi.fn(async () => {
       throw new Error('version store down');
     });
@@ -127,10 +198,22 @@ describe('SimulationService write recording', () => {
     const service = withRecorder({ recordEvent, recordRelationship });
     await service.preview({ graphId: 'g1', steps: 2 });
     expect(recordEvent).not.toHaveBeenCalled();
-    const result = await service.simulate({ graphId: 'g1', steps: 2 });
-    expect(result.events).toHaveLength(2);
-    expect(recordEvent).toHaveBeenCalledTimes(2);
-    expect(recordRelationship).toHaveBeenCalledTimes(2);
+    // Swallowed, it left a milestone no version holds while the run said it succeeded.
+    const run = service.simulate({ graphId: 'g1', steps: 2 });
+    await expect(run).rejects.toBeInstanceOf(SimulationRecordError);
+    await expect(run).rejects.toThrow(/step 1: the event .* was written but could not be recorded as a version \(version store down\)/);
+    expect(recordEvent).toHaveBeenCalledTimes(1);
+    expect(recordRelationship).not.toHaveBeenCalled();
+  });
+
+  it('stops too when a link cannot be recorded', async () => {
+    const recordEvent = vi.fn(async () => undefined);
+    const recordRelationship = vi.fn(async () => {
+      throw new Error('commit refused');
+    });
+    const service = withRecorder({ recordEvent, recordRelationship });
+    await expect(service.simulate({ graphId: 'g1', steps: 2 })).rejects.toThrow(/the link .* could not be recorded/);
+    expect(recordRelationship).toHaveBeenCalledTimes(1);
   });
 });
 

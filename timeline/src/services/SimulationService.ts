@@ -1,4 +1,4 @@
-import { addInstantMs, compareInstants } from '@althistory/calendar';
+import { type CalendarStep, type WorldCalendarSet, addCalendarStep, addInstantMs, compareInstants, msApart } from '@althistory/calendar';
 import { Event, InferredPressure, PressureType } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
 import { NotFoundError, ValidationError } from '@/utils/errors';
@@ -24,8 +24,16 @@ export type SimulationDomain =
   | 'social'
   | 'environmental';
 
-/** Default forward hop when a caller does not name a step duration. */
-export const DEFAULT_SIMULATION_STEP_MS = 365 * 24 * 60 * 60 * 1000;
+/** A hop when the request names no span: one year of the graph's own calendar. */
+export const DEFAULT_SIMULATION_STEP: CalendarStep = { unit: 'year', count: 1 };
+
+/** A milestone was written but its version could not be recorded; the run stopped. */
+export class SimulationRecordError extends Error {
+  constructor(message: string, readonly cause?: Error) {
+    super(message);
+    this.name = 'SimulationRecordError';
+  }
+}
 
 /** Hard bounds, so a request cannot ask the engine to run away. */
 export const MIN_SIMULATION_STEPS = 1;
@@ -86,8 +94,17 @@ export interface SimulationRequest {
   anchorEventId?: string;
   /** Number of discrete forward hops. Clamped to [1, 10]. */
   steps?: number;
-  /** Wall-clock span of each hop. Defaults to one year. */
+  /**
+   * A fixed span of each hop, in milliseconds. Give this or `step`, not both;
+   * with neither, a hop is one year of the graph's calendar.
+   */
   stepDurationMs?: number;
+  /**
+   * Each hop as so many of the graph's own months or years (a whole number,
+   * at least 1), stepped in its calendar: a world's when it has world
+   * calendars (whose months and years are not Earth's), else the Gregorian.
+   */
+  step?: CalendarStep;
   /** Dominant domain to evolve. When omitted the dominant inferred pressure wins. */
   domain?: SimulationDomain;
   /** 0..1 - biases causal weights and importance upward. Defaults to 0.5. */
@@ -114,7 +131,10 @@ export interface SimulationResult {
   /** Domain actually used (explicit request, or the dominant inferred signal). */
   domain: SimulationDomain;
   steps: number;
+  /** The span of the first hop, in milliseconds (a calendar step's hops can differ). */
   stepDurationMs: number;
+  /** The calendar step each hop took, when the hops were stepped in the graph's calendar. */
+  step?: CalendarStep;
   aggressiveness: number;
   dryRun: boolean;
   events: Event[];
@@ -157,9 +177,12 @@ export interface SimulationServiceDependencies {
    * the version history. The container binds it to the versioning bridge, which
    * commits a version and announces the change on the live feed, so a person
    * with the graph open sees a simulation's milestones as they land. A failure
-   * here never undoes a write that already happened.
+   * here stops the run with an error naming what was written but not versioned
+   * (the write itself stays: the live store holds it).
    */
   recorder?: SimulationWriteRecorder;
+  /** The graph's world calendars, if any, to step a hop of months or years in. */
+  graphCalendar?: (graphId: string) => Promise<WorldCalendarSet | null | undefined>;
 }
 
 /** What a persisted simulation step is reported through. */
@@ -193,9 +216,11 @@ export class SimulationService {
   private readonly validationService: ValidationService;
   private readonly graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'];
   private readonly recorder?: SimulationWriteRecorder;
+  private readonly graphCalendar?: SimulationServiceDependencies['graphCalendar'];
 
   constructor(dependencies: SimulationServiceDependencies) {
     this.recorder = dependencies.recorder;
+    this.graphCalendar = dependencies.graphCalendar;
     this.inferenceService = dependencies.inferenceService;
     this.validationService = dependencies.validationService;
     this.graphScopedRepositories = dependencies.graphScopedRepositories;
@@ -231,8 +256,19 @@ export class SimulationService {
     dryRun: boolean
   ): Promise<SimulationResult> {
     const graphId = this.requireGraphId(request);
-    const { steps, stepDurationMs, aggressiveness, domain } =
+    const { steps, stepDurationMs, step: calendarStep, aggressiveness, domain } =
       this.resolveOptions(request);
+    // A hop of months or years is taken in the graph's own calendar.
+    const calendar = calendarStep ? ((await this.graphCalendar?.(graphId)) ?? null) : null;
+    const advance = (from: Date): Date => {
+      if (!calendarStep) return addInstantMs(from, stepDurationMs!);
+      const next = addCalendarStep(from, calendar, calendarStep);
+      if (isNaN(next.getTime())) {
+        throw new ValidationError('A simulation step would pass the end of the timeline', 'step', calendarStep);
+      }
+      return next;
+    };
+    let firstStepMs: number | undefined;
 
     const scoped = await this.graphScopedRepositories(graphId);
     const repositories: SimulationRepositories = {
@@ -264,7 +300,7 @@ export class SimulationService {
       const event = this.buildCandidateEvent({
         domain: stepDomain,
         pressure,
-        timestamp: addInstantMs(cursorTime, stepDurationMs),
+        timestamp: advance(cursorTime),
         window,
         anchor,
         aggressiveness,
@@ -292,6 +328,7 @@ export class SimulationService {
       repositories.temporalService.preventTemporalParadox(precursor, event);
 
       const step: SimulationStep = { index, event, pressure };
+      firstStepMs ??= msApart(cursorTime, event.timestamp);
 
       if (!dryRun) {
         const persisted = await repositories.eventRepository.create({
@@ -301,7 +338,7 @@ export class SimulationService {
           timestamp: event.timestamp,
           metadata: event.metadata,
         });
-        await this.record(() => this.recorder?.recordEvent(graphId, persisted, 'create'));
+        await this.record(index, `event ${persisted.id}`, () => this.recorder?.recordEvent(graphId, persisted, 'create'));
 
         const relationship = this.buildRelationship(
           stepDomain,
@@ -313,7 +350,7 @@ export class SimulationService {
           persisted,
           relationship
         );
-        await this.record(() => this.recorder?.recordRelationship(graphId, link, 'create'));
+        await this.record(index, `link ${link.id}`, () => this.recorder?.recordRelationship(graphId, link, 'create'));
 
         step.event = persisted;
         step.causalLink = link;
@@ -339,7 +376,8 @@ export class SimulationService {
       anchorEventId: anchor.id,
       domain: domain ?? this.dominantDomain(observedPressures),
       steps,
-      stepDurationMs,
+      stepDurationMs: stepDurationMs ?? firstStepMs ?? 0,
+      ...(calendarStep ? { step: calendarStep } : {}),
       aggressiveness,
       dryRun,
       events: stepResults.map((step) => step.event),
@@ -348,13 +386,21 @@ export class SimulationService {
     };
   }
 
-  /** Report a persisted write; the write itself stands whatever happens here. */
-  private async record(report: () => Promise<void> | undefined): Promise<void> {
+  /**
+   * Version a persisted write. A failure stops the run: swallowed, it left a
+   * milestone in the graph that no version holds (a rollback, branch or merge
+   * then lost it) while the run reported success. The write itself stands --
+   * the live store holds it -- and the error says which one it is.
+   */
+  private async record(index: number, what: string, report: () => Promise<void> | undefined): Promise<void> {
     try {
       await report();
-    } catch {
-      // Best effort, as in every other route that records a write: the live
-      // store holds the entity, and the next version commit carries it.
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new SimulationRecordError(
+        `Simulation step ${index + 1}: the ${what} was written but could not be recorded as a version (${reason}); the run stopped there`,
+        error instanceof Error ? error : undefined
+      );
     }
   }
 
@@ -368,7 +414,8 @@ export class SimulationService {
 
   private resolveOptions(request: SimulationRequest): {
     steps: number;
-    stepDurationMs: number;
+    stepDurationMs?: number;
+    step?: CalendarStep;
     aggressiveness: number;
     domain?: SimulationDomain;
   } {
@@ -382,12 +429,24 @@ export class SimulationService {
     }
     const steps = Math.min(Math.floor(requestedSteps), MAX_SIMULATION_STEPS);
 
-    const stepDurationMs = request.stepDurationMs ?? DEFAULT_SIMULATION_STEP_MS;
-    if (!Number.isFinite(stepDurationMs) || stepDurationMs <= 0) {
+    if (request.stepDurationMs !== undefined && request.step !== undefined) {
+      throw new ValidationError('Give stepDurationMs or a calendar step, not both', 'stepDurationMs', request.stepDurationMs);
+    }
+    const stepDurationMs = request.stepDurationMs;
+    if (stepDurationMs !== undefined && (!Number.isFinite(stepDurationMs) || stepDurationMs <= 0)) {
       throw new ValidationError(
         'stepDurationMs must be a positive number',
         'stepDurationMs',
         request.stepDurationMs
+      );
+    }
+    // Neither: a year of the graph's own calendar.
+    const step = stepDurationMs === undefined ? (request.step ?? DEFAULT_SIMULATION_STEP) : undefined;
+    if (step && ((step.unit !== 'month' && step.unit !== 'year') || !Number.isSafeInteger(step.count) || step.count < 1)) {
+      throw new ValidationError(
+        `A simulation step is a whole number of months or years, at least 1 (${step.unit === 'month' ? 'months' : 'years'}: ${String(step.count)})`,
+        'step',
+        step
       );
     }
 
@@ -415,6 +474,7 @@ export class SimulationService {
     return {
       steps,
       stepDurationMs,
+      step,
       aggressiveness: rawAggressiveness,
       domain: request.domain,
     };

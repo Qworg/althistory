@@ -619,6 +619,11 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
   const stepDurationMs = readOptionalNumber(body, 'stepDurationMs');
   if (stepDurationMs !== undefined) request.stepDurationMs = stepDurationMs;
 
+  // Months of the graph's own calendar (a world's, when it has one), stepped
+  // there: not 30.4-day spans. The service refuses it beside stepDurationMs.
+  const timeAdvanceMonths = readOptionalNumber(body, 'timeAdvanceMonths');
+  if (timeAdvanceMonths !== undefined) request.step = { unit: 'month', count: timeAdvanceMonths };
+
   const aggressiveness = readOptionalNumber(body, 'aggressiveness');
   if (aggressiveness !== undefined) request.aggressiveness = aggressiveness;
 
@@ -747,6 +752,7 @@ function serializeSimulation(result: SimulationResult): Record<string, unknown> 
     domain: result.domain,
     steps: result.steps,
     stepDurationMs: result.stepDurationMs,
+    ...(result.step ? { step: result.step } : {}),
     aggressiveness: result.aggressiveness,
     dryRun: result.dryRun,
     events: result.events.map(serializeEvent),

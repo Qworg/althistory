@@ -426,7 +426,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         timeAdvanceMonths: {
           type: 'number',
-          description: 'Months of history advanced per hop',
+          description: "Months advanced per hop, in the graph's own calendar (a world's months when it has world calendars)",
           default: 12,
         },
         anchorEventId: {

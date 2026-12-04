@@ -130,6 +130,21 @@ describe('Inference simulation route', () => {
     );
   });
 
+  it("reads timeAdvanceMonths as months of the graph's own calendar (#93)", async () => {
+    await request(app)
+      .post('/api/inference/simulate')
+      .set('X-API-Key', 'valid-read-key')
+      .set('X-Graph-Id', 'graph-42')
+      .send({ steps: 2, timeAdvanceMonths: 6 })
+      .expect(200);
+
+    expect(simulationService.simulate).toHaveBeenCalledWith(
+      expect.objectContaining({ graphId: 'graph-42', step: { unit: 'month', count: 6 } })
+    );
+    const [request0] = simulationService.simulate.mock.calls[0] as [Record<string, unknown>];
+    expect(request0.stepDurationMs).toBeUndefined();
+  });
+
   it('routes a dry run through preview instead of simulate', async () => {
     const response = await request(app)
       .post('/api/inference/simulate')
