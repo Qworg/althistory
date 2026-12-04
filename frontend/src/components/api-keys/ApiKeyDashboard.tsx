@@ -17,13 +17,16 @@
  * is `KeyCountSummary`.
  */
 
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useMemo } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { useGraphs } from '@/hooks/useGraphs'
 import { useApiKeyDashboard } from './useApiKeyDashboard'
 import { CreateKeyModal } from './CreateKeyModal'
+import { KeyForm } from './KeyForm'
 import { KeyListItem } from './KeyListItem'
 import { KeyCountSummary } from './KeyCountSummary'
-import type { ApiKey, CreateApiKeyRequest, CreateApiKeyResponse } from '@/types'
+import type { ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, UpdateApiKeyRequest } from '@/types'
 
 interface ApiKeyDashboardProps {
   isOpen: boolean
@@ -31,9 +34,19 @@ interface ApiKeyDashboardProps {
 }
 
 export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClose }) => {
-  const [view, setView] = useState<'list' | 'create'>('list')
+  const [view, setView] = useState<'list' | 'create' | 'edit'>('list')
+  const [editingKey, setEditingKey] = useState<ApiKey | null>(null)
   const [newKeyResponse, setNewKeyResponse] = useState<CreateApiKeyResponse | null>(null)
   const [copiedKey, setCopiedKey] = useState(false)
+  // Revoke and delete ask first, in the app's own dialog (not window.confirm).
+  const [pending, setPending] = useState<{ action: 'revoke' | 'delete'; key: ApiKey } | null>(null)
+
+  // The graphs a key can be limited to.
+  const { data: graphsData } = useGraphs()
+  const graphs = useMemo(
+    () => (graphsData?.graphs ?? []).map((g) => ({ id: g.id, name: g.name })),
+    [graphsData]
+  )
 
   const {
     keys,
@@ -43,7 +56,9 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     isCreating,
     isRevoking,
     isDeleting,
+    isUpdating,
     createKey,
+    updateKey,
     revokeKey,
     deleteKey,
   } = useApiKeyDashboard()
@@ -68,17 +83,45 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     setView('list')
   }, [])
 
-  const handleRevoke = useCallback(async (id: string) => {
-    if (confirm('Are you sure you want to revoke this API key? This action cannot be undone.')) {
-      await revokeKey(id)
-    }
-  }, [revokeKey])
+  const askToRevoke = useCallback((id: string) => {
+    const key = keys.find((k) => k.id === id)
+    if (key) setPending({ action: 'revoke', key })
+  }, [keys])
 
-  const handleDelete = useCallback(async (id: string) => {
-    if (confirm('Are you sure you want to permanently delete this API key? This action cannot be undone.')) {
-      await deleteKey(id)
+  const askToDelete = useCallback((id: string) => {
+    const key = keys.find((k) => k.id === id)
+    if (key) setPending({ action: 'delete', key })
+  }, [keys])
+
+  const handleConfirm = useCallback(async () => {
+    if (!pending) return
+    if (pending.action === 'revoke') await revokeKey(pending.key.id)
+    else await deleteKey(pending.key.id)
+    setPending(null)
+  }, [pending, revokeKey, deleteKey])
+
+  const handleEdit = useCallback((id: string) => {
+    const key = keys.find((k) => k.id === id)
+    if (!key) return
+    setEditingKey(key)
+    setView('edit')
+  }, [keys])
+
+  const backToList = useCallback(() => {
+    setEditingKey(null)
+    setView('list')
+  }, [])
+
+  const handleUpdate = useCallback(async (request: UpdateApiKeyRequest) => {
+    if (!editingKey) return
+    // Nothing changed: nothing to send.
+    if (Object.keys(request).length === 0) {
+      backToList()
+      return
     }
-  }, [deleteKey])
+    // A failure keeps the form open, with the changes in it.
+    if (await updateKey(editingKey.id, request)) backToList()
+  }, [editingKey, updateKey, backToList])
 
   // Show new key response
   if (newKeyResponse) {
@@ -157,9 +200,10 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         <div className="flex justify-between items-center">
           <KeyCountSummary stats={stats} />
           <div className="flex gap-2">
-            {view === 'create' ? (
+            {view !== 'list' ? (
               <button
-                onClick={() => setView('list')}
+                type="button"
+                onClick={backToList}
                 className="px-4 py-2 text-ink-secondary hover:text-ink"
               >
                 Cancel
@@ -180,18 +224,50 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         <CreateKeyModal
           onCreate={handleCreateKey}
           isLoading={isCreating}
+          graphs={graphs}
         />
+      ) : view === 'edit' && editingKey ? (
+        <div className="space-y-4">
+          <h3 className="font-display text-lg font-semibold text-ink">
+            Edit <span className="font-mono-code text-base">{editingKey.keyPrefix}…</span>
+          </h3>
+          <KeyForm
+            key={editingKey.id}
+            mode="edit"
+            apiKey={editingKey}
+            graphs={graphs}
+            onSubmit={handleUpdate}
+            isLoading={isUpdating}
+          />
+        </div>
       ) : (
         <KeyList
           keys={keys}
           isLoading={isLoading}
           error={error}
-          onRevoke={handleRevoke}
-          onDelete={handleDelete}
+          onEdit={handleEdit}
+          onRevoke={askToRevoke}
+          onDelete={askToDelete}
           isRevoking={isRevoking}
           isDeleting={isDeleting}
         />
       )}
+
+      <ConfirmDialog
+        isOpen={pending !== null}
+        variant={pending?.action === 'revoke' ? 'warning' : 'danger'}
+        title={pending?.action === 'revoke' ? `Revoke “${pending.key.name}”?` : `Delete “${pending?.key.name ?? ''}”?`}
+        message={
+          pending?.action === 'revoke'
+            ? 'Are you sure you want to revoke this API key? Requests made with it are refused from now on. This action cannot be undone.'
+            : 'Are you sure you want to permanently delete this API key? This action cannot be undone.'
+        }
+        confirmLabel={pending?.action === 'revoke' ? 'Revoke key' : 'Delete key'}
+        loadingLabel={pending?.action === 'revoke' ? 'Revoking…' : 'Deleting…'}
+        onConfirm={handleConfirm}
+        onCancel={() => setPending(null)}
+        isLoading={isRevoking || isDeleting}
+      />
     </ModalBase>
   )
 }
@@ -200,6 +276,7 @@ interface KeyListProps {
   keys: ApiKey[]
   isLoading: boolean
   error: Error | null
+  onEdit: (id: string) => void
   onRevoke: (id: string) => void
   onDelete: (id: string) => void
   isRevoking: boolean
@@ -210,6 +287,7 @@ const KeyList: React.FC<KeyListProps> = ({
   keys,
   isLoading,
   error,
+  onEdit,
   onRevoke,
   onDelete,
   isRevoking,
@@ -250,6 +328,7 @@ const KeyList: React.FC<KeyListProps> = ({
         <KeyListItem
           key={key.id}
           apiKey={key}
+          onEdit={onEdit}
           onRevoke={onRevoke}
           onDelete={onDelete}
           isRevoking={isRevoking}

@@ -117,6 +117,12 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
+In the app, the profile menu's **API Keys** does the same with an `admin` key:
+it creates a key (name, permissions, the graphs it may use, request limits and
+an expiry, which is sent as the UTC instant of the local time entered) and
+edits an active key's name, permissions, graphs and request limits through
+`PUT /api/keys/:id`, sending only the fields that changed.
+
 The fields are checked before anything is stored, on create and on
 `PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
 non-empty list of the permissions below; `allowedGraphs` is `"*"` (the

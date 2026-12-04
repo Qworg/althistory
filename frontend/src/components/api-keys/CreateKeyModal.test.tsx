@@ -18,7 +18,7 @@ describe('CreateKeyModal', () => {
 
     expect(screen.getByPlaceholderText('e.g., Production API Key')).toBeInTheDocument()
     expect(screen.getByRole('combobox')).toBeInTheDocument()
-    expect(screen.getByText('Leave empty for no expiration')).toBeInTheDocument()
+    expect(screen.getByLabelText('Expiration (optional)')).toHaveAccessibleDescription(/Leave empty for no expiration/)
   })
 
   it('keeps the submit button disabled until a name is entered', async () => {
@@ -92,10 +92,46 @@ describe('CreateKeyModal', () => {
     await user.type(expiration as HTMLInputElement, '2030-01-01T00:00')
     await user.click(screen.getByRole('button', { name: 'Create API Key' }))
 
+    // The instant that local time names, with its zone: the bare field text
+    // was read in the server's zone (#100).
     expect(onCreate).toHaveBeenCalledWith({
       name: 'Production API Key',
       permissions: ['read:events', 'read:arcs', 'read:relationships', 'read:graphs', 'export'],
-      expiresAt: '2030-01-01T00:00',
+      expiresAt: new Date(2030, 0, 1, 0, 0).toISOString(),
+    })
+    expect(onCreate.mock.calls[0]![0].expiresAt).toMatch(/Z$/)
+  })
+
+  it('labels every field (#102)', () => {
+    renderModal()
+    expect(screen.getByLabelText(/Key name/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Permission set')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Graphs this key can use' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Requests per minute')).toBeInTheDocument()
+    expect(screen.getByLabelText('Expiration (optional)')).toBeInTheDocument()
+  })
+
+  it('creates a key scoped to chosen graphs with its own rate limits (#110)', async () => {
+    const user = userEvent.setup()
+    const { onCreate } = renderModal({ graphs: [{ id: 'g1', name: 'The Engine Age' }, { id: 'g2', name: 'Vael' }] })
+
+    await user.type(screen.getByLabelText(/Key name/), 'Scoped')
+    await user.click(screen.getByLabelText('Only the graphs chosen below'))
+    // None chosen yet: not sendable.
+    expect(screen.getByRole('button', { name: 'Create API Key' })).toBeDisabled()
+    await user.click(screen.getByLabelText('Vael'))
+    await user.type(screen.getByLabelText('Requests per minute'), '0')
+    expect(screen.getByText('Give a whole number above 0.')).toBeInTheDocument()
+    await user.clear(screen.getByLabelText('Requests per minute'))
+    await user.type(screen.getByLabelText('Requests per minute'), '10')
+    await user.click(screen.getByRole('button', { name: 'Create API Key' }))
+
+    expect(onCreate).toHaveBeenCalledWith({
+      name: 'Scoped',
+      permissions: ['read:events', 'read:arcs', 'read:relationships', 'read:graphs', 'export'],
+      allowedGraphs: ['g2'],
+      rateLimit: { requestsPerMinute: 10 },
+      expiresAt: undefined,
     })
   })
 
