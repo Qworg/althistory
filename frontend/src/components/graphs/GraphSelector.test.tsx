@@ -453,6 +453,25 @@ describe('GraphSelector', () => {
       })
     })
 
+    it('creates one graph when Enter is pressed again before the first create answers (#100)', async () => {
+      let finish!: (graph: typeof mockNewGraph) => void
+      const createGraph = vi.fn(() => new Promise<typeof mockNewGraph>((resolve) => (finish = resolve)))
+      vi.mocked(useGraphManagement).mockReturnValue(createMockGraphManagement({ createGraph }))
+      render(<GraphSelector />)
+
+      await user.click(screen.getByRole('button'))
+      await user.click(screen.getByText('New Graph'))
+      const input = screen.getByLabelText('New graph name')
+      await user.type(input, 'My New Timeline')
+      await user.keyboard('{Enter}')
+      await user.keyboard('{Enter}')
+      await user.click(screen.getByRole('button', { name: 'Create' }))
+
+      expect(createGraph).toHaveBeenCalledTimes(1)
+      finish(mockNewGraph)
+      await waitFor(() => expect(screen.queryByLabelText('New graph name')).not.toBeInTheDocument())
+    })
+
     it('should create graph when Enter is pressed in input', async () => {
       render(<GraphSelector />)
       

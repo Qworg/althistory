@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CAUSAL_QUERY_KEY } from '@/hooks/causalQueryKey'
 import { graphKeys } from '@/hooks/useGraphs'
@@ -121,6 +121,16 @@ export function CausalGraphView() {
     [selectedEvent, filteredEvents]
   )
 
+  // The selected link as the graph holds it now, by its id: a copy kept from
+  // the click went stale once the link was edited, and editing it again from
+  // the bar sent the old values back. None once deleted or filtered out (as
+  // for the selected event).
+  const selectedRelationshipNow = useMemo(
+    () =>
+      selectedRelationship ? filteredRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
+    [selectedRelationship, filteredRelationships]
+  )
+
   // Mutation hooks
   const queryClient = useQueryClient()
   const deleteCausalLinkMutation = useDeleteCausalLink()
@@ -164,6 +174,27 @@ export function CausalGraphView() {
     setEditModal({ type: 'event', item: event })
   }, [])
 
+  // A link's actions without the pointer: from the inspector's list of the
+  // selected event's links, and from the selected-link bar (#102).
+  const editLink = useCallback((relationship: CausalRelationship) => {
+    setEditModal({ type: 'relationship', item: relationship })
+  }, [])
+  // Settles a delete asked for from the inspector's list: true once the link
+  // is deleted, false when the dialog is cancelled (a failure keeps the dialog
+  // open, to retry or cancel) or another delete replaces it.
+  const settleLinkDelete = useRef<((deleted: boolean) => void) | null>(null)
+  const settleLinkDeleteWith = useCallback((deleted: boolean) => {
+    settleLinkDelete.current?.(deleted)
+    settleLinkDelete.current = null
+  }, [])
+  const deleteLink = useCallback((relationship: CausalRelationship) => {
+    settleLinkDeleteWith(false)
+    setDeleteConfirm({ type: 'relationship', item: relationship })
+    return new Promise<boolean>((resolve) => {
+      settleLinkDelete.current = resolve
+    })
+  }, [settleLinkDeleteWith])
+
   // Context menu handlers
   const handleNodeContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
     setContextMenu({ type: 'event', item: event, position })
@@ -188,10 +219,11 @@ export function CausalGraphView() {
   // Delete action from context menu
   const handleDeleteRequest = useCallback(() => {
     if (contextMenu) {
+      settleLinkDeleteWith(false)
       setDeleteConfirm({ type: contextMenu.type, item: contextMenu.item })
       setContextMenu(null)
     }
-  }, [contextMenu])
+  }, [contextMenu, settleLinkDeleteWith])
 
   // Confirm delete
   const handleDeleteConfirm = useCallback(async () => {
@@ -214,6 +246,7 @@ export function CausalGraphView() {
         if (selectedRelationship?.id === rel.id) {
           setSelectedRelationship(null)
         }
+        settleLinkDeleteWith(true)
       }
       setDeleteConfirm(null)
     } catch (error) {
@@ -224,12 +257,13 @@ export function CausalGraphView() {
         message: `Failed to delete ${deleteConfirm.type}: ${error instanceof Error ? error.message : 'Unknown error'}`,
       })
     }
-  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship])
+  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, settleLinkDeleteWith])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
+    settleLinkDeleteWith(false)
     setDeleteConfirm(null)
-  }, [])
+  }, [settleLinkDeleteWith])
 
   // Save event changes
   const handleEventSave = useCallback(async (updates: Partial<Event>) => {
@@ -307,16 +341,32 @@ export function CausalGraphView() {
         </div>
 
         {/* A selected link (a selected event is described in the inspector) */}
-        {selectedRelationship && (
-          <div className="mt-3 pt-3 border-t border-line text-sm">
-            {selectedRelationship && (
-              <span className="text-ink">
-                <span className="font-medium text-selected">Selected link:</span>{' '}
-                <span className="capitalize">{selectedRelationship.relationship_type}</span>
-                <span className="text-ink-secondary"> · weight </span>
-                <span className="font-mono-code">{selectedRelationship.weight.toFixed(2)}</span>
-              </span>
-            )}
+        {selectedRelationshipNow && (
+          <div className="mt-3 pt-3 border-t border-line text-sm flex flex-wrap items-center justify-between gap-2">
+            <span className="text-ink">
+              <span className="font-medium text-selected">Selected link:</span>{' '}
+              <span className="capitalize">{selectedRelationshipNow.relationship_type}</span>
+              <span className="text-ink-secondary"> · weight </span>
+              <span className="font-mono-code">{selectedRelationshipNow.weight.toFixed(2)}</span>
+            </span>
+            <span className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => editLink(selectedRelationshipNow)}
+                aria-label="Edit the selected link"
+                className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteLink(selectedRelationshipNow)}
+                aria-label="Delete the selected link"
+                className="rounded-md border border-danger/40 bg-card px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+              >
+                Delete
+              </button>
+            </span>
           </div>
         )}
       </div>
@@ -386,6 +436,8 @@ export function CausalGraphView() {
               relationships={filteredRelationships}
               onSelectEvent={handleNodeClick}
               onEdit={handleInspectorEdit}
+              onEditLink={editLink}
+              onDeleteLink={deleteLink}
               onClose={clearSelection}
               isLoading={relationshipsLoading}
             />

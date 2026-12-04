@@ -9,6 +9,8 @@ import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toInstant } from '@althistory/calendar'
 import { ArcEditRefused } from './arcEditRefused'
+import { useDialog } from './useDialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 export interface ArcDetailPanelProps {
   arc: Arc | null
@@ -51,6 +53,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   // from it, so it cannot write stale values over a change made meanwhile.
   const initialForm = useRef<UpdateArcRequest>({})
   const [isLoading, setIsLoading] = useState(false)
+  // Delete asks in the app's own dialog, over the panel (not window.confirm).
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   // The dates' fields: a UTC picker, or the world's notation (see useDateFieldText).
   const dates = useDateFieldText('datetime')
@@ -117,17 +121,9 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     setErrors({})
   }, [arc, isOpen, toField])
 
-  // Close panel when Escape key is pressed
-  useEffect(() => {
-    if (!isOpen) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onClose])
+  // Focus in and back to the opener, Tab kept inside, Escape closing only
+  // the topmost dialog. A side panel leaves the page scrollable.
+  const dialogRef = useDialog(isOpen, onClose, { lockScroll: false })
 
   const handleInputChange = (field: keyof UpdateArcRequest, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -253,20 +249,23 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
   }
 
-  const handleDelete = async () => {
+  const deleteMessage = childArcs.length > 0
+    ? `This arc has ${childArcs.length} child arcs. Deleting it keeps them: they move up a level, to this arc's parent. Its events stay, without the arc. Are you sure?`
+    : 'Are you sure you want to delete this arc?'
+
+  const handleDelete = () => {
+    if (onDelete) setConfirmingDelete(true)
+  }
+
+  const deleteArc = async () => {
     if (!onDelete) return
-
-    const confirmMessage = childArcs.length > 0 
-      ? `This arc has ${childArcs.length} child arcs. Deleting it keeps them: they move up a level, to this arc's parent. Its events stay, without the arc. Are you sure?`
-      : 'Are you sure you want to delete this arc?'
-
-    if (!confirm(confirmMessage)) return
-
     setIsLoading(true)
     try {
       await onDelete()
+      setConfirmingDelete(false)
       onClose()
     } catch {
+      setConfirmingDelete(false)
       setErrors({ general: 'Failed to delete arc. Please try again.' })
     } finally {
       setIsLoading(false)
@@ -280,10 +279,11 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   return (
     <Portal>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="arc-panel-title"
-        className={`fixed inset-y-0 right-0 w-96 bg-card shadow-xl border-l border-line transform transition-transform duration-300 ease-in-out z-50 ${className}`}
+        className={`fixed inset-y-0 right-0 w-96 max-w-full bg-card shadow-xl border-l border-line transform transition-transform duration-300 ease-in-out z-50 ${className}`}
       >
         <div className="flex flex-col h-full">
           {/* Header */}
@@ -292,9 +292,11 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
               {isCreateMode ? 'Create Arc' : 'Arc Details'}
             </h2>
             <button
+              type="button"
               onClick={onClose}
               className="p-2 hover:bg-subtle rounded-md transition-colors"
               aria-label="Close panel"
+              data-modal-close
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -501,6 +503,16 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        isOpen={confirmingDelete}
+        title="Delete arc"
+        message={deleteMessage}
+        confirmLabel="Delete arc"
+        onConfirm={deleteArc}
+        onCancel={() => setConfirmingDelete(false)}
+        isLoading={isLoading}
+        loadingLabel="Deleting…"
+      />
     </Portal>
   )
 }

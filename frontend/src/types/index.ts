@@ -315,8 +315,12 @@ export type LayoutMode = 'sidebar' | 'topbar'
 export interface ErrorState {
   id: string
   message: string
-  /** `info` is a notice, not a failure: the app changed something the user should know about. */
-  type: 'network' | 'validation' | 'visualization' | 'general' | 'info'
+  /**
+   * `info` is a notice, not a failure: the app changed something the user
+   * should know about. `request` is a request the server refused as it stands
+   * (a 4xx other than a malformed one: forbidden, not found, a conflict).
+   */
+  type: 'network' | 'validation' | 'request' | 'visualization' | 'general' | 'info'
   timestamp: Date
   /**
    * Set on a rate-limit notice: what was refused (its identity: a repeat
@@ -901,8 +905,9 @@ export interface ApiKeyUsage {
   keyId: string
   rateLimit: ApiKeyRateLimit
   /**
-   * True for the app's own key (ADMIN_API_KEY): the rate limiter does not
-   * count it, so its windows and history are always empty.
+   * True for the server's own key (ADMIN_API_KEY): no rate limit applies to
+   * it, and the rate limiter does not count it, so its windows and history
+   * are always empty.
    */
   rateLimitExempt?: boolean
   currentUsage: {

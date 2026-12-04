@@ -4,7 +4,7 @@
  * Full-featured modal for managing graphs: create, edit, delete, branch, merge.
  */
 
-import { useState, useCallback, memo } from 'react'
+import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { 
   useGraphManagement, 
   useGraphBranches,
@@ -14,7 +14,8 @@ import { Graph, GraphStatus, CreateGraphRequest } from '@/types'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { CreateGraphModal } from './CreateGraphModal'
-import { Portal } from '@/components/ui/Portal'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { reportApiError } from '@/services/rateLimitNotice'
 import { branchLabel } from './graphTree'
 import { WorldCalendarFields } from './WorldCalendarFields'
 import { type AxisTime, toAxisTime } from '@althistory/calendar'
@@ -48,6 +49,10 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const [branchDescription, setBranchDescription] = useState('')
   const [branchError, setBranchError] = useState<string | null>(null)
   const [comparingBranchId, setComparingBranchId] = useState<string | null>(null)
+  // An edit being saved: the form stays open, with its edits, until the
+  // server has it, and a second Save does not send it again.
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const savingEditRef = useRef(false)
   // The edit form's "World calendar" section, reset to the graph being edited.
   const calendarDraft = useCalendarDraft()
   const resetCalendar = calendarDraft.reset
@@ -89,27 +94,44 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     setShowCreateModal(false)
   }, [createGraph])
 
-  const handleSaveEdit = useCallback(() => {
-    if (!editingGraph) return
+  const handleSaveEdit = useCallback(async () => {
+    if (!editingGraph || savingEditRef.current) return
     // An invalid calendar keeps the form open with its errors showing.
     const calendar = calendarDraft.resolve()
     if (!calendar.ok) return
-    updateGraph({ id: editingGraph.id, data: {
-      name: editingGraph.name,
-      description: editingGraph.description,
-      status: editingGraph.status,
-      // A calendar to set, null to remove it; left out when unchanged.
-      ...(calendar.calendar !== undefined ? { calendar: calendar.calendar } : {}),
-    }})
-    setEditingGraph(null)
+    savingEditRef.current = true
+    setIsSavingEdit(true)
+    try {
+      await updateGraph({ id: editingGraph.id, data: {
+        name: editingGraph.name,
+        description: editingGraph.description,
+        status: editingGraph.status,
+        // A calendar to set, null to remove it; left out when unchanged.
+        ...(calendar.calendar !== undefined ? { calendar: calendar.calendar } : {}),
+      }})
+      setEditingGraph(null)
+    } catch (error) {
+      // The form stays open with the edits in it, to try again.
+      reportApiError(`Couldn't save "${editingGraph.name}"`, error)
+    } finally {
+      savingEditRef.current = false
+      setIsSavingEdit(false)
+    }
   }, [editingGraph, updateGraph, calendarDraft])
 
-  const handleDeleteGraph = useCallback(() => {
+  const handleDeleteGraph = useCallback(async () => {
     if (!selectedGraph) return
-    deleteGraph(selectedGraph.id)
-    setSelectedGraph(null)
-    setShowDeleteDialog(false)
+    try {
+      await deleteGraph(selectedGraph.id)
+      setSelectedGraph(null)
+    } catch (error) {
+      reportApiError(`Couldn't delete "${selectedGraph.name}"`, error)
+    } finally {
+      setShowDeleteDialog(false)
+    }
   }, [selectedGraph, deleteGraph])
+
+  const closeBranchDialog = useCallback(() => setShowBranchDialog(false), [])
 
   const openBranchDialog = useCallback(() => {
     setBranchError(null)
@@ -185,6 +207,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
                 onSelect={handleSelectGraph}
                 onEdit={handleEditGraph}
                 onSaveEdit={handleSaveEdit}
+                isSavingEdit={isSavingEdit}
                 onCancelEdit={() => setEditingGraph(null)}
                 onEditChange={setEditingGraph}
                 calendarDraft={calendarDraft}
@@ -211,92 +234,87 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         </div>
       </div>
 
-      {/* Branch Dialog */}
-      {showBranchDialog && (
-        <Portal>
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div role="dialog" aria-modal="true" aria-labelledby="graph-manager-branch-title" className="bg-card text-ink border border-line rounded-lg p-6 w-[28rem] max-w-[calc(100vw-2rem)] shadow-xl">
-              <h2 id="graph-manager-branch-title" className="font-display text-xl font-semibold text-ink mb-2">Create branch</h2>
-              <p className="text-sm text-ink-secondary mb-4">
-                The branch starts as a full copy of {activeGraph?.name ?? 'the active graph'}, which stays as it is.
-                Switch to the branch to explore the what-if.
-              </p>
-              <label htmlFor="graph-manager-branch-name" className="block text-sm font-medium text-ink mb-1">
-                Branch name
-              </label>
-              <input
-                id="graph-manager-branch-name"
-                type="text"
-                value={branchName}
-                onChange={(e) => setBranchName(e.target.value)}
-                placeholder="e.g. Clerks Prevail"
-                maxLength={255}
-                className="w-full px-3 py-2 border border-line bg-card text-ink rounded mb-3 text-sm focus:outline-none focus:ring-2 focus:ring-selected"
-                autoFocus
-              />
-              <label htmlFor="graph-manager-branch-description" className="block text-sm font-medium text-ink mb-1">
-                Description <span className="font-normal text-ink-muted">(optional)</span>
-              </label>
-              <textarea
-                id="graph-manager-branch-description"
-                value={branchDescription}
-                onChange={(e) => setBranchDescription(e.target.value)}
-                rows={2}
-                className="w-full px-3 py-2 border border-line bg-card text-ink rounded mb-4 text-sm focus:outline-none focus:ring-2 focus:ring-selected"
-              />
-              {branchError && (
-                <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200">
-                  Couldn't create the branch: {branchError}
-                </p>
-              )}
-              <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => setShowBranchDialog(false)}
-                  className="px-4 py-2 text-sm text-ink-secondary hover:bg-subtle hover:text-ink rounded"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleBranchGraph}
-                  disabled={!branchName.trim() || isBranching}
-                  className="px-4 py-2 text-sm bg-baseline text-on-accent rounded hover:bg-baseline/90 disabled:opacity-50"
-                >
-                  {isBranching ? 'Creating branch…' : 'Create branch'}
-                </button>
-              </div>
-            </div>
+      {/* Branch Dialog: a dialog of its own over the manager (focus in and
+          back, Tab kept inside, Escape closes it -- not the manager) */}
+      <ModalBase
+        isOpen={showBranchDialog}
+        onClose={closeBranchDialog}
+        title="Create branch"
+        size="md"
+        busy={isBranching}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={closeBranchDialog}
+              disabled={isBranching}
+              className="px-4 py-2 text-sm text-ink-secondary hover:bg-subtle hover:text-ink rounded disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="graph-manager-branch-form"
+              disabled={!branchName.trim() || isBranching}
+              className="px-4 py-2 text-sm bg-baseline text-on-accent rounded hover:bg-baseline/90 disabled:opacity-50"
+            >
+              {isBranching ? 'Creating branch…' : 'Create branch'}
+            </button>
           </div>
-      </Portal>
-      )}
+        }
+      >
+        <form
+          id="graph-manager-branch-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!isBranching) void handleBranchGraph()
+          }}
+        >
+          <p className="text-sm text-ink-secondary mb-4">
+            The branch starts as a full copy of {activeGraph?.name ?? 'the active graph'}, which stays as it is.
+            Switch to the branch to explore the what-if.
+          </p>
+          <label htmlFor="graph-manager-branch-name" className="block text-sm font-medium text-ink mb-1">
+            Branch name
+          </label>
+          <input
+            id="graph-manager-branch-name"
+            type="text"
+            value={branchName}
+            onChange={(e) => setBranchName(e.target.value)}
+            placeholder="e.g. Clerks Prevail"
+            maxLength={255}
+            className="w-full px-3 py-2 border border-line bg-card text-ink rounded mb-3 text-sm focus:outline-none focus:ring-2 focus:ring-selected"
+          />
+          <label htmlFor="graph-manager-branch-description" className="block text-sm font-medium text-ink mb-1">
+            Description <span className="font-normal text-ink-muted">(optional)</span>
+          </label>
+          <textarea
+            id="graph-manager-branch-description"
+            value={branchDescription}
+            onChange={(e) => setBranchDescription(e.target.value)}
+            rows={2}
+            className="w-full px-3 py-2 border border-line bg-card text-ink rounded mb-4 text-sm focus:outline-none focus:ring-2 focus:ring-selected"
+          />
+          {branchError && (
+            <p role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
+              Couldn't create the branch: {branchError}
+            </p>
+          )}
+        </form>
+      </ModalBase>
 
       {/* Delete Confirmation Dialog */}
-      {showDeleteDialog && selectedGraph && (
-        <Portal>
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div role="dialog" aria-modal="true" aria-labelledby="graph-manager-delete-title" className="bg-card text-ink border border-line rounded-lg p-6 w-96 max-w-[calc(100vw-2rem)] shadow-xl">
-              <h2 id="graph-manager-delete-title" className="font-display text-xl font-semibold mb-2 text-red-700 dark:text-red-300">Delete graph</h2>
-              <p className="text-sm text-ink-secondary mb-4">
-                Are you sure you want to delete "{selectedGraph.name}"? This action cannot be undone.
-              </p>
-              <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => setShowDeleteDialog(false)}
-                  className="px-4 py-2 text-sm text-ink-secondary hover:bg-subtle hover:text-ink rounded"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleDeleteGraph}
-                  disabled={isDeleting}
-                  className="px-4 py-2 bg-danger text-on-accent rounded hover:bg-danger/90 disabled:opacity-50"
-                >
-                  {isDeleting ? 'Deleting...' : 'Delete'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </Portal>
-      )}
+      <ConfirmDialog
+        isOpen={showDeleteDialog && selectedGraph !== null}
+        title="Delete graph"
+        message={`Are you sure you want to delete "${selectedGraph?.name ?? ''}"? This action cannot be undone.`}
+        confirmLabel="Delete"
+        onConfirm={handleDeleteGraph}
+        onCancel={() => setShowDeleteDialog(false)}
+        isLoading={isDeleting}
+        loadingLabel="Deleting..."
+      />
 
       {/* Branch Divergence / Comparison Explorer */}
       {comparingBranchId && (
@@ -331,6 +349,8 @@ interface GraphsTabProps {
   onSelect: (graph: Graph) => void
   onEdit: (graph: Graph) => void
   onSaveEdit: () => void
+  /** The edit is being saved: Save is held until the server answers. */
+  isSavingEdit?: boolean
   onCancelEdit: () => void
   onEditChange: (graph: Graph) => void
   /** The edit form's world calendar section. */
@@ -349,6 +369,7 @@ const GraphsTab = memo(function GraphsTab({
   onSelect,
   onEdit,
   onSaveEdit,
+  isSavingEdit = false,
   onCancelEdit,
   onEditChange,
   calendarDraft,
@@ -357,6 +378,18 @@ const GraphsTab = memo(function GraphsTab({
   onBranch,
   onCreate,
 }: GraphsTabProps) {
+  // When an edit form closes (saved or cancelled), focus goes back to the
+  // row's own button rather than dropping to the page.
+  const lastEditedId = useRef<string | null>(null)
+  const editingId = editingGraph?.id ?? null
+  useEffect(() => {
+    const previous = lastEditedId.current
+    lastEditedId.current = editingId
+    if (previous && editingId === null) {
+      document.querySelector<HTMLElement>(`[data-graph-select="${CSS.escape(previous)}"]`)?.focus()
+    }
+  }, [editingId])
+
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
@@ -396,20 +429,27 @@ const GraphsTab = memo(function GraphsTab({
             {editingGraph?.id === graph.id ? (
               // Edit Mode
               <div className="space-y-3" onClick={(e) => e.stopPropagation()}>
+                <label htmlFor={`edit-graph-${graph.id}-name`} className="sr-only">Graph name</label>
                 <input
+                  id={`edit-graph-${graph.id}-name`}
                   type="text"
                   value={editingGraph.name}
                   onChange={(e) => onEditChange({ ...editingGraph, name: e.target.value })}
                   className="w-full px-2 py-1 border border-line rounded text-lg font-semibold"
+                  autoFocus
                 />
+                <label htmlFor={`edit-graph-${graph.id}-description`} className="sr-only">Description</label>
                 <textarea
+                  id={`edit-graph-${graph.id}-description`}
                   value={editingGraph.description || ''}
                   onChange={(e) => onEditChange({ ...editingGraph, description: e.target.value })}
                   placeholder="Description..."
                   className="w-full px-2 py-1 border border-line rounded text-sm"
                   rows={2}
                 />
+                <label htmlFor={`edit-graph-${graph.id}-status`} className="sr-only">Status</label>
                 <select
+                  id={`edit-graph-${graph.id}-status`}
                   value={editingGraph.status}
                   onChange={(e) => onEditChange({ ...editingGraph, status: e.target.value as GraphStatus })}
                   className="px-2 py-1 border border-line rounded text-sm"
@@ -424,14 +464,18 @@ const GraphsTab = memo(function GraphsTab({
                 />
                 <div className="flex gap-2">
                   <button
+                    type="button"
                     onClick={onSaveEdit}
-                    className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90"
+                    disabled={isSavingEdit}
+                    className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
                   >
-                    Save
+                    {isSavingEdit ? 'Saving…' : 'Save'}
                   </button>
                   <button
+                    type="button"
                     onClick={onCancelEdit}
-                    className="px-3 py-1 border border-line rounded text-sm hover:bg-subtle"
+                    disabled={isSavingEdit}
+                    className="px-3 py-1 border border-line rounded text-sm hover:bg-subtle disabled:opacity-50"
                   >
                     Cancel
                   </button>
@@ -447,10 +491,24 @@ const GraphsTab = memo(function GraphsTab({
                         was "Clerks Prevail" in one place and "The Engine Age —
                         Clerks Prevail" in another. */}
                     <h4 className="text-base font-semibold text-ink">
-                      {(() => {
-                        const parent = graph.parentGraphId ? graphs.find(g => g.id === graph.parentGraphId) ?? null : null
-                        return branchLabel(graph, parent)
-                      })()}
+                      {/* The row is clickable anywhere; this is its keyboard
+                          way in. It shows the row's actions below. */}
+                      <button
+                        type="button"
+                        data-graph-select={graph.id}
+                        aria-expanded={selectedGraph?.id === graph.id}
+                        aria-controls={`graph-actions-${graph.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onSelect(graph)
+                        }}
+                        className="rounded text-left hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                      >
+                        {(() => {
+                          const parent = graph.parentGraphId ? graphs.find(g => g.id === graph.parentGraphId) ?? null : null
+                          return branchLabel(graph, parent)
+                        })()}
+                      </button>
                       {graph.branchName && graph.branchName !== branchLabel(graph, graphs.find(g => g.id === graph.parentGraphId) ?? null) && (
                         <span className="ml-2 text-xs text-ink-secondary border border-divergence/50 px-1.5 py-0.5 rounded">
                           {graph.branchName}
@@ -489,7 +547,7 @@ const GraphsTab = memo(function GraphsTab({
                 </div>
 
                 {selectedGraph?.id === graph.id && (
-                  <div className="flex gap-2 mt-4 pt-3 border-t border-line" onClick={(e) => e.stopPropagation()}>
+                  <div id={`graph-actions-${graph.id}`} className="flex gap-2 mt-4 pt-3 border-t border-line" onClick={(e) => e.stopPropagation()}>
                     {graph.id !== activeGraphId && (
                       <button
                         onClick={() => onSwitch(graph.id)}
@@ -505,8 +563,9 @@ const GraphsTab = memo(function GraphsTab({
                       Edit
                     </button>
                     <button
+                      type="button"
                       onClick={onDelete}
-                      className="px-3 py-1 text-red-600 border border-red-200 rounded text-sm hover:bg-red-50"
+                      className="px-3 py-1 text-danger border border-danger/40 rounded text-sm hover:bg-danger/10"
                     >
                       Delete
                     </button>

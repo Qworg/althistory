@@ -17,13 +17,18 @@
  * is `KeyCountSummary`.
  */
 
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useMemo } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { useGraphs } from '@/hooks/useGraphs'
 import { useApiKeyDashboard } from './useApiKeyDashboard'
 import { CreateKeyModal } from './CreateKeyModal'
+import { KeyForm } from './KeyForm'
+import { useApiKeyUsage } from '@/hooks/useApiKeys'
+import { ownKeyRisks } from './ownKeyRisks'
 import { KeyListItem } from './KeyListItem'
 import { KeyCountSummary } from './KeyCountSummary'
-import type { ApiKey, CreateApiKeyRequest, CreateApiKeyResponse } from '@/types'
+import type { ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, UpdateApiKeyRequest } from '@/types'
 
 interface ApiKeyDashboardProps {
   isOpen: boolean
@@ -31,9 +36,19 @@ interface ApiKeyDashboardProps {
 }
 
 export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClose }) => {
-  const [view, setView] = useState<'list' | 'create'>('list')
+  const [view, setView] = useState<'list' | 'create' | 'edit'>('list')
+  const [editingKey, setEditingKey] = useState<ApiKey | null>(null)
   const [newKeyResponse, setNewKeyResponse] = useState<CreateApiKeyResponse | null>(null)
   const [copiedKey, setCopiedKey] = useState(false)
+  // Revoke and delete ask first, in the app's own dialog (not window.confirm).
+  const [pending, setPending] = useState<{ action: 'revoke' | 'delete'; key: ApiKey } | null>(null)
+
+  // The graphs a key can be limited to.
+  const { data: graphsData } = useGraphs()
+  const graphs = useMemo(
+    () => (graphsData?.graphs ?? []).map((g) => ({ id: g.id, name: g.name })),
+    [graphsData]
+  )
 
   const {
     keys,
@@ -43,7 +58,9 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     isCreating,
     isRevoking,
     isDeleting,
+    isUpdating,
     createKey,
+    updateKey,
     revokeKey,
     deleteKey,
   } = useApiKeyDashboard()
@@ -68,17 +85,69 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     setView('list')
   }, [])
 
-  const handleRevoke = useCallback(async (id: string) => {
-    if (confirm('Are you sure you want to revoke this API key? This action cannot be undone.')) {
-      await revokeKey(id)
-    }
-  }, [revokeKey])
+  const askToRevoke = useCallback((id: string) => {
+    const key = keys.find((k) => k.id === id)
+    if (key) setPending({ action: 'revoke', key })
+  }, [keys])
 
-  const handleDelete = useCallback(async (id: string) => {
-    if (confirm('Are you sure you want to permanently delete this API key? This action cannot be undone.')) {
-      await deleteKey(id)
+  const askToDelete = useCallback((id: string) => {
+    const key = keys.find((k) => k.id === id)
+    if (key) setPending({ action: 'delete', key })
+  }, [keys])
+
+  const handleConfirm = useCallback(async () => {
+    if (!pending) return
+    if (pending.action === 'revoke') await revokeKey(pending.key.id)
+    else await deleteKey(pending.key.id)
+    setPending(null)
+  }, [pending, revokeKey, deleteKey])
+
+  const handleEdit = useCallback((id: string) => {
+    const key = keys.find((k) => k.id === id)
+    if (!key) return
+    setEditingKey(key)
+    setView('edit')
+  }, [keys])
+
+  const backToList = useCallback(() => {
+    setEditingKey(null)
+    setView('list')
+  }, [])
+
+  const sendUpdate = useCallback(async (key: ApiKey, request: UpdateApiKeyRequest) => {
+    // A failure keeps the form open, with the changes in it.
+    if (await updateKey(key.id, request)) backToList()
+  }, [updateKey, backToList])
+
+  // A change that could shut this browser out: taking admin from the key it
+  // is using (then it cannot manage keys) or narrowing that key's graphs
+  // (then the open graph may refuse it). Asked again before it is sent.
+  const [riskyUpdate, setRiskyUpdate] = useState<{ key: ApiKey; request: UpdateApiKeyRequest; risks: string[] } | null>(null)
+
+  const handleUpdate = useCallback(async (request: UpdateApiKeyRequest) => {
+    if (!editingKey) return
+    // Nothing changed: nothing to send.
+    if (Object.keys(request).length === 0) {
+      backToList()
+      return
     }
-  }, [deleteKey])
+    const risks = ownKeyRisks(editingKey, request)
+    if (risks.length > 0) {
+      setRiskyUpdate({ key: editingKey, request, risks })
+      return
+    }
+    await sendUpdate(editingKey, request)
+  }, [editingKey, backToList, sendUpdate])
+
+  const confirmRiskyUpdate = useCallback(async () => {
+    if (!riskyUpdate) return
+    await sendUpdate(riskyUpdate.key, riskyUpdate.request)
+    setRiskyUpdate(null)
+  }, [riskyUpdate, sendUpdate])
+
+  // The server's own key (ADMIN_API_KEY) is exempt from rate limits; its
+  // usage says so.
+  const { data: editingUsage } = useApiKeyUsage(view === 'edit' && editingKey ? editingKey.id : '')
 
   // Show new key response
   if (newKeyResponse) {
@@ -91,14 +160,14 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         closeOnBackdrop={false}
       >
         <div className="space-y-4">
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+          <div className="bg-warning/10 border border-warning/30 rounded-lg p-4">
             <div className="flex items-start">
-              <svg className="w-5 h-5 text-yellow-600 mt-0.5 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg aria-hidden="true" className="w-5 h-5 text-warning mt-0.5 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
               <div>
-                <h4 className="text-yellow-800 font-medium">Save this key now!</h4>
-                <p className="text-yellow-700 text-sm mt-1">
+                <h4 className="text-ink font-medium">Save this key now!</h4>
+                <p className="text-ink-secondary text-sm mt-1">
                   This is the only time you'll see the full API key. Copy it and store it securely.
                 </p>
               </div>
@@ -106,10 +175,11 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
           </div>
 
           <div className="space-y-2">
-            <label className="block text-sm font-medium text-ink-secondary">API Key</label>
+            <label htmlFor="new-api-key-value" className="block text-sm font-medium text-ink-secondary">API Key</label>
             <div className="flex gap-2">
               <input
                 type="text"
+                id="new-api-key-value"
                 readOnly
                 value={newKeyResponse.key}
                 className="flex-1 px-3 py-2 bg-subtle border border-line rounded-md font-mono text-sm"
@@ -157,9 +227,10 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         <div className="flex justify-between items-center">
           <KeyCountSummary stats={stats} />
           <div className="flex gap-2">
-            {view === 'create' ? (
+            {view !== 'list' ? (
               <button
-                onClick={() => setView('list')}
+                type="button"
+                onClick={backToList}
                 className="px-4 py-2 text-ink-secondary hover:text-ink"
               >
                 Cancel
@@ -180,18 +251,67 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         <CreateKeyModal
           onCreate={handleCreateKey}
           isLoading={isCreating}
+          graphs={graphs}
         />
+      ) : view === 'edit' && editingKey ? (
+        <div className="space-y-4">
+          <h3 className="font-display text-lg font-semibold text-ink">
+            Edit <span className="font-mono-code text-base">{editingKey.keyPrefix}…</span>
+          </h3>
+          <KeyForm
+            key={editingKey.id}
+            mode="edit"
+            apiKey={editingKey}
+            graphs={graphs}
+            onSubmit={handleUpdate}
+            isLoading={isUpdating}
+            rateLimitExempt={editingUsage?.rateLimitExempt === true}
+          />
+        </div>
       ) : (
         <KeyList
           keys={keys}
           isLoading={isLoading}
           error={error}
-          onRevoke={handleRevoke}
-          onDelete={handleDelete}
+          onEdit={handleEdit}
+          onRevoke={askToRevoke}
+          onDelete={askToDelete}
           isRevoking={isRevoking}
           isDeleting={isDeleting}
         />
       )}
+
+      <ConfirmDialog
+        isOpen={pending !== null}
+        variant={pending?.action === 'revoke' ? 'warning' : 'danger'}
+        title={pending?.action === 'revoke' ? `Revoke “${pending.key.name}”?` : `Delete “${pending?.key.name ?? ''}”?`}
+        message={
+          pending?.action === 'revoke'
+            ? 'Are you sure you want to revoke this API key? Requests made with it are refused from now on. This action cannot be undone.'
+            : 'Are you sure you want to permanently delete this API key? This action cannot be undone.'
+        }
+        confirmLabel={pending?.action === 'revoke' ? 'Revoke key' : 'Delete key'}
+        loadingLabel={pending?.action === 'revoke' ? 'Revoking…' : 'Deleting…'}
+        onConfirm={handleConfirm}
+        onCancel={() => setPending(null)}
+        isLoading={isRevoking || isDeleting}
+      />
+
+      <ConfirmDialog
+        isOpen={riskyUpdate !== null}
+        variant="warning"
+        title="Change the key this browser uses?"
+        message={
+          riskyUpdate
+            ? `“${riskyUpdate.key.name}” is the key this browser is signed in with. ${riskyUpdate.risks.join(' ')} Save anyway?`
+            : ''
+        }
+        confirmLabel="Save anyway"
+        loadingLabel="Saving…"
+        onConfirm={confirmRiskyUpdate}
+        onCancel={() => setRiskyUpdate(null)}
+        isLoading={isUpdating}
+      />
     </ModalBase>
   )
 }
@@ -200,6 +320,7 @@ interface KeyListProps {
   keys: ApiKey[]
   isLoading: boolean
   error: Error | null
+  onEdit: (id: string) => void
   onRevoke: (id: string) => void
   onDelete: (id: string) => void
   isRevoking: boolean
@@ -210,6 +331,7 @@ const KeyList: React.FC<KeyListProps> = ({
   keys,
   isLoading,
   error,
+  onEdit,
   onRevoke,
   onDelete,
   isRevoking,
@@ -226,7 +348,7 @@ const KeyList: React.FC<KeyListProps> = ({
   if (error) {
     return (
       <div className="text-center py-12">
-        <p className="text-red-600">Failed to load API keys</p>
+        <p className="text-danger">Failed to load API keys</p>
         <p className="text-sm text-ink-muted mt-1">{error.message}</p>
       </div>
     )
@@ -250,6 +372,7 @@ const KeyList: React.FC<KeyListProps> = ({
         <KeyListItem
           key={key.id}
           apiKey={key}
+          onEdit={onEdit}
           onRevoke={onRevoke}
           onDelete={onDelete}
           isRevoking={isRevoking}

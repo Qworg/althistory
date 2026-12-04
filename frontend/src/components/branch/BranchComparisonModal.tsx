@@ -298,24 +298,36 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
     }
   }, [step])
 
-  // Initialize selected graphs when modal opens
+  // Pick the graphs to compare once per opening (and again only if the
+  // caller asks for other ones). Each side is picked once: a refetch of the
+  // graph list -- a merge causes one -- used to reset both, wiping the merge's
+  // outcome and its undo.
+  const seeded = useRef({ for: '', baseline: false, counterfactual: false })
   useEffect(() => {
-    if (!isOpen) return
+    const key = `${initialBaselineGraphId ?? ''}|${initialCounterfactualGraphId ?? ''}`
+    if (!isOpen) {
+      seeded.current = { for: '', baseline: false, counterfactual: false }
+      return
+    }
+    if (seeded.current.for !== key) seeded.current = { for: key, baseline: false, counterfactual: false }
 
-    if (initialBaselineGraphId) {
-      setBaselineGraphId(initialBaselineGraphId)
-    } else if (activeGraphId) {
-      setBaselineGraphId(activeGraphId)
-    } else if (graphList.length > 0 && graphList[0]) {
-      setBaselineGraphId(graphList[0].id)
+    if (!seeded.current.baseline) {
+      const baseline = initialBaselineGraphId || activeGraphId || graphList[0]?.id
+      if (baseline) {
+        setBaselineGraphId(baseline)
+        seeded.current.baseline = true
+      }
     }
 
-    if (initialCounterfactualGraphId) {
-      setCounterfactualGraphId(initialCounterfactualGraphId)
-    } else if (graphList.length > 1) {
-      // Pick first non-baseline branch if possible
-      const candidate = graphList.find(g => g.id !== (initialBaselineGraphId || activeGraphId))
-      if (candidate) setCounterfactualGraphId(candidate.id)
+    if (!seeded.current.counterfactual) {
+      // Else the first graph that is not the baseline
+      const counterfactual =
+        initialCounterfactualGraphId ||
+        (graphList.length > 1 ? graphList.find(g => g.id !== (initialBaselineGraphId || activeGraphId))?.id : undefined)
+      if (counterfactual) {
+        setCounterfactualGraphId(counterfactual)
+        seeded.current.counterfactual = true
+      }
     }
   }, [isOpen, initialBaselineGraphId, initialCounterfactualGraphId, activeGraphId, graphList])
 

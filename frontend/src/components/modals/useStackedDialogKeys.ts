@@ -89,7 +89,14 @@ export function useStackedDialogKeys(
       const focusables = focusablesIn(dialog)
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
-      if (!first || !last) return
+      if (!first || !last) {
+        // Nothing to Tab to (a confirmation while it works, a busy dialog):
+        // focus stays in the dialog rather than leaving for the page behind.
+        event.preventDefault()
+        if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1')
+        dialog.focus()
+        return
+      }
       const active = document.activeElement
       if (!(active instanceof HTMLElement || active instanceof SVGElement) || !dialog.contains(active)) {
         event.preventDefault()
