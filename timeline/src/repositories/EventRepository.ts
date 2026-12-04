@@ -7,6 +7,7 @@ import { DatabaseManager, LocalDatabaseManager, LocalSession } from '../utils/da
 import { DuplicateNodeIdError } from '../utils/LocalGraphStore';
 import {
   graphPatternMap,
+  graphIndexSeek,
   graphPatternProperty,
   GraphScopedRepositoryOptions,
   idTakenBy,
@@ -310,7 +311,7 @@ export class EventRepository {
     const graphMap = graphPatternMap(parameters, this.graphId);
 
     let query = `
-      MATCH (e:Event${graphMap})
+      MATCH (e:Event${graphMap})${graphIndexSeek('e', 'timestamp', this.graphId)}
       RETURN e
       ORDER BY e.timestamp ASC, e.id ASC
     `;
@@ -564,7 +565,7 @@ export class EventRepository {
     const graphMap = graphPatternMap(parameters, this.graphId);
 
     const query = `
-      MATCH (e:Event${graphMap})
+      MATCH (e:Event${graphMap})${graphIndexSeek('e', 'id', this.graphId)}
       RETURN count(e) as total
     `;
 

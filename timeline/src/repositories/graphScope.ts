@@ -129,6 +129,21 @@ export function graphPropertyEntry(
 }
 
 /**
+ * ` WHERE alias.property IS NOT NULL`, for a graph-scoped query that names
+ * nothing else an index can seek on, or an empty string for the unscoped
+ * repository (local Cypher stays as it was; see {@link graphPatternProperty}).
+ *
+ * Every stored entity has the property, so the predicate changes no answer.
+ * What it changes is the plan: Neo4j uses a composite index only with a
+ * predicate on each of its properties, so `MATCH (e:Event {graphId: $graphId})`
+ * alone scans every graph's events, and with `e.timestamp IS NOT NULL` it
+ * seeks the `(graphId, timestamp)` index (#87 review).
+ */
+export function graphIndexSeek(alias: string, property: string, graphId: string | undefined): string {
+  return graphId === undefined ? '' : ` WHERE ${alias}.${property} IS NOT NULL`;
+}
+
+/**
  * The relationship filter used inside a variable-length `[:CAUSES*]` pattern.
  *
  * A pattern element filter is the only place a hop can be constrained without

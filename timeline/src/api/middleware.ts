@@ -215,8 +215,12 @@ export function resolveGraphContext(
           graphId = activeGraph.id;
         }
 
-        // Half-cleared live data is never served as the graph (#87).
-        if (ensure) await ensure(graphId);
+        // Half-cleared live data is never served as the graph (#87). Not for
+        // a key that may not use the graph: the access check after this
+        // middleware refuses it, and it must not start a rebuild, or learn
+        // of one, first. (Authentication runs before this middleware.)
+        const key = (req as Partial<AuthenticatedRequest>).apiKey;
+        if (ensure && (!key || key.canAccessGraph(graphId))) await ensure(graphId);
         req.graphId = graphId;
         next();
       } catch (error) {

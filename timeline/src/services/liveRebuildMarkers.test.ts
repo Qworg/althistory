@@ -9,7 +9,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { FileLiveRebuildMarkers } from './liveRebuildMarkers';
 import { LiveStoreSyncService, RETRY_INTERVAL_MS } from './LiveStoreSyncService';
-import { LiveStoreRebuildPendingError } from '@/utils/errors';
+import { LiveStoreRebuildPendingError, ValidationError } from '@/utils/errors';
+import { RequestBudget, checkpoint, runWithBudget } from '@/utils/requestBudget';
 import type { GraphScopedRepositories } from '@/container';
 import type { ResolvedGraphData } from '@/repositories/VersionRepository';
 import { SilentLogger } from '@/utils/logger';
@@ -118,7 +119,7 @@ describe('live-store rebuild markers (#87)', () => {
     expect(await markers.list()).toEqual([expect.objectContaining({ graphId: 'g1', reason: 'rollback' })]);
   });
 
-  it('rebuilds a graph whose rebuild failed before serving it, and refuses it while that fails (#87 review)', async () => {
+  it('refuses a graph whose rebuild failed at once, and rebuilds it in the background (#87 review)', async () => {
     let clears = 0;
     let refuse = 2;
     const { sync, created } = service(async () => {
@@ -135,19 +136,21 @@ describe('live-store rebuild markers (#87)', () => {
       await sync.ensureLive('g2');
       expect(clears).toBe(1);
 
-      // Two requests at once share one retry, which fails: both are refused.
+      // Two requests at once are both refused straight away, and start one rebuild, which fails.
       const both = await Promise.allSettled([sync.ensureLive('g1'), sync.ensureLive('g1')]);
-      expect(both.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
       expect(both.every((outcome) => outcome.status === 'rejected' && outcome.reason instanceof LiveStoreRebuildPendingError)).toBe(true);
+      await sync.retryOf('g1');
       expect(clears).toBe(2);
 
       // Within the interval a request is refused without another attempt.
       await expect(sync.ensureLive('g1')).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+      expect(sync.retryOf('g1')).toBeUndefined();
       expect(clears).toBe(2);
 
-      // After it, the next request rebuilds the graph and is served.
+      // After it, a request starts the rebuild that succeeds; the next is served.
       vi.setSystemTime(Date.now() + RETRY_INTERVAL_MS);
-      await sync.ensureLive('g1');
+      await expect(sync.ensureLive('g1')).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+      await sync.retryOf('g1');
       expect(clears).toBe(3);
       expect(created).toEqual(['e1']);
       expect(await markers.list()).toEqual([]);
@@ -169,11 +172,86 @@ describe('live-store rebuild markers (#87)', () => {
     refuse = false;
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
+      await expect(sync.ensureLive('g1')).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+      await sync.retryOf('g1');
       await sync.ensureLive('g1');
     } finally {
       vi.useRealTimers();
     }
     expect(created).toEqual(['e1']);
     expect(await markers.list()).toEqual([]);
+  });
+
+  it('rebuilds on a budget of its own, not that of the request that found the graph unfinished (second review)', async () => {
+    let refuse = true;
+    const { sync, created } = service(async () => {
+      // As `cancellableSession` does before a batched delete: a request whose time is up stops here.
+      checkpoint();
+      if (refuse) throw new Error('Neo4j refused the transaction');
+    });
+    await expect(sync.materialize('g1', 'rollback')).rejects.toThrow(/refused/);
+    refuse = false;
+
+    // A request with almost no time left; its budget runs out before the rebuild gets going.
+    const budget = new RequestBudget(1, () => undefined);
+    budget.start();
+    try {
+      await expect(runWithBudget(budget, () => sync.ensureLive('g1'))).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await sync.retryOf('g1');
+    } finally {
+      budget.dispose();
+    }
+    expect(created).toEqual(['e1']);
+    await sync.ensureLive('g1');
+  });
+
+  it('keeps a rebuild unfinished when the database refuses its writes, and skips only bad entities (second review)', async () => {
+    const twoEvents: ResolvedGraphData = {
+      events: {
+        e1: { description: 'E1', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' },
+        e2: { description: 'E2', actor: 'A', target: 'B', timestamp: '1701-01-01T00:00:00.000Z' },
+      },
+      arcs: {},
+      relationships: {
+        l1: { cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' },
+        l2: { cause_event_id: 'e1', effect_event_id: 'gone', weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' },
+      },
+      pressures: {},
+    };
+    let writes: 'refused' | 'one bad' | 'fine' = 'refused';
+    const restored: string[] = [];
+    const repositories = {
+      eventRepository: {
+        create: vi.fn(async (data: { id: string }) => {
+          if (writes === 'refused') throw new Error('Failed to create event: Neo.TransientError.General.DatabaseUnavailable');
+          if (writes === 'one bad' && data.id === 'e2') throw new ValidationError('description is required', 'description', '');
+        }),
+      },
+      arcRepository: { create: vi.fn() },
+      causalService: { restoreCausalLink: vi.fn(async (link: { id: string }) => { restored.push(link.id); }) },
+    } as unknown as GraphScopedRepositories;
+    const sync = new LiveStoreSyncService({
+      checkout: async () => twoEvents,
+      scopedRepositories: async () => repositories,
+      clearLiveStore: async () => undefined,
+      markers,
+      logger: new SilentLogger(),
+    });
+
+    // Every write refused: not a rebuilt graph. The marker stays and the graph is refused.
+    await expect(sync.materialize('g1', 'rollback')).rejects.toThrow(/DatabaseUnavailable/);
+    expect((await markers.list()).map((marker) => marker.graphId)).toEqual(['g1']);
+    await expect(sync.ensureLive('g1')).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+    await sync.retryOf('g1');
+
+    // An entity the store refuses for what it holds is skipped and reported, as before.
+    writes = 'one bad';
+    const result = await sync.materialize('g1', 'rollback');
+    expect(result.events).toBe(1);
+    expect(result.skipped.map((entry) => entry.id).sort()).toEqual(['e2', 'l1', 'l2']);
+    expect(restored).toEqual([]);
+    expect(await markers.list()).toEqual([]);
+    await sync.ensureLive('g1');
   });
 });

@@ -305,7 +305,7 @@ describe('GraphCopyService Unit Tests', () => {
     it('validates a partial copy against what it selected, and passes when the target holds it', async () => {
       script({ nodes: 6, relationships: 1 });
       const result = await graphCopyService.copyByTimeRange('src', range, 'dst');
-      expect(queries().some((q) => q.includes('MATCH (n:Event {graphId: $graphId}) RETURN count(n)'))).toBe(true);
+      expect(queries().some((q) => q.includes('MATCH (n:Event {graphId: $graphId}) WHERE n.id IS NOT NULL RETURN count(n)'))).toBe(true);
       expect(result.success).toBe(true);
     });
 

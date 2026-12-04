@@ -18,7 +18,7 @@
  * because it needs a live Neo4j).
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { CausalService } from '@/services/CausalService';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -582,6 +582,65 @@ describe('graph-scoped cloud storage (#59)', () => {
         expect(used.filter((operator) => /LabelScan|AllNodesScan/.test(operator)), `${label}: ${used.join(' > ')}`).toEqual([]);
         expect(used.some((operator) => /NodeIndexSeek|NodeUniqueIndexSeek/.test(operator)), `${label}: ${used.join(' > ')}`).toBe(true);
       }
+    });
+
+    it('reads a graph and checks a copy by index seeks, never by scanning a label (#87, second review)', async () => {
+      const graphA = nextGraphId('seek-a');
+      const scopedA = await scoped(graphA);
+      const cause = await scopedA.eventRepository.create(eventData('seek cause', '2000-01-01T00:00:00.000Z'));
+      const effect = await scopedA.eventRepository.create(eventData('seek effect', '2001-01-01T00:00:00.000Z'));
+      await scopedA.causalService.createCausalLink(cause, effect, { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' });
+      await scopedA.arcRepository.create(arcData('seek arc', '1999-01-01T00:00:00.000Z', '2002-01-01T00:00:00.000Z', 0));
+      await session.run('CREATE (:InferredPressure {id: $id, graphId: $graphId, description: "p"})', { id: `${graphA}-p`, graphId: graphA });
+
+      const recorded: Array<{ query: string; parameters: Record<string, unknown> }> = [];
+      const manager = getDatabaseManager();
+      const open = manager.getNeo4jSession.bind(manager);
+      vi.spyOn(manager, 'getNeo4jSession').mockImplementation((...args) => {
+        const opened = open(...args);
+        return new Proxy(opened, {
+          get(target, property) {
+            const value = Reflect.get(target, property, target);
+            if (property === 'run') {
+              return (query: string, parameters: Record<string, unknown> = {}, ...rest: unknown[]) => {
+                recorded.push({ query, parameters });
+                return (value as (...x: unknown[]) => unknown).apply(target, [query, parameters, ...rest]);
+              };
+            }
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+      const copies = [nextGraphId('seek-copy'), nextGraphId('seek-part')];
+      try {
+        await scopedA.eventRepository.findAll();
+        await scopedA.eventRepository.count();
+        await scopedA.arcRepository.findAll();
+        await scopedA.arcRepository.count();
+        await container.graphCopyService.copyFullGraph(graphA, copies[0]!);
+        await container.graphCopyService.copyByTimeRange(graphA, { start: new Date('1990-01-01T00:00:00Z'), end: new Date('2010-01-01T00:00:00Z') }, copies[1]!);
+      } finally {
+        vi.restoreAllMocks();
+      }
+
+      const reads = recorded.filter(({ query }) =>
+        /MATCH \((e|a):(Event|Arc) \{graphId: \$graphId\}\)/.test(query) ||
+        /count\((n|r)\) AS total/.test(query) ||
+        query.includes('_sourceNodeId = id(')
+      );
+      for (const pattern of ['RETURN e\n', 'count(e) as total', 'RETURN a\n', 'count(a) as total', 'count(n) AS total', 'count(r) AS total', '_sourceNodeId = id(']) {
+        expect(reads.some(({ query }) => query.includes(pattern)), pattern).toBe(true);
+      }
+      const operators = (plan: { operatorType: string; children?: unknown[] }): string[] => [
+        plan.operatorType,
+        ...((plan.children ?? []) as Array<{ operatorType: string; children?: unknown[] }>).flatMap(operators),
+      ];
+      for (const { query, parameters } of reads) {
+        const explained = await session.run(`EXPLAIN ${query}`, parameters);
+        const used = operators(explained.summary.plan as { operatorType: string; children?: unknown[] });
+        expect(used.filter((operator) => /NodeByLabelScan/.test(operator)), `${query}\n${used.join(' > ')}`).toEqual([]);
+      }
+      await session.run('MATCH (n) WHERE n.graphId IN $graphs DETACH DELETE n', { graphs: [graphA, ...copies] });
     });
 
     it('clears a graph’s pressures with its events and arcs, as a copy writes them, and no other graph’s (#87 review)', async () => {

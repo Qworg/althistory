@@ -273,4 +273,36 @@ describe('resolveGraphContext', () => {
     expect(handlerCalls).toEqual(['graph-a']);
     expect(ensured).toEqual(['graph-a', 'graph-a']);
   });
+  it('neither starts a rebuild nor answers 503 for a key that may not use the graph (second review)', async () => {
+    const lookup = new FakeGraphLookup(new Map([['graph-a', { id: 'graph-a' }]]), null);
+    const ensured: string[] = [];
+    const app = express();
+    let allowed = false;
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      req.requestId = 'test-request-id';
+      req.startTime = Date.now();
+      (req as unknown as { apiKey: { canAccessGraph: (id: string) => boolean } }).apiKey = { canAccessGraph: () => allowed };
+      next();
+    });
+    app.use(
+      resolveGraphContext(
+        () => lookup,
+        async (graphId) => {
+          ensured.push(graphId);
+          throw new LiveStoreRebuildPendingError(graphId);
+        }
+      )
+    );
+    // Stands in for the access check every route mounts after the graph context.
+    app.use((_req: Request, res: Response, next: NextFunction) => (allowed ? next() : void res.status(403).json({ error: { message: 'no' } })));
+    app.get('/scoped', (_req: Request, res: Response) => res.json({}));
+    app.use(errorHandler);
+
+    await request(app).get('/scoped').set('X-Graph-Id', 'graph-a').expect(403);
+    expect(ensured).toEqual([]);
+
+    allowed = true;
+    await request(app).get('/scoped').set('X-Graph-Id', 'graph-a').expect(503);
+    expect(ensured).toEqual(['graph-a']);
+  });
 });

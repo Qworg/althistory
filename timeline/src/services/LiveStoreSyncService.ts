@@ -31,7 +31,8 @@ import type { ReplacedReason } from './ChangeFeedService';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
-import { LiveStoreRebuildPendingError } from '@/utils/errors';
+import { AppError, LiveStoreRebuildPendingError } from '@/utils/errors';
+import { detachedFromRequest, rethrowCancellation } from '@/utils/requestBudget';
 
 /** How long after a failed retry of a graph's rebuild the next may start. */
 export const RETRY_INTERVAL_MS = 10_000;
@@ -133,6 +134,20 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * What the rebuild does with an entity's write that failed: an entity the
+ * live store refuses for what it holds (a client error: a rule it breaks, an
+ * id it repeats) is skipped and reported, as it always was; anything else --
+ * the database refusing writes, a dropped connection, a cancellation -- fails
+ * the rebuild, so a store that is half written is never taken for a whole
+ * one. Its marker stays, and it is tried again.
+ */
+function skipOrThrow(error: unknown, type: string, id: string): string {
+  rethrowCancellation(error);
+  if (error instanceof AppError && error.statusCode < 500) return reasonOf(error);
+  throw Object.assign(new Error(`Rebuilding the live store failed writing ${type} ${id}: ${reasonOf(error)}`), { cause: error });
+}
+
 export class LiveStoreSyncService {
   private readonly config: LiveStoreSyncConfig;
   private readonly logger: ILogger;
@@ -211,35 +226,42 @@ export class LiveStoreSyncService {
 
   /**
    * Before a request reads or writes a graph: if its rebuild failed in this
-   * process (cloud mode), try it again now, and refuse the request with a 503
-   * while it still fails -- half-cleared live data is never served as the
-   * graph. Concurrent requests share one retry, and after a failed one the
-   * next waits `RETRY_INTERVAL_MS`, refused meanwhile. A graph with no failed
-   * rebuild costs a map lookup.
+   * process (cloud mode), the request is refused at once with a 503 -- the
+   * graph's live data may be half cleared, and is never served as the graph
+   * -- and a rebuild is started in the background, if none is running and
+   * the last failed at least `RETRY_INTERVAL_MS` ago. The rebuild runs on a
+   * budget of its own, not the request's: a large head may take far longer
+   * than a request may wait. A graph with no failed rebuild costs a map
+   * lookup.
    */
   async ensureLive(graphId: string): Promise<void> {
     const reason = this.unfinished.get(graphId);
     if (reason === undefined) return;
-    let retry = this.retrying.get(graphId);
-    if (!retry) {
-      const failedAt = this.lastFailure.get(graphId);
-      if (failedAt !== undefined && Date.now() - failedAt < RETRY_INTERVAL_MS) throw new LiveStoreRebuildPendingError(graphId);
-      this.logger.warn('Rebuilding a live store whose last rebuild failed, before serving it', { graphId, reason });
-      retry = this.materialize(graphId, reason).then(
-        () => undefined,
-        (error: unknown) => {
-          this.lastFailure.set(graphId, Date.now());
-          this.logger.error('A live-store rebuild failed again; the graph is refused until one succeeds', { graphId, error: reasonOf(error) });
-          throw new LiveStoreRebuildPendingError(graphId);
-        }
-      );
-      this.retrying.set(graphId, retry);
-      void retry.then(
-        () => this.retrying.delete(graphId),
-        () => this.retrying.delete(graphId)
-      );
-    }
-    await retry;
+    this.retryInBackground(graphId, reason);
+    throw new LiveStoreRebuildPendingError(graphId);
+  }
+
+  /** The background rebuild of a graph under way, if any (settles, never rejects); for tests and shutdown. */
+  retryOf(graphId: string): Promise<void> | undefined {
+    return this.retrying.get(graphId);
+  }
+
+  private retryInBackground(graphId: string, reason: ReplacedReason): void {
+    if (this.retrying.has(graphId)) return;
+    const failedAt = this.lastFailure.get(graphId);
+    if (failedAt !== undefined && Date.now() - failedAt < RETRY_INTERVAL_MS) return;
+    this.logger.warn('Rebuilding a live store whose last rebuild failed; the graph is refused until it is back', { graphId, reason });
+    const retry = detachedFromRequest(() => this.materialize(graphId, reason)).then(
+      () => {
+        this.logger.info('Rebuilt a live store whose last rebuild had failed; the graph is served again', { graphId });
+      },
+      (error: unknown) => {
+        this.lastFailure.set(graphId, Date.now());
+        this.logger.error('A live-store rebuild failed again; it is tried again on a later request', { graphId, error: reasonOf(error) });
+      }
+    );
+    this.retrying.set(graphId, retry);
+    void retry.then(() => this.retrying.delete(graphId));
   }
 
   /**
@@ -292,6 +314,8 @@ export class LiveStoreSyncService {
       }
     }
     const spans = new Map<string, { name: string; start: Date; end: Date; parent: string | null }>();
+    /** The events written, which a link may join. */
+    const written = new Set<string>();
 
     for (const [id, data] of Object.entries(tree.arcs)) {
       const start = asDate(data.start_time);
@@ -314,7 +338,7 @@ export class LiveStoreSyncService {
         spans.set(id, { name, start, end, parent: asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null) });
         result.arcs += 1;
       } catch (error) {
-        result.skipped.push({ type: 'arc', id, reason: reasonOf(error) });
+        result.skipped.push({ type: 'arc', id, reason: skipOrThrow(error, 'arc', id) });
       }
     }
 
@@ -339,8 +363,9 @@ export class LiveStoreSyncService {
       try {
         await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) }, { fromHead: true });
         result.events += 1;
+        written.add(id);
       } catch (error) {
-        result.skipped.push({ type: 'event', id, reason: reasonOf(error) });
+        result.skipped.push({ type: 'event', id, reason: skipOrThrow(error, 'event', id) });
       }
     }
 
@@ -349,6 +374,13 @@ export class LiveStoreSyncService {
       const effect = asString(data.effect_event_id);
       if (!cause || !effect) {
         result.skipped.push({ type: 'relationship', id, reason: 'missing cause_event_id or effect_event_id' });
+        continue;
+      }
+      // A link to an event the head lacks, or one skipped above, is the data's
+      // fault, not the database's: reported, and not tried.
+      const absent = [cause, effect].find((eventId) => !written.has(eventId));
+      if (absent !== undefined) {
+        result.skipped.push({ type: 'relationship', id, reason: `its event ${absent} is not in the live store` });
         continue;
       }
       const relationship: StoredCausalRelationship = {
@@ -364,7 +396,7 @@ export class LiveStoreSyncService {
         await causalService.restoreCausalLink(relationship);
         result.relationships += 1;
       } catch (error) {
-        result.skipped.push({ type: 'relationship', id, reason: reasonOf(error) });
+        result.skipped.push({ type: 'relationship', id, reason: skipOrThrow(error, 'relationship', id) });
       }
     }
 

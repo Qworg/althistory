@@ -9,6 +9,7 @@ import { DatabaseManager, LocalDatabaseManager, LocalSession } from '../utils/da
 import { DuplicateNodeIdError } from '../utils/LocalGraphStore';
 import {
   graphPatternMap,
+  graphIndexSeek,
   graphPatternProperty,
   GraphScopedRepositoryOptions,
   idTakenBy,
@@ -310,7 +311,7 @@ export class ArcRepository {
     const graphMap = graphPatternMap(parameters, this.graphId);
 
     let query = `
-      MATCH (a:Arc${graphMap})
+      MATCH (a:Arc${graphMap})${graphIndexSeek('a', 'level', this.graphId)}
       RETURN a
       ORDER BY a.level ASC, a.start_time ASC
     `;
@@ -690,7 +691,7 @@ export class ArcRepository {
     const graphMap = graphPatternMap(parameters, this.graphId);
 
     const query = `
-      MATCH (a:Arc${graphMap})
+      MATCH (a:Arc${graphMap})${graphIndexSeek('a', 'id', this.graphId)}
       RETURN count(a) as total
     `;
 

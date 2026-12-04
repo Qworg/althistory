@@ -16,6 +16,7 @@ describe('commitsInBatches', () => {
     ['concurrent, with a number', `${CALL} IN 4 CONCURRENT TRANSACTIONS OF 100 ROWS`],
     ['concurrent, with no number', `${CALL} IN CONCURRENT TRANSACTIONS`],
     ['concurrent, with a parameter', `${CALL} IN $c CONCURRENT TRANSACTIONS OF 10 ROWS`],
+    ['concurrent, with a quoted parameter', `${CALL} IN $\`odd param\` CONCURRENT TRANSACTIONS`],
     ['lower case, over lines', `${CALL}\n  in\n  transactions`],
     ['a line comment between } and IN', `${CALL} // one batch at a time\n IN TRANSACTIONS`],
     ['a block comment between } and IN', `${CALL} /* batched */ IN TRANSACTIONS`],

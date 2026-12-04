@@ -9,7 +9,8 @@ export const isWriteQuery = (query: string): boolean => WRITES.test(query);
  * Neo4j runs it only outside an explicit transaction. The concurrency is a
  * number, a parameter, or left out.
  */
-const IN_TRANSACTIONS = /\}\s*IN\s+(?:(?:\d+|\$\w+)\s+)?(?:CONCURRENT\s+)?TRANSACTIONS\b/i;
+// A quoted parameter (`$`a b``) reaches it blanked, as `$ `.
+const IN_TRANSACTIONS = /\}\s*IN\s+(?:(?:\d+|\$\w*)\s+)?(?:CONCURRENT\s+)?TRANSACTIONS\b/i;
 
 /**
  * The statement with its string literals, quoted names and comments blanked

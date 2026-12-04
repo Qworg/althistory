@@ -538,8 +538,9 @@ export class GraphCopyService {
     const report: IntegrityReport = { isValid: true, missingNodes: [], missingRelationships: [], orphanedRelationships: [], violations: [] };
     try {
       const labels = GRAPH_SCOPED_LABELS;
-      const nodeQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId}) RETURN count(n) AS total`).join(' UNION ALL ');
-      const relationshipQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->() RETURN count(r) AS total`).join(' UNION ALL ');
+      // `n.id IS NOT NULL` (every entity has one) seeks each label's `(graphId, id)` index; without it, a label scan of every graph.
+      const nodeQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId}) WHERE n.id IS NOT NULL RETURN count(n) AS total`).join(' UNION ALL ');
+      const relationshipQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->() WHERE n.id IS NOT NULL RETURN count(r) AS total`).join(' UNION ALL ');
       const sum = async (query: string): Promise<number> => {
         const answer = await this.session.run(query, { graphId: copyResult.targetGraphId });
         return answer.records.reduce((total, record) => total + toNumericCount(record.get('total')), 0);
@@ -716,7 +717,7 @@ export class GraphCopyService {
         WITH ${variable}
         WITH ${variable} WHERE '${label}' IN labels(${variable})
         MATCH (n:${label} {graphId: $targetGraphId})
-        WHERE n._sourceNodeId = id(${variable})
+        WHERE n._sourceNodeId = id(${variable}) AND n.id IS NOT NULL
         RETURN n`;
     const branches = preserveIds
       ? [byId('Event'), byId('Arc'), byMarker('InferredPressure')]

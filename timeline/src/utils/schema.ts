@@ -13,7 +13,10 @@ import { scopeGraphIdConstraints } from './GraphScopedIdConstraintMigration';
  * `graphId`: one range seek instead of every graph's rows and a discard. The
  * unscoped ones serve the process-wide repositories (export, import and the
  * CLI) that read the whole database. Event and Arc ids are indexed by their
- * `(graphId, id)` uniqueness constraints.
+ * `(graphId, id)` uniqueness constraints. A composite index is used only with
+ * a predicate on each of its properties: a scoped query with nothing else to
+ * seek on adds an `IS NOT NULL` one every entity meets (`graphIndexSeek`), or
+ * it scans every graph's rows of its label.
  */
 export const SCHEMA_INDEXES: readonly string[] = [
   // Events: `findAll`/`findByTimeRange` filter a time range and sort by time;
@@ -40,8 +43,8 @@ export const SCHEMA_INDEXES: readonly string[] = [
   // A link's own id (#30): delete and undo find it by this.
   'CREATE INDEX causal_id IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.id)',
 
-  // A graph's pressures, found when the graph is cleared or copied: the
-  // `(graphId, id)` seek the Event and Arc constraints give theirs.
+  // A graph's pressures, found when the graph is cleared, copied or its copy
+  // counted: the `(graphId, id)` seek the Event and Arc constraints give theirs.
   'CREATE INDEX pressure_graph_id IF NOT EXISTS FOR (p:InferredPressure) ON (p.graphId, p.id)',
 ];
 

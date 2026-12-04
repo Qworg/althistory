@@ -208,10 +208,14 @@ nodes (so a large graph stays inside Neo4j's transaction memory), and the head
 is written back. A marker in `/data/live-rebuilds/` is written before the head
 is read and removed once it is back, so a rebuild that a crash or a refused
 transaction cut short is finished when the server next starts, before it takes
-requests. One that fails while the server runs, or fails again at startup, is
-retried before the graph's next request; while it still fails, that graph's
-requests get a 503 (`LIVE_STORE_REBUILD_PENDING`) rather than its half-cleared
-data, with at most one attempt every 10 seconds. The one moment no marker
+requests. A rebuild fails if the database refuses any of its writes (an
+entity the head holds that breaks a rule is skipped and reported instead). One
+that fails while the server runs, or fails again at startup, leaves its graph
+refused: its requests get a 503 (`LIVE_STORE_REBUILD_PENDING`) at once rather
+than its half-cleared data, and a request starts the rebuild again in the
+background -- one at a time, at most once every 10 seconds, on no request's
+time budget -- until one succeeds. A key that may not use the graph gets its
+403 and starts nothing. The one moment no marker
 covers is between the version commit and the start of the rebuild, in the same
 process: a crash exactly there leaves the graph as it was before the operation,
 behind its head, until it is next rebuilt.
@@ -229,6 +233,12 @@ it:
 | `event_timestamp`, `event_actor`, `event_target`, `arc_timerange`, `arc_level`, `arc_start_time`, `arc_end_time` | The same filters in the whole-database reads (export, import and the CLI's unscoped repositories). |
 
 Event and arc ids are indexed by their `(graphId, id)` uniqueness constraints.
+Neo4j uses a composite index only with a predicate on each of its properties,
+so a graph-scoped query with nothing else to seek on adds one that every
+stored entity meets -- a graph's events in order (`e.timestamp IS NOT NULL`),
+its arcs (`a.level IS NOT NULL`), the counts, the clear and a copy's checks
+(`n.id IS NOT NULL`) -- and seeks its graph's rows instead of scanning every
+graph's. The cloud suite checks those plans.
 Indexes an older release made that no query uses -- the three fulltext indexes
 (description search is `CONTAINS`), the composite event and arc indexes that
 repeated a kept one or each other, and the link-weight and pressure-field ones
