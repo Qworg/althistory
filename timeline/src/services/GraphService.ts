@@ -23,6 +23,7 @@ import {
   GraphListOptions,
   GraphListResult,
 } from '../repositories/GraphRepository';
+import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
 import { ValidationError, NotFoundError, GraphBeingCopiedError } from '../utils/errors';
 import {
@@ -144,6 +145,7 @@ class OperationRateLimiter {
  */
 export class GraphService {
   private readonly graphRepository: GraphRepository;
+  private readonly dataDir: string;
   private readonly onHeadReplaced?: HeadReplacedHook;
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly rateLimiter: OperationRateLimiter;
@@ -151,6 +153,7 @@ export class GraphService {
 
   constructor(config: GraphServiceConfig) {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
+    this.dataDir = config.dataDir;
     this.onHeadReplaced = config.onHeadReplaced;
     this.onGraphChanged = config.onGraphChanged;
     // Allow 10 expensive operations per minute
@@ -435,6 +438,18 @@ export class GraphService {
       request.name.trim(),
       request.description?.trim()
     );
+    // The events keep their ids, so the suggestions rejected in the source
+    // stay rejected in the branch. Best effort: the branch is made, and losing
+    // its feedback is not a reason to say it was not.
+    try {
+      await copySuggestionFeedback(this.dataDir, sourceGraphId, branchGraph.id);
+    } catch (error) {
+      this.logger.warn('The branch was made without its source\'s suggestion feedback', {
+        sourceGraphId,
+        branchGraphId: branchGraph.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     this.announce(branchGraph.id, {
       kind: 'graph',
       operation: 'create',

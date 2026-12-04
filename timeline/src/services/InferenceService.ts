@@ -44,15 +44,126 @@ export interface RelationshipSuggestionOptions {
   /** Suggestions below this confidence are dropped. Defaults to 0.3. */
   minConfidence?: number;
   /**
-   * How many suggestions to return at most. Defaults to 10.
-   *
-   * The effective ceiling is 10 whatever this is set to: the candidate links
-   * are cut to the ten most confident before this filter runs, so a larger
-   * number cannot bring back suggestions that were already dropped.
+   * How many suggestions to return at most. Defaults to 10, at most 50. The
+   * cut is made after the other filters, the most confident first.
    */
   maxSuggestions?: number;
   /** Whether indirect relationships are included. Defaults to true. */
   includeIndirect?: boolean;
+  /** The most pairs to evaluate. Defaults to {@link SUGGESTION_PAIR_BUDGET}. */
+  maxPairs?: number;
+}
+
+/** What {@link InferenceService.suggestCausalLinks} considers and keeps. */
+export interface CausalLinkSuggestionOptions {
+  /**
+   * Only the pairs this event is in, as the cause or as the effect. The scan
+   * then looks at this event's neighbours in time and no others.
+   */
+  focusEventId?: string;
+  /** Suggestions below this confidence are dropped. */
+  minConfidence?: number;
+  /**
+   * A pair to leave out: one the graph already links, or one a person has
+   * rejected. Called with the cause's id, then the effect's.
+   */
+  exclude?: (causeEventId: string, effectEventId: string) => boolean;
+  /** Keep only the suggestions this accepts (applied before the cut, like the others). */
+  include?: (suggestion: CausalSuggestion) => boolean;
+  /**
+   * How many to return at most, the most confident first. The cut is made
+   * after every filter above, and only that many are held while scanning.
+   * Left out, all of them.
+   */
+  limit?: number;
+  /**
+   * The most pairs to evaluate (an excluded pair is not counted). Left out,
+   * no bound; the routes pass {@link SUGGESTION_PAIR_BUDGET}.
+   */
+  maxPairs?: number;
+}
+
+/**
+ * The most pairs one suggestion scan evaluates. A dense graph (thousands of
+ * events within a month of one another) has tens of millions of pairs inside
+ * the window; past this the scan stops and says it stopped (`truncated`).
+ * About a third of a second on a developer machine (10,000 events in 30
+ * days: 20 million pairs in the window, which ran the heap out before).
+ */
+export const SUGGESTION_PAIR_BUDGET = 500_000;
+
+/** What {@link InferenceService.rankCausalLinks} found. */
+export interface CausalLinkRanking {
+  /** The best of them, the most confident first (all, without a `limit`). */
+  suggestions: CausalSuggestion[];
+  /** How many passed every filter, kept or not (of the pairs evaluated). */
+  total: number;
+  /** The pair budget ran out: pairs inside the window were not evaluated. */
+  truncated: boolean;
+  /** How many pairs were evaluated. */
+  pairsEvaluated: number;
+}
+
+/**
+ * The best `capacity` suggestions seen so far, in a min-heap on (confidence,
+ * then the later scan position as the worse): the order a stable sort of all
+ * of them would give, without holding all of them.
+ */
+class BestSuggestions {
+  private readonly heap: Array<{ suggestion: CausalSuggestion; seq: number }> = [];
+  private seq = 0;
+
+  constructor(private readonly capacity: number) {}
+
+  offer(suggestion: CausalSuggestion): void {
+    if (this.capacity <= 0) return;
+    const entry = { suggestion, seq: this.seq++ };
+    if (this.heap.length < this.capacity) {
+      this.heap.push(entry);
+      this.up(this.heap.length - 1);
+    } else if (BestSuggestions.worse(this.heap[0], entry)) {
+      this.heap[0] = entry;
+      this.down(0);
+    }
+  }
+
+  ranked(): CausalSuggestion[] {
+    return [...this.heap]
+      .sort((a, b) => (BestSuggestions.worse(a, b) ? 1 : BestSuggestions.worse(b, a) ? -1 : 0))
+      .map((entry) => entry.suggestion);
+  }
+
+  /** Whether `a` ranks below `b`. */
+  private static worse(
+    a: { suggestion: CausalSuggestion; seq: number },
+    b: { suggestion: CausalSuggestion; seq: number }
+  ): boolean {
+    const ca = a.suggestion.suggested_relationship.confidence;
+    const cb = b.suggestion.suggested_relationship.confidence;
+    return ca < cb || (ca === cb && a.seq > b.seq);
+  }
+
+  private up(index: number): void {
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      if (!BestSuggestions.worse(this.heap[index], this.heap[parent])) return;
+      [this.heap[index], this.heap[parent]] = [this.heap[parent], this.heap[index]];
+      index = parent;
+    }
+  }
+
+  private down(index: number): void {
+    for (;;) {
+      const left = 2 * index + 1;
+      const right = left + 1;
+      let worst = index;
+      if (left < this.heap.length && BestSuggestions.worse(this.heap[left], this.heap[worst])) worst = left;
+      if (right < this.heap.length && BestSuggestions.worse(this.heap[right], this.heap[worst])) worst = right;
+      if (worst === index) return;
+      [this.heap[index], this.heap[worst]] = [this.heap[worst], this.heap[index]];
+      index = worst;
+    }
+  }
 }
 
 export interface ArcClusterEvent {
@@ -226,66 +337,193 @@ export class InferenceService {
     options: RelationshipSuggestionOptions = {},
     calendar?: WorldCalendarSet
   ): RelationshipSuggestion[] {
+    return this.rankRelationships(events, options, calendar).suggestions;
+  }
+
+  /**
+   * {@link suggestRelationships}, saying as well whether the scan stopped at
+   * its pair budget (`truncated`), in which case there may be better
+   * suggestions among the pairs it did not reach.
+   */
+  rankRelationships(
+    events: Event[],
+    options: RelationshipSuggestionOptions = {},
+    calendar?: WorldCalendarSet
+  ): { suggestions: RelationshipSuggestion[]; truncated: boolean } {
     const minConfidence = options.minConfidence ?? 0.3;
     const maxSuggestions = Math.min(options.maxSuggestions ?? 10, 50);
     const includeIndirect = options.includeIndirect !== false;
 
     if (events.length < 2) {
-      return [];
+      return { suggestions: [], truncated: false };
     }
 
-    return this.suggestCausalLinks(events, calendar)
-      .filter((suggestion) => {
-        if (suggestion.suggested_relationship.confidence < minConfidence) return false;
-        if (
-          !includeIndirect &&
-          suggestion.suggested_relationship.relationship_type === 'indirect'
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .slice(0, maxSuggestions)
-      .map((suggestion) => ({
-        cause_event_id: suggestion.cause_event_id,
-        effect_event_id: suggestion.effect_event_id,
-        confidence: suggestion.suggested_relationship.confidence,
-        reason: suggestion.reasoning,
-        relationship_type: suggestion.suggested_relationship.relationship_type,
-      }));
+    const keep = (suggestion: CausalSuggestion): boolean =>
+      suggestion.suggested_relationship.confidence >= minConfidence &&
+      (includeIndirect || suggestion.suggested_relationship.relationship_type !== 'indirect');
+
+    // The cut is made last: cutting first (as this once did, to ten) left a
+    // larger `maxSuggestions` nothing to return and `includeIndirect: false`
+    // fewer suggestions than there were. The filter is applied again on the
+    // ranking's answer, which costs nothing and holds whatever ranks them.
+    const ranking = this.rankCausalLinks(events, calendar, {
+      minConfidence,
+      include: keep,
+      limit: maxSuggestions,
+      maxPairs: options.maxPairs ?? SUGGESTION_PAIR_BUDGET,
+    });
+    return {
+      suggestions: ranking.suggestions
+        .filter(keep)
+        .slice(0, maxSuggestions)
+        .map((suggestion) => ({
+          cause_event_id: suggestion.cause_event_id,
+          effect_event_id: suggestion.effect_event_id,
+          confidence: suggestion.suggested_relationship.confidence,
+          reason: suggestion.reasoning,
+          relationship_type: suggestion.suggested_relationship.relationship_type,
+        })),
+      truncated: ranking.truncated,
+    };
   }
 
   /**
-   * Suggest potential causal links based on temporal and actor patterns
+   * Suggest potential causal links based on temporal and actor patterns: the
+   * suggestions of {@link rankCausalLinks}.
    */
-  suggestCausalLinks(events: Event[], calendar?: WorldCalendarSet): CausalSuggestion[] {
-    return this.inDay(calendar, () => this.suggestLinks(events));
+  suggestCausalLinks(
+    events: Event[],
+    calendar?: WorldCalendarSet,
+    options: CausalLinkSuggestionOptions = {}
+  ): CausalSuggestion[] {
+    return this.rankCausalLinks(events, calendar, options).suggestions;
   }
 
-  private suggestLinks(events: Event[]): CausalSuggestion[] {
+  /**
+   * Rank the causal links the events suggest.
+   *
+   * A pair is considered only when the effect is at most the temporal window
+   * (30 of the analysis's days: a world's own day length) after the cause.
+   * The events are sorted by time, then id, so the scan from each cause stops
+   * at the first event past the window: the work is the number of pairs inside
+   * it, not every pair of the graph. With `focusEventId` only that event's own
+   * pairs are considered, the nearest in time first.
+   *
+   * With `limit`, only the best `limit` are kept while scanning (a bounded
+   * heap), and the rest are counted in `total` without being stored.
+   *
+   * With `maxPairs`, at most that many pairs are evaluated. When the window
+   * holds more, the whole graph is not scanned from its start until the budget
+   * runs out: every k-th pair of the window is taken, k chosen so they fit
+   * the budget, so the pairs evaluated are spread evenly over the timeline
+   * (densest where the history is). `truncated` says so, and `total` counts
+   * the pairs evaluated.
+   *
+   * The result is the most confident first; ties keep the scan's order, which
+   * depends only on the events (their times and ids), not on the order given.
+   */
+  rankCausalLinks(
+    events: Event[],
+    calendar?: WorldCalendarSet,
+    options: CausalLinkSuggestionOptions = {}
+  ): CausalLinkRanking {
+    return this.inDay(calendar, () => this.rankLinks(events, options));
+  }
+
+  private rankLinks(events: Event[], options: CausalLinkSuggestionOptions): CausalLinkRanking {
+    const { focusEventId, minConfidence, exclude, include, limit, maxPairs } = options;
+    const ranking: CausalLinkRanking = { suggestions: [], total: 0, truncated: false, pairsEvaluated: 0 };
     if (events.length < 2) {
-      return [];
+      return ranking;
     }
 
-    const suggestions: CausalSuggestion[] = [];
-    const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
+    const best = new BestSuggestions(limit === undefined ? Infinity : Math.max(0, Math.floor(limit)));
+    // By time, then by id: events at the same moment are ordered (and so a
+    // pair between them taken the same way round) whatever order the store
+    // listed them in, and a page is the same page on every request.
+    const sortedEvents = [...events].sort(
+      (a, b) => compareInstants(a.timestamp, b.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    );
+    const budget = maxPairs === undefined ? Infinity : Math.max(0, Math.floor(maxPairs));
+    this.keywordCache = new Map();
 
-    for (let i = 0; i < sortedEvents.length - 1; i++) {
-      for (let j = i + 1; j < sortedEvents.length; j++) {
-        const causeEvent = sortedEvents[i];
-        const effectEvent = sortedEvents[j];
-        
-        const suggestion = this.evaluateCausalRelationship(causeEvent, effectEvent);
-        if (suggestion) {
-          suggestions.push(suggestion);
+    /** Consider a pair; false once the budget is spent. */
+    const consider = (causeEvent: Event, effectEvent: Event): boolean => {
+      if (exclude?.(causeEvent.id, effectEvent.id)) return true;
+      if (ranking.pairsEvaluated >= budget) {
+        ranking.truncated = true;
+        return false;
+      }
+      ranking.pairsEvaluated++;
+      const suggestion = this.evaluateCausalRelationship(causeEvent, effectEvent);
+      if (!suggestion) return true;
+      if (minConfidence !== undefined && suggestion.suggested_relationship.confidence < minConfidence) return true;
+      if (include && !include(suggestion)) return true;
+      ranking.total++;
+      best.offer(suggestion);
+      return true;
+    };
+    const apart = (earlier: Event, later: Event): number => msApart(earlier.timestamp, later.timestamp);
+    const withinWindow = (causeEvent: Event, effectEvent: Event): boolean =>
+      apart(causeEvent, effectEvent) <= this.temporalWindowMs;
+
+    try {
+      if (focusEventId !== undefined) {
+        const focus = sortedEvents.findIndex((event) => event.id === focusEventId);
+        if (focus < 0) return ranking;
+        const focusEvent = sortedEvents[focus];
+        // The nearest in time first, before or after (the cause first at a
+        // tie), so a budget that runs out leaves the closest pairs considered.
+        let before = focus - 1;
+        let after = focus + 1;
+        for (;;) {
+          const causeGap = before >= 0 ? apart(sortedEvents[before], focusEvent) : Infinity;
+          const effectGap = after < sortedEvents.length ? apart(focusEvent, sortedEvents[after]) : Infinity;
+          const causeOpen = causeGap <= this.temporalWindowMs;
+          const effectOpen = effectGap <= this.temporalWindowMs;
+          if (!causeOpen && !effectOpen) break;
+          const open = causeOpen && (!effectOpen || causeGap <= effectGap)
+            ? consider(sortedEvents[before--], focusEvent)
+            : consider(focusEvent, sortedEvents[after++]);
+          if (!open) break;
+        }
+      } else {
+        // Where each cause's window ends (two pointers, one pass), and so how
+        // many pairs the window holds. When they are more than the budget,
+        // every k-th pair of them is evaluated, k chosen so they fit: the
+        // budget is spread over the whole timeline rather than spent on its
+        // start. A skipped pair costs nothing; the scan jumps over it.
+        const ends = new Array<number>(sortedEvents.length);
+        let pairs = 0;
+        let end = 0;
+        for (let i = 0; i < sortedEvents.length; i++) {
+          if (end <= i) end = i + 1;
+          while (end < sortedEvents.length && withinWindow(sortedEvents[i], sortedEvents[end])) end++;
+          ends[i] = end;
+          pairs += end - i - 1;
+        }
+        let step = 1;
+        if (pairs > budget) {
+          step = budget > 0 ? Math.ceil(pairs / budget) : pairs + 1;
+          ranking.truncated = true;
+        }
+        // The index, among all the window's pairs, of the cause's first pair.
+        let first = 0;
+        scan: for (let i = 0; i < sortedEvents.length - 1; i++) {
+          const causeEvent = sortedEvents[i];
+          const skip = (step - (first % step)) % step;
+          for (let j = i + 1 + skip; j < ends[i]; j += step) {
+            if (!consider(causeEvent, sortedEvents[j])) break scan;
+          }
+          first += ends[i] - i - 1;
         }
       }
+    } finally {
+      this.keywordCache = null;
     }
 
-    // Sort by confidence and return top suggestions
-    return suggestions
-      .sort((a, b) => b.suggested_relationship.confidence - a.suggested_relationship.confidence)
-      .slice(0, 10); // Limit to top 10 suggestions
+    ranking.suggestions = best.ranked();
+    return ranking;
   }
 
   /**
@@ -869,8 +1107,8 @@ export class InferenceService {
    * Calculate contextual similarity based on description keywords
    */
   private calculateContextualSimilarity(event1: Event, event2: Event): number {
-    const words1 = this.extractKeywords(event1.description);
-    const words2 = this.extractKeywords(event2.description);
+    const words1 = this.keywordsOf(event1);
+    const words2 = this.keywordsOf(event2);
     
     if (words1.length === 0 || words2.length === 0) return 0;
     
@@ -878,6 +1116,17 @@ export class InferenceService {
     const union = [...new Set([...words1, ...words2])];
     
     return intersection.length / union.length;
+  }
+
+  /** An event's keywords, read once per scan (a scan compares each event with many). */
+  private keywordCache: Map<Event, string[]> | null = null;
+
+  private keywordsOf(event: Event): string[] {
+    const cached = this.keywordCache?.get(event);
+    if (cached) return cached;
+    const words = this.extractKeywords(event.description);
+    this.keywordCache?.set(event, words);
+    return words;
   }
 
   /**

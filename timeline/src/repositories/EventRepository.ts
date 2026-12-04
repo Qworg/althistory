@@ -288,7 +288,7 @@ export class EventRepository {
     let query = `
       MATCH (e:Event${graphMap})
       RETURN e
-      ORDER BY e.timestamp ASC
+      ORDER BY e.timestamp ASC, e.id ASC
     `;
 
     if (limit !== undefined) {
