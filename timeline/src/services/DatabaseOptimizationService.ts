@@ -33,6 +33,21 @@ export class DatabaseOptimizationService {
   private performanceMetrics: QueryPerformanceMetrics[] = [];
 
   /**
+   * Create the indexes below at startup, in cloud mode (#87).
+   *
+   * The container has always called an `initialize()` here if there was one,
+   * and there was none, so these indexes were never created. Local mode has
+   * no Neo4j schema to index (the file-backed store reads its own maps).
+   * Each statement is `IF NOT EXISTS` and a failure is a warning, so a
+   * restart costs one round trip per index and an index the schema manager
+   * already made under the same name is left alone.
+   */
+  async initialize(): Promise<void> {
+    if (this.config.localExecution.enabled) return;
+    await this.createOptimizedIndexes();
+  }
+
+  /**
    * Create optimized compound indexes for temporal and causal queries
    */
   async createOptimizedIndexes(): Promise<void> {

@@ -39,15 +39,13 @@ import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
 import { acquireRepairLock, repairLiveStores, type LiveOnlyPlan } from '@/services/liveStoreRepair';
+import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
 
-/**
- * Minimal shape for a component that may expose an async `initialize()`.
- *
- * `DatabaseOptimizationService` does not declare such a method today, but the
- * container keeps working when one is added, so the check below is a real
- * runtime type guard rather than a cast.
- */
-type Initializable = { initialize(): Promise<void> };
+/** The labels of a graph's live entities in cloud mode: the nodes that carry its `graphId`. */
+const LIVE_ENTITY_LABELS = ['Event', 'Arc'] as const;
+
+/** Nodes deleted per transaction when a graph's cloud live data is cleared. */
+const LIVE_CLEAR_BATCH_SIZE = 1000;
 
 /**
  * Repositories and services bound to exactly one graph.
@@ -90,10 +88,6 @@ interface GraphScopedRepositoryEntry {
   store?: LocalGraphStore;
   repositories: GraphScopedRepositories;
   release: () => Promise<void>;
-}
-
-function hasInitialize<T extends object>(value: T): value is T & Initializable {
-  return 'initialize' in value;
 }
 
 /**
@@ -577,6 +571,14 @@ export class Container implements ServiceContainer {
           await this.cacheInvalidationService.invalidateCausalCache();
           await this.cacheInvalidationService.invalidateTemporalCache();
         },
+        // Cloud mode: a rebuild cut short is recorded and finished at the next
+        // start (#87). Local mode's startup repair already does that.
+        ...(this.databaseManager instanceof LocalDatabaseManager
+          ? {}
+          : {
+              markers: new FileLiveRebuildMarkers(path.join(this.config.localExecution.dataDirectory, 'live-rebuilds')),
+              graphExists: async (graphId: string) => (await this.graphRepository.findById(graphId)) !== null,
+            }),
         // The live store holds the new head: tell whoever is watching the graph.
         onReplaced: (graphId, result, reason) => {
           this.changeFeedService.publish(graphId, {
@@ -607,10 +609,21 @@ export class Container implements ServiceContainer {
       }
       return;
     }
-    // Cloud mode: one database, with the graph stamped on every row.
+    // Cloud mode: one database, with the graph stamped on every row. One
+    // label at a time, so the match reads that label's graph index instead of
+    // every node in the database, and in batches of their own transactions, so
+    // a graph of any size stays inside Neo4j's transaction memory (#87). A
+    // batch that fails leaves the rest for the rebuild's next attempt, which
+    // its marker guarantees.
     const session = this.databaseManager.getNeo4jSession();
     try {
-      await session.run('MATCH (n) WHERE n.graphId = $graphId DETACH DELETE n', { graphId });
+      for (const label of LIVE_ENTITY_LABELS) {
+        await session.run(
+          `MATCH (n:${label}) WHERE n.graphId = $graphId
+           CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF ${LIVE_CLEAR_BATCH_SIZE} ROWS`,
+          { graphId }
+        );
+      }
     } finally {
       await session.close();
     }
@@ -766,11 +779,9 @@ export class Container implements ServiceContainer {
         throw new Error(`Database health check failed: Neo4j=${health.neo4j}, Redis=${health.redis}`);
       }
 
-      // Initialize services that need setup
-      // Note: DatabaseOptimizationService might not be available for LocalDatabaseManager
-      if (hasInitialize(this.databaseOptimizationService)) {
-        await this.databaseOptimizationService.initialize();
-      }
+      // The optimisation indexes (cloud mode only; #87: there was no
+      // `initialize()` to call before, so they were never created).
+      await this.databaseOptimizationService.initialize();
 
       // Initialize Phase 1 I/O services in every mode.
       //

@@ -28,6 +28,25 @@ describe('DatabaseOptimizationService', () => {
     });
   });
 
+  describe('initialize (#87)', () => {
+    it('creates the indexes at startup in cloud mode, and nothing in local mode', async () => {
+      const previous = process.env.LOCAL_EXECUTION_ENABLED;
+      try {
+        mockSession.run.mockResolvedValue({ records: [] });
+        process.env.LOCAL_EXECUTION_ENABLED = 'true';
+        await new DatabaseOptimizationService().initialize();
+        expect(mockSession.run).not.toHaveBeenCalled();
+
+        process.env.LOCAL_EXECUTION_ENABLED = 'false';
+        await new DatabaseOptimizationService().initialize();
+        expect(mockSession.run).toHaveBeenCalledTimes(19);
+        expect(mockSession.run.mock.calls.every(([query]: [string]) => /^CREATE (FULLTEXT )?INDEX \w+ IF NOT EXISTS/.test(query))).toBe(true);
+      } finally {
+        process.env.LOCAL_EXECUTION_ENABLED = previous;
+      }
+    });
+  });
+
   describe('createOptimizedIndexes', () => {
     it('should create all required indexes', async () => {
       mockSession.run.mockResolvedValue({ records: [] });

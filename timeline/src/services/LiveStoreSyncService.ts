@@ -30,6 +30,7 @@ import type { StoredCausalRelationship } from './CausalService';
 import type { ReplacedReason } from './ChangeFeedService';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
+import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
@@ -55,6 +56,15 @@ export interface LiveStoreSyncConfig {
    * failure here is logged and does not fail the operation that replaced the head.
    */
   onReplaced?(graphId: string, result: MaterializeResult, reason: ReplacedReason): void;
+  /**
+   * Where a rebuild that has begun and not finished is recorded (#87): before
+   * the live data is cleared, and removed once the head is back in it, so
+   * `resumeInterrupted` can finish one a crash or a refused transaction cut
+   * short. Cloud mode only; local mode's startup repair does this for it.
+   */
+  markers?: LiveRebuildMarkerStore;
+  /** Whether a graph still exists (a marker of a deleted graph is dropped, not rebuilt). */
+  graphExists?(graphId: string): Promise<boolean>;
   logger?: ILogger;
 }
 
@@ -170,10 +180,47 @@ export class LiveStoreSyncService {
     });
   }
 
+  /**
+   * Finish every rebuild a stopped process left unfinished (#87): its graph's
+   * live data may be half deleted or half written, and the head it was
+   * replacing is already committed. Run at startup, before requests. A graph
+   * that has since been deleted loses its marker; a rebuild that fails again
+   * keeps it, for the next start, and does not stop the others.
+   */
+  async resumeInterrupted(): Promise<{ resumed: string[]; failed: string[] }> {
+    const outcome = { resumed: [] as string[], failed: [] as string[] };
+    const markers = this.config.markers;
+    if (!markers) return outcome;
+    for (const marker of await markers.list()) {
+      try {
+        if (this.config.graphExists && !(await this.config.graphExists(marker.graphId))) {
+          await markers.end(marker.graphId);
+          continue;
+        }
+        this.logger.warn('Finishing a live-store rebuild a stopped process left unfinished', {
+          graphId: marker.graphId,
+          reason: marker.reason,
+          startedAt: marker.startedAt,
+        });
+        await this.materialize(marker.graphId, marker.reason);
+        outcome.resumed.push(marker.graphId);
+      } catch (error) {
+        this.logger.error('Could not finish an interrupted live-store rebuild; it is tried again at the next start', {
+          graphId: marker.graphId,
+          error: reasonOf(error),
+        });
+        outcome.failed.push(marker.graphId);
+      }
+    }
+    return outcome;
+  }
+
   private async rebuild(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
     const missing: Array<{ type: string; id: string }> = [];
     const tree = await this.config.checkout(graphId, { missing });
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
+    // Recorded before anything is deleted, so a rebuild cut short is found and finished (#87).
+    await this.config.markers?.begin(graphId, reason);
     await this.config.clearLiveStore(graphId);
 
     const result: MaterializeResult = { events: 0, arcs: 0, relationships: 0, skipped: [], warnings: [] };
@@ -261,6 +308,14 @@ export class LiveStoreSyncService {
     }
 
     await this.config.invalidateCaches?.();
+
+    // The head is back in the live store. A marker left behind only costs a
+    // second rebuild at the next start, so failing to remove it fails nothing.
+    try {
+      await this.config.markers?.end(graphId);
+    } catch (error) {
+      this.logger.warn('Could not remove a finished live-store rebuild marker', { graphId, error: reasonOf(error) });
+    }
 
     try {
       this.config.onReplaced?.(graphId, result, reason);

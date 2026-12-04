@@ -199,6 +199,17 @@ live stores are saved before each write is answered and are repaired from the
 version head at startup; see the durability notes in
 [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
 
+In cloud mode a rollback, merge, import or branch commits its version and then
+rebuilds the graph's Neo4j data from it: the graph's `Event` and `Arc` nodes
+are deleted a label at a time, in transactions of 1,000 nodes (so a large graph
+stays inside Neo4j's transaction memory), and the head is written back. A
+marker in `/data/live-rebuilds/` is written before the delete and removed once
+the head is back, so a rebuild that a crash or a refused transaction cut short
+is finished when the server next starts, before it takes requests; one that
+fails again is logged and tried at the following start. The optimisation
+indexes (`DatabaseOptimizationService`) are created at startup too, next to the
+schema's.
+
 ### Container hardening
 
 The `api` container runs as the unprivileged `node` user, with a read-only

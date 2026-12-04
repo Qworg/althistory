@@ -30,6 +30,7 @@ import { getDatabaseManager, initializeDatabaseManager } from '@/utils/database'
 import { initializeSchema } from '@/utils/schema';
 import { GraphScopedRepositories } from '@/container';
 import { CausalParadoxError } from '@/utils/errors';
+import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
 import {
   adoptUnattributedCloudData,
   attributeUnattributedData,
@@ -447,6 +448,124 @@ describe('graph-scoped cloud storage (#59)', () => {
       );
       expect((await scopedB.causalService.getAllRelationships()).length).toBe(1);
       expect((await scopedA.causalService.getAllRelationships()).length).toBe(0);
+    });
+
+    it('walks chains and lists each cycle once when built the way the routes build it (#79)', async () => {
+      // The routes hand the service the graph-context store, an empty
+      // placeholder in cloud mode; the chain and cycle queries used to run on
+      // it and find nothing.
+      const graphA = nextGraphId('causal-walk-a');
+      const routeStyle = new CausalService({ graphStore: await container.graphContextStore.getStore(graphA), graphId: graphA });
+      const scopedA = await scoped(graphA);
+      const w1 = await scopedA.eventRepository.create(eventData('w1', '2020-01-01T00:00:00.000Z'));
+      const w2 = await scopedA.eventRepository.create(eventData('w2', '2020-02-01T00:00:00.000Z'));
+      const w3 = await scopedA.eventRepository.create(eventData('w3', '2020-03-01T00:00:00.000Z'));
+      await routeStyle.createCausalLink(w1, w2, relationship);
+      await routeStyle.createCausalLink(w2, w3, { ...relationship, weight: 0.5 });
+
+      const paths = await routeStyle.findCausalChain(w1, 3);
+      expect(paths.map((p) => p.events)).toEqual([[w1.id, w2.id], [w1.id, w2.id, w3.id]]);
+      expect(paths[1]!.relationship_weights).toEqual([0.8, 0.5]);
+
+      // A link back, as a version rebuild restores it: the query matches the
+      // cycle once per event on it, and it is listed once.
+      await routeStyle.restoreCausalLink({ id: 'link_back', cause_event_id: w3.id, effect_event_id: w1.id, ...relationship });
+      const cycles = await routeStyle.detectCausalCycles();
+      const first = [w1.id, w2.id, w3.id].sort()[0]!;
+      expect(cycles).toHaveLength(1);
+      expect(cycles[0]!.events[0]).toBe(first);
+      expect(cycles[0]!.events).toHaveLength(4);
+      expect(cycles[0]!.paradox_severity).toBe(1);
+    });
+
+    it('does not serve a cached chain after an event on it is deleted (#85)', async () => {
+      const graphA = nextGraphId('causal-cache-a');
+      const scopedA = await scoped(graphA);
+      const c1 = await scopedA.eventRepository.create(eventData('c1', '2020-01-01T00:00:00.000Z'));
+      const c2 = await scopedA.eventRepository.create(eventData('c2', '2020-02-01T00:00:00.000Z'));
+      const c3 = await scopedA.eventRepository.create(eventData('c3', '2020-03-01T00:00:00.000Z'));
+      await scopedA.causalService.createCausalLink(c1, c2, relationship);
+      await scopedA.causalService.createCausalLink(c2, c3, relationship);
+      expect(await scopedA.causalService.findCausalChain(c1, 3)).toHaveLength(2);
+
+      await scopedA.eventRepository.delete(c2.id);
+
+      expect(await scopedA.causalService.findCausalChain(c1, 3)).toEqual([]);
+    });
+
+    it('refuses a new date that inverts a link, reading only its own graph (#59)', async () => {
+      const graphA = nextGraphId('causal-retime-a');
+      const graphB = nextGraphId('causal-retime-b');
+      const scopedA = await scoped(graphA);
+      const scopedB = await scoped(graphB);
+      const p1 = await scopedA.eventRepository.create(eventData('p1', '1600-01-01T00:00:00.000Z'));
+      const p2 = await scopedA.eventRepository.create(eventData('p2', '1601-01-01T00:00:00.000Z'));
+      await scopedA.causalService.createCausalLink(p1, p2, relationship);
+      // B holds an event with p1's id and an early effect of it: none of it is A's.
+      const q1 = await scopedB.eventRepository.create({ ...eventData('q1', '1600-01-01T00:00:00.000Z'), id: p1.id });
+      const q2 = await scopedB.eventRepository.create(eventData('q2', '1500-01-01T00:00:00.000Z'));
+      await scopedB.causalService.restoreCausalLink({ id: 'link_b', cause_event_id: q1.id, effect_event_id: q2.id, ...relationship });
+
+      await expect(
+        scopedA.causalService.assertRetimingKeepsCausalOrder(p1, new Date('1700-01-01T00:00:00.000Z'))
+      ).rejects.toBeInstanceOf(CausalParadoxError);
+      await expect(
+        scopedA.causalService.assertRetimingKeepsCausalOrder(p1, new Date('1550-01-01T00:00:00.000Z'))
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('rebuilding a graph’s live data (#87)', () => {
+    it('clears one graph label by label, in batches, and leaves the others', async () => {
+      const graphA = nextGraphId('clear-a');
+      const graphB = nextGraphId('clear-b');
+      const scopedA = await scoped(graphA);
+      const scopedB = await scoped(graphB);
+      // More than one batch of events, with links between them.
+      const created = [];
+      for (let i = 0; i < 1100; i++) {
+        created.push({ ...eventData(`a${i}`, new Date(Date.UTC(2000, 0, 1 + i)).toISOString()), id: `clear-a-${i}`, graphId: graphA });
+      }
+      await session.run(
+        `UNWIND $events AS event
+         CREATE (:Event {id: event.id, graphId: event.graphId, description: event.description, actor: 'actor', target: 'target', timestamp: datetime('2000-01-01T00:00:00Z')})`,
+        { events: created.map((event) => ({ id: event.id, graphId: event.graphId, description: event.description })) }
+      );
+      await session.run(
+        `MATCH (a:Event {graphId: $graphId}), (b:Event {graphId: $graphId})
+         WHERE a.id = 'clear-a-0' AND b.id STARTS WITH 'clear-a-1'
+         CREATE (a)-[:CAUSES {graphId: $graphId, id: 'l-' + b.id}]->(b)`,
+        { graphId: graphA }
+      );
+      await scopedA.arcRepository.create(arcData('arc-a', '2000-01-01T00:00:00.000Z', '2010-01-01T00:00:00.000Z', 0));
+      const keptEvent = await scopedB.eventRepository.create(eventData('b-kept'));
+      const keptArc = await scopedB.arcRepository.create(arcData('arc-b', '2000-01-01T00:00:00.000Z', '2010-01-01T00:00:00.000Z', 0));
+
+      await container.clearLiveStore(graphA);
+
+      expect(await scopedA.eventRepository.count()).toBe(0);
+      expect((await scopedA.arcRepository.findAll()).length).toBe(0);
+      const links = await session.run('MATCH ()-[r:CAUSES {graphId: $graphId}]->() RETURN count(r) AS n', { graphId: graphA });
+      expect(Number(links.records[0]!.get('n'))).toBe(0);
+      expect((await scopedB.eventRepository.findAll()).map((event) => event.id)).toEqual([keptEvent.id]);
+      expect((await scopedB.arcRepository.findAll()).map((arc) => arc.id)).toEqual([keptArc.id]);
+    });
+
+    it('records a rebuild while it runs, and finishes one a stopped process left half done', async () => {
+      const graph = await container.graphService.createGraph({ name: 'Rebuild resume' });
+      const scopedGraph = await scoped(graph.id);
+      const event = await scopedGraph.eventRepository.create(eventData('in the head', '2020-01-01T00:00:00.000Z'));
+      await container.graphWriteVersioningService.recordEvent(graph.id, event, 'create');
+
+      // A rebuild that died after clearing: the marker is there, the live data is not.
+      const markers = new FileLiveRebuildMarkers(path.join(testDataDir, 'live-rebuilds'));
+      await markers.begin(graph.id, 'rollback');
+      await container.clearLiveStore(graph.id);
+      expect(await scopedGraph.eventRepository.count()).toBe(0);
+
+      expect(await container.liveStoreSyncService.resumeInterrupted()).toEqual({ resumed: [graph.id], failed: [] });
+      expect((await scopedGraph.eventRepository.findAll()).map((e) => e.id)).toEqual([event.id]);
+      expect(await markers.list()).toEqual([]);
     });
   });
 
