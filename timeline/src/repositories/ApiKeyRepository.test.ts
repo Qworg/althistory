@@ -10,6 +10,7 @@ import * as bcrypt from 'bcrypt';
 import {
   ApiKeyRepository,
   ApiKeyRepositoryConfig,
+  LastAdminKeyError,
   LAST_USED_WRITE_INTERVAL_MS,
   VERIFIED_KEY_TTL_MS,
 } from './ApiKeyRepository';
@@ -257,7 +258,11 @@ describe('ApiKeyRepository', () => {
       process.env.TEST_ADMIN_API_KEY = envKey;
       await repository.initialize();
       const envId = (await repository.validateKey(envKey))!.id;
-      await repository.updateById(envId, { permissions: ['read:events'] });
+      // Narrowed in the file (as an earlier version allowed through the API:
+      // updateById now refuses to remove the last admin key's admin).
+      const envRecord = (await repository.findById(envId))!;
+      envRecord.permissions = ['read:events'];
+      await repository.update(envRecord);
 
       const next = new ApiKeyRepository(config);
       await next.initialize();
@@ -1120,6 +1125,82 @@ describe('ApiKeyRepository', () => {
     it('should return false for non-existent key', async () => {
       const success = await repository.delete('non-existent');
       expect(success).toBe(false);
+    });
+  });
+
+  // Editing your own admin key down to "Full Access" (no admin) used to be
+  // stored, and then no key could manage keys until a restart.
+  describe("the last working admin key", () => {
+    beforeEach(async () => {
+      await repository.initialize();
+    });
+
+    async function onlyAdmin() {
+      const admins = (
+        await repository.findAll({ hasPermission: "admin" })
+      ).filter((k) => k.isValid());
+      expect(admins).toHaveLength(1);
+      return admins[0]!;
+    }
+
+    it("cannot lose admin, or be deactivated, through an update", async () => {
+      const admin = await onlyAdmin();
+      await expect(
+        repository.updateById(admin.id, {
+          permissions: ["read:events", "write:events"],
+        }),
+      ).rejects.toBeInstanceOf(LastAdminKeyError);
+      await expect(
+        repository.updateById(admin.id, { isActive: false }),
+      ).rejects.toMatchObject({ code: "LAST_ADMIN_KEY", statusCode: 409 });
+      // Nothing was changed.
+      const after = await repository.findById(admin.id);
+      expect(after?.permissions).toContain("admin");
+      expect(after?.isActive).toBe(true);
+    });
+
+    it("can still be renamed, rescoped or rate-limited", async () => {
+      const admin = await onlyAdmin();
+      const updated = await repository.updateById(admin.id, {
+        name: "Ops",
+        allowedGraphs: ["g1"],
+        rateLimit: { requestsPerMinute: 5 },
+      });
+      expect(updated?.name).toBe("Ops");
+    });
+
+    it("cannot be revoked or deleted", async () => {
+      const admin = await onlyAdmin();
+      await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(
+        LastAdminKeyError,
+      );
+      await expect(repository.delete(admin.id)).rejects.toBeInstanceOf(
+        LastAdminKeyError,
+      );
+      expect((await repository.findById(admin.id))?.isActive).toBe(true);
+    });
+
+    it("can be changed once another key holds admin", async () => {
+      const admin = await onlyAdmin();
+      await repository.create({ name: "Second admin", permissions: ["admin"] });
+      const updated = await repository.updateById(admin.id, {
+        permissions: ["read:events"],
+      });
+      expect(updated?.permissions).toEqual(["read:events"]);
+      // And now the second is the last one.
+      const second = await onlyAdmin();
+      await expect(repository.revoke(second.id)).rejects.toBeInstanceOf(
+        LastAdminKeyError,
+      );
+    });
+
+    it("does not hold up a key that is not a working admin key", async () => {
+      const reader = await repository.create({
+        name: "Reader",
+        permissions: ["read:events"],
+      });
+      await expect(repository.revoke(reader.id)).resolves.toBe(true);
+      await expect(repository.delete(reader.id)).resolves.toBe(true);
     });
   });
 

@@ -19,6 +19,26 @@ import {
   PERMISSION_GROUPS,
 } from '../models/ApiKey';
 
+/**
+ * A change that would leave no working admin key: none active, unexpired and
+ * holding `admin`. Keys can then no longer be managed, and the server would
+ * stay so until a restart regenerates or re-enables one. Refused instead
+ * (409 `LAST_ADMIN_KEY`).
+ */
+export class LastAdminKeyError extends Error {
+  readonly code = 'LAST_ADMIN_KEY';
+  readonly statusCode = 409;
+
+  constructor(action: 'update' | 'revoke' | 'delete') {
+    super(
+      action === 'update'
+        ? 'This change would leave no active admin key, and no key could manage keys any more. Give another key admin first.'
+        : `This would ${action} the last active admin key, and no key could manage keys any more. Give another key admin first.`
+    );
+    this.name = 'LastAdminKeyError';
+  }
+}
+
 export interface ApiKeyRepositoryConfig {
   dataDir: string;
   bcryptRounds?: number;
@@ -404,6 +424,11 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = await this.findById(id);
     if (!apiKey) return null;
+    const permissionsAfter = updates.permissions ?? apiKey.permissions;
+    const activeAfter = updates.isActive ?? apiKey.isActive;
+    const adminAfter =
+      Boolean(activeAfter) && !apiKey.isExpired() && Array.isArray(permissionsAfter) && permissionsAfter.includes('admin');
+    this.refuseLosingLastAdmin(apiKey, adminAfter, 'update');
     this.forgetVerified(id);
 
     if (updates.name !== undefined) {
@@ -434,6 +459,7 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = await this.findById(id);
     if (!apiKey) return false;
+    this.refuseLosingLastAdmin(apiKey, false, 'revoke');
 
     apiKey.revoke();
     this.forgetVerified(id);
@@ -448,6 +474,7 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = this.keys.get(id);
     if (!apiKey) return this.deleteUnloadable(id);
+    this.refuseLosingLastAdmin(apiKey, false, 'delete');
 
     this.keys.delete(id);
     this.unindexPrefix(apiKey);
@@ -488,6 +515,20 @@ export class ApiKeyRepository {
     };
 
     return stats;
+  }
+
+  /**
+   * Throw {@link LastAdminKeyError} if `apiKey` is a working admin key, will
+   * not be one after the change, and no other key is. (A store with no working
+   * admin key to begin with is not made worse, so its other edits go through.)
+   */
+  private refuseLosingLastAdmin(apiKey: ApiKey, adminAfter: boolean, action: 'update' | 'revoke' | 'delete'): void {
+    const isWorkingAdmin = (key: ApiKey) => key.isValid() && key.hasPermission('admin');
+    if (adminAfter || !isWorkingAdmin(apiKey)) return;
+    for (const other of this.keys.values()) {
+      if (other.id !== apiKey.id && isWorkingAdmin(other)) return;
+    }
+    throw new LastAdminKeyError(action);
   }
 
   /**

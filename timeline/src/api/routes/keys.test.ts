@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import express, { Request } from 'express';
 import { keyRoutes } from './keys';
+import { LastAdminKeyError } from '@/repositories/ApiKeyRepository';
 import { errorHandler } from '@/api/middleware';
 import { Permission, PERMISSION_GROUPS } from '@/models/ApiKey';
 
@@ -490,6 +491,43 @@ describe('Keys Routes', () => {
         .expect(200);
 
       expect(mockAuthService.updateApiKey).toHaveBeenCalledWith('test-key-id', { name: 'Updated Name' });
+    });
+  });
+
+  describe("the last admin key", () => {
+    it("answers 409 LAST_ADMIN_KEY in the standard error shape when an update would leave none", async () => {
+      mockAuthService.updateApiKey.mockRejectedValueOnce(
+        new LastAdminKeyError("update"),
+      );
+      const response = await request(app)
+        .put("/api/keys/test-key-id")
+        .set("X-API-Key", "valid-admin-key")
+        .send({ permissions: ["read:events"] })
+        .expect(409);
+      expect(response.body.error).toMatchObject({
+        code: "LAST_ADMIN_KEY",
+        requestId: "test-request-id",
+      });
+      expect(response.body.error.message).toMatch(/no active admin key/);
+    });
+
+    it("answers 409 for a revoke or delete that would leave none", async () => {
+      mockAuthService.revokeApiKey.mockRejectedValueOnce(
+        new LastAdminKeyError("revoke"),
+      );
+      mockAuthService.deleteApiKey.mockRejectedValueOnce(
+        new LastAdminKeyError("delete"),
+      );
+      const revoked = await request(app)
+        .post("/api/keys/other-key-id/revoke")
+        .set("X-API-Key", "valid-admin-key")
+        .expect(409);
+      const deleted = await request(app)
+        .delete("/api/keys/other-key-id")
+        .set("X-API-Key", "valid-admin-key")
+        .expect(409);
+      expect(revoked.body.error.code).toBe("LAST_ADMIN_KEY");
+      expect(deleted.body.error.code).toBe("LAST_ADMIN_KEY");
     });
   });
 
