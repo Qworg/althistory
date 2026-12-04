@@ -438,6 +438,9 @@ class APIClient {
         this.client.interceptors.response.use(
             (response) => response,
             (error: AxiosError) => {
+                // A request the app called off itself (a timeline window
+                // superseded by the next): not a failure to log or report.
+                if (axios.isCancel(error as unknown)) return Promise.reject(error)
                 // Handle common errors
                 if (error.response?.status === 401) {
                     // Clear invalid credentials, but remember that a key was
@@ -535,15 +538,18 @@ class APIClient {
          * than a page this way (#106): the window's bounds are the route's
          * `startTime` and `endTime`, which it applies only together.
          */
-        getPage: async (query: EventPageQuery, options?: GraphScope): Promise<EventPage> => {
+        getPage: async (query: EventPageQuery, options?: GraphScope & { signal?: AbortSignal }): Promise<EventPage> => {
             try {
                 const response: AxiosResponse<{ success: boolean } & ListPage<Event>> = await this.client.get('/events', {
                     params: query,
                     ...scopedTo(options),
+                    signal: options?.signal,
                 })
                 const events = response.data.data
                 return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
             } catch (error) {
+                // Called off (the view moved on): React Query drops it.
+                if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }
         },

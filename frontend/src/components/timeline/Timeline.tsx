@@ -102,7 +102,11 @@ export interface TimelineProps {
   onArcSelect?: (arc: Arc) => void
   onPressureSelect?: (pressure: PressureWithContext) => void
   onPressureHover?: (pressure: PressureWithContext | null) => void
-  onTimeRangeChange?: (range: TimeRange) => void
+  /**
+   * The stretch of time in view, as zooming and panning change it (and when
+   * the extent does). `atMaxZoom`: the timeline cannot zoom in further.
+   */
+  onTimeRangeChange?: (range: TimeRange, view?: { atMaxZoom: boolean }) => void
   onEventCreate?: (timestamp: Date) => void
   onEventDrag?: (event: Event, newTimestamp: Date) => void
   onArcExpand?: (arc: Arc) => void
@@ -191,6 +195,47 @@ const TOUCH_SPACING_PX = 44
 
 /** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 3
+
+/** How far the timeline zooms out and in, from the whole extent (1). */
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 20
+
+/** Two ranges within a thousandth of the first's span of each other, at both ends. */
+function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
+  const slack = Math.abs(msApart(a.start, a.end)) / 1000
+  return Math.abs(msApart(a.start, b.start)) <= slack && Math.abs(msApart(a.end, b.end)) <= slack
+}
+
+/**
+ * The view to keep when the extent changes under a zoomed or panned
+ * timeline: the same stretch of time, now `k` times the new extent, at the
+ * transform (`k`, `x`) that shows it. Null when the view was the whole extent
+ * (it follows the new one) or the stretch no longer meets the extent.
+ */
+function keptView(
+  visible: TimeRange,
+  previous: TimeRange,
+  next: TimeRange,
+  innerWidth: number
+): { range: TimeRange; k: number; x: number } | null {
+  if (nearlySameRange(previous, visible)) return null
+  if (compareInstants(visible.end, next.start) <= 0 || compareInstants(next.end, visible.start) <= 0) return null
+  const nextSpan = msApart(next.start, next.end)
+  let span = msApart(visible.start, visible.end)
+  if (!(nextSpan > 0) || !(span > 0) || !(innerWidth > 0)) return null
+  let range = visible
+  let k = nextSpan / span
+  if (k > MAX_ZOOM || k < MIN_ZOOM) {
+    // Past what the zoom allows on the new extent: the nearest it allows, about the same centre.
+    k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k))
+    const centre = addInstantMs(visible.start, span / 2)
+    span = nextSpan / k
+    const start = addInstantMs(centre, -span / 2)
+    range = { start, end: addInstantMs(start, span) }
+  }
+  const x = -k * (msApart(next.start, range.start) / nextSpan) * innerWidth
+  return { range, k, x }
+}
 
 /**
  * A finger on a mark picks it up once it has been held this long
@@ -435,18 +480,44 @@ const Timeline = memo(function Timeline({
   // steps are divided by it, so they are the same distance on screen at any zoom.
   const zoomScaleRef = useRef(1)
 
-  // Reset visible range when original extent changes (it is keyed on the
-  // extent's values, so a refetch or an edit inside it does not). d3 keeps its
-  // own transform on the SVG; reset that too, silently (a fresh behaviour has
-  // no listeners; its fixed extent spares d3 measuring the SVG), or the next
-  // wheel tick would jump back to the old zoom.
+  // When the extent changes (it is keyed on the extent's values, so a refetch
+  // or an edit inside it does not change it): a view that showed the whole
+  // extent shows the new whole; a zoomed or panned view keeps the stretch of
+  // time it showed, so data arriving (a create, a page of a larger graph) never
+  // throws away the user's zoom. d3 keeps its own transform on the SVG; it is
+  // set to match, silently (a fresh behaviour has no listeners; its fixed
+  // extent spares d3 measuring the SVG), or the next wheel tick would jump.
+  const previousExtentRef = useRef<TimeRange | null>(null)
+  const visibleTimeRangeRef = useRef<TimeRange | null>(null)
+  visibleTimeRangeRef.current = visibleTimeRange
+  /** The view was kept across the latest extent change (the narrow-canvas zoom then stays out). */
+  const viewKeptRef = useRef(false)
+  /** The range shown once the extent changed, to report upwards. */
+  const shownRangeRef = useRef<TimeRange | null>(null)
   useEffect(() => {
+    const previous = previousExtentRef.current
+    previousExtentRef.current = originalExtent
+    const visible = visibleTimeRangeRef.current
+    const kept = previous && visible ? keptView(visible, previous, originalExtent, innerWidth) : null
+    viewKeptRef.current = kept !== null
+    const silent = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
+    if (kept) {
+      shownRangeRef.current = kept.range
+      setVisibleTimeRange(kept.range)
+      zoomScaleRef.current = kept.k
+      if (svgRef.current) {
+        d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity.translate(kept.x, 0).scale(kept.k))
+      }
+      return
+    }
+    shownRangeRef.current = originalExtent
     setVisibleTimeRange(originalExtent)
     zoomScaleRef.current = 1
     if (svgRef.current) {
-      const reset = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [1, 1]])
-      d3.select(svgRef.current).call(reset.transform, d3.zoomIdentity)
+      d3.select(svgRef.current).call(silent.transform, d3.zoomIdentity)
     }
+    // innerWidth is read, not watched: a resize keeps the transform as it was.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalExtent])
 
   // Respond to external fit-to-view trigger (from toolbar button)
@@ -519,9 +590,11 @@ const Timeline = memo(function Timeline({
   const startDomain = xDomain[0]
   const endDomain = xDomain[1]
 
-  // Expose time range upwards - callback NOT in dependencies to prevent infinite loops
+  // Expose time range upwards - callback NOT in dependencies to prevent infinite loops.
+  // When the extent changes this is the range shown (kept, or the new whole).
   useEffect(() => {
-    onTimeRangeChangeRef.current?.({ start: startDomain, end: endDomain })
+    const shown = shownRangeRef.current ?? { start: startDomain, end: endDomain }
+    onTimeRangeChangeRef.current?.(shown, { atMaxZoom: zoomScaleRef.current >= MAX_ZOOM * 0.999 })
   }, [startDomain, endDomain])
 
   // Refs keep pointer handlers stable across renders so the memoized mark
@@ -1412,7 +1485,7 @@ const Timeline = memo(function Timeline({
       .range([0, innerWidth])
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.5, 20])
+      .scaleExtent([MIN_ZOOM, MAX_ZOOM])
       .translateExtent([[0, 0], [width, svgHeight]])
       .extent([[0, 0], [width, svgHeight]])
       .on('zoom', (event) => {
@@ -1428,10 +1501,10 @@ const Timeline = memo(function Timeline({
           end: newDomain[1]
         })
 
-        onTimeRangeChangeRef.current?.({
-          start: newDomain[0],
-          end: newDomain[1]
-        })
+        onTimeRangeChangeRef.current?.(
+          { start: newDomain[0], end: newDomain[1] },
+          { atMaxZoom: transform.k >= MAX_ZOOM * 0.999 }
+        )
       })
 
     // Keep a mouse pan from starting on a timeline mark: otherwise d3 calls
@@ -1467,8 +1540,9 @@ const Timeline = memo(function Timeline({
     const extentKey = `${toAxisTime(originalExtent.start)}-${toAxisTime(originalExtent.end)}-${divergenceTime ?? ''}`
     if (innerWidth < NARROW_CANVAS_PX && narrowZoomAppliedRef.current !== extentKey) {
       narrowZoomAppliedRef.current = extentKey
-      const k = Math.min(20, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
-      if (k > 1.2) {
+      const k = Math.min(MAX_ZOOM, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
+      // Not over a view the user zoomed or panned to, which the extent change kept.
+      if (k > 1.2 && !viewKeptRef.current) {
         let tx = 0
         const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
         if (divergenceAt) {

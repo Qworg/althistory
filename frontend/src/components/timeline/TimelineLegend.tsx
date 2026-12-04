@@ -197,7 +197,11 @@ export const TimelineLegend = memo(function TimelineLegend({
       {coverage && (coverage.window || coverage.loaded < coverage.total) && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">
           {coverage.window
-            ? `This stretch holds ${coverage.window.total.toLocaleString()} events; ${coverage.window.loaded.toLocaleString()} of them are drawn, spread across it. Zoom in to see them all.`
+            ? `The stretch in view holds ${coverage.window.total.toLocaleString()} events; ${coverage.window.loaded.toLocaleString()} of them are drawn, spread evenly across it. ${
+                coverage.window.atMaxZoom
+                  ? 'The timeline zooms in no further; the CLI and export include every event.'
+                  : 'Zoom in to see more of them.'
+              }`
             : `${coverage.loaded.toLocaleString()} of the graph’s ${coverage.total.toLocaleString()} events are loaded, spread across its history. Zoom in or pan, and the events of the stretch in view load.`}
         </p>
       )}

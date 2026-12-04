@@ -30,8 +30,13 @@ describe('TimelineLegend', () => {
     rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2000, window: null }} />)
     expect(screen.getByRole('status')).toHaveTextContent(/2,000 of the graph’s 5,200 events are loaded.*Zoom in or pan/)
 
-    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2600, window: { total: 4001, loaded: 2000 } }} />)
-    expect(screen.getByRole('status')).toHaveTextContent(/This stretch holds 4,001 events; 2,000 of them are drawn.*Zoom in to see them all/)
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2600, window: { total: 4001, loaded: 1000, atMaxZoom: false } }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/The stretch in view holds 4,001 events; 1,000 of them are drawn, spread evenly across it\. Zoom in to see more of them/)
+
+    // At the zoom cap it does not promise what zooming cannot give.
+    rerender(<TimelineLegend {...base} coverage={{ total: 5200, loaded: 2600, window: { total: 4001, loaded: 1000, atMaxZoom: true } }} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/zooms in no further/)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/Zoom in/)
   })
 
   it('names the trace colours while a trace is on', () => {

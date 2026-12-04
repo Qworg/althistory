@@ -152,7 +152,7 @@ export function TimelineView() {
   }, [drawnSpan])
   const { onVisibleRangeChange } = timelineEvents
   const handleVisibleRangeChange = useCallback(
-    (range: TimeRange) => onVisibleRangeChange(range, drawnSpanRef.current),
+    (range: TimeRange, view?: { atMaxZoom: boolean }) => onVisibleRangeChange(range, drawnSpanRef.current, view),
     [onVisibleRangeChange]
   )
   // The selection is the app's, not this view's (the store's selectedEvents

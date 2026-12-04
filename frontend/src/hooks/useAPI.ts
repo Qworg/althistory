@@ -5,7 +5,11 @@ import {
   UseQueryOptions,
   UseMutationOptions
 } from '@tanstack/react-query'
+import type { Query, QueryClient } from '@tanstack/react-query'
+import { compareInstants, toInstant } from '@althistory/calendar'
 import { apiClient, APIError, type EventSpan } from '@/services/api'
+import { getTabGraphId } from '@/services/activeGraph'
+import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { useActiveGraphId, graphKeys } from './useGraphs'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -58,10 +62,9 @@ export const queryKeys = {
     detail: (graphId: GraphKey, id: string) => [...queryKeys.events.details(), graphPart(graphId), id] as const,
     span: (graphId: GraphKey) => [...queryKeys.events.all, 'span', graphPart(graphId)] as const,
     /** Pages spread across all of a graph's events past the first page (the timeline's overview, #106). */
-    sample: (graphId: GraphKey, total: number) => [...queryKeys.events.all, 'sample', graphPart(graphId), total] as const,
-    /** The events between two instants (the timeline's visible window, #106). */
-    window: (graphId: GraphKey, startTime: string | null, endTime: string | null) =>
-      [...queryKeys.events.all, 'window', graphPart(graphId), startTime, endTime] as const,
+    sample: (graphId: GraphKey) => [...queryKeys.events.all, 'sample', graphPart(graphId)] as const,
+    /** The events of a stretch of time (the timeline's window, #106), by the stretch read. */
+    window: (graphId: GraphKey, stretch: string | null) => [...queryKeys.events.all, 'window', graphPart(graphId), stretch] as const,
     searches: () => [...queryKeys.events.all, 'search'] as const,
     search: (graphId: GraphKey, query: string, filters?: EventFilters) => [...queryKeys.events.searches(), graphPart(graphId), query, filters] as const,
   },
@@ -137,6 +140,60 @@ export function useSearchEvents(query: string, filters?: EventFilters, options?:
   })
 }
 
+/** An event write the app made itself, as the timeline's pages take it. */
+export type TimelineEventChange =
+  | { kind: 'create' | 'update'; event: Event }
+  | { kind: 'delete'; id: string }
+
+const between = (event: Event, start: string, end: string) => {
+  const at = toInstant(event.timestamp)
+  return compareInstants(toInstant(start), at) <= 0 && compareInstants(at, toInstant(end)) <= 0
+}
+
+/**
+ * The timeline's pages past the first (its overview and windows, see
+ * useTimelineEvents) take the app's own event writes in place: refetching
+ * every one of them for one write cost a dozen requests (#106). A created
+ * event joins the windows whose stretch holds it; an edited one is replaced
+ * where it is held; a deleted one leaves. Only the open graph's pages.
+ */
+export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEventChange): void {
+  const graph = graphPart(getTabGraphId())
+  const id = change.kind === 'delete' ? change.id : change.event.id
+  const replaced = (events: Event[]) =>
+    change.kind === 'delete'
+      ? events.filter((e) => e.id !== id)
+      : events.map((e) => (e.id === id ? change.event : e))
+
+  for (const [key, sample] of queryClient.getQueriesData<TimelineSample>({ queryKey: [...queryKeys.events.all, 'sample', graph] })) {
+    if (!sample) continue
+    const total = sample.total + (change.kind === 'create' ? 1 : change.kind === 'delete' ? -1 : 0)
+    queryClient.setQueryData<TimelineSample>(key, { events: replaced(sample.events), total })
+  }
+
+  for (const [key, window] of queryClient.getQueriesData<TimelineWindow>({ queryKey: [...queryKeys.events.all, 'window', graph] })) {
+    if (!window) continue
+    // The key's last part is the stretch read: padded start/end, then the view's.
+    const [paddedStart, paddedEnd, viewStart, viewEnd] = String(key[3] ?? '').split('/')
+    if (change.kind === 'create') {
+      if (!paddedStart || !paddedEnd || !between(change.event, paddedStart, paddedEnd)) continue
+      const inView = window.inView && viewStart && viewEnd && between(change.event, viewStart, viewEnd)
+        ? { total: window.inView.total + 1, loaded: window.inView.loaded + 1 }
+        : window.inView
+      queryClient.setQueryData<TimelineWindow>(key, { events: [...window.events, change.event], inView })
+      continue
+    }
+    if (!window.events.some((e) => e.id === id)) continue
+    const inView = window.inView && change.kind === 'delete'
+      ? { total: window.inView.total - 1, loaded: window.inView.loaded - 1 }
+      : window.inView
+    queryClient.setQueryData<TimelineWindow>(key, { events: replaced(window.events), inView })
+  }
+}
+
+/** Every events query but the timeline's pages that patchTimelineEvents keeps. */
+const outsideTimelinePages = (query: Query) => query.queryKey[1] !== 'sample' && query.queryKey[1] !== 'window'
+
 export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, CreateEventRequest>) {
   const queryClient = useQueryClient()
   const addEvent = useGlobalStore(state => state.addEvent)
@@ -159,7 +216,8 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       addEvent(outcome.value)
       
       // Invalidate and refetch related queries
-      queryClient.invalidateQueries({ queryKey: queryKeys.events.all })
+      patchTimelineEvents(queryClient, { kind: 'create', event: outcome.value })
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
@@ -185,7 +243,8 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       updateEvent(id, outcome.value)
       
       // Invalidate and refetch related queries
-      queryClient.invalidateQueries({ queryKey: queryKeys.events.all })
+      patchTimelineEvents(queryClient, { kind: 'update', event: outcome.value })
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
 
       // Every write is a new version: refresh the graph's metadata and version head
@@ -213,7 +272,8 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       deleteEvent(id)
       
       // Invalidate and refetch related queries
-      queryClient.invalidateQueries({ queryKey: queryKeys.events.all })
+      patchTimelineEvents(queryClient, { kind: 'delete', id })
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
 
       // Every write is a new version: refresh the graph's metadata and version head
