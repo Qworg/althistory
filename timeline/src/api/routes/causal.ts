@@ -8,6 +8,12 @@ import { CausalService } from '@/services/CausalService';
 import { createLogger } from '@/utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
+import { requestCalendar } from '@/api/worldDates';
+import {
+  isSuggestionRating,
+  SUGGESTION_FEEDBACK_TEXT_LIMIT,
+  SUGGESTION_RATINGS,
+} from '@/repositories/SuggestionFeedbackRepository';
 
 const logger = createLogger('CausalRoutes');
 
@@ -275,20 +281,40 @@ causalRoutes.get('/cycles', ...entityPermission('read:relationships'), async (re
   }
 });
 
+/** The id of the event the suggestions are for, from `eventId` (or `event_id`, the client's older spelling). */
+function readSuggestionEventId(query: Request['query']): string | undefined {
+  const value = query.eventId ?? query.event_id;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ValidationError('eventId must be the id of an event, as a non-empty string', 'eventId', value);
+  }
+  return value;
+}
+
+/** The key of an ordered pair of events. */
+const pairOf = (causeEventId: string, effectEventId: string): string => `${causeEventId}\u0000${effectEventId}`;
+
 /**
- * GET /causal/suggestions - Get causal relationship suggestions
+ * GET /causal/suggestions - The causal links the graph suggests but does not have
+ *
+ * With `eventId`, only the links that event would be in (as cause or effect).
+ * Every event of the graph is a candidate, not a sample of it; a pair the graph
+ * already links (either way round) and a pair someone rejected through
+ * `POST /causal/suggestions/feedback` are left out. The filters run before the
+ * page is cut, so `total` is the number there are.
  */
 causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { 
+    const {
       minConfidence = '0.5',
       limit = '20',
       offset = '0'
     } = req.query;
-    
+
     const parsedMinConfidence = parseFloat(minConfidence as string);
     const parsedLimit = parseInt(limit as string, 10);
     const parsedOffset = parseInt(offset as string, 10);
+    const eventId = readSuggestionEventId(req.query);
 
     if (isNaN(parsedMinConfidence) || parsedMinConfidence < 0 || parsedMinConfidence > 1) {
       throw new ValidationError('Min confidence must be a number between 0 and 1', 'minConfidence', minConfidence);
@@ -297,19 +323,32 @@ causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), asyn
     if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
       throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
     }
-    
+
     if (isNaN(parsedOffset) || parsedOffset < 0) {
       throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
     }
 
-    const inferenceService = req.container.inferenceService;
-    // Get all events first, then use inference service to suggest causal links
+    const graphId = requireGraphId(req);
     const eventRepository = await graphScopedEventRepository(req);
-    const events = await eventRepository.findAll(100); // Get sample of this graph's events
-    // Confidence lives on the suggested relationship, not on the suggestion wrapper.
-    const suggestions = inferenceService.suggestCausalLinks(events).filter(
-      s => s.suggested_relationship.confidence >= parsedMinConfidence
-    );
+    if (eventId !== undefined && !(await eventRepository.findById(eventId))) {
+      throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+    }
+    const events = await eventRepository.findAll();
+
+    // The pairs to leave out: those the graph links already, and those rejected.
+    const causalService = await graphScopedCausalService(req);
+    const linked = new Set<string>();
+    for (const link of await causalService.getAllRelationships()) {
+      linked.add(pairOf(link.cause_event_id, link.effect_event_id));
+      linked.add(pairOf(link.effect_event_id, link.cause_event_id));
+    }
+    const rejected = await req.container.suggestionFeedbackRepository.rejectedPairs(graphId);
+
+    const suggestions = req.container.inferenceService.suggestCausalLinks(events, await requestCalendar(req), {
+      focusEventId: eventId,
+      minConfidence: parsedMinConfidence,
+      exclude: (cause, effect) => linked.has(pairOf(cause, effect)) || rejected(cause, effect),
+    });
 
     // Apply pagination
     const paginatedSuggestions = suggestions.slice(parsedOffset, parsedOffset + parsedLimit);
@@ -324,8 +363,85 @@ causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), asyn
         hasMore: parsedOffset + parsedLimit < suggestions.length
       },
       filters: {
-        minConfidence: parsedMinConfidence
+        minConfidence: parsedMinConfidence,
+        ...(eventId !== undefined ? { eventId } : {})
       },
+      requestId: req.requestId
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** An optional feedback text: a string of at most the kept length, or nothing. */
+function readFeedbackText(body: Record<string, unknown>, field: 'comment' | 'improvementSuggestion'): string | undefined {
+  const value = body[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a string`, field, value);
+  }
+  if (value.length > SUGGESTION_FEEDBACK_TEXT_LIMIT) {
+    throw new ValidationError(`${field} must be at most ${SUGGESTION_FEEDBACK_TEXT_LIMIT} characters`, field, value.length);
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** A required event id from the request body. */
+function readFeedbackEventId(body: Record<string, unknown>, field: 'causeEventId' | 'effectEventId'): string {
+  const value = body[field];
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ValidationError(`${field} must be the id of an event, as a non-empty string`, field, value);
+  }
+  return value;
+}
+
+/**
+ * POST /causal/suggestions/feedback - Say what you think of a suggested link
+ *
+ * `rejected: true` keeps the pair out of the graph's suggestions from then on;
+ * a `rating` and its notes are kept with the pair. Either is required. Both
+ * events must be in the request's graph.
+ */
+causalRoutes.post('/suggestions/feedback', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const body: Record<string, unknown> =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const causeEventId = readFeedbackEventId(body, 'causeEventId');
+    const effectEventId = readFeedbackEventId(body, 'effectEventId');
+    const { rejected, rating } = body;
+
+    if (rejected !== undefined && typeof rejected !== 'boolean') {
+      throw new ValidationError('rejected must be true or false', 'rejected', rejected);
+    }
+    if (rating !== undefined && !isSuggestionRating(rating)) {
+      throw new ValidationError(`rating must be one of ${SUGGESTION_RATINGS.join(', ')}`, 'rating', rating);
+    }
+    if (rejected !== true && rating === undefined) {
+      throw new ValidationError('Feedback needs rejected: true, a rating, or both', 'rating', rating);
+    }
+    const comment = readFeedbackText(body, 'comment');
+    const improvementSuggestion = readFeedbackText(body, 'improvementSuggestion');
+
+    const eventRepository = await graphScopedEventRepository(req);
+    for (const id of [causeEventId, effectEventId]) {
+      if (!(await eventRepository.findById(id))) {
+        throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
+      }
+    }
+
+    const record = await req.container.suggestionFeedbackRepository.record(requireGraphId(req), {
+      causeEventId,
+      effectEventId,
+      ...(rejected !== undefined ? { rejected } : {}),
+      ...(rating !== undefined ? { rating } : {}),
+      ...(comment !== undefined ? { comment } : {}),
+      ...(improvementSuggestion !== undefined ? { improvementSuggestion } : {}),
+    });
+
+    res.status(201).json({
+      success: true,
+      data: record,
       requestId: req.requestId
     });
   } catch (error) {

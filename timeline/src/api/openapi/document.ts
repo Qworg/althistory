@@ -545,6 +545,54 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['causeEventId', 'effectEventId'],
   },
+  CausalSuggestion: {
+    type: 'object',
+    description: 'A causal link the graph suggests. Accept it by posting it to `POST /api/causal/link`.',
+    properties: {
+      cause_event_id: { type: 'string' },
+      effect_event_id: { type: 'string' },
+      suggested_relationship: {
+        type: 'object',
+        properties: {
+          weight: { type: 'number', minimum: 0, maximum: 1 },
+          confidence: { type: 'number', minimum: 0, maximum: 1 },
+          evidence: { type: 'string' },
+          relationship_type: { type: 'string', enum: ['direct', 'indirect', 'contributory'] },
+        },
+        required: ['weight', 'confidence', 'evidence', 'relationship_type'],
+      },
+      reasoning: { type: 'string', description: 'Why the link is suggested, in words.' },
+    },
+    required: ['cause_event_id', 'effect_event_id', 'suggested_relationship', 'reasoning'],
+  },
+  SuggestionFeedbackRequest: {
+    type: 'object',
+    description: 'Needs `rejected: true`, a `rating`, or both. Both events must be in the graph.',
+    properties: {
+      causeEventId: { type: 'string' },
+      effectEventId: { type: 'string' },
+      rejected: { type: 'boolean', description: 'Rejected: the pair is not suggested again in this graph.' },
+      rating: { type: 'string', enum: ['helpful', 'not_helpful', 'needs_improvement'] },
+      comment: { type: 'string', maxLength: 2000 },
+      improvementSuggestion: { type: 'string', maxLength: 2000 },
+    },
+    required: ['causeEventId', 'effectEventId'],
+  },
+  SuggestionFeedback: {
+    type: 'object',
+    description: 'What is kept for a suggested pair. Once rejected it stays rejected.',
+    properties: {
+      causeEventId: { type: 'string' },
+      effectEventId: { type: 'string' },
+      rejected: { type: 'boolean' },
+      rating: { type: 'string', enum: ['helpful', 'not_helpful', 'needs_improvement'] },
+      comment: { type: 'string' },
+      improvementSuggestion: { type: 'string' },
+      createdAt: { type: 'string', format: 'date-time' },
+      updatedAt: { type: 'string', format: 'date-time' },
+    },
+    required: ['causeEventId', 'effectEventId', 'rejected', 'createdAt', 'updatedAt'],
+  },
   InferredPressure: {
     type: 'object',
     properties: {

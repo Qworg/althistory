@@ -436,14 +436,35 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [...LIMIT_OFFSET],
   },
   'GET /api/causal/suggestions': {
-    summary: 'Relationships the graph suggests but does not have.',
-    response: 'GenericObject',
+    summary:
+      'Relationships the graph suggests but does not have, the most confident first. ' +
+      'Every event of the graph is a candidate; a pair already linked (either way round) or rejected ' +
+      'through `POST /api/causal/suggestions/feedback` is left out. `pagination.total` counts them all.',
+    response: 'CausalSuggestion',
+    responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
-      { name: 'minConfidence', type: 'number', description: 'Only the suggestions this sure.' },
+      {
+        name: 'eventId',
+        type: 'string',
+        description:
+          'Only the links this event would be in, as cause or effect. An event not in the graph is a 404. `event_id` is accepted too.',
+      },
+      { name: 'minConfidence', type: 'number', description: 'Only the suggestions this sure (0 to 1, default 0.5).' },
       ...LIMIT_OFFSET,
     ],
+  },
+  'POST /api/causal/suggestions/feedback': {
+    summary:
+      'Say what you think of a suggested link. A rejected pair is not suggested again in this graph; ' +
+      'a rating and its notes are kept with the pair.',
+    request: 'SuggestionFeedbackRequest',
+    requestRequired: true,
+    response: 'SuggestionFeedback',
+    status: 201,
+    auth: ENTITY_AUTH,
+    graphScoped: true,
   },
   'GET /api/causal/relationships': {
     summary: 'Every causal relationship of the graph.',

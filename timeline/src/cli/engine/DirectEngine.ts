@@ -721,7 +721,8 @@ export class DirectEngine implements IEngine {
             target: e.target || 'None',
           })
       );
-      const suggestions = container.inferenceService.suggestCausalLinks(tempEvents, calendar);
+      // The ten most confident, as before the service stopped cutting its answer to ten.
+      const suggestions = container.inferenceService.suggestCausalLinks(tempEvents, calendar, { limit: 10 });
       for (const s of suggestions) {
         relationships.push({
           tempId: `rel-${s.cause_event_id}-${s.effect_event_id}`,

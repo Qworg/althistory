@@ -158,14 +158,16 @@ inferenceRoutes.post('/detect-patterns', ...entityPermission('read:events'), asy
     // Use existing inference service to analyze clusters and suggest causal links
     const inferenceService = req.container.inferenceService;
     const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-    const causalSuggestions = inferenceService.suggestCausalLinks(events, await requestCalendar(req));
-    
-    // Confidence lives on the suggested relationship, not on the suggestion wrapper.
+    // The ten most confident of those at least `minConfidence` sure: the cut
+    // comes after the filter, so a high bar still finds ten when there are ten.
+    const causalSuggestions = inferenceService.suggestCausalLinks(events, await requestCalendar(req), {
+      minConfidence,
+      limit: 10,
+    });
+
     const patterns = {
       pressures: pressures.map(p => p.toJSON()),
-      causalSuggestions: causalSuggestions.filter(
-        s => s.suggested_relationship.confidence >= minConfidence
-      ),
+      causalSuggestions,
       eventCount: events.length,
       parameters: { minClusterSize, minConfidence }
     };

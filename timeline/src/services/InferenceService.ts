@@ -44,15 +44,33 @@ export interface RelationshipSuggestionOptions {
   /** Suggestions below this confidence are dropped. Defaults to 0.3. */
   minConfidence?: number;
   /**
-   * How many suggestions to return at most. Defaults to 10.
-   *
-   * The effective ceiling is 10 whatever this is set to: the candidate links
-   * are cut to the ten most confident before this filter runs, so a larger
-   * number cannot bring back suggestions that were already dropped.
+   * How many suggestions to return at most. Defaults to 10, at most 50. The
+   * cut is made after the other filters, the most confident first.
    */
   maxSuggestions?: number;
   /** Whether indirect relationships are included. Defaults to true. */
   includeIndirect?: boolean;
+}
+
+/** What {@link InferenceService.suggestCausalLinks} considers and keeps. */
+export interface CausalLinkSuggestionOptions {
+  /**
+   * Only the pairs this event is in, as the cause or as the effect. The scan
+   * then looks at this event's neighbours in time and no others.
+   */
+  focusEventId?: string;
+  /** Suggestions below this confidence are dropped. */
+  minConfidence?: number;
+  /**
+   * A pair to leave out: one the graph already links, or one a person has
+   * rejected. Called with the cause's id, then the effect's.
+   */
+  exclude?: (causeEventId: string, effectEventId: string) => boolean;
+  /**
+   * How many to return at most, the most confident first. The cut is made
+   * after every filter above. Left out, all of them.
+   */
+  limit?: number;
 }
 
 export interface ArcClusterEvent {
@@ -234,16 +252,13 @@ export class InferenceService {
       return [];
     }
 
+    // The cut is made last: cutting first (as this once did, to ten) left a
+    // larger `maxSuggestions` nothing to return and `includeIndirect: false`
+    // fewer suggestions than there were.
     return this.suggestCausalLinks(events, calendar)
       .filter((suggestion) => {
         if (suggestion.suggested_relationship.confidence < minConfidence) return false;
-        if (
-          !includeIndirect &&
-          suggestion.suggested_relationship.relationship_type === 'indirect'
-        ) {
-          return false;
-        }
-        return true;
+        return includeIndirect || suggestion.suggested_relationship.relationship_type !== 'indirect';
       })
       .slice(0, maxSuggestions)
       .map((suggestion) => ({
@@ -256,36 +271,72 @@ export class InferenceService {
   }
 
   /**
-   * Suggest potential causal links based on temporal and actor patterns
+   * Suggest potential causal links based on temporal and actor patterns.
+   *
+   * A pair is considered only when the effect is at most the temporal window
+   * (30 of the analysis's days) after the cause. The events are sorted, so the
+   * scan from each cause stops at the first event past the window: the work is
+   * the number of pairs inside it, not every pair of the graph. With
+   * `focusEventId` only that event's own pairs are considered.
+   *
+   * The result is sorted most confident first, and cut to `limit` only after
+   * every filter has run.
    */
-  suggestCausalLinks(events: Event[], calendar?: WorldCalendarSet): CausalSuggestion[] {
-    return this.inDay(calendar, () => this.suggestLinks(events));
+  suggestCausalLinks(
+    events: Event[],
+    calendar?: WorldCalendarSet,
+    options: CausalLinkSuggestionOptions = {}
+  ): CausalSuggestion[] {
+    return this.inDay(calendar, () => this.suggestLinks(events, options));
   }
 
-  private suggestLinks(events: Event[]): CausalSuggestion[] {
+  private suggestLinks(events: Event[], options: CausalLinkSuggestionOptions): CausalSuggestion[] {
     if (events.length < 2) {
       return [];
     }
 
+    const { focusEventId, minConfidence, exclude, limit } = options;
     const suggestions: CausalSuggestion[] = [];
+    // Stable: events at the same moment keep their input order, so a pair is
+    // considered the same way round with and without a focus.
     const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
 
-    for (let i = 0; i < sortedEvents.length - 1; i++) {
-      for (let j = i + 1; j < sortedEvents.length; j++) {
+    const consider = (causeEvent: Event, effectEvent: Event): void => {
+      if (exclude?.(causeEvent.id, effectEvent.id)) return;
+      const suggestion = this.evaluateCausalRelationship(causeEvent, effectEvent);
+      if (!suggestion) return;
+      if (minConfidence !== undefined && suggestion.suggested_relationship.confidence < minConfidence) return;
+      suggestions.push(suggestion);
+    };
+    const withinWindow = (causeEvent: Event, effectEvent: Event): boolean =>
+      msApart(causeEvent.timestamp, effectEvent.timestamp) <= this.temporalWindowMs;
+
+    if (focusEventId !== undefined) {
+      const focus = sortedEvents.findIndex((event) => event.id === focusEventId);
+      if (focus < 0) return [];
+      const focusEvent = sortedEvents[focus];
+      // The earlier events as its causes, nearest first, then the later ones as its effects.
+      for (let i = focus - 1; i >= 0 && withinWindow(sortedEvents[i], focusEvent); i--) {
+        consider(sortedEvents[i], focusEvent);
+      }
+      for (let j = focus + 1; j < sortedEvents.length && withinWindow(focusEvent, sortedEvents[j]); j++) {
+        consider(focusEvent, sortedEvents[j]);
+      }
+    } else {
+      for (let i = 0; i < sortedEvents.length - 1; i++) {
         const causeEvent = sortedEvents[i];
-        const effectEvent = sortedEvents[j];
-        
-        const suggestion = this.evaluateCausalRelationship(causeEvent, effectEvent);
-        if (suggestion) {
-          suggestions.push(suggestion);
+        for (let j = i + 1; j < sortedEvents.length; j++) {
+          const effectEvent = sortedEvents[j];
+          // Every later event is further away still.
+          if (!withinWindow(causeEvent, effectEvent)) break;
+          consider(causeEvent, effectEvent);
         }
       }
     }
 
-    // Sort by confidence and return top suggestions
-    return suggestions
-      .sort((a, b) => b.suggested_relationship.confidence - a.suggested_relationship.confidence)
-      .slice(0, 10); // Limit to top 10 suggestions
+    // Most confident first; the cut, if any, comes after every filter.
+    suggestions.sort((a, b) => b.suggested_relationship.confidence - a.suggested_relationship.confidence);
+    return limit === undefined ? suggestions : suggestions.slice(0, Math.max(0, limit));
   }
 
   /**
