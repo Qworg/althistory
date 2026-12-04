@@ -29,14 +29,24 @@ import type { GraphScopedRepositories } from '@/container';
 import type { StoredCausalRelationship } from './CausalService';
 import type { ReplacedReason } from './ChangeFeedService';
 import { createLogger, ILogger } from '@/utils/logger';
+import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
-  checkout(graphId: string): Promise<ResolvedGraphData>;
+  /** The head. `missing` collects the entries whose object cannot be read (they are left out). */
+  checkout(graphId: string, options?: { missing?: Array<{ type: string; id: string }> }): Promise<ResolvedGraphData>;
   /** Repositories bound to one graph's live store. */
   scopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
   /** Remove every live entity of one graph (and nothing of any other graph). */
   clearLiveStore(graphId: string): Promise<void>;
+  /**
+   * The number of the graph's head version (null: none yet). Read before the
+   * head is, so the number recorded can only be older than what was written,
+   * never newer.
+   */
+  headVersion?(graphId: string): Promise<number | null>;
+  /** Record in the live store that it now holds that version (see `LocalGraphStore.setSyncedVersion`). */
+  markSynced?(graphId: string, version: number | null): Promise<void>;
   /** Drop cached reads that could still describe the replaced entities. */
   invalidateCaches?(): Promise<void>;
   /**
@@ -145,12 +155,34 @@ export class LiveStoreSyncService {
     }
   }
 
+  /**
+   * Rebuild the live store from the head, saving it once at the end rather
+   * than after each of its entities (a write saves the store whole), and
+   * record which version it then holds, so a restart can tell whether it
+   * still matches the head (#56).
+   */
   private async replace(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
-    const tree = await this.config.checkout(graphId);
+    return deferLiveStoreSaves(async () => {
+      const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
+      const result = await this.rebuild(graphId, reason);
+      if (version !== undefined) await this.config.markSynced?.(graphId, version);
+      return result;
+    });
+  }
+
+  private async rebuild(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
+    const missing: Array<{ type: string; id: string }> = [];
+    const tree = await this.config.checkout(graphId, { missing });
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
     await this.config.clearLiveStore(graphId);
 
     const result: MaterializeResult = { events: 0, arcs: 0, relationships: 0, skipped: [], warnings: [] };
+    // An entity the head names whose stored object cannot be read is reported, never dropped in silence.
+    for (const { type, id } of missing) {
+      if (type === 'event' || type === 'arc' || type === 'relationship') {
+        result.skipped.push({ type, id, reason: 'its object in the version store cannot be read' });
+      }
+    }
     const spans = new Map<string, { name: string; start: Date; end: Date; parent: string | null }>();
 
     for (const [id, data] of Object.entries(tree.arcs)) {
@@ -170,7 +202,7 @@ export class LiveStoreSyncService {
           end_time: end,
           level: asNumber(data.level, 1),
           metadata: asRecord(data.metadata),
-        }, { validated: true });
+        }, { validated: true, fromHead: true });
         spans.set(id, { name, start, end, parent: asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null) });
         result.arcs += 1;
       } catch (error) {
@@ -197,7 +229,7 @@ export class LiveStoreSyncService {
         continue;
       }
       try {
-        await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) });
+        await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) }, { fromHead: true });
         result.events += 1;
       } catch (error) {
         result.skipped.push({ type: 'event', id, reason: reasonOf(error) });

@@ -2,7 +2,7 @@ import neo4j, { Driver, Session, auth } from 'neo4j-driver';
 import type { Record as Neo4jRecord } from 'neo4j-driver';
 import { createClient, RedisClientType } from 'redis';
 import { DatabaseConnectionError } from './errors';
-import { LocalGraphStore, LocalQueryResult, LocalQueryRecord, GraphParameters } from './LocalGraphStore';
+import { DuplicateNodeIdError, LocalGraphStore, LocalQueryResult, LocalQueryRecord, GraphParameters } from './LocalGraphStore';
 import { getCacheManager, CacheManager } from './cache';
 import { loadConfig } from './config';
 import { checkpoint, commitSection, currentBudget, raceAbort } from './requestBudget';
@@ -423,6 +423,9 @@ export class LocalSession {
       }
       return await this.graphStore.executeQuery(query, parameters);
     } catch (error) {
+      // A create refused for its id is the caller's mistake, not the store's:
+      // it passes through with Neo4j's constraint code, as the driver's does.
+      if (error instanceof DuplicateNodeIdError) throw error;
       throw new DatabaseConnectionError(`Local query execution failed: ${error}`, error as Error);
     }
   }

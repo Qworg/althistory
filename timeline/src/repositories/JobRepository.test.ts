@@ -252,7 +252,7 @@ describe('JobRepository Unit Tests', () => {
 
       // Atomically: written beside it, then renamed onto it.
       const jobPath = path.join(testDataDir, 'jobs', `${job.id}.json`);
-      expect(fs.promises.writeFile).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), expect.any(String), 'utf-8');
+      expect(fs.promises.writeFile).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), expect.any(String), expect.objectContaining({ encoding: 'utf-8' }));
       expect(fs.promises.rename).toHaveBeenCalledWith(expect.stringContaining(`${job.id}.json.`), jobPath);
     });
 
