@@ -43,7 +43,7 @@ export const KeyUsagePanel: React.FC<KeyUsagePanelProps> = ({ keyId }) => {
     }
 
     return (
-      <div className="mt-3 pt-3 border-t border-line text-xs text-red-600">
+      <div className="mt-3 pt-3 border-t border-line text-xs text-danger">
         Could not load the usage of this key.
       </div>
     )

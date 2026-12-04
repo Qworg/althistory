@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
+import { focusedOpener, restoreFocus } from '@/components/modals/useDialog'
 
 export interface ContextMenuItem {
   id: string
@@ -23,7 +24,20 @@ export interface ContextMenuProps {
 
 export function ContextMenu({ isOpen, position, items, onClose, title }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
-  const focusedIndex = useRef<number>(-1)
+
+  // Focus moves into the menu when it opens (its first enabled item), so the
+  // arrow keys work at once rather than after a click inside it, and goes
+  // back to where it was when the menu closes.
+  useEffect(() => {
+    if (!isOpen) return
+    // An SVG mark (Shift+F10 on the timeline) counts: it is what opened it.
+    const opener = focusedOpener()
+    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
+    ;(first ?? menuRef.current)?.focus()
+    return () => {
+      restoreFocus(opener)
+    }
+  }, [isOpen])
 
   // Handle click outside
   useEffect(() => {
@@ -71,40 +85,48 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
     menu.style.top = `${y}px`
   }, [isOpen, position.x, position.y, items.length])
 
-  // Handle keyboard navigation
+  // Arrow keys move through the enabled items (wrapping), Home and End go to
+  // the ends, Enter runs the focused item and Tab closes the menu.
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    const enabledItems = items.filter(item => !item.disabled)
+    const buttons = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ?? []
+    )
+    if (buttons.length === 0) return
+    const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
 
+    let next: number | null = null
     switch (e.key) {
       case 'ArrowDown':
-        e.preventDefault()
-        focusedIndex.current = Math.min(focusedIndex.current + 1, enabledItems.length - 1)
+        next = current < 0 ? 0 : (current + 1) % buttons.length
         break
       case 'ArrowUp':
-        e.preventDefault()
-        focusedIndex.current = Math.max(focusedIndex.current - 1, 0)
+        next = current < 0 ? buttons.length - 1 : (current - 1 + buttons.length) % buttons.length
         break
-      case 'Enter':
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = buttons.length - 1
+        break
+      case 'Enter': {
         e.preventDefault()
-        if (focusedIndex.current >= 0 && focusedIndex.current < enabledItems.length) {
-          const item = enabledItems[focusedIndex.current]
-          if (item) {
-            item.onClick()
-            onClose()
-          }
+        const enabledItems = items.filter(item => !item.disabled)
+        const item = current >= 0 ? enabledItems[current] : undefined
+        if (item) {
+          item.onClick()
+          onClose()
         }
-        break
+        return
+      }
       case 'Tab':
         e.preventDefault()
         onClose()
-        break
+        return
+      default:
+        return
     }
-
-    // Update focus
-    const buttons = menuRef.current?.querySelectorAll('button:not([disabled])')
-    if (buttons && buttons[focusedIndex.current]) {
-      (buttons[focusedIndex.current] as HTMLButtonElement).focus()
-    }
+    e.preventDefault()
+    buttons[next]?.focus()
   }, [items, onClose])
 
   if (!isOpen) return null

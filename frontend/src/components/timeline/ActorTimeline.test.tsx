@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { ActorTimeline, type ActorEventData } from './ActorTimeline'
 import { LABEL_ROW_OFFSETS } from './eventLabelLayout'
 import { Arc, Event } from '@/types'
@@ -417,6 +417,59 @@ describe('ActorTimeline', () => {
       expect(onEventSelect).toHaveBeenCalledWith(twoEvents[1])
       expect(notPrevented).toBe(false)
       expect(mark).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('leave the tab order, and are clipped, once zoomed out of the plot (#102)', () => {
+      const spread = [
+        actorEvent('early', 'actor', 'Britain', '1700-01-01T00:00:00.000Z'),
+        actorEvent('late', 'actor', 'France', '1800-01-01T00:00:00.000Z'),
+      ]
+      const { container } = render(<ActorTimeline actor="U.S." layoutMode="chronological" events={spread} arcs={[]} />)
+      const svg = container.querySelector('svg[role="group"]')!
+      expect(container.querySelector('.events-layer')?.getAttribute('clip-path')).toMatch(/^url\(#actor-plot-clip-/)
+      expect(container.querySelectorAll('.actor-event[tabindex="0"]')).toHaveLength(2)
+
+      // Zoom far in at the left end: the late event is past the plot's right edge.
+      for (let i = 0; i < 6; i++) fireEvent.wheel(svg, { deltaY: -500, deltaMode: 0, clientX: 70, clientY: 200 })
+
+      expect(container.querySelector('.actor-event[data-event-id="late"]')).toBeNull()
+      expect(container.querySelector('.actor-event[data-event-id="early"]')).toHaveAttribute('tabindex', '0')
+    })
+
+    it('keep keyboard focus when the focused mark is zoomed out of the plot (review)', () => {
+      const spread = [
+        actorEvent('early', 'actor', 'Britain', '1700-01-01T00:00:00.000Z'),
+        actorEvent('middle', 'actor', 'Spain', '1702-01-01T00:00:00.000Z'),
+        actorEvent('late', 'actor', 'France', '1800-01-01T00:00:00.000Z'),
+      ]
+      const { container } = render(<ActorTimeline actor="U.S." layoutMode="chronological" events={spread} arcs={[]} />)
+      const svg = container.querySelector<SVGSVGElement>('svg[role="group"]')!
+      const late = container.querySelector<SVGGElement>('.actor-event[data-event-id="late"]')!
+      act(() => late.focus())
+      expect(document.activeElement).toBe(late)
+
+      for (let i = 0; i < 6; i++) fireEvent.wheel(svg, { deltaY: -500, deltaMode: 0, clientX: 70, clientY: 200 })
+
+      // Not dropped to <body>: on the drawn mark nearest the lost one in time.
+      expect(container.querySelector('.actor-event[data-event-id="late"]')).toBeNull()
+      expect(document.activeElement).toBe(container.querySelector('.actor-event[data-event-id="middle"]'))
+    })
+
+    it('keep keyboard focus on the plot when no mark is left in it (review)', () => {
+      // One event, in the middle of its padded extent: zoomed in at the left
+      // edge (the stubbed pointer is at 0), it is carried past the right.
+      const only = [actorEvent('only', 'actor', 'France', '1800-01-01T00:00:00.000Z')]
+      const { container } = render(<ActorTimeline actor="U.S." layoutMode="chronological" events={only} arcs={[]} />)
+      const svg = container.querySelector<SVGSVGElement>('svg[role="group"]')!
+      const mark = container.querySelector<SVGGElement>('.actor-event[data-event-id="only"]')!
+      act(() => mark.focus())
+
+      for (let i = 0; i < 8; i++) fireEvent.wheel(svg, { deltaY: -500, deltaMode: 0, clientX: 70, clientY: 200 })
+
+      expect(container.querySelectorAll('.actor-event')).toHaveLength(0)
+      expect(document.activeElement).toBe(svg)
+      // The plot is not a tab stop of its own.
+      expect(svg).toHaveAttribute('tabindex', '-1')
     })
 
     it('shows the tooltip on keyboard focus', () => {

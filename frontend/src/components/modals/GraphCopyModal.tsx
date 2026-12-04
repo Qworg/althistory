@@ -229,8 +229,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       title="Branch or copy this graph"
       size="2xl"
       footer={footer}
-      closeOnEscape={!isBusy}
-      closeOnBackdrop={!isBusy}
+      busy={isBusy}
     >
       {createdBranch ? (
         <div role="status" className="space-y-2 text-sm text-ink-secondary">

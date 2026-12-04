@@ -1051,17 +1051,26 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'ApiKey',
     envelope: 'bare',
     auth: 'required',
+    responses: {
+      409: 'LAST_ADMIN_KEY: the change would leave no active admin key that lasts past the next hour.',
+    },
   },
   'POST /api/keys/:id/revoke': {
     summary: 'Revoke an API key, without deleting it.',
     response: 'GenericObject',
     envelope: 'bare',
     auth: 'required',
+    responses: {
+      409: 'LAST_ADMIN_KEY: no other active admin key lasts past the next hour.',
+    },
   },
   'DELETE /api/keys/:id': {
     summary: 'Delete an API key.',
     response: 'GenericObject',
     auth: 'required',
+    responses: {
+      409: 'LAST_ADMIN_KEY: no other active admin key lasts past the next hour.',
+    },
   },
 
   // --- batch ---------------------------------------------------------------

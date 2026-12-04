@@ -13,6 +13,8 @@ import { KeyUsagePanel } from './KeyUsagePanel'
 export interface KeyListItemProps {
   /** The key to render. */
   readonly apiKey: ApiKey
+  /** Called with the key id when the user asks to edit the key. */
+  readonly onEdit?: (id: string) => void
   /** Called with the key id when the user asks to revoke the key. */
   readonly onRevoke: (id: string) => void
   /** Called with the key id when the user asks to delete the key. */
@@ -25,6 +27,7 @@ export interface KeyListItemProps {
 
 export const KeyListItem = memo(function KeyListItem({
   apiKey,
+  onEdit,
   onRevoke,
   onDelete,
   isRevoking,
@@ -35,8 +38,8 @@ export const KeyListItem = memo(function KeyListItem({
   const statusColor = !apiKey.isActive
     ? 'bg-subtle text-ink-secondary'
     : isExpired
-      ? 'bg-red-100 text-red-600'
-      : 'bg-green-100 text-green-600'
+      ? 'bg-danger/10 text-danger'
+      : 'bg-success/10 text-success'
   const statusText = !apiKey.isActive
     ? 'Revoked'
     : isExpired
@@ -64,11 +67,21 @@ export const KeyListItem = memo(function KeyListItem({
           >
             {showUsage ? 'Hide usage' : 'Usage'}
           </button>
+          {onEdit && apiKey.isActive && (
+            <button
+              type="button"
+              onClick={() => onEdit(apiKey.id)}
+              aria-label={`Edit ${apiKey.name}`}
+              className="px-3 py-1 text-sm text-ink-secondary hover:bg-subtle rounded-md transition-colors"
+            >
+              Edit
+            </button>
+          )}
           {apiKey.isActive && !isExpired && (
             <button
               onClick={() => onRevoke(apiKey.id)}
               disabled={isRevoking}
-              className="px-3 py-1 text-sm text-yellow-600 hover:bg-yellow-50 rounded-md transition-colors disabled:opacity-50"
+              className="px-3 py-1 text-sm text-warning hover:bg-warning/10 rounded-md transition-colors disabled:opacity-50"
             >
               Revoke
             </button>
@@ -76,7 +89,7 @@ export const KeyListItem = memo(function KeyListItem({
           <button
             onClick={() => onDelete(apiKey.id)}
             disabled={isDeleting}
-            className="px-3 py-1 text-sm text-red-600 hover:bg-red-50 rounded-md transition-colors disabled:opacity-50"
+            className="px-3 py-1 text-sm text-danger hover:bg-danger/10 rounded-md transition-colors disabled:opacity-50"
           >
             Delete
           </button>

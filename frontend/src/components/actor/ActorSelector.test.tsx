@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '../../test/utils'
 import { ActorSelector } from './ActorSelector'
@@ -517,6 +517,51 @@ describe('ActorSelector', () => {
       
       const container = screen.getByText('Select Actor').closest('div')
       expect(container).toHaveClass('custom-class')
+    })
+  })
+
+  // #102: a labelled trigger, no control nested in it, and a listbox the
+  // arrow keys move through.
+  describe('Semantics and keyboard', () => {
+    it('names the trigger from its label and value, and nests no control in it', () => {
+      renderWithProviders(<ActorSelector actors={mockActors} selectedActor="Alice" onActorSelect={mockOnActorSelect} />)
+      const trigger = screen.getByRole('button', { name: 'Select Actor Alice' })
+      expect(trigger.querySelector('button, [role="button"], [tabindex]')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Clear selection' })).not.toBe(trigger)
+    })
+
+    it('puts the options in a listbox the search field controls, and moves with the arrow keys', async () => {
+      const user = userEvent.setup()
+      renderWithProviders(<ActorSelector actors={mockActors} selectedActor="" onActorSelect={mockOnActorSelect} />)
+      const trigger = screen.getByRole('button')
+      await user.click(trigger)
+
+      const listbox = screen.getByRole('listbox', { name: 'Select Actor' })
+      const combobox = screen.getByRole('combobox', { name: 'Search actors' })
+      expect(combobox).toHaveAttribute('aria-controls', listbox.id)
+      expect(within(listbox).getAllByRole('option')).toHaveLength(mockActors.length)
+
+      await user.keyboard('{ArrowDown}{ArrowDown}')
+      const second = within(listbox).getAllByRole('option')[1]!
+      expect(combobox).toHaveAttribute('aria-activedescendant', second.id)
+      await user.keyboard('{ArrowUp}{ArrowUp}')
+      const last = within(listbox).getAllByRole('option')[mockActors.length - 1]!
+      expect(combobox).toHaveAttribute('aria-activedescendant', last.id)
+
+      await user.keyboard('{Enter}')
+      expect(mockOnActorSelect).toHaveBeenCalledWith(mockActors[mockActors.length - 1])
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(trigger)
+    })
+
+    it('returns focus to the trigger on Escape', async () => {
+      const user = userEvent.setup()
+      renderWithProviders(<ActorSelector actors={mockActors} selectedActor="" onActorSelect={mockOnActorSelect} />)
+      const trigger = screen.getByRole('button')
+      await user.click(trigger)
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(trigger)
     })
   })
 })

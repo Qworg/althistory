@@ -147,8 +147,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
       title="Branch from this event"
       size="lg"
       footer={footer}
-      closeOnBackdrop={!isPending}
-      closeOnEscape={!isPending}
+      busy={isPending}
     >
       {/* The point of divergence */}
       <section aria-label="Point of divergence" className="mb-4 rounded-md border border-line bg-subtle p-3">

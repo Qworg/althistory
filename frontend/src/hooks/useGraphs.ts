@@ -531,6 +531,16 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     })
   }, [branchGraph])
 
+  // Awaitable, so a form stays open (with its edits) until the write is
+  // known to have landed, and a refusal can be shown rather than only logged.
+  const handleUpdateGraph = useCallback((variables: { id: string; data: UpdateGraphRequest }) => {
+    return updateGraph.mutateAsync(variables)
+  }, [updateGraph])
+
+  const handleDeleteGraph = useCallback((graphId: string) => {
+    return deleteGraph.mutateAsync(graphId)
+  }, [deleteGraph])
+
   const handleRollback = useCallback((graphId: string, version: number) => {
     return rollbackGraph.mutateAsync({ id: graphId, version })
   }, [rollbackGraph])
@@ -552,8 +562,8 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     
     // Mutations
     createGraph: handleCreateGraph,
-    updateGraph: updateGraph.mutate,
-    deleteGraph: deleteGraph.mutate,
+    updateGraph: handleUpdateGraph,
+    deleteGraph: handleDeleteGraph,
     branchGraph: handleBranchGraph,
     mergeGraph: mergeGraph.mutate,
     rollbackGraph: handleRollback,

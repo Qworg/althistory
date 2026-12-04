@@ -2,6 +2,7 @@ import { useCallback } from 'react'
 import { useCreateCausalLink, useCreateEvent } from './useAPI'
 import type { CreateEventRequest, Event } from '@/types'
 import type { CausalLinkType, EventSaveExtras } from '@/components/modals/EventDetailModal'
+import { useGlobalStore } from '@/stores/globalStore'
 
 /** A new link's weight by its kind, until the user tunes it in the causal graph. */
 const DEFAULT_LINK_WEIGHT: Record<CausalLinkType, number> = {
@@ -15,6 +16,14 @@ export type CreateEventOutcome =
   | { status: 'created'; event: Event; linked: boolean }
   /** Offline: the create is queued and its cause link could not be made yet. */
   | { status: 'queued'; linkSkipped: boolean }
+
+/**
+ * What is said when, offline, the event is queued and the link is not made.
+ * The hook says it itself, so every door that creates an event says it (the
+ * toolbar's New event used to drop the link without a word).
+ */
+export const SKIPPED_CAUSE_LINK_NOTICE =
+  'You are offline: the event is queued, but its cause link was not made. Link it once you are back online.'
 
 /**
  * Creates an event from the event form, then the link to the cause the form
@@ -33,7 +42,11 @@ export function useCreateEventWithCause() {
         throw new Error('Evidence is required: say why that event caused this one.')
       }
       const outcome = await createEvent.mutateAsync(data)
-      if (outcome.delivery === 'queued') return { status: 'queued', linkSkipped: Boolean(extras?.cause) }
+      if (outcome.delivery === 'queued') {
+        const linkSkipped = Boolean(extras?.cause)
+        if (linkSkipped) useGlobalStore.getState().addError({ type: 'network', message: SKIPPED_CAUSE_LINK_NOTICE })
+        return { status: 'queued', linkSkipped }
+      }
       const event = outcome.value
       const cause = extras?.cause
       if (!cause) return { status: 'created', event, linked: false }
