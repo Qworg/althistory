@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { Timeline } from './Timeline'
 import type { Arc, Event } from '@/types'
@@ -551,6 +551,20 @@ describe('Timeline viewport across data changes', () => {
     // Narrow, a canvas opens zoomed to a touch target per event: not over the user's zoom.
     rerender(<Timeline events={many} arcs={[]} width={500} />)
     expect(zoomK()).toBe(k)
+  })
+
+  it('opens zoomed on a canvas made narrow after Fit to View undid the user\'s zoom', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
+    const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={0} />)
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    expect(zoomK()).toBeGreaterThan(1)
+
+    rerender(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={1} />)
+    await waitFor(() => expect(zoomTransform()).toMatchObject({ k: 1, x: 0 }), { timeout: 3000 })
+
+    // The whole history again, as on opening: a narrow canvas zooms to a touch target per event.
+    rerender(<Timeline events={many} arcs={[]} width={500} fitToViewTrigger={1} />)
+    expect(zoomK()).toBeGreaterThan(1.2)
   })
 
   it('shows the new whole extent when the view was the whole extent', () => {

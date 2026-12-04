@@ -1547,8 +1547,10 @@ const Timeline = memo(function Timeline({
       .on('zoom', (event) => {
         const { transform } = event
         zoomScaleRef.current = transform.k
-        // Every zoom but the narrow canvas's own opening one is the user's.
-        userZoomedRef.current = !openingZoomRef.current
+        // Every zoom but the narrow canvas's own opening one is the user's,
+        // unless it shows the whole extent again (Fit to View, '0', or
+        // zoomed back out), as an extent change does.
+        userZoomedRef.current = !openingZoomRef.current && !(transform.k === 1 && transform.x === 0)
 
         // Calculate new domain from the ORIGINAL scale
         const newTimeScale = rescaleInstantX(transform, baseTimeScale)

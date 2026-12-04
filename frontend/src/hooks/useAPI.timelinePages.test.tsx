@@ -85,27 +85,61 @@ describe('patchTimelineEvents, as pages are read and events move', () => {
   const WHOLE = ['1854-01-01T00:00:00.000Z', '1857-01-01T00:00:00.000Z', '1855-01-01T00:00:00.000Z', '1856-01-01T00:00:00.000Z'].join('/')
   const wholeKey = queryKeys.events.window('g1', WHOLE)
 
-  it('does not patch a page being read as the write lands: it is read again, and the echo is not skipped', async () => {
-    const client = seeded()
-    let server: TimelineSample = { events: [ev('s1', '1900-01-01T00:00:00Z')], total: 5000 }
-    let release = () => {}
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    let reads = 0
-    const queryFn = async () => {
-      reads++
+  /**
+   * The overview, served by a fake server: each read answers what the server
+   * held when the read began, once the test lets it finish.
+   */
+  function readsOfTheOverview(client: QueryClient, first: TimelineSample) {
+    let server = first
+    const pending: Array<() => void> = []
+    const queryFn = () => {
       const answer = server
-      if (reads === 1) await gate
-      return answer
+      return new Promise<TimelineSample>((resolve) => pending.push(() => resolve(answer)))
     }
-    // A read of the overview begins, then the write lands on the server.
     client.fetchQuery({ queryKey: sampleKey, queryFn }).catch(() => {})
-    server = { events: [...server.events, ev('late', '1950-01-01T00:00:00Z')], total: 5001 }
+    return {
+      write: (next: TimelineSample) => { server = next },
+      finishAll: () => { for (const finish of pending.splice(0)) finish() },
+      reads: () => pending.length,
+    }
+  }
+
+  it('applies a write that lands while the overview is read to the read after it, which need not hold it', async () => {
+    const client = seeded()
+    const overview = readsOfTheOverview(client, { events: [ev('s1', '1900-01-01T00:00:00Z')], total: 5000 })
+    // The write lands; the overview's sample of the server does not hold it.
+    overview.write({ events: [ev('s1', '1900-01-01T00:00:00Z')], total: 5001 })
     patchTimelineEvents(client, { kind: 'create', event: ev('late', '1950-01-01T00:00:00Z') }, 'g1')
     expect(wasPatched('g1', 'late')).toBe(false)
 
-    release()
-    await vi.waitFor(() => expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual(server))
-    expect(reads).toBe(2)
+    // Meanwhile the page as it was shows it.
+    await vi.waitFor(() => expect(client.getQueryData<TimelineSample>(sampleKey)?.events.map((e) => e.id)).toEqual(['s1', 'late']))
+    // The read begun before the write was called off; the one after it is applied to.
+    await vi.waitFor(() => expect(overview.reads()).toBeGreaterThan(0))
+    overview.finishAll()
+    await vi.waitFor(() => expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual({
+      events: [ev('s1', '1900-01-01T00:00:00Z'), ev('late', '1950-01-01T00:00:00Z')],
+      total: 5001,
+    }))
+    await vi.waitFor(() => expect(wasPatched('g1', 'late')).toBe(true))
+  })
+
+  it("keeps the write through the echo's own call-off and fresh read", async () => {
+    const client = seeded()
+    const overview = readsOfTheOverview(client, { events: [ev('s1', '1900-01-01T00:00:00Z')], total: 5000 })
+    // s1 is moved far, past where the sample reads.
+    overview.write({ events: [], total: 5000 })
+    patchTimelineEvents(client, { kind: 'update', event: ev('s1', '1999-01-01T00:00:00Z') }, 'g1')
+    await vi.waitFor(() => expect(overview.reads()).toBeGreaterThan(0))
+    // The live feed's echo reads every page again before that read ends.
+    const before = overview.reads()
+    void client.invalidateQueries({ queryKey: ['events'], refetchType: 'all' })
+    await vi.waitFor(() => expect(overview.reads()).toBe(before + 1))
+    overview.finishAll()
+    await vi.waitFor(() => expect(client.getQueryData<TimelineSample>(sampleKey)).toEqual({
+      events: [ev('s1', '1999-01-01T00:00:00Z')],
+      total: 5000,
+    }))
   })
 
   it('does not note a write while a window with nothing in it yet is loading', () => {
@@ -137,11 +171,11 @@ describe('patchTimelineEvents, as pages are read and events move', () => {
     expect(client.getQueryData<TimelineWindow>(windowKey)?.inView).toEqual({ total: 2002, loaded: 1001 })
   })
 
-  it('reads a crowded window again when nothing says where an edited event it never loaded was', () => {
+  it('reads a crowded window again when nothing says where an edited event it never loaded was', async () => {
     const client = seeded()
-    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    const refetch = vi.spyOn(client, 'refetchQueries')
     patchTimelineEvents(client, { kind: 'delete', id: 'unknown' }, 'g1')
-    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: windowKey, exact: true }))
+    await vi.waitFor(() => expect(refetch).toHaveBeenCalledWith(expect.objectContaining({ queryKey: windowKey, exact: true })))
     expect(wasPatched('g1', 'unknown')).toBe(false)
   })
 
