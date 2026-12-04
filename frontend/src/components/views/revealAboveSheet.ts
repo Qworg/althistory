@@ -169,7 +169,8 @@ export function resetRevealInFlight(): void {
  * settles after the selection renders (its content loads), so the check runs
  * again while the sheet resizes during a short window; it scrolls only if the
  * mark is still covered, so it never fights the person who has started to
- * scroll on their own.
+ * scroll on their own. When a scroll it started comes to rest, it checks once
+ * more, so the trace ends where the still page says it should.
  */
 export function useRevealSelectionAboveSheet(selectedEventId: string | null): void {
   // The room kept for the sheet goes when the view does.
@@ -192,6 +193,25 @@ export function useRevealSelectionAboveSheet(selectedEventId: string | null): vo
     const frame = requestAnimationFrame(run)
     window.addEventListener('wheel', stop, { passive: true })
     window.addEventListener('touchstart', stop, { passive: true })
+
+    // The checks made while a smooth scroll is under way (the canvas redraws
+    // its curves on every frame of the pan to the selection) measure the rects
+    // on the move, and each re-aims the scroll a pixel or two off where the
+    // still page would put it. The last one can stop a pixel short, a curve's
+    // foot left under the sheet, and a check at rest then falls within the
+    // in-flight guard of that target and is skipped as the same place. So
+    // once the scroll this reveal started comes to rest, check once more,
+    // past the guard. Only that scroll: one the person makes later starts
+    // nothing.
+    const onScrollEnd = (event: Event) => {
+      if (!inFlight) return
+      const ended = inFlight.scroller === window ? event.target === document || event.target === window : event.target === inFlight.scroller
+      if (!ended) return
+      inFlight = null
+      run()
+    }
+    // Capture: an element's scrollend does not bubble.
+    window.addEventListener('scrollend', onScrollEnd, true)
 
     // The sheet's height and the trace (its link curves are drawn once the
     // relationships arrive) settle after the selection renders: check again as
@@ -235,6 +255,7 @@ export function useRevealSelectionAboveSheet(selectedEventId: string | null): vo
       mutations?.disconnect()
       window.removeEventListener('wheel', stop)
       window.removeEventListener('touchstart', stop)
+      window.removeEventListener('scrollend', onScrollEnd, true)
     }
   }, [selectedEventId])
 }

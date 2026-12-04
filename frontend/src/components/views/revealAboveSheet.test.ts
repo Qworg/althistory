@@ -237,6 +237,37 @@ describe('useRevealSelectionAboveSheet', () => {
     expect(scrollBy.mock.calls.length).toBeLessThanOrEqual(2)
   })
 
+  it('checks once more when its own scroll comes to rest, though the target is the one in flight', async () => {
+    // A smooth scroll re-aimed on the way stopped short: at rest the mark still
+    // needs the same scroll it was given, which the in-flight guard would skip.
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    expect(revealSelectedMark('e1')).toBe(false) // the guard: same target, still in flight
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(2)
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: 142, behavior: 'smooth' })
+  })
+
+  it('does not act on a scroll it did not start', async () => {
+    const scrollBy = dock(600)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 2))
+    renderHook(() => useRevealSelectionAboveSheet('e1'))
+    await vi.waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1))
+    // An element's scroll (the sheet's own list) ending is not the page's.
+    document.querySelector('aside')!.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+    // The page's scroll ends with the mark in view: nothing more to do...
+    vi.spyOn(document.querySelector('g')!, 'getBoundingClientRect').mockReturnValue({ top: 300, bottom: 330, left: 0, right: 0, width: 0, height: 30, x: 0, y: 300, toJSON() {} } as DOMRect)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+    // ...and a scroll the person makes later, with the mark covered again, is theirs.
+    vi.spyOn(document.querySelector('g')!, 'getBoundingClientRect').mockReturnValue({ top: 600, bottom: 630, left: 0, right: 0, width: 0, height: 30, x: 0, y: 600, toJSON() {} } as DOMRect)
+    document.dispatchEvent(new Event('scrollend'))
+    expect(scrollBy).toHaveBeenCalledTimes(1)
+  })
+
   it('clears the reserved room when the selection ends', () => {
     dock(600)
     document.documentElement.style.setProperty('--inspector-sheet-h', '300px')
