@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
-import { render, waitFor, screen, fireEvent, act } from '@testing-library/react'
+import { render as renderBare, waitFor, screen, fireEvent, act } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import type { Core, CytoscapeOptions } from 'cytoscape'
 import { CausalGraphComponent, type CausalGraphComponentProps } from './CausalGraphComponent'
@@ -234,6 +235,18 @@ const mockedCytoscape = vi.mocked(cytoscape) as unknown as Mock<
 >
 // Get reference to the mock state for tests that need to check/modify it
 const getMockStoreState = () => mockUseGlobalStore._mockState
+
+/**
+ * The canvas saves a drawn link through a mutation hook (useCreateCausalLink),
+ * so it renders under a query client: every render here goes through this
+ * one, and `rerender` keeps the client.
+ */
+function render(ui: React.ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return renderBare(ui, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  })
+}
 
 /**
  * The graph the canvas is given, as its caller passes it (#95: the canvas

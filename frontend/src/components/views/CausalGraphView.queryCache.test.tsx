@@ -8,7 +8,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from './CausalGraphView'
-import { useCreateEvent } from '@/hooks/useAPI'
+import { useCreateCausalLink, useCreateEvent } from '@/hooks/useAPI'
 import { apiClient } from '@/services/api'
 import type { CausalRelationship, Event } from '@/types'
 import type { CausalGraphComponentProps } from '@/components/causal-graph'
@@ -16,28 +16,28 @@ import type { CausalGraphComponentProps } from '@/components/causal-graph'
 vi.mock('@/services/api')
 
 // The canvas, reduced to what it is given and the link it saves: as the real
-// one does, it sends the link itself and then tells the view.
-vi.mock('@/components/causal-graph', () => ({
-  CausalGraphComponent: ({ events, causalRelationships, onCausalLinkCreate }: CausalGraphComponentProps) => (
+// one does, it saves through useCreateCausalLink, and the view is told nothing.
+function CanvasStandIn({ events, causalRelationships }: CausalGraphComponentProps) {
+  const { mutateAsync: createLink } = useCreateCausalLink()
+  return (
     <div>
       <span data-testid="drawn-events">{events.map((e) => e.id).join(',')}</span>
       <span data-testid="drawn-links">{causalRelationships.map((r) => r.id).join(',')}</span>
       <button
-        onClick={async () => {
-          await apiClient.causal.createLink(events[0]!.id, events[1]!.id, {
-            weight: 0.5,
-            confidence: 0.5,
-            evidence: 'Drawn on the canvas',
-            relationship_type: 'direct'
+        onClick={() =>
+          createLink({
+            causeId: events[0]!.id,
+            effectId: events[1]!.id,
+            relationship: { weight: 0.5, confidence: 0.5, evidence: 'Drawn on the canvas', relationship_type: 'direct' }
           })
-          onCausalLinkCreate?.(events[0]!, events[1]!)
-        }}
+        }
       >
         Save drawn link
       </button>
     </div>
   )
-}))
+}
+vi.mock('@/components/causal-graph', () => ({ CausalGraphComponent: CanvasStandIn }))
 
 const event = (id: string, day: number): Event => ({
   id,

@@ -317,10 +317,10 @@ export function CausalGraphView() {
     }
   }, [editModal, deleteEventMutation, selectedEvent, setSelectedEvent])
 
-  // The relationship modal and the canvas send their own requests (the modal
-  // by the link's id). These only tell the view to read the links again (it
-  // holds no copy of its own, #95): sending the change again by the pair would
-  // land on the oldest link of the two events, not this one.
+  // The relationship modal has already sent its own request, by the link's
+  // id. These only tell the view to read the links again (it holds no copy of
+  // its own, #95): sending the change again by the pair would land on the
+  // oldest link of the two events, not this one.
   const refreshLinks = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: CAUSAL_QUERY_KEY })
     queryClient.invalidateQueries({ queryKey: graphKeys.all })
@@ -444,10 +444,6 @@ export function CausalGraphView() {
             onEdgeClick={handleEdgeClick}
             onNodeContextMenu={handleNodeContextMenu}
             onRelationshipContextMenu={handleRelationshipContextMenu}
-            // A link drawn on the canvas, or an accepted suggestion, is a new
-            // link: read the graph's links again.
-            onCausalLinkCreate={refreshLinks}
-            onSuggestionAccept={refreshLinks}
           />
         )}
       </div>

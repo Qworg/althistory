@@ -1,6 +1,9 @@
+import { createElement, type ReactNode } from 'react'
 import { renderHook, act, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { useCausalSuggestions, type SuggestionGraph } from './useCausalSuggestions'
+import { queryKeys } from './useAPI'
 import { apiClient } from '@/services/api'
 import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -61,8 +64,13 @@ const link: CausalRelationship = {
   updated_at: '2023-01-01T00:00:00Z'
 }
 
-function setUp(graph: SuggestionGraph = { events, causalRelationships: [] }) {
-  return renderHook(({ g }) => useCausalSuggestions(g), { initialProps: { g: graph } })
+function setUp(
+  graph: SuggestionGraph = { events, causalRelationships: [] },
+  // Accepting saves through a mutation hook (useCreateCausalLink): a query client
+  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+) {
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+  return renderHook(({ g }) => useCausalSuggestions(g), { initialProps: { g: graph }, wrapper })
 }
 
 describe('useCausalSuggestions', () => {
@@ -108,6 +116,21 @@ describe('useCausalSuggestions', () => {
     })
     // Only the accepted one leaves the list.
     expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
+  })
+
+  it('accepts through the app\'s mutation, which has the graph\'s links read again', async () => {
+    // The links as a view would hold them: accepting must mark them stale itself
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const links = queryKeys.causal.relationships('graph-1')
+    client.setQueryData(links, [])
+    const { result } = setUp(undefined, client)
+    await act(() => result.current.loadSuggestions('a'))
+
+    await act(async () => {
+      await result.current.acceptSuggestion(result.current.suggestions[0]!)
+    })
+
+    expect(client.getQueryState(links)?.isInvalidated).toBe(true)
   })
 
   it('refuses a link the graph already has', async () => {
@@ -217,6 +240,8 @@ describe('useCausalSuggestions', () => {
     expect(sendSuggestionFeedback).not.toHaveBeenCalled()
     expect(result.current.recentlyRejected).toBeNull()
 
+    // The mutation sends the request a tick after it starts
+    await waitFor(() => expect(createLink).toHaveBeenCalledTimes(1))
     await act(async () => {
       finish(link)
       await accepting
@@ -244,6 +269,8 @@ describe('useCausalSuggestions', () => {
     })
     expect(createLink).toHaveBeenCalledTimes(1)
 
+    // The mutation sends the request a tick after it starts
+    await waitFor(() => expect(createLink).toHaveBeenCalledTimes(1))
     await act(async () => {
       finish(link)
       await accepting

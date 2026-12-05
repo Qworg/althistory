@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render as renderBare, screen, waitFor, fireEvent } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { queryKeys } from '@/hooks/useAPI'
 import { act } from 'react'
 import type { Core, CytoscapeOptions } from 'cytoscape'
 import userEvent from '@testing-library/user-event'
@@ -44,6 +46,21 @@ const mockStoreHook = useGlobalStore as unknown as MockStoreHook
 
 // The assertions below reach for the store double's action mocks by name.
 const mockGlobalStore = mockStoreHook._mockState
+
+function newQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+}
+
+/**
+ * The canvas saves a drawn link through a mutation hook (useCreateCausalLink),
+ * so it renders under a query client: every render here goes through this
+ * one, and `rerender` keeps the client.
+ */
+function render(ui: React.ReactElement, client = newQueryClient()) {
+  return renderBare(ui, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  })
+}
 
 /**
  * The graph the canvas is given, as its caller passes it (#95: the canvas
@@ -310,9 +327,13 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     })
   })
 
-  it('should call onCausalLinkCreate when causal link is created', async () => {
+  it('saves a drawn link through the app\'s mutation, which reads the links again, and tells the caller', async () => {
     const onCausalLinkCreate = vi.fn()
-    render(<Graph onCausalLinkCreate={onCausalLinkCreate} />)
+    // The links as a view would hold them: the save must mark them stale itself
+    const client = newQueryClient()
+    const links = queryKeys.causal.relationships('graph-1')
+    client.setQueryData(links, [])
+    render(<Graph onCausalLinkCreate={onCausalLinkCreate} />, client)
 
     // Wait for event handlers to be set up
     await waitFor(() => {
@@ -380,11 +401,12 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
       )
     })
 
-    // The canvas keeps no copy of the link (#95): the form closes, and the
-    // caller is told, to read its links again.
+    // The canvas keeps no copy of the link (#95): the form closes, the graph's
+    // links are read again with no help from the caller, and the caller is told.
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: 'Create Causal Relationship' })).not.toBeInTheDocument()
     })
+    expect(client.getQueryState(links)?.isInvalidated).toBe(true)
     expect(onCausalLinkCreate).toHaveBeenCalledTimes(1)
     expect(onCausalLinkCreate).toHaveBeenCalledWith(mockEvents[2], mockEvents[0])
   })

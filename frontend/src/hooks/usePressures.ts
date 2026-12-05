@@ -18,10 +18,8 @@ export function usePressures(
   /**
    * The arcs and events of the graph being shown.
    *
-   * They are passed in rather than read from the store: the store's copies are
-   * only filled by writes made in the current session, so the pressure context
-   * was built from an empty graph and every pressure came out with no arcs and
-   * no evidence.
+   * They are passed in, as the caller's queries read them: the global store
+   * keeps no copy of the graph (#95).
    */
   arcs: Arc[] = [],
   events: Event[] = [],

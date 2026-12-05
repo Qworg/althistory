@@ -4,7 +4,6 @@ import cytoscape, { Core, NodeSingular, EdgeSingular, EventObject } from 'cytosc
 import '@/utils/cytoscapeSetup' // Register layout extensions (dagre, cose-bilkent)
 import { Event, CausalRelationship, CausalRelationshipData, CausalPath, CausalSuggestion, GraphCalendar } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
-import { apiClient } from '@/services/api'
 import {
   toCytoscapeLayoutOptions,
   mergeLayoutOptions,
@@ -45,6 +44,7 @@ import { buildCausalGraphStylesheet, GRAPH_STYLESHEET_REPLACED_EVENT } from './c
 import { syncGraphElements, placeNewNodes, eventPositions } from './causalGraphSync'
 import { layoutKeyOf, layoutNameOf, savedLayoutOf, withPositions, withSavedLayout } from './causalGraphSavedLayouts'
 import { useActiveGraphId } from '@/hooks/useGraphs'
+import { useCreateCausalLink } from '@/hooks/useAPI'
 import { toInstant } from '@althistory/calendar'
 
 export interface CausalGraphComponentProps {
@@ -75,8 +75,8 @@ export interface CausalGraphComponentProps {
   onEdgeHover?: (relationship: CausalRelationship | null) => void
   onPathSelect?: (path: CausalPath) => void
   /**
-   * Called once a link drawn on the canvas is saved: the caller reads its
-   * links again, or the new link is not drawn.
+   * Told once a link drawn on the canvas is saved. The save itself (the
+   * useCreateCausalLink mutation) has the graph's links read again.
    */
   onCausalLinkCreate?: (causeEvent: Event, effectEvent: Event) => void
   onRelationshipEdit?: (relationship: CausalRelationship) => void
@@ -285,6 +285,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     })
   }, [updateSessionData])
   const addError = useGlobalStore(state => state.addError)
+  const { mutateAsync: createLink } = useCreateCausalLink()
 
   // Path exploration hook
   const {
@@ -462,19 +463,16 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       throw Object.assign(new Error(problem), { reported: true })
     }
 
-    await apiClient.causal.createLink(
-      causeEvent.id,
-      effectEvent.id,
-      relationshipData
-    )
+    // Saved through the app's mutation, which has the graph's links read
+    // again: the new one is drawn without the caller doing anything.
+    await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData })
 
     // Closed before the link is read back: the form must not flash "already
     // exists" for the link it has just made.
     setPendingLink(null)
 
-    // The caller reads the graph's links again, and the new one is drawn
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [linkProblem, addError, onCausalLinkCreate])
+  }, [linkProblem, addError, createLink, onCausalLinkCreate])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return

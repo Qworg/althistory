@@ -56,7 +56,7 @@ interface GlobalState {
   /** Drops an arc from the selection (it was deleted). */
   deselectArc: (arcId: string) => void
   toggleEventSelection: (eventId: string) => void
-toggleArcSelection: (arcId: string) => void
+  toggleArcSelection: (arcId: string) => void
   clearSelection: () => void
   
   // Filter and view actions
