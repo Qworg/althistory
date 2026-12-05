@@ -75,11 +75,11 @@ type ParadoxArgs = [cause: Event, effect: Event];
 
 interface Harness {
   service: SimulationService;
-  create: Mock<CreateArgs, Promise<Event>>;
-  createCausalLink: Mock<LinkArgs, Promise<StoredCausalRelationship>>;
-  preventTemporalParadox: Mock<ParadoxArgs, boolean>;
-  deleteEvent: Mock<[id: string], Promise<boolean>>;
-  deleteCausalLinkById: Mock<[link: StoredCausalRelationship], Promise<void>>;
+  create: Mock<(...args: CreateArgs) => Promise<Event>>;
+  createCausalLink: Mock<(...args: LinkArgs) => Promise<StoredCausalRelationship>>;
+  preventTemporalParadox: Mock<(...args: ParadoxArgs) => boolean>;
+  deleteEvent: Mock<(id: string) => Promise<boolean>>;
+  deleteCausalLinkById: Mock<(link: StoredCausalRelationship) => Promise<void>>;
   /** What the live store holds now. */
   persisted: Event[];
 }
