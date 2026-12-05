@@ -123,7 +123,12 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
   });
 
   it("finishes a branch whose events' descriptions are longer than a link's evidence may be, and refuses an over-long prompt first (#86)", async () => {
-    const base = await engine.generateTimeline({ premise: 'American Revolution', divergencePoint: 'Declaration of Independence in 1776', eventCount: 4, dryRun: false });
+    const base = await engine.generateTimeline({
+      premise: 'American Revolution',
+      divergencePoint: 'Declaration of Independence in 1776',
+      eventCount: 4,
+      dryRun: false,
+    });
     const pivot = base.events[1]!;
     const long = (n: number, year: number): ExtractedEvent => ({
       tempId: `long-${n}`,
@@ -136,15 +141,26 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
       selected: true,
       edited: false,
     });
-    const generator = new TimelineGenerator({ llmClient: createMockLLM([long(1, 1878), long(2, 1879), long(3, 1880), long(4, 1881)]) });
+    const generator = new TimelineGenerator({
+      llmClient: createMockLLM([long(1, 1878), long(2, 1879), long(3, 1880), long(4, 1881)]),
+    });
     const container = await engine.getContainer();
-    const options = { sourceGraphId: base.graphId, divergeAtEventId: pivot.id, branchName: 'Long branch', eventCount: 4, dryRun: false };
+    const options = {
+      sourceGraphId: base.graphId,
+      divergeAtEventId: pivot.id,
+      branchName: 'Long branch',
+      eventCount: 4,
+      dryRun: false,
+    };
 
-    await expect(generator.generateBranch({ ...options, counterfactualPrompt: 'p'.repeat(2001) }, container)).rejects.toThrow(
-      /counterfactualPrompt is 2001 characters long; the most it may be is 2000/
+    await expect(
+      generator.generateBranch({ ...options, counterfactualPrompt: 'p'.repeat(2001) }, container)
+    ).rejects.toThrow(/counterfactualPrompt is 2001 characters long; the most it may be is 2000/);
+
+    const branched = await generator.generateBranch(
+      { ...options, counterfactualPrompt: 'The Crown concedes' },
+      container
     );
-
-    const branched = await generator.generateBranch({ ...options, counterfactualPrompt: 'The Crown concedes' }, container);
     const links = await engine.listCausalLinks(branched.graphId);
     const cascade = links.filter((link) => link.reasoning?.startsWith('Divergent cascade from'));
     expect(cascade.length).toBeGreaterThan(0);
@@ -154,10 +170,15 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
     }
 
     // A dry run previews the same evidence the real run writes.
-    const preview = await generator.generateBranch({ ...options, dryRun: true, counterfactualPrompt: 'The Crown concedes' }, container);
+    const preview = await generator.generateBranch(
+      { ...options, dryRun: true, counterfactualPrompt: 'The Crown concedes' },
+      container
+    );
     const previewed = preview.relationships.filter((link) => link.reasoning?.startsWith('Divergent cascade from'));
     expect(previewed.length).toBeGreaterThan(0);
-    expect(previewed.map((link) => link.reasoning)).toEqual(cascade.slice(0, previewed.length).map((link) => link.reasoning));
+    expect(previewed.map((link) => link.reasoning)).toEqual(
+      cascade.slice(0, previewed.length).map((link) => link.reasoning)
+    );
   });
 
   it('interpolates sub-events using generateExpand', async () => {
@@ -260,7 +281,11 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
       expect(expanded.eventCount).toBe(3);
       expectAround(expanded, '1815-06-18T00:00:00.000Z');
       expect(await engine.listEvents(graphId)).toHaveLength(4);
-      const preview = await engine.generateExpand({ graphId: await graphWith(['1815-06-18T00:00:00.000Z']), eventCount: 2, dryRun: true });
+      const preview = await engine.generateExpand({
+        graphId: await graphWith(['1815-06-18T00:00:00.000Z']),
+        eventCount: 2,
+        dryRun: true,
+      });
       expectAround(preview, '1815-06-18T00:00:00.000Z');
     });
 
@@ -424,15 +449,29 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
       ],
     };
     const graph = await engine.createGraph('Vael', undefined, world as never);
-    await engine.createEvent(graph.id, { description: 'The thaw council', timestamp: 'Thaw 4, 312 AR', actor: 'Council', target: 'Isles' });
-    const simulated = await engine.generateSimulate({ graphId: graph.id, steps: 3, timeAdvanceMonths: 1, dryRun: true });
-    const dates = simulated.events.map((event) => formatInWorld(storedCalendarSet(world)!, axisOf(toInstant(event.timestamp)) ?? 0n));
+    await engine.createEvent(graph.id, {
+      description: 'The thaw council',
+      timestamp: 'Thaw 4, 312 AR',
+      actor: 'Council',
+      target: 'Isles',
+    });
+    const simulated = await engine.generateSimulate({
+      graphId: graph.id,
+      steps: 3,
+      timeAdvanceMonths: 1,
+      dryRun: true,
+    });
+    const dates = simulated.events.map((event) =>
+      formatInWorld(storedCalendarSet(world)!, axisOf(toInstant(event.timestamp)) ?? 0n)
+    );
     expect(dates).toEqual(['Seedtide 4, 312 AR', 'Lowtide 4, 313 AR', 'Greywater 4, 313 AR']);
     await engine.deleteGraph(graph.id);
   });
 
   it('offers no --provider or --model on generate simulate, which never calls a model (#93)', () => {
-    const simulate = createProgram().commands.find((command) => command.name() === 'generate')!.commands.find((command) => command.name() === 'simulate')!;
+    const simulate = createProgram()
+      .commands.find((command) => command.name() === 'generate')!
+      .commands.find((command) => command.name() === 'simulate')!;
     const flags = simulate.options.map((option) => option.long);
     expect(flags).toContain('--months');
     expect(flags).not.toContain('--provider');
@@ -501,9 +540,16 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
 
   it("says why a configured model's answer was not used when it falls back to the template", async () => {
     const failing = createMockLLM([]);
-    vi.mocked(failing.extractEvents).mockRejectedValue(new Error('Anthropic request to claude-3-5-haiku-latest failed: 404 not_found_error'));
+    vi.mocked(failing.extractEvents).mockRejectedValue(
+      new Error('Anthropic request to claude-3-5-haiku-latest failed: 404 not_found_error')
+    );
     const container = await engine.getContainer();
-    const options = { premise: 'What if Vienna fell in 1683?', divergencePoint: 'Ottomans breach Vienna walls', eventCount: 3, dryRun: true };
+    const options = {
+      premise: 'What if Vienna fell in 1683?',
+      divergencePoint: 'Ottomans breach Vienna walls',
+      eventCount: 3,
+      dryRun: true,
+    };
 
     const result = await new TimelineGenerator({ llmClient: failing }).generateTimeline(options, container);
     expect(result.source).toBe('template');
@@ -526,11 +572,26 @@ describe('a time window', () => {
       version: 2 as const,
       dayLength: 86_400,
       primary: 'r',
-      calendars: [{ id: 'r', name: 'R', parts: [{ name: 'Thaw', days: 30 }, { name: 'Gale', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }], notation: { date: '{day}/{month}/{year}' } }],
+      calendars: [
+        {
+          id: 'r',
+          name: 'R',
+          parts: [
+            { name: 'Thaw', days: 30 },
+            { name: 'Gale', days: 30 },
+          ],
+          epoch: 0,
+          eras: [{ label: 'AR', from: 1 }],
+          notation: { date: '{day}/{month}/{year}' },
+        },
+      ],
     };
     const window = parseTimeWindow('4/Thaw/312 AR..5/Gale/312 AR', slashed);
     expect(window.end).toBeGreaterThan(window.start);
-    expect(parseTimeWindow('1871-03/1871-09')).toEqual({ start: Date.parse('1871-03-01T00:00:00.000Z'), end: Date.parse('1871-09-30T23:59:59.999Z') });
+    expect(parseTimeWindow('1871-03/1871-09')).toEqual({
+      start: Date.parse('1871-03-01T00:00:00.000Z'),
+      end: Date.parse('1871-09-30T23:59:59.999Z'),
+    });
     expect(() => parseTimeWindow('1871/1872/1873')).toThrow(/Invalid time window/);
   });
 });

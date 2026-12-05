@@ -4,9 +4,7 @@ import { ValidationError } from './errors';
 
 describe('assertWebhookTarget', () => {
   it('accepts and normalizes a public https URL', () => {
-    expect(assertWebhookTarget('https://example.com/hooks/job')).toBe(
-      'https://example.com/hooks/job'
-    );
+    expect(assertWebhookTarget('https://example.com/hooks/job')).toBe('https://example.com/hooks/job');
   });
 
   it('accepts http webhooks', () => {
@@ -19,12 +17,8 @@ describe('assertWebhookTarget', () => {
   });
 
   it('rejects non-http schemes', () => {
-    expect(() => assertWebhookTarget('ftp://example.com/hook')).toThrow(
-      'scheme must be http or https'
-    );
-    expect(() => assertWebhookTarget('file:///etc/passwd')).toThrow(
-      'scheme must be http or https'
-    );
+    expect(() => assertWebhookTarget('ftp://example.com/hook')).toThrow('scheme must be http or https');
+    expect(() => assertWebhookTarget('file:///etc/passwd')).toThrow('scheme must be http or https');
   });
 
   it('rejects embedded credentials', () => {
@@ -91,7 +85,10 @@ describe('assertWebhookTargetResolved', () => {
 
   it('accepts a name that resolves only to public addresses', async () => {
     await expect(
-      assertWebhookTargetResolved('https://hooks.example.com/x', resolvesTo('93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c'))
+      assertWebhookTargetResolved(
+        'https://hooks.example.com/x',
+        resolvesTo('93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c')
+      )
     ).resolves.toBe('https://hooks.example.com/x');
   });
 

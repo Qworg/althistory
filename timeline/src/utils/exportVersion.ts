@@ -38,7 +38,8 @@ export function exportVersionOf(data: {
   for (const arc of data.arcs) if (isDeepTimestamp(arc.start_time) || isDeepTimestamp(arc.end_time)) return '1.1';
   for (const entity of data.embedded ?? []) {
     if (!entity) continue;
-    if (isDeepTimestamp(entity.timestamp) || isDeepTimestamp(entity.start_time) || isDeepTimestamp(entity.end_time)) return '1.1';
+    if (isDeepTimestamp(entity.timestamp) || isDeepTimestamp(entity.start_time) || isDeepTimestamp(entity.end_time))
+      return '1.1';
   }
   return '1.0';
 }

@@ -13,7 +13,9 @@ describe('the vitest configs', () => {
   const tsconfig = fs.readFileSync(path.resolve(__dirname, '../../tsconfig.json'), 'utf8');
   // The bare (non-wildcard) path keys, such as `@althistory/calendar`; the
   // `@/...` wildcards are all covered by the `@` alias.
-  const bare = [...tsconfig.matchAll(/"([^"*]+)":\s*\[/g)].map((match) => match[1]).filter((key) => key.startsWith('@') && !key.startsWith('@/'));
+  const bare = [...tsconfig.matchAll(/"([^"*]+)":\s*\[/g)]
+    .map((match) => match[1])
+    .filter((key) => key.startsWith('@') && !key.startsWith('@/'));
 
   it('alias every bare path tsconfig maps', () => {
     expect(bare).toContain('@althistory/calendar');
@@ -28,5 +30,41 @@ describe('the vitest configs', () => {
       expect(source, file).toMatch(/import \{ aliases \} from '\.\/vitest\.aliases'/);
       expect(source, file).toMatch(/alias: (aliases|\{\s*\.\.\.aliases,?\s*\})/);
     }
+  });
+});
+
+/**
+ * `npm run test:load` used to filter the default run for `*.load.test.ts`,
+ * which the default config excludes, so it found no files and failed. The load
+ * tests have a config of their own, behind the cloud suites' guards.
+ */
+describe('the load-test config', () => {
+  const read = (file: string): string => fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8');
+
+  it('is what `npm run test:load` runs', () => {
+    const scripts = JSON.parse(read('package.json')).scripts as Record<string, string>;
+    expect(scripts['test:load']).toMatch(/--config vitest\.load\.config\.ts/);
+  });
+
+  it('takes the cloud config, with its guards and aliases, and runs only the load tests', () => {
+    const source = read('vitest.load.config.ts');
+    expect(source).toMatch(/import cloud from '\.\/vitest\.cloud\.config'/);
+    expect(source).toMatch(/\.\.\.cloud,/);
+    expect(source).toMatch(/\.\.\.cloud\.test,/);
+    expect(source).toMatch(/include: \['src\/\*\*\/\*\.load\.test\.ts'\]/);
+  });
+
+  it('has load tests to run, which the default config leaves out', () => {
+    const loadTests: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.load.test.ts')) loadTests.push(full);
+      }
+    };
+    walk(path.resolve(__dirname, '..'));
+    expect(loadTests.length).toBeGreaterThan(0);
+    expect(read('vitest.config.ts')).toMatch(/'\*\*\/\*\.load\.test\.ts'/);
   });
 });

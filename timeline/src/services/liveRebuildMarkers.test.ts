@@ -39,7 +39,11 @@ describe('live-store rebuild markers (#87)', () => {
   function service(clear: (graphId: string) => Promise<void>, existing = new Set(['g1', 'g2'])) {
     const created: string[] = [];
     const repositories = {
-      eventRepository: { create: vi.fn(async (data: { id: string }) => { created.push(data.id); }) },
+      eventRepository: {
+        create: vi.fn(async (data: { id: string }) => {
+          created.push(data.id);
+        }),
+      },
       arcRepository: { create: vi.fn() },
       causalService: { restoreCausalLink: vi.fn() },
     } as unknown as GraphScopedRepositories;
@@ -138,7 +142,9 @@ describe('live-store rebuild markers (#87)', () => {
 
       // Two requests at once are both refused straight away, and start one rebuild, which fails.
       const both = await Promise.allSettled([sync.ensureLive('g1'), sync.ensureLive('g1')]);
-      expect(both.every((outcome) => outcome.status === 'rejected' && outcome.reason instanceof LiveStoreRebuildPendingError)).toBe(true);
+      expect(
+        both.every((outcome) => outcome.status === 'rejected' && outcome.reason instanceof LiveStoreRebuildPendingError)
+      ).toBe(true);
       await sync.retryOf('g1');
       expect(clears).toBe(2);
 
@@ -196,7 +202,9 @@ describe('live-store rebuild markers (#87)', () => {
     const budget = new RequestBudget(1, () => undefined);
     budget.start();
     try {
-      await expect(runWithBudget(budget, () => sync.ensureLive('g1'))).rejects.toBeInstanceOf(LiveStoreRebuildPendingError);
+      await expect(runWithBudget(budget, () => sync.ensureLive('g1'))).rejects.toBeInstanceOf(
+        LiveStoreRebuildPendingError
+      );
       await new Promise((resolve) => setTimeout(resolve, 20));
       await sync.retryOf('g1');
     } finally {
@@ -214,8 +222,22 @@ describe('live-store rebuild markers (#87)', () => {
       },
       arcs: {},
       relationships: {
-        l1: { cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' },
-        l2: { cause_event_id: 'e1', effect_event_id: 'gone', weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' },
+        l1: {
+          cause_event_id: 'e1',
+          effect_event_id: 'e2',
+          weight: 0.5,
+          confidence: 0.5,
+          evidence: 'x',
+          relationship_type: 'direct',
+        },
+        l2: {
+          cause_event_id: 'e1',
+          effect_event_id: 'gone',
+          weight: 0.5,
+          confidence: 0.5,
+          evidence: 'x',
+          relationship_type: 'direct',
+        },
       },
       pressures: {},
     };
@@ -224,12 +246,18 @@ describe('live-store rebuild markers (#87)', () => {
     const repositories = {
       eventRepository: {
         create: vi.fn(async (data: { id: string }) => {
-          if (writes === 'refused') throw new Error('Failed to create event: Neo.TransientError.General.DatabaseUnavailable');
-          if (writes === 'one bad' && data.id === 'e2') throw new ValidationError('description is required', 'description', '');
+          if (writes === 'refused')
+            throw new Error('Failed to create event: Neo.TransientError.General.DatabaseUnavailable');
+          if (writes === 'one bad' && data.id === 'e2')
+            throw new ValidationError('description is required', 'description', '');
         }),
       },
       arcRepository: { create: vi.fn() },
-      causalService: { restoreCausalLink: vi.fn(async (link: { id: string }) => { restored.push(link.id); }) },
+      causalService: {
+        restoreCausalLink: vi.fn(async (link: { id: string }) => {
+          restored.push(link.id);
+        }),
+      },
     } as unknown as GraphScopedRepositories;
     const sync = new LiveStoreSyncService({
       checkout: async () => twoEvents,

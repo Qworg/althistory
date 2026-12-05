@@ -8,9 +8,9 @@ vi.mock('@/utils/database', () => ({
   getDatabaseManager: vi.fn(() => ({
     getNeo4jSession: vi.fn(() => ({
       run: vi.fn(),
-      close: vi.fn()
-    }))
-  }))
+      close: vi.fn(),
+    })),
+  })),
 }));
 
 describe('DatabaseOptimizationService', () => {
@@ -21,16 +21,16 @@ describe('DatabaseOptimizationService', () => {
     service = new DatabaseOptimizationService();
     mockSession = {
       run: vi.fn(),
-      close: vi.fn()
+      close: vi.fn(),
     };
-    
+
     (getDatabaseManager as any).mockReturnValue({
-      getNeo4jSession: vi.fn(() => mockSession)
+      getNeo4jSession: vi.fn(() => mockSession),
     });
   });
 
   describe('createOptimizedIndexes', () => {
-    it('creates the schema\'s indexes, the one list, and none it has retired (#87 review)', async () => {
+    it("creates the schema's indexes, the one list, and none it has retired (#87 review)", async () => {
       mockSession.run.mockResolvedValue({ records: [] });
 
       await service.createOptimizedIndexes();
@@ -48,12 +48,12 @@ describe('DatabaseOptimizationService', () => {
         'arc_graph_level',
         'arc_graph_start_time',
         'causal_graph',
-        'pressure_graph_id'
+        'pressure_graph_id',
       ]) {
-        expect(indexQueries.some(query => query.includes(` ${name} `))).toBe(true);
+        expect(indexQueries.some((query) => query.includes(` ${name} `))).toBe(true);
       }
       for (const retired of RETIRED_INDEXES) {
-        expect(indexQueries.some(query => query.includes(` ${retired} `))).toBe(false);
+        expect(indexQueries.some((query) => query.includes(` ${retired} `))).toBe(false);
       }
     });
 
@@ -77,7 +77,7 @@ describe('DatabaseOptimizationService', () => {
 
       // Should not throw error even if some indexes fail
       await expect(service.createOptimizedIndexes()).resolves.not.toThrow();
-      
+
       expect(mockSession.close).toHaveBeenCalled();
     });
   });
@@ -89,15 +89,13 @@ describe('DatabaseOptimizationService', () => {
         summary: {
           profile: {
             operatorType: 'NodeByLabelScan',
-            children: []
-          }
-        }
+            children: [],
+          },
+        },
       };
 
       // Add delay to make execution time measurable
-      mockSession.run.mockImplementation(() => 
-        new Promise(resolve => setTimeout(() => resolve(mockResult), 5))
-      );
+      mockSession.run.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(mockResult), 5)));
 
       const query = 'MATCH (e:Event) RETURN e LIMIT 10';
       const metrics = await service.analyzeQueryPerformance(query);
@@ -106,7 +104,7 @@ describe('DatabaseOptimizationService', () => {
         queryType: 'event_query',
         recordsReturned: 2,
         planDescription: 'NodeByLabelScan',
-        indexesUsed: expect.any(Array)
+        indexesUsed: expect.any(Array),
       });
 
       expect(metrics.executionTime).toBeGreaterThan(0);
@@ -117,7 +115,7 @@ describe('DatabaseOptimizationService', () => {
     it('should throw PerformanceError for slow queries', async () => {
       const mockResult = {
         records: [],
-        summary: { profile: null }
+        summary: { profile: null },
       };
 
       // Mock Date.now() to simulate slow query (more reliable than real setTimeout)
@@ -134,8 +132,7 @@ describe('DatabaseOptimizationService', () => {
       const query = 'MATCH (e:Event) RETURN e';
 
       try {
-        await expect(service.analyzeQueryPerformance(query))
-          .rejects.toThrow('Query exceeded performance threshold');
+        await expect(service.analyzeQueryPerformance(query)).rejects.toThrow('Query exceeded performance threshold');
       } finally {
         // Restore Date.now
         vi.spyOn(Date, 'now').mockRestore();
@@ -148,23 +145,19 @@ describe('DatabaseOptimizationService', () => {
       const mockResult = {
         records: [
           { get: vi.fn().mockReturnValue({ id: '1', name: 'Test' }) },
-          { get: vi.fn().mockReturnValue({ id: '2', name: 'Test2' }) }
-        ]
+          { get: vi.fn().mockReturnValue({ id: '2', name: 'Test2' }) },
+        ],
       };
 
       mockSession.run.mockResolvedValue(mockResult);
 
       const mapper = (record: any) => ({ id: record.get().id });
-      const result = await service.executeOptimizedQuery(
-        'MATCH (e:Event) RETURN e',
-        {},
-        mapper
-      );
+      const result = await service.executeOptimizedQuery('MATCH (e:Event) RETURN e', {}, mapper);
 
       expect(result.results).toHaveLength(2);
       expect(result.metrics).toMatchObject({
         queryType: 'event_query',
-        recordsReturned: 2
+        recordsReturned: 2,
       });
       expect(mockSession.close).toHaveBeenCalled();
     });
@@ -173,10 +166,9 @@ describe('DatabaseOptimizationService', () => {
       // Mock a query that never resolves
       mockSession.run.mockImplementation(() => new Promise(() => {}));
 
-      await expect(service.executeOptimizedQuery(
-        'MATCH (e:Event) RETURN e',
-        {}
-      )).rejects.toThrow('Query timeout exceeded');
+      await expect(service.executeOptimizedQuery('MATCH (e:Event) RETURN e', {})).rejects.toThrow(
+        'Query timeout exceeded'
+      );
     });
   });
 
@@ -188,7 +180,7 @@ describe('DatabaseOptimizationService', () => {
         averageExecutionTime: 0,
         slowestQueries: [],
         queryTypeBreakdown: {},
-        indexUsageStats: {}
+        indexUsageStats: {},
       });
     });
 
@@ -196,7 +188,7 @@ describe('DatabaseOptimizationService', () => {
       // Generate some test metrics
       const mockResult = {
         records: [{ get: vi.fn() }],
-        summary: { profile: { operatorType: 'IndexSeek' } }
+        summary: { profile: { operatorType: 'IndexSeek' } },
       };
 
       // Use Date.now() mock to ensure measurable execution times
@@ -232,7 +224,7 @@ describe('DatabaseOptimizationService', () => {
       // Generate some slow query metrics
       const mockResult = {
         records: Array(1000).fill({ get: vi.fn() }),
-        summary: { profile: null }
+        summary: { profile: null },
       };
 
       // Use Date.now() mock to simulate slow queries (> 50% of threshold)
@@ -265,7 +257,7 @@ describe('DatabaseOptimizationService', () => {
     it('should correctly identify different query types', async () => {
       const mockResult = {
         records: [],
-        summary: { profile: null }
+        summary: { profile: null },
       };
 
       mockSession.run.mockResolvedValue(mockResult);
@@ -276,7 +268,7 @@ describe('DatabaseOptimizationService', () => {
         { query: 'MATCH (e:Event) RETURN e', expected: 'event_query' },
         { query: 'MATCH (a:Arc) RETURN a', expected: 'arc_query' },
         { query: 'CREATE (e:Event {id: "test"}) RETURN e', expected: 'create_operation' },
-        { query: 'MERGE (e:Event {id: "test"}) RETURN e', expected: 'upsert_operation' }
+        { query: 'MERGE (e:Event {id: "test"}) RETURN e', expected: 'upsert_operation' },
       ];
 
       for (const testCase of testCases) {
@@ -290,20 +282,20 @@ describe('DatabaseOptimizationService', () => {
     it('should clear all performance metrics', async () => {
       const mockResult = {
         records: [],
-        summary: { profile: null }
+        summary: { profile: null },
       };
 
       mockSession.run.mockResolvedValue(mockResult);
 
       // Generate some metrics
       await service.analyzeQueryPerformance('MATCH (e:Event) RETURN e');
-      
+
       let stats = service.getPerformanceStatistics();
       expect(stats.queryTypeBreakdown['event_query']).toBe(1);
 
       // Clear metrics
       service.clearPerformanceMetrics();
-      
+
       stats = service.getPerformanceStatistics();
       expect(stats.averageExecutionTime).toBe(0);
       expect(Object.keys(stats.queryTypeBreakdown)).toHaveLength(0);

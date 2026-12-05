@@ -127,9 +127,7 @@ export type ChangeRecord = ChangeBody & {
 
 export type ChangeListener = (record: ChangeRecord) => void;
 
-export type ReplayResult =
-  | { ok: true; records: ChangeRecord[] }
-  | { ok: false; reason: 'gap' | 'epoch' };
+export type ReplayResult = { ok: true; records: ChangeRecord[] } | { ok: false; reason: 'gap' | 'epoch' };
 
 export interface ChangeFeedOptions {
   /** How many messages one graph keeps for catch-up. Defaults to 500. */

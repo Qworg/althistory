@@ -13,7 +13,10 @@ interface Existing {
 }
 
 /** A session that answers the migration's reads from a script and records its writes. */
-function fakeSession(existing: Existing[], opts: { unattributed?: Record<string, number>; duplicates?: Record<string, Array<[string, string]>> } = {}) {
+function fakeSession(
+  existing: Existing[],
+  opts: { unattributed?: Record<string, number>; duplicates?: Record<string, Array<[string, string]>> } = {}
+) {
   const writes: string[] = [];
   const session: ConstraintMigrationSession = {
     async run(query: string) {
@@ -23,7 +26,8 @@ function fakeSession(existing: Existing[], opts: { unattributed?: Record<string,
       }
       const label = /MATCH \(n:(\w+)\)/.exec(query)?.[1] ?? '';
       if (query.includes('RETURN count(n)')) return { records: [get({ total: opts.unattributed?.[label] ?? 0 })] };
-      if (query.includes('WHERE held > 1')) return { records: (opts.duplicates?.[label] ?? []).map(([graphId, id]) => get({ graphId, id })) };
+      if (query.includes('WHERE held > 1'))
+        return { records: (opts.duplicates?.[label] ?? []).map(([graphId, id]) => get({ graphId, id })) };
       writes.push(query);
       return { records: [] };
     },
@@ -60,7 +64,9 @@ describe('migrateGraphScopedIdConstraints (#35)', () => {
     expect(result.dropped).toEqual(['event_id', 'arc_id']);
     const statements = writes.filter((w) => w !== 'close');
     expect(statements).toHaveLength(4);
-    expect(statements.findIndex((w) => w.includes('event_graph_id'))).toBeLessThan(statements.findIndex((w) => w.startsWith('DROP CONSTRAINT `event_id`')));
+    expect(statements.findIndex((w) => w.includes('event_graph_id'))).toBeLessThan(
+      statements.findIndex((w) => w.startsWith('DROP CONSTRAINT `event_id`'))
+    );
     expect(statements.some((w) => w.includes('pressure_id'))).toBe(false);
     expect(writes.at(-1)).toBe('close');
   });
@@ -106,7 +112,11 @@ describe('migrateGraphScopedIdConstraints (#35)', () => {
   it('reports nodes with no graph and still migrates', async () => {
     const warnings: string[] = [];
     const { session } = fakeSession(oldOnes, { unattributed: { Event: 3, Arc: 1 } });
-    const result = await migrateGraphScopedIdConstraints({ openSession: () => session, log: () => undefined, warn: (m) => warnings.push(m) });
+    const result = await migrateGraphScopedIdConstraints({
+      openSession: () => session,
+      log: () => undefined,
+      warn: (m) => warnings.push(m),
+    });
     expect(result.unattributed).toEqual({ events: 3, arcs: 1 });
     expect(result.created).toHaveLength(2);
     expect(warnings).toHaveLength(2);

@@ -105,9 +105,9 @@ describe('FetchHttpClient request path', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(
-      new FetchHttpClient(10).request({ url: 'https://en.wikipedia.org/w/api.php' })
-    ).rejects.toThrow(/aborted/i);
+    await expect(new FetchHttpClient(10).request({ url: 'https://en.wikipedia.org/w/api.php' })).rejects.toThrow(
+      /aborted/i
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(aborted).toBe(true);
@@ -117,9 +117,7 @@ describe('FetchHttpClient request path', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(new FetchHttpClient(1000).request({ url: 'not a url' })).rejects.toThrow(
-      /Invalid request URL/
-    );
+    await expect(new FetchHttpClient(1000).request({ url: 'not a url' })).rejects.toThrow(/Invalid request URL/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -171,9 +169,9 @@ describe('FetchHttpClient request path', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       const client = new FetchHttpClient(1000);
-      await expect(
-        client.request({ url: 'https://en.wikipedia.org/wiki/Source' })
-      ).rejects.toThrow(/Refusing request to disallowed host: 169.254.169.254/);
+      await expect(client.request({ url: 'https://en.wikipedia.org/wiki/Source' })).rejects.toThrow(
+        /Refusing request to disallowed host: 169.254.169.254/
+      );
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
@@ -189,9 +187,9 @@ describe('FetchHttpClient request path', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       const client = new FetchHttpClient(1000);
-      await expect(
-        client.request({ url: 'https://en.wikipedia.org/wiki/Source' })
-      ).rejects.toThrow(/Refusing non-HTTPS request/);
+      await expect(client.request({ url: 'https://en.wikipedia.org/wiki/Source' })).rejects.toThrow(
+        /Refusing non-HTTPS request/
+      );
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
@@ -205,9 +203,9 @@ describe('FetchHttpClient request path', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       const client = new FetchHttpClient(1000);
-      await expect(
-        client.request({ url: 'https://en.wikipedia.org/wiki/Source' })
-      ).rejects.toThrow(/redirect without Location header/);
+      await expect(client.request({ url: 'https://en.wikipedia.org/wiki/Source' })).rejects.toThrow(
+        /redirect without Location header/
+      );
     });
 
     it('rejects redirect loops exceeding maximum hop limit', async () => {
@@ -221,15 +219,14 @@ describe('FetchHttpClient request path', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       const client = new FetchHttpClient(1000);
-      await expect(
-        client.request({ url: 'https://en.wikipedia.org/wiki/Loop' })
-      ).rejects.toThrow(/Exceeded maximum redirect limit of 5/);
+      await expect(client.request({ url: 'https://en.wikipedia.org/wiki/Loop' })).rejects.toThrow(
+        /Exceeded maximum redirect limit of 5/
+      );
 
       expect(fetchMock).toHaveBeenCalledTimes(6);
     });
   });
 });
-
 
 describe('FetchHttpClient error headers', () => {
   afterEach(() => {
@@ -326,7 +323,11 @@ describe('PoliteHttpClient', () => {
       // Real sleep and clock, both driven by the fake timers.
       const client = new PoliteHttpClient(inner, { minIntervalMs: 400 });
 
-      const all = Promise.all([client.request({ url: 'a' }), client.request({ url: 'b' }), client.request({ url: 'c' })]);
+      const all = Promise.all([
+        client.request({ url: 'a' }),
+        client.request({ url: 'b' }),
+        client.request({ url: 'c' }),
+      ]);
       await vi.advanceTimersByTimeAsync(1000);
       await all;
 
@@ -339,7 +340,10 @@ describe('PoliteHttpClient', () => {
   it('waits out Retry-After on a 429 and then succeeds', async () => {
     const clock = fakeClock();
     const inner: HttpClient = {
-      request: vi.fn().mockRejectedValueOnce(tooMany({ 'retry-after': '3' })).mockResolvedValue(ok),
+      request: vi
+        .fn()
+        .mockRejectedValueOnce(tooMany({ 'retry-after': '3' }))
+        .mockResolvedValue(ok),
     };
     const client = new PoliteHttpClient(inner, { minIntervalMs: 0, ...clock });
 
@@ -365,7 +369,9 @@ describe('PoliteHttpClient', () => {
     await expect(new PoliteHttpClient(retried, { minIntervalMs: 0, ...clock }).request({ url: 'a' })).resolves.toBe(ok);
 
     const notFound: HttpClient = { request: vi.fn().mockRejectedValue(new HttpRequestError(404, 'u')) };
-    await expect(new PoliteHttpClient(notFound, { minIntervalMs: 0, ...clock }).request({ url: 'a' })).rejects.toThrow();
+    await expect(
+      new PoliteHttpClient(notFound, { minIntervalMs: 0, ...clock }).request({ url: 'a' })
+    ).rejects.toThrow();
     expect(notFound.request).toHaveBeenCalledTimes(1);
   });
 

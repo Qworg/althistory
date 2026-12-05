@@ -6,7 +6,6 @@ import type { SimulationDomain } from '@/services/SimulationService';
 import type { WorldCalendarSet } from '@althistory/calendar';
 import type { DroppedRows } from '@/services/ingestion/types';
 
-
 export type OutputFormat = 'json' | 'ndjson' | 'markdown' | 'plain';
 
 export interface GlobalCLIOptions {
@@ -102,13 +101,7 @@ export interface CausalRelationshipDto {
 }
 
 export interface ValidationIssueDto {
-  type:
-    | 'temporal'
-    | 'containment'
-    | 'causal_direction'
-    | 'causal_cycle'
-    | 'orphan_reference'
-    | 'cross_graph_reference';
+  type: 'temporal' | 'containment' | 'causal_direction' | 'causal_cycle' | 'orphan_reference' | 'cross_graph_reference';
   severity: 'error' | 'warning';
   message: string;
   entityId?: string;

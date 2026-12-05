@@ -27,10 +27,8 @@ export class TemporalService {
     // Repositories require a database manager. Only reach for the singleton when
     // the caller did not inject a repository, so constructing the service with
     // both repositories never touches the database.
-    this.eventRepository =
-      eventRepository || new EventRepository(getDatabaseManager());
-    this.arcRepository =
-      arcRepository || new ArcRepository(getDatabaseManager());
+    this.eventRepository = eventRepository || new EventRepository(getDatabaseManager());
+    this.arcRepository = arcRepository || new ArcRepository(getDatabaseManager());
   }
   /**
    * Validate that an event falls within an arc's temporal boundaries
@@ -53,7 +51,10 @@ export class TemporalService {
    * Validate that a child arc is completely contained within a parent arc
    */
   validateArcNesting(parentArc: Arc, childArc: Arc): boolean {
-    if (compareInstants(childArc.start_time, parentArc.start_time) < 0 || compareInstants(childArc.end_time, parentArc.end_time) > 0) {
+    if (
+      compareInstants(childArc.start_time, parentArc.start_time) < 0 ||
+      compareInstants(childArc.end_time, parentArc.end_time) > 0
+    ) {
       throw new TemporalConstraintError(
         `Child arc ${childArc.id} extends beyond parent arc ${parentArc.id} boundaries`,
         undefined,
@@ -77,12 +78,12 @@ export class TemporalService {
       // Try to get from cache first
       const cachedResult = await this.cacheManager.get<Arc[]>(cacheKey);
       if (cachedResult) {
-        return cachedResult.map(arcData => new Arc(arcData));
+        return cachedResult.map((arcData) => new Arc(arcData));
       }
 
       // Query database with performance monitoring
       const arcs = await this.arcRepository.findOverlappingArcs(timeRange, limit, offset);
-      
+
       // Check performance constraint
       const duration = Date.now() - startTime;
       if (duration > this.config.performance.queryTimeoutMs) {
@@ -95,16 +96,19 @@ export class TemporalService {
       }
 
       // Cache the result
-      await this.cacheManager.set(cacheKey, arcs.map(arc => arc.toJSON()));
+      await this.cacheManager.set(
+        cacheKey,
+        arcs.map((arc) => arc.toJSON())
+      );
 
       return arcs;
     } catch (error) {
       const duration = Date.now() - startTime;
-      
+
       if (error instanceof PerformanceError) {
         throw error;
       }
-      
+
       throw new Error(`Failed to find overlapping arcs (${duration}ms): ${error}`);
     }
   }
@@ -120,7 +124,7 @@ export class TemporalService {
       // Try to get from cache first
       const cachedResult = await this.cacheManager.get<Event[]>(cacheKey);
       if (cachedResult) {
-        return cachedResult.map(eventData => new Event(eventData));
+        return cachedResult.map((eventData) => new Event(eventData));
       }
 
       // Apply default pagination to prevent excessive results
@@ -129,7 +133,7 @@ export class TemporalService {
 
       // Query database with performance monitoring
       const events = await this.eventRepository.findByTimeRange(timeRange, effectiveLimit, effectiveOffset);
-      
+
       // Check performance constraint
       const duration = Date.now() - startTime;
       if (duration > this.config.performance.queryTimeoutMs) {
@@ -142,16 +146,19 @@ export class TemporalService {
       }
 
       // Cache the result
-      await this.cacheManager.set(cacheKey, events.map(event => event.toJSON()));
+      await this.cacheManager.set(
+        cacheKey,
+        events.map((event) => event.toJSON())
+      );
 
       return events;
     } catch (error) {
       const duration = Date.now() - startTime;
-      
+
       if (error instanceof PerformanceError) {
         throw error;
       }
-      
+
       throw new Error(`Failed to find events in range (${duration}ms): ${error}`);
     }
   }
@@ -159,7 +166,12 @@ export class TemporalService {
   /**
    * Find events by actor within a time range with caching
    */
-  async findEventsByActorAndRange(actor: string, timeRange: TimeRange, limit?: number, offset?: number): Promise<Event[]> {
+  async findEventsByActorAndRange(
+    actor: string,
+    timeRange: TimeRange,
+    limit?: number,
+    offset?: number
+  ): Promise<Event[]> {
     const startTime = Date.now();
     const cacheKey = CacheKeyGenerator.eventsByActorAndRange(actor, timeRange, limit, offset, this.graphId);
 
@@ -167,7 +179,7 @@ export class TemporalService {
       // Try to get from cache first
       const cachedResult = await this.cacheManager.get<Event[]>(cacheKey);
       if (cachedResult) {
-        return cachedResult.map(eventData => new Event(eventData));
+        return cachedResult.map((eventData) => new Event(eventData));
       }
 
       // Apply default pagination
@@ -175,8 +187,13 @@ export class TemporalService {
       const effectiveOffset = offset || 0;
 
       // Query database
-      const events = await this.eventRepository.findByActorAndTimeRange(actor, timeRange, effectiveLimit, effectiveOffset);
-      
+      const events = await this.eventRepository.findByActorAndTimeRange(
+        actor,
+        timeRange,
+        effectiveLimit,
+        effectiveOffset
+      );
+
       // Check performance constraint
       const duration = Date.now() - startTime;
       if (duration > this.config.performance.queryTimeoutMs) {
@@ -189,16 +206,19 @@ export class TemporalService {
       }
 
       // Cache the result
-      await this.cacheManager.set(cacheKey, events.map(event => event.toJSON()));
+      await this.cacheManager.set(
+        cacheKey,
+        events.map((event) => event.toJSON())
+      );
 
       return events;
     } catch (error) {
       const duration = Date.now() - startTime;
-      
+
       if (error instanceof PerformanceError) {
         throw error;
       }
-      
+
       throw new Error(`Failed to find events by actor and range (${duration}ms): ${error}`);
     }
   }

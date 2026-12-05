@@ -27,10 +27,21 @@ import type { AlthistoryExport } from '@/services/ExportService';
 const P1_AT = '1600-01-01T00:00:00.000Z';
 const P2_AT = '1601-01-01T00:00:00.000Z';
 
-function documentOf(events: Array<{ id: string; timestamp: string }>, links: Array<{ id: string; cause: string; effect: string }> = []): string {
+function documentOf(
+  events: Array<{ id: string; timestamp: string }>,
+  links: Array<{ id: string; cause: string; effect: string }> = []
+): string {
   return JSON.stringify({
     version: '1.0',
-    metadata: { graphId: 'doc', graphName: 'doc', description: '', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 0, checksum: '' },
+    metadata: {
+      graphId: 'doc',
+      graphName: 'doc',
+      description: '',
+      exportedAt: new Date().toISOString(),
+      sourceVersion: '1.0.0',
+      graphVersion: 0,
+      checksum: '',
+    },
     data: {
       events: events.map((event) => ({ ...event, description: `${event.id} moved`, actor: 'A', target: 'B' })),
       arcs: [],
@@ -90,7 +101,18 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     return (
       await container.authService.createApiKey({
         name: 'Import',
-        permissions: ['read:graphs', 'write:graphs', 'read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'export', 'import'],
+        permissions: [
+          'read:graphs',
+          'write:graphs',
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'export',
+          'import',
+        ],
       })
     ).key;
   }
@@ -104,10 +126,18 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
 
   /** A graph with P1 (1600) causing P2 (1601). */
   async function linkedPair(): Promise<string> {
-    const created = await importer.executeImport(JSON.parse(documentOf(
-      [{ id: 'P1', timestamp: P1_AT }, { id: 'P2', timestamp: P2_AT }],
-      [{ id: 'l1', cause: 'P1', effect: 'P2' }]
-    )) as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
+    const created = await importer.executeImport(
+      JSON.parse(
+        documentOf(
+          [
+            { id: 'P1', timestamp: P1_AT },
+            { id: 'P2', timestamp: P2_AT },
+          ],
+          [{ id: 'l1', cause: 'P1', effect: 'P2' }]
+        )
+      ) as AlthistoryExport,
+      { mode: 'create-new', conflictResolution: 'skip' }
+    );
     expect(created.success).toBe(true);
     return created.graphId;
   }
@@ -119,7 +149,8 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
   }
 
   async function exportErrors(graphId: string): Promise<string[]> {
-    const exported = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
+    const exported = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false }))
+      .export;
     return (await new ImportService({ dataDir: dir }).validateFormat(exported)).errors.map((error) => error.code);
   }
 
@@ -130,7 +161,10 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
       const graphId = await linkedPair();
 
       await expect(
-        engine().importGraph(documentOf([{ id: 'P1', timestamp: '1700-01-01T00:00:00.000Z' }]), { strategy: 'overwrite', graphId })
+        engine().importGraph(documentOf([{ id: 'P1', timestamp: '1700-01-01T00:00:00.000Z' }]), {
+          strategy: 'overwrite',
+          graphId,
+        })
       ).rejects.toThrow(/Causal paradox: cause event \(P1\) occurs after effect event \(P2\)/);
 
       expect(await timesIn(graphId)).toEqual({ P1: P1_AT, P2: P2_AT });
@@ -141,7 +175,10 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
       const graphId = await linkedPair();
 
       await engine().importGraph(
-        documentOf([{ id: 'P1', timestamp: '1700-01-01T00:00:00.000Z' }, { id: 'P2', timestamp: '1701-01-01T00:00:00.000Z' }]),
+        documentOf([
+          { id: 'P1', timestamp: '1700-01-01T00:00:00.000Z' },
+          { id: 'P2', timestamp: '1701-01-01T00:00:00.000Z' },
+        ]),
         { strategy: 'overwrite', graphId }
       );
 
@@ -152,7 +189,10 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     it(`${engineName}: under skip, the graph keeps its dates, so nothing is refused`, async () => {
       const graphId = await linkedPair();
 
-      await engine().importGraph(documentOf([{ id: 'P1', timestamp: '1700-01-01T00:00:00.000Z' }]), { strategy: 'skip', graphId });
+      await engine().importGraph(documentOf([{ id: 'P1', timestamp: '1700-01-01T00:00:00.000Z' }]), {
+        strategy: 'skip',
+        graphId,
+      });
 
       expect(await timesIn(graphId)).toEqual({ P1: P1_AT, P2: P2_AT });
     });
@@ -160,13 +200,25 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     it(`${engineName}: judges the document's own link at the dates the import ends with, as both engines do`, async () => {
       // E (2000) and X (1950), unlinked. The document moves E to 1900 and
       // links E to X: in order at the end, out of order at the stored dates.
-      const created = await importer.executeImport(JSON.parse(documentOf(
-        [{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }, { id: 'X', timestamp: '1950-01-01T00:00:00.000Z' }]
-      )) as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
+      const created = await importer.executeImport(
+        JSON.parse(
+          documentOf([
+            { id: 'E', timestamp: '2000-01-01T00:00:00.000Z' },
+            { id: 'X', timestamp: '1950-01-01T00:00:00.000Z' },
+          ])
+        ) as AlthistoryExport,
+        { mode: 'create-new', conflictResolution: 'skip' }
+      );
       const graphId = created.graphId;
 
       await engine().importGraph(
-        documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }, { id: 'X', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'X' }]),
+        documentOf(
+          [
+            { id: 'E', timestamp: '1900-01-01T00:00:00.000Z' },
+            { id: 'X', timestamp: '1950-01-01T00:00:00.000Z' },
+          ],
+          [{ id: 'n1', cause: 'E', effect: 'X' }]
+        ),
         { strategy: 'overwrite', graphId }
       );
 
@@ -178,15 +230,24 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
       // The graph holds E (2000). The document gives E at 1900 (skipped: the
       // graph keeps 2000), a new N at 1950, and E -> N: in order at the
       // document's dates, out of order at the dates the import ends with.
-      const created = await importer.executeImport(JSON.parse(documentOf([{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }])) as AlthistoryExport, {
-        mode: 'create-new',
-        conflictResolution: 'skip',
-      });
+      const created = await importer.executeImport(
+        JSON.parse(documentOf([{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }])) as AlthistoryExport,
+        {
+          mode: 'create-new',
+          conflictResolution: 'skip',
+        }
+      );
       const graphId = created.graphId;
 
       await expect(
         engine().importGraph(
-          documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }, { id: 'N', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'N' }]),
+          documentOf(
+            [
+              { id: 'E', timestamp: '1900-01-01T00:00:00.000Z' },
+              { id: 'N', timestamp: '1950-01-01T00:00:00.000Z' },
+            ],
+            [{ id: 'n1', cause: 'E', effect: 'N' }]
+          ),
           { strategy: 'skip', graphId }
         )
       ).rejects.toThrow(/Causal paradox/);
@@ -194,14 +255,23 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     });
 
     it(`${engineName}: under skip, takes a document's link that is in order at the kept date, though not at the document's (third review)`, async () => {
-      const created = await importer.executeImport(JSON.parse(documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }])) as AlthistoryExport, {
-        mode: 'create-new',
-        conflictResolution: 'skip',
-      });
+      const created = await importer.executeImport(
+        JSON.parse(documentOf([{ id: 'E', timestamp: '1900-01-01T00:00:00.000Z' }])) as AlthistoryExport,
+        {
+          mode: 'create-new',
+          conflictResolution: 'skip',
+        }
+      );
       const graphId = created.graphId;
 
       await engine().importGraph(
-        documentOf([{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }, { id: 'N', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'N' }]),
+        documentOf(
+          [
+            { id: 'E', timestamp: '2000-01-01T00:00:00.000Z' },
+            { id: 'N', timestamp: '1950-01-01T00:00:00.000Z' },
+          ],
+          [{ id: 'n1', cause: 'E', effect: 'N' }]
+        ),
         { strategy: 'skip', graphId }
       );
       expect(await timesIn(graphId)).toEqual({ E: '1900-01-01T00:00:00.000Z', N: '1950-01-01T00:00:00.000Z' });
@@ -211,10 +281,15 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     it(`${engineName}: takes a document's link to an event only the graph holds, and judges it at that event's date (third review, I7)`, async () => {
       // The graph holds C (1650), A (1700) and B (1710). The document adds D
       // and links C -> D; C is not in the document.
-      const created = await importer.executeImport(JSON.parse(documentOf([
-        { id: 'C', timestamp: '1650-01-01T00:00:00.000Z' },
-        { id: 'A', timestamp: '1700-01-01T00:00:00.000Z' },
-      ])) as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' });
+      const created = await importer.executeImport(
+        JSON.parse(
+          documentOf([
+            { id: 'C', timestamp: '1650-01-01T00:00:00.000Z' },
+            { id: 'A', timestamp: '1700-01-01T00:00:00.000Z' },
+          ])
+        ) as AlthistoryExport,
+        { mode: 'create-new', conflictResolution: 'skip' }
+      );
       const graphId = created.graphId;
 
       await engine().importGraph(
@@ -227,36 +302,64 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
 
       // Out of order at C's date: the same refusal from either engine.
       await expect(
-        engine().importGraph(documentOf([{ id: 'F', timestamp: '1600-01-01T00:00:00.000Z' }], [{ id: 'cf', cause: 'C', effect: 'F' }]), { strategy: 'overwrite', graphId })
+        engine().importGraph(
+          documentOf([{ id: 'F', timestamp: '1600-01-01T00:00:00.000Z' }], [{ id: 'cf', cause: 'C', effect: 'F' }]),
+          { strategy: 'overwrite', graphId }
+        )
       ).rejects.toThrow(/Causal paradox/);
     });
 
     it(`${engineName}: under rename, judges a link to an event only the graph holds at that event's date (fourth review, J2)`, async () => {
       // A key of its own for the remote engine: the import route takes ten requests a minute from each.
-      const importing = engineName === 'direct' ? direct : new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, await newKey());
+      const importing =
+        engineName === 'direct'
+          ? direct
+          : new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, await newKey());
       const graphWith = async (events: Array<{ id: string; timestamp: string }>) =>
-        (await importer.executeImport(JSON.parse(documentOf(events)) as AlthistoryExport, { mode: 'create-new', conflictResolution: 'skip' })).graphId;
+        (
+          await importer.executeImport(JSON.parse(documentOf(events)) as AlthistoryExport, {
+            mode: 'create-new',
+            conflictResolution: 'skip',
+          })
+        ).graphId;
       const linksIn = async (graphId: string) =>
-        (await (await container.graphScopedRepositories(graphId)).causalService.getAllRelationships()).map((link) => `${link.cause_event_id}>${link.effect_event_id}`);
+        (await (await container.graphScopedRepositories(graphId)).causalService.getAllRelationships()).map(
+          (link) => `${link.cause_event_id}>${link.effect_event_id}`
+        );
 
       // J2: the graph holds E (2000); the document adds N (1950) and links E -> N.
       const j2 = await graphWith([{ id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }]);
       await expect(
-        importing.importGraph(documentOf([{ id: 'N', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'N' }]), { strategy: 'rename', graphId: j2 })
+        importing.importGraph(
+          documentOf([{ id: 'N', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'n1', cause: 'E', effect: 'N' }]),
+          { strategy: 'rename', graphId: j2 }
+        )
       ).rejects.toThrow(/Causal paradox/);
       expect(await timesIn(j2)).toEqual({ E: '2000-01-01T00:00:00.000Z' });
       expect(await linksIn(j2)).toEqual([]);
 
       // One end renamed (R: a new copy at the document's 2100), the other only the graph's (E, 2000): out of order.
-      const late = await graphWith([{ id: 'R', timestamp: '1900-01-01T00:00:00.000Z' }, { id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }]);
+      const late = await graphWith([
+        { id: 'R', timestamp: '1900-01-01T00:00:00.000Z' },
+        { id: 'E', timestamp: '2000-01-01T00:00:00.000Z' },
+      ]);
       await expect(
-        importing.importGraph(documentOf([{ id: 'R', timestamp: '2100-01-01T00:00:00.000Z' }], [{ id: 'r1', cause: 'R', effect: 'E' }]), { strategy: 'rename', graphId: late })
+        importing.importGraph(
+          documentOf([{ id: 'R', timestamp: '2100-01-01T00:00:00.000Z' }], [{ id: 'r1', cause: 'R', effect: 'E' }]),
+          { strategy: 'rename', graphId: late }
+        )
       ).rejects.toThrow(/Causal paradox/);
       expect(await linksIn(late)).toEqual([]);
 
       // The renamed copy at 1950 before E (2000), though the graph's own R is at 2100: in order, and taken.
-      const early = await graphWith([{ id: 'R', timestamp: '2100-01-01T00:00:00.000Z' }, { id: 'E', timestamp: '2000-01-01T00:00:00.000Z' }]);
-      await importing.importGraph(documentOf([{ id: 'R', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'r1', cause: 'R', effect: 'E' }]), { strategy: 'rename', graphId: early });
+      const early = await graphWith([
+        { id: 'R', timestamp: '2100-01-01T00:00:00.000Z' },
+        { id: 'E', timestamp: '2000-01-01T00:00:00.000Z' },
+      ]);
+      await importing.importGraph(
+        documentOf([{ id: 'R', timestamp: '1950-01-01T00:00:00.000Z' }], [{ id: 'r1', cause: 'R', effect: 'E' }]),
+        { strategy: 'rename', graphId: early }
+      );
       const [made] = await linksIn(early);
       expect(made).toMatch(/^.+>E$/);
       expect(made!.startsWith('R>')).toBe(false);
@@ -264,21 +367,46 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
     });
 
     it(`${engineName}: refuses what the models refuse: a blank description or name, and an arc that does not last (third review)`, async () => {
-      const importing = engineName === 'direct' ? direct : new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, await newKey());
+      const importing =
+        engineName === 'direct'
+          ? direct
+          : new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, await newKey());
       const document = (data: { events?: unknown[]; arcs?: unknown[] }) =>
         JSON.stringify({
           version: '1.0',
-          metadata: { graphId: 'doc', graphName: 'doc', description: '', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 0, checksum: '' },
+          metadata: {
+            graphId: 'doc',
+            graphName: 'doc',
+            description: '',
+            exportedAt: new Date().toISOString(),
+            sourceVersion: '1.0.0',
+            graphVersion: 0,
+            checksum: '',
+          },
           data: { events: [], arcs: [], causalRelationships: [], inferredPressures: [], ...data },
         });
       const event = { id: 'W', description: 'W', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' };
-      const arc = { id: 'R', name: 'R', start_time: '1700-01-01T00:00:00.000Z', end_time: '1701-01-01T00:00:00.000Z', level: 0 };
+      const arc = {
+        id: 'R',
+        name: 'R',
+        start_time: '1700-01-01T00:00:00.000Z',
+        end_time: '1701-01-01T00:00:00.000Z',
+        level: 0,
+      };
       const before = (await container.graphRepository.findAll()).total;
 
-      await expect(importing.importGraph(document({ events: [{ ...event, description: '   ' }] }), { strategy: 'skip' })).rejects.toThrow(/description is required/);
-      await expect(importing.importGraph(document({ events: [{ ...event, actor: ' ' }] }), { strategy: 'skip' })).rejects.toThrow(/actor is required/);
-      await expect(importing.importGraph(document({ arcs: [{ ...arc, name: '  ' }] }), { strategy: 'skip' })).rejects.toThrow(/name is required/);
-      await expect(importing.importGraph(document({ arcs: [{ ...arc, end_time: arc.start_time }] }), { strategy: 'skip' })).rejects.toThrow(/same instant/);
+      await expect(
+        importing.importGraph(document({ events: [{ ...event, description: '   ' }] }), { strategy: 'skip' })
+      ).rejects.toThrow(/description is required/);
+      await expect(
+        importing.importGraph(document({ events: [{ ...event, actor: ' ' }] }), { strategy: 'skip' })
+      ).rejects.toThrow(/actor is required/);
+      await expect(
+        importing.importGraph(document({ arcs: [{ ...arc, name: '  ' }] }), { strategy: 'skip' })
+      ).rejects.toThrow(/name is required/);
+      await expect(
+        importing.importGraph(document({ arcs: [{ ...arc, end_time: arc.start_time }] }), { strategy: 'skip' })
+      ).rejects.toThrow(/same instant/);
       // Nothing was made.
       expect((await container.graphRepository.findAll()).total).toBe(before);
     });

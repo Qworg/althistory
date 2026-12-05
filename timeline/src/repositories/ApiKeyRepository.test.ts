@@ -74,9 +74,7 @@ describe('ApiKeyRepository', () => {
       expect(hasAdmin).toBe(true);
 
       // Should have logged the key
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('AUTO-GENERATED ADMIN API KEY')
-      );
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('AUTO-GENERATED ADMIN API KEY'));
 
       consoleSpy.mockRestore();
     });
@@ -93,9 +91,7 @@ describe('ApiKeyRepository', () => {
       expect(hasAdmin).toBe(true);
 
       // Should log that key was loaded from env
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Admin API key loaded from TEST_ADMIN_API_KEY')
-      );
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Admin API key loaded from TEST_ADMIN_API_KEY'));
 
       consoleSpy.mockRestore();
     });
@@ -145,36 +141,39 @@ describe('ApiKeyRepository', () => {
     it.each([
       ['the only admin key', false],
       ['beside another admin key', true],
-    ])('registers the env admin key beside a stored record of it that cannot load, as %s', async (_label, otherAdmin) => {
-      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const envKey = 'ak_brokenenv_admin_key_abcdef';
-      process.env.TEST_ADMIN_API_KEY = envKey;
-      await repository.initialize();
-      if (otherAdmin) await repository.create({ name: 'other admin', permissions: ['admin'] });
+    ])(
+      'registers the env admin key beside a stored record of it that cannot load, as %s',
+      async (_label, otherAdmin) => {
+        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const envKey = 'ak_brokenenv_admin_key_abcdef';
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        if (otherAdmin) await repository.create({ name: 'other admin', permissions: ['admin'] });
 
-      // Break the env key's stored record the way an old version could.
-      const keysFile = path.join(testDir, 'keys', 'keys.json');
-      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
-      const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
-      envRecord.allowedGraphs = [];
-      await fs.promises.writeFile(keysFile, JSON.stringify(stored));
+        // Break the env key's stored record the way an old version could.
+        const keysFile = path.join(testDir, 'keys', 'keys.json');
+        const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+        const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
+        envRecord.allowedGraphs = [];
+        await fs.promises.writeFile(keysFile, JSON.stringify(stored));
 
-      const next = new ApiKeyRepository(config);
-      await next.initialize();
+        const next = new ApiKeyRepository(config);
+        await next.initialize();
 
-      // As it used to be: the broken record is not a key, and the env key is
-      // registered afresh; the broken record stays in the file, unchanged.
-      const validated = await next.validateKey(envKey);
-      expect(validated?.hasPermission('admin')).toBe(true);
-      expect(validated?.id).not.toBe(envRecord.id);
-      expect(await next.findById(envRecord.id as string)).toBeNull();
-      const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
-      expect(after.find((key) => key.id === envRecord.id)).toEqual(envRecord);
+        // As it used to be: the broken record is not a key, and the env key is
+        // registered afresh; the broken record stays in the file, unchanged.
+        const validated = await next.validateKey(envKey);
+        expect(validated?.hasPermission('admin')).toBe(true);
+        expect(validated?.id).not.toBe(envRecord.id);
+        expect(await next.findById(envRecord.id as string)).toBeNull();
+        const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+        expect(after.find((key) => key.id === envRecord.id)).toEqual(envRecord);
 
-      consoleSpy.mockRestore();
-      errorSpy.mockRestore();
-    });
+        consoleSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+    );
 
     it('re-enables a revoked env admin key when no other admin key works, without a second record', async () => {
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -233,9 +232,15 @@ describe('ApiKeyRepository', () => {
         keysFile,
         JSON.stringify([
           {
-            id: 'key_holder', name: 'Holder', keyHash: holder.keyHash, keyPrefix: holder.keyPrefix,
-            permissions: ['read:events'], rateLimit: { ...DEFAULT_RATE_LIMITS }, allowedGraphs: '*',
-            createdAt: new Date().toISOString(), isActive: true,
+            id: 'key_holder',
+            name: 'Holder',
+            keyHash: holder.keyHash,
+            keyPrefix: holder.keyPrefix,
+            permissions: ['read:events'],
+            rateLimit: { ...DEFAULT_RATE_LIMITS },
+            allowedGraphs: '*',
+            createdAt: new Date().toISOString(),
+            isActive: true,
           },
         ])
       );
@@ -246,7 +251,9 @@ describe('ApiKeyRepository', () => {
       expect(await repository.validateKey(envKey)).toBeNull();
       expect((await repository.validateKey(holder.rawKey))?.id).toBe('key_holder');
       expect(await repository.hasAdminKey()).toBe(true);
-      expect((await repository.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual(['Auto-generated Admin Key']);
+      expect((await repository.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual([
+        'Auto-generated Admin Key',
+      ]);
 
       consoleSpy.mockRestore();
       warnSpy.mockRestore();
@@ -268,7 +275,9 @@ describe('ApiKeyRepository', () => {
       await next.initialize();
 
       expect((await next.validateKey(envKey))?.permissions).toEqual(['read:events']);
-      expect((await next.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual(['Auto-generated Admin Key']);
+      expect((await next.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual([
+        'Auto-generated Admin Key',
+      ]);
 
       consoleSpy.mockRestore();
     });
@@ -616,20 +625,79 @@ describe('ApiKeyRepository', () => {
       authenticated: boolean;
       perMinute?: number;
     }> = [
-      { label: 'requestsPerMinute null (0: refused every request)', fields: { rateLimit: { requestsPerMinute: null } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute 0', fields: { rateLimit: { requestsPerMinute: 0 } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute -3', fields: { rateLimit: { requestsPerMinute: -3 } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute ""', fields: { rateLimit: { requestsPerMinute: '' } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute " "', fields: { rateLimit: { requestsPerMinute: ' ' } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute false', fields: { rateLimit: { requestsPerMinute: false } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute []', fields: { rateLimit: { requestsPerMinute: [] } }, authenticated: true, perMinute: 0 },
-      { label: 'requestsPerMinute ".5" (0 >= .5 is false, 1 >= .5 true)', fields: { rateLimit: { requestsPerMinute: '.5' } }, authenticated: true, perMinute: 1 },
-      { label: 'requestsPerMinute "1e1"', fields: { rateLimit: { requestsPerMinute: '1e1' } }, authenticated: true, perMinute: 10 },
-      { label: 'requestsPerMinute "10"', fields: { rateLimit: { requestsPerMinute: '10' } }, authenticated: true, perMinute: 10 },
-      { label: 'requestsPerMinute 2.5', fields: { rateLimit: { requestsPerMinute: 2.5 } }, authenticated: true, perMinute: 3 },
+      {
+        label: 'requestsPerMinute null (0: refused every request)',
+        fields: { rateLimit: { requestsPerMinute: null } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute 0',
+        fields: { rateLimit: { requestsPerMinute: 0 } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute -3',
+        fields: { rateLimit: { requestsPerMinute: -3 } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute ""',
+        fields: { rateLimit: { requestsPerMinute: '' } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute " "',
+        fields: { rateLimit: { requestsPerMinute: ' ' } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute false',
+        fields: { rateLimit: { requestsPerMinute: false } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute []',
+        fields: { rateLimit: { requestsPerMinute: [] } },
+        authenticated: true,
+        perMinute: 0,
+      },
+      {
+        label: 'requestsPerMinute ".5" (0 >= .5 is false, 1 >= .5 true)',
+        fields: { rateLimit: { requestsPerMinute: '.5' } },
+        authenticated: true,
+        perMinute: 1,
+      },
+      {
+        label: 'requestsPerMinute "1e1"',
+        fields: { rateLimit: { requestsPerMinute: '1e1' } },
+        authenticated: true,
+        perMinute: 10,
+      },
+      {
+        label: 'requestsPerMinute "10"',
+        fields: { rateLimit: { requestsPerMinute: '10' } },
+        authenticated: true,
+        perMinute: 10,
+      },
+      {
+        label: 'requestsPerMinute 2.5',
+        fields: { rateLimit: { requestsPerMinute: 2.5 } },
+        authenticated: true,
+        perMinute: 3,
+      },
       { label: 'expiresAt epoch ms, past', fields: { expiresAt: Date.now() - DAY }, authenticated: false },
       { label: 'expiresAt epoch ms, future', fields: { expiresAt: Date.now() + DAY }, authenticated: true },
-      { label: 'expiresAt ISO, past', fields: { expiresAt: new Date(Date.now() - DAY).toISOString() }, authenticated: false },
+      {
+        label: 'expiresAt ISO, past',
+        fields: { expiresAt: new Date(Date.now() - DAY).toISOString() },
+        authenticated: false,
+      },
       { label: 'expiresAt 0 (falsy: never expires)', fields: { expiresAt: 0 }, authenticated: true },
       { label: 'expiresAt "" (falsy: never expires)', fields: { expiresAt: '' }, authenticated: true },
       { label: 'expiresAt not a date (never compared later)', fields: { expiresAt: 'someday' }, authenticated: true },
@@ -641,24 +709,35 @@ describe('ApiKeyRepository', () => {
       { label: 'allowedGraphs null (|| "*")', fields: { allowedGraphs: null }, authenticated: true },
       { label: 'allowedGraphs [] (did not load)', fields: { allowedGraphs: [] }, authenticated: false },
       { label: 'permissions as a string (did not load)', fields: { permissions: 'read:events' }, authenticated: false },
-      { label: 'a permission that does not exist (did not load)', fields: { permissions: ['read:events', 'read:futures'] }, authenticated: false },
+      {
+        label: 'a permission that does not exist (did not load)',
+        fields: { permissions: ['read:events', 'read:futures'] },
+        authenticated: false,
+      },
       { label: 'name "" (did not load)', fields: { name: '' }, authenticated: false },
     ];
 
-    it.each(STORED_AS_BEFORE)('reads a stored $label as before, never more loosely (#76)', async ({ fields, authenticated, perMinute }) => {
-      const { record, raw } = await storedKey();
-      const rateLimit = fields.rateLimit ? { ...(record.rateLimit as object), ...(fields.rateLimit as object) } : record.rateLimit;
-      const reloaded = await reload([{ ...record, ...fields, rateLimit }]);
+    it.each(STORED_AS_BEFORE)(
+      'reads a stored $label as before, never more loosely (#76)',
+      async ({ fields, authenticated, perMinute }) => {
+        const { record, raw } = await storedKey();
+        const rateLimit = fields.rateLimit
+          ? { ...(record.rateLimit as object), ...(fields.rateLimit as object) }
+          : record.rateLimit;
+        const reloaded = await reload([{ ...record, ...fields, rateLimit }]);
 
-      const key = await reloaded.validateKey(raw);
-      expect(key !== null).toBe(authenticated);
-      if (perMinute !== undefined) expect(requestsAllowed(key!)).toBe(perMinute);
-      vi.restoreAllMocks();
-    });
+        const key = await reloaded.validateKey(raw);
+        expect(key !== null).toBe(authenticated);
+        if (perMinute !== undefined) expect(requestsAllowed(key!)).toBe(perMinute);
+        vi.restoreAllMocks();
+      }
+    );
 
     it('takes the default for a limit that is not a number at all, where it used to limit nothing', async () => {
       const { record, raw } = await storedKey();
-      const reloaded = await reload([{ ...record, rateLimit: { ...(record.rateLimit as object), requestsPerMinute: 'lots', concurrentStreams: 0 } }]);
+      const reloaded = await reload([
+        { ...record, rateLimit: { ...(record.rateLimit as object), requestsPerMinute: 'lots', concurrentStreams: 0 } },
+      ]);
       const key = (await reloaded.validateKey(raw))!;
       expect(key.rateLimit.requestsPerMinute).toBe(DEFAULT_RATE_LIMITS.requestsPerMinute);
       expect(key.rateLimit.concurrentStreams).toBe(1);
@@ -689,7 +768,9 @@ describe('ApiKeyRepository', () => {
       )!;
       expect(written.expiresAt).toBe(expiresAt);
       expect((written.rateLimit as RateLimitConfig).requestsPerMinute).toBe(0);
-      expect(((await reloaded.findById(record.id as string))!.toJSON().rateLimit as RateLimitConfig).requestsPerMinute).toBe(0);
+      expect(
+        ((await reloaded.findById(record.id as string))!.toJSON().rateLimit as RateLimitConfig).requestsPerMinute
+      ).toBe(0);
 
       // Setting the limit is what lifts it.
       await reloaded.updateById(record.id as string, { rateLimit: { requestsPerMinute: 5 } });
@@ -760,7 +841,9 @@ describe('ApiKeyRepository', () => {
         expect(await reloaded.findById(record.id as string)).toBeNull();
         expect(await reloaded.findByPrefix(record.keyPrefix as string)).toBeNull();
         expect((await reloaded.findAll()).map((key) => key.id)).not.toContain(record.id);
-        expect((await reloaded.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual(['Auto-generated Admin Key']);
+        expect((await reloaded.findAll({ hasPermission: 'admin' })).map((key) => key.name)).toEqual([
+          'Auto-generated Admin Key',
+        ]);
         const after = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
         expect(after.find((key) => key.id === record.id)).toEqual(broken);
 
@@ -784,7 +867,10 @@ describe('ApiKeyRepository', () => {
       const envRecord = stored.find((key) => key.name === 'Admin Key (from env)')!;
       const broken = { ...envRecord, id: 'key_broken', keyPrefix: 'ak_BROKEN01', permissions: null };
 
-      for (const records of [[envRecord, broken], [{ ...envRecord, isActive: false }, broken]]) {
+      for (const records of [
+        [envRecord, broken],
+        [{ ...envRecord, isActive: false }, broken],
+      ]) {
         await fs.promises.writeFile(keysFile, JSON.stringify(records));
         const next = new ApiKeyRepository(config);
         await expect(next.initialize()).resolves.toBeUndefined();
@@ -865,7 +951,9 @@ describe('ApiKeyRepository', () => {
 
     it('keeps in the file a record that is not a key at all, rather than deleting it on the next write', async () => {
       const base = await storedBase();
-      const reloaded = await reload([{ ...base, id: 'key_no_hash', name: 'No hash', keyHash: undefined, keyPrefix: 'ak_CCCCCCC1' }]);
+      const reloaded = await reload([
+        { ...base, id: 'key_no_hash', name: 'No hash', keyHash: undefined, keyPrefix: 'ak_CCCCCCC1' },
+      ]);
       expect(await reloaded.findById('key_no_hash')).toBeNull();
 
       await reloaded.create({ name: 'Written after', permissions: ['read:events'] });
@@ -876,7 +964,11 @@ describe('ApiKeyRepository', () => {
     });
 
     it('matches allowed graphs by exact id, never by substring', async () => {
-      const response = await repository.create({ name: 'Exact', permissions: ['read:events'], allowedGraphs: ['graph_1'] });
+      const response = await repository.create({
+        name: 'Exact',
+        permissions: ['read:events'],
+        allowedGraphs: ['graph_1'],
+      });
       const key = await repository.findById(response.id);
 
       expect(key?.canAccessGraph('graph_1')).toBe(true);
@@ -977,7 +1069,7 @@ describe('ApiKeyRepository', () => {
       expect(compare).toHaveBeenCalledTimes(1);
     });
 
-    it('writes the keys file for a key\'s last use at most once a minute, but keeps it current in memory', async () => {
+    it("writes the keys file for a key's last use at most once a minute, but keeps it current in memory", async () => {
       const response = await repository.create({ name: 'Busy', permissions: ['read:events'] });
       const rename = vi.spyOn(fs.promises, 'rename');
 
@@ -1130,90 +1222,83 @@ describe('ApiKeyRepository', () => {
 
   // Editing your own admin key down to "Full Access" (no admin) used to be
   // stored, and then no key could manage keys until a restart.
-  describe("the last working admin key", () => {
+  describe('the last working admin key', () => {
     beforeEach(async () => {
       await repository.initialize();
     });
 
     async function onlyAdmin() {
-      const admins = (
-        await repository.findAll({ hasPermission: "admin" })
-      ).filter((k) => k.isValid());
+      const admins = (await repository.findAll({ hasPermission: 'admin' })).filter((k) => k.isValid());
       expect(admins).toHaveLength(1);
       return admins[0]!;
     }
 
-    it("cannot lose admin, or be deactivated, through an update", async () => {
+    it('cannot lose admin, or be deactivated, through an update', async () => {
       const admin = await onlyAdmin();
       await expect(
         repository.updateById(admin.id, {
-          permissions: ["read:events", "write:events"],
-        }),
+          permissions: ['read:events', 'write:events'],
+        })
       ).rejects.toBeInstanceOf(LastAdminKeyError);
-      await expect(
-        repository.updateById(admin.id, { isActive: false }),
-      ).rejects.toMatchObject({ code: "LAST_ADMIN_KEY", statusCode: 409 });
+      await expect(repository.updateById(admin.id, { isActive: false })).rejects.toMatchObject({
+        code: 'LAST_ADMIN_KEY',
+        statusCode: 409,
+      });
       // Nothing was changed.
       const after = await repository.findById(admin.id);
-      expect(after?.permissions).toContain("admin");
+      expect(after?.permissions).toContain('admin');
       expect(after?.isActive).toBe(true);
     });
 
-    it("can still be renamed, rescoped or rate-limited", async () => {
+    it('can still be renamed, rescoped or rate-limited', async () => {
       const admin = await onlyAdmin();
       const updated = await repository.updateById(admin.id, {
-        name: "Ops",
-        allowedGraphs: ["g1"],
+        name: 'Ops',
+        allowedGraphs: ['g1'],
         rateLimit: { requestsPerMinute: 5 },
       });
-      expect(updated?.name).toBe("Ops");
+      expect(updated?.name).toBe('Ops');
     });
 
-    it("cannot be revoked or deleted", async () => {
+    it('cannot be revoked or deleted', async () => {
       const admin = await onlyAdmin();
-      await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(
-        LastAdminKeyError,
-      );
-      await expect(repository.delete(admin.id)).rejects.toBeInstanceOf(
-        LastAdminKeyError,
-      );
+      await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(LastAdminKeyError);
+      await expect(repository.delete(admin.id)).rejects.toBeInstanceOf(LastAdminKeyError);
       expect((await repository.findById(admin.id))?.isActive).toBe(true);
     });
 
-    it("can be changed once another key holds admin", async () => {
+    it('can be changed once another key holds admin', async () => {
       const admin = await onlyAdmin();
-      await repository.create({ name: "Second admin", permissions: ["admin"] });
+      await repository.create({ name: 'Second admin', permissions: ['admin'] });
       const updated = await repository.updateById(admin.id, {
-        permissions: ["read:events"],
+        permissions: ['read:events'],
       });
-      expect(updated?.permissions).toEqual(["read:events"]);
+      expect(updated?.permissions).toEqual(['read:events']);
       // And now the second is the last one.
       const second = await onlyAdmin();
-      await expect(repository.revoke(second.id)).rejects.toBeInstanceOf(
-        LastAdminKeyError,
-      );
+      await expect(repository.revoke(second.id)).rejects.toBeInstanceOf(LastAdminKeyError);
     });
 
-    it("does not count an admin key that expires within the hour (review)", async () => {
+    it('does not count an admin key that expires within the hour (review)', async () => {
       const admin = await onlyAdmin();
       const soon = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-      await repository.create({ name: "Short admin", permissions: ["admin"], expiresAt: soon });
+      await repository.create({ name: 'Short admin', permissions: ['admin'], expiresAt: soon });
       // Only an admin key that is gone in five minutes would be left.
       await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(LastAdminKeyError);
-      await expect(
-        repository.updateById(admin.id, { permissions: ["read:events"] }),
-      ).rejects.toMatchObject({ message: expect.stringMatching(/expires within the hour/) });
+      await expect(repository.updateById(admin.id, { permissions: ['read:events'] })).rejects.toMatchObject({
+        message: expect.stringMatching(/expires within the hour/),
+      });
 
       // One that lasts past the hour does count.
       const later = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-      await repository.create({ name: "Longer admin", permissions: ["admin"], expiresAt: later });
+      await repository.create({ name: 'Longer admin', permissions: ['admin'], expiresAt: later });
       await expect(repository.revoke(admin.id)).resolves.toBe(true);
     });
 
-    it("does not hold up a key that is not a working admin key", async () => {
+    it('does not hold up a key that is not a working admin key', async () => {
       const reader = await repository.create({
-        name: "Reader",
-        permissions: ["read:events"],
+        name: 'Reader',
+        permissions: ['read:events'],
       });
       await expect(repository.revoke(reader.id)).resolves.toBe(true);
       await expect(repository.delete(reader.id)).resolves.toBe(true);

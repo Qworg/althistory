@@ -16,10 +16,7 @@ import express, { Request, Response, NextFunction } from 'express';
 import type { AuthenticatedRequest } from '@/api/middleware';
 import { ImportOptions, ImportResult } from '@/services/ImportService';
 import { AlthistoryExport } from '@/services/ExportService';
-import {
-  ImportExecutor,
-  IngestionOrchestrator,
-} from '@/services/ingestion/IngestionOrchestrator';
+import { ImportExecutor, IngestionOrchestrator } from '@/services/ingestion/IngestionOrchestrator';
 import {
   ExtractedEvent,
   ExtractionResult,
@@ -130,27 +127,41 @@ function makeExtraction(): ExtractionResult {
 function makeImportExecutor(): ImportExecutor {
   return {
     initialize: vi.fn().mockResolvedValue(undefined),
-    executeImport: vi.fn(async (_data: AlthistoryExport, options: ImportOptions): Promise<ImportResult> => ({
-      success: true,
-      graphId: options.graphId ?? 'graph-1',
-      graphVersion: 1,
-      imported: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
-      skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
-      deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
-      errors: [],
-      warnings: [],
-    })),
+    executeImport: vi.fn(
+      async (_data: AlthistoryExport, options: ImportOptions): Promise<ImportResult> => ({
+        success: true,
+        graphId: options.graphId ?? 'graph-1',
+        graphVersion: 1,
+        imported: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+        skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+        deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+        errors: [],
+        warnings: [],
+      })
+    ),
   };
 }
 
 function buildApp(
-  options: { graphCalendar?: (graphId: string) => Promise<GraphCalendar | undefined>; textExtract?: ReturnType<typeof vi.fn> } = {}
+  options: {
+    graphCalendar?: (graphId: string) => Promise<GraphCalendar | undefined>;
+    textExtract?: ReturnType<typeof vi.fn>;
+  } = {}
 ): express.Application {
   const extraction = makeExtraction();
   const extractors = {
-    wikipedia: { sourceType: 'wikipedia', extract: vi.fn().mockResolvedValue(extraction) } as Extractor<WikipediaExtractionInput>,
-    wikidata: { sourceType: 'wikidata', extract: vi.fn().mockResolvedValue(extraction) } as Extractor<WikidataExtractionInput>,
-    text: { sourceType: 'text', extract: options.textExtract ?? vi.fn().mockResolvedValue(extraction) } as Extractor<TextExtractionInput>,
+    wikipedia: {
+      sourceType: 'wikipedia',
+      extract: vi.fn().mockResolvedValue(extraction),
+    } as Extractor<WikipediaExtractionInput>,
+    wikidata: {
+      sourceType: 'wikidata',
+      extract: vi.fn().mockResolvedValue(extraction),
+    } as Extractor<WikidataExtractionInput>,
+    text: {
+      sourceType: 'text',
+      extract: options.textExtract ?? vi.fn().mockResolvedValue(extraction),
+    } as Extractor<TextExtractionInput>,
   };
   const orchestrator = new IngestionOrchestrator({
     extractors,
@@ -167,7 +178,11 @@ function buildApp(
   });
   app.use(
     '/api/ingest',
-    createIngestRouter({ dataDir: '/tmp/unused', orchestrator, graphCalendar: options.graphCalendar ?? (async () => undefined) })
+    createIngestRouter({
+      dataDir: '/tmp/unused',
+      orchestrator,
+      graphCalendar: options.graphCalendar ?? (async () => undefined),
+    })
   );
   app.use(errorHandler);
   return app;
@@ -202,10 +217,7 @@ describe('Ingestion routes', () => {
 
     // And the same request succeeds with a key that holds only `ingest`, so the
     // 403 above is the permission check and not something else.
-    const permitted = await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'hello' });
+    const permitted = await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'hello' });
     expect(permitted.status).toBe(200);
   });
 
@@ -223,7 +235,11 @@ describe('Ingestion routes', () => {
 
   describe('text bound for a graph with a world calendar', () => {
     const calendars: Record<string, GraphCalendar> = {
-      'graph-1': { epochYear: 1000, eraLabel: 'AR', monthNames: ['Thaw', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'] },
+      'graph-1': {
+        epochYear: 1000,
+        eraLabel: 'AR',
+        monthNames: ['Thaw', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'],
+      },
       'graph-9': { epochYear: 500 },
     };
     const setup = () => {
@@ -231,7 +247,8 @@ describe('Ingestion routes', () => {
       const graphCalendar = vi.fn(async (graphId: string) => calendars[graphId]);
       return { textExtract, graphCalendar, app: buildApp({ textExtract, graphCalendar }) };
     };
-    const contextOf = (extract: ReturnType<typeof vi.fn>) => extract.mock.calls[0]?.[1] as { instructions?: string } | undefined;
+    const contextOf = (extract: ReturnType<typeof vi.fn>) =>
+      extract.mock.calls[0]?.[1] as { instructions?: string } | undefined;
 
     it("tells the extractor how the named graph's world dates things, before the caller's instructions", async () => {
       const { app: scoped, textExtract } = setup();
@@ -277,7 +294,9 @@ describe('Ingestion routes', () => {
       expect((await send({ start: 'Thaw 141 AR', end: '142 AR' })).status).toBe(200);
       const refused = await send({ start: '1871-03', end: '142 AR' });
       expect(refused.status).toBe(400);
-      expect(refused.body.error.message).toContain('context.defaultTimeRange.start: "1871-03" is a Gregorian month, which is no month of this world');
+      expect(refused.body.error.message).toContain(
+        'context.defaultTimeRange.start: "1871-03" is a Gregorian month, which is no month of this world'
+      );
       expect(textExtract).toHaveBeenCalledTimes(1);
     });
 
@@ -303,12 +322,15 @@ describe('Ingestion routes', () => {
         .post('/api/ingest/url')
         .set('X-API-Key', INGEST_KEY)
         .set('X-Graph-Id', 'graph-1')
-        .send({ url: 'https://en.wikipedia.org/wiki/Tide_War', context: { defaultTimeRange: { start: '1871-03', end: '142 AR' } } });
+        .send({
+          url: 'https://en.wikipedia.org/wiki/Tide_War',
+          context: { defaultTimeRange: { start: '1871-03', end: '142 AR' } },
+        });
       expect(refused.status).toBe(400);
       expect(refused.body.error.message).toContain('context.defaultTimeRange.start');
     });
 
-    it("refuses a Wikipedia or Wikidata request for a graph the key may not read, without reading its calendar", async () => {
+    it('refuses a Wikipedia or Wikidata request for a graph the key may not read, without reading its calendar', async () => {
       const { app: scoped, graphCalendar } = setup();
       const url = await request(scoped)
         .post('/api/ingest/url')
@@ -351,11 +373,14 @@ describe('Ingestion routes', () => {
     });
   });
 
-  it("refuses a context time range it cannot read with 400 and the reason, before extracting, rather than reading it leniently", async () => {
+  it('refuses a context time range it cannot read with 400 and the reason, before extracting, rather than reading it leniently', async () => {
     const textExtract = vi.fn().mockResolvedValue(makeExtraction());
     const scoped = buildApp({ textExtract });
     const send = (defaultTimeRange: unknown) =>
-      request(scoped).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x', context: { defaultTimeRange } });
+      request(scoped)
+        .post('/api/ingest/text')
+        .set('X-API-Key', INGEST_KEY)
+        .send({ text: 'x', context: { defaultTimeRange } });
 
     // Prose the stored-text reader would have read in the server's zone.
     const prose = await send({ start: 'Feb 14 1870', end: '1871' });
@@ -372,49 +397,30 @@ describe('Ingestion routes', () => {
   });
 
   it('rejects an empty text body with 400', async () => {
-    const response = await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: '   ' });
+    const response = await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: '   ' });
     expect(response.status).toBe(400);
   });
 
   it('returns the stored preview for a known job and 404 for an unknown one', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
-    const found = await request(app)
-      .get('/api/ingest/jobs/job-1/preview')
-      .set('X-API-Key', INGEST_KEY);
+    const found = await request(app).get('/api/ingest/jobs/job-1/preview').set('X-API-Key', INGEST_KEY);
     expect(found.status).toBe(200);
     expect(found.body.jobId).toBe('job-1');
 
-    const missing = await request(app)
-      .get('/api/ingest/jobs/nope/preview')
-      .set('X-API-Key', INGEST_KEY);
+    const missing = await request(app).get('/api/ingest/jobs/nope/preview').set('X-API-Key', INGEST_KEY);
     expect(missing.status).toBe(404);
   });
 
   it('requires a graph context to approve', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
-    const response = await request(app)
-      .post('/api/ingest/jobs/job-1/approve')
-      .set('X-API-Key', INGEST_KEY)
-      .send({});
+    const response = await request(app).post('/api/ingest/jobs/job-1/approve').set('X-API-Key', INGEST_KEY).send({});
     expect(response.status).toBe(404);
   });
 
   it('imports approved entities into the resolved graph', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
     const response = await request(app)
       .post('/api/ingest/jobs/job-1/approve')
@@ -426,10 +432,7 @@ describe('Ingestion routes', () => {
   });
 
   it('refuses to approve into a graph the key is not scoped to', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
     const response = await request(app)
       .post('/api/ingest/jobs/job-1/approve')
@@ -441,10 +444,7 @@ describe('Ingestion routes', () => {
   });
 
   it('rejects a second approve of the same job with 409', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
     const first = await request(app)
       .post('/api/ingest/jobs/job-1/approve')
@@ -462,10 +462,7 @@ describe('Ingestion routes', () => {
   });
 
   it('rejects an approve body whose targetGraphId does not match the resolved graph', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
     const response = await request(app)
       .post('/api/ingest/jobs/job-1/approve')
@@ -482,15 +479,11 @@ describe('Ingestion routes', () => {
       .send({ text: 'private pasted text' });
     expect(created.status).toBe(200);
 
-    const preview = await request(app)
-      .get('/api/ingest/jobs/job-1/preview')
-      .set('X-API-Key', OTHER_GRAPH_KEY);
+    const preview = await request(app).get('/api/ingest/jobs/job-1/preview').set('X-API-Key', OTHER_GRAPH_KEY);
     expect(preview.status).toBe(404);
     expect(JSON.stringify(preview.body)).not.toContain('private pasted text');
 
-    const status = await request(app)
-      .get('/api/ingest/jobs/job-1')
-      .set('X-API-Key', OTHER_GRAPH_KEY);
+    const status = await request(app).get('/api/ingest/jobs/job-1').set('X-API-Key', OTHER_GRAPH_KEY);
     expect(status.status).toBe(404);
 
     const approve = await request(app)
@@ -500,28 +493,19 @@ describe('Ingestion routes', () => {
       .send({});
     expect(approve.status).toBe(404);
 
-    const deleted = await request(app)
-      .delete('/api/ingest/jobs/job-1')
-      .set('X-API-Key', OTHER_GRAPH_KEY);
+    const deleted = await request(app).delete('/api/ingest/jobs/job-1').set('X-API-Key', OTHER_GRAPH_KEY);
     expect(deleted.status).toBe(200);
     expect(deleted.body.success).toBe(false);
 
     // The owner still sees the job: the other key's attempts changed nothing.
-    const ownerPreview = await request(app)
-      .get('/api/ingest/jobs/job-1/preview')
-      .set('X-API-Key', INGEST_KEY);
+    const ownerPreview = await request(app).get('/api/ingest/jobs/job-1/preview').set('X-API-Key', INGEST_KEY);
     expect(ownerPreview.status).toBe(200);
   });
 
   it('deletes a review job', async () => {
-    await request(app)
-      .post('/api/ingest/text')
-      .set('X-API-Key', INGEST_KEY)
-      .send({ text: 'x' });
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
 
-    const response = await request(app)
-      .delete('/api/ingest/jobs/job-1')
-      .set('X-API-Key', INGEST_KEY);
+    const response = await request(app).delete('/api/ingest/jobs/job-1').set('X-API-Key', INGEST_KEY);
     expect(response.status).toBe(200);
     expect(response.body.success).toBe(true);
   });
@@ -549,8 +533,14 @@ describe('Ingestion routes: upstream failures', () => {
     const extraction = makeExtraction();
     const orchestrator = new IngestionOrchestrator({
       extractors: {
-        wikipedia: { sourceType: 'wikipedia', extract: vi.fn().mockRejectedValue(error) } as Extractor<WikipediaExtractionInput>,
-        wikidata: { sourceType: 'wikidata', extract: vi.fn().mockResolvedValue(extraction) } as Extractor<WikidataExtractionInput>,
+        wikipedia: {
+          sourceType: 'wikipedia',
+          extract: vi.fn().mockRejectedValue(error),
+        } as Extractor<WikipediaExtractionInput>,
+        wikidata: {
+          sourceType: 'wikidata',
+          extract: vi.fn().mockResolvedValue(extraction),
+        } as Extractor<WikidataExtractionInput>,
         text: { sourceType: 'text', extract: vi.fn().mockResolvedValue(extraction) } as Extractor<TextExtractionInput>,
       },
       importExecutor: makeImportExecutor(),
@@ -576,7 +566,11 @@ describe('Ingestion routes: upstream failures', () => {
 
     expect(response.status).toBe(503);
     expect(response.body.error.message).toContain('Wikipedia is limiting');
-    expect(response.body.error.details).toMatchObject({ service: 'Wikipedia', upstreamStatus: 429, retryAfterSeconds: 30 });
+    expect(response.body.error.details).toMatchObject({
+      service: 'Wikipedia',
+      upstreamStatus: 429,
+      retryAfterSeconds: 30,
+    });
     consoleSpy.mockRestore();
   });
 
@@ -614,13 +608,24 @@ describe('Ingestion routes: Wikidata rows left out (#33)', () => {
     app.use('/api/ingest', createIngestRouter({ dataDir: '/tmp/unused', orchestrator }));
     app.use(errorHandler);
 
-    const response = await request(app).post('/api/ingest/wikidata').set('X-API-Key', INGEST_KEY).send({ queryType: 'historical-events' });
+    const response = await request(app)
+      .post('/api/ingest/wikidata')
+      .set('X-API-Key', INGEST_KEY)
+      .send({ queryType: 'historical-events' });
 
     expect(response.status).toBe(200);
     expect(response.body.extraction.events).toHaveLength(7);
     expect(response.body.extraction.droppedRows).toEqual({
       total: 3,
-      reasons: [{ reason: 'before-timeline', count: 3, items: 3, itemIds: ['Q678023', 'Q1050953', 'Q1065985'], description: 'the date is beyond the timeline (older than about 285 million years)' }],
+      reasons: [
+        {
+          reason: 'before-timeline',
+          count: 3,
+          items: 3,
+          itemIds: ['Q678023', 'Q1050953', 'Q1065985'],
+          description: 'the date is beyond the timeline (older than about 285 million years)',
+        },
+      ],
     });
   });
 });

@@ -72,11 +72,7 @@ describe('graph-scoped isolation (route level)', () => {
   }
 
   /** Create an event through the real route, scoped by the X-Graph-Id header. */
-  async function createEventWithHeader(
-    graphId: string,
-    description: string,
-    actor: string
-  ): Promise<string> {
+  async function createEventWithHeader(graphId: string, description: string, actor: string): Promise<string> {
     const response = await request(app)
       .post('/api/events')
       .set('X-Graph-Id', graphId)
@@ -117,14 +113,8 @@ describe('graph-scoped isolation (route level)', () => {
 
     // A direct id lookup cannot cross the boundary either; the other graph's id
     // reads as not-found rather than being served from the wrong store.
-    await request(app)
-      .get(`/api/events/${eventBId}`)
-      .set('X-Graph-Id', graphA)
-      .expect(404);
-    await request(app)
-      .get(`/api/events/${eventAId}`)
-      .set('X-Graph-Id', graphB)
-      .expect(404);
+    await request(app).get(`/api/events/${eventBId}`).set('X-Graph-Id', graphA).expect(404);
+    await request(app).get(`/api/events/${eventAId}`).set('X-Graph-Id', graphB).expect(404);
   });
 
   it('(b) resolves unrouted requests to the active graph and follows when it switches (Req 2.1)', async () => {
@@ -182,9 +172,7 @@ describe('graph-scoped isolation (route level)', () => {
 
     // And the version is actually B's event, not A resolving to itself.
     const checkoutB = await container.graphRepository.checkout(graphB);
-    expect(Object.values(checkoutB.events).map((event) => event.description)).toEqual([
-      'Belongs to B',
-    ]);
+    expect(Object.values(checkoutB.events).map((event) => event.description)).toEqual(['Belongs to B']);
   });
 
   it('(e) honours an explicit X-Graph-Id that differs from the active graph for reads', async () => {

@@ -24,7 +24,21 @@ describe('the migration versions its reconciliation', () => {
     const record = (values: Record<string, unknown>) => ({ get: (key: string) => values[key] });
     const run = vi.fn(async (query: string) => {
       if (query.includes('r.id IS NULL')) {
-        return { records: [record({ element: 'el1', graphId: 'g1', cause: 'a', effect: 'b', createdAt: null, evidence: 'because', type: 'direct', weight: 0.5, confidence: 0.7 })] };
+        return {
+          records: [
+            record({
+              element: 'el1',
+              graphId: 'g1',
+              cause: 'a',
+              effect: 'b',
+              createdAt: null,
+              evidence: 'because',
+              type: 'direct',
+              weight: 0.5,
+              confidence: 0.7,
+            }),
+          ],
+        };
       }
       return { records: [] };
     });
@@ -38,7 +52,12 @@ describe('the migration versions its reconciliation', () => {
       warn: () => undefined,
     });
     expect(recordBatch).toHaveBeenCalledTimes(1);
-    const [graphId, state, , options] = recordBatch.mock.calls[0] as unknown as [string, { links: Array<{ cause_event_id: string; live: unknown[] }> }, unknown, Record<string, unknown>];
+    const [graphId, state, , options] = recordBatch.mock.calls[0] as unknown as [
+      string,
+      { links: Array<{ cause_event_id: string; live: unknown[] }> },
+      unknown,
+      Record<string, unknown>,
+    ];
     expect(graphId).toBe('g1');
     expect(state.links.find((pair) => pair.cause_event_id === 'x')?.live).toEqual([]);
     expect(options).toMatchObject({ reconcilePairs: true, userId: LINK_ID_UPGRADE_USER });

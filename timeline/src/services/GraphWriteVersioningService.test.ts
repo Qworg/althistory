@@ -18,7 +18,20 @@ const VAEL: WorldCalendarSet = {
       id: 'reckoning',
       name: 'the Reckoning of the Rising',
       parts: [
-        ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
+        ...[
+          'Lowtide',
+          'Greywater',
+          'Thaw',
+          'Seedtide',
+          'Brightwater',
+          'Highsun',
+          'Saltreap',
+          'Panfire',
+          'Gale',
+          'Ebb',
+          'Wrack',
+          'Longnight',
+        ].map((name) => ({ name, days: 30 })),
         { name: 'The Drowned Days', days: 5, intercalary: true },
       ],
       epoch: 0,
@@ -34,7 +47,12 @@ const VAEL: WorldCalendarSet = {
  * never carry an id.
  */
 describe('describeEntityWrite', () => {
-  const census = { description: 'Census of 1851', timestamp: '1851-03-30T00:00:00.000Z', actor: 'Registrar', target: 'Britain' };
+  const census = {
+    description: 'Census of 1851',
+    timestamp: '1851-03-30T00:00:00.000Z',
+    actor: 'Registrar',
+    target: 'Britain',
+  };
   const protest = { description: "Clerks' protest", timestamp: '1852-06-01T00:00:00.000Z' };
 
   it('names an added event, arc and link', () => {
@@ -56,7 +74,7 @@ describe('describeEntityWrite', () => {
     ).toBe('Moved “Census of 1851” to Oct 14, 1066');
   });
 
-  it("says where an event was moved at the precision it was given, in the calendar it was given in", () => {
+  it('says where an event was moved at the precision it was given, in the calendar it was given in', () => {
     expect(
       describeEntityWrite('update', 'event', {
         previous: census,
@@ -193,7 +211,10 @@ describe('GraphWriteVersioningService version descriptions (via the container)',
     await container.graphService.rollbackGraph(graph.id, 2);
 
     const { versions } = await container.graphRepository.getVersionHistory(graph.id, 20);
-    const descriptions = versions.map((v) => v.description).reverse().slice(-6);
+    const descriptions = versions
+      .map((v) => v.description)
+      .reverse()
+      .slice(-6);
     expect(descriptions).toEqual([
       'Added event “Census of 1851”',
       "Added event “Clerks' protest”",

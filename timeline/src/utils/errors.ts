@@ -5,10 +5,13 @@ export abstract class AppError extends Error {
   abstract readonly statusCode: number;
   abstract readonly isOperational: boolean;
 
-  constructor(message: string, public readonly cause?: Error) {
+  constructor(
+    message: string,
+    public readonly cause?: Error
+  ) {
     super(message);
     this.name = this.constructor.name;
-    
+
     // Maintains proper stack trace for where our error was thrown
     Error.captureStackTrace(this, this.constructor);
   }
@@ -129,7 +132,10 @@ export class NotImplementedError extends AppError {
   readonly statusCode = 501;
   readonly isOperational = true;
 
-  constructor(public readonly feature: string, message?: string) {
+  constructor(
+    public readonly feature: string,
+    message?: string
+  ) {
     super(message ?? `${feature} is not implemented`);
   }
 }

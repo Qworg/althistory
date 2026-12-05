@@ -34,7 +34,11 @@ import * as path from 'path';
  *   a bracket in it.
  */
 const SOURCE_ROOT = path.resolve(__dirname, '..');
-const SCANNED = [path.join(SOURCE_ROOT, 'api'), path.join(SOURCE_ROOT, 'websocket'), path.join(SOURCE_ROOT, 'index.ts')];
+const SCANNED = [
+  path.join(SOURCE_ROOT, 'api'),
+  path.join(SOURCE_ROOT, 'websocket'),
+  path.join(SOURCE_ROOT, 'index.ts'),
+];
 const THE_HELPER = path.join(SOURCE_ROOT, 'api', 'errorResponse.ts');
 
 function sourcesIn(entry: string): string[] {
@@ -104,7 +108,8 @@ function hasOwnErrorKey(literal: string): boolean {
     if (QUOTES.has(char)) {
       const end = pastString(literal, i);
       // A quoted key: `'error':` or `"error":`, at the literal's own depth.
-      if (depth === 1 && /^\s*:/.test(literal.slice(end)) && literal.slice(i + 1, end - 1) === 'error' && char !== '`') return true;
+      if (depth === 1 && /^\s*:/.test(literal.slice(end)) && literal.slice(i + 1, end - 1) === 'error' && char !== '`')
+        return true;
       i = end - 1;
       continue;
     }
@@ -115,7 +120,8 @@ function hasOwnErrorKey(literal: string): boolean {
     }
     if (char === '{' || char === '[' || char === '(') depth++;
     else if (char === '}' || char === ']' || char === ')') depth--;
-    else if (depth === 1 && /^error\s*(?::|,|\})/.test(literal.slice(i)) && !/[\w$.]/.test(literal[i - 1] ?? '')) return true;
+    else if (depth === 1 && /^error\s*(?::|,|\})/.test(literal.slice(i)) && !/[\w$.]/.test(literal[i - 1] ?? ''))
+      return true;
   }
   return false;
 }
@@ -143,7 +149,8 @@ function handWrittenIn(text: string): number[] {
     const answer = /^\s*\.(json|send|end)\(/.exec(text.slice(after));
     if (!answer) continue;
     const open = after + answer[0].length - 1;
-    if (answer[1] === 'end' || !/\b(?:errorBody|createBatchError)\(/.test(literalAt(text, open))) offsets.push(match.index ?? 0);
+    if (answer[1] === 'end' || !/\b(?:errorBody|createBatchError)\(/.test(literalAt(text, open)))
+      offsets.push(match.index ?? 0);
   }
   for (const match of text.matchAll(/\.sendStatus\(\s*[45]\d\d\s*\)/g)) offsets.push(match.index ?? 0);
   return offsets;
@@ -176,7 +183,9 @@ describe('the error envelope', () => {
     expect(handWrittenIn('res.status(500).send(response)')).toHaveLength(1);
     expect(handWrittenIn('res.status(404).json(errorBody(where, code, message))')).toHaveLength(0);
     expect(handWrittenIn("res.status(400).json(createBatchError(req, 'X', 'y'))")).toHaveLength(0);
-    expect(handWrittenIn("res.status(503).json({ status: 'unhealthy', ...errorBody(where, code, message) })")).toHaveLength(0);
+    expect(
+      handWrittenIn("res.status(503).json({ status: 'unhealthy', ...errorBody(where, code, message) })")
+    ).toHaveLength(0);
     expect(handWrittenIn('res.status(201).json(response)')).toHaveLength(0);
   });
 
@@ -186,7 +195,9 @@ describe('the error envelope', () => {
     expect(handWrittenIn('res.json({ "error": { message } })')).toHaveLength(1);
     // Setters chained between the status and the body.
     expect(handWrittenIn("res.status(429).set('Retry-After', '5').json({ message: 'slow' })")).toHaveLength(1);
-    expect(handWrittenIn("res.status(429).set('Retry-After', String(n)).header('X', 'y').json(errorBody(where, c, m))")).toHaveLength(0);
+    expect(
+      handWrittenIn("res.status(429).set('Retry-After', String(n)).header('X', 'y').json(errorBody(where, c, m))")
+    ).toHaveLength(0);
     // An error status with no body at all.
     expect(handWrittenIn('res.sendStatus(404)')).toHaveLength(1);
     expect(handWrittenIn('res.status(500).end()')).toHaveLength(1);
@@ -205,6 +216,8 @@ describe('the error envelope', () => {
     // A key or a brace in a comment is neither a key nor the literal's end.
     expect(hasOwnErrorKey(literalAt('{\n  // error: x }\n  ok: true,\n}', 0))).toBe(false);
     expect(hasOwnErrorKey(literalAt('{ /* } error: x */ ok: true }', 0))).toBe(false);
-    expect(handWrittenIn("res.status(404).json(\n  // the caller's mistake\n  errorBody(where, code, message)\n)")).toHaveLength(0);
+    expect(
+      handWrittenIn("res.status(404).json(\n  // the caller's mistake\n  errorBody(where, code, message)\n)")
+    ).toHaveLength(0);
   });
 });

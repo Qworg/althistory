@@ -53,7 +53,8 @@ describe('the point of no return', () => {
     return budget.isCommitted;
   }
 
-  const versions = (): VersionRepository => (container.graphRepository as unknown as { versionRepository: VersionRepository }).versionRepository;
+  const versions = (): VersionRepository =>
+    (container.graphRepository as unknown as { versionRepository: VersionRepository }).versionRepository;
 
   it('a graph rename (its metadata)', async () => {
     const graph = await container.graphService.createGraph({ name: 'Sites' });
@@ -94,15 +95,25 @@ describe('the point of no return', () => {
   it('each local store mutator, and a parsed write query', async () => {
     const store = (getDatabaseManager() as unknown as LocalDatabaseManager).getGraphStore();
     let nodeId = '';
-    expect(await committedBy(async () => { nodeId = (await store.createNode(['Site'], { name: 'n' })).id; })).toBe(true);
+    expect(
+      await committedBy(async () => {
+        nodeId = (await store.createNode(['Site'], { name: 'n' })).id;
+      })
+    ).toBe(true);
     expect(await committedBy(() => store.updateNode(nodeId, { name: 'm' }))).toBe(true);
     const other = (await store.createNode(['Site'], { name: 'o' })).id;
     let relId = '';
-    expect(await committedBy(async () => { relId = (await store.createRelationship(nodeId, other, 'LINKS', {}))!.id; })).toBe(true);
+    expect(
+      await committedBy(async () => {
+        relId = (await store.createRelationship(nodeId, other, 'LINKS', {}))!.id;
+      })
+    ).toBe(true);
     expect(await committedBy(() => store.updateRelationship(relId, { w: 1 }))).toBe(true);
     expect(await committedBy(() => store.deleteRelationship(relId))).toBe(true);
     expect(await committedBy(() => store.deleteNode(other))).toBe(true);
-    expect(await committedBy(() => store.executeQuery('CREATE (n:Site {id: $id, name: "q"}) RETURN n', { id: 'q-site' }))).toBe(true);
+    expect(
+      await committedBy(() => store.executeQuery('CREATE (n:Site {id: $id, name: "q"}) RETURN n', { id: 'q-site' }))
+    ).toBe(true);
     // A read is not a commit.
     expect(await committedBy(() => store.executeQuery('MATCH (n:Site) RETURN n LIMIT 1'))).toBe(false);
   });

@@ -22,11 +22,11 @@ coverage
 
 # Local secrets and editor state. Env files must never enter an image: a
 # developer's .env.local is a local override, and a baked-in copy is one more
-# thing that can disagree with the container's settings.
-.env
-**/.env
-**/.env.local
-**/.env.*.local
+# thing that can disagree with the container's settings. That is every .env*
+# file at any depth, not only the .local ones: `vite build` would read a
+# frontend/.env.production into the bundle, and nothing in the image needs
+# the examples (.env.example, .env.demo, .env.production.example).
+**/.env*
 .idea
 .vscode
 .DS_Store

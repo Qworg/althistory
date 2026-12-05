@@ -10,7 +10,13 @@
  * (`toInstant` would take "Feb 14 1870" in the server's zone) or dropped.
  */
 
-import { type AxisTime, type WorldCalendarSet, compareAxisTime, readWorldTimestamp, unreadDateReason } from '@althistory/calendar';
+import {
+  type AxisTime,
+  type WorldCalendarSet,
+  compareAxisTime,
+  readWorldTimestamp,
+  unreadDateReason,
+} from '@althistory/calendar';
 import { ValidationError } from '@/utils/errors';
 
 export interface ReadTimeRange {
@@ -23,7 +29,10 @@ export interface ReadTimeRange {
  * that cannot be read (`context.defaultTimeRange.start`) and why, or saying
  * that the range ends before it starts.
  */
-export function readTimeRange(range: { start: string; end: string }, calendar: WorldCalendarSet | null | undefined): ReadTimeRange {
+export function readTimeRange(
+  range: { start: string; end: string },
+  calendar: WorldCalendarSet | null | undefined
+): ReadTimeRange {
   const read = (edge: 'start' | 'end'): AxisTime => {
     const text = String(range[edge]);
     const at = readWorldTimestamp(calendar ?? null, text, edge);

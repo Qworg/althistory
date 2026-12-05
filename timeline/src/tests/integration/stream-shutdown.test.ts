@@ -28,12 +28,7 @@ import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 import { Application } from '@/index';
 import { getContainer } from '@/container';
-import {
-  getStreamTokenStore,
-  resetStreamTokenStore,
-  isRecord,
-  STREAM_PATH,
-} from '@/websocket';
+import { getStreamTokenStore, resetStreamTokenStore, isRecord, STREAM_PATH } from '@/websocket';
 
 function rawToString(data: RawData): string {
   if (typeof data === 'string') {
@@ -102,10 +97,7 @@ describe('Application.run: real startup and shutdown with a live stream', () => 
     // Remember which signal listeners already existed so this suite can remove
     // exactly the ones `start()` adds and nothing else.
     listenersBefore = new Map(
-      ['SIGTERM', 'SIGINT'].map((signal) => [
-        signal,
-        new Set(process.listeners(signal as NodeJS.Signals)),
-      ])
+      ['SIGTERM', 'SIGINT'].map((signal) => [signal, new Set(process.listeners(signal as NodeJS.Signals))])
     );
 
     app = new Application({ exit: (code) => exits.push(code) });
@@ -197,9 +189,7 @@ describe('Application.run: real startup and shutdown with a live stream', () => 
       permissions: ['write:events'],
     });
 
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}${STREAM_PATH}?token=${encodeURIComponent(record.token)}`
-    );
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${STREAM_PATH}?token=${encodeURIComponent(record.token)}`);
     const received: Record<string, unknown>[] = [];
     ws.on('message', (data: RawData) => {
       received.push(readJsonObject(data));
@@ -275,9 +265,7 @@ describe('Application.run: real startup and shutdown with a live stream', () => 
       permissions: ['write:events'],
     });
 
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}${STREAM_PATH}?token=${encodeURIComponent(record.token)}`
-    );
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${STREAM_PATH}?token=${encodeURIComponent(record.token)}`);
     const received: Record<string, unknown>[] = [];
     ws.on('message', (data: RawData) => {
       received.push(readJsonObject(data));
@@ -307,10 +295,7 @@ describe('Application.run: real startup and shutdown with a live stream', () => 
     await Promise.race([
       closed,
       new Promise<void>((_resolve, reject) => {
-        setTimeout(
-          () => reject(new Error('shutdown did not close the live stream socket')),
-          5000
-        );
+        setTimeout(() => reject(new Error('shutdown did not close the live stream socket')), 5000);
       }),
     ]);
     expect(ws.readyState).toBe(WebSocket.CLOSED);

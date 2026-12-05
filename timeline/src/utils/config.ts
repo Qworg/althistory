@@ -60,6 +60,7 @@ export interface LocalExecutionConfig {
   enabled: boolean;
   dataDirectory: string;
   graphFile: string;
+  /** Most entries the local cache (`LocalCacheStore`) holds; the least recently used go first. */
   cacheSize: number;
   persistenceInterval: number;
   backupEnabled: boolean;
@@ -189,7 +190,7 @@ export function loadConfig(): AppConfig {
     const localExecutionEnabled = parseBooleanEnvVar('LOCAL_EXECUTION_ENABLED', false);
     const isTestEnvironment = process.env.NODE_ENV === 'test';
     const useDefaults = localExecutionEnabled || isTestEnvironment;
-    
+
     const appConfig: AppConfig = {
       port: parseInt(process.env.PORT || '3000', 10),
       host: resolveListenHost(localExecutionEnabled),
@@ -197,15 +198,13 @@ export function loadConfig(): AppConfig {
       nodeEnv: process.env.NODE_ENV || 'development',
       database: {
         neo4j: {
-          uri: useDefaults ? 
-            getEnvVarWithDefault('NEO4J_URI', 'bolt://localhost:7687') : 
-            getRequiredEnvVar('NEO4J_URI'),
-          username: useDefaults ? 
-            getEnvVarWithDefault('NEO4J_USERNAME', 'neo4j') : 
-            getRequiredEnvVar('NEO4J_USERNAME'),
-          password: useDefaults ? 
-            getEnvVarWithDefault('NEO4J_PASSWORD', 'password') : 
-            getRequiredEnvVar('NEO4J_PASSWORD'),
+          uri: useDefaults
+            ? getEnvVarWithDefault('NEO4J_URI', 'bolt://localhost:7687')
+            : getRequiredEnvVar('NEO4J_URI'),
+          username: useDefaults ? getEnvVarWithDefault('NEO4J_USERNAME', 'neo4j') : getRequiredEnvVar('NEO4J_USERNAME'),
+          password: useDefaults
+            ? getEnvVarWithDefault('NEO4J_PASSWORD', 'password')
+            : getRequiredEnvVar('NEO4J_PASSWORD'),
           database: process.env.NEO4J_DATABASE || (isTestEnvironment ? 'test' : 'neo4j'),
         },
         redis: {
@@ -223,18 +222,12 @@ export function loadConfig(): AppConfig {
       cloudState: {
         // A deliberately explicit value rather than "on": an operator should
         // have to mean this one.
-        singleReplicaAcknowledged: parseBooleanEnvVar(
-          'CLOUD_SINGLE_REPLICA_STATE',
-          false
-        ),
+        singleReplicaAcknowledged: parseBooleanEnvVar('CLOUD_SINGLE_REPLICA_STATE', false),
       },
       apiAuth: {
         // Explicit wins. Unset falls back to "required, unless this process is
         // local execution", never to "required only if someone remembered".
-        required: parseRequiredBooleanEnvVar(
-          'API_AUTH_REQUIRED',
-          !localExecutionEnabled
-        ),
+        required: parseRequiredBooleanEnvVar('API_AUTH_REQUIRED', !localExecutionEnabled),
       },
       generation: {
         maxRunningPerKey: parseOptionalIntegerEnvVar('GENERATION_MAX_RUNNING_PER_KEY'),
@@ -250,23 +243,15 @@ export function loadConfig(): AppConfig {
         backupEnabled: parseBooleanEnvVar('LOCAL_BACKUP_ENABLED', true),
         backupInterval: parseInt(getEnvVarWithDefault('LOCAL_BACKUP_INTERVAL', '300000'), 10), // 5 minutes
         maxMemoryUsage: parseInt(getEnvVarWithDefault('LOCAL_MAX_MEMORY_MB', '512'), 10), // 512 MB
-        exportAsyncEntityThreshold: parseOptionalIntegerEnvVar(
-          'LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD'
-        ),
-        exportMaxInMemoryBytes: parseOptionalIntegerEnvVar(
-          'LOCAL_EXPORT_MAX_IN_MEMORY_BYTES'
-        ),
+        exportAsyncEntityThreshold: parseOptionalIntegerEnvVar('LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD'),
+        exportMaxInMemoryBytes: parseOptionalIntegerEnvVar('LOCAL_EXPORT_MAX_IN_MEMORY_BYTES'),
       },
     };
 
     validateConfig(appConfig);
     return appConfig;
   } catch (error) {
-    throw new ConfigurationError(
-      'Failed to load application configuration',
-      undefined,
-      error as Error
-    );
+    throw new ConfigurationError('Failed to load application configuration', undefined, error as Error);
   }
 }
 
@@ -313,7 +298,7 @@ function parseBooleanEnvVar(key: string, defaultValue: boolean): boolean {
   if (!value) {
     return defaultValue;
   }
-  
+
   const lowerValue = value.toLowerCase();
   if (lowerValue === 'true' || lowerValue === '1' || lowerValue === 'yes') {
     return true;
@@ -498,21 +483,33 @@ function validateLocalExecutionConfig(config: LocalExecutionConfig): void {
 
   // Validate persistence interval
   if (config.persistenceInterval < 1000) {
-    throw new ConfigurationError('Local persistence interval must be at least 1000ms (1 second)', 'LOCAL_PERSISTENCE_INTERVAL');
+    throw new ConfigurationError(
+      'Local persistence interval must be at least 1000ms (1 second)',
+      'LOCAL_PERSISTENCE_INTERVAL'
+    );
   }
 
   if (config.persistenceInterval > 3600000) {
-    throw new ConfigurationError('Local persistence interval cannot exceed 3600000ms (1 hour)', 'LOCAL_PERSISTENCE_INTERVAL');
+    throw new ConfigurationError(
+      'Local persistence interval cannot exceed 3600000ms (1 hour)',
+      'LOCAL_PERSISTENCE_INTERVAL'
+    );
   }
 
   // Validate backup interval
   if (config.backupEnabled) {
     if (config.backupInterval < 60000) {
-      throw new ConfigurationError('Local backup interval must be at least 60000ms (1 minute)', 'LOCAL_BACKUP_INTERVAL');
+      throw new ConfigurationError(
+        'Local backup interval must be at least 60000ms (1 minute)',
+        'LOCAL_BACKUP_INTERVAL'
+      );
     }
 
     if (config.backupInterval > 86400000) {
-      throw new ConfigurationError('Local backup interval cannot exceed 86400000ms (24 hours)', 'LOCAL_BACKUP_INTERVAL');
+      throw new ConfigurationError(
+        'Local backup interval cannot exceed 86400000ms (24 hours)',
+        'LOCAL_BACKUP_INTERVAL'
+      );
     }
   }
 

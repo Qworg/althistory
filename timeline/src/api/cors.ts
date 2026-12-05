@@ -45,7 +45,13 @@ export const CORS_ALLOWED_HEADERS = [
 ];
 
 /** The response headers a cross-origin client may read. */
-export const CORS_EXPOSED_HEADERS = ['X-RateLimit-Limit', 'X-RateLimit-Window', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'];
+export const CORS_EXPOSED_HEADERS = [
+  'X-RateLimit-Limit',
+  'X-RateLimit-Window',
+  'X-RateLimit-Remaining',
+  'X-RateLimit-Reset',
+  'Retry-After',
+];
 
 /** The Vite dev server's origins, allowed in development when `CORS_ORIGIN` is unset. */
 export const DEVELOPMENT_CORS_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];

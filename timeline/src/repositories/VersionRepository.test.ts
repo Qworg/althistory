@@ -1,6 +1,6 @@
 /**
  * VersionRepository Unit Tests
- * 
+ *
  * Tests for Git-like content-addressable storage and delta-based versioning
  */
 
@@ -71,22 +71,16 @@ describe('VersionRepository Unit Tests', () => {
 
       await repository.initializeGraph('graph-1');
 
-      expect(fs.promises.mkdir).toHaveBeenCalledWith(
-        path.join(testDataDir, 'graphs', 'graph-1'),
-        { recursive: true }
-      );
-      expect(fs.promises.mkdir).toHaveBeenCalledWith(
-        path.join(testDataDir, 'graphs', 'graph-1', 'objects'),
-        { recursive: true }
-      );
-      expect(fs.promises.mkdir).toHaveBeenCalledWith(
-        path.join(testDataDir, 'graphs', 'graph-1', 'versions'),
-        { recursive: true }
-      );
-      expect(fs.promises.mkdir).toHaveBeenCalledWith(
-        path.join(testDataDir, 'graphs', 'graph-1', 'packs'),
-        { recursive: true }
-      );
+      expect(fs.promises.mkdir).toHaveBeenCalledWith(path.join(testDataDir, 'graphs', 'graph-1'), { recursive: true });
+      expect(fs.promises.mkdir).toHaveBeenCalledWith(path.join(testDataDir, 'graphs', 'graph-1', 'objects'), {
+        recursive: true,
+      });
+      expect(fs.promises.mkdir).toHaveBeenCalledWith(path.join(testDataDir, 'graphs', 'graph-1', 'versions'), {
+        recursive: true,
+      });
+      expect(fs.promises.mkdir).toHaveBeenCalledWith(path.join(testDataDir, 'graphs', 'graph-1', 'packs'), {
+        recursive: true,
+      });
     });
 
     it('should create empty initial tree', async () => {
@@ -96,7 +90,7 @@ describe('VersionRepository Unit Tests', () => {
 
       // Should write empty tree object
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const treeCall = writeCalls.find(call => {
+      const treeCall = writeCalls.find((call) => {
         try {
           const content = JSON.parse(call[1] as string);
           return content.events !== undefined && content.arcs !== undefined;
@@ -113,9 +107,7 @@ describe('VersionRepository Unit Tests', () => {
       await repository.initializeGraph('graph-1');
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const currentCall = writeCalls.find(call =>
-        (call[0] as string).includes('current.json')
-      );
+      const currentCall = writeCalls.find((call) => (call[0] as string).includes('current.json'));
       expect(currentCall).toBeDefined();
     });
   });
@@ -198,7 +190,12 @@ describe('VersionRepository Unit Tests', () => {
         }
         // The listed version is the head: its tree is the parent of the commit.
         if (pathStr.includes('versions/0.json')) {
-          return JSON.stringify({ version: 0, parentVersion: null, treeHash: 'current-hash', changes: { added: [], modified: [], deleted: [] } });
+          return JSON.stringify({
+            version: 0,
+            parentVersion: null,
+            treeHash: 'current-hash',
+            changes: { added: [], modified: [], deleted: [] },
+          });
         }
         if (pathStr.includes('objects')) {
           return JSON.stringify({
@@ -234,7 +231,12 @@ describe('VersionRepository Unit Tests', () => {
         }
         // The listed version is the head: its tree is the parent of the commit.
         if (pathStr.includes('versions/0.json')) {
-          return JSON.stringify({ version: 0, parentVersion: null, treeHash: 'current-hash', changes: { added: [], modified: [], deleted: [] } });
+          return JSON.stringify({
+            version: 0,
+            parentVersion: null,
+            treeHash: 'current-hash',
+            changes: { added: [], modified: [], deleted: [] },
+          });
         }
         if (pathStr.includes('objects')) {
           return JSON.stringify({
@@ -285,9 +287,7 @@ describe('VersionRepository Unit Tests', () => {
       await repository.commit('graph-1', changes, 'create', 'Empty commit');
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const versionCall = writeCalls.find(call =>
-        (call[0] as string).includes('versions/0.json')
-      );
+      const versionCall = writeCalls.find((call) => (call[0] as string).includes('versions/0.json'));
       expect(versionCall).toBeDefined();
     });
 
@@ -348,15 +348,26 @@ describe('VersionRepository Unit Tests', () => {
     it('leaves out an entity whose object cannot be read, and throws instead when strict', async () => {
       const spied = repository as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       vi.spyOn(spied, 'getCurrentTree').mockResolvedValue('tree-hash');
-      vi.spyOn(spied, 'getTree').mockResolvedValue({ events: {}, arcs: { a1: 'hash-a1', a2: 'hash-a2' }, relationships: {}, pressures: {} });
+      vi.spyOn(spied, 'getTree').mockResolvedValue({
+        events: {},
+        arcs: { a1: 'hash-a1', a2: 'hash-a2' },
+        relationships: {},
+        pressures: {},
+      });
       vi.spyOn(spied, 'getObject').mockImplementation(async (_graphId: unknown, hash: unknown) =>
         hash === 'hash-a1' ? { type: 'arc', data: { id: 'a1', level: 0 } } : null
       );
 
-      expect(await repository.getHeadEntities('graph-1', 'arc', ['a1', 'a2', 'a3'])).toEqual({ a1: { id: 'a1', level: 0 } });
-      await expect(repository.getHeadEntities('graph-1', 'arc', ['a1', 'a2'], { strict: true })).rejects.toThrow('arc a2');
+      expect(await repository.getHeadEntities('graph-1', 'arc', ['a1', 'a2', 'a3'])).toEqual({
+        a1: { id: 'a1', level: 0 },
+      });
+      await expect(repository.getHeadEntities('graph-1', 'arc', ['a1', 'a2'], { strict: true })).rejects.toThrow(
+        'arc a2'
+      );
       // An id the tree does not name is simply absent, strict or not.
-      expect(await repository.getHeadEntities('graph-1', 'arc', ['a1', 'a3'], { strict: true })).toEqual({ a1: { id: 'a1', level: 0 } });
+      expect(await repository.getHeadEntities('graph-1', 'arc', ['a1', 'a3'], { strict: true })).toEqual({
+        a1: { id: 'a1', level: 0 },
+      });
     });
 
     it('resolves a tree leniently by default, and throws for an unreadable entry when strict (a batch reads its head so)', async () => {
@@ -375,13 +386,26 @@ describe('VersionRepository Unit Tests', () => {
       vi.spyOn(spied, 'getObject').mockImplementation(async (_graphId: unknown, hash: unknown) =>
         hash === 'hash-a1' ? { type: 'arc', data: { id: 'a1' } } : null
       );
-      const tree = { events: { e1: 'hash-e1' }, arcs: { a1: 'hash-a1', a2: 'hash-a2' }, relationships: {}, pressures: {} };
+      const tree = {
+        events: { e1: 'hash-e1' },
+        arcs: { a1: 'hash-a1', a2: 'hash-a2' },
+        relationships: {},
+        pressures: {},
+      };
 
       const missing: NonNullable<Parameters<VersionRepository['resolveTree']>[2]>['missing'] = [];
-      const resolved = await repository.resolveTree('graph-1', tree, { strict: (type, id) => type === 'arc' && id === 'a1', missing });
+      const resolved = await repository.resolveTree('graph-1', tree, {
+        strict: (type, id) => type === 'arc' && id === 'a1',
+        missing,
+      });
       expect(resolved.arcs).toEqual({ a1: { id: 'a1' } });
-      expect(missing).toEqual([{ type: 'event', id: 'e1' }, { type: 'arc', id: 'a2' }]);
-      await expect(repository.resolveTree('graph-1', tree, { strict: (type) => type === 'event' })).rejects.toThrow('event e1');
+      expect(missing).toEqual([
+        { type: 'event', id: 'e1' },
+        { type: 'arc', id: 'a2' },
+      ]);
+      await expect(repository.resolveTree('graph-1', tree, { strict: (type) => type === 'event' })).rejects.toThrow(
+        'event e1'
+      );
     });
   });
 
@@ -398,7 +422,7 @@ describe('VersionRepository Unit Tests', () => {
       };
 
       const treeObject: TreeObject = {
-        events: { 'e1': 'event-hash-1' },
+        events: { e1: 'event-hash-1' },
         arcs: {},
         relationships: {},
         pressures: {},
@@ -449,10 +473,10 @@ describe('VersionRepository Unit Tests', () => {
       };
 
       const treeObject: TreeObject = {
-        events: { 'e1': 'eh1' },
-        arcs: { 'a1': 'ah1' },
-        relationships: { 'r1': 'rh1' },
-        pressures: { 'p1': 'ph1' },
+        events: { e1: 'eh1' },
+        arcs: { a1: 'ah1' },
+        relationships: { r1: 'rh1' },
+        pressures: { p1: 'ph1' },
       };
 
       vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
@@ -479,8 +503,8 @@ describe('VersionRepository Unit Tests', () => {
   describe('getVersionHistory() and getLatestVersion()', () => {
     it('should return version history sorted by version descending', async () => {
       vi.mocked(fs.promises.readdir).mockResolvedValue(['0.json', '1.json', '2.json'] as any);
-      
-      const versions = [0, 1, 2].map(v => ({
+
+      const versions = [0, 1, 2].map((v) => ({
         graphId: 'graph-1',
         version: v,
         timestamp: new Date().toISOString(),
@@ -509,10 +533,8 @@ describe('VersionRepository Unit Tests', () => {
     });
 
     it('should paginate version history', async () => {
-      vi.mocked(fs.promises.readdir).mockResolvedValue(
-        ['0.json', '1.json', '2.json', '3.json', '4.json'] as any
-      );
-      
+      vi.mocked(fs.promises.readdir).mockResolvedValue(['0.json', '1.json', '2.json', '3.json', '4.json'] as any);
+
       vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
         const pathStr = filePath.toString();
         const match = pathStr.match(/versions\/(\d+)\.json/);
@@ -550,7 +572,7 @@ describe('VersionRepository Unit Tests', () => {
 
     it('should get latest version', async () => {
       vi.mocked(fs.promises.readdir).mockResolvedValue(['0.json', '1.json', '5.json'] as any);
-      
+
       vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
         const pathStr = filePath.toString();
         if (pathStr.includes('versions/5.json')) {
@@ -594,7 +616,7 @@ describe('VersionRepository Unit Tests', () => {
       };
 
       const targetTree: TreeObject = {
-        events: { 'e1': 'eh1' },
+        events: { e1: 'eh1' },
         arcs: {},
         relationships: {},
         pressures: {},
@@ -604,15 +626,17 @@ describe('VersionRepository Unit Tests', () => {
         const pathStr = filePath.toString();
         if (pathStr.includes('versions/1.json')) return JSON.stringify(targetVersion);
         // The head (version 2) holds the tree `current.json` names.
-        if (pathStr.includes('versions/2.json')) return JSON.stringify({ ...targetVersion, version: 2, parentVersion: 1, treeHash: 'current-hash' });
+        if (pathStr.includes('versions/2.json'))
+          return JSON.stringify({ ...targetVersion, version: 2, parentVersion: 1, treeHash: 'current-hash' });
         if (pathStr.includes('current.json')) return JSON.stringify({ treeHash: 'current-hash' });
         if (pathStr.includes('target-tree-hash')) return JSON.stringify(targetTree);
-        if (pathStr.includes('current-hash')) return JSON.stringify({ 
-          events: { 'e1': 'eh1', 'e2': 'eh2' }, 
-          arcs: {}, 
-          relationships: {}, 
-          pressures: {} 
-        });
+        if (pathStr.includes('current-hash'))
+          return JSON.stringify({
+            events: { e1: 'eh1', e2: 'eh2' },
+            arcs: {},
+            relationships: {},
+            pressures: {},
+          });
         if (pathStr.includes('eh1')) return JSON.stringify({ type: 'event', data: { id: 'e1' } });
         if (pathStr.includes('eh2')) return JSON.stringify({ type: 'event', data: { id: 'e2' } });
         throw new Error('ENOENT');
@@ -680,7 +704,10 @@ describe('VersionRepository Unit Tests', () => {
         JSON.stringify(obj),
         expect.objectContaining({ encoding: 'utf-8' })
       );
-      expect(fs.promises.rename).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), expect.stringMatching(new RegExp(`${hash}\\.json$`)));
+      expect(fs.promises.rename).toHaveBeenCalledWith(
+        expect.stringMatching(/\.tmp$/),
+        expect.stringMatching(new RegExp(`${hash}\\.json$`))
+      );
     });
 
     it('should retrieve stored object', async () => {
@@ -739,7 +766,7 @@ describe('VersionRepository Unit Tests', () => {
       vi.mocked(fs.promises.access).mockRejectedValue(new Error('ENOENT'));
 
       const tree: TreeObject = {
-        events: { 'e1': 'hash1' },
+        events: { e1: 'hash1' },
         arcs: {},
         relationships: {},
         pressures: {},
@@ -753,8 +780,8 @@ describe('VersionRepository Unit Tests', () => {
 
     it('should retrieve stored tree', async () => {
       const storedTree: TreeObject = {
-        events: { 'e1': 'hash1' },
-        arcs: { 'a1': 'hash2' },
+        events: { e1: 'hash1' },
+        arcs: { a1: 'hash2' },
         relationships: {},
         pressures: {},
       };
@@ -777,7 +804,7 @@ describe('VersionRepository Unit Tests', () => {
 
   describe('packVersions()', () => {
     it('should create pack file for version range', async () => {
-      const versions: VersionRef[] = [0, 1, 2].map(v => ({
+      const versions: VersionRef[] = [0, 1, 2].map((v) => ({
         graphId: 'graph-1',
         version: v,
         timestamp: new Date().toISOString(),
@@ -808,14 +835,12 @@ describe('VersionRepository Unit Tests', () => {
       await repository.packVersions('graph-1', 0, 2);
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const packCall = writeCalls.find(call =>
-        (call[0] as string).includes('packs/')
-      );
+      const packCall = writeCalls.find((call) => (call[0] as string).includes('packs/'));
       expect(packCall).toBeDefined();
     });
 
     it('should remove individual version files after packing', async () => {
-      const versions: VersionRef[] = [0, 1].map(v => ({
+      const versions: VersionRef[] = [0, 1].map((v) => ({
         graphId: 'graph-1',
         version: v,
         timestamp: new Date().toISOString(),
@@ -838,12 +863,8 @@ describe('VersionRepository Unit Tests', () => {
 
       await repository.packVersions('graph-1', 0, 1);
 
-      expect(fs.promises.unlink).toHaveBeenCalledWith(
-        expect.stringContaining('versions/0.json')
-      );
-      expect(fs.promises.unlink).toHaveBeenCalledWith(
-        expect.stringContaining('versions/1.json')
-      );
+      expect(fs.promises.unlink).toHaveBeenCalledWith(expect.stringContaining('versions/0.json'));
+      expect(fs.promises.unlink).toHaveBeenCalledWith(expect.stringContaining('versions/1.json'));
     });
 
     it('should do nothing for empty version range', async () => {
@@ -853,9 +874,7 @@ describe('VersionRepository Unit Tests', () => {
       await repository.packVersions('graph-1', 0, 0);
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const packCall = writeCalls.find(call =>
-        (call[0] as string).includes('packs/')
-      );
+      const packCall = writeCalls.find((call) => (call[0] as string).includes('packs/'));
       expect(packCall).toBeUndefined();
     });
   });
@@ -901,9 +920,7 @@ describe('VersionRepository Unit Tests', () => {
 
       expect(result.removedObjects).toBe(1);
       expect(result.freedBytes).toBe(100);
-      expect(fs.promises.unlink).toHaveBeenCalledWith(
-        expect.stringContaining('orphan-hash.json')
-      );
+      expect(fs.promises.unlink).toHaveBeenCalledWith(expect.stringContaining('orphan-hash.json'));
     });
 
     it('should not remove referenced objects', async () => {
@@ -952,11 +969,17 @@ describe('VersionRepository Unit Tests', () => {
         versionRange: { start: 0, end: 0 },
         objects: {},
         trees: {},
-        versions: [{
-          graphId: 'graph-1', version: 0, timestamp: new Date().toISOString(), parentVersion: null, operation: 'create',
-          changes: { added: [{ type: 'event', id: 'e1', hash: 'packed-hash' }], modified: [], deleted: [] },
-          treeHash: 'old-tree',
-        }],
+        versions: [
+          {
+            graphId: 'graph-1',
+            version: 0,
+            timestamp: new Date().toISOString(),
+            parentVersion: null,
+            operation: 'create',
+            changes: { added: [{ type: 'event', id: 'e1', hash: 'packed-hash' }], modified: [], deleted: [] },
+            treeHash: 'old-tree',
+          },
+        ],
       };
       vi.mocked(fs.promises.stat).mockResolvedValue({ size: 100, mtimeMs: Date.now() } as any);
 
@@ -1001,7 +1024,8 @@ describe('VersionRepository Unit Tests', () => {
         const pathStr = filePath.toString();
         if (pathStr.includes('packs/pack-1.json')) return JSON.stringify(packFile);
         if (pathStr.endsWith('current.json')) return JSON.stringify({ treeHash: 'head-tree' });
-        if (pathStr.includes('objects/head-tree.json')) return JSON.stringify({ events: { h: 'head-hash' }, arcs: {}, relationships: {}, pressures: {} });
+        if (pathStr.includes('objects/head-tree.json'))
+          return JSON.stringify({ events: { h: 'head-hash' }, arcs: {}, relationships: {}, pressures: {} });
         throw new Error('ENOENT');
       });
       vi.mocked(fs.promises.stat).mockResolvedValue({ size: 100, mtimeMs: Date.now() } as any);

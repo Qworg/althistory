@@ -99,7 +99,9 @@ describe('GenerationJobService', () => {
     stopListening();
   });
 
-  function serviceWith(config: Partial<ConstructorParameters<typeof GenerationJobService>[0]> = {}): GenerationJobService {
+  function serviceWith(
+    config: Partial<ConstructorParameters<typeof GenerationJobService>[0]> = {}
+  ): GenerationJobService {
     return new GenerationJobService({
       container: () => container,
       changeFeed: feed,
@@ -192,7 +194,10 @@ describe('GenerationJobService', () => {
     it('writes nothing, and announces nothing, for a dry run', async () => {
       const service = serviceWith();
       const before = heard.length;
-      const done = await settled(service, service.start({ ...TIMELINE, options: { ...TIMELINE.options, dryRun: true } }, OWNER).id);
+      const done = await settled(
+        service,
+        service.start({ ...TIMELINE, options: { ...TIMELINE.options, dryRun: true } }, OWNER).id
+      );
       expect(done.status).toBe('completed');
       expect(done.dryRun).toBe(true);
       expect(done.result?.events.length).toBeGreaterThan(0);
@@ -211,7 +216,13 @@ describe('GenerationJobService', () => {
         service.start(
           {
             kind: 'branch',
-            options: { sourceGraphId: graphId, divergeAtEventId: pivot, counterfactualPrompt: 'The wall breaks', branchName: 'Wall breaks', eventCount: 3 },
+            options: {
+              sourceGraphId: graphId,
+              divergeAtEventId: pivot,
+              counterfactualPrompt: 'The wall breaks',
+              branchName: 'Wall breaks',
+              eventCount: 3,
+            },
           },
           OWNER
         ).id
@@ -231,7 +242,10 @@ describe('GenerationJobService', () => {
     it('fails the job, saying why, when the run cannot go on', async () => {
       const service = serviceWith();
       const empty = await container.graphService.createGraph({ name: 'Empty graph' });
-      const failed = await settled(service, service.start({ kind: 'expand', options: { graphId: empty.id } }, OWNER).id);
+      const failed = await settled(
+        service,
+        service.start({ kind: 'expand', options: { graphId: empty.id } }, OWNER).id
+      );
       expect(failed.status).toBe('failed');
       expect(failed.error).toMatch(/Cannot expand graph .*: it has no events/);
       expect(failed.result).toBeUndefined();
@@ -262,7 +276,12 @@ describe('GenerationJobService', () => {
       const started: { id?: string } = {};
       let cancelledAt = 0;
       const stop = feed.subscribe((record) => {
-        if (record.kind === 'entities' && record.entities[0].type === 'event' && cancelledAt === 0 && record.actor.kind === 'generation') {
+        if (
+          record.kind === 'entities' &&
+          record.entities[0].type === 'event' &&
+          cancelledAt === 0 &&
+          record.actor.kind === 'generation'
+        ) {
           cancelledAt = record.seq;
           if (started.id) service.cancel(started.id, OWNER.keyId);
         }
@@ -281,7 +300,9 @@ describe('GenerationJobService', () => {
       const { eventRepository } = await container.graphScopedRepositories(done.graphId as string);
       expect(await eventRepository.findAll()).toHaveLength(done.written.events);
       // The feed was told it was cancelled.
-      const last = [...heard].reverse().find((record) => record.kind === 'generation' && record.graphId === done.graphId);
+      const last = [...heard]
+        .reverse()
+        .find((record) => record.kind === 'generation' && record.graphId === done.graphId);
       expect(last).toMatchObject({ status: 'cancelled' });
     });
 
@@ -323,7 +344,11 @@ describe('GenerationJobService', () => {
       const started: { id?: string } = {};
       let links = 0;
       const stop = feed.subscribe((record) => {
-        if (record.kind === 'entities' && record.entities[0].type === 'relationship' && record.actor.kind === 'generation') {
+        if (
+          record.kind === 'entities' &&
+          record.entities[0].type === 'relationship' &&
+          record.actor.kind === 'generation'
+        ) {
           links += 1;
           if (links === linkCount && started.id) service.cancel(started.id, OWNER.keyId);
         }
@@ -338,7 +363,9 @@ describe('GenerationJobService', () => {
       expect(done.written).toEqual(probed.written);
       expect(done.message).toContain(`${linkCount} link`);
       // Watchers of the feed hear the exact count too, not the one announced at the cancel.
-      const last = [...heard].reverse().find((record) => record.kind === 'generation' && record.graphId === done.graphId);
+      const last = [...heard]
+        .reverse()
+        .find((record) => record.kind === 'generation' && record.graphId === done.graphId);
       expect(last).toMatchObject({ status: 'cancelled', written: done.written, message: done.message });
       const { eventRepository } = await container.graphScopedRepositories(done.graphId as string);
       expect(await eventRepository.findAll()).toHaveLength(done.written.events);
@@ -428,7 +455,7 @@ describe('GenerationJobService', () => {
       await service.shutdown();
     });
 
-    it('stops every running job of a key whose authority is gone, and no one else\'s', async () => {
+    it("stops every running job of a key whose authority is gone, and no one else's", async () => {
       const { service, release } = gated();
       const mine = service.start(TIMELINE, OWNER);
       const theirs = service.start(TIMELINE, OTHER);
@@ -505,7 +532,10 @@ describe('GenerationJobService', () => {
   it('forgets finished jobs after the retention period, and keeps the running ones', async () => {
     let now = Date.parse('2026-05-01T00:00:00Z');
     const service = serviceWith({ limits: { retentionMs: 60_000 }, now: () => now });
-    const done = await settled(service, service.start({ ...TIMELINE, options: { ...TIMELINE.options, dryRun: true } }, OWNER).id);
+    const done = await settled(
+      service,
+      service.start({ ...TIMELINE, options: { ...TIMELINE.options, dryRun: true } }, OWNER).id
+    );
     now += 120_000;
     expect(service.list(OWNER.keyId)).toEqual([]);
     expect(service.get(done.id, OWNER.keyId)).toBeUndefined();

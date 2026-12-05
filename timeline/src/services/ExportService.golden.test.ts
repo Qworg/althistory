@@ -42,28 +42,114 @@ const GOLDEN_PLAIN_CHECKSUM = '9c671b40462271772e77288fbe863512d38ab78249653d3eb
 const GOLDEN_ROUNDTRIP_DIGEST = '3619cf09c18ea63c9962de5970fcb7997278c0c0e53af87dd76b3a01c96591ab';
 
 const events: Array<Record<string, unknown>> = [
-  { id: 'evt-austerlitz', description: 'Battle of Austerlitz', actor: 'Napoleon', target: 'Coalition', timestamp: '1805-12-02T08:00:00.000Z', metadata: { source: 'fixture', tags: ['war', 'france'], crossGraphRefs: [{ referencedGraphId: 'graph-elsewhere', referencedEntityId: 'evt-remote', referencedEntityType: 'event' }] } },
-  { id: 'evt-tilsit', description: 'Treaty of Tilsit', actor: 'Napoleon', target: 'Alexander I', timestamp: '1807-07-07T00:00:00.000Z' },
-  { id: 'evt-ides', description: 'Ides of March, as a Julian reading', actor: 'Brutus', target: 'Caesar', timestamp: '0001-03-15T12:00:00.000Z', metadata: { datePrecision: 'day' } },
-  { id: 'evt-year-50', description: 'A census in the year 50', actor: 'Rome', target: 'Provinces', timestamp: '0050-03-01T00:00:00.000Z', metadata: { datePrecision: 'month' } },
+  {
+    id: 'evt-austerlitz',
+    description: 'Battle of Austerlitz',
+    actor: 'Napoleon',
+    target: 'Coalition',
+    timestamp: '1805-12-02T08:00:00.000Z',
+    metadata: {
+      source: 'fixture',
+      tags: ['war', 'france'],
+      crossGraphRefs: [
+        { referencedGraphId: 'graph-elsewhere', referencedEntityId: 'evt-remote', referencedEntityType: 'event' },
+      ],
+    },
+  },
+  {
+    id: 'evt-tilsit',
+    description: 'Treaty of Tilsit',
+    actor: 'Napoleon',
+    target: 'Alexander I',
+    timestamp: '1807-07-07T00:00:00.000Z',
+  },
+  {
+    id: 'evt-ides',
+    description: 'Ides of March, as a Julian reading',
+    actor: 'Brutus',
+    target: 'Caesar',
+    timestamp: '0001-03-15T12:00:00.000Z',
+    metadata: { datePrecision: 'day' },
+  },
+  {
+    id: 'evt-year-50',
+    description: 'A census in the year 50',
+    actor: 'Rome',
+    target: 'Provinces',
+    timestamp: '0050-03-01T00:00:00.000Z',
+    metadata: { datePrecision: 'month' },
+  },
 ];
 const arcs: Array<Record<string, unknown>> = [
-  { id: 'arc-wars', name: 'Napoleonic Wars', description: 'European conflicts', start_time: '1803-05-18T00:00:00.000Z', end_time: '1815-11-20T00:00:00.000Z', level: 0, parent_arc_id: null, metadata: { color: '#336699' } },
-  { id: 'arc-third', name: 'War of the Third Coalition', description: 'Austerlitz and after', start_time: '1805-03-01T00:00:00.000Z', end_time: '1806-07-12T00:00:00.000Z', level: 1, parent_arc_id: 'arc-wars' },
-  { id: 'arc-republic', name: 'Late Republic', description: 'Rome before the empire', start_time: '0007-01-01T00:00:00.000Z', end_time: '0099-12-31T23:59:59.999Z', level: 0, parent_arc_id: null },
+  {
+    id: 'arc-wars',
+    name: 'Napoleonic Wars',
+    description: 'European conflicts',
+    start_time: '1803-05-18T00:00:00.000Z',
+    end_time: '1815-11-20T00:00:00.000Z',
+    level: 0,
+    parent_arc_id: null,
+    metadata: { color: '#336699' },
+  },
+  {
+    id: 'arc-third',
+    name: 'War of the Third Coalition',
+    description: 'Austerlitz and after',
+    start_time: '1805-03-01T00:00:00.000Z',
+    end_time: '1806-07-12T00:00:00.000Z',
+    level: 1,
+    parent_arc_id: 'arc-wars',
+  },
+  {
+    id: 'arc-republic',
+    name: 'Late Republic',
+    description: 'Rome before the empire',
+    start_time: '0007-01-01T00:00:00.000Z',
+    end_time: '0099-12-31T23:59:59.999Z',
+    level: 0,
+    parent_arc_id: null,
+  },
 ];
 const relationships: Array<Record<string, unknown>> = [
-  { id: 'rel-1', cause_event_id: 'evt-austerlitz', effect_event_id: 'evt-tilsit', weight: 0.8, evidence: 'Victory led to the treaty', confidence: 0.9, relationship_type: 'direct' },
-  { id: 'rel-2', cause_event_id: 'evt-ides', effect_event_id: 'evt-year-50', weight: 0.25, evidence: 'Distant', confidence: 0.4, relationship_type: 'indirect' },
+  {
+    id: 'rel-1',
+    cause_event_id: 'evt-austerlitz',
+    effect_event_id: 'evt-tilsit',
+    weight: 0.8,
+    evidence: 'Victory led to the treaty',
+    confidence: 0.9,
+    relationship_type: 'direct',
+  },
+  {
+    id: 'rel-2',
+    cause_event_id: 'evt-ides',
+    effect_event_id: 'evt-year-50',
+    weight: 0.25,
+    evidence: 'Distant',
+    confidence: 0.4,
+    relationship_type: 'indirect',
+  },
 ];
 const pressures: Array<Record<string, unknown>> = [
-  { id: 'p-1', description: 'Nationalist sentiment', confidence_score: 0.85, pressure_type: 'political', evidence_event_ids: ['evt-austerlitz'], affected_arc_ids: ['arc-wars'] },
+  {
+    id: 'p-1',
+    description: 'Nationalist sentiment',
+    confidence_score: 0.85,
+    pressure_type: 'political',
+    evidence_event_ids: ['evt-austerlitz'],
+    affected_arc_ids: ['arc-wars'],
+  },
 ];
 
 function fixture(withCrossGraphRef: boolean): Array<{ type: EntityType; id: string; data: Record<string, unknown> }> {
   const entities = (type: EntityType, list: Array<Record<string, unknown>>) =>
     list.map((data) => ({ type, id: data.id as string, data: structuredClone(data) }));
-  const added = [...entities('event', events), ...entities('arc', arcs), ...entities('relationship', relationships), ...entities('pressure', pressures)];
+  const added = [
+    ...entities('event', events),
+    ...entities('arc', arcs),
+    ...entities('relationship', relationships),
+    ...entities('pressure', pressures),
+  ];
   if (!withCrossGraphRef) {
     const metadata = added[0].data.metadata as Record<string, unknown>;
     delete metadata.crossGraphRefs;
@@ -80,7 +166,12 @@ describe('the export format, frozen from before deep time', () => {
 
   async function graphOf(withCrossGraphRef: boolean): Promise<string> {
     const graph = await repository.create({ name: 'Golden' });
-    await repository.commitChanges(graph.id, { added: fixture(withCrossGraphRef), modified: [], deleted: [] }, 'import', 'fixture');
+    await repository.commitChanges(
+      graph.id,
+      { added: fixture(withCrossGraphRef), modified: [], deleted: [] },
+      'import',
+      'fixture'
+    );
     return graph.id;
   }
 
@@ -126,8 +217,14 @@ describe('the export format, frozen from before deep time', () => {
     const again = await exporter.exportGraph({ graphId: result.graphId, scope: 'full', includeProvenance: false });
     expect(again.export.version).toBe('1.0');
     // Each arc with a parent records it in its metadata too, the same parent.
-    const recorded = again.export.data.arcs.map((arc) => [arc.id, arc.parent_arc_id, (arc.metadata as Record<string, unknown> | undefined)?.parentArcId]);
-    expect(recorded).toEqual(again.export.data.arcs.map((arc) => [arc.id, arc.parent_arc_id, arc.parent_arc_id ?? undefined]));
+    const recorded = again.export.data.arcs.map((arc) => [
+      arc.id,
+      arc.parent_arc_id,
+      (arc.metadata as Record<string, unknown> | undefined)?.parentArcId,
+    ]);
+    expect(recorded).toEqual(
+      again.export.data.arcs.map((arc) => [arc.id, arc.parent_arc_id, arc.parent_arc_id ?? undefined])
+    );
     expect(recorded.filter(([, parent]) => parent)).toHaveLength(1);
     const settled = JSON.parse(JSON.stringify(again.export.data), (key, value: unknown) =>
       key === 'importedAt' || key === 'sourceGraphId' ? undefined : value

@@ -10,12 +10,7 @@
 import type { Event } from '@/models';
 import type { SimulationResult } from '@/services/SimulationService';
 import type { StoredCausalRelationship } from '@/services/CausalService';
-import type {
-  CausalRelationshipDto,
-  EventDto,
-  GenerationResultDto,
-  ValidationReportDto,
-} from '../types';
+import type { CausalRelationshipDto, EventDto, GenerationResultDto, ValidationReportDto } from '../types';
 
 function toEventDto(event: Event, graphId: string): EventDto {
   const rawImportance = event.metadata?.['importance'];
@@ -33,10 +28,7 @@ function toEventDto(event: Event, graphId: string): EventDto {
   };
 }
 
-function toRelationshipDto(
-  relationship: StoredCausalRelationship,
-  graphId: string
-): CausalRelationshipDto {
+function toRelationshipDto(relationship: StoredCausalRelationship, graphId: string): CausalRelationshipDto {
   return {
     id: relationship.id,
     graphId,
@@ -67,25 +59,18 @@ function buildValidation(graphId: string): ValidationReportDto {
  * `graphName` is a presentation label: the engine works from a graph id and
  * does not resolve the graph's human name.
  */
-export function toGenerationResultDto(
-  result: SimulationResult,
-  graphName: string
-): GenerationResultDto {
+export function toGenerationResultDto(result: SimulationResult, graphName: string): GenerationResultDto {
   return {
     graphId: result.graphId,
     graphName,
-    premise: result.dryRun
-      ? 'Forward simulation preview'
-      : `Forward simulation across ${result.steps} step(s)`,
+    premise: result.dryRun ? 'Forward simulation preview' : `Forward simulation across ${result.steps} step(s)`,
     divergencePoint: result.anchorEventId ?? 'latest event',
     eventCount: result.events.length,
     arcCount: 0,
     relationshipCount: result.relationships.length,
     events: result.events.map((event) => toEventDto(event, result.graphId)),
     arcs: [],
-    relationships: result.relationships.map((relationship) =>
-      toRelationshipDto(relationship, result.graphId)
-    ),
+    relationships: result.relationships.map((relationship) => toRelationshipDto(relationship, result.graphId)),
     validation: buildValidation(result.graphId),
   };
 }

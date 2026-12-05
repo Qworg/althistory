@@ -27,12 +27,12 @@ describe('GraphCopyService Integration Tests', () => {
         uri: process.env.NEO4J_URI || 'bolt://localhost:7687',
         username: process.env.NEO4J_USERNAME || 'neo4j',
         password: process.env.NEO4J_PASSWORD || 'password',
-        database: 'neo4j'
+        database: 'neo4j',
       },
       redis: {
         host: process.env.REDIS_HOST || 'localhost',
-        port: parseInt(process.env.REDIS_PORT || '6379')
-      }
+        port: parseInt(process.env.REDIS_PORT || '6379'),
+      },
     };
 
     initializeDatabaseManager(config);
@@ -65,14 +65,14 @@ describe('GraphCopyService Integration Tests', () => {
           description: 'Event 1',
           actor: 'Actor A',
           target: 'Target A',
-          timestamp: new Date('2023-01-01T10:00:00Z')
+          timestamp: new Date('2023-01-01T10:00:00Z'),
         }),
         new Event({
           description: 'Event 2',
           actor: 'Actor B',
           target: 'Target B',
-          timestamp: new Date('2023-01-05T10:00:00Z')
-        })
+          timestamp: new Date('2023-01-05T10:00:00Z'),
+        }),
       ];
 
       const sourceArcs = [
@@ -81,13 +81,14 @@ describe('GraphCopyService Integration Tests', () => {
           description: 'Test arc 1',
           start_time: new Date('2023-01-01T00:00:00Z'),
           end_time: new Date('2023-01-03T00:00:00Z'),
-          level: 0
-        })
+          level: 0,
+        }),
       ];
 
       // Create nodes with source graph ID
       for (const event of sourceEvents) {
-        await session.run(`
+        await session.run(
+          `
           CREATE (e:Event {
             id: $id,
             description: $description,
@@ -96,18 +97,21 @@ describe('GraphCopyService Integration Tests', () => {
             timestamp: datetime($timestamp),
             graphId: $graphId
           })
-        `, {
-          id: event.id,
-          description: event.description,
-          actor: event.actor,
-          target: event.target,
-          timestamp: event.timestamp.toISOString(),
-          graphId: 'test-source'
-        });
+        `,
+          {
+            id: event.id,
+            description: event.description,
+            actor: event.actor,
+            target: event.target,
+            timestamp: event.timestamp.toISOString(),
+            graphId: 'test-source',
+          }
+        );
       }
 
       for (const arc of sourceArcs) {
-        await session.run(`
+        await session.run(
+          `
           CREATE (a:Arc {
             id: $id,
             name: $name,
@@ -117,15 +121,17 @@ describe('GraphCopyService Integration Tests', () => {
             level: $level,
             graphId: $graphId
           })
-        `, {
-          id: arc.id,
-          name: arc.name,
-          description: arc.description,
-          start_time: arc.start_time.toISOString(),
-          end_time: arc.end_time.toISOString(),
-          level: arc.level,
-          graphId: 'test-source'
-        });
+        `,
+          {
+            id: arc.id,
+            name: arc.name,
+            description: arc.description,
+            start_time: arc.start_time.toISOString(),
+            end_time: arc.end_time.toISOString(),
+            level: arc.level,
+            graphId: 'test-source',
+          }
+        );
       }
 
       // Create a relationship between event and arc
@@ -176,7 +182,8 @@ describe('GraphCopyService Integration Tests', () => {
 
       // Create events
       for (let i = 0; i < eventCount; i++) {
-        await session.run(`
+        await session.run(
+          `
           CREATE (e:Event {
             id: $id,
             description: $description,
@@ -185,18 +192,21 @@ describe('GraphCopyService Integration Tests', () => {
             timestamp: datetime($timestamp),
             graphId: 'test-source'
           })
-        `, {
-          id: `event_${i}`,
-          description: `Event ${i}`,
-          actor: `Actor ${i % 5}`,
-          target: `Target ${i % 3}`,
-          timestamp: new Date(2023, 0, i + 1).toISOString()
-        });
+        `,
+          {
+            id: `event_${i}`,
+            description: `Event ${i}`,
+            actor: `Actor ${i % 5}`,
+            target: `Target ${i % 3}`,
+            timestamp: new Date(2023, 0, i + 1).toISOString(),
+          }
+        );
       }
 
       // Create arcs
       for (let i = 0; i < arcCount; i++) {
-        await session.run(`
+        await session.run(
+          `
           CREATE (a:Arc {
             id: $id,
             name: $name,
@@ -206,14 +216,16 @@ describe('GraphCopyService Integration Tests', () => {
             level: $level,
             graphId: 'test-source'
           })
-        `, {
-          id: `arc_${i}`,
-          name: `Arc ${i}`,
-          description: `Test arc ${i}`,
-          start_time: new Date(2023, 0, i * 5 + 1).toISOString(),
-          end_time: new Date(2023, 0, i * 5 + 6).toISOString(),
-          level: i % 3
-        });
+        `,
+          {
+            id: `arc_${i}`,
+            name: `Arc ${i}`,
+            description: `Test arc ${i}`,
+            start_time: new Date(2023, 0, i * 5 + 1).toISOString(),
+            end_time: new Date(2023, 0, i * 5 + 6).toISOString(),
+            level: i % 3,
+          }
+        );
       }
 
       // Track progress updates
@@ -225,13 +237,13 @@ describe('GraphCopyService Integration Tests', () => {
       // Act: Copy with progress tracking
       const result = await graphCopyService.copyFullGraph('test-source', 'test-target', {
         batchSize: 10,
-        progressCallback
+        progressCallback,
       });
 
       // Assert: Verify progress was tracked
       expect(result.success).toBe(true);
       expect(progressUpdates.length).toBeGreaterThan(0);
-      
+
       // Check that progress increases
       for (let i = 1; i < progressUpdates.length; i++) {
         expect(progressUpdates[i].percentage).toBeGreaterThanOrEqual(progressUpdates[i - 1].percentage);
@@ -245,9 +257,10 @@ describe('GraphCopyService Integration Tests', () => {
     it('should handle batch processing for large graphs', async () => {
       // Arrange: Create test data that requires multiple batches
       const eventCount = 25;
-      
+
       for (let i = 0; i < eventCount; i++) {
-        await session.run(`
+        await session.run(
+          `
           CREATE (e:Event {
             id: $id,
             description: $description,
@@ -256,18 +269,20 @@ describe('GraphCopyService Integration Tests', () => {
             timestamp: datetime($timestamp),
             graphId: 'test-source'
           })
-        `, {
-          id: `event_${i}`,
-          description: `Event ${i}`,
-          actor: `Actor ${i}`,
-          target: `Target ${i}`,
-          timestamp: new Date(2023, 0, i + 1).toISOString()
-        });
+        `,
+          {
+            id: `event_${i}`,
+            description: `Event ${i}`,
+            actor: `Actor ${i}`,
+            target: `Target ${i}`,
+            timestamp: new Date(2023, 0, i + 1).toISOString(),
+          }
+        );
       }
 
       // Act: Copy with small batch size to force multiple batches
       const result = await graphCopyService.copyFullGraph('test-source', 'test-target', {
-        batchSize: 5 // Small batch size to test batching
+        batchSize: 5, // Small batch size to test batching
       });
 
       // Assert: Verify all data was copied despite batching
@@ -429,7 +444,7 @@ describe('GraphCopyService Integration Tests', () => {
         copiedNodes: 1,
         copiedRelationships: 0,
         duration: 100,
-        success: true
+        success: true,
       };
 
       // Act: Validate integrity
@@ -454,7 +469,12 @@ describe('GraphCopyService Integration Tests', () => {
     });
 
     it('fails a copy whose node queries fail', async () => {
-      const failing = new GraphCopyService({ run: async () => { throw new Error('the database is down'); }, close: async () => undefined } as never);
+      const failing = new GraphCopyService({
+        run: async () => {
+          throw new Error('the database is down');
+        },
+        close: async () => undefined,
+      } as never);
       const result = await failing.copyFullGraph('source', 'test-target');
 
       expect(result.success).toBe(false);
@@ -468,7 +488,7 @@ describe('GraphCopyService Integration Tests', () => {
         copiedNodes: 0,
         copiedRelationships: 0,
         duration: 0,
-        success: true
+        success: true,
       };
 
       const integrityReport = await graphCopyService.validateCopyIntegrity(invalidCopyResult);

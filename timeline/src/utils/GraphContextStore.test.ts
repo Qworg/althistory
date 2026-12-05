@@ -277,15 +277,15 @@ describe('GraphContextStore', () => {
       const gate = createGate();
       const shutdownEntered = createGate();
       const realShutdown = LocalGraphStore.prototype.shutdown;
-      const shutdownSpy = vi
-        .spyOn(LocalGraphStore.prototype, 'shutdown')
-        .mockImplementation(async function (this: LocalGraphStore) {
-          if (this.getDataFilePath() === gatedPath) {
-            shutdownEntered.open();
-            await gate.promise;
-          }
-          await realShutdown.call(this);
-        });
+      const shutdownSpy = vi.spyOn(LocalGraphStore.prototype, 'shutdown').mockImplementation(async function (
+        this: LocalGraphStore
+      ) {
+        if (this.getDataFilePath() === gatedPath) {
+          shutdownEntered.open();
+          await gate.promise;
+        }
+        await realShutdown.call(this);
+      });
 
       try {
         const bounded = new GraphContextStore({ dataDirectory: testDir, maxCachedGraphs: 1 });
@@ -430,24 +430,24 @@ describe('GraphContextStore', () => {
       const realShutdown = LocalGraphStore.prototype.shutdown;
       const realResume = LocalGraphStore.prototype.resumeBackupTimer;
 
-      const shutdownSpy = vi
-        .spyOn(LocalGraphStore.prototype, 'shutdown')
-        .mockImplementation(async function (this: LocalGraphStore) {
-          const isGated = this.getDataFilePath() === timerPath;
-          events.push('shutdown:start');
-          if (isGated) {
-            shutdownEntered.open();
-            await shutdownMayFinish.promise;
-          }
-          await realShutdown.call(this);
-          events.push('shutdown:end');
-        });
-      const resumeSpy = vi
-        .spyOn(LocalGraphStore.prototype, 'resumeBackupTimer')
-        .mockImplementation(function (this: LocalGraphStore) {
-          events.push('resume');
-          realResume.call(this);
-        });
+      const shutdownSpy = vi.spyOn(LocalGraphStore.prototype, 'shutdown').mockImplementation(async function (
+        this: LocalGraphStore
+      ) {
+        const isGated = this.getDataFilePath() === timerPath;
+        events.push('shutdown:start');
+        if (isGated) {
+          shutdownEntered.open();
+          await shutdownMayFinish.promise;
+        }
+        await realShutdown.call(this);
+        events.push('shutdown:end');
+      });
+      const resumeSpy = vi.spyOn(LocalGraphStore.prototype, 'resumeBackupTimer').mockImplementation(function (
+        this: LocalGraphStore
+      ) {
+        events.push('resume');
+        realResume.call(this);
+      });
 
       try {
         const bounded = new GraphContextStore({ dataDirectory: testDir, maxCachedGraphs: 2 });
@@ -491,7 +491,7 @@ describe('GraphContextStore', () => {
       'graph id',
       'graph\u0000',
       '-leading-dash',
-      'a'.repeat(200)
+      'a'.repeat(200),
     ])('rejects unsafe graph id %j', (graphId) => {
       expect(() => contextStore.getFilePath(graphId)).toThrow(ValidationError);
       expect(() => assertSafeGraphId(graphId)).toThrow(ValidationError);

@@ -1,6 +1,17 @@
 import { ExtractedEvent, ExtractedArc, ExtractionSource } from '@/services/ingestion/types';
 import { fitText } from '@/utils/inputLimits';
-import { type WorldCalendarSet, addInstantMs, calendarIn, compareInstants, dateAt, formatBoundAt, formatWorldYearOf, msApart, toAxisTime, toInstant } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  addInstantMs,
+  calendarIn,
+  compareInstants,
+  dateAt,
+  formatBoundAt,
+  formatWorldYearOf,
+  msApart,
+  toAxisTime,
+  toInstant,
+} from '@althistory/calendar';
 
 /** How the arcs are named. */
 export interface ArcNamingOptions {
@@ -63,7 +74,9 @@ export function clusterEventsIntoArcs(
     const instant = toInstant(timestamp);
     const position = toAxisTime(instant);
     if (position === null) return '';
-    return primary ? formatWorldYearOf(primary.definition, dateAt(primary, position).year) : formatBoundAt(instant, 'year');
+    return primary
+      ? formatWorldYearOf(primary.definition, dateAt(primary, position).year)
+      : formatBoundAt(instant, 'year');
   };
 
   if (events.length === 0) {
@@ -105,9 +118,7 @@ export function clusterEventsIntoArcs(
   const thirtyDaysMs = 30 * dayMs;
 
   const medianGap = sortedGaps[Math.floor(sortedGaps.length / 2)] || thirtyDaysMs;
-  const gapThreshold = gaps.length >= 3
-    ? Math.max(medianGap * 3, thirtyDaysMs)
-    : Math.max(fiveYearsMs, thirtyDaysMs);
+  const gapThreshold = gaps.length >= 3 ? Math.max(medianGap * 3, thirtyDaysMs) : Math.max(fiveYearsMs, thirtyDaysMs);
 
   const clusters: ExtractedEvent[][] = [];
   let currentCluster: ExtractedEvent[] = [sorted[0]];
@@ -156,7 +167,10 @@ export function clusterEventsIntoArcs(
 
     return {
       tempId: `arc-cluster-${idx}`,
-      name: fitText(calendar ? `Age of ${dominantActor}${spanText}` : `${dominantActor} Campaign / Period${spanText}`, 'name'),
+      name: fitText(
+        calendar ? `Age of ${dominantActor}${spanText}` : `${dominantActor} Campaign / Period${spanText}`,
+        'name'
+      ),
       description: `Historical narrative arc containing ${cluster.length} events`,
       start_time: start,
       end_time: end,

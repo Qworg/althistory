@@ -12,7 +12,7 @@
     "test": "vitest --run",
     "test:watch": "vitest",
     "test:coverage": "vitest --run --coverage",
-    "test:load": "vitest --run \"**/*.load.test.ts\"",
+    "test:load": "vitest --run --config vitest.load.config.ts",
     "test:cloud": "vitest --run --config vitest.cloud.config.ts",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "lint:fix": "eslint . --ext ts,tsx --fix",

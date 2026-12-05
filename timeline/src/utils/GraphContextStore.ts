@@ -190,15 +190,11 @@ export class GraphContextStore {
   private readonly retired = new Map<string, RetiredEntry>();
 
   constructor(options: GraphContextStoreOptions = {}) {
-    this.baseDirectory = options.dataDirectory
-      ?? path.join(loadConfig().localExecution.dataDirectory, GRAPHS_LIVE_DIRECTORY);
+    this.baseDirectory =
+      options.dataDirectory ?? path.join(loadConfig().localExecution.dataDirectory, GRAPHS_LIVE_DIRECTORY);
     this.maxCachedGraphs = options.maxCachedGraphs ?? DEFAULT_MAX_CACHED_GRAPHS;
     if (!Number.isInteger(this.maxCachedGraphs) || this.maxCachedGraphs < 1) {
-      throw new ValidationError(
-        'maxCachedGraphs must be a positive integer',
-        'maxCachedGraphs',
-        this.maxCachedGraphs
-      );
+      throw new ValidationError('maxCachedGraphs must be a positive integer', 'maxCachedGraphs', this.maxCachedGraphs);
     }
     this.storeFactory = options.storeFactory ?? ((dataFile) => new LocalGraphStore({ dataFile }));
   }
@@ -245,10 +241,7 @@ export class GraphContextStore {
    * no longer needed is flushed (saved and retired) before the returned promise
    * resolves rather than at an arbitrary later point.
    */
-  async lease(
-    graphId: string,
-    options: GetGraphStoreOptions = {}
-  ): Promise<GraphStoreLease> {
+  async lease(graphId: string, options: GetGraphStoreOptions = {}): Promise<GraphStoreLease> {
     const pinned = await this.pinEntry(graphId, options.requireExisting === true, true);
     let released = false;
     return {
@@ -332,9 +325,7 @@ export class GraphContextStore {
     this.retired.clear();
     await Promise.all([
       ...entries.map(([graphId, entry]) => this.shutdownQuietly(entry.promise, graphId)),
-      ...retiredEntries.map(([graphId, retired]) =>
-        this.shutdownRetiredInstance(graphId, retired)
-      ),
+      ...retiredEntries.map(([graphId, retired]) => this.shutdownRetiredInstance(graphId, retired)),
     ]);
   }
 
@@ -388,20 +379,12 @@ export class GraphContextStore {
     const base = path.resolve(this.baseDirectory);
     const resolved = path.resolve(base, `${graphId}.json`);
     if (path.dirname(resolved) !== base) {
-      throw new ValidationError(
-        `Graph id '${graphId}' resolves outside the live-store directory`,
-        'graphId',
-        graphId
-      );
+      throw new ValidationError(`Graph id '${graphId}' resolves outside the live-store directory`, 'graphId', graphId);
     }
     return resolved;
   }
 
-  private async loadStore(
-    graphId: string,
-    filePath: string,
-    requireExisting: boolean
-  ): Promise<LocalGraphStore> {
+  private async loadStore(graphId: string, filePath: string, requireExisting: boolean): Promise<LocalGraphStore> {
     await this.inspectPersistedFile(graphId, filePath, requireExisting);
     const store = this.storeFactory(filePath);
     // `LocalGraphStore.load()` treats a missing file as first run and tolerates
@@ -431,22 +414,14 @@ export class GraphContextStore {
    * `LocalGraphStore.load()` (whose graceful-degradation behaviour must stay
    * intact for the legacy single store).
    */
-  private async inspectPersistedFile(
-    graphId: string,
-    filePath: string,
-    requireExisting: boolean
-  ): Promise<void> {
+  private async inspectPersistedFile(graphId: string, filePath: string, requireExisting: boolean): Promise<void> {
     let raw: string;
     try {
       raw = await fs.readFile(filePath, 'utf8');
     } catch (error) {
       if (isFileNotFoundError(error)) {
         if (requireExisting) {
-          throw new NotFoundError(
-            `Live store for graph '${graphId}' does not exist at ${filePath}`,
-            'graph',
-            graphId
-          );
+          throw new NotFoundError(`Live store for graph '${graphId}' does not exist at ${filePath}`, 'graph', graphId);
         }
         return;
       }

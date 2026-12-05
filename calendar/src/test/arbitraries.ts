@@ -176,11 +176,11 @@ const LOCALE_CANDIDATES = [
 export const LOCALES: string[] = Intl.DateTimeFormat.supportedLocalesOf(LOCALE_CANDIDATES)
 export const locale = fc.constantFrom<string | undefined>(undefined, ...LOCALES)
 
-/** How much longer than usual the properties run (FC_SCALE; see setup.ts). */
-export const SCALE = Number(process.env.FC_SCALE) || 1
-
-/** A property's own run count, scaled by FC_SCALE. */
-export const runs = (numRuns: number) => ({ numRuns: Math.round(numRuns * SCALE) })
+/**
+ * A property's own run count. FC_SCALE does not scale it: the soak repeats the
+ * projects instead (vitest.config.ts), so no property runs longer than usual.
+ */
+export const runs = (numRuns: number) => ({ numRuns })
 
 /** A year, in milliseconds: the unit deep time is measured in here. */
 const YEAR_MS = 31_556_952_000n

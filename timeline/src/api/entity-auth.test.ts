@@ -38,13 +38,7 @@ import type { OperationSpec } from '@/api/openapi/operations';
 const ADMIN_KEY = 'ak_entity_auth_suite_admin_key';
 
 /** The groups this file is about. */
-const ENTITY_PREFIXES = [
-  '/api/events',
-  '/api/arcs',
-  '/api/causal',
-  '/api/temporal',
-  '/api/inference',
-];
+const ENTITY_PREFIXES = ['/api/events', '/api/arcs', '/api/causal', '/api/temporal', '/api/inference'];
 
 let routes: RouteEntry[] = [];
 let operations: Record<string, OperationSpec> = {};
@@ -71,9 +65,7 @@ function refusalMessage(response: SupertestResponse): string {
 
 /** Whether a mounted path belongs to one of the five entity groups. */
 function isEntityPath(routePath: string): boolean {
-  return ENTITY_PREFIXES.some(
-    (prefix) => routePath === prefix || routePath.startsWith(`${prefix}/`)
-  );
+  return ENTITY_PREFIXES.some((prefix) => routePath === prefix || routePath.startsWith(`${prefix}/`));
 }
 
 /**
@@ -158,14 +150,10 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
       const refused = response.status === 401 || response.status === 403;
 
       if (spec.auth === 'required' && !refused) {
-        mismatches.push(
-          `${routeKey(route)}: documented as requiring a key, but answered ${response.status}`
-        );
+        mismatches.push(`${routeKey(route)}: documented as requiring a key, but answered ${response.status}`);
       }
       if (spec.auth === 'optional' && refused) {
-        mismatches.push(
-          `${routeKey(route)}: documented as needing no key, but answered ${response.status}`
-        );
+        mismatches.push(`${routeKey(route)}: documented as needing no key, but answered ${response.status}`);
       }
 
       // A refusal alone does not prove the guard is mounted: `authorize` also
@@ -180,9 +168,7 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
       if (spec.auth === 'required' && isEntityPath(route.path)) {
         const message = refusalMessage(response);
         if (!/API key is required/i.test(message)) {
-          mismatches.push(
-            `${routeKey(route)}: refused without the key guard's message (got "${message}")`
-          );
+          mismatches.push(`${routeKey(route)}: refused without the key guard's message (got "${message}")`);
         }
       }
     }
@@ -196,9 +182,7 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
     // the loop below assert nothing at all.
     expect(entityRoutes.length).toBeGreaterThan(30);
 
-    const unguarded = entityRoutes
-      .filter((route) => operations[routeKey(route)]?.auth !== 'required')
-      .map(routeKey);
+    const unguarded = entityRoutes.filter((route) => operations[routeKey(route)]?.auth !== 'required').map(routeKey);
     expect(unguarded).toEqual([]);
   });
 
@@ -206,19 +190,13 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
     // The guard is mounted ahead of `resolveGraphContext`, so an anonymous
     // caller cannot tell an existing graph from a missing one: both are 401,
     // and neither is the graph lookup's 404.
-    await request(app)
-      .get('/api/events')
-      .set('X-Graph-Id', 'no-such-graph')
-      .expect(401);
+    await request(app).get('/api/events').set('X-Graph-Id', 'no-such-graph').expect(401);
 
     await request(app).get('/api/events').expect(401);
   });
 
   it('refuses a key it cannot verify', async () => {
-    await request(app)
-      .get('/api/events')
-      .set('X-API-Key', 'ak_not_a_real_key')
-      .expect(401);
+    await request(app).get('/api/events').set('X-API-Key', 'ak_not_a_real_key').expect(401);
   });
 
   it('publishes the same requirement in the document it serves', async () => {
@@ -242,20 +220,14 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
   });
 
   it('lets a read:events key read, and refuses it a write', async () => {
-    await request(app)
-      .post('/api/graphs')
-      .set('X-API-Key', ADMIN_KEY)
-      .send({ name: 'Entity auth suite' });
+    await request(app).post('/api/graphs').set('X-API-Key', ADMIN_KEY).send({ name: 'Entity auth suite' });
 
     const readOnly = await container.authService.createApiKey({
       name: 'entity-auth-read-only',
       permissions: ['read:events'],
     });
 
-    await request(app)
-      .get('/api/events')
-      .set('X-API-Key', readOnly.key)
-      .expect(200);
+    await request(app).get('/api/events').set('X-API-Key', readOnly.key).expect(200);
 
     const refused = await request(app)
       .post('/api/events')
@@ -288,10 +260,7 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
       })
       .expect(201);
 
-    const refused = await request(app)
-      .get('/api/events')
-      .set('X-API-Key', writeOnly.key)
-      .expect(403);
+    const refused = await request(app).get('/api/events').set('X-API-Key', writeOnly.key).expect(403);
 
     expect(refused.body.error.message).toContain('read:events');
   });
@@ -305,18 +274,12 @@ describe('the entity routes with API_AUTH_REQUIRED=true', () => {
       name: 'entity-auth-rate-limited',
       permissions: ['read:events'],
     });
-    const response = await request(app)
-      .get('/api/events')
-      .set('X-API-Key', minted.key)
-      .expect(200);
+    const response = await request(app).get('/api/events').set('X-API-Key', minted.key).expect(200);
 
     expect(response.headers['x-ratelimit-limit']).toBeDefined();
     expect(response.headers['x-ratelimit-remaining']).toBeDefined();
 
-    const exempt = await request(app)
-      .get('/api/events')
-      .set('X-API-Key', ADMIN_KEY)
-      .expect(200);
+    const exempt = await request(app).get('/api/events').set('X-API-Key', ADMIN_KEY).expect(200);
     expect(exempt.headers['x-ratelimit-limit']).toBeUndefined();
   });
 

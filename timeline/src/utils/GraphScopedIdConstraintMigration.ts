@@ -27,7 +27,10 @@
  */
 
 export interface ConstraintMigrationSession {
-  run(query: string, parameters?: Record<string, unknown>): Promise<{ records: ReadonlyArray<{ get(key: string): unknown }> }>;
+  run(
+    query: string,
+    parameters?: Record<string, unknown>
+  ): Promise<{ records: ReadonlyArray<{ get(key: string): unknown }> }>;
   close(): Promise<void>;
 }
 
@@ -104,7 +107,11 @@ export async function scopeGraphIdConstraints(
 ): Promise<GraphScopedIdConstraintMigrationResult> {
   const log = options.log ?? ((message: string) => console.log(message));
   const warn = options.warn ?? ((message: string) => console.warn(message));
-  const result: GraphScopedIdConstraintMigrationResult = { created: [], dropped: [], unattributed: { events: 0, arcs: 0 } };
+  const result: GraphScopedIdConstraintMigrationResult = {
+    created: [],
+    dropped: [],
+    unattributed: { events: 0, arcs: 0 },
+  };
 
   {
     const shown = await session.run('SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties');
@@ -135,7 +142,9 @@ export async function scopeGraphIdConstraints(
            RETURN graphId, id ORDER BY graphId, id LIMIT 5`
         );
         if (duplicates.records.length > 0) {
-          const named = duplicates.records.map((record) => `${String(record.get('graphId'))}/${String(record.get('id'))}`).join(', ');
+          const named = duplicates.records
+            .map((record) => `${String(record.get('graphId'))}/${String(record.get('id'))}`)
+            .join(', ');
           throw new Error(
             `Cannot scope the ${label} id constraint to a graph: a graph holds the same id twice (${named}). ` +
               `Remove the duplicates, then restart; the old constraint is left in place.`

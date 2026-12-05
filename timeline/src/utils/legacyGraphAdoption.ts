@@ -79,15 +79,8 @@ export interface LegacyAdoptionResult {
  * - A corrupt or unreadable legacy file is logged and skipped rather than
  *   crashing startup, and is left untouched for a human to inspect.
  */
-export async function adoptLegacyGraphStore(
-  options: AdoptLegacyGraphStoreOptions
-): Promise<LegacyAdoptionResult> {
-  const {
-    legacyFilePath,
-    graphContextStore,
-    graphRepository,
-    defaultGraphName = DEFAULT_GRAPH_NAME,
-  } = options;
+export async function adoptLegacyGraphStore(options: AdoptLegacyGraphStoreOptions): Promise<LegacyAdoptionResult> {
+  const { legacyFilePath, graphContextStore, graphRepository, defaultGraphName = DEFAULT_GRAPH_NAME } = options;
   const logger = options.logger ?? console;
 
   // (a) Nothing to do unless the legacy single store exists. Reading it once
@@ -137,17 +130,13 @@ export async function adoptLegacyGraphStore(
   // way this graph already has data — possibly adopted on an earlier run — and
   // overwriting it would destroy it.
   if (graphContextStore.has(graphId)) {
-    logger.info(
-      `Legacy live store not adopted: graph '${graphId}' already has a loaded live store.`
-    );
+    logger.info(`Legacy live store not adopted: graph '${graphId}' already has a loaded live store.`);
     return { status: 'skipped-store-loaded', graphId };
   }
 
   const perGraphPath = graphContextStore.getFilePath(graphId);
   if (await fileExists(perGraphPath)) {
-    logger.info(
-      `Legacy live store not adopted: graph '${graphId}' already has a live store at ${perGraphPath}.`
-    );
+    logger.info(`Legacy live store not adopted: graph '${graphId}' already has a live store at ${perGraphPath}.`);
     return { status: 'skipped-existing-file', graphId, perGraphPath };
   }
 
@@ -165,10 +154,7 @@ export async function adoptLegacyGraphStore(
     await fs.rm(tempPath, { force: true }).catch(() => {
       // Best-effort temp cleanup; a leftover `.adopting-*` file is inert.
     });
-    logger.warn(
-      `Failed to adopt legacy live store into graph '${graphId}'; leaving the legacy file untouched.`,
-      error
-    );
+    logger.warn(`Failed to adopt legacy live store into graph '${graphId}'; leaving the legacy file untouched.`, error);
     return { status: 'write-failed', graphId, perGraphPath };
   }
 

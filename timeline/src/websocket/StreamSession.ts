@@ -95,12 +95,7 @@ export class StreamSessionManager {
    * of 0 or a negative value cannot make the stream endpoint unusable while
    * still refusing to over-admit.
    */
-  tryOpen(
-    apiKeyId: string,
-    graphId: string,
-    maxConcurrent: number,
-    now: number = Date.now()
-  ): OpenSessionResult {
+  tryOpen(apiKeyId: string, graphId: string, maxConcurrent: number, now: number = Date.now()): OpenSessionResult {
     const limit = Math.max(1, Math.floor(maxConcurrent));
     const active = this.countFor(apiKeyId);
 
@@ -160,10 +155,7 @@ export class StreamSessionManager {
    * `undefined` for an unknown or live session, so a caller cannot act on a
    * session the manager no longer holds.
    */
-  expiredReason(
-    sessionId: string,
-    now: number = Date.now()
-  ): StreamSessionExpiryReason | undefined {
+  expiredReason(sessionId: string, now: number = Date.now()): StreamSessionExpiryReason | undefined {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return undefined;
@@ -181,10 +173,7 @@ export class StreamSessionManager {
    * caller that only asks it would treat the next message from a dead session
    * as live and persist the write.
    */
-  refusalReason(
-    sessionId: string,
-    now: number = Date.now()
-  ): StreamSessionRefusalReason | undefined {
+  refusalReason(sessionId: string, now: number = Date.now()): StreamSessionRefusalReason | undefined {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return 'unknown';
@@ -242,10 +231,7 @@ export class StreamSessionManager {
     return open;
   }
 
-  private reasonFor(
-    session: StreamSession,
-    now: number
-  ): StreamSessionExpiryReason | undefined {
+  private reasonFor(session: StreamSession, now: number): StreamSessionExpiryReason | undefined {
     if (new Date(session.expiresAt).getTime() <= now) {
       return 'lifetime';
     }

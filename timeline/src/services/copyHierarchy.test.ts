@@ -13,7 +13,13 @@ describe('arcPlacementsOfCopy (#35)', () => {
   });
 
   it('makes an arc whose parent was not copied a top-level arc, and brings its copied descendants down with it', () => {
-    const placements = arcPlacementsOfCopy([arc('b', 'a', 1), arc('c', 'b', 2), arc('d', 'c', 3), arc('x', null, 0), arc('y', 'x', 1)]);
+    const placements = arcPlacementsOfCopy([
+      arc('b', 'a', 1),
+      arc('c', 'b', 2),
+      arc('d', 'c', 3),
+      arc('x', null, 0),
+      arc('y', 'x', 1),
+    ]);
     expect([...placements]).toEqual([
       ['b', { parent: null, level: 0 }],
       ['c', { parent: 'b', level: 1 }],
@@ -33,9 +39,15 @@ describe('placedArcData (#35)', () => {
     const top = placedArcData(arc, { parent: null, level: 0 });
     expect(top).toEqual({ level: 0, parent_arc_id: null, metadata: { keep: 1 } });
     expect(top.metadata).not.toHaveProperty('parentArcId');
-    expect(placedArcData(arc, { parent: 'mid', level: 1 })).toEqual({ level: 1, parent_arc_id: 'mid', metadata: { parentArcId: 'mid', keep: 1 } });
+    expect(placedArcData(arc, { parent: 'mid', level: 1 })).toEqual({
+      level: 1,
+      parent_arc_id: 'mid',
+      metadata: { parentArcId: 'mid', keep: 1 },
+    });
     // The arc is not changed, and an arc without metadata still gets some.
     expect(arc.metadata.parentArcId).toBe('gone');
-    expect((placedArcData({ level: 1 } as { level: number; metadata?: unknown }, { parent: null, level: 0 })).metadata).toEqual({});
+    expect(
+      placedArcData({ level: 1 } as { level: number; metadata?: unknown }, { parent: null, level: 0 }).metadata
+    ).toEqual({});
   });
 });

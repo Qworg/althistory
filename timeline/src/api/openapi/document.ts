@@ -1,7 +1,7 @@
-import type { RouteEntry } from './routeInventory'
-import { OPERATIONS, OperationSpec } from './operations'
-import { ALL_PERMISSIONS } from '@/models/ApiKey'
-import { TEXT_LIMITS } from '@/utils/inputLimits'
+import type { RouteEntry } from './routeInventory';
+import { OPERATIONS, OperationSpec } from './operations';
+import { ALL_PERMISSIONS } from '@/models/ApiKey';
+import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 /**
  * The OpenAPI 3.0 description of the HTTP API.
@@ -13,10 +13,10 @@ import { TEXT_LIMITS } from '@/utils/inputLimits'
  * rather than being given a generic summary.
  */
 
-const API_VERSION = '1.0.0'
+const API_VERSION = '1.0.0';
 
 /** The parts of a path Express declares as parameters. */
-const PATH_PARAMETER = /:([A-Za-z0-9_]+)/g
+const PATH_PARAMETER = /:([A-Za-z0-9_]+)/g;
 
 /**
  * An Express path in OpenAPI's templating: `/graphs/:id` becomes
@@ -26,14 +26,14 @@ const PATH_PARAMETER = /:([A-Za-z0-9_]+)/g
  * declares; only the document uses the template.
  */
 export function toOpenApiPath(path: string): string {
-  return path.replace(PATH_PARAMETER, '{$1}')
+  return path.replace(PATH_PARAMETER, '{$1}');
 }
 
 /** The path parameters a route declares, as OpenAPI parameters. */
 function pathParameters(path: string): Array<Record<string, unknown>> {
-  const names = new Set<string>()
+  const names = new Set<string>();
   for (const match of path.matchAll(PATH_PARAMETER)) {
-    names.add(match[1])
+    names.add(match[1]);
   }
 
   return [...names].map((name) => ({
@@ -42,7 +42,7 @@ function pathParameters(path: string): Array<Record<string, unknown>> {
     required: true,
     schema: { type: 'string' },
     description: `The ${name} identifier.`,
-  }))
+  }));
 }
 
 /** The header that scopes a request to a graph, for the routes that honour it. */
@@ -54,7 +54,7 @@ const GRAPH_HEADER_PARAMETER = {
   description:
     'The graph the request is about. Without it the active graph is used; ' +
     'a graph that does not exist is a 404, and one a copy is still filling is a 409.',
-}
+};
 
 /**
  * The error responses a route can answer with.
@@ -68,13 +68,12 @@ const ERROR_RESPONSES: Record<string, string> = {
   408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
   409: 'The operation conflicts with the current state.',
   500: 'The server failed to complete the request.',
-}
+};
 
 const AUTH_ERROR_RESPONSES: Record<string, string> = {
   401: 'No API key was presented, or the key is not valid.',
   403: 'The key may not perform this operation on this graph.',
-}
-
+};
 
 /** The simple form of a world calendar: the Gregorian one with the world's year count and month names (see `@althistory/calendar`). */
 const GRAPH_CALENDAR_SCHEMA = {
@@ -83,15 +82,24 @@ const GRAPH_CALENDAR_SCHEMA = {
     "An invented world's calendar. Timestamps stay Gregorian; the calendar relabels the year (and, with " +
     '`monthNames`, the month) when a date is shown: the stored year `epochYear` is year 1 of the world.',
   properties: {
-    epochYear: { type: 'integer', description: 'The stored year that is year 1: any year the timeline holds (about 285 million either way; 0 and below are 1 BCE and before).' },
-    eraLabel: { type: 'string', maxLength: 16, description: 'Written after the year ("312 AR"). Without one, "Year 312".' },
+    epochYear: {
+      type: 'integer',
+      description:
+        'The stored year that is year 1: any year the timeline holds (about 285 million either way; 0 and below are 1 BCE and before).',
+    },
+    eraLabel: {
+      type: 'string',
+      maxLength: 16,
+      description: 'Written after the year ("312 AR"). Without one, "Year 312".',
+    },
     name: { type: 'string', maxLength: 80, description: 'What the calendar is called.' },
     monthNames: {
       type: 'array',
       items: { type: 'string', minLength: 1, maxLength: 24 },
       minItems: 12,
       maxItems: 12,
-      description: "The world's names for the twelve months, January's first; distinct. The months keep their stored lengths.",
+      description:
+        "The world's names for the twelve months, January's first; distinct. The months keep their stored lengths.",
     },
   },
   required: ['epochYear'],
@@ -106,7 +114,12 @@ const WORLD_CALENDAR_SET_SCHEMA = {
     'carry the calendar as a set; a calendar sent in the simple form is stored as one Gregorian-shaped calendar.',
   properties: {
     version: { type: 'integer', enum: [2] },
-    dayLength: { type: 'integer', minimum: 1, maximum: 1000000, description: "Seconds of the timeline in the world's day (86400 for Earth's)." },
+    dayLength: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 1000000,
+      description: "Seconds of the timeline in the world's day (86400 for Earth's).",
+    },
     primary: { type: 'string', description: 'The id of the calendar shown unless another is picked.' },
     calendars: {
       type: 'array',
@@ -124,8 +137,13 @@ const WORLD_CALENDAR_SET_SCHEMA = {
             description: 'The year in order: months, and runs of festival days (intercalary) that belong to no month.',
             items: {
               type: 'object',
-              properties: { name: { type: 'string', maxLength: 24 }, days: { type: 'integer', minimum: 1, maximum: 1000 }, intercalary: { type: 'boolean' } },
-              additionalProperties: false, required: ['name', 'days'],
+              properties: {
+                name: { type: 'string', maxLength: 24 },
+                days: { type: 'integer', minimum: 1, maximum: 1000 },
+                intercalary: { type: 'boolean' },
+              },
+              additionalProperties: false,
+              required: ['name', 'days'],
             },
           },
           leapRules: {
@@ -134,37 +152,65 @@ const WORLD_CALENDAR_SET_SCHEMA = {
             description: 'Days added to (or taken from) a part in year Y when (Y - offset) is a multiple of every.',
             items: {
               type: 'object',
-              properties: { every: { type: 'integer', minimum: 1 }, offset: { type: 'integer' }, part: { type: 'integer', minimum: 0 }, days: { type: 'integer' } },
-              additionalProperties: false, required: ['every', 'part', 'days'],
+              properties: {
+                every: { type: 'integer', minimum: 1 },
+                offset: { type: 'integer' },
+                part: { type: 'integer', minimum: 0 },
+                days: { type: 'integer' },
+              },
+              additionalProperties: false,
+              required: ['every', 'part', 'days'],
             },
           },
           epoch: { type: 'integer', description: 'The timeline day on which year 1 begins.' },
           eras: {
             type: 'array',
-            items: { type: 'object', properties: { label: { type: 'string', maxLength: 16 }, from: { type: 'integer' } }, additionalProperties: false, required: ['label', 'from'] },
+            items: {
+              type: 'object',
+              properties: { label: { type: 'string', maxLength: 16 }, from: { type: 'integer' } },
+              additionalProperties: false,
+              required: ['label', 'from'],
+            },
           },
           beforeEra: { type: 'string', maxLength: 16 },
           week: {
             type: 'object',
-            properties: { days: { type: 'array', items: { type: 'string' } }, epochWeekday: { type: 'integer' }, skipsIntercalary: { type: 'boolean' } },
-            additionalProperties: false, required: ['days'],
+            properties: {
+              days: { type: 'array', items: { type: 'string' } },
+              epochWeekday: { type: 'integer' },
+              skipsIntercalary: { type: 'boolean' },
+            },
+            additionalProperties: false,
+            required: ['days'],
           },
           time: {
             type: 'object',
-            properties: { hoursPerDay: { type: 'integer' }, minutesPerHour: { type: 'integer' }, secondsPerMinute: { type: 'integer' } },
+            properties: {
+              hoursPerDay: { type: 'integer' },
+              minutesPerHour: { type: 'integer' },
+              secondsPerMinute: { type: 'integer' },
+            },
             additionalProperties: false,
           },
           notation: {
             type: 'object',
-            properties: { date: { type: 'string' }, month: { type: 'string' }, year: { type: 'string' }, festival: { type: 'string' }, time: { type: 'string' } },
+            properties: {
+              date: { type: 'string' },
+              month: { type: 'string' },
+              year: { type: 'string' },
+              festival: { type: 'string' },
+              time: { type: 'string' },
+            },
             additionalProperties: false,
           },
         },
-        additionalProperties: false, required: ['id', 'name', 'parts', 'epoch'],
+        additionalProperties: false,
+        required: ['id', 'name', 'parts', 'epoch'],
       },
     },
   },
-  additionalProperties: false, required: ['version', 'dayLength', 'calendars', 'primary'],
+  additionalProperties: false,
+  required: ['version', 'dayLength', 'calendars', 'primary'],
 };
 
 /**
@@ -217,7 +263,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: {
         type: 'string',
         enum: ['active', 'archived', 'deleted', 'copying'],
-        description: '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes.',
+        description:
+          '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes.',
       },
       version: { type: 'integer' },
       parentGraphId: { type: 'string' },
@@ -272,7 +319,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       copyType: { type: 'string', enum: ['full', 'time_range', 'filtered'], description: '`full` by default.' },
       timeRange: {
         type: 'object',
-        description: 'Required for a `time_range` copy: the range to keep, read with the source graph\'s calendars; an end without a time is the last moment it names.',
+        description:
+          "Required for a `time_range` copy: the range to keep, read with the source graph's calendars; an end without a time is the last moment it names.",
         properties: { start: { type: 'string' }, end: { type: 'string' } },
         required: ['start', 'end'],
       },
@@ -288,7 +336,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       name: { type: 'string' },
       status: { type: 'string', enum: ['in_progress', 'completed', 'failed', 'cancelled'] },
       progress: { type: 'number' },
-      cancelling: { type: 'boolean', description: 'Present (true) while a cancelled copy is stopping; it then reads `cancelled`.' },
+      cancelling: {
+        type: 'boolean',
+        description: 'Present (true) while a cancelled copy is stopping; it then reads `cancelled`.',
+      },
       created_at: { type: 'string', format: 'date-time' },
       completed_at: { type: 'string', format: 'date-time' },
       duration: { type: 'number', description: 'How long the copy took, in milliseconds.' },
@@ -363,12 +414,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       timestamp: {
         type: 'string',
         format: 'date-time',
-        description: 'ISO 8601; a year beyond 0000-9999 is signed with six digits or more ("+300000-01-01T00:00:00.000Z").',
+        description:
+          'ISO 8601; a year beyond 0000-9999 is signed with six digits or more ("+300000-01-01T00:00:00.000Z").',
       },
       timestamp_ms: {
         type: 'string',
         pattern: '^-?[0-9]+$',
-        description: 'The same moment as exact milliseconds on the timeline (1970 is 0), a decimal string: JSON numbers round past 2^53.',
+        description:
+          'The same moment as exact milliseconds on the timeline (1970 is 0), a decimal string: JSON numbers round past 2^53.',
       },
       metadata: { type: 'object' },
     },
@@ -384,7 +437,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       { type: 'string' },
       {
         type: 'object',
-        description: "A date in one of the graph's calendars, as fields. `year` counts in `era` (a label, or \"before\"), or is the line year.",
+        description:
+          'A date in one of the graph\'s calendars, as fields. `year` counts in `era` (a label, or "before"), or is the line year.',
         properties: {
           calendar: { type: 'string', description: "The calendar's id (the primary one when left out)" },
           era: { type: 'string' },
@@ -427,10 +481,22 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       id: { type: 'string' },
       name: { type: 'string' },
       description: { type: 'string' },
-      start_time: { type: 'string', format: 'date-time', description: 'ISO 8601, expanded beyond 0000-9999 (see Event.timestamp).' },
+      start_time: {
+        type: 'string',
+        format: 'date-time',
+        description: 'ISO 8601, expanded beyond 0000-9999 (see Event.timestamp).',
+      },
       end_time: { type: 'string', format: 'date-time' },
-      start_time_ms: { type: 'string', pattern: '^-?[0-9]+$', description: 'The start as exact milliseconds on the timeline, a decimal string.' },
-      end_time_ms: { type: 'string', pattern: '^-?[0-9]+$', description: 'The end as exact milliseconds on the timeline, a decimal string.' },
+      start_time_ms: {
+        type: 'string',
+        pattern: '^-?[0-9]+$',
+        description: 'The start as exact milliseconds on the timeline, a decimal string.',
+      },
+      end_time_ms: {
+        type: 'string',
+        pattern: '^-?[0-9]+$',
+        description: 'The end as exact milliseconds on the timeline, a decimal string.',
+      },
       level: { type: 'integer' },
     },
     required: ['id', 'name', 'start_time', 'end_time', 'level'],
@@ -444,7 +510,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       end_time: { $ref: '#/components/schemas/WorldDate' },
       level: {
         type: 'integer',
-        description: 'Optional: without it an arc with a parent sits one level below the parent, and one without is a root (0).',
+        description:
+          'Optional: without it an arc with a parent sits one level below the parent, and one without is a root (0).',
       },
       parent_arc_id: { type: 'string', nullable: true },
     },
@@ -514,7 +581,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
             minLength: 1,
             pattern: '\\S',
             maxLength: TEXT_LIMITS.evidence,
-            description: 'Required. Why the link holds. Missing, empty or whitespace-only evidence is refused with a 400.',
+            description:
+              'Required. Why the link holds. Missing, empty or whitespace-only evidence is refused with a 400.',
           },
         },
         required: ['confidence', 'evidence'],
@@ -719,7 +787,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       rateLimitExempt: {
         type: 'boolean',
         description:
-          'True for the app\'s own key, the one configured as ADMIN_API_KEY: it is not rate limited on any route and holds any number of streams, so its currentUsage windows are always empty and rateLimit is not applied. Every other key, admin permission or not, is limited.',
+          "True for the app's own key, the one configured as ADMIN_API_KEY: it is not rate limited on any route and holds any number of streams, so its currentUsage windows are always empty and rateLimit is not applied. Every other key, admin permission or not, is limited.",
       },
       currentUsage: {
         type: 'object',
@@ -749,13 +817,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   ApiKeyRateLimit: {
     type: 'object',
-    required: [
-      'requestsPerMinute',
-      'requestsPerHour',
-      'requestsPerDay',
-      'batchSizeLimit',
-      'concurrentStreams',
-    ],
+    required: ['requestsPerMinute', 'requestsPerHour', 'requestsPerDay', 'batchSizeLimit', 'concurrentStreams'],
     properties: {
       requestsPerMinute: { type: 'integer' },
       requestsPerHour: { type: 'integer' },
@@ -818,13 +880,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   ApiKeyRateLimitRequest: {
     type: 'object',
-    description: 'Any of the limits, each a positive integer; the ones left out keep their defaults (or, on update, their values).',
+    description:
+      'Any of the limits, each a positive integer; the ones left out keep their defaults (or, on update, their values).',
     additionalProperties: false,
     properties: {
       requestsPerMinute: { type: 'integer', minimum: 1 },
       requestsPerHour: { type: 'integer', minimum: 1 },
       requestsPerDay: { type: 'integer', minimum: 1 },
-      batchSizeLimit: { type: 'integer', minimum: 1, description: 'Never more than the server\'s 1000.' },
+      batchSizeLimit: { type: 'integer', minimum: 1, description: "Never more than the server's 1000." },
       concurrentStreams: { type: 'integer', minimum: 1 },
     },
   },
@@ -888,7 +951,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
             description:
               'Wikidata: results of the query that became no event, counted by reason. Absent when none were left out.',
             properties: {
-              total: { type: 'integer', description: 'Results left out (one per binding, so one per place of an item).' },
+              total: {
+                type: 'integer',
+                description: 'Results left out (one per binding, so one per place of an item).',
+              },
               reasons: {
                 type: 'array',
                 items: {
@@ -896,7 +962,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
                   properties: {
                     reason: {
                       type: 'string',
-                      enum: ['no-date', 'unreadable', 'before-timeline', 'after-timeline', 'outside-range', 'below-confidence'],
+                      enum: [
+                        'no-date',
+                        'unreadable',
+                        'before-timeline',
+                        'after-timeline',
+                        'outside-range',
+                        'below-confidence',
+                      ],
                     },
                     count: { type: 'integer' },
                     items: { type: 'integer', description: 'Distinct Wikidata items among the results.' },
@@ -1008,12 +1081,15 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       aggressiveness: { type: 'number', minimum: 0, maximum: 1 },
       domain: { type: 'string', enum: ['political', 'military', 'economic', 'scientific', 'social', 'environmental'] },
       dryRun: { type: 'boolean', description: 'Answer the plan without writing anything.' },
-      stream: { type: 'boolean', description: 'Answer each milestone as a server-sent event (as does `Accept: text/event-stream`).' },
+      stream: {
+        type: 'boolean',
+        description: 'Answer each milestone as a server-sent event (as does `Accept: text/event-stream`).',
+      },
     },
   },
   SuggestionEvent: {
     type: 'object',
-    description: 'An event to suggest from, in place of the graph\'s own.',
+    description: "An event to suggest from, in place of the graph's own.",
     properties: {
       id: { type: 'string' },
       description: { type: 'string' },
@@ -1195,7 +1271,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       mode: {
         type: 'string',
         enum: ['merge', 'replace', 'create-new'],
-        description: 'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
+        description:
+          'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
       },
     },
     required: ['targetGraphId', 'data'],
@@ -1208,7 +1285,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       mode: {
         type: 'string',
         enum: ['merge', 'replace', 'create-new'],
-        description: 'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
+        description:
+          'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
       },
       conflictResolution: {
         type: 'string',
@@ -1219,7 +1297,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'object',
         additionalProperties: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
         description:
-          "Under manual: the choice for each conflict the preview lists, by its id. A cause after its effect is not such a conflict: no choice makes it valid, and the import is refused (CAUSAL_PARADOX).",
+          'Under manual: the choice for each conflict the preview lists, by its id. A cause after its effect is not such a conflict: no choice makes it valid, and the import is refused (CAUSAL_PARADOX).',
       },
     },
     required: ['data'],
@@ -1267,19 +1345,44 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     required: ['enabled', 'serverFiling', 'repo'],
     properties: {
-      enabled: { type: 'boolean', description: 'False when the operator turned feedback off (FEEDBACK_ENABLED=false): the app offers no feedback, and POST /api/feedback answers 404.' },
-      serverFiling: { type: 'boolean', description: 'Whether POST /api/feedback files reports. When false, the app opens GitHub\'s prefilled new-issue form.' },
-      repo: { type: 'string', nullable: true, description: 'The `owner/name` reports go to (FEEDBACK_GITHUB_REPO), or null when unset.' },
+      enabled: {
+        type: 'boolean',
+        description:
+          'False when the operator turned feedback off (FEEDBACK_ENABLED=false): the app offers no feedback, and POST /api/feedback answers 404.',
+      },
+      serverFiling: {
+        type: 'boolean',
+        description:
+          "Whether POST /api/feedback files reports. When false, the app opens GitHub's prefilled new-issue form.",
+      },
+      repo: {
+        type: 'string',
+        nullable: true,
+        description: 'The `owner/name` reports go to (FEEDBACK_GITHUB_REPO), or null when unset.',
+      },
     },
   },
   FeedbackReport: {
     type: 'object',
     required: ['kind', 'title'],
     properties: {
-      kind: { type: 'string', enum: ['bug', 'idea', 'other'], description: '`bug` is labelled `bug`, `idea` `enhancement`; every report also gets FEEDBACK_LABELS (default `feedback`).' },
+      kind: {
+        type: 'string',
+        enum: ['bug', 'idea', 'other'],
+        description:
+          '`bug` is labelled `bug`, `idea` `enhancement`; every report also gets FEEDBACK_LABELS (default `feedback`).',
+      },
       title: { type: 'string', maxLength: 200, description: 'One line; whitespace is collapsed.' },
-      body: { type: 'string', maxLength: 60000, description: 'Markdown. Every @mention and issue reference is neutralised before filing.' },
-      screenshot: { type: 'string', description: 'A `data:image/png|jpeg|webp;base64,` URL of at most 2 MB, committed to FEEDBACK_SCREENSHOT_BRANCH and linked from the issue.' },
+      body: {
+        type: 'string',
+        maxLength: 60000,
+        description: 'Markdown. Every @mention and issue reference is neutralised before filing.',
+      },
+      screenshot: {
+        type: 'string',
+        description:
+          'A `data:image/png|jpeg|webp;base64,` URL of at most 2 MB, committed to FEEDBACK_SCREENSHOT_BRANCH and linked from the issue.',
+      },
     },
   },
   FiledFeedback: {
@@ -1288,7 +1391,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       number: { type: 'integer' },
       url: { type: 'string', description: 'The issue on GitHub.' },
-      screenshotStored: { type: 'boolean', description: 'False when a screenshot was sent but could not be stored; the issue says so.' },
+      screenshotStored: {
+        type: 'boolean',
+        description: 'False when a screenshot was sent but could not be stored; the issue says so.',
+      },
     },
   },
   StreamTokenRequest: {
@@ -1314,13 +1420,16 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   GenerateTimelineRequest: {
     type: 'object',
-    description:
-      'An alternate history (`premise` and `divergencePoint`) or an invented world (`world`, never both).',
+    description: 'An alternate history (`premise` and `divergencePoint`) or an invented world (`world`, never both).',
     properties: {
       premise: { type: 'string' },
       divergencePoint: { type: 'string' },
       world: { type: 'string' },
-      calendar: { type: 'object', description: "A world's calendars (a set, or the simple `{ epochYear, eraLabel, name, monthNames }`). Only with `world`." },
+      calendar: {
+        type: 'object',
+        description:
+          "A world's calendars (a set, or the simple `{ epochYear, eraLabel, name, monthNames }`). Only with `world`.",
+      },
       startDate: { type: 'string' },
       endDate: { type: 'string' },
       eventCount: { type: 'integer', description: 'How many events to write; the app keeps it between 3 and 30.' },
@@ -1330,7 +1439,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       model: { type: 'string' },
       temperature: {
         type: 'number',
-        description: "The model's sampling temperature. Left out, it is 0 for OpenAI's chat models and the API's own default for its reasoning models (o1, o3, o4, gpt-5) and for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
+        description:
+          "The model's sampling temperature. Left out, it is 0 for OpenAI's chat models and the API's own default for its reasoning models (o1, o3, o4, gpt-5) and for Anthropic; Anthropic's default model (claude-haiku-5-5) accepts only 1, and refuses a request with another.",
       },
       graphName: { type: 'string' },
       dryRun: { type: 'boolean', description: 'Draft a preview and write nothing. The model is still called.' },
@@ -1376,7 +1486,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       source: {
         type: 'string',
         enum: ['model', 'template'],
-        description: 'Who wrote the events: a language model, or the template used without a model key. A template is a skeleton to rewrite.',
+        description:
+          'Who wrote the events: a language model, or the template used without a model key. A template is a skeleton to rewrite.',
       },
       written: {
         type: 'object',
@@ -1393,7 +1504,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       result: {
         type: 'object',
         description:
-          "The generated graph, arcs, events and links; present when the job completed. Its `source` says who wrote the events, and `modelError`, when a model was configured but the template was used, says why.",
+          'The generated graph, arcs, events and links; present when the job completed. Its `source` says who wrote the events, and `modelError`, when a model was configured but the template was used, says why.',
       },
     },
     required: ['id', 'kind', 'status', 'progress'],
@@ -1409,15 +1520,21 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       expiresIn: { type: 'number', description: 'Seconds until the token expires unused.' },
       graphId: {
         type: 'string',
-        description: 'The graph the socket is bound to (X-Graph-Id), or `"*"` for a graph-list token (`mode: "feed"`, `channel: "*"`).',
+        description:
+          'The graph the socket is bound to (X-Graph-Id), or `"*"` for a graph-list token (`mode: "feed"`, `channel: "*"`).',
       },
       permissions: { type: 'array', items: { type: 'string' } },
       mode: {
         type: 'string',
         enum: ['write', 'feed'],
-        description: '`write`: a session that may write entities. `feed`: a read-only session for the live change feed.',
+        description:
+          '`write`: a session that may write entities. `feed`: a read-only session for the live change feed.',
       },
-      concurrentStreams: { type: 'number', nullable: true, description: 'The key\'s cap on concurrent streams; null for the app\'s own key (ADMIN_API_KEY), which has none.' },
+      concurrentStreams: {
+        type: 'number',
+        nullable: true,
+        description: "The key's cap on concurrent streams; null for the app's own key (ADMIN_API_KEY), which has none.",
+      },
     },
     required: ['token', 'expiresIn', 'graphId', 'permissions', 'mode'],
   },
@@ -1496,11 +1613,17 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       success: { type: 'boolean' },
       results: { type: 'array', items: { type: 'object' } },
-      rollbackPerformed: { type: 'boolean', description: 'Whether an atomic rollback undid everything the transaction created.' },
+      rollbackPerformed: {
+        type: 'boolean',
+        description: 'Whether an atomic rollback undid everything the transaction created.',
+      },
       rollbackFailures: {
         type: 'array',
         description: 'What an atomic rollback could not undo; it stays in the graph and is versioned.',
-        items: { type: 'object', properties: { type: { type: 'string' }, id: { type: 'string' }, error: { type: 'string' } } },
+        items: {
+          type: 'object',
+          properties: { type: { type: 'string' }, id: { type: 'string' }, error: { type: 'string' } },
+        },
       },
     },
     required: ['success'],
@@ -1536,7 +1659,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['status'],
   },
-}
+};
 
 /** The envelope the routes wrap their payload in. */
 function envelopeSchema(itemSchema: string, isList: boolean): Record<string, unknown> {
@@ -1550,7 +1673,7 @@ function envelopeSchema(itemSchema: string, isList: boolean): Record<string, unk
       message: { type: 'string' },
       requestId: { type: 'string' },
     },
-  }
+  };
 }
 
 /**
@@ -1578,20 +1701,20 @@ const AREA_TAGS: Array<{ prefix: string; tag: string }> = [
   { prefix: '/api/generate', tag: 'generate' },
   { prefix: '/api/feedback', tag: 'feedback' },
   { prefix: '/api', tag: 'service' },
-]
+];
 
 function tagFor(path: string): string {
-  let best = 'service'
-  let bestLength = -1
+  let best = 'service';
+  let bestLength = -1;
 
   for (const area of AREA_TAGS) {
     if (path.startsWith(area.prefix) && area.prefix.length > bestLength) {
-      best = area.tag
-      bestLength = area.prefix.length
+      best = area.tag;
+      bestLength = area.prefix.length;
     }
   }
 
-  return best
+  return best;
 }
 
 /**
@@ -1621,7 +1744,7 @@ function jsonResponse(
           : { type: 'object', additionalProperties: true },
       },
     },
-  }
+  };
 }
 
 /** An error response, with the shape the error handler sends. */
@@ -1631,7 +1754,7 @@ function errorResponse(description: string): Record<string, unknown> {
     content: {
       'application/json': { schema: { $ref: '#/components/schemas/Error' } },
     },
-  }
+  };
 }
 
 /**
@@ -1641,24 +1764,24 @@ function errorResponse(description: string): Record<string, unknown> {
  * contract, and a route that is not in it is a route nobody has described.
  */
 export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unknown> {
-  const paths: Record<string, Record<string, unknown>> = {}
-  const undescribed: string[] = []
+  const paths: Record<string, Record<string, unknown>> = {};
+  const undescribed: string[] = [];
 
   for (const route of routes) {
-    const key = `${route.method} ${route.path}`
-    const spec: OperationSpec | undefined = OPERATIONS[key]
+    const key = `${route.method} ${route.path}`;
+    const spec: OperationSpec | undefined = OPERATIONS[key];
 
     if (!spec) {
-      undescribed.push(key)
-      continue
+      undescribed.push(key);
+      continue;
     }
 
-    const parameters = pathParameters(route.path)
+    const parameters = pathParameters(route.path);
     if (spec.graphScoped) {
-      parameters.push(GRAPH_HEADER_PARAMETER)
+      parameters.push(GRAPH_HEADER_PARAMETER);
     }
     if (spec.graphScoped && spec.headers?.some((header) => header.name.toLowerCase() === 'x-graph-id')) {
-      throw new Error(`${key} declares X-Graph-Id twice: as graphScoped and in its headers`)
+      throw new Error(`${key} declares X-Graph-Id twice: as graphScoped and in its headers`);
     }
     for (const header of spec.headers ?? []) {
       parameters.push({
@@ -1667,10 +1790,10 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         required: header.required ?? false,
         schema: { type: 'string' },
         description: header.description,
-      })
+      });
     }
 
-    const successStatus = String(spec.status ?? 200)
+    const successStatus = String(spec.status ?? 200);
     const operation: Record<string, unknown> = {
       operationId: operationIdOf(route.method, route.path),
       summary: spec.summary,
@@ -1686,47 +1809,32 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         })),
       ],
       responses: {
-        [successStatus]: jsonResponse(
-          'The result.',
-          spec.response,
-          spec.responseIsList,
-          spec.envelope ?? 'data'
-        ),
+        [successStatus]: jsonResponse('The result.', spec.response, spec.responseIsList, spec.envelope ?? 'data'),
         ...Object.fromEntries(
-          Object.entries(ERROR_RESPONSES).map(([code, description]) => [
-            code,
-            errorResponse(description),
-          ])
+          Object.entries(ERROR_RESPONSES).map(([code, description]) => [code, errorResponse(description)])
         ),
         ...(spec.auth === 'required'
           ? Object.fromEntries(
-              Object.entries(AUTH_ERROR_RESPONSES).map(([code, description]) => [
-                code,
-                errorResponse(description),
-              ])
+              Object.entries(AUTH_ERROR_RESPONSES).map(([code, description]) => [code, errorResponse(description)])
             )
           : {}),
         ...Object.fromEntries(
-          Object.entries(spec.responses ?? {}).map(([code, description]) => [
-            code,
-            { description },
-          ])
+          Object.entries(spec.responses ?? {}).map(([code, description]) => [code, { description }])
         ),
       },
       // A route that does not require a key says so: it mounts no `requireAuth`,
       // so a keyless request reaches its handler and only the routes that ask
       // for a permission refuse one.
-      security:
-        spec.auth === 'required' ? [{ apiKey: [] }, { bearer: [] }] : [],
-    }
+      security: spec.auth === 'required' ? [{ apiKey: [] }, { bearer: [] }] : [],
+    };
 
     if (spec.notImplemented) {
       // No success to describe: the route answers 501 whatever it is sent.
-      const responses = { ...(operation.responses as Record<string, unknown>) }
-      delete responses[successStatus]
-      responses['501'] = errorResponse('Not implemented: the operation is listed but its work is not built.')
-      operation.responses = responses
-      operation['x-not-implemented'] = true
+      const responses = { ...(operation.responses as Record<string, unknown>) };
+      delete responses[successStatus];
+      responses['501'] = errorResponse('Not implemented: the operation is listed but its work is not built.');
+      operation.responses = responses;
+      operation['x-not-implemented'] = true;
     }
 
     if (spec.request) {
@@ -1740,7 +1848,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
             schema: { $ref: `#/components/schemas/${spec.request}` },
           },
         },
-      }
+      };
     }
 
     if (spec.producesFile) {
@@ -1756,20 +1864,20 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
             },
           },
         },
-      }
+      };
     }
 
-    const path = toOpenApiPath(route.path)
-    const pathItem = (paths[path] ?? {}) as Record<string, unknown>
-    pathItem[route.method.toLowerCase()] = operation
-    paths[path] = pathItem
+    const path = toOpenApiPath(route.path);
+    const pathItem = (paths[path] ?? {}) as Record<string, unknown>;
+    pathItem[route.method.toLowerCase()] = operation;
+    paths[path] = pathItem;
   }
 
   if (undescribed.length > 0) {
     throw new Error(
       `These routes have no description in the OpenAPI document: ${undescribed.join(', ')}. ` +
         'Add them to src/api/openapi/operations.ts.'
-    )
+    );
   }
 
   return {
@@ -1827,7 +1935,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
       },
       schemas: SCHEMAS,
     },
-  }
+  };
 }
 
 /** A stable, unique name for an operation, for generated clients. */
@@ -1839,10 +1947,10 @@ function operationIdOf(method: string, path: string): string {
       part.startsWith(':')
         ? `By${part.slice(1).replace(/^./, (c) => c.toUpperCase())}`
         : part.replace(/^./, (c) => c.toUpperCase())
-    )
+    );
 
   // A client generator turns the operation id into a method name, so it has to
   // be an identifier: letters, digits and underscores only.
-  const name = `${method.toLowerCase()}${parts.join('')}`
-  return name.replace(/[^A-Za-z0-9_]/g, '')
+  const name = `${method.toLowerCase()}${parts.join('')}`;
+  return name.replace(/[^A-Za-z0-9_]/g, '');
 }

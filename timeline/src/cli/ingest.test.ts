@@ -27,9 +27,20 @@ describe('CLI Arc Clustering (clusterEventsIntoArcs)', () => {
   it("cuts an arc's name to the name limit when its actor is long, so a direct ingest does not refuse it (#86)", () => {
     const actor = 'A'.repeat(TEXT_LIMITS.actor);
     const event = (n: number, timestamp: string): ExtractedEvent => ({
-      tempId: `e-${n}`, description: `Event ${n}`, actor, target: 'B', timestamp, confidence: 0.9, source: mockSource, selected: true, edited: false,
+      tempId: `e-${n}`,
+      description: `Event ${n}`,
+      actor,
+      target: 'B',
+      timestamp,
+      confidence: 0.9,
+      source: mockSource,
+      selected: true,
+      edited: false,
     });
-    for (const events of [[event(1, '1775-04-19T00:00:00Z')], [event(1, '1775-04-19T00:00:00Z'), event(2, '1775-06-17T00:00:00Z')]]) {
+    for (const events of [
+      [event(1, '1775-04-19T00:00:00Z')],
+      [event(1, '1775-04-19T00:00:00Z'), event(2, '1775-06-17T00:00:00Z')],
+    ]) {
       const [arc] = clusterEventsIntoArcs(events, mockSource);
       expect(arc!.name.length).toBeLessThanOrEqual(TEXT_LIMITS.name);
       expect(arc!.name.endsWith('…')).toBe(true);
@@ -197,20 +208,30 @@ describe('CLI Arc Clustering (clusterEventsIntoArcs)', () => {
       selected: true,
       edited: false,
     });
-    expect(clusterEventsIntoArcs([at('-000043-03-15T00:00:00.000Z')], mockSource)[0]!.name).toBe('Period of Rome (44 BCE)');
+    expect(clusterEventsIntoArcs([at('-000043-03-15T00:00:00.000Z')], mockSource)[0]!.name).toBe(
+      'Period of Rome (44 BCE)'
+    );
     expect(clusterEventsIntoArcs([at('0000-06-01T00:00:00.000Z')], mockSource)[0]!.name).toBe('Period of Rome (1 BCE)');
     expect(clusterEventsIntoArcs([at('1066-10-14T00:00:00.000Z')], mockSource)[0]!.name).toBe('Period of Rome (1066)');
-    expect(clusterEventsIntoArcs([at('+300000-01-01T00:00:00.000Z')], mockSource)[0]!.name).toBe('Period of Rome (300000)');
+    expect(clusterEventsIntoArcs([at('+300000-01-01T00:00:00.000Z')], mockSource)[0]!.name).toBe(
+      'Period of Rome (300000)'
+    );
   });
 
-  describe("in a world whose day is 30 hours and whose year is 120 of them", () => {
+  describe('in a world whose day is 30 hours and whose year is 120 of them', () => {
     const HOUR = 3600 * 1000;
     const VAEL: WorldCalendarSet = {
       version: 2,
       dayLength: 30 * 3600,
       primary: 'reckoning',
       calendars: [
-        { id: 'reckoning', name: 'the Reckoning', parts: ['Lowtide', 'Greywater', 'Thaw', 'Seedtide'].map((name) => ({ name, days: 30 })), epoch: 0, eras: [{ label: 'AR', from: 1 }] },
+        {
+          id: 'reckoning',
+          name: 'the Reckoning',
+          parts: ['Lowtide', 'Greywater', 'Thaw', 'Seedtide'].map((name) => ({ name, days: 30 })),
+          epoch: 0,
+          eras: [{ label: 'AR', from: 1 }],
+        },
       ],
     };
     const event = (tempId: string, ms: number): ExtractedEvent => ({
@@ -242,7 +263,9 @@ describe('CLI Arc Clustering (clusterEventsIntoArcs)', () => {
       const events = [event('e-1', 0), event('e-2', 5.5 * year)];
       expect(clusterEventsIntoArcs(events, mockSource, { calendar: VAEL })).toHaveLength(2);
       expect(clusterEventsIntoArcs(events, mockSource)).toHaveLength(1);
-      expect(clusterEventsIntoArcs([event('e-1', 0), event('e-2', 4.5 * year)], mockSource, { calendar: VAEL })).toHaveLength(1);
+      expect(
+        clusterEventsIntoArcs([event('e-1', 0), event('e-2', 4.5 * year)], mockSource, { calendar: VAEL })
+      ).toHaveLength(1);
     });
   });
 });
@@ -284,9 +307,9 @@ describe('DirectEngine Ingestion', () => {
 
     // No provider is configured in the test environment, so the model path
     // has nothing to offer and the command says so.
-    await expect(
-      engine.ingestText(undefined, text, { mode: 'llm', dryRun: true })
-    ).rejects.toThrow(/LLM extraction is not available: no provider is configured/);
+    await expect(engine.ingestText(undefined, text, { mode: 'llm', dryRun: true })).rejects.toThrow(
+      /LLM extraction is not available: no provider is configured/
+    );
   });
 
   it('reads the text both ways in hybrid mode', async () => {
@@ -395,7 +418,10 @@ describe('DirectEngine Ingestion from the web', () => {
   it('reads Wikidata through the SPARQL endpoint', async () => {
     http = new FixtureHttpClient((url) => {
       if (url.includes('query.wikidata.org')) {
-        return { body: JSON.stringify(wikidataFixture), headers: { 'content-type': 'application/sparql-results+json' } };
+        return {
+          body: JSON.stringify(wikidataFixture),
+          headers: { 'content-type': 'application/sparql-results+json' },
+        };
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -406,10 +432,12 @@ describe('DirectEngine Ingestion from the web', () => {
     expect(http.requests[0].url).toContain('query.wikidata.org');
     // Every one of the 25 recorded rows is a date the timeline holds, the two BCE ones (427 and 404 BCE) included.
     expect(result.eventsCreated).toBe(25);
-    expect(result.entities.events.filter((event) => event.timestamp.startsWith('-')).map((event) => event.timestamp).sort()).toEqual([
-      '-000403-01-01T00:00:00Z',
-      '-000426-01-01T00:00:00Z',
-    ]);
+    expect(
+      result.entities.events
+        .filter((event) => event.timestamp.startsWith('-'))
+        .map((event) => event.timestamp)
+        .sort()
+    ).toEqual(['-000403-01-01T00:00:00Z', '-000426-01-01T00:00:00Z']);
     expect(result.droppedRows).toBeUndefined();
   });
 
@@ -432,11 +460,18 @@ describe('DirectEngine Ingestion from the web', () => {
     engine = new DirectEngine({ httpClient: http });
 
     // Every event is read at 0.9, so a minimum of 0.95 removes all seven.
-    const result = await engine.ingestWikidata(undefined, { preset: 'historical-events', dryRun: true, minConfidence: 0.95 });
+    const result = await engine.ingestWikidata(undefined, {
+      preset: 'historical-events',
+      dryRun: true,
+      minConfidence: 0.95,
+    });
     expect(result.eventsCreated).toBe(0);
     expect(result.droppedRows?.total).toBe(10);
     expect(result.droppedRows?.reasons.map((r) => [r.reason, r.count, r.items])).toEqual(
-      expect.arrayContaining([['below-confidence', 7, 7], ['before-timeline', 3, 3]])
+      expect.arrayContaining([
+        ['below-confidence', 7, 7],
+        ['before-timeline', 3, 3],
+      ])
     );
   });
 });

@@ -1,7 +1,13 @@
 import { rethrowCancellation } from '@/utils/requestBudget';
 import { randomUUID } from 'crypto';
 import { Event } from '@/models';
-import { CausalRelationship, CausalPath, CausalCycle, CausalRelationshipType, CausalValidationResult } from '@/models/relationships';
+import {
+  CausalRelationship,
+  CausalPath,
+  CausalCycle,
+  CausalRelationshipType,
+  CausalValidationResult,
+} from '@/models/relationships';
 import { getDatabaseManager, DatabaseManager, LocalDatabaseManager, LocalSession } from '@/utils/database';
 import { LocalGraphStore, GraphProperties, GraphParameters, GraphRelationship } from '@/utils/LocalGraphStore';
 import { CausalParadoxError, ValidationError, DatabaseError, NotFoundError } from '@/utils/errors';
@@ -19,14 +25,14 @@ import {
   MAX_CAUSAL_WALK_RESULTS,
   MAX_CYCLE_LENGTH,
   walkCausalChains,
-  withinBounds
+  withinBounds,
 } from './causalWalks';
 import {
   addGraphCondition,
   causalRelationshipPattern,
   graphPatternProperty,
   graphPropertyEntry,
-  whereClause
+  whereClause,
 } from '@/repositories/graphScope';
 
 const logger = createLogger('CausalService');
@@ -86,7 +92,10 @@ function readStringProperty(properties: GraphProperties, key: string, fallback: 
   return typeof value === 'string' ? value : fallback;
 }
 
-function readRelationshipTypeProperty(properties: GraphProperties, fallback: CausalRelationshipType): CausalRelationshipType {
+function readRelationshipTypeProperty(
+  properties: GraphProperties,
+  fallback: CausalRelationshipType
+): CausalRelationshipType {
   const value = properties.relationship_type;
   return typeof value === 'string' && isCausalRelationshipType(value) ? value : fallback;
 }
@@ -181,7 +190,10 @@ export interface LinkTextOptions {
  * The CLI's dry run asks the same question, so that the dry run and the
  * real run count the same links.
  */
-export function validateCausalRelationshipFields(relationship: CausalRelationship, options: LinkTextOptions = {}): string[] {
+export function validateCausalRelationshipFields(
+  relationship: CausalRelationship,
+  options: LinkTextOptions = {}
+): string[] {
   const errors: string[] = [];
 
   // Validate weight (0.0 to 1.0)
@@ -195,7 +207,11 @@ export function validateCausalRelationshipFields(relationship: CausalRelationshi
   }
 
   // Validate evidence
-  if (!relationship.evidence || typeof relationship.evidence !== 'string' || relationship.evidence.trim().length === 0) {
+  if (
+    !relationship.evidence ||
+    typeof relationship.evidence !== 'string' ||
+    relationship.evidence.trim().length === 0
+  ) {
     errors.push('Evidence is required and must be a non-empty string');
   }
 
@@ -208,7 +224,8 @@ export function validateCausalRelationshipFields(relationship: CausalRelationshi
   // The evidence length limit, here so that every door that makes a link from
   // new text (the routes, batch, the stream, the CLI and MCP, ingestion,
   // generation) applies it (#86); not to text a graph already held.
-  if (!options.storedText) errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
+  if (!options.storedText)
+    errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
 
   return errors;
 }
@@ -217,8 +234,7 @@ export function validateCausalRelationshipFields(relationship: CausalRelationshi
  * Cypher for "this edge is the link `$linkId`": the edge's stored id, or, for an
  * edge that has none yet, the `cause->effect` name older versions gave it.
  */
-const LINK_ID_CONDITION =
-  "(r.id = $linkId OR (r.id IS NULL AND cause.id + '->' + effect.id = $linkId))";
+const LINK_ID_CONDITION = "(r.id = $linkId OR (r.id IS NULL AND cause.id + '->' + effect.id = $linkId))";
 
 export class CausalService {
   private cacheManager = getCacheManager();
@@ -456,9 +472,9 @@ export class CausalService {
     const found =
       linkId === undefined
         ? await graphStore.findRelationshipByNodes(causeEventId, effectEventId, 'CAUSES')
-        : (await graphStore.findRelationshipsByType('CAUSES')).find(
+        : ((await graphStore.findRelationshipsByType('CAUSES')).find(
             (rel) => rel.id === linkId && rel.startNodeId === causeEventId && rel.endNodeId === effectEventId
-          ) ?? null;
+          ) ?? null);
     if (!found) {
       throw new NotFoundError(
         linkId === undefined
@@ -556,10 +572,7 @@ export class CausalService {
       const session = getDatabaseManager().getNeo4jSession();
       const graphId = this.cloudGraphId();
       const parameters: Record<string, unknown> = { causeEventId, effectEventId };
-      const conditions: string[] = [
-        'cause.id = $causeEventId',
-        'effect.id = $effectEventId'
-      ];
+      const conditions: string[] = ['cause.id = $causeEventId', 'effect.id = $effectEventId'];
       if (linkId !== undefined) {
         conditions.push(LINK_ID_CONDITION);
         parameters.linkId = linkId;
@@ -601,11 +614,7 @@ export class CausalService {
         if (error instanceof NotFoundError) {
           throw error;
         }
-        throw new DatabaseError(
-          'Failed to delete causal relationship',
-          'deleteCausalLink',
-          error as Error
-        );
+        throw new DatabaseError('Failed to delete causal relationship', 'deleteCausalLink', error as Error);
       } finally {
         await session.close();
       }
@@ -629,12 +638,22 @@ export class CausalService {
     if (updates.confidence !== undefined && (updates.confidence < 0 || updates.confidence > 1)) {
       throw new ValidationError('Confidence must be between 0.0 and 1.0', 'confidence', updates.confidence);
     }
-    if (updates.relationship_type !== undefined && !['direct', 'indirect', 'contributory'].includes(updates.relationship_type)) {
-      throw new ValidationError('Relationship type must be direct, indirect, or contributory', 'relationship_type', updates.relationship_type);
+    if (
+      updates.relationship_type !== undefined &&
+      !['direct', 'indirect', 'contributory'].includes(updates.relationship_type)
+    ) {
+      throw new ValidationError(
+        'Relationship type must be direct, indirect, or contributory',
+        'relationship_type',
+        updates.relationship_type
+      );
     }
 
     // Evidence can be changed but never taken away: a link always says why.
-    if (updates.evidence !== undefined && (typeof updates.evidence !== 'string' || updates.evidence.trim().length === 0)) {
+    if (
+      updates.evidence !== undefined &&
+      (typeof updates.evidence !== 'string' || updates.evidence.trim().length === 0)
+    ) {
       throw new ValidationError('Evidence is required and must be a non-empty string', 'evidence', updates.evidence);
     }
     const overLimit = overTextLimits(updates as Record<string, unknown>, ['evidence']);
@@ -668,10 +687,7 @@ export class CausalService {
         weight: readNumberProperty(properties, 'weight', updates.weight ?? 0),
         evidence: readStringProperty(properties, 'evidence', updates.evidence ?? ''),
         confidence: readNumberProperty(properties, 'confidence', updates.confidence ?? 0),
-        relationship_type: readRelationshipTypeProperty(
-          properties,
-          updates.relationship_type ?? 'direct'
-        )
+        relationship_type: readRelationshipTypeProperty(properties, updates.relationship_type ?? 'direct'),
       };
     } else {
       // Cloud mode: use Neo4j
@@ -682,10 +698,7 @@ export class CausalService {
         // Build SET clauses dynamically
         const setClauses: string[] = [];
         const params: RelationshipQueryParams = { causeEventId, effectEventId };
-        const conditions: string[] = [
-          'cause.id = $causeEventId',
-          'effect.id = $effectEventId'
-        ];
+        const conditions: string[] = ['cause.id = $causeEventId', 'effect.id = $effectEventId'];
         // Updating another graph's edge is a write across the boundary; the
         // endpoints and the edge are all pinned to this graph.
         addGraphCondition(conditions, 'cause', graphId, params);
@@ -741,18 +754,14 @@ export class CausalService {
           weight: rel.properties.weight,
           evidence: rel.properties.evidence,
           confidence: rel.properties.confidence,
-          relationship_type: rel.properties.relationship_type
+          relationship_type: rel.properties.relationship_type,
         };
       } catch (error) {
         rethrowCancellation(error);
         if (error instanceof NotFoundError || error instanceof ValidationError) {
           throw error;
         }
-        throw new DatabaseError(
-          'Failed to update causal relationship',
-          'updateCausalLink',
-          error as Error
-        );
+        throw new DatabaseError('Failed to update causal relationship', 'updateCausalLink', error as Error);
       } finally {
         await session.close();
       }
@@ -767,15 +776,17 @@ export class CausalService {
   /**
    * Get all causal relationships in the system
    */
-  async getAllRelationships(): Promise<Array<{
-    id: string;
-    cause_event_id: string;
-    effect_event_id: string;
-    weight: number;
-    confidence: number;
-    evidence: string;
-    relationship_type: string;
-  }>> {
+  async getAllRelationships(): Promise<
+    Array<{
+      id: string;
+      cause_event_id: string;
+      effect_event_id: string;
+      weight: number;
+      confidence: number;
+      evidence: string;
+      relationship_type: string;
+    }>
+  > {
     const config = loadConfig();
 
     if (config.localExecution.enabled) {
@@ -783,14 +794,14 @@ export class CausalService {
       const graphStore = this.getLocalGraphStore();
 
       const relationships = await graphStore.findRelationshipsByType('CAUSES');
-      return relationships.map(rel => ({
+      return relationships.map((rel) => ({
         id: rel.id,
         cause_event_id: rel.startNodeId,
         effect_event_id: rel.endNodeId,
         weight: readNumberProperty(rel.properties, 'weight', 0.5),
         confidence: readNumberProperty(rel.properties, 'confidence', 0.7),
         evidence: readStringProperty(rel.properties, 'evidence', ''),
-        relationship_type: readStringProperty(rel.properties, 'relationship_type', 'direct')
+        relationship_type: readStringProperty(rel.properties, 'relationship_type', 'direct'),
       }));
     } else {
       // Cloud mode: use Neo4j
@@ -814,25 +825,24 @@ export class CausalService {
 
         const result = await session.run(query, parameters);
 
-        return result.records.map(record => ({
+        return result.records.map((record) => ({
           // The link's own id, stored on the edge. An edge that predates ids and
           // has not been through the startup migration yet is named as older
           // versions named it; reading never writes.
-          id: typeof record.get('id') === 'string' ? (record.get('id') as string) : `${record.get('cause_event_id')}->${record.get('effect_event_id')}`,
+          id:
+            typeof record.get('id') === 'string'
+              ? (record.get('id') as string)
+              : `${record.get('cause_event_id')}->${record.get('effect_event_id')}`,
           cause_event_id: record.get('cause_event_id'),
           effect_event_id: record.get('effect_event_id'),
           weight: record.get('weight') ?? 0.5,
           confidence: record.get('confidence') ?? 0.7,
           evidence: record.get('evidence') || '',
-          relationship_type: record.get('relationship_type') || 'direct'
+          relationship_type: record.get('relationship_type') || 'direct',
         }));
       } catch (error) {
         rethrowCancellation(error);
-        throw new DatabaseError(
-          'Failed to get causal relationships',
-          'getAllRelationships',
-          error as Error
-        );
+        throw new DatabaseError('Failed to get causal relationships', 'getAllRelationships', error as Error);
       } finally {
         await session.close();
       }
@@ -852,7 +862,10 @@ export class CausalService {
    * alike, and `complete` is then false. Only a complete answer of a modest
    * size is cached.
    */
-  async findCausalChainBounded(startEvent: Event, maxDepth: number): Promise<{ paths: CausalPath[]; complete: boolean }> {
+  async findCausalChainBounded(
+    startEvent: Event,
+    maxDepth: number
+  ): Promise<{ paths: CausalPath[]; complete: boolean }> {
     if (maxDepth <= 0) {
       throw new ValidationError('Max depth must be greater than 0', 'maxDepth', maxDepth);
     }
@@ -880,9 +893,9 @@ export class CausalService {
             weight: link.weight,
             evidence: link.evidence,
             confidence: link.confidence,
-            relationship_type: link.relationship_type
+            relationship_type: link.relationship_type,
           })),
-          depth: path.links.length
+          depth: path.links.length,
         };
       });
       return this.cacheWalk(cacheKey, { paths, complete: walked.complete }, paths, (path) => path.depth, 'chain');
@@ -898,12 +911,11 @@ export class CausalService {
       }
       // Every hop, and the node at each end of the chain, is pinned to this
       // graph, so a chain cannot run through another graph's events.
-      const startPattern = graphId === undefined
-        ? '(start:Event {id: $startEventId})'
-        : '(start:Event {id: $startEventId, graphId: $graphId})';
-      const endPattern = graphId === undefined
-        ? '(end:Event)'
-        : '(end:Event {graphId: $graphId})';
+      const startPattern =
+        graphId === undefined
+          ? '(start:Event {id: $startEventId})'
+          : '(start:Event {id: $startEventId, graphId: $graphId})';
+      const endPattern = graphId === undefined ? '(end:Event)' : '(end:Event {graphId: $graphId})';
 
       const query = `
         MATCH path = ${startPattern}-${causalRelationshipPattern(graphId, `1..${maxDepth}`)}->${endPattern}
@@ -924,7 +936,7 @@ export class CausalService {
 
       const result = await session.run(query, parameters);
 
-      const rows: CausalPath[] = result.records.map(record => {
+      const rows: CausalPath[] = result.records.map((record) => {
         const eventIds = record.get('eventIds') as string[];
         const weights = record.get('weights') as number[];
         const depth = record.get('depth') as number;
@@ -934,7 +946,7 @@ export class CausalService {
           confidence: number;
           relationship_type: string;
         }>;
-        
+
         const totalStrength = this.calculatePathStrength(weights);
 
         return {
@@ -947,22 +959,24 @@ export class CausalService {
             weight: rel.weight,
             evidence: rel.evidence ?? '',
             confidence: rel.confidence,
-            relationship_type: rel.relationship_type
+            relationship_type: rel.relationship_type,
           })),
-          depth: depth
+          depth: depth,
         };
       });
 
       // Bounded as the local walk is: one row past the limit says there are more.
       const bounded = withinBounds(rows, (path) => path.relationships?.length ?? path.relationship_weights.length);
-      return this.cacheWalk(cacheKey, { paths: bounded.results, complete: bounded.complete }, bounded.results, (path) => path.relationships?.length ?? path.relationship_weights.length, 'chain');
+      return this.cacheWalk(
+        cacheKey,
+        { paths: bounded.results, complete: bounded.complete },
+        bounded.results,
+        (path) => path.relationships?.length ?? path.relationship_weights.length,
+        'chain'
+      );
     } catch (error) {
       rethrowCancellation(error);
-      throw new DatabaseError(
-        'Failed to find causal chains',
-        'findCausalChain',
-        error as Error
-      );
+      throw new DatabaseError('Failed to find causal chains', 'findCausalChain', error as Error);
     } finally {
       await session.close();
     }
@@ -1008,7 +1022,14 @@ export class CausalService {
       const links = await this.linksBetweenEvents(times);
       const timeOf = (eventId: string): Date | null => times.get(eventId) ?? null;
       const walked = findCausalCycles(links, timeOf);
-      return this.cacheWalk(cacheKey, { cycles: walked.results, complete: walked.complete }, walked.results, (cycle) => cycle.relationships.length, 'cycle', 60000);
+      return this.cacheWalk(
+        cacheKey,
+        { cycles: walked.results, complete: walked.complete },
+        walked.results,
+        (cycle) => cycle.relationships.length,
+        'cycle',
+        60000
+      );
     }
 
     const session = this.getSession();
@@ -1066,36 +1087,41 @@ export class CausalService {
       // Each cycle comes once, from its smallest id; `canonicalCycles` drops a
       // path through one event twice and orders the rest as the local walk
       // does, so both modes give the same answer (#79).
-      const cycles: CausalCycle[] = canonicalCycles(result.records.map(record => {
-        const eventIds = record.get('eventIds') as string[];
-        const relationshipData = record.get('relationships') as StoredRelationshipProperties[];
-        const paradoxSeverity = record.get('paradoxSeverity') as number;
+      const cycles: CausalCycle[] = canonicalCycles(
+        result.records.map((record) => {
+          const eventIds = record.get('eventIds') as string[];
+          const relationshipData = record.get('relationships') as StoredRelationshipProperties[];
+          const paradoxSeverity = record.get('paradoxSeverity') as number;
 
-        const relationships: CausalRelationship[] = relationshipData.map(rel => ({
-          weight: rel.weight,
-          evidence: rel.evidence,
-          confidence: rel.confidence,
-          relationship_type: rel.relationship_type
-        }));
+          const relationships: CausalRelationship[] = relationshipData.map((rel) => ({
+            weight: rel.weight,
+            evidence: rel.evidence,
+            confidence: rel.confidence,
+            relationship_type: rel.relationship_type,
+          }));
 
-        return {
-          events: eventIds,
-          relationships: relationships,
-          paradox_severity: paradoxSeverity
-        };
-      }));
+          return {
+            events: eventIds,
+            relationships: relationships,
+            paradox_severity: paradoxSeverity,
+          };
+        })
+      );
 
       const bounded = withinBounds(cycles, (cycle) => cycle.relationships.length);
       const complete = bounded.complete && result.records.length < CYCLE_ROW_LIMIT;
       // A shorter expiry, since cycles are critical.
-      return this.cacheWalk(cacheKey, { cycles: bounded.results, complete }, bounded.results, (cycle) => cycle.relationships.length, 'cycle', 60000);
+      return this.cacheWalk(
+        cacheKey,
+        { cycles: bounded.results, complete },
+        bounded.results,
+        (cycle) => cycle.relationships.length,
+        'cycle',
+        60000
+      );
     } catch (error) {
       rethrowCancellation(error);
-      throw new DatabaseError(
-        'Failed to detect causal cycles',
-        'detectCausalCycles',
-        error as Error
-      );
+      throw new DatabaseError('Failed to detect causal cycles', 'detectCausalCycles', error as Error);
     } finally {
       await session.close();
     }
@@ -1118,7 +1144,7 @@ export class CausalService {
     if (!answer.complete) {
       logger.warn(`Causal ${kind} walk stopped at its bound; the answer is partial`, {
         graphId: this.graphId,
-        found: items.length
+        found: items.length,
       });
       return answer;
     }
@@ -1183,7 +1209,10 @@ export class CausalService {
   async assertRedatingKeepsCausalOrder(newTimes: ReadonlyMap<string, Date>): Promise<void> {
     const [first] = await this.findRedatingInversions(newTimes);
     if (first) {
-      this.preventTemporalParadox({ id: first.cause_event_id, timestamp: first.causeTime }, { id: first.effect_event_id, timestamp: first.effectTime });
+      this.preventTemporalParadox(
+        { id: first.cause_event_id, timestamp: first.causeTime },
+        { id: first.effect_event_id, timestamp: first.effectTime }
+      );
     }
   }
 
@@ -1215,12 +1244,14 @@ export class CausalService {
   }
 
   /** Every link to or from an event, with the times of both of its events. */
-  private async linksWithTimes(eventId: string): Promise<Array<{
-    causeId: string;
-    effectId: string;
-    causeTime: Date | null;
-    effectTime: Date | null;
-  }>> {
+  private async linksWithTimes(eventId: string): Promise<
+    Array<{
+      causeId: string;
+      effectId: string;
+      causeTime: Date | null;
+      effectTime: Date | null;
+    }>
+  > {
     const timeOf = (value: unknown): Date | null => {
       if (value === undefined || value === null) return null;
       try {
@@ -1235,12 +1266,14 @@ export class CausalService {
       const links = (await graphStore.findRelationshipsByType('CAUSES')).filter(
         (rel) => rel.startNodeId === eventId || rel.endNodeId === eventId
       );
-      return Promise.all(links.map(async (rel) => ({
-        causeId: rel.startNodeId,
-        effectId: rel.endNodeId,
-        causeTime: timeOf((await graphStore.getNode(rel.startNodeId))?.properties.timestamp),
-        effectTime: timeOf((await graphStore.getNode(rel.endNodeId))?.properties.timestamp),
-      })));
+      return Promise.all(
+        links.map(async (rel) => ({
+          causeId: rel.startNodeId,
+          effectId: rel.endNodeId,
+          causeTime: timeOf((await graphStore.getNode(rel.startNodeId))?.properties.timestamp),
+          effectTime: timeOf((await graphStore.getNode(rel.endNodeId))?.properties.timestamp),
+        }))
+      );
     }
 
     const session = getDatabaseManager().getNeo4jSession();
@@ -1302,7 +1335,7 @@ export class CausalService {
     return {
       isValid: errors.length === 0,
       errors,
-      warnings
+      warnings,
     };
   }
 
@@ -1313,7 +1346,10 @@ export class CausalService {
    * of the same occurrence. The rule lives in `@/utils/causalOrder`, which
    * every other path uses too.
    */
-  private preventTemporalParadox(cause: Pick<Event, 'id' | 'timestamp'>, effect: Pick<Event, 'id' | 'timestamp'>): void {
+  private preventTemporalParadox(
+    cause: Pick<Event, 'id' | 'timestamp'>,
+    effect: Pick<Event, 'id' | 'timestamp'>
+  ): void {
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
       throw new CausalParadoxError(
         `Causal paradox detected: cause event "${cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.id}" at ${effect.timestamp.toISOString()}`,
@@ -1403,7 +1439,7 @@ export class CausalService {
           evidence: relationship.evidence,
           confidence: relationship.confidence,
           relationship_type: relationship.relationship_type,
-          created_at: new Date().toISOString()
+          created_at: new Date().toISOString(),
         },
         id
       );
@@ -1415,7 +1451,6 @@ export class CausalService {
         );
       }
 
-
       return {
         id: result.id,
         cause_event_id: causeId,
@@ -1423,7 +1458,7 @@ export class CausalService {
         weight: relationship.weight,
         evidence: relationship.evidence,
         confidence: relationship.confidence,
-        relationship_type: relationship.relationship_type
+        relationship_type: relationship.relationship_type,
       };
     } else {
       // Cloud mode: use Neo4j
@@ -1437,7 +1472,7 @@ export class CausalService {
         weight: relationship.weight,
         evidence: relationship.evidence,
         confidence: relationship.confidence,
-        relationshipType: relationship.relationship_type
+        relationshipType: relationship.relationship_type,
       };
       const conditions: string[] = ['cause.id = $causeId', 'effect.id = $effectId'];
       // Both endpoints must already belong to this graph: a link from one
@@ -1486,7 +1521,7 @@ export class CausalService {
           weight: relationship.weight,
           evidence: relationship.evidence,
           confidence: relationship.confidence,
-          relationship_type: relationship.relationship_type
+          relationship_type: relationship.relationship_type,
         };
       } catch (error) {
         rethrowCancellation(error);

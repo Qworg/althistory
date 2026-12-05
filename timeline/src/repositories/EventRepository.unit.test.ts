@@ -25,7 +25,7 @@ describe('EventRepository Unit Tests', () => {
 
     it('should have AdvancedEventRepository with search method', () => {
       expect(AdvancedEventRepository.prototype.search).toBeDefined();
-      
+
       // Should inherit from EventRepository
       expect(AdvancedEventRepository.prototype.create).toBeDefined();
       expect(AdvancedEventRepository.prototype.findById).toBeDefined();
@@ -42,8 +42,14 @@ describe('EventRepository Unit Tests', () => {
         },
         close: async () => undefined,
       };
-      const databaseManager = { getNeo4jSession: () => session } as unknown as ConstructorParameters<typeof EventRepository>[0];
-      await new EventRepository(databaseManager, undefined, undefined, { graphId: 'g' }).findMatching({ actor: 'A' }, 10, 20);
+      const databaseManager = { getNeo4jSession: () => session } as unknown as ConstructorParameters<
+        typeof EventRepository
+      >[0];
+      await new EventRepository(databaseManager, undefined, undefined, { graphId: 'g' }).findMatching(
+        { actor: 'A' },
+        10,
+        20
+      );
       expect(sent[0]).toMatch(/ORDER BY e\.timestamp ASC, e\.id ASC\s+SKIP \$offset LIMIT \$limit/);
     });
   });

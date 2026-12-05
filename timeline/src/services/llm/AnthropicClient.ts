@@ -94,7 +94,9 @@ export class AnthropicClient implements LLMClient {
     if (response.stop_reason === 'refusal') {
       // The category (cyber, bio, ...) says what the classifier saw, when it says.
       const category = response.stop_details?.type === 'refusal' ? response.stop_details.category : null;
-      throw new LLMRefusalError(`Anthropic ${this.model} declined the request (stop reason "refusal"${category ? `, category "${category}"` : ''})`);
+      throw new LLMRefusalError(
+        `Anthropic ${this.model} declined the request (stop reason "refusal"${category ? `, category "${category}"` : ''})`
+      );
     }
 
     // Read by type: the answer can begin with thinking blocks.

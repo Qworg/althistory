@@ -61,7 +61,7 @@ export class RedisCache implements CacheManager {
     misses: 0,
     hitRate: 0,
     averageResponseTime: 0,
-    totalOperations: 0
+    totalOperations: 0,
   };
   private responseTimes: number[] = [];
 
@@ -107,7 +107,7 @@ export class RedisCache implements CacheManager {
    */
   async get<T>(key: string): Promise<T | null> {
     const startTime = Date.now();
-    
+
     if (!this.connected) {
       this.updateMetrics(startTime, false);
       return null;
@@ -116,7 +116,7 @@ export class RedisCache implements CacheManager {
     try {
       const value = await this.client.get(key);
       const result = value ? JSON.parse(value) : null;
-      
+
       this.updateMetrics(startTime, result !== null);
       return result;
     } catch (error) {
@@ -137,7 +137,7 @@ export class RedisCache implements CacheManager {
     try {
       const serializedValue = JSON.stringify(value);
       const expiration = expirationMs || this.config.performance.cacheExpirationMs;
-      
+
       await this.client.setEx(key, Math.floor(expiration / 1000), serializedValue);
     } catch (error) {
       console.error(`Cache set error for key ${key}:`, error);
@@ -217,7 +217,7 @@ export class RedisCache implements CacheManager {
       misses: 0,
       hitRate: 0,
       averageResponseTime: 0,
-      totalOperations: 0
+      totalOperations: 0,
     };
     this.responseTimes = [];
   }
@@ -228,14 +228,14 @@ export class RedisCache implements CacheManager {
   private updateMetrics(startTime: number, isHit: boolean): void {
     const responseTime = Date.now() - startTime;
     this.responseTimes.push(responseTime);
-    
+
     // Keep only last 1000 response times for rolling average
     if (this.responseTimes.length > 1000) {
       this.responseTimes = this.responseTimes.slice(-1000);
     }
 
     this.metrics.totalOperations++;
-    
+
     if (isHit) {
       this.metrics.hits++;
     } else {
@@ -243,7 +243,8 @@ export class RedisCache implements CacheManager {
     }
 
     this.metrics.hitRate = this.metrics.hits / this.metrics.totalOperations;
-    this.metrics.averageResponseTime = this.responseTimes.reduce((sum, time) => sum + time, 0) / this.responseTimes.length;
+    this.metrics.averageResponseTime =
+      this.responseTimes.reduce((sum, time) => sum + time, 0) / this.responseTimes.length;
   }
 
   /**
@@ -269,16 +270,18 @@ export class LocalCacheStore implements CacheManager {
     misses: 0,
     hitRate: 0,
     averageResponseTime: 0,
-    totalOperations: 0
+    totalOperations: 0,
   };
   private responseTimes: number[] = [];
   private persistenceTimer?: NodeJS.Timeout;
   private cleanupTimer?: NodeJS.Timeout;
   private memoryUsage: number = 0;
   private readonly maxMemoryBytes: number;
+  private readonly maxEntries: number;
 
   constructor() {
     this.maxMemoryBytes = this.config.localExecution.maxMemoryUsage * 1024 * 1024; // Convert MB to bytes
+    this.maxEntries = this.config.localExecution.cacheSize;
     this.startPersistenceTimer();
     this.startCleanupTimer();
   }
@@ -289,7 +292,7 @@ export class LocalCacheStore implements CacheManager {
   async get<T>(key: string): Promise<T | null> {
     const startTime = Date.now();
     const item = this.cache.get(key);
-    
+
     if (!item) {
       this.updateMetrics(startTime, false);
       return null;
@@ -325,6 +328,11 @@ export class LocalCacheStore implements CacheManager {
 
     // Check memory usage before adding
     if (this.memoryUsage + item.size > this.maxMemoryBytes) {
+      await this.evictLeastRecentlyUsed();
+    }
+
+    // And the entry count: LOCAL_CACHE_SIZE caps how many keys the cache holds.
+    if (this.cache.size >= this.maxEntries) {
       await this.evictLeastRecentlyUsed();
     }
 
@@ -366,14 +374,14 @@ export class LocalCacheStore implements CacheManager {
       const regexPattern = '^' + pattern.replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
       const regex = new RegExp(regexPattern);
       const keysToDelete: string[] = [];
-      
+
       for (const key of this.cache.keys()) {
         if (regex.test(key)) {
           keysToDelete.push(key);
         }
       }
-      
-      keysToDelete.forEach(key => this.remove(key));
+
+      keysToDelete.forEach((key) => this.remove(key));
     }
   }
 
@@ -381,11 +389,11 @@ export class LocalCacheStore implements CacheManager {
    * Get cache performance metrics with additional local execution metrics
    */
   getMetrics(): CacheMetrics & { memoryUsage: number; maxMemory: number; cacheSize: number } {
-    return { 
+    return {
       ...this.metrics,
       memoryUsage: this.memoryUsage,
       maxMemory: this.maxMemoryBytes,
-      cacheSize: this.cache.size
+      cacheSize: this.cache.size,
     };
   }
 
@@ -398,7 +406,7 @@ export class LocalCacheStore implements CacheManager {
       misses: 0,
       hitRate: 0,
       averageResponseTime: 0,
-      totalOperations: 0
+      totalOperations: 0,
     };
     this.responseTimes = [];
   }
@@ -441,7 +449,7 @@ export class LocalCacheStore implements CacheManager {
   private async evictLeastRecentlyUsed(): Promise<void> {
     const entries = Array.from(this.cache.entries());
     entries.sort((a, b) => a[1].accessTime - b[1].accessTime);
-    
+
     // Remove oldest 25% of entries
     const toRemove = Math.ceil(entries.length * 0.25);
     for (let i = 0; i < toRemove && i < entries.length; i++) {
@@ -456,7 +464,7 @@ export class LocalCacheStore implements CacheManager {
     if (this.persistenceTimer) {
       clearInterval(this.persistenceTimer);
     }
-    
+
     this.persistenceTimer = setInterval(() => {
       this.persistCache().catch(console.error);
     }, this.config.localExecution.persistenceInterval);
@@ -469,7 +477,7 @@ export class LocalCacheStore implements CacheManager {
     if (this.cleanupTimer) {
       clearInterval(this.cleanupTimer);
     }
-    
+
     // Run cleanup every minute
     this.cleanupTimer = setInterval(() => {
       this.cleanupExpiredEntries();
@@ -482,14 +490,14 @@ export class LocalCacheStore implements CacheManager {
   private cleanupExpiredEntries(): void {
     const now = Date.now();
     const keysToDelete: string[] = [];
-    
+
     for (const [key, item] of this.cache.entries()) {
       if (now > item.expiration) {
         keysToDelete.push(key);
       }
     }
-    
-    keysToDelete.forEach(key => this.remove(key));
+
+    keysToDelete.forEach((key) => this.remove(key));
   }
 
   /**
@@ -499,21 +507,21 @@ export class LocalCacheStore implements CacheManager {
     try {
       const fs = await import('fs/promises');
       const path = await import('path');
-      
+
       const dataDir = this.config.localExecution.dataDirectory;
       const cacheFile = path.join(dataDir, 'cache.json');
-      
+
       // Ensure data directory exists
       await fs.mkdir(dataDir, { recursive: true });
-      
+
       // Convert cache to serializable format
       const cacheData = Array.from(this.cache.entries()).map(([key, item]) => ({
         key,
         value: item.value,
         expiration: item.expiration,
-        accessTime: item.accessTime
+        accessTime: item.accessTime,
       }));
-      
+
       await fs.writeFile(cacheFile, JSON.stringify(cacheData, null, 2));
     } catch (error) {
       console.error('Failed to persist cache:', error);
@@ -527,13 +535,13 @@ export class LocalCacheStore implements CacheManager {
     try {
       const fs = await import('fs/promises');
       const path = await import('path');
-      
+
       const dataDir = this.config.localExecution.dataDirectory;
       const cacheFile = path.join(dataDir, 'cache.json');
-      
+
       const data = await fs.readFile(cacheFile, 'utf8');
       const cacheData = JSON.parse(data);
-      
+
       // Restore cache entries, filtering out expired ones
       const now = Date.now();
       for (const item of cacheData) {
@@ -542,7 +550,16 @@ export class LocalCacheStore implements CacheManager {
           this.cache.set(item.key, { ...entry, size: this.estimateItemSize(item.key, entry) });
         }
       }
-      
+
+      // A file written under a larger LOCAL_CACHE_SIZE may hold more entries
+      // than the cap now allows: keep the most recently used.
+      if (this.cache.size > this.maxEntries) {
+        const oldestFirst = Array.from(this.cache.entries()).sort((a, b) => a[1].accessTime - b[1].accessTime);
+        for (const [key] of oldestFirst.slice(0, this.cache.size - this.maxEntries)) {
+          this.cache.delete(key);
+        }
+      }
+
       this.updateMemoryUsage();
     } catch (error) {
       // File might not exist on first run, which is fine
@@ -562,7 +579,7 @@ export class LocalCacheStore implements CacheManager {
     if (this.cleanupTimer) {
       clearInterval(this.cleanupTimer);
     }
-    
+
     await this.persistCache();
   }
 
@@ -572,14 +589,14 @@ export class LocalCacheStore implements CacheManager {
   private updateMetrics(startTime: number, isHit: boolean): void {
     const responseTime = Date.now() - startTime;
     this.responseTimes.push(responseTime);
-    
+
     // Keep only last 1000 response times for rolling average
     if (this.responseTimes.length > 1000) {
       this.responseTimes = this.responseTimes.slice(-1000);
     }
 
     this.metrics.totalOperations++;
-    
+
     if (isHit) {
       this.metrics.hits++;
     } else {
@@ -587,7 +604,8 @@ export class LocalCacheStore implements CacheManager {
     }
 
     this.metrics.hitRate = this.metrics.hits / this.metrics.totalOperations;
-    this.metrics.averageResponseTime = this.responseTimes.reduce((sum, time) => sum + time, 0) / this.responseTimes.length;
+    this.metrics.averageResponseTime =
+      this.responseTimes.reduce((sum, time) => sum + time, 0) / this.responseTimes.length;
   }
 }
 
@@ -602,7 +620,7 @@ export class MemoryCache implements CacheManager {
     misses: 0,
     hitRate: 0,
     averageResponseTime: 0,
-    totalOperations: 0
+    totalOperations: 0,
   };
   private responseTimes: number[] = [];
   /**
@@ -680,14 +698,14 @@ export class MemoryCache implements CacheManager {
     for (const pattern of patterns) {
       const regex = new RegExp(pattern.replace(/\*/g, '.*'));
       const keysToDelete: string[] = [];
-      
+
       for (const key of this.cache.keys()) {
         if (regex.test(key)) {
           keysToDelete.push(key);
         }
       }
-      
-      keysToDelete.forEach(key => this.cache.delete(key));
+
+      keysToDelete.forEach((key) => this.cache.delete(key));
     }
   }
 
@@ -700,9 +718,10 @@ export class MemoryCache implements CacheManager {
     // cached lookup.
     return {
       ...this.metrics,
-      averageResponseTime: this.responseTimes.length === 0
-        ? 0
-        : this.responseTimes.reduce((sum, time) => sum + time, 0) / this.responseTimes.length
+      averageResponseTime:
+        this.responseTimes.length === 0
+          ? 0
+          : this.responseTimes.reduce((sum, time) => sum + time, 0) / this.responseTimes.length,
     };
   }
 
@@ -715,7 +734,7 @@ export class MemoryCache implements CacheManager {
       misses: 0,
       hitRate: 0,
       averageResponseTime: 0,
-      totalOperations: 0
+      totalOperations: 0,
     };
     this.responseTimes = [];
     this.responseTimesIndex = 0;
@@ -745,7 +764,7 @@ export class MemoryCache implements CacheManager {
     this.responseTimesIndex = (this.responseTimesIndex + 1) % 1000;
 
     this.metrics.totalOperations++;
-    
+
     if (isHit) {
       this.metrics.hits++;
     } else {
@@ -763,7 +782,12 @@ export class CacheKeyGenerator {
   /**
    * Generate cache key for events in time range
    */
-  static eventsInRange(timeRange: { start: Date; end: Date }, limit?: number, offset?: number, graphId?: string): string {
+  static eventsInRange(
+    timeRange: { start: Date; end: Date },
+    limit?: number,
+    offset?: number,
+    graphId?: string
+  ): string {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
     return CacheKeyGenerator.inGraph(`events:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`, graphId);
@@ -772,7 +796,12 @@ export class CacheKeyGenerator {
   /**
    * Generate cache key for overlapping arcs
    */
-  static overlappingArcs(timeRange: { start: Date; end: Date }, limit?: number, offset?: number, graphId?: string): string {
+  static overlappingArcs(
+    timeRange: { start: Date; end: Date },
+    limit?: number,
+    offset?: number,
+    graphId?: string
+  ): string {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
     return CacheKeyGenerator.inGraph(`arcs:overlap:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`, graphId);
@@ -781,10 +810,19 @@ export class CacheKeyGenerator {
   /**
    * Generate cache key for events by actor and time range
    */
-  static eventsByActorAndRange(actor: string, timeRange: { start: Date; end: Date }, limit?: number, offset?: number, graphId?: string): string {
+  static eventsByActorAndRange(
+    actor: string,
+    timeRange: { start: Date; end: Date },
+    limit?: number,
+    offset?: number,
+    graphId?: string
+  ): string {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
-    return CacheKeyGenerator.inGraph(`events:actor:${actor}:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`, graphId);
+    return CacheKeyGenerator.inGraph(
+      `events:actor:${actor}:range:${startTime}:${endTime}:${limit || 'all'}:${offset || 0}`,
+      graphId
+    );
   }
 
   /**
@@ -852,12 +890,7 @@ export class CacheKeyGenerator {
    * Generate pattern for cache keys that should be invalidated when an event changes
    */
   static getEventInvalidationPatterns(eventId: string): string[] {
-    return [
-      `events:*`,
-      `causal:*`,
-      `inference:*`,
-      `event:id:${eventId}`
-    ];
+    return [`events:*`, `causal:*`, `inference:*`, `event:id:${eventId}`];
   }
 
   /**
@@ -868,7 +901,7 @@ export class CacheKeyGenerator {
       `arcs:*`,
       `events:*`, // Arc changes might affect event queries
       `inference:*`,
-      `arc:id:${arcId}`
+      `arc:id:${arcId}`,
     ];
   }
 
@@ -876,10 +909,7 @@ export class CacheKeyGenerator {
    * Generate pattern for cache keys that should be invalidated when causal relationships change
    */
   static getCausalInvalidationPatterns(): string[] {
-    return [
-      `causal:*`,
-      `inference:*`
-    ];
+    return [`causal:*`, `inference:*`];
   }
 }
 
@@ -892,7 +922,7 @@ let cacheManager: CacheManager | null = null;
 export function getCacheManager(): CacheManager {
   if (!cacheManager) {
     const config = loadConfig();
-    
+
     // Use LocalCacheStore for local execution, Redis in production, memory cache in development/testing
     if (config.localExecution.enabled) {
       cacheManager = new LocalCacheStore();
@@ -911,7 +941,7 @@ export function getCacheManager(): CacheManager {
  */
 export async function initializeCache(): Promise<void> {
   const cache = getCacheManager();
-  
+
   if (cache instanceof RedisCache) {
     await cache.connect();
   } else if (cache instanceof LocalCacheStore) {

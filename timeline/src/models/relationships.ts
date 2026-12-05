@@ -9,13 +9,13 @@ export type CausalRelationshipType = 'direct' | 'indirect' | 'contributory';
 export interface CausalRelationship {
   /** Weight of the causal relationship (0.0 to 1.0) */
   weight: number;
-  
+
   /** Evidence supporting this causal link */
   evidence: string;
-  
+
   /** Confidence in this relationship (0.0 to 1.0) */
   confidence: number;
-  
+
   /** Type of causal relationship */
   relationship_type: CausalRelationshipType;
 }
@@ -55,10 +55,10 @@ export interface DrivenByRelationship {
 export interface CausalPath {
   /** Events in the causal chain, in order */
   events: string[]; // Event IDs
-  
+
   /** Total strength of the causal path */
   total_strength: number;
-  
+
   /** Individual relationship weights in the path */
   relationship_weights: number[];
 
@@ -76,7 +76,7 @@ export interface CausalPath {
     confidence: number;
     relationship_type: string;
   }>;
-  
+
   /** Length of the causal chain */
   depth: number;
 }
@@ -87,10 +87,10 @@ export interface CausalPath {
 export interface CausalCycle {
   /** Events involved in the cycle */
   events: string[]; // Event IDs
-  
+
   /** Relationships forming the cycle */
   relationships: CausalRelationship[];
-  
+
   /** Severity of the temporal paradox */
   paradox_severity: number;
 }
@@ -101,13 +101,13 @@ export interface CausalCycle {
 export interface CausalSuggestion {
   /** Source event ID */
   cause_event_id: string;
-  
+
   /** Target event ID */
   effect_event_id: string;
-  
+
   /** Suggested relationship */
   suggested_relationship: CausalRelationship;
-  
+
   /** Reasoning for the suggestion */
   reasoning: string;
 }

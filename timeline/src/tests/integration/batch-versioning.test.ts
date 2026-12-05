@@ -45,7 +45,16 @@ describe('Batch writes are recorded as versions', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Batch writer',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+        ],
         rateLimit: { batchSizeLimit: 1000 },
       })
     ).key;
@@ -67,7 +76,11 @@ describe('Batch writes are recorded as versions', () => {
   }
 
   function batch(graphId: string, route: string, body: Record<string, unknown>): request.Test {
-    return request(app).post(`/api/batch/${route}`).set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, ...body });
+    return request(app)
+      .post(`/api/batch/${route}`)
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({ graphId, ...body });
   }
 
   async function addEvent(graphId: string, description: string, timestamp: string): Promise<string> {
@@ -141,7 +154,15 @@ describe('Batch writes are recorded as versions', () => {
     const effect = await addEvent(graphId, 'Effect', '1901-01-01T00:00:00.000Z');
 
     const dbg = await batch(graphId, 'arcs', {
-      arcs: [{ name: 'An age', description: 'Long', start_time: '1899-01-01T00:00:00.000Z', end_time: '1950-01-01T00:00:00.000Z', level: 0 }],
+      arcs: [
+        {
+          name: 'An age',
+          description: 'Long',
+          start_time: '1899-01-01T00:00:00.000Z',
+          end_time: '1950-01-01T00:00:00.000Z',
+          level: 0,
+        },
+      ],
     });
     expect(dbg.status).toBe(201);
     await batch(graphId, 'relationships', {
@@ -154,7 +175,11 @@ describe('Batch writes are recorded as versions', () => {
     expect(stores.head).toEqual(stores.live);
 
     const head = await container.graphRepository.checkout(graphId);
-    expect(Object.values(head.relationships)[0]).toMatchObject({ cause_event_id: cause, effect_event_id: effect, weight: 0.7 });
+    expect(Object.values(head.relationships)[0]).toMatchObject({
+      cause_event_id: cause,
+      effect_event_id: effect,
+      weight: 0.7,
+    });
 
     // A branch's live store is materialized from the source's head.
     const branch = await container.graphService.branchGraph(graphId, { name: 'Branch of the batch' });
@@ -171,14 +196,21 @@ describe('Batch writes are recorded as versions', () => {
       .post('/api/causal/link')
       .set('X-API-Key', key)
       .set('X-Graph-Id', graphId)
-      .send({ causeEventId: kept, effectEventId: doomed, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' } })
+      .send({
+        causeEventId: kept,
+        effectEventId: doomed,
+        relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' },
+      })
       .expect(201);
 
     const res = await batch(graphId, 'transaction', {
       operations: [
         { type: 'update_event', data: { id: kept, description: 'Kept, renamed' } },
         { type: 'delete_event', data: { id: doomed } },
-        { type: 'create_event', data: { description: 'New', actor: 'A', target: 'B', timestamp: '1702-01-01T00:00:00.000Z' } },
+        {
+          type: 'create_event',
+          data: { description: 'New', actor: 'A', target: 'B', timestamp: '1702-01-01T00:00:00.000Z' },
+        },
       ],
     }).expect(200);
     const createdId = res.body.results[2].id as string;
@@ -205,9 +237,18 @@ describe('Batch writes are recorded as versions', () => {
       atomic: true,
       operations: [
         { type: 'update_event', data: { id: existing, description: 'Changed, and not undone' } },
-        { type: 'create_event', data: { description: 'Undone', actor: 'A', target: 'B', timestamp: '1601-01-01T00:00:00.000Z' } },
-        { type: 'create_event', data: { description: 'Undone too', actor: 'A', target: 'B', timestamp: '1602-01-01T00:00:00.000Z' } },
-        { type: 'create_relationship', data: { cause_event_id: existing, effect_event_id: 'no-such-event', evidence: 'Seen' } },
+        {
+          type: 'create_event',
+          data: { description: 'Undone', actor: 'A', target: 'B', timestamp: '1601-01-01T00:00:00.000Z' },
+        },
+        {
+          type: 'create_event',
+          data: { description: 'Undone too', actor: 'A', target: 'B', timestamp: '1602-01-01T00:00:00.000Z' },
+        },
+        {
+          type: 'create_relationship',
+          data: { cause_event_id: existing, effect_event_id: 'no-such-event', evidence: 'Seen' },
+        },
       ],
     }).expect(400);
     expect(res.body.result.rollbackPerformed).toBe(true);
@@ -226,9 +267,24 @@ describe('Batch writes are recorded as versions', () => {
     const res = await batch(graphId, 'transaction', {
       atomic: false,
       operations: [
-        { type: 'create_event', data: { description: 'Lands', actor: 'A', target: 'B', timestamp: '1651-01-01T00:00:00.000Z' } },
-        { type: 'create_relationship', data: { cause_event_id: existing, effect_event_id: 'no-such-event', evidence: 'Seen' } },
-        { type: 'create_arc', data: { name: 'Lands too', description: 'An arc', start_time: '1650-01-01T00:00:00.000Z', end_time: '1660-01-01T00:00:00.000Z', level: 0 } },
+        {
+          type: 'create_event',
+          data: { description: 'Lands', actor: 'A', target: 'B', timestamp: '1651-01-01T00:00:00.000Z' },
+        },
+        {
+          type: 'create_relationship',
+          data: { cause_event_id: existing, effect_event_id: 'no-such-event', evidence: 'Seen' },
+        },
+        {
+          type: 'create_arc',
+          data: {
+            name: 'Lands too',
+            description: 'An arc',
+            start_time: '1650-01-01T00:00:00.000Z',
+            end_time: '1660-01-01T00:00:00.000Z',
+            level: 0,
+          },
+        },
       ],
     }).expect(207);
     expect(res.body.results.map((step: { success: boolean }) => step.success)).toEqual([true, false, true]);
@@ -300,7 +356,7 @@ describe('Batch writes are recorded as versions', () => {
     expect(heard[0]).toMatchObject({ kind: 'entities', operation: 'create', summary: 'Added 2 events in a batch' });
   });
 
-  it('compares an arc\'s ends exactly, past the range a double holds', async () => {
+  it("compares an arc's ends exactly, past the range a double holds", async () => {
     const graphId = await newGraph('Deep batch');
     // One millisecond apart, 300,000 years out: the same double.
     const start = '+300000-01-01T00:00:00.000Z';
@@ -329,7 +385,9 @@ describe('Batch writes are recorded as versions', () => {
       ],
     }).expect(200);
     expect(Object.keys((await container.graphRepository.checkout(graphId)).relationships)).toHaveLength(2);
-    await batch(graphId, 'transaction', { operations: [{ type: 'delete_relationship', data: { cause_event_id: cause, effect_event_id: effect } }] }).expect(200);
+    await batch(graphId, 'transaction', {
+      operations: [{ type: 'delete_relationship', data: { cause_event_id: cause, effect_event_id: effect } }],
+    }).expect(200);
     const { live, head } = await bothStores(graphId);
     expect(live.links).toHaveLength(1);
     expect(head.links).toEqual(live.links);

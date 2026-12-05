@@ -106,8 +106,7 @@ export interface SuggestionFeedbackRepositoryConfig {
   maxRecords?: number;
 }
 
-const pairKey = (causeEventId: string, effectEventId: string): string =>
-  `${causeEventId}\u0000${effectEventId}`;
+const pairKey = (causeEventId: string, effectEventId: string): string => `${causeEventId}\u0000${effectEventId}`;
 
 /**
  * The rule `assertSafeGraphId` (utils/GraphContextStore) applies to a graph id
@@ -284,7 +283,11 @@ export class SuggestionFeedbackRepository {
   }
 
   /** Keep what was said about a pair, over what was said about it before. */
-  async record(graphId: string, input: SuggestionFeedbackInput, now: Date = new Date()): Promise<SuggestionFeedbackRecord> {
+  async record(
+    graphId: string,
+    input: SuggestionFeedbackInput,
+    now: Date = new Date()
+  ): Promise<SuggestionFeedbackRecord> {
     const file = suggestionFeedbackFile(this.dataDir, graphId);
     for (const field of ['comment', 'improvementSuggestion'] as const) {
       const text = input[field];

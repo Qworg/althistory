@@ -2,33 +2,68 @@ import { Event, Arc } from '@/models';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
 import { ValidationIssueDto, ValidationReportDto } from '../types';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import { type WorldCalendarSet, compareInstants, dateCalendarOf, datePrecisionOf, formatDateEntry, formatHistoricalDateAt, formatInWorld, toAxisTime } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  compareInstants,
+  dateCalendarOf,
+  datePrecisionOf,
+  formatDateEntry,
+  formatHistoricalDateAt,
+  formatInWorld,
+  toAxisTime,
+} from '@althistory/calendar';
 import { formatTypedDate } from '@/utils/historicalDate';
 
 export interface ScopedGraphServices {
   eventRepository: {
     findAll: () => Promise<Event[]>;
     findById: (id: string) => Promise<Event | null>;
-    update: (id: string, updates: Partial<{ description: string; timestamp: Date; actor: string; target: string; metadata: Record<string, unknown> }>) => Promise<Event | null>;
+    update: (
+      id: string,
+      updates: Partial<{
+        description: string;
+        timestamp: Date;
+        actor: string;
+        target: string;
+        metadata: Record<string, unknown>;
+      }>
+    ) => Promise<Event | null>;
     delete: (id: string) => Promise<boolean>;
   };
   arcRepository: {
     findAll: () => Promise<Arc[]>;
     findById: (id: string) => Promise<Arc | null>;
-    update: (id: string, updates: Partial<{ name: string; description: string; start_time: Date; end_time: Date; level: number; metadata: Record<string, unknown> }>) => Promise<Arc | null>;
+    update: (
+      id: string,
+      updates: Partial<{
+        name: string;
+        description: string;
+        start_time: Date;
+        end_time: Date;
+        level: number;
+        metadata: Record<string, unknown>;
+      }>
+    ) => Promise<Arc | null>;
     delete: (id: string) => Promise<boolean>;
   };
   causalService: {
-    getAllRelationships: () => Promise<Array<{
-      id: string;
-      cause_event_id: string;
-      effect_event_id: string;
-      weight: number;
-      confidence: number;
-      evidence: string;
-      relationship_type: string;
-    }>>;
-    createCausalLink: (cause: Event, effect: Event, relationship: CausalRelationship, options?: { storedText?: boolean }) => Promise<unknown>;
+    getAllRelationships: () => Promise<
+      Array<{
+        id: string;
+        cause_event_id: string;
+        effect_event_id: string;
+        weight: number;
+        confidence: number;
+        evidence: string;
+        relationship_type: string;
+      }>
+    >;
+    createCausalLink: (
+      cause: Event,
+      effect: Event,
+      relationship: CausalRelationship,
+      options?: { storedText?: boolean }
+    ) => Promise<unknown>;
     deleteCausalLink: (causeId: string, effectId: string) => Promise<unknown>;
   };
 }
@@ -51,10 +86,7 @@ export type CrossGraphLookup = (entityId: string) => Promise<string | undefined>
  * failed: the reference could not be checked, and a reference that could not
  * be checked is never treated as a dangling one.
  */
-type Ownership =
-  | { kind: 'owned'; graphId: string }
-  | { kind: 'dangling' }
-  | { kind: 'unknown'; reason: string };
+type Ownership = { kind: 'owned'; graphId: string } | { kind: 'dangling' } | { kind: 'unknown'; reason: string };
 
 /**
  * What a delete of a causal link did.
@@ -239,7 +271,10 @@ export class GraphValidator {
             },
             crossGraphLookup
           );
-        } else if (compareInstants(arc.start_time, parent.start_time) < 0 || compareInstants(arc.end_time, parent.end_time) > 0) {
+        } else if (
+          compareInstants(arc.start_time, parent.start_time) < 0 ||
+          compareInstants(arc.end_time, parent.end_time) > 0
+        ) {
           issues.push({
             type: 'containment',
             severity: 'error',
@@ -274,7 +309,10 @@ export class GraphValidator {
             crossGraphLookup
           );
         } else {
-          if (compareInstants(event.timestamp, arc.start_time) < 0 || compareInstants(event.timestamp, arc.end_time) > 0) {
+          if (
+            compareInstants(event.timestamp, arc.start_time) < 0 ||
+            compareInstants(event.timestamp, arc.end_time) > 0
+          ) {
             issues.push({
               type: 'containment',
               severity: 'error',
@@ -417,7 +455,9 @@ export class GraphValidator {
   ): Promise<ValidationReportDto> {
     const repairsApplied: string[] = [];
     const repairFailures: string[] = [];
-    const write = writeArc ?? ((id: string, updates: { start_time?: Date; end_time?: Date }) => scoped.arcRepository.update(id, updates));
+    const write =
+      writeArc ??
+      ((id: string, updates: { start_time?: Date; end_time?: Date }) => scoped.arcRepository.update(id, updates));
 
     // Step 1: Repair arc temporal inversions (start > end)
     const initialArcs = await scoped.arcRepository.findAll();
@@ -429,7 +469,9 @@ export class GraphValidator {
           await write(arc.id, { start_time: swappedStart, end_time: swappedEnd });
           repairsApplied.push(`Swapped inverted start and end times for arc "${arc.name}" (${arc.id})`);
         } catch (error) {
-          repairFailures.push(`Did not swap the inverted start and end times of arc "${arc.name}" (${arc.id}): ${error instanceof Error ? error.message : String(error)}`);
+          repairFailures.push(
+            `Did not swap the inverted start and end times of arc "${arc.name}" (${arc.id}): ${error instanceof Error ? error.message : String(error)}`
+          );
         }
       }
     }
@@ -468,7 +510,9 @@ export class GraphValidator {
             delete updatedMeta.arcId;
             delete updatedMeta.arc_id;
             await scoped.eventRepository.update(event.id, { metadata: updatedMeta });
-            repairsApplied.push(`Removed orphan arc reference "${arcId}" from event "${event.description}" (${event.id})`);
+            repairsApplied.push(
+              `Removed orphan arc reference "${arcId}" from event "${event.description}" (${event.id})`
+            );
           }
         } else {
           // Containment: expand arc bounds if event falls outside
@@ -498,15 +542,18 @@ export class GraphValidator {
             }
           }
           if (expanded) {
-            arcMap.set(arc.id, new Arc({
-              id: arc.id,
-              name: arc.name,
-              description: arc.description,
-              start_time: newStart,
-              end_time: newEnd,
-              level: arc.level,
-              metadata: arc.metadata,
-            }));
+            arcMap.set(
+              arc.id,
+              new Arc({
+                id: arc.id,
+                name: arc.name,
+                description: arc.description,
+                start_time: newStart,
+                end_time: newEnd,
+                level: arc.level,
+                metadata: arc.metadata,
+              })
+            );
             repairsApplied.push(
               `Expanded arc "${arc.name}" (${arc.id}) boundaries to [${this.when(newStart)} - ${this.whenEnd(newEnd)}] to enclose event ${event.id}`
             );
@@ -535,8 +582,7 @@ export class GraphValidator {
           continue;
         }
         rels = rels.filter(
-          (entry) =>
-            !(entry.cause_event_id === rel.cause_event_id && entry.effect_event_id === rel.effect_event_id)
+          (entry) => !(entry.cause_event_id === rel.cause_event_id && entry.effect_event_id === rel.effect_event_id)
         );
         repairsApplied.push(`Deleted self-causation link on event ${rel.cause_event_id}`);
         continue;
@@ -580,13 +626,10 @@ export class GraphValidator {
           continue;
         }
         rels = rels.filter(
-          (entry) =>
-            !(entry.cause_event_id === rel.cause_event_id && entry.effect_event_id === rel.effect_event_id)
+          (entry) => !(entry.cause_event_id === rel.cause_event_id && entry.effect_event_id === rel.effect_event_id)
         );
         if (outcome === 'deleted') {
-          repairsApplied.push(
-            `Deleted orphaned causal relationship ${rel.id} (${label})`
-          );
+          repairsApplied.push(`Deleted orphaned causal relationship ${rel.id} (${label})`);
         } else {
           repairFailures.push(`Causal relationship ${rel.id} (${label}) was already gone`);
         }
@@ -616,8 +659,7 @@ export class GraphValidator {
         }
 
         rels = rels.filter(
-          (entry) =>
-            !(entry.cause_event_id === rel.cause_event_id && entry.effect_event_id === rel.effect_event_id)
+          (entry) => !(entry.cause_event_id === rel.cause_event_id && entry.effect_event_id === rel.effect_event_id)
         );
         const alreadyReversed = rels.some(
           (entry) => entry.cause_event_id === effect.id && entry.effect_event_id === cause.id
@@ -655,9 +697,7 @@ export class GraphValidator {
             evidence: rel.evidence || 'Auto-repaired causal direction',
             relationship_type: relType,
           });
-          repairsApplied.push(
-            `Reversed temporally inverted causal link ${rel.id} to (${effect.id} -> ${cause.id})`
-          );
+          repairsApplied.push(`Reversed temporally inverted causal link ${rel.id} to (${effect.id} -> ${cause.id})`);
         } catch (error) {
           // The inverted link is already gone, and it cannot be put back
           // through `createCausalLink` -- that is the call that refuses an
@@ -820,10 +860,7 @@ export class GraphValidator {
    * alone, because deleting it would throw away a reference that may well
    * point at an entity of a sibling graph.
    */
-  private async resolveOwnership(
-    entityId: string,
-    crossGraphLookup?: CrossGraphLookup
-  ): Promise<Ownership> {
+  private async resolveOwnership(entityId: string, crossGraphLookup?: CrossGraphLookup): Promise<Ownership> {
     if (!crossGraphLookup) return { kind: 'dangling' };
     try {
       const ownerGraphId = await crossGraphLookup(entityId);
@@ -850,11 +887,7 @@ export class GraphValidator {
    * told apart by looking at the links that are left: a link that is still
    * there was refused, not deleted.
    */
-  private async deleteLink(
-    scoped: ScopedGraphServices,
-    causeId: string,
-    effectId: string
-  ): Promise<DeleteLinkOutcome> {
+  private async deleteLink(scoped: ScopedGraphServices, causeId: string, effectId: string): Promise<DeleteLinkOutcome> {
     try {
       await scoped.causalService.deleteCausalLink(causeId, effectId);
       return 'deleted';
@@ -871,9 +904,7 @@ export class GraphValidator {
   /**
    * Detects all unique directed cycles in the causal graph.
    */
-  private detectCycles(
-    relationships: Array<{ cause_event_id: string; effect_event_id: string }>
-  ): string[][] {
+  private detectCycles(relationships: Array<{ cause_event_id: string; effect_event_id: string }>): string[][] {
     const adj = new Map<string, string[]>();
     for (const rel of relationships) {
       const list = adj.get(rel.cause_event_id) || [];

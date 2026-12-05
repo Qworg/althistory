@@ -51,14 +51,42 @@ describe('GraphService', () => {
 
   const createMockGraphData = (): ResolvedGraphData => ({
     events: {
-      event1: { id: 'event1', description: 'Event 1', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
-      event2: { id: 'event2', description: 'Event 2', actor: 'Actor 2', target: 'Target 2', timestamp: '2024-01-02T00:00:00Z' },
+      event1: {
+        id: 'event1',
+        description: 'Event 1',
+        actor: 'Actor 1',
+        target: 'Target 1',
+        timestamp: '2024-01-01T00:00:00Z',
+      },
+      event2: {
+        id: 'event2',
+        description: 'Event 2',
+        actor: 'Actor 2',
+        target: 'Target 2',
+        timestamp: '2024-01-02T00:00:00Z',
+      },
     },
     arcs: {
-      arc1: { id: 'arc1', name: 'Arc 1', description: 'Arc 1 description', start_time: '2024-01-01', end_time: '2024-12-31', level: 0, parent_arc_id: null },
+      arc1: {
+        id: 'arc1',
+        name: 'Arc 1',
+        description: 'Arc 1 description',
+        start_time: '2024-01-01',
+        end_time: '2024-12-31',
+        level: 0,
+        parent_arc_id: null,
+      },
     },
     relationships: {
-      rel1: { id: 'rel1', cause_event_id: 'event1', effect_event_id: 'event2', weight: 0.8, evidence: 'Evidence', confidence: 0.9, relationship_type: 'direct' },
+      rel1: {
+        id: 'rel1',
+        cause_event_id: 'event1',
+        effect_event_id: 'event2',
+        weight: 0.8,
+        evidence: 'Evidence',
+        confidence: 0.9,
+        relationship_type: 'direct',
+      },
     },
     pressures: {},
   });
@@ -131,13 +159,11 @@ describe('GraphService', () => {
     });
 
     it('should throw ValidationError when name is empty', async () => {
-      await expect(graphService.createGraph({ name: '' }))
-        .rejects.toThrow(ValidationError);
+      await expect(graphService.createGraph({ name: '' })).rejects.toThrow(ValidationError);
     });
 
     it('should throw ValidationError when name is only whitespace', async () => {
-      await expect(graphService.createGraph({ name: '   ' }))
-        .rejects.toThrow(ValidationError);
+      await expect(graphService.createGraph({ name: '   ' })).rejects.toThrow(ValidationError);
     });
 
     it('should allow creation without description', async () => {
@@ -164,8 +190,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.getGraph('nonexistent'))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.getGraph('nonexistent')).rejects.toThrow(NotFoundError);
     });
   });
 
@@ -173,7 +198,7 @@ describe('GraphService', () => {
     it('should return all graphs with default options', async () => {
       const mockGraphs = [createMockGraph(), createMockGraph({ id: 'graph_456', name: 'Another Graph' })];
       mockGraphRepository.findAll.mockResolvedValue({
-        graphs: mockGraphs.map(g => g.toJSON()),
+        graphs: mockGraphs.map((g) => g.toJSON()),
         total: 2,
       });
 
@@ -230,8 +255,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.update.mockResolvedValue(null);
 
-      await expect(graphService.updateGraph('nonexistent', { name: 'New Name' }))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.updateGraph('nonexistent', { name: 'New Name' })).rejects.toThrow(NotFoundError);
     });
 
     it('should allow updating status', async () => {
@@ -256,8 +280,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.delete.mockResolvedValue(false);
 
-      await expect(graphService.deleteGraph('nonexistent'))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.deleteGraph('nonexistent')).rejects.toThrow(NotFoundError);
     });
   });
 
@@ -291,8 +314,7 @@ describe('GraphService', () => {
     it('should throw ValidationError when graph cannot be activated', async () => {
       mockGraphRepository.setActiveGraph.mockResolvedValue(false);
 
-      await expect(graphService.setActiveGraph('invalid'))
-        .rejects.toThrow(ValidationError);
+      await expect(graphService.setActiveGraph('invalid')).rejects.toThrow(ValidationError);
     });
   });
 
@@ -302,8 +324,24 @@ describe('GraphService', () => {
       mockGraphRepository.findById.mockResolvedValue(mockGraph);
       mockGraphRepository.getVersionHistory.mockResolvedValue({
         versions: [
-          { graphId: 'graph_123', version: 2, timestamp: '2024-01-02T00:00:00Z', parentVersion: 1, operation: 'update', changes: { added: [], modified: [], deleted: [] }, treeHash: 'hash2' },
-          { graphId: 'graph_123', version: 1, timestamp: '2024-01-01T00:00:00Z', parentVersion: null, operation: 'create', changes: { added: [], modified: [], deleted: [] }, treeHash: 'hash1' },
+          {
+            graphId: 'graph_123',
+            version: 2,
+            timestamp: '2024-01-02T00:00:00Z',
+            parentVersion: 1,
+            operation: 'update',
+            changes: { added: [], modified: [], deleted: [] },
+            treeHash: 'hash2',
+          },
+          {
+            graphId: 'graph_123',
+            version: 1,
+            timestamp: '2024-01-01T00:00:00Z',
+            parentVersion: null,
+            operation: 'create',
+            changes: { added: [], modified: [], deleted: [] },
+            treeHash: 'hash1',
+          },
         ],
         total: 2,
       });
@@ -317,8 +355,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.getVersionHistory('nonexistent'))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.getVersionHistory('nonexistent')).rejects.toThrow(NotFoundError);
     });
 
     it('should pass limit and offset to repository', async () => {
@@ -356,8 +393,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.rollbackGraph('nonexistent', 1))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.rollbackGraph('nonexistent', 1)).rejects.toThrow(NotFoundError);
     });
 
     it('should throw NotFoundError when version does not exist', async () => {
@@ -365,8 +401,7 @@ describe('GraphService', () => {
       mockGraphRepository.findById.mockResolvedValue(mockGraph);
       mockGraphRepository.getVersion.mockResolvedValue(null);
 
-      await expect(graphService.rollbackGraph('graph_123', 999))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.rollbackGraph('graph_123', 999)).rejects.toThrow(NotFoundError);
     });
 
     it('should pass userId when provided', async () => {
@@ -413,20 +448,17 @@ describe('GraphService', () => {
     });
 
     it('should throw ValidationError when name is empty', async () => {
-      await expect(graphService.branchGraph('graph_123', { name: '' }))
-        .rejects.toThrow(ValidationError);
+      await expect(graphService.branchGraph('graph_123', { name: '' })).rejects.toThrow(ValidationError);
     });
 
     it('should throw ValidationError when name is only whitespace', async () => {
-      await expect(graphService.branchGraph('graph_123', { name: '   ' }))
-        .rejects.toThrow(ValidationError);
+      await expect(graphService.branchGraph('graph_123', { name: '   ' })).rejects.toThrow(ValidationError);
     });
 
     it('should throw NotFoundError when source graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.branchGraph('nonexistent', { name: 'Branch' }))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.branchGraph('nonexistent', { name: 'Branch' })).rejects.toThrow(NotFoundError);
     });
 
     it('should trim whitespace from branch name and description', async () => {
@@ -440,11 +472,7 @@ describe('GraphService', () => {
         description: '  A branch  ',
       });
 
-      expect(mockGraphRepository.branch).toHaveBeenCalledWith(
-        'graph_123',
-        'Branch Graph',
-        'A branch'
-      );
+      expect(mockGraphRepository.branch).toHaveBeenCalledWith('graph_123', 'Branch Graph', 'A branch');
     });
   });
 
@@ -455,7 +483,13 @@ describe('GraphService', () => {
       const targetData = createMockGraphData();
       const sourceData: ResolvedGraphData = {
         events: {
-          event3: { id: 'event3', description: 'Event 3', actor: 'Actor 3', target: 'Target 3', timestamp: '2024-01-03T00:00:00Z' },
+          event3: {
+            id: 'event3',
+            description: 'Event 3',
+            actor: 'Actor 3',
+            target: 'Target 3',
+            timestamp: '2024-01-03T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -466,9 +500,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.commitChanges.mockResolvedValue({
         graphId: 'target_graph',
         version: 2,
@@ -494,19 +526,21 @@ describe('GraphService', () => {
       const targetData = createMockGraphData();
       const sourceData: ResolvedGraphData = {
         events: {
-          event3: { id: 'event3', description: 'Event 3', actor: 'Actor 3', target: 'Target 3', timestamp: '2024-01-03T00:00:00Z' },
+          event3: {
+            id: 'event3',
+            description: 'Event 3',
+            actor: 'Actor 3',
+            target: 'Target 3',
+            timestamp: '2024-01-03T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const result = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -526,7 +560,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -534,19 +574,21 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const result = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -566,7 +608,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -574,7 +622,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -585,9 +639,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.getLatestVersion.mockResolvedValue({
         graphId: 'source_graph',
         version: 4,
@@ -629,22 +681,24 @@ describe('GraphService', () => {
     it('should throw NotFoundError when target graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.mergeGraph('nonexistent', {
-        sourceGraphId: 'source_graph',
-        conflictResolution: 'keep-target',
-      })).rejects.toThrow(NotFoundError);
+      await expect(
+        graphService.mergeGraph('nonexistent', {
+          sourceGraphId: 'source_graph',
+          conflictResolution: 'keep-target',
+        })
+      ).rejects.toThrow(NotFoundError);
     });
 
     it('should throw NotFoundError when source graph does not exist', async () => {
       const targetGraph = createMockGraph();
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(null);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(null);
 
-      await expect(graphService.mergeGraph('target_graph', {
-        sourceGraphId: 'nonexistent',
-        conflictResolution: 'keep-target',
-      })).rejects.toThrow(NotFoundError);
+      await expect(
+        graphService.mergeGraph('target_graph', {
+          sourceGraphId: 'nonexistent',
+          conflictResolution: 'keep-target',
+        })
+      ).rejects.toThrow(NotFoundError);
     });
 
     it('should resolve conflicts with keep-source strategy when manual resolutions provided', async () => {
@@ -652,7 +706,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -660,7 +720,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -671,9 +737,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.getLatestVersion.mockResolvedValue({
         graphId: 'source_graph',
         version: 4,
@@ -703,9 +767,7 @@ describe('GraphService', () => {
 
       expect(result.success).toBe(true);
       const committedChanges = mockGraphRepository.commitChanges.mock.calls[0][1] as EntityChanges;
-      expect(committedChanges.modified).toEqual([
-        { type: 'event', id: 'event1', data: sourceData.events.event1 },
-      ]);
+      expect(committedChanges.modified).toEqual([{ type: 'event', id: 'event1', data: sourceData.events.event1 }]);
     });
 
     it('should resolve conflicts with keep-source strategy without a manual map', async () => {
@@ -713,7 +775,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -721,7 +789,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -732,9 +806,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.getLatestVersion.mockResolvedValue({
         graphId: 'source_graph',
         version: 5,
@@ -762,9 +834,7 @@ describe('GraphService', () => {
 
       expect(result.success).toBe(true);
       const committedChanges = mockGraphRepository.commitChanges.mock.calls[0][1] as EntityChanges;
-      expect(committedChanges.modified).toEqual([
-        { type: 'event', id: 'event1', data: sourceData.events.event1 },
-      ]);
+      expect(committedChanges.modified).toEqual([{ type: 'event', id: 'event1', data: sourceData.events.event1 }]);
     });
 
     it('should resolve conflicts using a harmonized compromise merged payload', async () => {
@@ -772,7 +842,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -780,7 +856,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 2', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 2',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -791,9 +873,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.commitChanges.mockResolvedValue({
         graphId: 'target_graph',
         version: 2,
@@ -826,12 +906,18 @@ describe('GraphService', () => {
       ]);
     });
 
-    it('should refuse a merged payload that changes a field\'s type', async () => {
+    it("should refuse a merged payload that changes a field's type", async () => {
       const targetGraph = createMockGraph({ id: 'target_graph' });
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -839,7 +925,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 2', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 2',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -850,9 +942,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       await expect(
         graphService.mergeGraph('target_graph', {
@@ -874,7 +964,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -882,7 +978,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 2', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 2',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -893,9 +995,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       await expect(
         graphService.mergeGraph('target_graph', {
@@ -915,7 +1015,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -923,7 +1029,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 2', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 2',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -934,9 +1046,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       await expect(
         graphService.mergeGraph('target_graph', {
@@ -973,7 +1083,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'E1 changed', actor: 'A', target: 'B', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'E1 changed',
+            actor: 'A',
+            target: 'B',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -993,9 +1109,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const result = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1055,9 +1169,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const result = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1077,7 +1189,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -1085,7 +1203,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 2', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 2',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -1096,9 +1220,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.commitChanges.mockResolvedValue({
         graphId: 'target_graph',
         version: 2,
@@ -1158,9 +1280,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
       mockGraphRepository.commitChanges.mockResolvedValue({
         graphId: 'target_graph',
         version: 2,
@@ -1185,7 +1305,13 @@ describe('GraphService', () => {
       const sourceGraph = createMockGraph({ id: 'source_graph' });
       const targetData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Target version', actor: 'Actor 1', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Target version',
+            actor: 'Actor 1',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -1193,7 +1319,13 @@ describe('GraphService', () => {
       };
       const sourceData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Source version', actor: 'Actor 2', target: 'Target 1', timestamp: '2024-01-01T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Source version',
+            actor: 'Actor 2',
+            target: 'Target 1',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -1204,9 +1336,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       // An event with no instant would be committed by the merge and then
       // rejected by the importer.
@@ -1263,9 +1393,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const result = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1338,9 +1466,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       // arc1 -> arc2 -> arc1: a hierarchy the importer would refuse.
       const result = await graphService.mergeGraph('target_graph', {
@@ -1382,12 +1508,8 @@ describe('GraphService', () => {
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       // Dry run detection
       const dryResult = await graphService.mergeGraph('target_graph', {
@@ -1399,23 +1521,19 @@ describe('GraphService', () => {
       expect(dryResult.success).toBe(false);
       expect(dryResult.dryRun).toBe(true);
       expect(dryResult.anomalies).toBeDefined();
-      expect(dryResult.anomalies?.some(a => a.type === 'causal_cycle')).toBe(true);
+      expect(dryResult.anomalies?.some((a) => a.type === 'causal_cycle')).toBe(true);
       expect(mockGraphRepository.commitChanges).not.toHaveBeenCalled();
 
       // Real merge refusal
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const commitResult = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
         conflictResolution: 'keep-target',
       });
       expect(commitResult.success).toBe(false);
-      expect(commitResult.anomalies?.some(a => a.type === 'causal_cycle')).toBe(true);
+      expect(commitResult.anomalies?.some((a) => a.type === 'causal_cycle')).toBe(true);
       expect(mockGraphRepository.commitChanges).not.toHaveBeenCalled();
     });
 
@@ -1443,12 +1561,8 @@ describe('GraphService', () => {
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const dryResult = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1458,7 +1572,7 @@ describe('GraphService', () => {
 
       expect(dryResult.success).toBe(false);
       expect(dryResult.dryRun).toBe(true);
-      expect(dryResult.anomalies?.some(a => a.type === 'temporal_inversion')).toBe(true);
+      expect(dryResult.anomalies?.some((a) => a.type === 'temporal_inversion')).toBe(true);
     });
 
     it('should not report a temporal inversion for simultaneous events', async () => {
@@ -1487,12 +1601,8 @@ describe('GraphService', () => {
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const dryResult = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1530,12 +1640,8 @@ describe('GraphService', () => {
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const dryResult = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1568,12 +1674,8 @@ describe('GraphService', () => {
         pressures: {},
       };
 
-      mockGraphRepository.findById
-        .mockResolvedValueOnce(targetGraph)
-        .mockResolvedValueOnce(sourceGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.findById.mockResolvedValueOnce(targetGraph).mockResolvedValueOnce(sourceGraph);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const dryResult = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1616,9 +1718,7 @@ describe('GraphService', () => {
         .mockResolvedValueOnce(targetGraph)
         .mockResolvedValueOnce(sourceGraph)
         .mockResolvedValue(targetGraph);
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(targetData)
-        .mockResolvedValueOnce(sourceData);
+      mockGraphRepository.checkout.mockResolvedValueOnce(targetData).mockResolvedValueOnce(sourceData);
 
       const dryResult = await graphService.mergeGraph('target_graph', {
         sourceGraphId: 'source_graph',
@@ -1659,8 +1759,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.getGraphData('nonexistent'))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.getGraphData('nonexistent')).rejects.toThrow(NotFoundError);
     });
   });
 
@@ -1699,8 +1798,9 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.commitChanges('nonexistent', { added: [], modified: [], deleted: [] }, 'update'))
-        .rejects.toThrow(NotFoundError);
+      await expect(
+        graphService.commitChanges('nonexistent', { added: [], modified: [], deleted: [] }, 'update')
+      ).rejects.toThrow(NotFoundError);
     });
 
     it('should pass userId to repository', async () => {
@@ -1719,13 +1819,7 @@ describe('GraphService', () => {
 
       await graphService.commitChanges('graph_123', changes, 'update', 'desc', 'user123');
 
-      expect(mockGraphRepository.commitChanges).toHaveBeenCalledWith(
-        'graph_123',
-        changes,
-        'update',
-        'desc',
-        'user123'
-      );
+      expect(mockGraphRepository.commitChanges).toHaveBeenCalledWith('graph_123', changes, 'update', 'desc', 'user123');
     });
   });
 
@@ -1744,8 +1838,7 @@ describe('GraphService', () => {
     it('should throw NotFoundError when graph does not exist', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(graphService.gcGraph('nonexistent'))
-        .rejects.toThrow(NotFoundError);
+      await expect(graphService.gcGraph('nonexistent')).rejects.toThrow(NotFoundError);
     });
   });
 });

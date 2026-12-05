@@ -3,14 +3,7 @@
  */
 
 import { Router, Response, RequestHandler } from 'express';
-import {
-  AuthenticatedRequest,
-  authenticate,
-  requireAuth,
-  authorize,
-  rateLimit,
-  asyncHandler,
-} from '../middleware';
+import { AuthenticatedRequest, authenticate, requireAuth, authorize, rateLimit, asyncHandler } from '../middleware';
 import { CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError } from '@/models/ApiKey';
 import { createLogger } from '@/utils/logger';
 import { LastAdminKeyError } from '@/repositories/ApiKeyRepository';
@@ -44,16 +37,16 @@ keyRoutes.get(
     try {
       const authService = req.container.authService;
       const activeOnly = req.query.activeOnly === 'true';
-      
+
       // Parse pagination params
       const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
       const requestedPageSize = parseInt(req.query.pageSize as string, 10) || DEFAULT_PAGE_SIZE;
       const pageSize = Math.min(Math.max(1, requestedPageSize), MAX_PAGE_SIZE);
-      
+
       // Get all keys (filtered by activeOnly)
       const allKeys = await authService.listApiKeys({ activeOnly });
       const total = allKeys.length;
-      
+
       // Calculate pagination
       const totalPages = Math.ceil(total / pageSize);
       const startIndex = (page - 1) * pageSize;
@@ -132,11 +125,12 @@ keyRoutes.get(
       // A key that has never been used has no window at all, and a window
       // that has already reset is not running either: both read as a count of
       // zero with no reset time.
-      const window_ = (w: { count: number; resetAt: number | null } | undefined): {
+      const window_ = (
+        w: { count: number; resetAt: number | null } | undefined
+      ): {
         count: number;
         resetAt: number | null;
-      } =>
-        w ? currentUsageWindow(w, now) : { count: 0, resetAt: null };
+      } => (w ? currentUsageWindow(w, now) : { count: 0, resetAt: null });
 
       // The app's own key (the configured ADMIN_API_KEY) is not counted, so its
       // windows are always empty; say so rather than let a zero look like idleness.

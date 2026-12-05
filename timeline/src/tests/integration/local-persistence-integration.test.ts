@@ -14,9 +14,7 @@ import { LocalGraphStore } from '@/utils/LocalGraphStore';
  * initializeDatabaseManager returns a union and the result needs narrowing
  * rather than casting.
  */
-const asLocalCacheManager = (
-  dbManager: DatabaseManager | LocalDatabaseManager
-): CacheManager => {
+const asLocalCacheManager = (dbManager: DatabaseManager | LocalDatabaseManager): CacheManager => {
   if (!(dbManager instanceof LocalDatabaseManager)) {
     throw new Error('expected a LocalDatabaseManager in local execution mode');
   }
@@ -47,7 +45,7 @@ describe('Local Persistence Integration Tests', () => {
     'LOCAL_GRAPH_FILE',
     'LOCAL_PERSISTENCE_INTERVAL',
     'LOCAL_BACKUP_ENABLED',
-    'LOCAL_BACKUP_INTERVAL'
+    'LOCAL_BACKUP_INTERVAL',
   ] as const;
   const originalEnv = new Map<string, string | undefined>();
 
@@ -102,7 +100,7 @@ describe('Local Persistence Integration Tests', () => {
       let config = loadConfig();
       let dbManager = initializeDatabaseManager(config.database);
       let container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository1 = container.eventRepository;
@@ -114,7 +112,7 @@ describe('Local Persistence Integration Tests', () => {
         actor: 'Persistent Actor 1',
         target: 'Persistent Target 1',
         timestamp: new Date('2023-04-01T10:00:00Z'),
-        metadata: { persistenceTest: true, phase: 1 }
+        metadata: { persistenceTest: true, phase: 1 },
       });
 
       const event2 = await eventRepository1.create({
@@ -122,7 +120,7 @@ describe('Local Persistence Integration Tests', () => {
         actor: 'Persistent Actor 2',
         target: 'Persistent Target 2',
         timestamp: new Date('2023-04-01T11:00:00Z'),
-        metadata: { persistenceTest: true, phase: 1 }
+        metadata: { persistenceTest: true, phase: 1 },
       });
 
       const arc1 = await arcRepository1.create({
@@ -130,7 +128,7 @@ describe('Local Persistence Integration Tests', () => {
         start_time: event1.timestamp,
         end_time: event2.timestamp,
         level: 0,
-        metadata: { persistenceTest: true, phase: 1, weight: 0.85, confidence: 0.92 }
+        metadata: { persistenceTest: true, phase: 1, weight: 0.85, confidence: 0.92 },
       });
 
       // Verify data exists in first instance
@@ -147,7 +145,10 @@ describe('Local Persistence Integration Tests', () => {
 
       // Verify files were created
       const graphFilePath = path.join(testDataDir, graphFile);
-      const graphFileExists = await fs.access(graphFilePath).then(() => true).catch(() => false);
+      const graphFileExists = await fs
+        .access(graphFilePath)
+        .then(() => true)
+        .catch(() => false);
       expect(graphFileExists).toBe(true);
 
       // Verify file contains expected data
@@ -161,7 +162,7 @@ describe('Local Persistence Integration Tests', () => {
       config = loadConfig();
       dbManager = initializeDatabaseManager(config.database);
       container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository2 = container.eventRepository;
@@ -179,7 +180,7 @@ describe('Local Persistence Integration Tests', () => {
 
       expect(foundEvent2_2).not.toBeNull();
       expect(foundEvent2_2?.description).toBe('Persistent Event 2');
-      
+
       expect(foundArc1_2).not.toBeNull();
       expect(foundArc1_2?.name).toBe('Persistent Arc 1');
       expect(foundArc1_2?.start_time).toEqual(event1.timestamp);
@@ -192,7 +193,7 @@ describe('Local Persistence Integration Tests', () => {
         actor: 'Persistent Actor 3',
         target: 'Persistent Target 3',
         timestamp: new Date('2023-04-01T12:00:00Z'),
-        metadata: { persistenceTest: true, phase: 2 }
+        metadata: { persistenceTest: true, phase: 2 },
       });
 
       await arcRepository2.create({
@@ -200,7 +201,7 @@ describe('Local Persistence Integration Tests', () => {
         start_time: event2.timestamp,
         end_time: event3.timestamp,
         level: 0,
-        metadata: { persistenceTest: true, phase: 2, weight: 0.75 }
+        metadata: { persistenceTest: true, phase: 2, weight: 0.75 },
       });
 
       // Verify all data (original + new) exists
@@ -246,7 +247,7 @@ describe('Local Persistence Integration Tests', () => {
       let config = loadConfig();
       let dbManager = initializeDatabaseManager(config.database);
       let container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository1 = container.eventRepository;
@@ -257,28 +258,28 @@ describe('Local Persistence Integration Tests', () => {
         description: 'Event A',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp: new Date('2023-04-02T10:00:00Z')
+        timestamp: new Date('2023-04-02T10:00:00Z'),
       });
 
       const eventB = await eventRepository1.create({
         description: 'Event B',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp: new Date('2023-04-02T11:00:00Z')
+        timestamp: new Date('2023-04-02T11:00:00Z'),
       });
 
       const eventC = await eventRepository1.create({
         description: 'Event C',
         actor: 'Actor C',
         target: 'Target C',
-        timestamp: new Date('2023-04-02T12:00:00Z')
+        timestamp: new Date('2023-04-02T12:00:00Z'),
       });
 
       const eventD = await eventRepository1.create({
         description: 'Event D',
         actor: 'Actor D',
         target: 'Target D',
-        timestamp: new Date('2023-04-02T13:00:00Z')
+        timestamp: new Date('2023-04-02T13:00:00Z'),
       });
 
       // Create relationships
@@ -287,7 +288,7 @@ describe('Local Persistence Integration Tests', () => {
         start_time: eventA.timestamp,
         end_time: eventB.timestamp,
         level: 0,
-        metadata: { weight: 0.9 }
+        metadata: { weight: 0.9 },
       });
 
       await arcRepository1.create({
@@ -295,7 +296,7 @@ describe('Local Persistence Integration Tests', () => {
         start_time: eventB.timestamp,
         end_time: eventC.timestamp,
         level: 0,
-        metadata: { weight: 0.8 }
+        metadata: { weight: 0.8 },
       });
 
       await arcRepository1.create({
@@ -303,7 +304,7 @@ describe('Local Persistence Integration Tests', () => {
         start_time: eventC.timestamp,
         end_time: eventD.timestamp,
         level: 0,
-        metadata: { weight: 0.7 }
+        metadata: { weight: 0.7 },
       });
 
       // Also create a branch: A -> C (direct relationship)
@@ -312,22 +313,34 @@ describe('Local Persistence Integration Tests', () => {
         start_time: eventA.timestamp,
         end_time: eventC.timestamp,
         level: 0,
-        metadata: { weight: 0.6 }
+        metadata: { weight: 0.6 },
       });
 
       // Causal links are relationships between events; they must persist too.
       const causalService1 = container.causalService;
       await causalService1.createCausalLink(eventA, eventB, {
-        weight: 0.9, evidence: 'A causes B', confidence: 0.9, relationship_type: 'direct'
+        weight: 0.9,
+        evidence: 'A causes B',
+        confidence: 0.9,
+        relationship_type: 'direct',
       });
       await causalService1.createCausalLink(eventB, eventC, {
-        weight: 0.8, evidence: 'B causes C', confidence: 0.8, relationship_type: 'direct'
+        weight: 0.8,
+        evidence: 'B causes C',
+        confidence: 0.8,
+        relationship_type: 'direct',
       });
       await causalService1.createCausalLink(eventC, eventD, {
-        weight: 0.7, evidence: 'C causes D', confidence: 0.7, relationship_type: 'direct'
+        weight: 0.7,
+        evidence: 'C causes D',
+        confidence: 0.7,
+        relationship_type: 'direct',
       });
       await causalService1.createCausalLink(eventA, eventC, {
-        weight: 0.6, evidence: 'A influences C', confidence: 0.6, relationship_type: 'indirect'
+        weight: 0.6,
+        evidence: 'A influences C',
+        confidence: 0.6,
+        relationship_type: 'indirect',
       });
 
       await cleanupContainer();
@@ -336,7 +349,7 @@ describe('Local Persistence Integration Tests', () => {
       config = loadConfig();
       dbManager = initializeDatabaseManager(config.database);
       container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository2 = container.eventRepository;
@@ -351,7 +364,7 @@ describe('Local Persistence Integration Tests', () => {
       const instantOf = (timestamp: Date) => ({ start: timestamp, end: timestamp });
       const namesContaining = async (timestamp: Date): Promise<string[]> => {
         const arcs = await arcRepository2.findContainingArcs(instantOf(timestamp));
-        return arcs.map(arc => arc.name).sort();
+        return arcs.map((arc) => arc.name).sort();
       };
 
       // Containment is boundary inclusive on both ends (`start_time <= instant
@@ -359,12 +372,8 @@ describe('Local Persistence Integration Tests', () => {
       // starts there and by the arc that ends there, not just by the arcs that
       // strictly span it.
       expect(await namesContaining(eventA.timestamp)).toEqual(['A causes B', 'A influences C']);
-      expect(await namesContaining(eventB.timestamp)).toEqual(
-        ['A causes B', 'A influences C', 'B causes C']
-      );
-      expect(await namesContaining(eventC.timestamp)).toEqual(
-        ['A influences C', 'B causes C', 'C causes D']
-      );
+      expect(await namesContaining(eventB.timestamp)).toEqual(['A causes B', 'A influences C', 'B causes C']);
+      expect(await namesContaining(eventC.timestamp)).toEqual(['A influences C', 'B causes C', 'C causes D']);
       expect(await namesContaining(eventD.timestamp)).toEqual(['C causes D']);
 
       expect(await arcRepository2.count()).toBe(4);
@@ -374,7 +383,7 @@ describe('Local Persistence Integration Tests', () => {
       const relationships = await causalService.getAllRelationships();
 
       expect(relationships).toHaveLength(4);
-      const aToB = relationships.find(rel => rel.cause_event_id === eventA.id && rel.effect_event_id === eventB.id);
+      const aToB = relationships.find((rel) => rel.cause_event_id === eventA.id && rel.effect_event_id === eventB.id);
       expect(aToB?.weight).toBe(0.9);
       expect(aToB?.confidence).toBe(0.9);
 
@@ -394,11 +403,11 @@ describe('Local Persistence Integration Tests', () => {
       let config = loadConfig();
       let dbManager = initializeDatabaseManager(config.database);
       let container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const cacheManager1 = asLocalCacheManager(dbManager);
-      
+
       // Add test data to cache
       await cacheManager1.set('test:key1', { data: 'test value 1', timestamp: Date.now() });
       await cacheManager1.set('test:key2', { data: 'test value 2', timestamp: Date.now() });
@@ -418,14 +427,17 @@ describe('Local Persistence Integration Tests', () => {
 
       // Verify cache file was created
       const cacheFilePath = path.join(testDataDir, cacheFile);
-      const cacheFileExists = await fs.access(cacheFilePath).then(() => true).catch(() => false);
+      const cacheFileExists = await fs
+        .access(cacheFilePath)
+        .then(() => true)
+        .catch(() => false);
       expect(cacheFileExists).toBe(true);
 
       // Phase 2: Create new instance and verify cache is restored
       config = loadConfig();
       dbManager = initializeDatabaseManager(config.database);
       container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
       await initializeCache();
 
@@ -453,11 +465,11 @@ describe('Local Persistence Integration Tests', () => {
       let config = loadConfig();
       let dbManager = initializeDatabaseManager(config.database);
       let container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const cacheManager1 = asLocalCacheManager(dbManager);
-      
+
       // Add entries with different expiration times. `set` without an explicit
       // TTL falls back to CACHE_EXPIRATION_MS (5 minutes by default), which is
       // the longest-lived entry here.
@@ -469,13 +481,13 @@ describe('Local Persistence Integration Tests', () => {
       await cleanupContainer();
 
       // Wait for short expiration to pass
-      await new Promise(resolve => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 200));
 
       // Phase 2: Restore and verify expired entries are filtered
       config = loadConfig();
       dbManager = initializeDatabaseManager(config.database);
       container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
       await initializeCache();
 
@@ -509,7 +521,7 @@ describe('Local Persistence Integration Tests', () => {
       const config = loadConfig();
       const dbManager = initializeDatabaseManager(config.database);
       const container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository = container.eventRepository;
@@ -519,7 +531,7 @@ describe('Local Persistence Integration Tests', () => {
         description: 'Backup Test Event',
         actor: 'Backup Actor',
         target: 'Backup Target',
-        timestamp: new Date('2023-04-03T10:00:00Z')
+        timestamp: new Date('2023-04-03T10:00:00Z'),
       });
 
       // The data being backed up is live in the store
@@ -528,7 +540,9 @@ describe('Local Persistence Integration Tests', () => {
       // The store backs itself up from a fresh save, under its own file's name.
       const store = (dbManager as unknown as LocalDatabaseManager).getGraphStore();
       await store.createBackup();
-      const backupFiles = (await fs.readdir(backupDir)).filter((name) => name.startsWith('persistence-test-graph_backup_'));
+      const backupFiles = (await fs.readdir(backupDir)).filter((name) =>
+        name.startsWith('persistence-test-graph_backup_')
+      );
       expect(backupFiles).toHaveLength(1);
       const backedUp = JSON.parse(await fs.readFile(path.join(backupDir, backupFiles[0]), 'utf8'));
       expect(Object.keys(backedUp.nodes)).toContain(event.id);
@@ -554,7 +568,7 @@ describe('Local Persistence Integration Tests', () => {
       const config = loadConfig();
       const dbManager = initializeDatabaseManager(config.database);
       const container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository = container.eventRepository;
@@ -564,7 +578,7 @@ describe('Local Persistence Integration Tests', () => {
         description: 'Emergency Save Test',
         actor: 'Emergency Actor',
         target: 'Emergency Target',
-        timestamp: new Date('2023-04-04T10:00:00Z')
+        timestamp: new Date('2023-04-04T10:00:00Z'),
       });
 
       // Simulate graceful shutdown
@@ -572,7 +586,10 @@ describe('Local Persistence Integration Tests', () => {
 
       // Verify data was saved
       const graphFilePath = path.join(testDataDir, graphFile);
-      const graphFileExists = await fs.access(graphFilePath).then(() => true).catch(() => false);
+      const graphFileExists = await fs
+        .access(graphFilePath)
+        .then(() => true)
+        .catch(() => false);
       expect(graphFileExists).toBe(true);
 
       const graphData = JSON.parse(await fs.readFile(graphFilePath, 'utf8'));
@@ -594,7 +611,7 @@ describe('Local Persistence Integration Tests', () => {
         const config = loadConfig();
         const dbManager = initializeDatabaseManager(config.database);
         const container = initializeContainer(dbManager, config);
-        
+
         await container.initialize();
 
         const eventRepository = container.eventRepository;
@@ -616,7 +633,7 @@ describe('Local Persistence Integration Tests', () => {
           description: `Cycle ${cycle} Event`,
           actor: `Cycle ${cycle} Actor`,
           target: `Cycle ${cycle} Target`,
-          timestamp: new Date(`2023-04-05T${10 + cycle}:00:00Z`)
+          timestamp: new Date(`2023-04-05T${10 + cycle}:00:00Z`),
         });
         eventIds.push(newEvent.id);
 
@@ -630,7 +647,7 @@ describe('Local Persistence Integration Tests', () => {
             start_time: previousEvent.timestamp,
             end_time: newEvent.timestamp,
             level: 0,
-            metadata: { weight: 0.5 + (cycle * 0.1) }
+            metadata: { weight: 0.5 + cycle * 0.1 },
           });
           arcIds.push(newArc.id);
         }
@@ -650,7 +667,7 @@ describe('Local Persistence Integration Tests', () => {
       const config = loadConfig();
       const dbManager = initializeDatabaseManager(config.database);
       const container = initializeContainer(dbManager, config);
-      
+
       await container.initialize();
 
       const eventRepository = container.eventRepository;
@@ -660,22 +677,21 @@ describe('Local Persistence Integration Tests', () => {
         description: 'Concurrent Shutdown Test',
         actor: 'Concurrent Actor',
         target: 'Concurrent Target',
-        timestamp: new Date('2023-04-06T10:00:00Z')
+        timestamp: new Date('2023-04-06T10:00:00Z'),
       });
 
       // Multiple cleanup calls (simulating concurrent shutdown)
-      const cleanupPromises = [
-        cleanupContainer(),
-        cleanupContainer(),
-        cleanupContainer()
-      ];
+      const cleanupPromises = [cleanupContainer(), cleanupContainer(), cleanupContainer()];
 
       // Should not throw errors
       await expect(Promise.all(cleanupPromises)).resolves.not.toThrow();
 
       // Data should still be properly saved
       const graphFilePath = path.join(testDataDir, graphFile);
-      const graphFileExists = await fs.access(graphFilePath).then(() => true).catch(() => false);
+      const graphFileExists = await fs
+        .access(graphFilePath)
+        .then(() => true)
+        .catch(() => false);
       expect(graphFileExists).toBe(true);
 
       const graphData = JSON.parse(await fs.readFile(graphFilePath, 'utf8'));

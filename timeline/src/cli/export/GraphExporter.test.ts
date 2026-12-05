@@ -15,13 +15,7 @@ import { Arc } from '@/models/Arc';
 
 const exporter = new GraphExporter();
 
-function event(
-  id: string,
-  description: string,
-  actor = 'A',
-  target = 'B',
-  metadata?: Record<string, unknown>
-): Event {
+function event(id: string, description: string, actor = 'A', target = 'B', metadata?: Record<string, unknown>): Event {
   return new Event({
     id,
     description,
@@ -42,11 +36,7 @@ function arc(id: string, name: string): Arc {
   });
 }
 
-function relationship(
-  cause: string,
-  effect: string,
-  evidence = 'Because'
-): ExportRelationship {
+function relationship(cause: string, effect: string, evidence = 'Because'): ExportRelationship {
   return {
     id: `${cause}->${effect}`,
     cause_event_id: cause,
@@ -226,7 +216,11 @@ describe('generateMarkdown (#92)', () => {
       [relationship('e|1', 'e2', 'Evidence\nspanning lines')]
     );
     const lines = markdown.split('\n');
-    expect(lines.filter((line) => line.startsWith('## '))).toEqual(['## Narrative Arcs', '## Chronological Events', '## Causal Link Details']);
+    expect(lines.filter((line) => line.startsWith('## '))).toEqual([
+      '## Narrative Arcs',
+      '## Chronological Events',
+      '## Causal Link Details',
+    ]);
     expect(lines.filter((line) => line.startsWith('### '))).toEqual(['### Description']);
     expect(lines).toContain('> ## Not a heading');
 
@@ -246,7 +240,14 @@ describe('generateMarkdown (#92)', () => {
   });
 
   it("lists each event's effects in its row", () => {
-    const markdown = exporter.generateMarkdown('g1', 'G', undefined, [event('e1', 'One'), event('e2', 'Two'), event('e3', 'Three')], [], [relationship('e1', 'e2'), relationship('e1', 'e3')]);
+    const markdown = exporter.generateMarkdown(
+      'g1',
+      'G',
+      undefined,
+      [event('e1', 'One'), event('e2', 'Two'), event('e3', 'Three')],
+      [],
+      [relationship('e1', 'e2'), relationship('e1', 'e3')]
+    );
     const row = markdown.split('\n').find((line) => line.includes('| One |'))!;
     expect(row).toContain('`e2` (direct), `e3` (direct)');
   });

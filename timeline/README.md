@@ -98,27 +98,30 @@ npm run dev
 ```
 
 **Switch to Cloud Mode**
+
+The server reads the environment, then `timeline/.env.local`, then
+`timeline/.env` (strongest first); it reads no `.env.production`. So put the
+cloud settings in `.env.local` (replacing the local-mode line, which would
+otherwise win) or in the environment:
 ```bash
-# Update environment file with cloud credentials
-echo "LOCAL_EXECUTION_ENABLED=false" > .env.production
-echo "NEO4J_URI=bolt://your-neo4j-host:7687" >> .env.production
-echo "NEO4J_USERNAME=your-username" >> .env.production
-echo "NEO4J_PASSWORD=your-password" >> .env.production
-echo "REDIS_HOST=your-redis-host" >> .env.production
+cat > .env.local <<'EOF'
+LOCAL_EXECUTION_ENABLED=false
+NEO4J_URI=bolt://your-neo4j-host:7687
+NEO4J_USERNAME=your-username
+NEO4J_PASSWORD=your-password
+REDIS_HOST=your-redis-host
+CLOUD_SINGLE_REPLICA_STATE=true
+EOF
+chmod 600 .env.local
 
 # Build and start in production mode
 npm run build
 NODE_ENV=production npm start
 ```
 
-**Data Migration Between Modes**
-```bash
-# Export local data for cloud deployment
-npm run export:local-to-cloud
-
-# Import cloud data for local development
-npm run import:cloud-to-local
-```
+**Moving a graph between modes**: export it with the CLI in one mode and
+import it in the other (`althistory export` and `althistory import`; see
+[`src/cli/README.md`](src/cli/README.md)).
 
 ## 🏠 Local Execution Mode (Offline Development)
 
@@ -349,12 +352,16 @@ For production deployments that connect to Neo4j (the legacy global event/arc gr
 
 ### Configuration
 
-1. **Create production environment file**
+1. **Create the environment file** (the server reads `.env.local` and `.env`
+   in `timeline/`, and the environment beats both; there is no
+   `.env.production`)
    ```bash
-   cp .env.example .env.production
+   cp .env.example .env
    ```
+   A `.env.local` left from local mode beats `.env`: remove its
+   `LOCAL_EXECUTION_ENABLED=true`.
 
-2. **Configure cloud execution in `.env.production`**
+2. **Configure cloud execution in `.env`**
    ```env
    # Disable local execution (use cloud infrastructure)
    LOCAL_EXECUTION_ENABLED=false
@@ -370,12 +377,16 @@ For production deployments that connect to Neo4j (the legacy global event/arc gr
    REDIS_PORT=6379
    REDIS_PASSWORD=your-redis-password
    
+   # Required in cloud mode: one replica with a persistent LOCAL_DATA_DIR
+   # (docs/production-deployment.md section 4)
+   CLOUD_SINGLE_REPLICA_STATE=true
+   
    # Application Configuration
    PORT=3000
    NODE_ENV=production
    
-   # Performance Tuning
-   QUERY_TIMEOUT_MS=30000
+   # Performance Tuning (QUERY_TIMEOUT_MS is a request's budget; default 2000)
+   QUERY_TIMEOUT_MS=2000
    MAX_QUERY_RESULTS=10000
    CACHE_EXPIRATION_MS=300000
    
@@ -415,38 +426,9 @@ npm run format
 
 ### Environment Variables Reference
 
-#### Local Execution Settings
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOCAL_EXECUTION_ENABLED` | `false` | Enable local file-based execution |
-| `LOCAL_DATA_DIR` | `./data` | Directory for local data storage |
-| `LOCAL_GRAPH_FILE` | `graph.json` | Graph database filename |
-| `LOCAL_MAX_MEMORY_MB` | `512` | Maximum memory usage in MB |
-| `LOCAL_CACHE_SIZE` | `1000` | Maximum cache entries |
-| `LOCAL_BACKUP_ENABLED` | `true` | Enable automatic backups |
-| `LOCAL_BACKUP_INTERVAL` | `300000` | Backup interval in milliseconds |
-| `STORAGE_FSYNC` | `true` | `false` skips flushing each saved file to the disk (faster; a power cut may lose the last writes) |
-
-#### Cloud Infrastructure Settings
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `NEO4J_URI` | Yes | Neo4j connection URI |
-| `NEO4J_USERNAME` | Yes | Neo4j username |
-| `NEO4J_PASSWORD` | Yes | Neo4j password |
-| `NEO4J_DATABASE` | No | Neo4j database name |
-| `REDIS_HOST` | No | Redis host (default: localhost) |
-| `REDIS_PORT` | No | Redis port (default: 6379) |
-| `REDIS_PASSWORD` | No | Redis password |
-
-#### Application Settings
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `PORT` | `3000` | HTTP server port |
-| `NODE_ENV` | `development` | Environment mode |
-| `QUERY_TIMEOUT_MS` | `30000` | Database query timeout |
-| `MAX_QUERY_RESULTS` | `10000` | Maximum query result size |
-| `CACHE_EXPIRATION_MS` | `300000` | Cache expiration time |
-| `CORS_ORIGIN` | _(none)_ | Browser origins allowed to call the API cross-origin, comma-separated, or `*`. Unset: no CORS headers (in development, `http://localhost:5173` only) |
+Every variable the code reads, with its default, what reads it and what it
+does, is in one table: [`docs/configuration.md`](../docs/configuration.md).
+A test (`src/tests/configuration-doc.test.ts`) keeps it complete.
 
 ## 📚 API Documentation
 

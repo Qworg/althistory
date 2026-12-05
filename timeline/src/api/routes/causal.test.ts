@@ -138,21 +138,12 @@ describe('causal route graph scoping', () => {
     }
   });
 
-  async function seedEvent(
-    graphId: string,
-    description: string,
-    actor: string,
-    timestamp: Date
-  ): Promise<Event> {
+  async function seedEvent(graphId: string, description: string, actor: string, timestamp: Date): Promise<Event> {
     const { eventRepository } = await container.graphScopedRepositories(graphId);
     return eventRepository.create({ description, actor, target: 'target', timestamp });
   }
 
-  async function createLink(
-    graphId: string,
-    causeEventId: string,
-    effectEventId: string
-  ): Promise<void> {
+  async function createLink(graphId: string, causeEventId: string, effectEventId: string): Promise<void> {
     const response = await request(app)
       .post('/api/causal/link')
       .set('X-Graph-Id', graphId)
@@ -177,18 +168,12 @@ describe('causal route graph scoping', () => {
 
     await createLink(graphA.id, causeA.id, effectA.id);
 
-    const linksA = await request(app)
-      .get('/api/causal/relationships')
-      .set('X-Graph-Id', graphA.id)
-      .expect(200);
+    const linksA = await request(app).get('/api/causal/relationships').set('X-Graph-Id', graphA.id).expect(200);
     expect(linksA.body.data).toHaveLength(1);
     expect(linksA.body.data[0].cause_event_id).toBe(causeA.id);
 
     // The same request in graph B's context must not see graph A's link.
-    const linksB = await request(app)
-      .get('/api/causal/relationships')
-      .set('X-Graph-Id', graphB.id)
-      .expect(200);
+    const linksB = await request(app).get('/api/causal/relationships').set('X-Graph-Id', graphB.id).expect(200);
     expect(linksB.body.data).toHaveLength(0);
 
     // Graph B's event ids do not resolve while scoped to graph A, so a link
@@ -214,10 +199,7 @@ describe('causal route graph scoping', () => {
     expect(activeA.body.data).toHaveLength(1);
 
     // An explicit header wins over the active pointer.
-    const headerB = await request(app)
-      .get('/api/causal/relationships')
-      .set('X-Graph-Id', graphB.id)
-      .expect(200);
+    const headerB = await request(app).get('/api/causal/relationships').set('X-Graph-Id', graphB.id).expect(200);
     expect(headerB.body.data).toHaveLength(0);
   });
 
@@ -266,7 +248,11 @@ describe('causal route graph scoping', () => {
     const response = await request(app)
       .post('/api/causal/link')
       .set('X-Graph-Id', graph.id)
-      .send({ causeEventId: cause.id, effectEventId: effect.id, relationship: { weight: 0.4, confidence: 0.7, evidence: 'x' } })
+      .send({
+        causeEventId: cause.id,
+        effectEventId: effect.id,
+        relationship: { weight: 0.4, confidence: 0.7, evidence: 'x' },
+      })
       .expect(400);
     expect(response.body.error.message).toMatch(/type \(or relationship_type\)/);
   });
@@ -315,7 +301,11 @@ describe('causal route graph scoping', () => {
       await request(app)
         .post('/api/causal/link')
         .set('X-Graph-Id', graphId)
-        .send({ causeEventId: cause.id, effectEventId: effect.id, relationship: { ...RELATIONSHIP, evidence: 'A letter' } })
+        .send({
+          causeEventId: cause.id,
+          effectEventId: effect.id,
+          relationship: { ...RELATIONSHIP, evidence: 'A letter' },
+        })
         .expect(201);
 
       for (const evidence of ['', '  ', null]) {
@@ -348,8 +338,16 @@ describe('causal route graph scoping', () => {
           .expect(201);
       }
       const listed = await request(app).get('/api/causal/relationships').set('X-Graph-Id', graph.id).expect(200);
-      const byEvidence = Object.fromEntries(listed.body.data.map((l: { id: string; evidence: string }) => [l.evidence, l.id]));
-      return { graphId: graph.id, cause, effect, first: byEvidence.first as string, second: byEvidence.second as string };
+      const byEvidence = Object.fromEntries(
+        listed.body.data.map((l: { id: string; evidence: string }) => [l.evidence, l.id])
+      );
+      return {
+        graphId: graph.id,
+        cause,
+        effect,
+        first: byEvidence.first as string,
+        second: byEvidence.second as string,
+      };
     }
     const evidences = async (graphId: string): Promise<string[]> =>
       (await request(app).get('/api/causal/relationships').set('X-Graph-Id', graphId).expect(200)).body.data
@@ -362,7 +360,12 @@ describe('causal route graph scoping', () => {
       const res = await request(app)
         .put('/api/causal/link')
         .set('X-Graph-Id', graphId)
-        .send({ causeEventId: cause.id, effectEventId: effect.id, id: second, relationship: { evidence: 'second, revised' } })
+        .send({
+          causeEventId: cause.id,
+          effectEventId: effect.id,
+          id: second,
+          relationship: { evidence: 'second, revised' },
+        })
         .expect(200);
       expect(res.body.data.relationship.id).toBe(second);
       expect(await evidences(graphId)).toEqual(['first', 'second, revised']);
@@ -385,7 +388,8 @@ describe('causal route graph scoping', () => {
     it('is a 404 for an id that is not a link between those events in this graph', async () => {
       const { graphId, cause, effect } = await twoLinks();
       for (const method of ['put', 'delete'] as const) {
-        await request(app)[method]('/api/causal/link')
+        const agent = request(app);
+        await agent[method]('/api/causal/link')
           .set('X-Graph-Id', graphId)
           .send({ causeEventId: cause.id, effectEventId: effect.id, id: 'no-such-link', relationship: { weight: 0.1 } })
           .expect(404);
@@ -409,13 +413,18 @@ describe('causal route graph scoping', () => {
       const graph = await container.graphRepository.create({ name: 'Suggestions' });
       const events: Event[] = [];
       for (let i = 0; i < count; i++) {
-        events.push(await seedEvent(graph.id, `Reform ${i} of the council`, 'council', new Date(Date.UTC(2020, 0, 1 + i))));
+        events.push(
+          await seedEvent(graph.id, `Reform ${i} of the council`, 'council', new Date(Date.UTC(2020, 0, 1 + i)))
+        );
       }
       return { graphId: graph.id, events };
     }
 
     const suggestionsOf = (graphId: string, query: Record<string, string | number>) =>
-      request(app).get('/api/causal/suggestions').set('X-Graph-Id', graphId).query({ minConfidence: 0, limit: 100, ...query });
+      request(app)
+        .get('/api/causal/suggestions')
+        .set('X-Graph-Id', graphId)
+        .query({ minConfidence: 0, limit: 100, ...query });
 
     const pairs = (data: Array<{ cause_event_id: string; effect_event_id: string }>) =>
       data.map((s) => `${s.cause_event_id}>${s.effect_event_id}`);
@@ -457,10 +466,9 @@ describe('causal route graph scoping', () => {
       const { graphId, events } = await graphOf(3);
       await createLink(graphId, events[0]!.id, events[1]!.id);
       const res = await suggestionsOf(graphId, {}).expect(200);
-      expect(pairs(res.body.data).sort()).toEqual([
-        `${events[0]!.id}>${events[2]!.id}`,
-        `${events[1]!.id}>${events[2]!.id}`,
-      ].sort());
+      expect(pairs(res.body.data).sort()).toEqual(
+        [`${events[0]!.id}>${events[2]!.id}`, `${events[1]!.id}>${events[2]!.id}`].sort()
+      );
     });
 
     it('leaves out a pair once it is rejected, and keeps a rating without doing so', async () => {
@@ -479,7 +487,12 @@ describe('causal route graph scoping', () => {
         .set('X-Graph-Id', graphId)
         .send({ causeEventId: a.id, effectEventId: b.id, rejected: true, comment: 'Unrelated' })
         .expect(201);
-      expect(rejected.body.data).toMatchObject({ causeEventId: a.id, effectEventId: b.id, rejected: true, comment: 'Unrelated' });
+      expect(rejected.body.data).toMatchObject({
+        causeEventId: a.id,
+        effectEventId: b.id,
+        rejected: true,
+        comment: 'Unrelated',
+      });
 
       const res = await suggestionsOf(graphId, {}).expect(200);
       expect(pairs(res.body.data).sort()).toEqual([`${a.id}>${c.id}`, `${b.id}>${c.id}`].sort());
@@ -537,8 +550,13 @@ describe('causal route graph scoping', () => {
 
       const listed = await feedback.list().expect(200);
       expect(listed.body.pagination).toMatchObject({ total: 2, hasMore: false });
-      expect(listed.body.data.map((r: { effectEventId: string }) => r.effectEventId).sort()).toEqual([b.id, c.id].sort());
-      expect((await feedback.list({ limit: 1 }).expect(200)).body.pagination).toMatchObject({ total: 2, hasMore: true });
+      expect(listed.body.data.map((r: { effectEventId: string }) => r.effectEventId).sort()).toEqual(
+        [b.id, c.id].sort()
+      );
+      expect((await feedback.list({ limit: 1 }).expect(200)).body.pagination).toMatchObject({
+        total: 2,
+        hasMore: true,
+      });
       await feedback.list({ limit: 0 }).expect(400);
 
       // Either way round, like the rejection itself.
@@ -554,8 +572,12 @@ describe('causal route graph scoping', () => {
     it('is a 409 when the graph keeps as much feedback as it can', async () => {
       const { graphId, events } = await graphOf(2);
       const [a, b] = events as [Event, Event];
-      vi.spyOn(container.suggestionFeedbackRepository, 'record').mockRejectedValueOnce(new SuggestionFeedbackFullError());
-      const res = await feedbackOf(graphId).post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(409);
+      vi.spyOn(container.suggestionFeedbackRepository, 'record').mockRejectedValueOnce(
+        new SuggestionFeedbackFullError()
+      );
+      const res = await feedbackOf(graphId)
+        .post({ causeEventId: a.id, effectEventId: b.id, rejected: true })
+        .expect(409);
       expect(res.body.error.message).toMatch(/the most it keeps/);
     });
 
@@ -633,7 +655,9 @@ describe('causal route graph scoping', () => {
       const { graphId, events } = await graphOf(2);
       const [a, b] = events as [Event, Event];
       const feedback = feedbackOf(graphId);
-      await feedback.post({ causeEventId: a.id, effectEventId: b.id, rating: 'needs_improvement', comment: 'Close' }).expect(201);
+      await feedback
+        .post({ causeEventId: a.id, effectEventId: b.id, rating: 'needs_improvement', comment: 'Close' })
+        .expect(201);
       await feedback.post({ causeEventId: a.id, effectEventId: b.id, rejected: true }).expect(201);
       expect((await suggestionsOf(graphId, {}).expect(200)).body.data).toEqual([]);
 

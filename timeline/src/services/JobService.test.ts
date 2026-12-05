@@ -147,24 +147,24 @@ describe('JobService', () => {
   describe('start/stop', () => {
     it('should start the job processing loop', async () => {
       await jobService.initialize();
-      
+
       jobService.start();
       // Give it a moment to process
-      await new Promise(resolve => setTimeout(resolve, 10));
-      
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
       jobService.stop();
-      
+
       expect(mockJobRepository.stop).toHaveBeenCalled();
     });
 
     it('should not start twice', async () => {
       await jobService.initialize();
       mockJobRepository.getNextPending.mockResolvedValue(null);
-      
+
       jobService.start();
       jobService.start();
-      
-      await new Promise(resolve => setTimeout(resolve, 10));
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
       jobService.stop();
     });
   });
@@ -189,15 +189,13 @@ describe('JobService', () => {
         // sweep narrows its filter: the interrupted-export recovery asks for
         // `{type:'export', status:'processing'}` and the sweep for a status
         // array. A `processing` import must be returned by the sweep.
-        mockJobRepository.findAll.mockImplementation(
-          async (filter?: { type?: string; status?: unknown }) => {
-            if (filter?.type === 'export') return [];
-            if (Array.isArray(filter?.status)) {
-              return (filter.status as string[]).includes(status) ? [orphan] : [];
-            }
-            return [];
+        mockJobRepository.findAll.mockImplementation(async (filter?: { type?: string; status?: unknown }) => {
+          if (filter?.type === 'export') return [];
+          if (Array.isArray(filter?.status)) {
+            return (filter.status as string[]).includes(status) ? [orphan] : [];
           }
-        );
+          return [];
+        });
 
         await jobService.initialize();
 
@@ -272,10 +270,12 @@ describe('JobService', () => {
     it('should throw error when graph not found', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(jobService.createExportJob({
-        graphId: 'nonexistent',
-        scope: 'full',
-      })).rejects.toThrow('Graph not found: nonexistent');
+      await expect(
+        jobService.createExportJob({
+          graphId: 'nonexistent',
+          scope: 'full',
+        })
+      ).rejects.toThrow('Graph not found: nonexistent');
     });
 
     it('should pass filters to job parameters', async () => {
@@ -334,7 +334,7 @@ describe('JobService', () => {
       mockJobRepository.create.mockResolvedValue(mockJob);
       mockExportService.estimateExportSize.mockResolvedValue(10000);
 
-      const eventPromise = new Promise<{ jobId: string; type: string }>(resolve => {
+      const eventPromise = new Promise<{ jobId: string; type: string }>((resolve) => {
         jobService.once('jobCreated', resolve);
       });
 
@@ -526,7 +526,7 @@ describe('JobService', () => {
       mockJobRepository.findById.mockResolvedValue(mockJob);
       mockJobRepository.update.mockResolvedValue(mockJob);
 
-      const eventPromise = new Promise<{ jobId: string }>(resolve => {
+      const eventPromise = new Promise<{ jobId: string }>((resolve) => {
         jobService.once('jobCancelled', resolve);
       });
 
@@ -581,16 +581,14 @@ describe('JobService', () => {
       const mockJob = createMockJob({ status: 'pending' });
       mockJobRepository.findById.mockResolvedValue(mockJob);
 
-      await expect(jobService.deleteJob('job_123'))
-        .rejects.toThrow('Cannot delete a pending or processing job');
+      await expect(jobService.deleteJob('job_123')).rejects.toThrow('Cannot delete a pending or processing job');
     });
 
     it('should throw error when trying to delete processing job', async () => {
       const mockJob = createMockJob({ status: 'processing' });
       mockJobRepository.findById.mockResolvedValue(mockJob);
 
-      await expect(jobService.deleteJob('job_123'))
-        .rejects.toThrow('Cannot delete a pending or processing job');
+      await expect(jobService.deleteJob('job_123')).rejects.toThrow('Cannot delete a pending or processing job');
     });
   });
 
@@ -649,9 +647,7 @@ describe('JobService', () => {
   describe('processNextJobs', () => {
     it('should process pending jobs when started', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -659,7 +655,7 @@ describe('JobService', () => {
       jobService.start();
 
       // Wait for processing
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
 
       jobService.stop();
 
@@ -668,13 +664,11 @@ describe('JobService', () => {
 
     it('should emit jobStarted event when job starts', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
-      const eventPromise = new Promise<{ jobId: string }>(resolve => {
+      const eventPromise = new Promise<{ jobId: string }>((resolve) => {
         jobService.once('jobStarted', resolve);
       });
 
@@ -689,13 +683,11 @@ describe('JobService', () => {
 
     it('should emit jobCompleted event on success', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
-      const eventPromise = new Promise<{ jobId: string; result: unknown }>(resolve => {
+      const eventPromise = new Promise<{ jobId: string; result: unknown }>((resolve) => {
         jobService.once('jobCompleted', resolve);
       });
 
@@ -711,13 +703,11 @@ describe('JobService', () => {
 
     it('should emit jobFailed event on error', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockRejectedValue(new Error('Export failed'));
 
-      const eventPromise = new Promise<{ jobId: string; error: string }>(resolve => {
+      const eventPromise = new Promise<{ jobId: string; error: string }>((resolve) => {
         jobService.once('jobFailed', resolve);
       });
 
@@ -733,9 +723,7 @@ describe('JobService', () => {
 
     it('should emit jobProgress events during processing', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -748,21 +736,21 @@ describe('JobService', () => {
       jobService.start();
 
       // Wait for processing
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService.stop();
 
       expect(progressEvents.length).toBeGreaterThan(0);
-      expect(progressEvents.some(p => p.progress === 10)).toBe(true);
-      expect(progressEvents.some(p => p.progress === 50)).toBe(true);
-      expect(progressEvents.some(p => p.progress === 100)).toBe(true);
+      expect(progressEvents.some((p) => p.progress === 10)).toBe(true);
+      expect(progressEvents.some((p) => p.progress === 50)).toBe(true);
+      expect(progressEvents.some((p) => p.progress === 100)).toBe(true);
     });
 
     it('should respect maxConcurrentJobs limit', async () => {
       const jobService2 = new JobService({ dataDir: './test-data', maxConcurrentJobs: 1 });
-      
+
       const mockJob1 = createMockJob({ id: 'job_1', status: 'pending' });
       const mockJob2 = createMockJob({ id: 'job_2', status: 'pending' });
-      
+
       let callCount = 0;
       mockJobRepository.getNextPending.mockImplementation(async () => {
         callCount++;
@@ -771,17 +759,17 @@ describe('JobService', () => {
         return null;
       });
       mockJobRepository.update.mockResolvedValue(mockJob1);
-      
+
       // Make export slow
       mockExportService.exportToFile.mockImplementation(async () => {
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await new Promise((resolve) => setTimeout(resolve, 50));
         return '/path/to/export.json';
       });
 
       await jobService2.initialize();
       jobService2.start();
 
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService2.stop();
     });
 
@@ -792,7 +780,7 @@ describe('JobService', () => {
       jobService.start();
 
       // Give the immediate first poll a tick to run.
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 20));
       jobService.stop();
 
       // ImportService writes `type: 'import'` jobs into the same store and
@@ -803,8 +791,23 @@ describe('JobService', () => {
     });
 
     it.each([
-      ['import', { type: 'import', graphId: 'graph_123', mode: 'merge', conflictResolution: 'skip', dataChecksum: 'abc123' }],
-      ['ingest', { type: 'ingest', source: { sourceType: 'wikipedia', url: 'https://example.com', followLinks: false, linkDepth: 0, maxPages: 1 } }],
+      [
+        'import',
+        { type: 'import', graphId: 'graph_123', mode: 'merge', conflictResolution: 'skip', dataChecksum: 'abc123' },
+      ],
+      [
+        'ingest',
+        {
+          type: 'ingest',
+          source: {
+            sourceType: 'wikipedia',
+            url: 'https://example.com',
+            followLinks: false,
+            linkDepth: 0,
+            maxPages: 1,
+          },
+        },
+      ],
     ] as const)(
       'fails a %s job the repository should not have handed over, naming its owner',
       async (jobType, parameters) => {
@@ -815,12 +818,10 @@ describe('JobService', () => {
         });
         // A correct repository filters by type; this asserts the defensive
         // branch for one that does not.
-        mockJobRepository.getNextPending
-          .mockResolvedValueOnce(mockJob)
-          .mockResolvedValue(null);
+        mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
         mockJobRepository.update.mockResolvedValue(mockJob);
 
-        const eventPromise = new Promise<{ error: string }>(resolve => {
+        const eventPromise = new Promise<{ error: string }>((resolve) => {
           jobService.once('jobFailed', resolve);
         });
 
@@ -836,7 +837,7 @@ describe('JobService', () => {
   });
 
   describe('pinned export jobs', () => {
-    it('passes the job\'s version to the exporter when it runs', async () => {
+    it("passes the job's version to the exporter when it runs", async () => {
       const mockJob = createMockJob({
         status: 'pending',
         parameters: {
@@ -847,13 +848,11 @@ describe('JobService', () => {
           version: 0,
         },
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
-      const completed = new Promise(resolve => jobService.once('jobCompleted', resolve));
+      const completed = new Promise((resolve) => jobService.once('jobCompleted', resolve));
 
       await jobService.initialize();
       jobService.start();
@@ -927,9 +926,7 @@ describe('JobService', () => {
           requestedBy: 'key_123',
         },
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -938,8 +935,7 @@ describe('JobService', () => {
       const resolveApiKey = vi.fn().mockResolvedValue({
         isValid: () => true,
         hasPermission: () => true,
-        canAccessGraph: (graphId: string) =>
-          graphId === 'graph_123' || graphId === 'graph_allowed',
+        canAccessGraph: (graphId: string) => graphId === 'graph_123' || graphId === 'graph_allowed',
       });
 
       const service = new JobService({ dataDir: './test-data', resolveApiKey });
@@ -980,9 +976,7 @@ describe('JobService', () => {
           requestedBy: 'key_revoked',
         },
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1013,9 +1007,7 @@ describe('JobService', () => {
           requestedBy: 'key_lost_access',
         },
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1047,9 +1039,7 @@ describe('JobService', () => {
           requestedBy: 'key_revoked',
         },
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1077,9 +1067,7 @@ describe('JobService', () => {
           embedReferences: true,
         },
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1099,9 +1087,7 @@ describe('JobService', () => {
   describe('streaming export progress', () => {
     it('persists the progress the stream reports', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       const persistedProgress: number[] = [];
       mockJobRepository.update.mockImplementation(async (job: AsyncJob) => {
         persistedProgress.push(job.progress);
@@ -1125,7 +1111,7 @@ describe('JobService', () => {
         }
       );
 
-      const completed = new Promise(resolve => jobService.once('jobCompleted', resolve));
+      const completed = new Promise((resolve) => jobService.once('jobCompleted', resolve));
       await jobService.initialize();
       jobService.start();
       await completed;
@@ -1144,9 +1130,7 @@ describe('JobService', () => {
   describe('cancelling an export mid-stream', () => {
     it('does not reject the progress writes when the job is cancelled', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       // `cancelJob` looks the job up again; the repository hands back the same
       // in-memory instance the worker is streaming for.
@@ -1157,11 +1141,7 @@ describe('JobService', () => {
       // is `cancelled`; an unhandled rejection there would terminate the
       // process on current Node.
       mockExportService.exportToFile.mockImplementation(
-        async (
-          _options: unknown,
-          _path: string | undefined,
-          hooks?: { onProgress?: (fraction: number) => void }
-        ) => {
+        async (_options: unknown, _path: string | undefined, hooks?: { onProgress?: (fraction: number) => void }) => {
           await jobService.cancelJob(mockJob.id);
           hooks?.onProgress?.(0.5);
           hooks?.onProgress?.(0.9);
@@ -1196,9 +1176,7 @@ describe('JobService', () => {
   describe('progress reporting', () => {
     it('persists progress instead of only emitting it', async () => {
       const mockJob = createMockJob({ status: 'pending' });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       // The job object is mutated as it advances, so record the progress value
       // at call time rather than inspecting the (later) mutated reference.
       const persistedProgress: number[] = [];
@@ -1207,7 +1185,7 @@ describe('JobService', () => {
       });
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
-      const completed = new Promise(resolve => jobService.once('jobCompleted', resolve));
+      const completed = new Promise((resolve) => jobService.once('jobCompleted', resolve));
 
       await jobService.initialize();
       jobService.start();
@@ -1231,16 +1209,14 @@ describe('JobService', () => {
         status: 'pending',
         webhookUrl: 'http://127.0.0.1:9000/hook',
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
       const mockFetch = vi.fn().mockResolvedValue({ ok: true });
       global.fetch = mockFetch;
 
-      const failed = new Promise<{ error: string }>(resolve => {
+      const failed = new Promise<{ error: string }>((resolve) => {
         jobService.once('webhookDeliveryFailed', resolve);
       });
 
@@ -1258,16 +1234,14 @@ describe('JobService', () => {
         status: 'pending',
         webhookUrl: 'https://example.com/webhook',
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
       const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 302 });
       global.fetch = mockFetch;
 
-      const failed = new Promise<{ error: string }>(resolve => {
+      const failed = new Promise<{ error: string }>((resolve) => {
         jobService.once('webhookDeliveryFailed', resolve);
       });
 
@@ -1277,21 +1251,16 @@ describe('JobService', () => {
       jobService.stop();
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(mockFetch.mock.calls[0][1]).toEqual(
-        expect.objectContaining({ redirect: 'manual' })
-      );
+      expect(mockFetch.mock.calls[0][1]).toEqual(expect.objectContaining({ redirect: 'manual' }));
       expect(event.error).toContain('HTTP 302');
     });
-
 
     it('should send webhook on job completion', async () => {
       const mockJob = createMockJob({
         status: 'pending',
         webhookUrl: 'https://example.com/webhook',
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1302,7 +1271,7 @@ describe('JobService', () => {
       await jobService.initialize();
       jobService.start();
 
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService.stop();
 
       expect(mockFetch).toHaveBeenCalledWith(
@@ -1324,9 +1293,7 @@ describe('JobService', () => {
         status: 'pending',
         webhookUrl: 'https://example.com/webhook',
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockRejectedValue(new Error('Export failed'));
 
@@ -1336,7 +1303,7 @@ describe('JobService', () => {
       await jobService.initialize();
       jobService.start();
 
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService.stop();
 
       expect(mockFetch).toHaveBeenCalled();
@@ -1347,9 +1314,7 @@ describe('JobService', () => {
         status: 'pending',
         webhookUrl: 'https://example.com/webhook',
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1361,7 +1326,7 @@ describe('JobService', () => {
       await jobService.initialize();
       jobService.start();
 
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService.stop();
 
       expect(consoleSpy).toHaveBeenCalled();
@@ -1373,9 +1338,7 @@ describe('JobService', () => {
         status: 'pending',
         webhookUrl: 'https://example.com/webhook',
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1387,7 +1350,7 @@ describe('JobService', () => {
       await jobService.initialize();
       jobService.start();
 
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService.stop();
 
       expect(consoleSpy).toHaveBeenCalled();
@@ -1400,9 +1363,7 @@ describe('JobService', () => {
         webhookUrl: 'https://example.com/webhook',
         webhookSent: true,
       });
-      mockJobRepository.getNextPending
-        .mockResolvedValueOnce(mockJob)
-        .mockResolvedValue(null);
+      mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
       mockJobRepository.update.mockResolvedValue(mockJob);
       mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
 
@@ -1412,7 +1373,7 @@ describe('JobService', () => {
       await jobService.initialize();
       jobService.start();
 
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       jobService.stop();
 
       expect(mockFetch).not.toHaveBeenCalled();
@@ -1420,10 +1381,7 @@ describe('JobService', () => {
   });
 
   describe('webhook retry and delivery status', () => {
-    const startServiceWithWebhook = async (
-      job: AsyncJob,
-      config: Partial<JobServiceConfig> = {}
-    ): Promise<void> => {
+    const startServiceWithWebhook = async (job: AsyncJob, config: Partial<JobServiceConfig> = {}): Promise<void> => {
       jobService = new JobService({
         dataDir: './test-data',
         webhookMaxAttempts: 4,
@@ -1453,10 +1411,7 @@ describe('JobService', () => {
         status: 'pending',
         webhookUrl: 'https://example.com/webhook',
       });
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce({ ok: false, status: 500 })
-        .mockResolvedValueOnce({ ok: true });
+      const fetchMock = vi.fn().mockResolvedValueOnce({ ok: false, status: 500 }).mockResolvedValueOnce({ ok: true });
       global.fetch = fetchMock;
 
       await startServiceWithWebhook(job);
@@ -1544,10 +1499,7 @@ describe('JobService', () => {
       });
       const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
       global.fetch = fetchMock;
-      const resolver = vi
-        .fn()
-        .mockRejectedValueOnce(new Error('ENOTFOUND'))
-        .mockResolvedValue(['93.184.215.14']);
+      const resolver = vi.fn().mockRejectedValueOnce(new Error('ENOTFOUND')).mockResolvedValue(['93.184.215.14']);
 
       await startServiceWithWebhook(job, { webhookResolver: resolver });
       await vi.advanceTimersByTimeAsync(5000);

@@ -96,7 +96,11 @@ export async function readRequestTime(
       const read = readWorldTimestamp(null, value, edge);
       if (read) return asTime(read);
       // An ISO date whose end is past the last moment a date can hold.
-      throw new ValidationError(`${field}: "${value.trim()}" reaches beyond the range the timeline holds (about 285 million years)`, field, value);
+      throw new ValidationError(
+        `${field}: "${value.trim()}" reaches beyond the range the timeline holds (about 285 million years)`,
+        field,
+        value
+      );
     }
     // A graph that cannot be read has no calendar to read a date with.
     const calendar = await calendarOf().catch(() => undefined);
@@ -109,7 +113,8 @@ export async function readRequestTime(
   }
   if (typeof value === 'object' && value !== null) {
     const calendar = await calendarOf().catch(() => undefined);
-    if (!calendar) throw new ValidationError(`${field}: a date given as fields needs a graph with a world calendar`, field, value);
+    if (!calendar)
+      throw new ValidationError(`${field}: a date given as fields needs a graph with a world calendar`, field, value);
     const read = readFields(calendar, value, edge);
     if (!read.ok) throw new ValidationError(`${field}: ${read.error}`, field, value);
     return asTime(read.value);
@@ -122,7 +127,9 @@ function readFields(
   calendar: WorldCalendarSet,
   value: unknown,
   edge: 'start' | 'end'
-): { ok: true; value: { iso: string; time: AxisTime; precision: 'day' | 'month' | 'year'; calendar: string } } | { ok: false; error: string } {
+):
+  | { ok: true; value: { iso: string; time: AxisTime; precision: 'day' | 'month' | 'year'; calendar: string } }
+  | { ok: false; error: string } {
   const read = readWorldInput(calendar, value);
   if (!read.ok) return read;
   let at = read.position;
@@ -169,7 +176,11 @@ export function queryInstant(value: unknown): Date {
  * every door applies with the graph's calendars: the instant it names, or an
  * Invalid Date when it names none (prose among it).
  */
-export function bodyInstant(value: unknown, calendar: WorldCalendarSet | undefined, edge: 'start' | 'end' = 'start'): Date {
+export function bodyInstant(
+  value: unknown,
+  calendar: WorldCalendarSet | undefined,
+  edge: 'start' | 'end' = 'start'
+): Date {
   if (value instanceof Date) return value;
   // A number names no date, here as at the write routes (`readRequestTime`),
   // so that a check passes exactly what a write would store (#86). It used to

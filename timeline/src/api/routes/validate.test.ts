@@ -88,7 +88,15 @@ describe('Validate Routes', () => {
                     version: 2,
                     dayLength: 86_400,
                     primary: 'reckoning',
-                    calendars: [{ id: 'reckoning', name: 'the Reckoning', parts: [{ name: 'Thaw', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+                    calendars: [
+                      {
+                        id: 'reckoning',
+                        name: 'the Reckoning',
+                        parts: [{ name: 'Thaw', days: 30 }],
+                        epoch: 0,
+                        eras: [{ label: 'AR', from: 1 }],
+                      },
+                    ],
                   },
                 }
               : { id },
@@ -106,10 +114,7 @@ describe('Validate Routes', () => {
 
   describe('POST /api/validate/graph', () => {
     it('should return 401 without authentication', async () => {
-      const response = await request(app)
-        .post('/api/validate/graph')
-        .send({})
-        .expect(401);
+      const response = await request(app).post('/api/validate/graph').send({}).expect(401);
 
       expect(response.body.error.message).toBe('API key is required');
     });
@@ -165,9 +170,7 @@ describe('Validate Routes', () => {
         .post('/api/validate/graph')
         .set('X-API-Key', 'valid-read-key')
         .send({
-          events: [
-            { id: 'e1', description: 'Event 1', timestamp: 'not-a-date', actor: 'A', target: 'B' },
-          ],
+          events: [{ id: 'e1', description: 'Event 1', timestamp: 'not-a-date', actor: 'A', target: 'B' }],
           checks: ['temporal'],
         })
         .expect(200);
@@ -182,12 +185,12 @@ describe('Validate Routes', () => {
         .set('X-API-Key', 'valid-read-key')
         .send({
           arcs: [
-            { 
-              id: 'a1', 
-              name: 'Arc 1', 
-              start_time: '1914-12-31T00:00:00.000Z', 
+            {
+              id: 'a1',
+              name: 'Arc 1',
+              start_time: '1914-12-31T00:00:00.000Z',
               end_time: '1914-01-01T00:00:00.000Z', // End before start
-              level: 0 
+              level: 0,
             },
           ],
           checks: ['temporal'],
@@ -206,9 +209,7 @@ describe('Validate Routes', () => {
           events: [
             { id: 'e1', description: 'Event 1', timestamp: '1914-06-28T00:00:00.000Z', actor: 'A', target: 'B' },
           ],
-          relationships: [
-            { cause_event_id: 'e1', effect_event_id: 'e1' },
-          ],
+          relationships: [{ cause_event_id: 'e1', effect_event_id: 'e1' }],
           checks: ['causal'],
         })
         .expect(200);
@@ -249,9 +250,7 @@ describe('Validate Routes', () => {
             { id: 'e1', description: 'Event 1', timestamp: '1914-07-28T00:00:00.000Z', actor: 'A', target: 'B' },
             { id: 'e2', description: 'Event 2', timestamp: '1914-07-28T00:00:00.000Z', actor: 'A', target: 'B' },
           ],
-          relationships: [
-            { cause_event_id: 'e1', effect_event_id: 'e2' },
-          ],
+          relationships: [{ cause_event_id: 'e1', effect_event_id: 'e2' }],
           checks: ['causal'],
         })
         .expect(200);
@@ -265,9 +264,7 @@ describe('Validate Routes', () => {
         .set('X-API-Key', 'valid-read-key')
         .send({
           events: [],
-          relationships: [
-            { cause_event_id: 'missing1', effect_event_id: 'missing2' },
-          ],
+          relationships: [{ cause_event_id: 'missing1', effect_event_id: 'missing2' }],
           checks: ['referential'],
         })
         .expect(200);
@@ -312,7 +309,9 @@ describe('Validate Routes', () => {
         .send({ events: [], arcs, relationships: [], checks: ['temporal'] })
         .expect(200);
       const about = (id: string) =>
-        response.body.errors.temporal.filter((error: { entityId: string }) => error.entityId === id).map((error: { message: string }) => error.message);
+        response.body.errors.temporal
+          .filter((error: { entityId: string }) => error.entityId === id)
+          .map((error: { message: string }) => error.message);
       expect(about('short')).toEqual([]);
       expect(about('parent')).toEqual([]);
       expect(about('inverted')).toEqual(['Arc start_time must be before end_time']);
@@ -332,14 +331,21 @@ describe('Validate Routes', () => {
           },
         })
         .expect(200);
-      expect(response.body.conflicts.map((conflict: { message: string }) => conflict.message)).toEqual(['start_time must be before end_time']);
+      expect(response.body.conflicts.map((conflict: { message: string }) => conflict.message)).toEqual([
+        'start_time must be before end_time',
+      ]);
     });
 
     it('does not call an arc with an unreadable end inside-out', async () => {
       const response = await request(app)
         .post('/api/validate/graph')
         .set('X-API-Key', 'valid-read-key')
-        .send({ events: [], arcs: [{ id: 'bad', name: 'Bad', start_time: 'garbage', end_time: 'rubbish', level: 0 }], relationships: [], checks: ['temporal'] })
+        .send({
+          events: [],
+          arcs: [{ id: 'bad', name: 'Bad', start_time: 'garbage', end_time: 'rubbish', level: 0 }],
+          relationships: [],
+          checks: ['temporal'],
+        })
         .expect(200);
       const messages = response.body.errors.temporal.map((error: { message: string }) => error.message);
       expect(messages).not.toContain('Arc start_time must be before end_time');
@@ -370,7 +376,10 @@ describe('Validate Routes', () => {
       expect((await check('vael', 'Thaw 4, 312 AR')).body.conflicts).toEqual([]);
       for (const refused of ['1871', '1871-03', 'March 4, 1871']) {
         const response = await check('vael', refused);
-        expect(response.body.conflicts.map((c: { type: string }) => c.type), refused).toContain('invalid_data');
+        expect(
+          response.body.conflicts.map((c: { type: string }) => c.type),
+          refused
+        ).toContain('invalid_data');
       }
       // Without a world, year-first text is a date and "0" is none.
       expect((await check('plain', '312-03-04 14:30')).body.conflicts).toEqual([]);
@@ -385,17 +394,28 @@ describe('Validate Routes', () => {
           .set('X-Graph-Id', 'vael')
           .send({ additions })
           .expect(200);
-      const arc = (start_time: unknown, end_time: unknown) => ({ arcs: [{ name: 'A', level: 0, start_time, end_time }] });
+      const arc = (start_time: unknown, end_time: unknown) => ({
+        arcs: [{ name: 'A', level: 0, start_time, end_time }],
+      });
       expect((await send(arc('Thaw 1, 312 AR', 'Thaw 312 AR'))).body.conflicts).toEqual([]);
-      for (const [start, end] of [['1871-03', '1871-09'], ['garbage', {}], ['Thaw 312 AR', 'Thaw 4, 311 AR']] as const) {
+      for (const [start, end] of [
+        ['1871-03', '1871-09'],
+        ['garbage', {}],
+        ['Thaw 312 AR', 'Thaw 4, 311 AR'],
+      ] as const) {
         const response = await send(arc(start, end));
-        expect(response.body.conflicts.map((c: { type: string }) => c.type), `${start} – ${JSON.stringify(end)}`).toContain('invalid_data');
+        expect(
+          response.body.conflicts.map((c: { type: string }) => c.type),
+          `${start} – ${JSON.stringify(end)}`
+        ).toContain('invalid_data');
       }
-      const fields = await send({ events: [{ description: 'x', actor: 'a', target: 'b', timestamp: { year: 312, month: 'Thaw', day: 4 } }] });
+      const fields = await send({
+        events: [{ description: 'x', actor: 'a', target: 'b', timestamp: { year: 312, month: 'Thaw', day: 4 } }],
+      });
       expect(fields.body.conflicts).toEqual([]);
     });
 
-    it('refuses a number as an addition\'s timestamp, as the write does (#86)', async () => {
+    it("refuses a number as an addition's timestamp, as the write does (#86)", async () => {
       const response = await request(app)
         .post('/api/validate/incremental')
         .set('X-API-Key', 'valid-read-key')
@@ -463,10 +483,22 @@ describe('Validate Routes', () => {
         .send({
           additions: {
             events: [
-              { id: 'new-evt', description: 'New Event', timestamp: '1914-06-28T00:00:00.000Z', actor: 'A', target: 'B' },
+              {
+                id: 'new-evt',
+                description: 'New Event',
+                timestamp: '1914-06-28T00:00:00.000Z',
+                actor: 'A',
+                target: 'B',
+              },
             ],
             arcs: [
-              { id: 'new-arc', name: 'New Arc', start_time: '1914-01-01T00:00:00.000Z', end_time: '1914-12-31T00:00:00.000Z', level: 0 },
+              {
+                id: 'new-arc',
+                name: 'New Arc',
+                start_time: '1914-01-01T00:00:00.000Z',
+                end_time: '1914-12-31T00:00:00.000Z',
+                level: 0,
+              },
             ],
           },
         })
@@ -483,9 +515,7 @@ describe('Validate Routes', () => {
         .set('X-API-Key', 'valid-read-key')
         .send({
           additions: {
-            events: [
-              { id: 'bad-evt', description: 'Bad Event', timestamp: 'invalid-date', actor: 'A', target: 'B' },
-            ],
+            events: [{ id: 'bad-evt', description: 'Bad Event', timestamp: 'invalid-date', actor: 'A', target: 'B' }],
           },
         })
         .expect(200);

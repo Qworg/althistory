@@ -43,7 +43,13 @@ describe('ChangeFeedService', () => {
   });
 
   it('does not let a failing listener fail the write, or starve the others', () => {
-    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child: vi.fn() } as unknown as ILogger;
+    const logger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+      child: vi.fn(),
+    } as unknown as ILogger;
     const feed = new ChangeFeedService({ logger });
     const heard: number[] = [];
     feed.subscribe(() => {

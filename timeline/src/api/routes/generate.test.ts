@@ -103,7 +103,11 @@ describe('Generation routes (real auth)', () => {
     await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
   });
 
-  const timelineBody = { premise: 'What if the tide never turned?', divergencePoint: 'The wall holds in 1200', eventCount: 4 };
+  const timelineBody = {
+    premise: 'What if the tide never turned?',
+    divergencePoint: 'The wall holds in 1200',
+    eventCount: 4,
+  };
 
   describe('permission', () => {
     it('refuses a request without a key (401) and an unknown key (401)', async () => {
@@ -124,14 +128,20 @@ describe('Generation routes (real auth)', () => {
     });
 
     it('accepts the generate permission, or every write the run makes', async () => {
-      const viaGenerate = await post('/api/generate/timeline', generateKey).send({ ...timelineBody, dryRun: true }).expect(202);
-      const viaWrites = await post('/api/generate/timeline', writeKey).send({ ...timelineBody, dryRun: true }).expect(202);
+      const viaGenerate = await post('/api/generate/timeline', generateKey)
+        .send({ ...timelineBody, dryRun: true })
+        .expect(202);
+      const viaWrites = await post('/api/generate/timeline', writeKey)
+        .send({ ...timelineBody, dryRun: true })
+        .expect(202);
       expect(viaGenerate.body.status).toBe('running');
       expect(viaWrites.body.id).not.toBe(viaGenerate.body.id);
     });
 
     it('does not accept a key with only some of the writes', async () => {
-      const partial = (await container.authService.createApiKey({ name: 'Partial', permissions: ['write:events', 'write:arcs'] })).key;
+      const partial = (
+        await container.authService.createApiKey({ name: 'Partial', permissions: ['write:events', 'write:arcs'] })
+      ).key;
       await post('/api/generate/timeline', partial).send(timelineBody).expect(403);
       // An expansion makes use of only the events and the arcs.
       await post('/api/generate/expand', partial, graphA).send({ eventCount: 2, dryRun: true }).expect(202);
@@ -169,9 +179,7 @@ describe('Generation routes (real auth)', () => {
       const before = (await get('/api/generate/jobs', generateKey).expect(200)).body.jobs.length;
       const res = await post('/api/generate/timeline', generateKey).send({ premise: 'only a premise' }).expect(400);
       expect(res.body.error.message).toContain('premise and a point of divergence');
-      await post('/api/generate/timeline', generateKey)
-        .send({ world: 'Vael', premise: 'and a premise' })
-        .expect(400);
+      await post('/api/generate/timeline', generateKey).send({ world: 'Vael', premise: 'and a premise' }).expect(400);
       expect((await get('/api/generate/jobs', generateKey).expect(200)).body.jobs.length).toBe(before);
     });
 
@@ -204,7 +212,9 @@ describe('Generation routes (real auth)', () => {
 
   describe('the job', () => {
     it('answers 202 with the running job and where to read it, and completes with a result that names its source', async () => {
-      const res = await post('/api/generate/timeline', generateKey).send({ ...timelineBody, graphName: 'Tide that held' }).expect(202);
+      const res = await post('/api/generate/timeline', generateKey)
+        .send({ ...timelineBody, graphName: 'Tide that held' })
+        .expect(202);
       expect(res.headers.location).toBe(`/api/generate/jobs/${res.body.id}`);
       expect(res.body).toMatchObject({ kind: 'timeline', status: 'running', dryRun: false });
 
@@ -227,7 +237,12 @@ describe('Generation routes (real auth)', () => {
       expect(worldDone.result?.world).toBe('Vael, a drowned coast');
 
       const branch = await post('/api/generate/branch', generateKey, graphA)
-        .send({ divergeAtEventId: eventInA, counterfactualPrompt: 'The wall breaks', branchName: 'Wall breaks', eventCount: 3 })
+        .send({
+          divergeAtEventId: eventInA,
+          counterfactualPrompt: 'The wall breaks',
+          branchName: 'Wall breaks',
+          eventCount: 3,
+        })
         .expect(202);
       const branchDone = await finished(branch.body.id, generateKey);
       expect(branchDone.status).toBe('completed');
@@ -250,7 +265,9 @@ describe('Generation routes (real auth)', () => {
     });
 
     it('shows a job only to the key that started it', async () => {
-      const started = await post('/api/generate/timeline', generateKey).send({ ...timelineBody, dryRun: true }).expect(202);
+      const started = await post('/api/generate/timeline', generateKey)
+        .send({ ...timelineBody, dryRun: true })
+        .expect(202);
       await get(`/api/generate/jobs/${started.body.id}`, otherGenerateKey).expect(404);
       await post(`/api/generate/jobs/${started.body.id}/cancel`, otherGenerateKey).expect(404);
       const others = await get('/api/generate/jobs', otherGenerateKey).expect(200);

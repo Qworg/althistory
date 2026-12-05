@@ -66,7 +66,12 @@ describe('events and arcs beyond a Date, in Neo4j', () => {
 
   it('round-trips ±300000 years, and 200 million, to the millisecond', async () => {
     for (const timestamp of DEEP) {
-      const created = await events.create({ description: timestamp, actor: 'A', target: 'B', timestamp: toInstant(timestamp) });
+      const created = await events.create({
+        description: timestamp,
+        actor: 'A',
+        target: 'B',
+        timestamp: toInstant(timestamp),
+      });
       const found = await events.findById(created.id);
       expect(found!.timestamp.toISOString()).toBe(timestamp);
       expect(toAxisTime(found!.timestamp)).toBe(toAxisTime(timestamp));
@@ -79,18 +84,32 @@ describe('events and arcs beyond a Date, in Neo4j', () => {
     }
     const all = await events.findAll();
     expect(all.map((event) => event.description)).toEqual(DEEP);
-    const range = await events.findByTimeRange({ start: toInstant('-000100-01-01T00:00:00Z'), end: toInstant('+300000-12-31T23:59:59.999Z') });
+    const range = await events.findByTimeRange({
+      start: toInstant('-000100-01-01T00:00:00Z'),
+      end: toInstant('+300000-12-31T23:59:59.999Z'),
+    });
     expect(range.map((event) => event.description)).toEqual(DEEP.slice(1, 4));
-    const deepRange = await events.findByTimeRange({ start: toInstant('+200000000-01-01T00:00:00.000Z'), end: toInstant('+200000000-01-01T00:00:00.001Z') });
+    const deepRange = await events.findByTimeRange({
+      start: toInstant('+200000000-01-01T00:00:00.000Z'),
+      end: toInstant('+200000000-01-01T00:00:00.001Z'),
+    });
     expect(deepRange.map((event) => event.description)).toEqual([DEEP[4]]);
   });
 
   it('holds an arc from 300000 BCE to 300000 CE', async () => {
-    const arc = await arcs.create({ name: 'All', start_time: toInstant(DEEP[0]!), end_time: toInstant(DEEP[3]!), level: 0 });
+    const arc = await arcs.create({
+      name: 'All',
+      start_time: toInstant(DEEP[0]!),
+      end_time: toInstant(DEEP[3]!),
+      level: 0,
+    });
     const found = await arcs.findById(arc.id);
     expect(found!.start_time.toISOString()).toBe(DEEP[0]);
     expect(found!.end_time.toISOString()).toBe(DEEP[3]);
-    const overlapping = await arcs.findOverlapping({ start: toInstant('+299999-01-01T00:00:00Z'), end: toInstant('+300001-01-01T00:00:00Z') });
+    const overlapping = await arcs.findOverlapping({
+      start: toInstant('+299999-01-01T00:00:00Z'),
+      end: toInstant('+300001-01-01T00:00:00Z'),
+    });
     expect(overlapping.map((a) => a.id)).toEqual([arc.id]);
   });
 });

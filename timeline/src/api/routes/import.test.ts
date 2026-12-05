@@ -83,7 +83,12 @@ describe('Import API Routes', () => {
 
     app = express();
     app.use(express.json({ limit: '50mb' }));
-    importRouter = createImportRouter({ dataDir: testDataDir, disableRateLimit: true, disableAuth: true, disableCsrf: true });
+    importRouter = createImportRouter({
+      dataDir: testDataDir,
+      disableRateLimit: true,
+      disableAuth: true,
+      disableCsrf: true,
+    });
     app.use('/api/import', importRouter);
 
     // Express recognises an error middleware by its 4-argument arity, so all four
@@ -106,7 +111,7 @@ describe('Import API Routes', () => {
         await importRouter.cleanup();
       }
       // Small delay to allow any in-flight async operations to complete
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 50));
       // Then clean up the temp directory
       await fs.rm(testDataDir, { recursive: true, force: true });
     } catch {
@@ -118,10 +123,7 @@ describe('Import API Routes', () => {
     it('should validate a correct export format', async () => {
       const validExport = createValidExport();
 
-      const response = await request(app)
-        .post('/api/import/validate')
-        .send(validExport)
-        .expect(200);
+      const response = await request(app).post('/api/import/validate').send(validExport).expect(200);
 
       expect(response.body.valid).toBe(true);
       expect(response.body.errors).toHaveLength(0);
@@ -138,7 +140,15 @@ describe('Import API Routes', () => {
           version: 2,
           dayLength: 86_400,
           primary: 'reckoning',
-          calendars: [{ id: 'reckoning', name: 'the Reckoning', parts: [{ name: 'Thaw', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+          calendars: [
+            {
+              id: 'reckoning',
+              name: 'the Reckoning',
+              parts: [{ name: 'Thaw', days: 30 }],
+              epoch: 0,
+              eras: [{ label: 'AR', from: 1 }],
+            },
+          ],
         } as never,
       });
       const doc = createValidExport();
@@ -159,37 +169,78 @@ describe('Import API Routes', () => {
 
     it('checks a merge as the import will, in both dry checks (fourth review)', async () => {
       // The graph holds event-1 (2023-01-01) and event-2 (2023-01-02).
-      const created = await request(app).post('/api/import').send({ data: createValidExport(), mode: 'create-new' }).expect(201);
+      const created = await request(app)
+        .post('/api/import')
+        .send({ data: createValidExport(), mode: 'create-new' })
+        .expect(201);
       const graphId = created.body.graphId as string;
       const event = (id: string, timestamp: string) => ({ id, description: id, actor: 'A', target: 'B', timestamp });
       const link = (id: string, cause: string, effect: string) => ({
-        id, cause_event_id: cause, effect_event_id: effect, weight: 0.5, evidence: 'e', confidence: 0.5, relationship_type: 'direct' as const,
+        id,
+        cause_event_id: cause,
+        effect_event_id: effect,
+        weight: 0.5,
+        evidence: 'e',
+        confidence: 0.5,
+        relationship_type: 'direct' as const,
       });
       // A link from an event only the graph holds: no orphan, as the import takes it.
-      const toHeld = createValidExport({ data: { events: [event('event-3', '2023-02-01T00:00:00Z')], arcs: [], causalRelationships: [link('l-3', 'event-1', 'event-3')], inferredPressures: [] } });
+      const toHeld = createValidExport({
+        data: {
+          events: [event('event-3', '2023-02-01T00:00:00Z')],
+          arcs: [],
+          causalRelationships: [link('l-3', 'event-1', 'event-3')],
+          inferredPressures: [],
+        },
+      });
       // event-2 given at 2022 (the graph keeps 2023-01-02 under skip) and linked from event-1: in order where it ends.
       const kept = createValidExport({
-        data: { events: [event('event-2', '2022-01-01T00:00:00Z')], arcs: [], causalRelationships: [link('l-2', 'event-1', 'event-2')], inferredPressures: [] },
+        data: {
+          events: [event('event-2', '2022-01-01T00:00:00Z')],
+          arcs: [],
+          causalRelationships: [link('l-2', 'event-1', 'event-2')],
+          inferredPressures: [],
+        },
       });
 
       for (const doc of [toHeld, kept]) {
-        const dry = await request(app).post('/api/import/validate').query({ targetGraphId: graphId, mode: 'merge', conflictResolution: 'skip' }).send(doc).expect(200);
+        const dry = await request(app)
+          .post('/api/import/validate')
+          .query({ targetGraphId: graphId, mode: 'merge', conflictResolution: 'skip' })
+          .send(doc)
+          .expect(200);
         expect(dry.body.errors).toEqual([]);
         const incremental = await request(app)
           .post('/api/import/validate-incremental')
-          .send({ graphId, conflictResolution: 'skip', additions: { events: doc.data.events, relationships: doc.data.causalRelationships } })
+          .send({
+            graphId,
+            conflictResolution: 'skip',
+            additions: { events: doc.data.events, relationships: doc.data.causalRelationships },
+          })
           .expect(200);
         expect(incremental.body.errors ?? []).toEqual([]);
         // Only that the graph already holds event-2 (a conflict skip resolves), never a paradox.
-        expect(incremental.body.conflicts.map((conflict: { type: string }) => conflict.type)).toEqual(doc === kept ? ['duplicate-id'] : []);
+        expect(incremental.body.conflicts.map((conflict: { type: string }) => conflict.type)).toEqual(
+          doc === kept ? ['duplicate-id'] : []
+        );
         // And the import agrees.
-        await request(app).post('/api/import').send({ data: doc, targetGraphId: graphId, mode: 'merge', conflictResolution: 'skip' }).expect(201);
+        await request(app)
+          .post('/api/import')
+          .send({ data: doc, targetGraphId: graphId, mode: 'merge', conflictResolution: 'skip' })
+          .expect(201);
       }
 
       // Overwriting, the document's date is the one it ends with: out of order, and both say so.
-      const dry = await request(app).post('/api/import/validate').query({ targetGraphId: graphId, mode: 'merge', conflictResolution: 'overwrite' }).send(kept).expect(200);
+      const dry = await request(app)
+        .post('/api/import/validate')
+        .query({ targetGraphId: graphId, mode: 'merge', conflictResolution: 'overwrite' })
+        .send(kept)
+        .expect(200);
       expect(dry.body.errors.map((error: { code: string }) => error.code)).toContain('CAUSAL_PARADOX');
-      await request(app).post('/api/import').send({ data: kept, targetGraphId: graphId, mode: 'merge', conflictResolution: 'overwrite' }).expect(400);
+      await request(app)
+        .post('/api/import')
+        .send({ data: kept, targetGraphId: graphId, mode: 'merge', conflictResolution: 'overwrite' })
+        .expect(400);
     });
 
     it('refuses a graph a copy is still filling, at every door that names one (#47)', async () => {
@@ -207,24 +258,22 @@ describe('Import API Routes', () => {
       expect(responses[0]!.body.error).toContain('still being copied');
       // Once complete it takes imports like any graph.
       await repository.update(filling.id, { status: 'active' });
-      await request(app).post('/api/import/validate').query({ targetGraphId: filling.id, mode: 'merge' }).send(doc).expect(200);
+      await request(app)
+        .post('/api/import/validate')
+        .query({ targetGraphId: filling.id, mode: 'merge' })
+        .send(doc)
+        .expect(200);
     });
 
     it('should reject invalid data structure', async () => {
-      const response = await request(app)
-        .post('/api/import/validate')
-        .send({ invalid: 'data' })
-        .expect(200);
+      const response = await request(app).post('/api/import/validate').send({ invalid: 'data' }).expect(200);
 
       expect(response.body.valid).toBe(false);
       expect(response.body.errors.length).toBeGreaterThan(0);
     });
 
     it('should reject empty body', async () => {
-      const response = await request(app)
-        .post('/api/import/validate')
-        .send({})
-        .expect(200);
+      const response = await request(app).post('/api/import/validate').send({}).expect(200);
 
       expect(response.body.valid).toBe(false);
     });
@@ -254,10 +303,7 @@ describe('Import API Routes', () => {
         },
       });
 
-      const response = await request(app)
-        .post('/api/import/validate')
-        .send(exportWithDupes)
-        .expect(200);
+      const response = await request(app).post('/api/import/validate').send(exportWithDupes).expect(200);
 
       expect(response.body.valid).toBe(false);
       expect(response.body.errors).toContainEqual(
@@ -302,10 +348,7 @@ describe('Import API Routes', () => {
         },
       });
 
-      const response = await request(app)
-        .post('/api/import/validate')
-        .send(exportWithParadox)
-        .expect(200);
+      const response = await request(app).post('/api/import/validate').send(exportWithParadox).expect(200);
 
       expect(response.body.valid).toBe(false);
       expect(response.body.errors).toContainEqual(
@@ -617,23 +660,26 @@ describe('Import API Routes', () => {
 
       authApp = express();
       authApp.use(express.json({ limit: '50mb' }));
-      
+
       // Create router with authentication ENABLED
-      authApp.use('/api/import', createImportRouter({ 
-        dataDir: authTestDataDir, 
-        disableRateLimit: true,
-        disableAuth: false, // Auth is enabled
-        validateApiKey: async (apiKey: string) => {
-          // Simple test validator
-          if (apiKey === 'valid-test-api-key') {
-            return { valid: true, userId: 'test-user-123' };
-          }
-          if (apiKey === 'valid-key-no-user') {
-            return { valid: true };
-          }
-          return { valid: false };
-        },
-      }));
+      authApp.use(
+        '/api/import',
+        createImportRouter({
+          dataDir: authTestDataDir,
+          disableRateLimit: true,
+          disableAuth: false, // Auth is enabled
+          validateApiKey: async (apiKey: string) => {
+            // Simple test validator
+            if (apiKey === 'valid-test-api-key') {
+              return { valid: true, userId: 'test-user-123' };
+            }
+            if (apiKey === 'valid-key-no-user') {
+              return { valid: true };
+            }
+            return { valid: false };
+          },
+        })
+      );
 
       // Error handler
       authApp.use((err: any, req: any, res: any, _next: any) => {
@@ -656,10 +702,7 @@ describe('Import API Routes', () => {
     it('should reject requests without API key', async () => {
       const validExport = createValidExportForAuth();
 
-      const response = await request(authApp)
-        .post('/api/import/validate')
-        .send(validExport)
-        .expect(401);
+      const response = await request(authApp).post('/api/import/validate').send(validExport).expect(401);
 
       expect(response.body.error.code).toBe('API_KEY_REQUIRED');
       expect(response.body.error.message).toContain('API key required');
@@ -716,38 +759,22 @@ describe('Import API Routes', () => {
 
     it('should require auth on all import endpoints', async () => {
       // Test /validate
-      await request(authApp)
-        .post('/api/import/validate')
-        .send({})
-        .expect(401);
+      await request(authApp).post('/api/import/validate').send({}).expect(401);
 
       // Test /preview
-      await request(authApp)
-        .post('/api/import/preview')
-        .send({})
-        .expect(401);
+      await request(authApp).post('/api/import/preview').send({}).expect(401);
 
       // Test / (execute)
-      await request(authApp)
-        .post('/api/import')
-        .send({})
-        .expect(401);
+      await request(authApp).post('/api/import').send({}).expect(401);
 
       // Test /validate-incremental
-      await request(authApp)
-        .post('/api/import/validate-incremental')
-        .send({})
-        .expect(401);
+      await request(authApp).post('/api/import/validate-incremental').send({}).expect(401);
 
       // Test /jobs/:jobId
-      await request(authApp)
-        .get('/api/import/jobs/some-job-id')
-        .expect(401);
+      await request(authApp).get('/api/import/jobs/some-job-id').expect(401);
 
       // Test /jobs/:jobId/cancel
-      await request(authApp)
-        .post('/api/import/jobs/some-job-id/cancel')
-        .expect(401);
+      await request(authApp).post('/api/import/jobs/some-job-id/cancel').expect(401);
     });
   });
 
@@ -771,9 +798,7 @@ describe('Import API Routes', () => {
       const jobId = importResponse.body.jobId;
 
       // Poll for job status
-      const jobResponse = await request(app)
-        .get(`/api/import/jobs/${jobId}`)
-        .expect(200);
+      const jobResponse = await request(app).get(`/api/import/jobs/${jobId}`).expect(200);
 
       expect(jobResponse.body.id).toBe(jobId);
       expect(['pending', 'processing', 'completed', 'failed']).toContain(jobResponse.body.status);
@@ -781,9 +806,7 @@ describe('Import API Routes', () => {
     });
 
     it('should return 404 for non-existent job', async () => {
-      const response = await request(app)
-        .get('/api/import/jobs/non-existent-job-id')
-        .expect(404);
+      const response = await request(app).get('/api/import/jobs/non-existent-job-id').expect(404);
 
       expect(response.body.error.code).toBe('IMPORT_JOB_NOT_FOUND');
     });
@@ -802,11 +825,9 @@ describe('Import API Routes', () => {
       const jobId = importResponse.body.jobId;
 
       // Wait a bit and check status
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
 
-      const jobResponse = await request(app)
-        .get(`/api/import/jobs/${jobId}`)
-        .expect(200);
+      const jobResponse = await request(app).get(`/api/import/jobs/${jobId}`).expect(200);
 
       expect(jobResponse.body).toHaveProperty('progress');
       expect(jobResponse.body).toHaveProperty('createdAt');
@@ -843,17 +864,13 @@ describe('Import API Routes', () => {
       const jobId = importResponse.body.jobId;
 
       // Immediately try to cancel
-      const cancelResponse = await request(app)
-        .post(`/api/import/jobs/${jobId}/cancel`)
-        .expect(200);
+      const cancelResponse = await request(app).post(`/api/import/jobs/${jobId}/cancel`).expect(200);
 
       expect(cancelResponse.body.message).toContain('cancellation requested');
     });
 
     it('should return 404 for non-existent job cancel', async () => {
-      const response = await request(app)
-        .post('/api/import/jobs/non-existent-job/cancel')
-        .expect(404);
+      const response = await request(app).post('/api/import/jobs/non-existent-job/cancel').expect(404);
 
       expect(response.body.error.code).toBe('IMPORT_JOB_NOT_FOUND');
     });
@@ -874,17 +891,20 @@ describe('Import API Routes', () => {
 
       csrfApp = express();
       csrfApp.use(express.json({ limit: '50mb' }));
-      
+
       // Create router with CSRF ENABLED
-      csrfApp.use('/api/import', createImportRouter({ 
-        dataDir: csrfTestDataDir, 
-        disableRateLimit: true,
-        disableAuth: true,
-        disableCsrf: false, // CSRF is enabled
-        validateCsrfToken: async (token: string, _sessionId: string) => {
-          return token === 'valid-csrf-token';
-        },
-      }));
+      csrfApp.use(
+        '/api/import',
+        createImportRouter({
+          dataDir: csrfTestDataDir,
+          disableRateLimit: true,
+          disableAuth: true,
+          disableCsrf: false, // CSRF is enabled
+          validateCsrfToken: async (token: string, _sessionId: string) => {
+            return token === 'valid-csrf-token';
+          },
+        })
+      );
 
       csrfApp.use((err: any, req: any, res: any, _next: any) => {
         const status = err.statusCode || 500;
@@ -977,15 +997,18 @@ describe('Import API Routes', () => {
 
       rateLimitApp = express();
       rateLimitApp.use(express.json({ limit: '50mb' }));
-      
+
       // Create router with rate limiting ENABLED (max 3 requests per minute)
-      rateLimitApp.use('/api/import', createImportRouter({ 
-        dataDir: rateLimitTestDataDir, 
-        disableRateLimit: false,
-        rateLimitMaxRequests: 3, // Very low limit for testing
-        disableAuth: true,
-        disableCsrf: true,
-      }));
+      rateLimitApp.use(
+        '/api/import',
+        createImportRouter({
+          dataDir: rateLimitTestDataDir,
+          disableRateLimit: false,
+          rateLimitMaxRequests: 3, // Very low limit for testing
+          disableAuth: true,
+          disableCsrf: true,
+        })
+      );
 
       rateLimitApp.use((err: any, req: any, res: any, _next: any) => {
         const status = err.statusCode || 500;
@@ -1005,16 +1028,10 @@ describe('Import API Routes', () => {
       const validExport = createValidExport();
 
       // First request should succeed
-      await request(rateLimitApp)
-        .post('/api/import/validate')
-        .send(validExport)
-        .expect(200);
+      await request(rateLimitApp).post('/api/import/validate').send(validExport).expect(200);
 
       // Second request should succeed
-      await request(rateLimitApp)
-        .post('/api/import/validate')
-        .send(validExport)
-        .expect(200);
+      await request(rateLimitApp).post('/api/import/validate').send(validExport).expect(200);
     });
 
     it('should reject requests exceeding rate limit', async () => {
@@ -1022,16 +1039,11 @@ describe('Import API Routes', () => {
 
       // Make requests up to the limit
       for (let i = 0; i < 3; i++) {
-        await request(rateLimitApp)
-          .post('/api/import/validate')
-          .send(validExport);
+        await request(rateLimitApp).post('/api/import/validate').send(validExport);
       }
 
       // Next request should be rate limited
-      const response = await request(rateLimitApp)
-        .post('/api/import/validate')
-        .send(validExport)
-        .expect(429);
+      const response = await request(rateLimitApp).post('/api/import/validate').send(validExport).expect(429);
 
       expect(response.body.error.code).toBe('RATE_LIMITED');
       expect(response.body.error.requestId).toBeDefined();
@@ -1061,30 +1073,26 @@ describe('Import API Routes', () => {
       const validExport = createValidExport();
 
       // Start first import
-      const firstImport = request(app)
-        .post('/api/import')
-        .send({
-          data: validExport,
-          mode: 'create-new',
-          targetGraphId: 'concurrent-test-graph',
-        });
+      const firstImport = request(app).post('/api/import').send({
+        data: validExport,
+        mode: 'create-new',
+        targetGraphId: 'concurrent-test-graph',
+      });
 
       // Try to start second import for same graph immediately
       // This should be blocked by concurrent import protection
-      const secondImport = request(app)
-        .post('/api/import')
-        .send({
-          data: validExport,
-          mode: 'merge',
-          targetGraphId: 'concurrent-test-graph',
-        });
+      const secondImport = request(app).post('/api/import').send({
+        data: validExport,
+        mode: 'merge',
+        targetGraphId: 'concurrent-test-graph',
+      });
 
       const [firstResult, secondResult] = await Promise.all([firstImport, secondImport]);
 
       // One should succeed, one might get conflict
       // At least one should have status 201 or 409
       const statuses = [firstResult.status, secondResult.status];
-      expect(statuses.some(s => s === 201 || s === 409)).toBe(true);
+      expect(statuses.some((s) => s === 201 || s === 409)).toBe(true);
     });
   });
 
@@ -1103,16 +1111,19 @@ describe('Import API Routes', () => {
 
       idempotentApp = express();
       idempotentApp.use(express.json({ limit: '50mb' }));
-      
+
       // Create router with idempotency ENABLED
-      idempotentApp.use('/api/import', createImportRouter({ 
-        dataDir: idempotentTestDataDir, 
-        disableRateLimit: true,
-        disableAuth: true,
-        disableCsrf: true,
-        enableIdempotency: true,
-        idempotencyTtlMs: 60000, // 1 minute TTL
-      }));
+      idempotentApp.use(
+        '/api/import',
+        createImportRouter({
+          dataDir: idempotentTestDataDir,
+          disableRateLimit: true,
+          disableAuth: true,
+          disableCsrf: true,
+          enableIdempotency: true,
+          idempotencyTtlMs: 60000, // 1 minute TTL
+        })
+      );
 
       idempotentApp.use((err: any, req: any, res: any, _next: any) => {
         const status = err.statusCode || 500;
@@ -1209,10 +1220,7 @@ describe('Import API Routes', () => {
     it('should return correlation ID in response headers', async () => {
       const validExport = createValidExport();
 
-      const response = await request(app)
-        .post('/api/import/validate')
-        .send(validExport)
-        .expect(200);
+      const response = await request(app).post('/api/import/validate').send(validExport).expect(200);
 
       expect(response.headers['x-correlation-id']).toBeTruthy();
     });

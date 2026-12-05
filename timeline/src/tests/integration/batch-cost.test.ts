@@ -36,22 +36,50 @@ describe('recording a batch', () => {
     await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => undefined);
   });
 
-  const arc = (id: string) => ({ id, name: id, description: id, start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0, metadata: {} });
-  const event = (id: string, actor = 'A', timestamp = '1850-01-01T00:00:00.000Z') => ({ id, description: id, actor, target: 'B', timestamp, metadata: {} });
-  const document = (arcs: unknown[], events: unknown[] = []) => ({ metadata: {}, data: { arcs, events, causalRelationships: [] } });
+  const arc = (id: string) => ({
+    id,
+    name: id,
+    description: id,
+    start_time: '1800-01-01T00:00:00.000Z',
+    end_time: '1900-01-01T00:00:00.000Z',
+    level: 0,
+    metadata: {},
+  });
+  const event = (id: string, actor = 'A', timestamp = '1850-01-01T00:00:00.000Z') => ({
+    id,
+    description: id,
+    actor,
+    target: 'B',
+    timestamp,
+    metadata: {},
+  });
+  const document = (arcs: unknown[], events: unknown[] = []) => ({
+    metadata: {},
+    data: { arcs, events, causalRelationships: [] },
+  });
   const run = (doc: unknown, graphId: string, strategy: 'skip' | 'overwrite' | 'rename' = 'skip') =>
     new GraphImporter().import(JSON.stringify(doc), container as never, { strategy, graphId });
 
   async function graphOf(arcs: number, events: number): Promise<string> {
     graphCount += 1;
     const id = (await container.graphService.createGraph({ name: `Batch cost ${graphCount}` })).id;
-    await run(document(Array.from({ length: arcs }, (_, i) => arc(`a${i}`)), Array.from({ length: events }, (_, i) => event(`e${i}`))), id);
+    await run(
+      document(
+        Array.from({ length: arcs }, (_, i) => arc(`a${i}`)),
+        Array.from({ length: events }, (_, i) => event(`e${i}`))
+      ),
+      id
+    );
     return id;
   }
 
   // The version store's object reads and writes while `work` runs.
   async function counted<T>(work: () => Promise<T>): Promise<{ reads: number; writes: number }> {
-    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>> }).versionRepository;
+    const versions = (
+      container.graphRepository as unknown as {
+        versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>>;
+      }
+    ).versionRepository;
     const counts = { reads: 0, writes: 0 };
     const originals = { getObject: versions.getObject, storeObject: versions.storeObject };
     versions.getObject = function (this: unknown, ...args: unknown[]) {
@@ -105,7 +133,9 @@ describe('recording a batch', () => {
     expect(inLarge.reads).toBe(inSmall.reads);
     // The event as it was, for the overwrite and for the metadata, and as it is now.
     expect(inLarge.reads).toBeLessThanOrEqual(4);
-    expect((await container.graphRepository.findById(large))!.metadata).toEqual(await container.graphRepository.calculateMetadata(large));
+    expect((await container.graphRepository.findById(large))!.metadata).toEqual(
+      await container.graphRepository.calculateMetadata(large)
+    );
   });
 
   it('reads no more objects to delete an event in a large graph than in a small one', async () => {
@@ -122,12 +152,15 @@ describe('recording a batch', () => {
 
     expect(inLarge.reads).toBe(inSmall.reads);
     expect(inLarge.reads).toBeLessThanOrEqual(4);
-    expect((await container.graphRepository.findById(large))!.metadata).toEqual(await container.graphRepository.calculateMetadata(large));
+    expect((await container.graphRepository.findById(large))!.metadata).toEqual(
+      await container.graphRepository.calculateMetadata(large)
+    );
   });
 
   it('reads no tree from disk for an add, an edit or a delete: the head stays in memory', async () => {
     const graphId = await graphOf(10, 300);
-    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, unknown> }).versionRepository;
+    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, unknown> })
+      .versionRepository;
     const kept = versions.headTrees as Map<string, { hash: string }>;
     const getTree = versions.getTree as (graphId: string, hash: string, options?: unknown) => Promise<unknown>;
     let fromDisk = 0;
@@ -147,22 +180,36 @@ describe('recording a batch', () => {
       versions.getTree = getTree;
     }
     expect(fromDisk).toBe(0);
-    expect((await container.graphRepository.findById(graphId))!.metadata).toEqual(await container.graphRepository.calculateMetadata(graphId));
+    expect((await container.graphRepository.findById(graphId))!.metadata).toEqual(
+      await container.graphRepository.calculateMetadata(graphId)
+    );
   });
 
   it('keeps the graph metadata as a full recount of the head gives it', async () => {
     const graphId = await graphOf(3, 4);
-    await run(document([arc('x1')], [event('x-early', 'Zed', '1700-01-01T00:00:00.000Z'), event('x-late', 'A', '1990-06-01T00:00:00.000Z')]), graphId);
+    await run(
+      document(
+        [arc('x1')],
+        [event('x-early', 'Zed', '1700-01-01T00:00:00.000Z'), event('x-late', 'A', '1990-06-01T00:00:00.000Z')]
+      ),
+      graphId
+    );
     const kept = (await container.graphRepository.findById(graphId))!.metadata;
     const recount = await container.graphRepository.calculateMetadata(graphId);
     expect(kept).toEqual(recount);
-    expect(kept).toMatchObject({ eventCount: 6, arcCount: 4, temporalRange: { start: '1700-01-01T00:00:00.000Z', end: '1990-06-01T00:00:00.000Z' } });
+    expect(kept).toMatchObject({
+      eventCount: 6,
+      arcCount: 4,
+      temporalRange: { start: '1700-01-01T00:00:00.000Z', end: '1990-06-01T00:00:00.000Z' },
+    });
     expect(kept?.actors).toContain('Zed');
   });
 
   it('recounts the metadata when the one kept does not describe the head', async () => {
     const graphId = await graphOf(2, 2);
-    await container.graphRepository.update(graphId, { metadata: { eventCount: 99, arcCount: 0, relationshipCount: 0, pressureCount: 0, actors: ['Ghost'] } });
+    await container.graphRepository.update(graphId, {
+      metadata: { eventCount: 99, arcCount: 0, relationshipCount: 0, pressureCount: 0, actors: ['Ghost'] },
+    });
     await run(document([arc('y1')], [event('y-e', 'Real')]), graphId);
     const kept = (await container.graphRepository.findById(graphId))!.metadata;
     expect(kept).toEqual(await container.graphRepository.calculateMetadata(graphId));
@@ -177,7 +224,10 @@ describe('recording a batch', () => {
 
     const idsOf = async (id: string) => {
       const { arcRepository, eventRepository } = await container.graphScopedRepositories(id);
-      return { arcs: (await arcRepository.findAll()).map((a) => a.id), events: (await eventRepository.findAll()).map((e) => e.id) };
+      return {
+        arcs: (await arcRepository.findAll()).map((a) => a.id),
+        events: (await eventRepository.findAll()).map((e) => e.id),
+      };
     };
 
     const branch = await container.graphService.branchGraph(graphId, { name: 'Branch of the batch' });
@@ -186,7 +236,10 @@ describe('recording a batch', () => {
     expect(branched.events).toContain('batch-e');
 
     const target = await container.graphService.createGraph({ name: 'Merge target' });
-    const merged = await container.graphService.mergeGraph(target.id, { sourceGraphId: graphId, conflictResolution: 'keep-source' });
+    const merged = await container.graphService.mergeGraph(target.id, {
+      sourceGraphId: graphId,
+      conflictResolution: 'keep-source',
+    });
     expect(merged.success).toBe(true);
     expect((await idsOf(target.id)).arcs).toEqual(expect.arrayContaining(['batch1', 'batch2', 'later']));
 
@@ -198,7 +251,14 @@ describe('recording a batch', () => {
   });
 
   describe('links', () => {
-    const link = (cause: string, effect: string) => ({ cause_event_id: cause, effect_event_id: effect, weight: 0.5, confidence: 0.5, evidence: 'because', relationship_type: 'direct' });
+    const link = (cause: string, effect: string) => ({
+      cause_event_id: cause,
+      effect_event_id: effect,
+      weight: 0.5,
+      confidence: 0.5,
+      evidence: 'because',
+      relationship_type: 'direct',
+    });
     async function graphWithLinks(events: number): Promise<string> {
       graphCount += 1;
       const id = (await container.graphService.createGraph({ name: `Batch links ${graphCount}` })).id;
@@ -215,7 +275,11 @@ describe('recording a batch', () => {
     }
     const batchWithLink = (prefix: string) => ({
       metadata: {},
-      data: { arcs: [arc(`${prefix}arc`)], events: [event(`${prefix}1`), event(`${prefix}2`)], causalRelationships: [link(`${prefix}1`, `${prefix}2`)] },
+      data: {
+        arcs: [arc(`${prefix}arc`)],
+        events: [event(`${prefix}1`), event(`${prefix}2`)],
+        causalRelationships: [link(`${prefix}1`, `${prefix}2`)],
+      },
     });
 
     it('reads no more objects for a batch that carries a link in a graph of many links than in a graph of few', async () => {
@@ -236,7 +300,9 @@ describe('recording a batch', () => {
       expect(Object.keys(before.relationships)).toHaveLength(5);
       const live = (await scoped.causalService.getAllRelationships()).map((l) => l.id);
       // A direct recordBatch with a deleted event and no `deletesLinks`.
-      await container.graphWriteVersioningService.recordBatch(graphId, { events: new Map([['e3', null]]) }, [{ operation: 'delete', type: 'event', id: 'e3' }]);
+      await container.graphWriteVersioningService.recordBatch(graphId, { events: new Map([['e3', null]]) }, [
+        { operation: 'delete', type: 'event', id: 'e3' },
+      ]);
       const head = await container.graphRepository.checkout(graphId);
       expect(Object.keys(head.events)).not.toContain('e3');
       expect(Object.keys(head.relationships).sort()).toEqual([...live].sort());
@@ -250,7 +316,11 @@ describe('recording a batch', () => {
     const recount = (graphId: string) => container.graphRepository.calculateMetadata(graphId);
     // The object file the head holds for an event, which a test can take away and put back.
     const objectOf = async (graphId: string, eventId: string) => {
-      const versions = (container.graphRepository as unknown as { versionRepository: { getTree(g: string, h: string): Promise<{ events: Record<string, string> }> } }).versionRepository;
+      const versions = (
+        container.graphRepository as unknown as {
+          versionRepository: { getTree(g: string, h: string): Promise<{ events: Record<string, string> }> };
+        }
+      ).versionRepository;
       const head = (await container.graphRepository.getLatestVersion(graphId))!;
       const hash = (await versions.getTree(graphId, head.treeHash)).events[eventId];
       return path.join(testDataDir, 'graphs', graphId, 'objects', `${hash}.json`);
@@ -259,7 +329,11 @@ describe('recording a batch', () => {
       run(document([], [event(id, actor, timestamp)]), graphId, 'overwrite');
     // An edit recorded as a version directly: a batch refuses to overlay an event whose object is lost.
     const replaceEvent = (graphId: string, id: string, actor: string, timestamp = '1950-01-01T00:00:00.000Z') =>
-      container.graphRepository.commitChanges(graphId, { added: [], modified: [{ type: 'event', id, data: event(id, actor, timestamp) }], deleted: [] }, 'update');
+      container.graphRepository.commitChanges(
+        graphId,
+        { added: [], modified: [{ type: 'event', id, data: event(id, actor, timestamp) }], deleted: [] },
+        'update'
+      );
     const deleteEvent = async (graphId: string, id: string) => {
       const scoped = await container.graphScopedRepositories(graphId);
       await scoped.eventRepository.delete(id);
@@ -302,7 +376,11 @@ describe('recording a batch', () => {
 
     it('describes the newest head after edits that finish out of order', async () => {
       const graphId = await graphOf(0, 60);
-      await Promise.all(Array.from({ length: 12 }, (_, i) => editEvent(graphId, `e${i}`, `Racer ${i}`, `${1500 + i}-01-01T00:00:00.000Z`)));
+      await Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          editEvent(graphId, `e${i}`, `Racer ${i}`, `${1500 + i}-01-01T00:00:00.000Z`)
+        )
+      );
       const kept = await metadataOf(graphId);
       expect(kept?.headTree).toBe((await container.graphRepository.getLatestVersion(graphId))!.treeHash);
       expect(kept).toEqual(await recount(graphId));
@@ -310,7 +388,14 @@ describe('recording a batch', () => {
 
     it('is recounted when a commit changes more events than a recount would read', async () => {
       const graphId = await graphOf(0, 10);
-      await run(document([], Array.from({ length: 10 }, (_, i) => event(`e${i}`, `New ${i}`, '1777-07-07T00:00:00.000Z'))), graphId, 'overwrite');
+      await run(
+        document(
+          [],
+          Array.from({ length: 10 }, (_, i) => event(`e${i}`, `New ${i}`, '1777-07-07T00:00:00.000Z'))
+        ),
+        graphId,
+        'overwrite'
+      );
       const kept = await metadataOf(graphId);
       expect(kept).toEqual(await recount(graphId));
       expect(kept?.actors).toHaveLength(10);
@@ -368,7 +453,11 @@ describe('recording a batch', () => {
     for (const recounted of [false, true]) {
       it(`reads an event that could not be read for a moment again at the next commit (${recounted ? 'after a recount' : 'advanced'})`, async () => {
         const graphId = await graphOf(0, 600);
-        const versions = (container.graphRepository as unknown as { versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>> }).versionRepository;
+        const versions = (
+          container.graphRepository as unknown as {
+            versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>>;
+          }
+        ).versionRepository;
         const getObject = versions.getObject;
         let failing = true;
         // The store answers null for an object it cannot read, as it does for a missing file.
@@ -410,7 +499,9 @@ describe('recording a batch', () => {
       const removal = await counted(() => deleteEvent(graphId, 'e2'));
       expect(removal.reads).toBeLessThanOrEqual(5);
       expect(await metadataOf(graphId)).toEqual(await recount(graphId));
-      const summary = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as { unread: Record<string, string> };
+      const summary = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as {
+        unread: Record<string, string>;
+      };
       expect(summary.unread).toEqual({});
     });
 
@@ -420,16 +511,26 @@ describe('recording a batch', () => {
       const good = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as { moments: Record<string, number> };
       // Counts that add up, but e1 is listed as unread with an object its tree does not name.
       const moments = Object.fromEntries(Object.entries(good.moments).filter(([, n]) => n !== 1));
-      await fs.writeFile(summaryPath(graphId), JSON.stringify({ ...good, actors: { A: 29 }, moments, unread: { e1: '0'.repeat(64) } }));
+      await fs.writeFile(
+        summaryPath(graphId),
+        JSON.stringify({ ...good, actors: { A: 29 }, moments, unread: { e1: '0'.repeat(64) } })
+      );
       await editEvent(graphId, 'e5', 'Other');
       const kept = await metadataOf(graphId);
       expect(kept).toEqual(await recount(graphId));
       expect(kept?.actors).toContain('Bea');
 
       // An unread event its tree does not name at all.
-      const now = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as { actors: Record<string, number>; moments: Record<string, number> };
+      const now = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as {
+        actors: Record<string, number>;
+        moments: Record<string, number>;
+      };
       const [busiest] = Object.entries(now.moments).sort(([, a], [, b]) => b - a);
-      const ghostly = { actors: { ...now.actors, A: now.actors.A - 1 }, moments: { ...now.moments, [busiest[0]]: busiest[1] - 1 }, unread: { ghost: '0'.repeat(64) } };
+      const ghostly = {
+        actors: { ...now.actors, A: now.actors.A - 1 },
+        moments: { ...now.moments, [busiest[0]]: busiest[1] - 1 },
+        unread: { ghost: '0'.repeat(64) },
+      };
       await fs.writeFile(summaryPath(graphId), JSON.stringify({ ...now, ...ghostly }));
       await editEvent(graphId, 'e6', 'Later');
       expect(await metadataOf(graphId)).toEqual(await recount(graphId));
@@ -438,7 +539,10 @@ describe('recording a batch', () => {
 
     it('recounts a summary kept before unread events were listed', async () => {
       const graphId = await graphOf(0, 30);
-      const { unread: _unread, ...rest } = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as Record<string, unknown>;
+      const { unread: _unread, ...rest } = JSON.parse(await fs.readFile(summaryPath(graphId), 'utf-8')) as Record<
+        string,
+        unknown
+      >;
       await fs.writeFile(summaryPath(graphId), JSON.stringify({ ...rest, v: 1 }));
       const cost = await counted(() => editEvent(graphId, 'e3', 'Later'));
       // A recount reads every event.
@@ -456,7 +560,13 @@ describe('recording a batch', () => {
       const actors = ['Ada', 'Bo', 'Cy'];
       const times = ['1700-01-01T00:00:00.000Z', '1850-06-01T00:00:00.000Z', '-100000-01-01T00:00:00.000Z'];
       const graphId = await graphOf(0, 0);
-      await run(document([], Array.from({ length: 30 }, (_, i) => event(`p${i}`, actors[i % 3], times[i % 3]))), graphId);
+      await run(
+        document(
+          [],
+          Array.from({ length: 30 }, (_, i) => event(`p${i}`, actors[i % 3], times[i % 3]))
+        ),
+        graphId
+      );
       for (const id of ['p3', 'p7', 'p11']) await fs.rm(await objectOf(graphId, id));
       await fs.rm(summaryPath(graphId));
       await run(document([], [event('start', 'Ada')]), graphId);
@@ -486,7 +596,9 @@ describe('recording a batch', () => {
       const graphId = await graphOf(1, 2);
       // Counts that add up, but computed from some other head: an actor that is not there.
       const kept = (await container.graphRepository.findById(graphId))!.metadata!;
-      await container.graphRepository.update(graphId, { metadata: { ...kept, actors: ['Ghost'], headTree: 'not-the-head' } });
+      await container.graphRepository.update(graphId, {
+        metadata: { ...kept, actors: ['Ghost'], headTree: 'not-the-head' },
+      });
       await run(document([], [event('later', 'Real')]), graphId);
       const after = (await container.graphRepository.findById(graphId))!.metadata!;
       expect(after.actors).toEqual(['A', 'Real']);
@@ -510,9 +622,21 @@ describe('recording a batch', () => {
       };
       // Few actors and moments, so deletes often take an actor's last event or the earliest or latest one.
       const actors = ['Ada', 'Bo', 'Cy', '__proto__'];
-      const times = ['1700-01-01T00:00:00.000Z', '1850-06-01T00:00:00.000Z', '1999-12-31T00:00:00.000Z', '-100000-01-01T00:00:00.000Z', '+100000-01-01T00:00:00.000Z'];
+      const times = [
+        '1700-01-01T00:00:00.000Z',
+        '1850-06-01T00:00:00.000Z',
+        '1999-12-31T00:00:00.000Z',
+        '-100000-01-01T00:00:00.000Z',
+        '+100000-01-01T00:00:00.000Z',
+      ];
       const graphId = await graphOf(0, 0);
-      await run(document([], Array.from({ length: 30 }, (_, i) => event(`p${i}`, actors[i % 4], times[i % 5]))), graphId);
+      await run(
+        document(
+          [],
+          Array.from({ length: 30 }, (_, i) => event(`p${i}`, actors[i % 4], times[i % 5]))
+        ),
+        graphId
+      );
       let next = 0;
       for (let step = 0; step < 60; step++) {
         const scoped = await container.graphScopedRepositories(graphId);
@@ -522,7 +646,11 @@ describe('recording a batch', () => {
           if (roll === 0 || ids.length < 20) {
             await run(document([], [event(`q${next++}`, actors[random(4)], times[random(5)])]), graphId);
           } else if (roll === 1) {
-            await run(document([], [event(ids[random(ids.length)], actors[random(4)], times[random(5)])]), graphId, 'overwrite');
+            await run(
+              document([], [event(ids[random(ids.length)], actors[random(4)], times[random(5)])]),
+              graphId,
+              'overwrite'
+            );
           } else {
             const id = ids[random(ids.length)];
             await scoped.eventRepository.delete(id);
@@ -532,7 +660,9 @@ describe('recording a batch', () => {
         // A recount would read every event (20 or more).
         expect(cost.reads, `reads at step ${step} (roll ${roll})`).toBeLessThanOrEqual(4);
         const kept = (await container.graphRepository.findById(graphId))!.metadata;
-        expect(kept, `after step ${step} (roll ${roll})`).toEqual(await container.graphRepository.calculateMetadata(graphId));
+        expect(kept, `after step ${step} (roll ${roll})`).toEqual(
+          await container.graphRepository.calculateMetadata(graphId)
+        );
       }
     }, 120000);
 
@@ -543,7 +673,14 @@ describe('recording a batch', () => {
         return seed % n;
       };
       const actors = ['Ada', 'Bo', 'Cy', 'Di'];
-      const times = ['1700-01-01T00:00:00.000Z', '1850-06-01T00:00:00.000Z', '1999-12-31T00:00:00.000Z', '0044-03-15T00:00:00.000Z', '-100000-01-01T00:00:00.000Z', '+100000-01-01T00:00:00.000Z'];
+      const times = [
+        '1700-01-01T00:00:00.000Z',
+        '1850-06-01T00:00:00.000Z',
+        '1999-12-31T00:00:00.000Z',
+        '0044-03-15T00:00:00.000Z',
+        '-100000-01-01T00:00:00.000Z',
+        '+100000-01-01T00:00:00.000Z',
+      ];
       const graphId = await graphOf(2, 3);
       let next = 0;
       for (let step = 0; step < 40; step++) {
@@ -551,7 +688,10 @@ describe('recording a batch', () => {
         const events = (await scoped.eventRepository.findAll()).map((e) => e.id);
         const roll = random(10);
         if (roll < 4) {
-          const doc = document([arc(`fa${next}`)], [event(`fe${next}`, actors[random(4)], times[random(times.length)])]);
+          const doc = document(
+            [arc(`fa${next}`)],
+            [event(`fe${next}`, actors[random(4)], times[random(times.length)])]
+          );
           next++;
           await run(doc, graphId);
         } else if (roll < 6 && events.length > 0) {
@@ -568,20 +708,35 @@ describe('recording a batch', () => {
         } else {
           const side = await container.graphService.branchGraph(graphId, { name: `fuzz ${step}` });
           await run(document([], [event(`side${step}`, actors[random(4)], times[random(times.length)])]), side.id);
-          await container.graphService.mergeGraph(graphId, { sourceGraphId: side.id, conflictResolution: 'keep-source' });
+          await container.graphService.mergeGraph(graphId, {
+            sourceGraphId: side.id,
+            conflictResolution: 'keep-source',
+          });
         }
         const kept = (await container.graphRepository.findById(graphId))!.metadata;
-        expect(kept, `after step ${step} (roll ${roll})`).toEqual(await container.graphRepository.calculateMetadata(graphId));
+        expect(kept, `after step ${step} (roll ${roll})`).toEqual(
+          await container.graphRepository.calculateMetadata(graphId)
+        );
       }
     }, 120000);
   });
 
   describe('reconciling pairs', () => {
-    const link = (cause: string, effect: string) => ({ cause_event_id: cause, effect_event_id: effect, weight: 0.5, confidence: 0.5, evidence: 'because', relationship_type: 'direct' });
+    const link = (cause: string, effect: string) => ({
+      cause_event_id: cause,
+      effect_event_id: effect,
+      weight: 0.5,
+      confidence: 0.5,
+      evidence: 'because',
+      relationship_type: 'direct',
+    });
     async function graphWithOneLink(): Promise<string> {
       graphCount += 1;
       const id = (await container.graphService.createGraph({ name: `Reconcile ${graphCount}` })).id;
-      await run({ metadata: {}, data: { arcs: [], events: [event('p'), event('q')], causalRelationships: [link('p', 'q')] } }, id);
+      await run(
+        { metadata: {}, data: { arcs: [], events: [event('p'), event('q')], causalRelationships: [link('p', 'q')] } },
+        id
+      );
       return id;
     }
 
@@ -599,7 +754,14 @@ describe('recording a batch', () => {
     it('drops the link an overwrite import replaced', async () => {
       const graphId = await graphWithOneLink();
       const [old] = Object.keys((await container.graphRepository.checkout(graphId)).relationships);
-      await run({ metadata: {}, data: { arcs: [], events: [], causalRelationships: [{ ...link('p', 'q'), evidence: 'replaced' }] } }, graphId, 'overwrite');
+      await run(
+        {
+          metadata: {},
+          data: { arcs: [], events: [], causalRelationships: [{ ...link('p', 'q'), evidence: 'replaced' }] },
+        },
+        graphId,
+        'overwrite'
+      );
       const head = await container.graphRepository.checkout(graphId);
       // A fragment's link without an id is the graph's link between its two
       // events: the replacement takes its id, and nothing of the old one is left.
@@ -610,7 +772,9 @@ describe('recording a batch', () => {
 
   describe('the kept trees', () => {
     it('keeps the tree a read used last: a hit counts as recent', async () => {
-      const versions = (container.graphRepository as unknown as { versionRepository: { keepsTree(id: string): boolean } }).versionRepository;
+      const versions = (
+        container.graphRepository as unknown as { versionRepository: { keepsTree(id: string): boolean } }
+      ).versionRepository;
       const ids: string[] = [];
       for (let i = 0; i < 8; i++) ids.push(await graphOf(1, 1));
       expect(versions.keepsTree(ids[0])).toBe(true);
@@ -621,7 +785,8 @@ describe('recording a batch', () => {
     });
 
     it('are bounded, and a soft-deleted graph is let go', async () => {
-      const versions = (container.graphRepository as unknown as { versionRepository: { keptTreeCount(): number } }).versionRepository;
+      const versions = (container.graphRepository as unknown as { versionRepository: { keptTreeCount(): number } })
+        .versionRepository;
       const ids: string[] = [];
       for (let i = 0; i < 12; i++) ids.push(await graphOf(1, 1));
       expect(versions.keptTreeCount()).toBeLessThanOrEqual(8);

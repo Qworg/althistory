@@ -1,0 +1,13 @@
+# Prettier for the frontend (an editor's format-on-save; no script runs it yet).
+#
+# The frontend's style differs from the backend's: no semicolons. Without this
+# file Prettier's defaults (double quotes, semicolons) would rewrite every line
+# a formatter touched. 120 columns and ES5 trailing commas match the code best.
+#
+# endOfLine: auto keeps each file's own line endings (some files are CRLF);
+# see timeline/.prettierrc.yaml.
+singleQuote: true
+semi: false
+printWidth: 120
+trailingComma: es5
+endOfLine: auto

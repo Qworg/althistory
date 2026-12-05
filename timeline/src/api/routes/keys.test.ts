@@ -45,7 +45,12 @@ vi.mock('@/api/middleware', async () => {
           hasAnyPermission: () => true,
           canAccessGraph: () => true,
           rateLimit: { requestsPerMinute: 60, requestsPerHour: 1000, requestsPerDay: 10000 },
-          toJSON: () => ({ id: 'test-key-id', name: 'Test Key', keyPrefix: 'ak_test123', permissions: PERMISSION_GROUPS.admin }),
+          toJSON: () => ({
+            id: 'test-key-id',
+            name: 'Test Key',
+            keyPrefix: 'ak_test123',
+            permissions: PERMISSION_GROUPS.admin,
+          }),
         };
       }
       next();
@@ -88,9 +93,14 @@ describe('Keys Routes', () => {
         batchSizeLimit: 1000,
         concurrentStreams: 5,
       },
-      toJSON: () => ({ id: 'test-key-id', name: 'Test Key', keyPrefix: 'ak_test123', permissions: PERMISSION_GROUPS.admin }),
+      toJSON: () => ({
+        id: 'test-key-id',
+        name: 'Test Key',
+        keyPrefix: 'ak_test123',
+        permissions: PERMISSION_GROUPS.admin,
+      }),
     };
-    
+
     mockApiKeyRef = mockApiKey;
 
     mockAuthService = {
@@ -122,7 +132,10 @@ describe('Keys Routes', () => {
         hour: { count: 340, resetAt },
         day: { count: 5600, resetAt },
       }),
-      getHistory: vi.fn().mockReturnValue([{ start: 0, count: 0 }, { start: 3_600_000, count: 7 }]),
+      getHistory: vi.fn().mockReturnValue([
+        { start: 0, count: 0 },
+        { start: 3_600_000, count: 7 },
+      ]),
     };
 
     mockCancelOwnedBy = vi.fn().mockReturnValue(0);
@@ -151,18 +164,13 @@ describe('Keys Routes', () => {
 
   describe('GET /api/keys', () => {
     it('should return 401 without authentication', async () => {
-      const response = await request(app)
-        .get('/api/keys')
-        .expect(401);
+      const response = await request(app).get('/api/keys').expect(401);
 
       expect(response.body.error.message).toBe('API key is required');
     });
 
     it('should list all keys for admin', async () => {
-      const response = await request(app)
-        .get('/api/keys')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(200);
+      const response = await request(app).get('/api/keys').set('X-API-Key', 'valid-admin-key').expect(200);
 
       expect(response.body.keys).toBeDefined();
       expect(response.body.pagination).toBeDefined();
@@ -173,10 +181,7 @@ describe('Keys Routes', () => {
     });
 
     it('should filter active only keys', async () => {
-      await request(app)
-        .get('/api/keys?activeOnly=true')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(200);
+      await request(app).get('/api/keys?activeOnly=true').set('X-API-Key', 'valid-admin-key').expect(200);
 
       expect(mockAuthService.listApiKeys).toHaveBeenCalledWith({ activeOnly: true });
     });
@@ -184,10 +189,7 @@ describe('Keys Routes', () => {
 
   describe('GET /api/keys/me', () => {
     it('should return current key info', async () => {
-      const response = await request(app)
-        .get('/api/keys/me')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(200);
+      const response = await request(app).get('/api/keys/me').set('X-API-Key', 'valid-admin-key').expect(200);
 
       expect(response.body.name).toBe('Test Key');
       expect(response.body.keyHash).toBeUndefined(); // Should not expose hash
@@ -196,10 +198,7 @@ describe('Keys Routes', () => {
 
   describe('GET /api/keys/stats', () => {
     it('should return key statistics', async () => {
-      const response = await request(app)
-        .get('/api/keys/stats')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(200);
+      const response = await request(app).get('/api/keys/stats').set('X-API-Key', 'valid-admin-key').expect(200);
 
       expect(response.body.total).toBe(5);
       expect(response.body.active).toBe(4);
@@ -209,9 +208,7 @@ describe('Keys Routes', () => {
 
   describe('GET /api/keys/:id/usage', () => {
     it('should return 401 without authentication', async () => {
-      await request(app)
-        .get('/api/keys/test-key-id/usage')
-        .expect(401);
+      await request(app).get('/api/keys/test-key-id/usage').expect(401);
     });
 
     it('should turn away a key without the admin permission', async () => {
@@ -245,7 +242,10 @@ describe('Keys Routes', () => {
       expect(response.body.currentUsage.minute.resetAt).toBe(mockWindowResetAt);
       // Requests over time (Req 20.4): the key's hours, as the limiter kept them.
       expect(mockRateLimitService.getHistory).toHaveBeenCalledWith('test-key-id', expect.any(Number));
-      expect(response.body.history).toEqual([{ start: 0, count: 0 }, { start: 3_600_000, count: 7 }]);
+      expect(response.body.history).toEqual([
+        { start: 0, count: 0 },
+        { start: 3_600_000, count: 7 },
+      ]);
     });
 
     it('should read the usage of the key that was asked for', async () => {
@@ -465,10 +465,7 @@ describe('Keys Routes', () => {
 
   describe('GET /api/keys/:id', () => {
     it('should get key by ID', async () => {
-      const response = await request(app)
-        .get('/api/keys/test-key-id')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(200);
+      const response = await request(app).get('/api/keys/test-key-id').set('X-API-Key', 'valid-admin-key').expect(200);
 
       expect(response.body.id).toBe('test-key-id');
       expect(mockAuthService.getApiKey).toHaveBeenCalledWith('test-key-id');
@@ -477,10 +474,7 @@ describe('Keys Routes', () => {
     it('should return 404 for non-existent key, in the shape every route answers with (#116)', async () => {
       mockAuthService.getApiKey.mockResolvedValue(null);
 
-      const response = await request(app)
-        .get('/api/keys/non-existent')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(404);
+      const response = await request(app).get('/api/keys/non-existent').set('X-API-Key', 'valid-admin-key').expect(404);
       expect(response.body.error).toMatchObject({
         code: 'KEY_NOT_FOUND',
         message: 'API key not found: non-existent',
@@ -505,42 +499,36 @@ describe('Keys Routes', () => {
     });
   });
 
-  describe("the last admin key", () => {
-    it("answers 409 LAST_ADMIN_KEY in the standard error shape when an update would leave none", async () => {
-      mockAuthService.updateApiKey.mockRejectedValueOnce(
-        new LastAdminKeyError("update"),
-      );
+  describe('the last admin key', () => {
+    it('answers 409 LAST_ADMIN_KEY in the standard error shape when an update would leave none', async () => {
+      mockAuthService.updateApiKey.mockRejectedValueOnce(new LastAdminKeyError('update'));
       const response = await request(app)
-        .put("/api/keys/test-key-id")
-        .set("X-API-Key", "valid-admin-key")
-        .send({ permissions: ["read:events"] })
+        .put('/api/keys/test-key-id')
+        .set('X-API-Key', 'valid-admin-key')
+        .send({ permissions: ['read:events'] })
         .expect(409);
       expect(response.body.error).toMatchObject({
-        code: "LAST_ADMIN_KEY",
-        requestId: "test-request-id",
-        path: "/api/keys/test-key-id",
+        code: 'LAST_ADMIN_KEY',
+        requestId: 'test-request-id',
+        path: '/api/keys/test-key-id',
         timestamp: expect.any(String),
       });
       expect(response.body.error.message).toMatch(/no lasting admin key/);
     });
 
-    it("answers 409 for a revoke or delete that would leave none", async () => {
-      mockAuthService.revokeApiKey.mockRejectedValueOnce(
-        new LastAdminKeyError("revoke"),
-      );
-      mockAuthService.deleteApiKey.mockRejectedValueOnce(
-        new LastAdminKeyError("delete"),
-      );
+    it('answers 409 for a revoke or delete that would leave none', async () => {
+      mockAuthService.revokeApiKey.mockRejectedValueOnce(new LastAdminKeyError('revoke'));
+      mockAuthService.deleteApiKey.mockRejectedValueOnce(new LastAdminKeyError('delete'));
       const revoked = await request(app)
-        .post("/api/keys/other-key-id/revoke")
-        .set("X-API-Key", "valid-admin-key")
+        .post('/api/keys/other-key-id/revoke')
+        .set('X-API-Key', 'valid-admin-key')
         .expect(409);
       const deleted = await request(app)
-        .delete("/api/keys/other-key-id")
-        .set("X-API-Key", "valid-admin-key")
+        .delete('/api/keys/other-key-id')
+        .set('X-API-Key', 'valid-admin-key')
         .expect(409);
-      expect(revoked.body.error.code).toBe("LAST_ADMIN_KEY");
-      expect(deleted.body.error.code).toBe("LAST_ADMIN_KEY");
+      expect(revoked.body.error.code).toBe('LAST_ADMIN_KEY');
+      expect(deleted.body.error.code).toBe('LAST_ADMIN_KEY');
     });
   });
 
@@ -562,10 +550,7 @@ describe('Keys Routes', () => {
     });
 
     it('should not allow revoking own key', async () => {
-      await request(app)
-        .post('/api/keys/test-key-id/revoke')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(400);
+      await request(app).post('/api/keys/test-key-id/revoke').set('X-API-Key', 'valid-admin-key').expect(400);
     });
   });
 
@@ -586,10 +571,7 @@ describe('Keys Routes', () => {
     });
 
     it('should not allow deleting own key', async () => {
-      await request(app)
-        .delete('/api/keys/test-key-id')
-        .set('X-API-Key', 'valid-admin-key')
-        .expect(400);
+      await request(app).delete('/api/keys/test-key-id').set('X-API-Key', 'valid-admin-key').expect(400);
     });
   });
 });

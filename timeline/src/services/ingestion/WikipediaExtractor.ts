@@ -41,13 +41,7 @@ import { DataSource } from '../ExportService';
 import { HttpClient, JsonValue, parseJsonBody, wikimediaUserAgent } from './http';
 import { newTempId } from './ids';
 import { extractCapitalizedEntities, extractDates, shapedConfidence, splitSentences } from './text-patterns';
-import {
-  ExtractedEvent,
-  ExtractionContext,
-  ExtractionResult,
-  Extractor,
-  WikipediaExtractionInput,
-} from './types';
+import { ExtractedEvent, ExtractionContext, ExtractionResult, Extractor, WikipediaExtractionInput } from './types';
 import { patternConfidence } from './TextExtractor';
 
 const MAX_LINK_DEPTH = 3;
@@ -264,21 +258,18 @@ function readStringOrStar(value: JsonValue | undefined): string {
  * a citation template is removed.
  */
 export function cleanWikiText(value: string): string {
-  return renderWikiTemplates(
-    value
-      .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
-      .replace(/<ref[^>]*\/>/gi, ''),
-    'prose'
-  )
-    // `<br>` is a line break between text, so it becomes a separator rather
-    // than joining the two sides together.
-    .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
-    .replace(/\[\[([^\]]*)\]\]/g, '$1')
-    .replace(/'''?/g, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    renderWikiTemplates(value.replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '').replace(/<ref[^>]*\/>/gi, ''), 'prose')
+      // `<br>` is a line break between text, so it becomes a separator rather
+      // than joining the two sides together.
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
+      .replace(/\[\[([^\]]*)\]\]/g, '$1')
+      .replace(/'''?/g, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 /**
@@ -441,9 +432,7 @@ export function renderWikiTemplates(text: string, mode: TemplateRenderMode): str
  * shared patterns unless it carries an era suffix.
  */
 function formatTemplateDate(args: string[]): string | null {
-  const numbers = args
-    .filter((arg) => /^\d{1,4}$/.test(arg))
-    .map((arg) => parseInt(arg, 10));
+  const numbers = args.filter((arg) => /^\d{1,4}$/.test(arg)).map((arg) => parseInt(arg, 10));
 
   if (numbers.length >= 3) {
     const [year, month, day] = numbers;
@@ -574,11 +563,7 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     return links.filter((link) => filter.test(link));
   }
 
-  private extractFromArticle(
-    page: WikipediaPage,
-    articleUrl: string,
-    context?: ExtractionContext
-  ): ExtractedEvent[] {
+  private extractFromArticle(page: WikipediaPage, articleUrl: string, context?: ExtractionContext): ExtractedEvent[] {
     const events = this.extractFromInfoboxes(page, articleUrl);
     events.push(...this.extractFromHistorySections(page, articleUrl, context));
     events.push(...this.extractFromProse(page, articleUrl, context));
@@ -663,11 +648,7 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     return events;
   }
 
-  private extractFromProse(
-    page: WikipediaPage,
-    articleUrl: string,
-    context?: ExtractionContext
-  ): ExtractedEvent[] {
+  private extractFromProse(page: WikipediaPage, articleUrl: string, context?: ExtractionContext): ExtractedEvent[] {
     const extractedAt = this.now().toISOString();
     const prose = cleanWikiText(stripSectionHeadings(page.wikitext));
     const events: ExtractedEvent[] = [];
@@ -737,7 +718,10 @@ function stripSectionHeadings(wikitext: string): string {
 
 /** Shapes that make a regex backtrack catastrophically on a long input. */
 const UNSAFE_LINK_FILTER_SHAPES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
-  { pattern: /\([^()]*[+*}][^()]*\)\s*(?:[+*]|\{\d+(?:,\d*)?\})/, reason: 'a quantifier on a group that is itself quantified' },
+  {
+    pattern: /\([^()]*[+*}][^()]*\)\s*(?:[+*]|\{\d+(?:,\d*)?\})/,
+    reason: 'a quantifier on a group that is itself quantified',
+  },
   { pattern: /\([^()]*\|[^()]*\)\s*(?:[+*]|\{\d+(?:,\d*)?\})/, reason: 'a quantifier on an alternation group' },
   { pattern: /\\[1-9]/, reason: 'a backreference' },
 ];
@@ -754,9 +738,7 @@ const UNSAFE_LINK_FILTER_SHAPES: ReadonlyArray<{ pattern: RegExp; reason: string
  */
 export function assertSafeLinkFilter(pattern: string): void {
   if (pattern.length > MAX_LINK_FILTER_LENGTH) {
-    throw new Error(
-      `Unsafe link filter pattern: longer than ${MAX_LINK_FILTER_LENGTH} characters`
-    );
+    throw new Error(`Unsafe link filter pattern: longer than ${MAX_LINK_FILTER_LENGTH} characters`);
   }
   for (const shape of UNSAFE_LINK_FILTER_SHAPES) {
     if (shape.pattern.test(pattern)) {

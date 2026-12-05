@@ -28,7 +28,10 @@ describe('live store durability', () => {
   let testDataDir: string;
   let key: string;
 
-  async function boot(patch?: (container: Container) => void, options?: Parameters<Container['initialize']>[0]): Promise<void> {
+  async function boot(
+    patch?: (container: Container) => void,
+    options?: Parameters<Container['initialize']>[0]
+  ): Promise<void> {
     const config = loadConfig();
     container = initializeContainer(initializeDatabaseManager(config.database), config);
     patch?.(container);
@@ -57,8 +60,23 @@ describe('live store durability', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Durability',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs', 'export'],
-        rateLimit: { requestsPerMinute: 100000, requestsPerHour: 1000000, requestsPerDay: 10000000, batchSizeLimit: 1000 },
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+          'export',
+        ],
+        rateLimit: {
+          requestsPerMinute: 100000,
+          requestsPerHour: 1000000,
+          requestsPerDay: 10000000,
+          batchSizeLimit: 1000,
+        },
       })
     ).key;
   });
@@ -68,13 +86,22 @@ describe('live store durability', () => {
     await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => undefined);
   });
 
-  const asKey = (req: request.Test, graphId: string): request.Test => req.set('X-API-Key', key).set('X-Graph-Id', graphId);
+  const asKey = (req: request.Test, graphId: string): request.Test =>
+    req.set('X-API-Key', key).set('X-Graph-Id', graphId);
   const newGraph = async (name: string): Promise<string> => (await container.graphService.createGraph({ name })).id;
   const postEvent = (graphId: string, body: Record<string, unknown>): request.Test =>
-    asKey(request(app).post('/api/events'), graphId).send({ actor: 'Caesar', target: 'Rome', timestamp: '1900-01-01T00:00:00.000Z', ...body });
+    asKey(request(app).post('/api/events'), graphId).send({
+      actor: 'Caesar',
+      target: 'Rome',
+      timestamp: '1900-01-01T00:00:00.000Z',
+      ...body,
+    });
   const liveDescriptions = async (graphId: string): Promise<Record<string, string>> => {
     const response = await asKey(request(app).get('/api/events'), graphId).expect(200);
-    const events = (response.body.data ?? response.body.events ?? response.body) as Array<{ id: string; description: string }>;
+    const events = (response.body.data ?? response.body.events ?? response.body) as Array<{
+      id: string;
+      description: string;
+    }>;
     return Object.fromEntries(events.map((event) => [event.id, event.description]));
   };
   const liveFile = (graphId: string): string => container.graphContextStore.getFilePath(graphId);
@@ -84,18 +111,27 @@ describe('live store durability', () => {
       const graphId = await newGraph('Killed');
       const created = await postEvent(graphId, { description: 'DURABILITY PROBE' }).expect(201);
       const id = (created.body.data ?? created.body).id as string;
-      await asKey(request(app).put(`/api/events/${id}`), graphId).send({ description: 'Renamed probe' }).expect(200);
+      await asKey(request(app).put(`/api/events/${id}`), graphId)
+        .send({ description: 'Renamed probe' })
+        .expect(200);
 
       kill();
       await boot();
 
       expect(await liveDescriptions(graphId)).toEqual({ [id]: 'Renamed probe' });
-      await asKey(request(app).put(`/api/events/${id}`), graphId).send({ description: 'Edited after the restart' }).expect(200);
+      await asKey(request(app).put(`/api/events/${id}`), graphId)
+        .send({ description: 'Edited after the restart' })
+        .expect(200);
     });
 
     it('keeps every event of a batch', async () => {
       const graphId = await newGraph('Killed batch');
-      const events = Array.from({ length: 5 }, (_, i) => ({ description: `Batch ${i}`, actor: 'A', target: 'B', timestamp: `190${i}-01-01T00:00:00.000Z` }));
+      const events = Array.from({ length: 5 }, (_, i) => ({
+        description: `Batch ${i}`,
+        actor: 'A',
+        target: 'B',
+        timestamp: `190${i}-01-01T00:00:00.000Z`,
+      }));
       await asKey(request(app).post('/api/batch/events'), graphId).send({ graphId, events }).expect(201);
 
       kill();
@@ -121,8 +157,13 @@ describe('live store durability', () => {
       await fs.writeFile(liveFile(graphId), snapshot);
       await boot();
 
-      expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-first`]: 'First', [`${graphId}-second`]: 'Second' });
-      expect(JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')).syncedVersion).toBe((await container.graphRepository.getLatestVersion(graphId))!.version);
+      expect(await liveDescriptions(graphId)).toEqual({
+        [`${graphId}-first`]: 'First',
+        [`${graphId}-second`]: 'Second',
+      });
+      expect(JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')).syncedVersion).toBe(
+        (await container.graphRepository.getLatestVersion(graphId))!.version
+      );
     });
 
     it('rebuilds a store saved before it recorded its version, when it is older than the head', async () => {
@@ -147,11 +188,22 @@ describe('live store durability', () => {
         .send({ name: 'Era', start_time: '1890-01-01T00:00:00.000Z', end_time: '1910-01-01T00:00:00.000Z', level: 0 })
         .expect(201);
       await asKey(request(app).post('/api/causal/link'), graphId)
-        .send({ causeEventId: `${graphId}-only`, effectEventId: `${graphId}-effect`, relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'e' } })
+        .send({
+          causeEventId: `${graphId}-only`,
+          effectEventId: `${graphId}-effect`,
+          relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'e' },
+        })
         .expect(201);
       // An entity no version holds: versioned, and the store, which then holds exactly the head, is kept.
       const store = await container.graphContextStore.getStore(graphId);
-      await store.createNode(['Event'], { id: `${graphId}-unversioned`, description: 'Unversioned', actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z', metadata: '{}' });
+      await store.createNode(['Event'], {
+        id: `${graphId}-unversioned`,
+        description: 'Unversioned',
+        actor: 'A',
+        target: 'B',
+        timestamp: '1900-01-01T00:00:00.000Z',
+        metadata: '{}',
+      });
       kill();
       const legacy = JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')) as Record<string, unknown>;
       delete legacy.syncedVersion;
@@ -161,9 +213,19 @@ describe('live store durability', () => {
       await fs.utimes(liveFile(graphId), later, later);
       await boot();
 
-      expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-effect`]: 'Effect', [`${graphId}-only`]: 'Only', [`${graphId}-unversioned`]: 'Unversioned' });
-      expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([`${graphId}-effect`, `${graphId}-only`, `${graphId}-unversioned`]);
-      expect(JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')).syncedVersion).toBe((await container.graphRepository.getLatestVersion(graphId))!.version);
+      expect(await liveDescriptions(graphId)).toEqual({
+        [`${graphId}-effect`]: 'Effect',
+        [`${graphId}-only`]: 'Only',
+        [`${graphId}-unversioned`]: 'Unversioned',
+      });
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([
+        `${graphId}-effect`,
+        `${graphId}-only`,
+        `${graphId}-unversioned`,
+      ]);
+      expect(JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')).syncedVersion).toBe(
+        (await container.graphRepository.getLatestVersion(graphId))!.version
+      );
       expect(await backupsOf(graphId)).toEqual([]);
     });
 
@@ -183,7 +245,10 @@ describe('live store durability', () => {
 
       expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-only`]: 'Only' });
       const [copy] = await backupsOf(graphId);
-      const saved = JSON.parse(await fs.readFile(path.join(testDataDir, 'backups', copy), 'utf8')) as { repair: Record<string, unknown>; nodes: Record<string, { properties: { description: string } }> };
+      const saved = JSON.parse(await fs.readFile(path.join(testDataDir, 'backups', copy), 'utf8')) as {
+        repair: Record<string, unknown>;
+        nodes: Record<string, { properties: { description: string } }>;
+      };
       expect(saved.repair).toMatchObject({ differsFromHead: [`${graphId}-only`] });
       expect(saved.nodes[`${graphId}-only`].properties.description).toBe('Only, edited in the store');
     });
@@ -211,7 +276,9 @@ describe('live store durability', () => {
       properties: { id, description, actor: 'A', target: 'B', timestamp: '1800-01-01T00:00:00.000Z', metadata: '{}' },
     });
     const backupsOf = async (graphId: string): Promise<string[]> =>
-      (await fs.readdir(path.join(testDataDir, 'backups')).catch(() => [] as string[])).filter((name) => name.startsWith(`${graphId}_before-repair_`));
+      (await fs.readdir(path.join(testDataDir, 'backups')).catch(() => [] as string[])).filter((name) =>
+        name.startsWith(`${graphId}_before-repair_`)
+      );
 
     /**
      * A store an older release left: saved after A and B were made, and
@@ -222,7 +289,9 @@ describe('live store durability', () => {
       await postEvent(graphId, { id: `${graphId}-a`, description: 'A' }).expect(201);
       await postEvent(graphId, { id: `${graphId}-b`, description: 'B' }).expect(201);
       const snapshot = JSON.parse(await fs.readFile(liveFile(graphId), 'utf8')) as Record<string, unknown>;
-      await asKey(request(app).delete(`/api/events/${graphId}-b`), graphId).expect((response) => expect(response.status).toBeLessThan(300));
+      await asKey(request(app).delete(`/api/events/${graphId}-b`), graphId).expect((response) =>
+        expect(response.status).toBeLessThan(300)
+      );
       await postEvent(graphId, { id: `${graphId}-c`, description: 'C' }).expect(201);
       kill();
       delete snapshot.syncedVersion;
@@ -254,7 +323,9 @@ describe('live store durability', () => {
       const refused = await postEvent(graphId, { id: `${graphId}-d`, description: 'D' });
       expect(refused.status).toBe(503);
       expect(refused.body.error.details).toMatchObject({ code: 'GRAPH_REPAIR_FAILED', graphId });
-      const revive = await asKey(request(app).put(`/api/events/${graphId}-b`), graphId).send({ description: 'B, deleted in the head' });
+      const revive = await asKey(request(app).put(`/api/events/${graphId}-b`), graphId).send({
+        description: 'B, deleted in the head',
+      });
       expect(revive.status).toBe(503);
       // A rollback commits a version before it rebuilds the live store: refused before it records one (review 4).
       const versions = (await container.graphRepository.getVersionHistory(graphId, 1000, 0)).total;
@@ -266,9 +337,14 @@ describe('live store durability', () => {
       // (Through the service: the import route keeps the data directory it was loaded with.)
       const exported = await asKey(request(app).get('/api/export'), graphId).expect(200);
       const importer = new ImportService({ dataDir: testDataDir });
-      await expect(importer.executeImport(exported.body, { graphId, mode: 'merge', conflictResolution: 'skip' })).rejects.toBeInstanceOf(GraphRepairFailedError);
+      await expect(
+        importer.executeImport(exported.body, { graphId, mode: 'merge', conflictResolution: 'skip' })
+      ).rejects.toBeInstanceOf(GraphRepairFailedError);
       expect((await container.graphRepository.getVersionHistory(graphId, 1000, 0)).total).toBe(versions);
-      expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([`${graphId}-a`, `${graphId}-c`]);
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual([
+        `${graphId}-a`,
+        `${graphId}-c`,
+      ]);
       await asKey(request(app).get('/api/events'), graphId).expect(200);
       kill();
       await boot();
@@ -297,7 +373,17 @@ describe('live store durability', () => {
       await fs.mkdir(path.dirname(liveFile(graphId)), { recursive: true });
       await fs.writeFile(
         liveFile(graphId),
-        JSON.stringify({ nodes: Object.fromEntries(ids.map((id) => [id, legacyEvent(id, id)])), relationships: {}, nodesByLabel: { Event: ids }, relationshipsByType: {}, backups: [] }, null, 2)
+        JSON.stringify(
+          {
+            nodes: Object.fromEntries(ids.map((id) => [id, legacyEvent(id, id)])),
+            relationships: {},
+            nodesByLabel: { Event: ids },
+            relationshipsByType: {},
+            backups: [],
+          },
+          null,
+          2
+        )
       );
       await boot();
       expect(Object.keys((await container.graphRepository.checkout(graphId)).events).sort()).toEqual(ids);
@@ -312,7 +398,12 @@ describe('live store durability', () => {
     it('versions what only a store from before the record holds before rebuilding it, and copies it aside first (review 1)', async () => {
       const { graphId, snapshot } = await behindByOne('Legacy behind, with its own');
       kill();
-      const legacy = JSON.parse(snapshot) as { syncedVersion?: number; saveId?: string; nodes: Record<string, unknown>; nodesByLabel: Record<string, string[]> };
+      const legacy = JSON.parse(snapshot) as {
+        syncedVersion?: number;
+        saveId?: string;
+        nodes: Record<string, unknown>;
+        nodesByLabel: Record<string, string[]>;
+      };
       delete legacy.syncedVersion;
       delete legacy.saveId;
       legacy.nodes['only-live'] = legacyEvent('only-live', 'Only in the live store');
@@ -322,7 +413,9 @@ describe('live store durability', () => {
       await fs.utimes(liveFile(graphId), longAgo, longAgo);
       await boot();
 
-      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual([`${graphId}-first`, `${graphId}-second`, 'only-live'].sort());
+      expect(Object.keys(await liveDescriptions(graphId)).sort()).toEqual(
+        [`${graphId}-first`, `${graphId}-second`, 'only-live'].sort()
+      );
       expect(await backupsOf(graphId)).toHaveLength(1);
     });
 
@@ -334,7 +427,9 @@ describe('live store durability', () => {
       const copies = await backupsOf(graphId);
       expect(copies).toHaveLength(1);
       // The store as it was, with a note of what the repair found.
-      const { repair, ...copy } = JSON.parse(await fs.readFile(path.join(testDataDir, 'backups', copies[0]), 'utf8')) as Record<string, unknown>;
+      const { repair, ...copy } = JSON.parse(
+        await fs.readFile(path.join(testDataDir, 'backups', copies[0]), 'utf8')
+      ) as Record<string, unknown>;
       expect(copy).toEqual(JSON.parse(snapshot));
       expect(repair).toMatchObject({ reason: expect.any(String), headVersion: 1 });
     });
@@ -346,7 +441,9 @@ describe('live store durability', () => {
       await store.updateNode(`${graphId}-only`, { description: 'Unversioned, but the store holds the head' });
       kill();
       await boot();
-      expect(await liveDescriptions(graphId)).toEqual({ [`${graphId}-only`]: 'Unversioned, but the store holds the head' });
+      expect(await liveDescriptions(graphId)).toEqual({
+        [`${graphId}-only`]: 'Unversioned, but the store holds the head',
+      });
     });
   });
 
@@ -354,14 +451,23 @@ describe('live store durability', () => {
     it('restores an arc it deleted even when a later step reused its id', async () => {
       const graphId = await newGraph('Transaction');
       await asKey(request(app).post('/api/arcs'), graphId)
-        .send({ id: 'A', name: 'Era', start_time: '1800-01-01T00:00:00.000Z', end_time: '2000-01-01T00:00:00.000Z', level: 0 })
+        .send({
+          id: 'A',
+          name: 'Era',
+          start_time: '1800-01-01T00:00:00.000Z',
+          end_time: '2000-01-01T00:00:00.000Z',
+          level: 0,
+        })
         .expect(201);
       const response = await asKey(request(app).post('/api/batch/transaction'), graphId).send({
         graphId,
         atomic: true,
         operations: [
           { type: 'delete_arc', data: { id: 'A' } },
-          { type: 'create_event', data: { id: 'A', description: 'ev', actor: 'x', target: 'y', timestamp: '1900-01-01T00:00:00.000Z' } },
+          {
+            type: 'create_event',
+            data: { id: 'A', description: 'ev', actor: 'x', target: 'y', timestamp: '1900-01-01T00:00:00.000Z' },
+          },
           { type: 'update_event', data: { id: 'missing', description: 'z' } },
         ],
       });

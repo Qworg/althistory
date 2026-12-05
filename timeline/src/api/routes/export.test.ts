@@ -67,7 +67,6 @@ describe('Export routes (request-level)', () => {
     });
     exportKey = keyResponse.key;
 
-
     smallGraph = await container.graphService.createGraph({ name: 'Export Route Small' });
     await container.graphRepository.commitChanges(
       smallGraph.id,
@@ -519,9 +518,9 @@ describe('Export routes (request-level)', () => {
         .expect(200);
 
       expect(pinned.body.metadata.graphVersion).toBe(0);
-      expect(
-        pinned.body.data.events.find((e: { id: string }) => e.id === 'v0-event-2').description
-      ).toBe('Second version event');
+      expect(pinned.body.data.events.find((e: { id: string }) => e.id === 'v0-event-2').description).toBe(
+        'Second version event'
+      );
 
       const head = await request(app)
         .get('/api/export')
@@ -530,9 +529,9 @@ describe('Export routes (request-level)', () => {
         .expect(200);
 
       expect(head.body.metadata.graphVersion).toBe(1);
-      expect(
-        head.body.data.events.find((e: { id: string }) => e.id === 'v0-event-2').description
-      ).toBe('Second version event, edited at the head');
+      expect(head.body.data.events.find((e: { id: string }) => e.id === 'v0-event-2').description).toBe(
+        'Second version event, edited at the head'
+      );
     });
 
     it('carries the pinned version into an async export job', async () => {
@@ -622,9 +621,7 @@ describe('Export routes (request-level)', () => {
       };
       const estimate = await container.exportService.estimateExportSize(options);
       expect(estimate).toBeGreaterThan(container.exportService.maxInMemorySize);
-      await expect(container.exportService.exportGraph(options)).rejects.toThrow(
-        'too large for in-memory operation'
-      );
+      await expect(container.exportService.exportGraph(options)).rejects.toThrow('too large for in-memory operation');
 
       // The worker polls on an interval; this container polls immediately on
       // `start()`, so the job is usually done on the first pass.
@@ -641,10 +638,7 @@ describe('Export routes (request-level)', () => {
 
       // The status names where to download the file, not where it lies on
       // the server's disk (#116).
-      const status = await request(app)
-        .get(`/api/export/jobs/${jobId}`)
-        .set('X-API-Key', exportKey)
-        .expect(200);
+      const status = await request(app).get(`/api/export/jobs/${jobId}`).set('X-API-Key', exportKey).expect(200);
       expect(status.body.data.result.downloadUrl).toBe(`/api/export/jobs/${jobId}/download`);
       expect(status.body.data.result).not.toHaveProperty('outputPath');
       expect(JSON.stringify(status.body)).not.toContain(testDataDir);
@@ -726,10 +720,7 @@ describe('Export routes (request-level)', () => {
         requestedBy: 'key_someone_else',
       });
 
-      await request(app)
-        .get(`/api/export/jobs/${job.jobId}/download`)
-        .set('X-API-Key', restrictedKey)
-        .expect(404);
+      await request(app).get(`/api/export/jobs/${job.jobId}/download`).set('X-API-Key', restrictedKey).expect(404);
     });
 
     it('refuses the download to a key that was not the requester', async () => {
@@ -742,10 +733,7 @@ describe('Export routes (request-level)', () => {
 
       // The unrestricted key may read every graph, but it did not ask for this
       // job, so the embedded payloads are not its to have.
-      await request(app)
-        .get(`/api/export/jobs/${job.jobId}/download`)
-        .set('X-API-Key', exportKey)
-        .expect(404);
+      await request(app).get(`/api/export/jobs/${job.jobId}/download`).set('X-API-Key', exportKey).expect(404);
     });
 
     it('still lets the requester download it', async () => {
@@ -774,58 +762,37 @@ describe('Export routes (request-level)', () => {
   });
 
   describe('job access scoping', () => {
-    it('hides, and refuses, another graph\'s export jobs', async () => {
+    it("hides, and refuses, another graph's export jobs", async () => {
       const job = await container.jobService.createExportJob({
         graphId: largeGraph.id,
         scope: 'full',
       });
 
-      const list = await request(app)
-        .get('/api/export/jobs')
-        .set('X-API-Key', restrictedKey)
-        .expect(200);
+      const list = await request(app).get('/api/export/jobs').set('X-API-Key', restrictedKey).expect(200);
       expect(list.body.data.map((entry: { id: string }) => entry.id)).not.toContain(job.jobId);
 
-      await request(app)
-        .get(`/api/export/jobs/${job.jobId}`)
-        .set('X-API-Key', restrictedKey)
-        .expect(404);
+      await request(app).get(`/api/export/jobs/${job.jobId}`).set('X-API-Key', restrictedKey).expect(404);
 
-      await request(app)
-        .delete(`/api/export/jobs/${job.jobId}`)
-        .set('X-API-Key', restrictedKey)
-        .expect(404);
+      await request(app).delete(`/api/export/jobs/${job.jobId}`).set('X-API-Key', restrictedKey).expect(404);
 
       // The download route is the one that actually returns data.
-      await request(app)
-        .get(`/api/export/jobs/${job.jobId}/download`)
-        .set('X-API-Key', restrictedKey)
-        .expect(404);
+      await request(app).get(`/api/export/jobs/${job.jobId}/download`).set('X-API-Key', restrictedKey).expect(404);
 
       // The unrestricted key still sees its job.
-      const ownList = await request(app)
-        .get('/api/export/jobs')
-        .set('X-API-Key', exportKey)
-        .expect(200);
+      const ownList = await request(app).get('/api/export/jobs').set('X-API-Key', exportKey).expect(200);
       expect(ownList.body.data.map((entry: { id: string }) => entry.id)).toContain(job.jobId);
     });
 
-    it('still lets a restricted key see its own graph\'s jobs', async () => {
+    it("still lets a restricted key see its own graph's jobs", async () => {
       const own = await container.jobService.createExportJob({
         graphId: smallGraph.id,
         scope: 'full',
       });
 
-      const list = await request(app)
-        .get('/api/export/jobs')
-        .set('X-API-Key', restrictedKey)
-        .expect(200);
+      const list = await request(app).get('/api/export/jobs').set('X-API-Key', restrictedKey).expect(200);
       expect(list.body.data.map((entry: { id: string }) => entry.id)).toContain(own.jobId);
 
-      await request(app)
-        .get(`/api/export/jobs/${own.jobId}`)
-        .set('X-API-Key', restrictedKey)
-        .expect(200);
+      await request(app).get(`/api/export/jobs/${own.jobId}`).set('X-API-Key', restrictedKey).expect(200);
     });
 
     it('keeps a job to the key that started it, even from a key that may read the graph (#75)', async () => {
@@ -897,27 +864,16 @@ describe('Export routes (request-level)', () => {
         status: 'pending',
       });
 
-      await request(app)
-        .get(`/api/export/jobs/${importJob.id}`)
-        .set('X-API-Key', exportKey)
-        .expect(404);
+      await request(app).get(`/api/export/jobs/${importJob.id}`).set('X-API-Key', exportKey).expect(404);
     });
 
-    it('counts only the calling key\'s jobs in /stats', async () => {
+    it("counts only the calling key's jobs in /stats", async () => {
       await container.jobService.createExportJob({ graphId: largeGraph.id, scope: 'full' });
 
-      const restricted = await request(app)
-        .get('/api/export/stats')
-        .set('X-API-Key', restrictedKey)
-        .expect(200);
-      const unrestricted = await request(app)
-        .get('/api/export/stats')
-        .set('X-API-Key', exportKey)
-        .expect(200);
+      const restricted = await request(app).get('/api/export/stats').set('X-API-Key', restrictedKey).expect(200);
+      const unrestricted = await request(app).get('/api/export/stats').set('X-API-Key', exportKey).expect(200);
 
-      expect(restricted.body.data.export.total).toBeLessThan(
-        unrestricted.body.data.export.total
-      );
+      expect(restricted.body.data.export.total).toBeLessThan(unrestricted.body.data.export.total);
     });
   });
 
@@ -963,34 +919,25 @@ describe('Export routes (request-level)', () => {
       }
     });
 
-    it.each(['sync', 'jobs'] as const)(
-      'rejects a body with no scope on POST /%s',
-      async (route) => {
-        const response = await send(route, {});
-        expect(response.status).toBe(400);
-        expect(response.body.error.message).toContain('Scope must be');
-      }
-    );
+    it.each(['sync', 'jobs'] as const)('rejects a body with no scope on POST /%s', async (route) => {
+      const response = await send(route, {});
+      expect(response.status).toBe(400);
+      expect(response.body.error.message).toContain('Scope must be');
+    });
 
-    it.each(['sync', 'jobs'] as const)(
-      'normalises a comma-separated filter list on POST /%s',
-      async (route) => {
-        // Same input, same normalisation as the query-string parser.
-        const response = await send(route, {
-          scope: 'filtered',
-          filters: { actors: 'Napoleon' },
-        });
-        expect(response.status).toBeLessThan(300);
-      }
-    );
+    it.each(['sync', 'jobs'] as const)('normalises a comma-separated filter list on POST /%s', async (route) => {
+      // Same input, same normalisation as the query-string parser.
+      const response = await send(route, {
+        scope: 'filtered',
+        filters: { actors: 'Napoleon' },
+      });
+      expect(response.status).toBeLessThan(300);
+    });
   });
 
   describe('POST /api/export/jobs', () => {
     it('rejects a version that does not exist without creating a job', async () => {
-      const before = await request(app)
-        .get('/api/export/jobs')
-        .set('X-API-Key', exportKey)
-        .expect(200);
+      const before = await request(app).get('/api/export/jobs').set('X-API-Key', exportKey).expect(200);
 
       const response = await request(app)
         .post('/api/export/jobs')
@@ -1003,10 +950,7 @@ describe('Export routes (request-level)', () => {
 
       // The pre-check must run before `create`: a 404 that still left a pending
       // job behind would be a leak, not a rejection.
-      const after = await request(app)
-        .get('/api/export/jobs')
-        .set('X-API-Key', exportKey)
-        .expect(200);
+      const after = await request(app).get('/api/export/jobs').set('X-API-Key', exportKey).expect(200);
       expect(after.body.pagination.total).toBe(before.body.pagination.total);
     });
 

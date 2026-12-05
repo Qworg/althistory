@@ -142,7 +142,10 @@ const ISO_TIMESTAMP = /^(?:[+-]\d{6,9}|\d{4})-\d{2}-\d{2}T/;
  * here it is the ISO text the store keeps, so the form is turned back into
  * `datetime($p__iso)` with the text.
  */
-export function readEpochMillis(query: string, parameters: GraphParameters): { query: string; parameters: GraphParameters } {
+export function readEpochMillis(
+  query: string,
+  parameters: GraphParameters
+): { query: string; parameters: GraphParameters } {
   if (!query.includes('epochMillis')) return { query, parameters };
   const read: GraphParameters = { ...parameters };
   const text = query.replace(/datetime\(\{\s*epochMillis:\s*\$(\w+)\s*\}\)/g, (_whole, name: string) => {
@@ -161,7 +164,8 @@ export function readEpochMillis(query: string, parameters: GraphParameters): { q
  * or a quantified relationship (`(a)-[:R]->{1,3}`, `-[:R]->+`). A `*` in a
  * list, a string or a property map is not one.
  */
-const VARIABLE_LENGTH_RELATIONSHIP = /\)\s*<?-\s*\[[\w\s:|&!%]*\*|\]\s*->?\s*(?:\{\s*\d*\s*(?:,\s*\d*\s*)?\}|\+|\*)\s*\(/;
+const VARIABLE_LENGTH_RELATIONSHIP =
+  /\)\s*<?-\s*\[[\w\s:|&!%]*\*|\]\s*->?\s*(?:\{\s*\d*\s*(?:,\s*\d*\s*)?\}|\+|\*)\s*\(/;
 
 export class CypherQueryParser {
   /**
@@ -212,23 +216,29 @@ export class CypherQueryParser {
   }
 
   private static executeCreate(query: string, parameters: GraphParameters, graphData: GraphData): LocalQueryResult {
-    const counters = { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 };
+    const counters = {
+      nodesCreated: 0,
+      relationshipsCreated: 0,
+      nodesDeleted: 0,
+      relationshipsDeleted: 0,
+      propertiesSet: 0,
+    };
     const records: LocalQueryRecord[] = [];
-    
+
     // Parse CREATE node pattern: CREATE (n:Label { props })
     const nodePattern = /CREATE\s*\((\w+):(\w+)\s*\{([^}]+)\}\)/i;
     const nodeMatch = query.match(nodePattern);
-    
+
     if (nodeMatch) {
       const [, variable, label, propsStr] = nodeMatch;
       const props = this.parseProperties(propsStr, parameters);
-      
+
       const node: GraphNode = {
         // Only a string id can address a node; anything else falls back to a
         // generated id, as a non-string id could never be looked up again.
         id: typeof props.id === 'string' ? props.id : this.generateId(),
         labels: [label],
-        properties: props
+        properties: props,
       };
 
       // A create never takes the place of a node that is there (#58): that
@@ -242,21 +252,21 @@ export class CypherQueryParser {
         graphData.nodesByLabel.set(label, new Set());
       }
       graphData.nodesByLabel.get(label)!.add(node.id);
-      
+
       counters.nodesCreated = 1;
       counters.propertiesSet = Object.keys(props).length;
-      
+
       // Create return record if RETURN clause exists
       if (query.includes('RETURN')) {
         const record = this.createRecord([variable], [node]);
         records.push(record);
       }
     }
-    
+
     // Parse CREATE relationship pattern: CREATE (a)-[:TYPE { props }]->(b)
     const relPattern = /CREATE\s*\((\w+)\)-\[:(\w+)(?:\s*\{([^}]+)\})?\]->\((\w+)\)/i;
     const relMatch = query.match(relPattern);
-    
+
     if (relMatch) {
       const [, startVar, type, propsStr, endVar] = relMatch;
       const props = propsStr ? this.parseProperties(propsStr, parameters) : {};
@@ -270,33 +280,39 @@ export class CypherQueryParser {
         type,
         startNodeId: typeof startId === 'string' ? startId : startVar,
         endNodeId: typeof endId === 'string' ? endId : endVar,
-        properties: props
+        properties: props,
       };
-      
+
       graphData.relationships.set(relationship.id, relationship);
-      
+
       if (!graphData.relationshipsByType.has(type)) {
         graphData.relationshipsByType.set(type, new Set());
       }
       graphData.relationshipsByType.get(type)!.add(relationship.id);
-      
+
       counters.relationshipsCreated = 1;
       counters.propertiesSet += Object.keys(props).length;
     }
-    
+
     return {
       records,
       summary: {
         query,
         parameters,
-        counters
-      }
+        counters,
+      },
     };
   }
 
   private static executeMatch(query: string, parameters: GraphParameters, graphData: GraphData): LocalQueryResult {
     const records: LocalQueryRecord[] = [];
-    const counters = { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 };
+    const counters = {
+      nodesCreated: 0,
+      relationshipsCreated: 0,
+      nodesDeleted: 0,
+      relationshipsDeleted: 0,
+      propertiesSet: 0,
+    };
 
     // Remove single-line comments (// ...) before normalizing
     const queryWithoutComments = query.replace(/\/\/[^\n]*/g, '');
@@ -321,8 +337,10 @@ export class CypherQueryParser {
     // 1. MATCH (n:Label) WHERE conditions RETURN fields ORDER BY ... SKIP ... LIMIT ...
     // 2. MATCH (n:Label { props }) RETURN fields ORDER BY ... SKIP ... LIMIT ...
     // Updated patterns to capture full RETURN clause including aliases
-    const matchWithPropsPattern = /MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*RETURN\s+(.+?)(?:\s+ORDER\s+BY|\s+SKIP|\s+LIMIT|$)/i;
-    const matchWithWherePattern = /MATCH\s*\((\w+):(\w+)\)(?:\s*WHERE\s+(.+?))?\s*RETURN\s+(.+?)(?:\s+ORDER\s+BY|\s+SKIP|\s+LIMIT|$)/i;
+    const matchWithPropsPattern =
+      /MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*RETURN\s+(.+?)(?:\s+ORDER\s+BY|\s+SKIP|\s+LIMIT|$)/i;
+    const matchWithWherePattern =
+      /MATCH\s*\((\w+):(\w+)\)(?:\s*WHERE\s+(.+?))?\s*RETURN\s+(.+?)(?:\s+ORDER\s+BY|\s+SKIP|\s+LIMIT|$)/i;
 
     let match = normalizedQuery.match(matchWithPropsPattern);
     let usePropsFilter = false;
@@ -422,7 +440,7 @@ export class CypherQueryParser {
         } else {
           // Regular field returns - parse fields with optional aliases
           // Supports: variable, variable.property, variable.property as alias
-          const returnFields = returnClause.split(',').map(f => f.trim());
+          const returnFields = returnClause.split(',').map((f) => f.trim());
 
           for (const node of matchingNodes) {
             const values: LocalRecordValue[] = [];
@@ -463,8 +481,8 @@ export class CypherQueryParser {
       summary: {
         query,
         parameters,
-        counters
-      }
+        counters,
+      },
     };
   }
 
@@ -485,9 +503,7 @@ export class CypherQueryParser {
     parameters: GraphParameters,
     graphData: GraphData
   ): LocalQueryResult | null {
-    const head = query.match(
-      /^MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*MATCH\s*\((\w+):(\w+)\)/i
-    );
+    const head = query.match(/^MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*MATCH\s*\((\w+):(\w+)\)/i);
     if (!head) {
       return null;
     }
@@ -500,7 +516,10 @@ export class CypherQueryParser {
     }
 
     const whereClause = remainder.slice(0, returnIndex).match(/\bWHERE\s+([\s\S]+)$/i);
-    const returnTail = remainder.slice(returnIndex).replace(/^\bRETURN\b/i, '').trim();
+    const returnTail = remainder
+      .slice(returnIndex)
+      .replace(/^\bRETURN\b/i, '')
+      .trim();
 
     // ORDER BY / SKIP / LIMIT trail the RETURN clause; strip them off in the
     // same order the single-pattern matcher applies them (sort, then skip,
@@ -560,7 +579,7 @@ export class CypherQueryParser {
       for (const inner of innerNodes) {
         const scope = new Map<string, GraphNode>([
           [outerVar, outer],
-          [innerVar, inner]
+          [innerVar, inner],
         ]);
         if (whereClause && !this.evaluateWhereClause(whereClause[1], inner.properties, parameters, scope)) {
           continue;
@@ -571,7 +590,10 @@ export class CypherQueryParser {
 
     if (orderByProperty) {
       bindings.sort((a, b) => {
-        const order = this.compareOrder(a.get(innerVar)?.properties[orderByProperty], b.get(innerVar)?.properties[orderByProperty]);
+        const order = this.compareOrder(
+          a.get(innerVar)?.properties[orderByProperty],
+          b.get(innerVar)?.properties[orderByProperty]
+        );
         if (order === null || order === 0) {
           return 0;
         }
@@ -590,7 +612,7 @@ export class CypherQueryParser {
       const values: LocalRecordValue[] = [];
       const keys: string[] = [];
 
-      for (const field of returnClause.split(',').map(f => f.trim())) {
+      for (const field of returnClause.split(',').map((f) => f.trim())) {
         const aliasMatch = field.match(/^(.+?)\s+as\s+(\w+)$/i);
         const fieldName = aliasMatch ? aliasMatch[1].trim() : field;
         const keyName = aliasMatch ? aliasMatch[2] : field;
@@ -611,8 +633,14 @@ export class CypherQueryParser {
       summary: {
         query,
         parameters,
-        counters: { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 }
-      }
+        counters: {
+          nodesCreated: 0,
+          relationshipsCreated: 0,
+          nodesDeleted: 0,
+          relationshipsDeleted: 0,
+          propertiesSet: 0,
+        },
+      },
     };
   }
 
@@ -622,7 +650,8 @@ export class CypherQueryParser {
     graphData: GraphData
   ): LocalQueryResult | null {
     const normalizedQuery = query.replace(/\s+/g, ' ').trim();
-    const matchCreatePattern = /^MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*,\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*CREATE\s*\(\1\)-\[:(\w+)(?:\s*\{([^}]+)\})?\]->\(\4\)(?:\s+RETURN\s+.+)?/i;
+    const matchCreatePattern =
+      /^MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*,\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*CREATE\s*\(\1\)-\[:(\w+)(?:\s*\{([^}]+)\})?\]->\(\4\)(?:\s+RETURN\s+.+)?/i;
     const match = normalizedQuery.match(matchCreatePattern);
     if (!match) {
       return null;
@@ -646,7 +675,13 @@ export class CypherQueryParser {
       if (startNode && endNode) break;
     }
 
-    const counters = { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 };
+    const counters = {
+      nodesCreated: 0,
+      relationshipsCreated: 0,
+      nodesDeleted: 0,
+      relationshipsDeleted: 0,
+      propertiesSet: 0,
+    };
     const records: LocalQueryRecord[] = [];
 
     if (startNode && endNode) {
@@ -655,7 +690,7 @@ export class CypherQueryParser {
         type: relType,
         startNodeId: startNode.id,
         endNodeId: endNode.id,
-        properties: relProps
+        properties: relProps,
       };
 
       graphData.relationships.set(relationship.id, relationship);
@@ -673,8 +708,8 @@ export class CypherQueryParser {
       summary: {
         query,
         parameters,
-        counters
-      }
+        counters,
+      },
     };
   }
 
@@ -683,7 +718,8 @@ export class CypherQueryParser {
     parameters: GraphParameters,
     graphData: GraphData
   ): LocalQueryResult | null {
-    const relMatchPattern = /^MATCH\s*\((\w+):(\w+)\)-\[(\w+):(\w+)(?:\s*\{([^}]+)\})?\]->\((\w+):(\w+)\)(?:\s+WHERE\s+(.+?))?\s+RETURN\s+(.+)$/i;
+    const relMatchPattern =
+      /^MATCH\s*\((\w+):(\w+)\)-\[(\w+):(\w+)(?:\s*\{([^}]+)\})?\]->\((\w+):(\w+)\)(?:\s+WHERE\s+(.+?))?\s+RETURN\s+(.+)$/i;
     const match = query.match(relMatchPattern);
     if (!match) {
       return null;
@@ -693,7 +729,7 @@ export class CypherQueryParser {
 
     const relIds = graphData.relationshipsByType.get(relType) || new Set();
     const records: LocalQueryRecord[] = [];
-    const returnFields = returnClause.split(',').map(f => f.trim());
+    const returnFields = returnClause.split(',').map((f) => f.trim());
 
     for (const relId of relIds) {
       const rel = graphData.relationships.get(relId);
@@ -708,7 +744,7 @@ export class CypherQueryParser {
       if (whereClause) {
         const scope = new Map<string, GraphNode>([
           [startVar, startNode],
-          [endVar, endNode]
+          [endVar, endNode],
         ]);
         if (!this.evaluateWhereClause(whereClause, startNode.properties, parameters, scope)) {
           continue;
@@ -739,13 +775,25 @@ export class CypherQueryParser {
       summary: {
         query,
         parameters,
-        counters: { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 }
-      }
+        counters: {
+          nodesCreated: 0,
+          relationshipsCreated: 0,
+          nodesDeleted: 0,
+          relationshipsDeleted: 0,
+          propertiesSet: 0,
+        },
+      },
     };
   }
 
   private static executeSet(query: string, parameters: GraphParameters, graphData: GraphData): LocalQueryResult {
-    const counters = { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 };
+    const counters = {
+      nodesCreated: 0,
+      relationshipsCreated: 0,
+      nodesDeleted: 0,
+      relationshipsDeleted: 0,
+      propertiesSet: 0,
+    };
     const records: LocalQueryRecord[] = [];
 
     // Normalize query
@@ -773,7 +821,7 @@ export class CypherQueryParser {
 
       if (targetNode) {
         // Parse SET assignments: n.prop1 = $val1, n.prop2 = $val2, ...
-        const assignments = setClause.split(',').map(s => s.trim());
+        const assignments = setClause.split(',').map((s) => s.trim());
 
         for (const assignment of assignments) {
           // Match: variable.property = value
@@ -821,13 +869,19 @@ export class CypherQueryParser {
       summary: {
         query,
         parameters,
-        counters
-      }
+        counters,
+      },
     };
   }
 
   private static executeDelete(query: string, parameters: GraphParameters, graphData: GraphData): LocalQueryResult {
-    const counters = { nodesCreated: 0, relationshipsCreated: 0, nodesDeleted: 0, relationshipsDeleted: 0, propertiesSet: 0 };
+    const counters = {
+      nodesCreated: 0,
+      relationshipsCreated: 0,
+      nodesDeleted: 0,
+      relationshipsDeleted: 0,
+      propertiesSet: 0,
+    };
 
     // Normalize query: replace newlines and multiple spaces with single space
     const normalizedQuery = query.replace(/\s+/g, ' ').trim();
@@ -835,22 +889,22 @@ export class CypherQueryParser {
     // Parse MATCH...DELETE pattern
     const deletePattern = /MATCH\s*\((\w+):(\w+)\s*\{([^}]+)\}\)\s*(?:DETACH\s+)?DELETE\s+\1/i;
     const match = normalizedQuery.match(deletePattern);
-    
+
     if (match) {
       const [, , label, propsStr] = match;
       const props = this.parseProperties(propsStr, parameters);
-      
+
       // Find matching nodes
       const nodeIds = graphData.nodesByLabel.get(label) || new Set();
       const nodesToDelete: string[] = [];
-      
+
       for (const nodeId of nodeIds) {
         const node = graphData.nodes.get(nodeId);
         if (node && this.nodeMatchesProperties(node, props)) {
           nodesToDelete.push(nodeId);
         }
       }
-      
+
       // Delete nodes and their relationships
       for (const nodeId of nodesToDelete) {
         // Delete relationships first (DETACH DELETE behavior)
@@ -860,14 +914,14 @@ export class CypherQueryParser {
             relationshipsToDelete.push(relId);
           }
         }
-        
+
         for (const relId of relationshipsToDelete) {
           const rel = graphData.relationships.get(relId)!;
           graphData.relationships.delete(relId);
           graphData.relationshipsByType.get(rel.type)?.delete(relId);
           counters.relationshipsDeleted++;
         }
-        
+
         // Delete the node
         const node = graphData.nodes.get(nodeId)!;
         graphData.nodes.delete(nodeId);
@@ -891,8 +945,8 @@ export class CypherQueryParser {
       summary: {
         query,
         parameters,
-        counters
-      }
+        counters,
+      },
     };
   }
 
@@ -961,7 +1015,7 @@ export class CypherQueryParser {
     // Note: This is a simplified implementation that handles common patterns
     const orParts = this.splitByTopLevelOr(whereClause);
     if (orParts.length > 1) {
-      return orParts.some(part => this.evaluateWhereClause(part.trim(), properties, parameters, scope));
+      return orParts.some((part) => this.evaluateWhereClause(part.trim(), properties, parameters, scope));
     }
 
     // Handle AND conditions
@@ -1127,8 +1181,7 @@ export class CypherQueryParser {
     }
 
     // Handle strings
-    if ((rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-        (rawValue.startsWith("'") && rawValue.endsWith("'"))) {
+    if ((rawValue.startsWith('"') && rawValue.endsWith('"')) || (rawValue.startsWith("'") && rawValue.endsWith("'"))) {
       return rawValue.slice(1, -1);
     }
 
@@ -1268,7 +1321,7 @@ export class CypherQueryParser {
       },
       has(key: string): boolean {
         return keys.includes(key);
-      }
+      },
     };
   }
 
@@ -1424,11 +1477,11 @@ export class LocalGraphStore {
       relationships: new Map(),
       nodesByLabel: new Map(),
       relationshipsByType: new Map(),
-      backups: []
+      backups: [],
     };
-    
-    this.dataFile = options.dataFile
-      ?? path.join(this.config.localExecution.dataDirectory, this.config.localExecution.graphFile);
+
+    this.dataFile =
+      options.dataFile ?? path.join(this.config.localExecution.dataDirectory, this.config.localExecution.graphFile);
     this.setupBackupTimer();
   }
 
@@ -1455,7 +1508,7 @@ export class LocalGraphStore {
     const node: GraphNode = {
       id,
       labels,
-      properties: { ...properties, id }
+      properties: { ...properties, id },
     };
 
     this.graphData.nodes.set(id, node);
@@ -1489,10 +1542,10 @@ export class LocalGraphStore {
     if (!node) {
       return null;
     }
-    
+
     const updatedNode: GraphNode = {
       ...node,
-      properties: { ...node.properties, ...properties }
+      properties: { ...node.properties, ...properties },
     };
 
     this.graphData.nodes.set(id, updatedNode);
@@ -1510,7 +1563,7 @@ export class LocalGraphStore {
     if (!node) {
       return false;
     }
-    
+
     // Delete all relationships connected to this node
     const relationshipsToDelete: string[] = [];
     for (const [relId, rel] of this.graphData.relationships) {
@@ -1518,7 +1571,7 @@ export class LocalGraphStore {
         relationshipsToDelete.push(relId);
       }
     }
-    
+
     for (const relId of relationshipsToDelete) {
       this.removeRelationship(relId);
     }
@@ -1557,11 +1610,11 @@ export class LocalGraphStore {
       type,
       startNodeId,
       endNodeId,
-      properties
+      properties,
     };
-    
+
     this.graphData.relationships.set(id, relationship);
-    
+
     // Update type index
     if (!this.graphData.relationshipsByType.has(type)) {
       this.graphData.relationshipsByType.set(type, new Set());
@@ -1577,18 +1630,19 @@ export class LocalGraphStore {
    */
   async getRelationships(nodeId: string, direction?: 'incoming' | 'outgoing' | 'both'): Promise<GraphRelationship[]> {
     const relationships: GraphRelationship[] = [];
-    
+
     for (const rel of this.graphData.relationships.values()) {
-      const matchesDirection = 
-        !direction || direction === 'both' ||
+      const matchesDirection =
+        !direction ||
+        direction === 'both' ||
         (direction === 'outgoing' && rel.startNodeId === nodeId) ||
         (direction === 'incoming' && rel.endNodeId === nodeId);
-        
+
       if ((rel.startNodeId === nodeId || rel.endNodeId === nodeId) && matchesDirection) {
         relationships.push(rel);
       }
     }
-    
+
     return relationships;
   }
 
@@ -1644,14 +1698,14 @@ export class LocalGraphStore {
   async getNodesByLabel(label: string): Promise<GraphNode[]> {
     const nodeIds = this.graphData.nodesByLabel.get(label) || new Set();
     const nodes: GraphNode[] = [];
-    
+
     for (const nodeId of nodeIds) {
       const node = this.graphData.nodes.get(nodeId);
       if (node) {
         nodes.push(node);
       }
     }
-    
+
     return nodes;
   }
 
@@ -1675,7 +1729,11 @@ export class LocalGraphStore {
   /**
    * Find a relationship by start and end node IDs
    */
-  async findRelationshipByNodes(startNodeId: string, endNodeId: string, type?: string): Promise<GraphRelationship | null> {
+  async findRelationshipByNodes(
+    startNodeId: string,
+    endNodeId: string,
+    type?: string
+  ): Promise<GraphRelationship | null> {
     for (const rel of this.graphData.relationships.values()) {
       if (rel.startNodeId === startNodeId && rel.endNodeId === endNodeId) {
         if (!type || rel.type === type) {
@@ -1712,7 +1770,7 @@ export class LocalGraphStore {
 
     const updatedRelationship: GraphRelationship = {
       ...relationship,
-      properties: { ...relationship.properties, ...properties }
+      properties: { ...relationship.properties, ...properties },
     };
 
     this.graphData.relationships.set(id, updatedRelationship);
@@ -1782,9 +1840,7 @@ export class LocalGraphStore {
    */
   save(): Promise<void> {
     if (this.pendingSave) return this.pendingSave;
-    const pending: Promise<void> = this.saveChain
-      .catch(() => undefined)
-      .then(() => this.writeSnapshot(pending));
+    const pending: Promise<void> = this.saveChain.catch(() => undefined).then(() => this.writeSnapshot(pending));
     this.pendingSave = pending;
     this.saveChain = pending;
     return pending;
@@ -1820,7 +1876,9 @@ export class LocalGraphStore {
     return {
       ...(this.syncedVersion !== undefined ? { syncedVersion: this.syncedVersion } : {}),
       ...(saveId !== undefined ? { saveId } : {}),
-      ...(this.syncedVersion === undefined && this.legacySavedAt !== undefined ? { legacySavedAt: this.legacySavedAt } : {}),
+      ...(this.syncedVersion === undefined && this.legacySavedAt !== undefined
+        ? { legacySavedAt: this.legacySavedAt }
+        : {}),
       nodes: Object.fromEntries(this.graphData.nodes),
       relationships: Object.fromEntries(this.graphData.relationships),
       nodesByLabel: Object.fromEntries(
@@ -1829,7 +1887,7 @@ export class LocalGraphStore {
       relationshipsByType: Object.fromEntries(
         Array.from(this.graphData.relationshipsByType.entries()).map(([k, v]) => [k, Array.from(v)])
       ),
-      backups: this.graphData.backups
+      backups: this.graphData.backups,
     };
   }
 
@@ -1890,7 +1948,8 @@ export class LocalGraphStore {
       scope.stores.add(this);
       return;
     }
-    const holdsAll = this.savedGeneration >= before && !this.pendingSave && !this.writingSave && this.lastSaveId !== undefined;
+    const holdsAll =
+      this.savedGeneration >= before && !this.pendingSave && !this.writingSave && this.lastSaveId !== undefined;
     if (!holdsAll) {
       await this.flush();
       return;
@@ -1904,7 +1963,9 @@ export class LocalGraphStore {
         // Not flushed to disk: lost to a power cut, it only costs that rebuild.
         // It is written after the snapshot it names and the version it records
         // are both on disk, so it never claims more than they hold.
-        writeFileAtomically(syncedSidecarPath(this.dataFile), JSON.stringify({ saveId, syncedVersion: version }), { durable: false })
+        writeFileAtomically(syncedSidecarPath(this.dataFile), JSON.stringify({ saveId, syncedVersion: version }), {
+          durable: false,
+        })
       );
     this.saveChain = sidecar;
     await sidecar;
@@ -1918,7 +1979,7 @@ export class LocalGraphStore {
     try {
       const data = await fs.readFile(this.dataFile, 'utf8');
       const parsed = JSON.parse(data);
-      
+
       // Convert Objects back to Maps
       this.graphData.nodes = new Map(Object.entries(parsed.nodes || {}));
       this.graphData.relationships = new Map(Object.entries(parsed.relationships || {}));
@@ -2002,11 +2063,12 @@ export class LocalGraphStore {
       const backup: GraphBackup = {
         timestamp,
         filename: backupFilename,
-        size: stats.size
+        size: stats.size,
       };
 
       this.graphData.backups.push(backup);
-      if (this.graphData.backups.length > MAX_BACKUPS) this.graphData.backups.splice(0, this.graphData.backups.length - MAX_BACKUPS);
+      if (this.graphData.backups.length > MAX_BACKUPS)
+        this.graphData.backups.splice(0, this.graphData.backups.length - MAX_BACKUPS);
 
       // Keep only the last 10 backups of this store, found by their names on
       // disk (the times in them sort), not by a list a kill could lose.
@@ -2030,7 +2092,7 @@ export class LocalGraphStore {
       nodeCount: this.graphData.nodes.size,
       relationshipCount: this.graphData.relationships.size,
       labelCount: this.graphData.nodesByLabel.size,
-      relationshipTypeCount: this.graphData.relationshipsByType.size
+      relationshipTypeCount: this.graphData.relationshipsByType.size,
     };
   }
 
@@ -2099,7 +2161,7 @@ export class LocalGraphStore {
     if (!this.config.localExecution.backupEnabled) {
       return;
     }
-    
+
     this.backupTimer = setInterval(() => {
       this.createBackup().catch(console.error);
     }, this.config.localExecution.backupInterval);
@@ -2132,7 +2194,10 @@ export function syncedSidecarPath(dataFile: string): string {
 
 async function readSidecar(dataFile: string): Promise<{ saveId: string; syncedVersion: SyncedVersion } | null> {
   try {
-    const parsed = JSON.parse(await fs.readFile(syncedSidecarPath(dataFile), 'utf8')) as { saveId?: unknown; syncedVersion?: unknown };
+    const parsed = JSON.parse(await fs.readFile(syncedSidecarPath(dataFile), 'utf8')) as {
+      saveId?: unknown;
+      syncedVersion?: unknown;
+    };
     if (typeof parsed.saveId !== 'string') return null;
     const syncedVersion = parseSyncedVersion(parsed.syncedVersion);
     return syncedVersion === undefined ? null : { saveId: parsed.saveId, syncedVersion };
@@ -2149,7 +2214,9 @@ async function readSidecar(dataFile: string): Promise<{ saveId: string; syncedVe
  * the record, `mtimeMs` is its `legacySavedAt` when it has one (see
  * `LocalGraphStore`). `exists: false` when there is no file.
  */
-export async function readSyncedVersion(dataFile: string): Promise<{ exists: boolean; syncedVersion: SyncedVersion; mtimeMs: number }> {
+export async function readSyncedVersion(
+  dataFile: string
+): Promise<{ exists: boolean; syncedVersion: SyncedVersion; mtimeMs: number }> {
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(dataFile, 'r');
@@ -2166,7 +2233,9 @@ export async function readSyncedVersion(dataFile: string): Promise<{ exists: boo
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
     const text = head.subarray(0, bytesRead).toString('utf8');
     const match =
-      /^\{\s*(?:"syncedVersion":\s*(null|-?\d+)\s*(?:,|(?=\})))?\s*(?:"saveId":\s*"([^"\\]*)"\s*(?:,|(?=\})))?\s*(?:"legacySavedAt":\s*(\d+(?:\.\d+)?))?/.exec(text);
+      /^\{\s*(?:"syncedVersion":\s*(null|-?\d+)\s*(?:,|(?=\})))?\s*(?:"saveId":\s*"([^"\\]*)"\s*(?:,|(?=\})))?\s*(?:"legacySavedAt":\s*(\d+(?:\.\d+)?))?/.exec(
+        text
+      );
     syncedVersion = match?.[1] !== undefined ? parseSyncedVersion(JSON.parse(match[1])) : undefined;
     saveId = match?.[2];
     // A file from before the record is judged by when it was saved by a process that recorded nothing.

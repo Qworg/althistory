@@ -115,15 +115,11 @@ export function totalUnattributed(counts: UnattributedDataCounts): number {
  * graph (or be written by an unscoped path) while both of its endpoints have
  * one, and that case is attributable from the endpoints.
  */
-export async function countUnattributedData(
-  session: AttributionSession
-): Promise<UnattributedDataCounts> {
+export async function countUnattributedData(session: AttributionSession): Promise<UnattributedDataCounts> {
   const eventsResult = await session.run(
     `MATCH (e:Event) WHERE e.${GRAPH_ID_PROPERTY} IS NULL RETURN count(e) AS total`
   );
-  const arcsResult = await session.run(
-    `MATCH (a:Arc) WHERE a.${GRAPH_ID_PROPERTY} IS NULL RETURN count(a) AS total`
-  );
+  const arcsResult = await session.run(`MATCH (a:Arc) WHERE a.${GRAPH_ID_PROPERTY} IS NULL RETURN count(a) AS total`);
   const relationshipsResult = await session.run(
     `MATCH ()-[r:CAUSES]->() WHERE r.${GRAPH_ID_PROPERTY} IS NULL RETURN count(r) AS total`
   );
@@ -192,10 +188,7 @@ export async function attributeUnattributedData(
 }
 
 /** Message for a deployment where rows could not be attributed. */
-export function describeUnattributedData(
-  counts: UnattributedDataCounts,
-  knownGraphIds: readonly string[]
-): string {
+export function describeUnattributedData(counts: UnattributedDataCounts, knownGraphIds: readonly string[]): string {
   const known =
     knownGraphIds.length === 0
       ? 'no graph is registered yet'

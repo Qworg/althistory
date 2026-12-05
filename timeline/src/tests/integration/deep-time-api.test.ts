@@ -7,14 +7,14 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { asRequestHandler } from '@/index';
-import { 
-  errorHandler, 
-  notFoundHandler, 
-  requestLogger, 
+import {
+  errorHandler,
+  notFoundHandler,
+  requestLogger,
   requestTimeout,
   validateJsonRequest,
   injectContainer,
-  rateLimit
+  rateLimit,
 } from '@/api/middleware';
 import * as fs from 'fs/promises';
 import { toAxisTime } from '@althistory/calendar';
@@ -34,7 +34,7 @@ describe('Deep time through the API', () => {
     process.env.LOCAL_BACKUP_ENABLED = 'false';
     // config.ts rejects anything below 64 MB
     process.env.LOCAL_MAX_MEMORY_MB = '64';
-    
+
     // Ensure test directory exists
     try {
       await fs.mkdir(testDataDir, { recursive: true });
@@ -46,7 +46,7 @@ describe('Deep time through the API', () => {
     const config = loadConfig();
     const dbManager = initializeDatabaseManager(config.database);
     container = initializeContainer(dbManager, config);
-    
+
     await container.initialize();
 
     // Migrated routes resolve exactly one graph per request and return 404
@@ -56,14 +56,14 @@ describe('Deep time through the API', () => {
     // below clears that graph's live store.
     const graph = await container.graphRepository.create({
       name: 'Deep Time Graph',
-      description: 'Active graph for the deep-time API suite'
+      description: 'Active graph for the deep-time API suite',
     });
     graphId = graph.id;
     await container.graphRepository.setActiveGraph(graphId);
 
     // Create Express app with same configuration as main app
     app = express();
-    
+
     // Apply middleware stack
     app.use(helmet());
     app.use(cors());
@@ -84,7 +84,7 @@ describe('Deep time through the API', () => {
     // injectContainer is itself an Express middleware: it pulls the globally
     // registered container (set by initializeContainer above) off the request.
     app.use(injectContainer);
-    
+
     // Mount API routes
     app.use('/api', apiRouter);
 
@@ -108,7 +108,7 @@ describe('Deep time through the API', () => {
 
   afterAll(async () => {
     await cleanupContainer();
-    
+
     // Clean up test directory
     try {
       await fs.rmdir(testDataDir, { recursive: true });
@@ -144,7 +144,10 @@ describe('Deep time through the API', () => {
   ] as const;
 
   async function post(description: string, timestamp: string) {
-    const response = await request(app).post('/api/events').send({ description, actor: 'A', target: 'B', timestamp }).expect(201);
+    const response = await request(app)
+      .post('/api/events')
+      .send({ description, actor: 'A', target: 'B', timestamp })
+      .expect(201);
     return response.body.data as { id: string; timestamp: string; timestamp_ms: string };
   }
 
@@ -159,18 +162,30 @@ describe('Deep time through the API', () => {
     expect(fetched.body.data.timestamp_ms).toBe(event.timestamp_ms);
   });
 
-  it('lists in the order of time, filters by a range given as text, including beyond a Date\'s range', async () => {
+  it("lists in the order of time, filters by a range given as text, including beyond a Date's range", async () => {
     for (const [description, timestamp] of stamps) await post(description, timestamp);
     const all = await request(app).get('/api/events').expect(200);
-    expect(all.body.data.map((e: { description: string }) => e.description)).toEqual(['first hearths', 'Hastings', 'the last city']);
-    const range = await request(app).get('/api/events').query({ startTime: '-100000-01-01T00:00:00Z', endTime: '+100000-01-01T00:00:00Z' }).expect(200);
+    expect(all.body.data.map((e: { description: string }) => e.description)).toEqual([
+      'first hearths',
+      'Hastings',
+      'the last city',
+    ]);
+    const range = await request(app)
+      .get('/api/events')
+      .query({ startTime: '-100000-01-01T00:00:00Z', endTime: '+100000-01-01T00:00:00Z' })
+      .expect(200);
     expect(range.body.data.map((e: { description: string }) => e.description)).toEqual(['Hastings']);
-    const wide = await request(app).get('/api/events').query({ startTime: '-500000-01-01T00:00:00Z', endTime: '+400000-01-01T00:00:00Z' }).expect(200);
+    const wide = await request(app)
+      .get('/api/events')
+      .query({ startTime: '-500000-01-01T00:00:00Z', endTime: '+400000-01-01T00:00:00Z' })
+      .expect(200);
     expect(wide.body.data).toHaveLength(3);
   });
 
   it('refuses a moment past the bound, and says so', async () => {
-    const response = await request(app).post('/api/events').send({ description: 'x', actor: 'A', target: 'B', timestamp: '+900000000-01-01T00:00:00Z' });
+    const response = await request(app)
+      .post('/api/events')
+      .send({ description: 'x', actor: 'A', target: 'B', timestamp: '+900000000-01-01T00:00:00Z' });
     expect(response.status).toBe(400);
     expect(JSON.stringify(response.body)).toMatch(/beyond the range|valid date|not a date/);
   });
@@ -182,9 +197,15 @@ describe('Deep time through the API', () => {
       .expect(201);
     expect(response.body.data.start_time).toBe('-499999-01-01T00:00:00.000Z');
     expect(response.body.data.end_time_ms).toBe(String(toAxisTime('+300000-12-31T23:59:59.999Z')));
-    const found = await request(app).get('/api/arcs').query({ startTime: '+299999-01-01T00:00:00Z', endTime: '+300001-01-01T00:00:00Z' }).expect(200);
+    const found = await request(app)
+      .get('/api/arcs')
+      .query({ startTime: '+299999-01-01T00:00:00Z', endTime: '+300001-01-01T00:00:00Z' })
+      .expect(200);
     expect(found.body.data.map((a: { id: string }) => a.id)).toContain(response.body.data.id);
-    const elsewhere = await request(app).get('/api/arcs').query({ startTime: '+400000-01-01T00:00:00Z', endTime: '+500000-01-01T00:00:00Z' }).expect(200);
+    const elsewhere = await request(app)
+      .get('/api/arcs')
+      .query({ startTime: '+400000-01-01T00:00:00Z', endTime: '+500000-01-01T00:00:00Z' })
+      .expect(200);
     expect(elsewhere.body.data.map((a: { id: string }) => a.id)).not.toContain(response.body.data.id);
   });
 
@@ -211,7 +232,13 @@ describe('Deep time through the API', () => {
     });
 
     it('a time range of events, arcs and the temporal views is in order, or refused', async () => {
-      for (const path of ['/api/events', '/api/events/stats/count', '/api/arcs', '/api/temporal/timeline', '/api/temporal/density']) {
+      for (const path of [
+        '/api/events',
+        '/api/events/stats/count',
+        '/api/arcs',
+        '/api/temporal/timeline',
+        '/api/temporal/density',
+      ]) {
         await request(app).get(path).query({ startTime: EARLIER, endTime: LATER }).expect(200);
         if (path === '/api/events/stats/count' || path === '/api/temporal/density') continue;
         const reversed = await request(app).get(path).query({ startTime: LATER, endTime: EARLIER });
@@ -222,14 +249,20 @@ describe('Deep time through the API', () => {
 
     it('counts the events of a range a second long per day, not by dividing by zero', async () => {
       await post('a moment', '-200000000-01-01T00:00:00.000Z');
-      const density = await request(app).get('/api/temporal/density').query({ startTime: EARLIER, endTime: LATER, type: 'events' }).expect(200);
+      const density = await request(app)
+        .get('/api/temporal/density')
+        .query({ startTime: EARLIER, endTime: LATER, type: 'events' })
+        .expect(200);
       expect(density.body.data.eventCount).toBe(1);
       expect(density.body.data.eventDensity).toBe(86400);
     });
 
     it('refuses a density range that is empty or runs backwards, as the other temporal routes do', async () => {
       // Equal bounds used to divide by zero, and the density came back as null.
-      for (const [startTime, endTime] of [[LATER, LATER], [LATER, EARLIER]]) {
+      for (const [startTime, endTime] of [
+        [LATER, LATER],
+        [LATER, EARLIER],
+      ]) {
         const refused = await request(app).get('/api/temporal/density').query({ startTime, endTime, type: 'events' });
         expect(refused.status).toBe(400);
         expect(refused.body.error.message).toMatch(/startTime must be before endTime/);

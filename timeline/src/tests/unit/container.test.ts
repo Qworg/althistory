@@ -12,25 +12,22 @@ class MockDatabaseManager extends DatabaseManager {
   // clients (built by the real factories, never connected) satisfy both
   // contracts without opening a socket.
   private readonly mockRedisClient: RedisClientType = createClient({
-    socket: { host: 'localhost', port: 6379 }
+    socket: { host: 'localhost', port: 6379 },
   });
 
-  private readonly mockDriver: Driver = neo4j.driver(
-    'bolt://localhost:7687',
-    neo4j.auth.basic('neo4j', 'password')
-  );
+  private readonly mockDriver: Driver = neo4j.driver('bolt://localhost:7687', neo4j.auth.basic('neo4j', 'password'));
 
   constructor() {
     super({
       neo4j: {
         uri: 'bolt://localhost:7687',
         username: 'neo4j',
-        password: 'password'
+        password: 'password',
       },
       redis: {
         host: 'localhost',
-        port: 6379
-      }
+        port: 6379,
+      },
     });
   }
 
@@ -74,17 +71,17 @@ describe('Container Unit Tests', () => {
         neo4j: {
           uri: 'bolt://localhost:7687',
           username: 'neo4j',
-          password: 'password'
+          password: 'password',
         },
         redis: {
           host: 'localhost',
-          port: 6379
-        }
+          port: 6379,
+        },
       },
       performance: {
         queryTimeoutMs: 2000,
         maxQueryResults: 10000,
-        cacheExpirationMs: 300000
+        cacheExpirationMs: 300000,
       },
       cloudState: {
         singleReplicaAcknowledged: true,
@@ -99,8 +96,8 @@ describe('Container Unit Tests', () => {
         persistenceInterval: 30000,
         backupEnabled: false,
         backupInterval: 300000,
-        maxMemoryUsage: 512
-      }
+        maxMemoryUsage: 512,
+      },
     };
 
     container = new Container(mockDbManager, mockConfig);
@@ -182,24 +179,24 @@ describe('Container Unit Tests', () => {
     it('should inject validation service into other services', () => {
       const temporalService = container.temporalService;
       const causalService = container.causalService;
-      
+
       expect(temporalService).toBeDefined();
       expect(causalService).toBeDefined();
-      
+
       // Both services should have access to the validation service
     });
 
     it('should inject temporal service into causal service', () => {
       const causalService = container.causalService;
       expect(causalService).toBeDefined();
-      
+
       // Causal service should have access to temporal service for paradox prevention
     });
 
     it('should inject multiple dependencies into inference service', () => {
       const inferenceService = container.inferenceService;
       expect(inferenceService).toBeDefined();
-      
+
       // Inference service should have access to temporal and causal services
     });
   });
@@ -219,12 +216,12 @@ describe('Container Unit Tests', () => {
   describe('Health Status', () => {
     it('should provide health status without database connections', async () => {
       const health = await container.getHealthStatus();
-      
+
       expect(health).toMatchObject({
         status: expect.stringMatching(/healthy|unhealthy/),
         services: expect.any(Object),
         database: expect.any(Object),
-        timestamp: expect.any(String)
+        timestamp: expect.any(String),
       });
     });
 
@@ -232,7 +229,7 @@ describe('Container Unit Tests', () => {
       // Initially, services should not be initialized
       let health = await container.getHealthStatus();
       expect(health.services.temporalService).toBe(false);
-      
+
       // After accessing a service, it should be marked as initialized
       container.temporalService;
       health = await container.getHealthStatus();

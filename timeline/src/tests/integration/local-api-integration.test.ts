@@ -7,14 +7,14 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { asRequestHandler } from '@/index';
-import { 
-  errorHandler, 
-  notFoundHandler, 
-  requestLogger, 
+import {
+  errorHandler,
+  notFoundHandler,
+  requestLogger,
   requestTimeout,
   validateJsonRequest,
   injectContainer,
-  rateLimit
+  rateLimit,
 } from '@/api/middleware';
 import * as fs from 'fs/promises';
 
@@ -33,7 +33,7 @@ describe('Local API Integration Tests', () => {
     process.env.LOCAL_BACKUP_ENABLED = 'false';
     // config.ts rejects anything below 64 MB
     process.env.LOCAL_MAX_MEMORY_MB = '64';
-    
+
     // Ensure test directory exists
     try {
       await fs.mkdir(testDataDir, { recursive: true });
@@ -45,7 +45,7 @@ describe('Local API Integration Tests', () => {
     const config = loadConfig();
     const dbManager = initializeDatabaseManager(config.database);
     container = initializeContainer(dbManager, config);
-    
+
     await container.initialize();
 
     // Migrated routes resolve exactly one graph per request and return 404
@@ -55,14 +55,14 @@ describe('Local API Integration Tests', () => {
     // below clears that graph's live store.
     const graph = await container.graphRepository.create({
       name: 'Local API Integration Graph',
-      description: 'Active graph for the local API integration suite'
+      description: 'Active graph for the local API integration suite',
     });
     graphId = graph.id;
     await container.graphRepository.setActiveGraph(graphId);
 
     // Create Express app with same configuration as main app
     app = express();
-    
+
     // Apply middleware stack
     app.use(helmet());
     app.use(cors());
@@ -83,7 +83,7 @@ describe('Local API Integration Tests', () => {
     // injectContainer is itself an Express middleware: it pulls the globally
     // registered container (set by initializeContainer above) off the request.
     app.use(injectContainer);
-    
+
     // Mount API routes
     app.use('/api', apiRouter);
 
@@ -107,7 +107,7 @@ describe('Local API Integration Tests', () => {
 
   afterAll(async () => {
     await cleanupContainer();
-    
+
     // Clean up test directory
     try {
       await fs.rmdir(testDataDir, { recursive: true });
@@ -138,9 +138,7 @@ describe('Local API Integration Tests', () => {
 
   describe('Application Health', () => {
     it('should respond to health check endpoint', async () => {
-      const response = await request(app)
-        .get('/health')
-        .expect(200);
+      const response = await request(app).get('/health').expect(200);
 
       expect(response.body).toHaveProperty('status');
       expect(response.body).toHaveProperty('database');
@@ -149,9 +147,7 @@ describe('Local API Integration Tests', () => {
     });
 
     it('should respond to API info endpoint', async () => {
-      const response = await request(app)
-        .get('/api/info')
-        .expect(200);
+      const response = await request(app).get('/api/info').expect(200);
 
       expect(response.body).toHaveProperty('name');
       expect(response.body).toHaveProperty('version');
@@ -159,9 +155,7 @@ describe('Local API Integration Tests', () => {
     });
 
     it('should respond to API health endpoint', async () => {
-      const response = await request(app)
-        .get('/api/health')
-        .expect(200);
+      const response = await request(app).get('/api/health').expect(200);
 
       expect(response.body).toHaveProperty('status', 'ok');
       expect(response.body).toHaveProperty('timestamp');
@@ -176,13 +170,10 @@ describe('Local API Integration Tests', () => {
           actor: 'API Test Actor',
           target: 'API Test Target',
           timestamp: '2023-03-01T10:00:00Z',
-          metadata: { source: 'API test' }
+          metadata: { source: 'API test' },
         };
 
-        const response = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(201);
+        const response = await request(app).post('/api/events').send(eventData).expect(201);
 
         expect(response.body).toHaveProperty('success', true);
         expect(response.body).toHaveProperty('data');
@@ -195,14 +186,11 @@ describe('Local API Integration Tests', () => {
       it('should validate required fields', async () => {
         const incompleteEventData = {
           description: 'Incomplete Event',
-          actor: 'Test Actor'
+          actor: 'Test Actor',
           // Missing target and timestamp
         };
 
-        const response = await request(app)
-          .post('/api/events')
-          .send(incompleteEventData)
-          .expect(400);
+        const response = await request(app).post('/api/events').send(incompleteEventData).expect(400);
 
         // Routes signal failures by throwing ValidationError/NotFoundError, which the
         // shared errorHandler renders as an { error: { message, ... } } envelope.
@@ -216,13 +204,10 @@ describe('Local API Integration Tests', () => {
           description: 'Invalid Timestamp Event',
           actor: 'Test Actor',
           target: 'Test Target',
-          timestamp: 'invalid-date-string'
+          timestamp: 'invalid-date-string',
         };
 
-        const response = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(400);
+        const response = await request(app).post('/api/events').send(eventData).expect(400);
 
         // Routes signal failures by throwing ValidationError/NotFoundError, which the
         // shared errorHandler renders as an { error: { message, ... } } envelope.
@@ -236,13 +221,10 @@ describe('Local API Integration Tests', () => {
           description: 'String Timestamp Event',
           actor: 'Test Actor',
           target: 'Test Target',
-          timestamp: '2023-03-02T15:30:00Z'
+          timestamp: '2023-03-02T15:30:00Z',
         };
 
-        const response = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(201);
+        const response = await request(app).post('/api/events').send(eventData).expect(201);
 
         expect(response.body.success).toBe(true);
         expect(response.body.data.timestamp).toBeDefined();
@@ -256,20 +238,15 @@ describe('Local API Integration Tests', () => {
           description: 'Retrievable Event',
           actor: 'Retrieve Actor',
           target: 'Retrieve Target',
-          timestamp: '2023-03-03T10:00:00Z'
+          timestamp: '2023-03-03T10:00:00Z',
         };
 
-        const createResponse = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(201);
+        const createResponse = await request(app).post('/api/events').send(eventData).expect(201);
 
         const eventId = createResponse.body.data.id;
 
         // Then retrieve it
-        const getResponse = await request(app)
-          .get(`/api/events/${eventId}`)
-          .expect(200);
+        const getResponse = await request(app).get(`/api/events/${eventId}`).expect(200);
 
         expect(getResponse.body).toHaveProperty('success', true);
         expect(getResponse.body.data).toHaveProperty('id', eventId);
@@ -277,9 +254,7 @@ describe('Local API Integration Tests', () => {
       });
 
       it('should return 404 for non-existent event', async () => {
-        const response = await request(app)
-          .get('/api/events/non-existent-id')
-          .expect(404);
+        const response = await request(app).get('/api/events/non-existent-id').expect(404);
 
         // Routes signal failures by throwing ValidationError/NotFoundError, which the
         // shared errorHandler renders as an { error: { message, ... } } envelope.
@@ -298,33 +273,29 @@ describe('Local API Integration Tests', () => {
             description: 'Event 1',
             actor: 'Actor A',
             target: 'Target 1',
-            timestamp: '2023-03-10T10:00:00Z'
+            timestamp: '2023-03-10T10:00:00Z',
           },
           {
             description: 'Event 2',
             actor: 'Actor B',
             target: 'Target 2',
-            timestamp: '2023-03-10T11:00:00Z'
+            timestamp: '2023-03-10T11:00:00Z',
           },
           {
             description: 'Event 3',
             actor: 'Actor A',
             target: 'Target 3',
-            timestamp: '2023-03-10T12:00:00Z'
-          }
+            timestamp: '2023-03-10T12:00:00Z',
+          },
         ];
 
         for (const eventData of testEvents) {
-          await request(app)
-            .post('/api/events')
-            .send(eventData);
+          await request(app).post('/api/events').send(eventData);
         }
       });
 
       it('should retrieve all events', async () => {
-        const response = await request(app)
-          .get('/api/events')
-          .expect(200);
+        const response = await request(app).get('/api/events').expect(200);
 
         expect(response.body).toHaveProperty('success', true);
         expect(response.body).toHaveProperty('data');
@@ -333,9 +304,7 @@ describe('Local API Integration Tests', () => {
       });
 
       it('should filter events by actor', async () => {
-        const response = await request(app)
-          .get('/api/events?actor=Actor A')
-          .expect(200);
+        const response = await request(app).get('/api/events?actor=Actor A').expect(200);
 
         expect(response.body.success).toBe(true);
         expect(response.body.data).toHaveLength(2);
@@ -353,18 +322,14 @@ describe('Local API Integration Tests', () => {
       });
 
       it('should limit number of results', async () => {
-        const response = await request(app)
-          .get('/api/events?limit=2')
-          .expect(200);
+        const response = await request(app).get('/api/events?limit=2').expect(200);
 
         expect(response.body.success).toBe(true);
         expect(response.body.data).toHaveLength(2);
       });
 
       it('should support pagination with offset', async () => {
-        const response = await request(app)
-          .get('/api/events?limit=2&offset=1')
-          .expect(200);
+        const response = await request(app).get('/api/events?limit=2&offset=1').expect(200);
 
         expect(response.body.success).toBe(true);
         expect(response.body.data).toHaveLength(2);
@@ -378,26 +343,20 @@ describe('Local API Integration Tests', () => {
           description: 'Original Event',
           actor: 'Original Actor',
           target: 'Original Target',
-          timestamp: '2023-03-05T10:00:00Z'
+          timestamp: '2023-03-05T10:00:00Z',
         };
 
-        const createResponse = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(201);
+        const createResponse = await request(app).post('/api/events').send(eventData).expect(201);
 
         const eventId = createResponse.body.data.id;
 
         // Update the event
         const updateData = {
           description: 'Updated Event',
-          actor: 'Updated Actor'
+          actor: 'Updated Actor',
         };
 
-        const updateResponse = await request(app)
-          .put(`/api/events/${eventId}`)
-          .send(updateData)
-          .expect(200);
+        const updateResponse = await request(app).put(`/api/events/${eventId}`).send(updateData).expect(200);
 
         expect(updateResponse.body).toHaveProperty('success', true);
         expect(updateResponse.body.data).toHaveProperty('description', updateData.description);
@@ -407,13 +366,10 @@ describe('Local API Integration Tests', () => {
 
       it('should return 404 for non-existent event update', async () => {
         const updateData = {
-          description: 'Updated Description'
+          description: 'Updated Description',
         };
 
-        const response = await request(app)
-          .put('/api/events/non-existent-id')
-          .send(updateData)
-          .expect(404);
+        const response = await request(app).put('/api/events/non-existent-id').send(updateData).expect(404);
 
         // Routes signal failures by throwing ValidationError/NotFoundError, which the
         // shared errorHandler renders as an { error: { message, ... } } envelope.
@@ -430,33 +386,24 @@ describe('Local API Integration Tests', () => {
           description: 'Event to Delete',
           actor: 'Delete Actor',
           target: 'Delete Target',
-          timestamp: '2023-03-06T10:00:00Z'
+          timestamp: '2023-03-06T10:00:00Z',
         };
 
-        const createResponse = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(201);
+        const createResponse = await request(app).post('/api/events').send(eventData).expect(201);
 
         const eventId = createResponse.body.data.id;
 
         // Delete the event
-        const deleteResponse = await request(app)
-          .delete(`/api/events/${eventId}`)
-          .expect(200);
+        const deleteResponse = await request(app).delete(`/api/events/${eventId}`).expect(200);
 
         expect(deleteResponse.body).toHaveProperty('success', true);
 
         // Verify it's deleted
-        await request(app)
-          .get(`/api/events/${eventId}`)
-          .expect(404);
+        await request(app).get(`/api/events/${eventId}`).expect(404);
       });
 
       it('should return 404 for non-existent event deletion', async () => {
-        const response = await request(app)
-          .delete('/api/events/non-existent-id')
-          .expect(404);
+        const response = await request(app).delete('/api/events/non-existent-id').expect(404);
 
         // Routes signal failures by throwing ValidationError/NotFoundError, which the
         // shared errorHandler renders as an { error: { message, ... } } envelope.
@@ -479,17 +426,13 @@ describe('Local API Integration Tests', () => {
     });
 
     it('should handle 404 for non-existent endpoints', async () => {
-      const response = await request(app)
-        .get('/api/non-existent-endpoint')
-        .expect(404);
+      const response = await request(app).get('/api/non-existent-endpoint').expect(404);
 
       expect(response.body).toHaveProperty('error');
     });
 
     it('should include request ID in responses', async () => {
-      const response = await request(app)
-        .get('/api/health')
-        .expect(200);
+      const response = await request(app).get('/api/health').expect(200);
 
       expect(response.body).toHaveProperty('timestamp');
     });
@@ -503,25 +446,19 @@ describe('Local API Integration Tests', () => {
 
   describe('Security and Middleware', () => {
     it('should apply CORS headers', async () => {
-      const response = await request(app)
-        .get('/api/health')
-        .expect(200);
+      const response = await request(app).get('/api/health').expect(200);
 
       expect(response.headers).toHaveProperty('access-control-allow-origin');
     });
 
     it('should apply security headers via Helmet', async () => {
-      const response = await request(app)
-        .get('/api/health')
-        .expect(200);
+      const response = await request(app).get('/api/health').expect(200);
 
       expect(response.headers).toHaveProperty('x-content-type-options');
     });
 
     it('should handle rate limiting headers', async () => {
-      const response = await request(app)
-        .get('/api/health')
-        .expect(200);
+      const response = await request(app).get('/api/health').expect(200);
 
       // Rate limiting middleware should add headers
       // Exact headers depend on implementation
@@ -533,13 +470,10 @@ describe('Local API Integration Tests', () => {
         description: 'x'.repeat(11 * 1024 * 1024), // 11MB payload (over 10MB limit)
         actor: 'Large Actor',
         target: 'Large Target',
-        timestamp: '2023-03-07T10:00:00Z'
+        timestamp: '2023-03-07T10:00:00Z',
       };
 
-      const response = await request(app)
-        .post('/api/events')
-        .send(largePayload)
-        .expect(413); // Payload Too Large
+      const response = await request(app).post('/api/events').send(largePayload).expect(413); // Payload Too Large
 
       expect(response.body).toHaveProperty('error');
     });
@@ -551,21 +485,16 @@ describe('Local API Integration Tests', () => {
         description: 'Persistent API Event',
         actor: 'Persistent Actor',
         target: 'Persistent Target',
-        timestamp: '2023-03-08T10:00:00Z'
+        timestamp: '2023-03-08T10:00:00Z',
       };
 
       // Create event via API
-      const createResponse = await request(app)
-        .post('/api/events')
-        .send(eventData)
-        .expect(201);
+      const createResponse = await request(app).post('/api/events').send(eventData).expect(201);
 
       const eventId = createResponse.body.data.id;
 
       // Retrieve via API
-      const getResponse = await request(app)
-        .get(`/api/events/${eventId}`)
-        .expect(200);
+      const getResponse = await request(app).get(`/api/events/${eventId}`).expect(200);
 
       expect(getResponse.body.data.id).toBe(eventId);
       expect(getResponse.body.data.description).toBe(eventData.description);
@@ -579,22 +508,17 @@ describe('Local API Integration Tests', () => {
           description: `Cache Test Event ${i}`,
           actor: 'Cache Actor',
           target: 'Cache Target',
-          timestamp: new Date(Date.now() + i * 60000).toISOString()
+          timestamp: new Date(Date.now() + i * 60000).toISOString(),
         };
 
-        const response = await request(app)
-          .post('/api/events')
-          .send(eventData)
-          .expect(201);
+        const response = await request(app).post('/api/events').send(eventData).expect(201);
 
         events.push(response.body.data);
       }
 
       // Retrieve all events (should use cache if implemented)
       const startTime = Date.now();
-      const getAllResponse = await request(app)
-        .get('/api/events')
-        .expect(200);
+      const getAllResponse = await request(app).get('/api/events').expect(200);
       const endTime = Date.now();
 
       expect(getAllResponse.body.data).toHaveLength(5);
@@ -610,29 +534,22 @@ describe('Local API Integration Tests', () => {
           description: `Concurrent Event ${i}`,
           actor: 'Concurrent Actor',
           target: 'Concurrent Target',
-          timestamp: new Date(Date.now() + i * 1000).toISOString()
+          timestamp: new Date(Date.now() + i * 1000).toISOString(),
         };
 
-        promises.push(
-          request(app)
-            .post('/api/events')
-            .send(eventData)
-            .expect(201)
-        );
+        promises.push(request(app).post('/api/events').send(eventData).expect(201));
       }
 
       const responses = await Promise.all(promises);
-      
+
       expect(responses).toHaveLength(10);
-      responses.forEach(response => {
+      responses.forEach((response) => {
         expect(response.body.success).toBe(true);
         expect(response.body.data.id).toBeDefined();
       });
 
       // Verify all events were created
-      const getAllResponse = await request(app)
-        .get('/api/events')
-        .expect(200);
+      const getAllResponse = await request(app).get('/api/events').expect(200);
 
       expect(getAllResponse.body.data).toHaveLength(10);
     });

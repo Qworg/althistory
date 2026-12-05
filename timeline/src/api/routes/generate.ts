@@ -42,11 +42,7 @@ import {
 import { getContainer } from '@/container';
 import { CLIError } from '@/cli/utils/exitCodes';
 import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
-import type {
-  GenerateBranchOptions,
-  GenerateExpandOptions,
-  GenerateTimelineOptions,
-} from '@/cli/types';
+import type { GenerateBranchOptions, GenerateExpandOptions, GenerateTimelineOptions } from '@/cli/types';
 import { NotFoundError, ValidationError } from '@/utils/errors';
 import type { Permission } from '@/models/ApiKey';
 import { COUNTERFACTUAL_PROMPT_LIMIT } from '@/utils/inputLimits';
@@ -77,7 +73,13 @@ function authorizeGeneration(kind: GenerationKind): RequestHandler {
       next();
       return;
     }
-    sendError(req, res, 403, 'PERMISSION_DENIED', `Generating needs the 'generate' permission, or all of: ${WRITES_OF[kind].join(', ')}`);
+    sendError(
+      req,
+      res,
+      403,
+      'PERMISSION_DENIED',
+      `Generating needs the 'generate' permission, or all of: ${WRITES_OF[kind].join(', ')}`
+    );
   };
 }
 
@@ -156,12 +158,7 @@ function checkNamedGraph(body: Body, field: string, resolved: string): void {
 
 // --- Starting a job -----------------------------------------------------------
 
-function start(
-  req: AuthenticatedRequest,
-  res: Response,
-  request: GenerationRequest,
-  model: ModelChoice
-): void {
+function start(req: AuthenticatedRequest, res: Response, request: GenerationRequest, model: ModelChoice): void {
   try {
     const job = getContainer().generationJobService.start(request, ownerOf(req), model);
     res.status(202).location(`/api/generate/jobs/${job.id}`).json(job);
@@ -239,7 +236,11 @@ generateRoutes.post(
     // The point of divergence has to exist in the source graph.
     const { eventRepository } = await getContainer().graphScopedRepositories(sourceGraphId);
     if (!(await eventRepository.findById(divergeAtEventId))) {
-      throw new NotFoundError(`Event '${divergeAtEventId}' not found in graph '${sourceGraphId}'`, 'event', divergeAtEventId);
+      throw new NotFoundError(
+        `Event '${divergeAtEventId}' not found in graph '${sourceGraphId}'`,
+        'event',
+        divergeAtEventId
+      );
     }
 
     const model = readModel(body);

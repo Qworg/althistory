@@ -1,5 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { AppError, ValidationError, NotFoundError, NotImplementedError, ErrorHandler, errorCodeOf } from '@/utils/errors';
+import {
+  AppError,
+  ValidationError,
+  NotFoundError,
+  NotImplementedError,
+  ErrorHandler,
+  errorCodeOf,
+} from '@/utils/errors';
 import { createLogger } from '@/utils/logger';
 import { compareInstants } from '@althistory/calendar';
 import { readTimeBounds } from './events';
@@ -11,12 +18,7 @@ import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import type { Event } from '@/models/Event';
 import type { InferredPressure } from '@/models/InferredPressure';
-import {
-  isSimulationDomain,
-  SimulationRequest,
-  SimulationResult,
-  SimulationStep,
-} from '@/services/SimulationService';
+import { isSimulationDomain, SimulationRequest, SimulationResult, SimulationStep } from '@/services/SimulationService';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import { requestCalendar, queryInstant } from '../worldDates';
@@ -60,7 +62,11 @@ function bodyRange(value: unknown, field: string): TimeRange {
   const start = queryInstant(range.startTime ?? range.start);
   const end = queryInstant(range.endTime ?? range.end);
   if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-    throw new ValidationError(`Invalid date format in ${field}: give ISO 8601 startTime and endTime (or start and end)`, field, value);
+    throw new ValidationError(
+      `Invalid date format in ${field}: give ISO 8601 startTime and endTime (or start and end)`,
+      field,
+      value
+    );
   }
   // As GET /api/events and the query forms judge a range: the start before the end.
   if (compareInstants(start, end) >= 0) {
@@ -83,7 +89,11 @@ function queryRange(query: Request['query']): { start?: Date; end?: Date } | und
     try {
       parsed = JSON.parse(parsed);
     } catch {
-      throw new ValidationError('timeRange must be a JSON object with startTime and endTime; or send startTime and endTime as parameters', 'timeRange', query.timeRange);
+      throw new ValidationError(
+        'timeRange must be a JSON object with startTime and endTime; or send startTime and endTime as parameters',
+        'timeRange',
+        query.timeRange
+      );
     }
   }
   return bodyRange(parsed, 'timeRange');
@@ -92,225 +102,231 @@ function queryRange(query: Request['query']): { start?: Date; end?: Date } | und
 /**
  * POST /inference/analyze-clusters - Analyze event clusters to identify patterns
  */
-inferenceRoutes.post('/analyze-clusters', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { eventIds, timeRange } = req.body;
-    
-    if (!eventIds && !timeRange) {
-      throw new ValidationError(
-        'Either eventIds array or timeRange (startTime, endTime) is required',
-        undefined,
-        req.body
-      );
-    }
+inferenceRoutes.post(
+  '/analyze-clusters',
+  ...entityPermission('read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { eventIds, timeRange } = req.body;
 
-    let events;
-    const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-
-    if (eventIds) {
-      if (!Array.isArray(eventIds)) {
-        throw new ValidationError('eventIds must be an array', 'eventIds', eventIds);
+      if (!eventIds && !timeRange) {
+        throw new ValidationError(
+          'Either eventIds array or timeRange (startTime, endTime) is required',
+          undefined,
+          req.body
+        );
       }
-      
-      // Get specific events
-      events = await Promise.all(
-        eventIds.map(async (eventId: string) => {
-          const event = await eventRepository.findById(eventId);
-          if (!event) {
-            throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
-          }
-          return event;
-        })
-      );
-    } else {
-      // Get events within time range
-      events = await eventRepository.findByTimeRange(bodyRange(timeRange, 'timeRange'));
+
+      let events;
+      const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+
+      if (eventIds) {
+        if (!Array.isArray(eventIds)) {
+          throw new ValidationError('eventIds must be an array', 'eventIds', eventIds);
+        }
+
+        // Get specific events
+        events = await Promise.all(
+          eventIds.map(async (eventId: string) => {
+            const event = await eventRepository.findById(eventId);
+            if (!event) {
+              throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+            }
+            return event;
+          })
+        );
+      } else {
+        // Get events within time range
+        events = await eventRepository.findByTimeRange(bodyRange(timeRange, 'timeRange'));
+      }
+
+      // Analyze clusters
+      const inferenceService = req.container.inferenceService;
+      const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
+
+      res.json({
+        success: true,
+        data: {
+          pressures: pressures.map((p) => p.toJSON()),
+          eventCount: events.length,
+          clustersAnalyzed: true,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    // Analyze clusters
-    const inferenceService = req.container.inferenceService;
-    const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-
-    res.json({
-      success: true,
-      data: {
-        pressures: pressures.map(p => p.toJSON()),
-        eventCount: events.length,
-        clustersAnalyzed: true
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * POST /inference/detect-patterns - Detect patterns in event data
  */
-inferenceRoutes.post('/detect-patterns', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { 
-      timeRange, 
-      actors, 
-      targets,
-      minClusterSize = 2,
-      minConfidence = 0.3
-    } = req.body;
-    
-    if (!timeRange) {
-      throw new ValidationError('timeRange (startTime, endTime) is required', 'timeRange', timeRange);
+inferenceRoutes.post(
+  '/detect-patterns',
+  ...entityPermission('read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { timeRange, actors, targets, minClusterSize = 2, minConfidence = 0.3 } = req.body;
+
+      if (!timeRange) {
+        throw new ValidationError('timeRange (startTime, endTime) is required', 'timeRange', timeRange);
+      }
+
+      const parsedTimeRange = bodyRange(timeRange, 'timeRange');
+
+      // Validate parameters
+      if (typeof minClusterSize !== 'number' || minClusterSize < 1) {
+        throw new ValidationError('minClusterSize must be a positive number', 'minClusterSize', minClusterSize);
+      }
+
+      if (typeof minConfidence !== 'number' || minConfidence < 0 || minConfidence > 1) {
+        throw new ValidationError('minConfidence must be a number between 0 and 1', 'minConfidence', minConfidence);
+      }
+
+      // Get events within criteria
+      const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      let events = await eventRepository.findByTimeRange(parsedTimeRange);
+
+      // Filter by actors if specified
+      if (actors && Array.isArray(actors)) {
+        events = events.filter((event) => actors.includes(event.actor));
+      }
+
+      // Filter by targets if specified
+      if (targets && Array.isArray(targets)) {
+        events = events.filter((event) => targets.includes(event.target));
+      }
+
+      // Use existing inference service to analyze clusters and suggest causal links
+      const inferenceService = req.container.inferenceService;
+      const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
+      // The ten most confident of those at least `minConfidence` sure: the cut
+      // comes after the filter, so a high bar still finds ten when there are ten.
+      // A dense graph stops at the pair budget, and says so.
+      const ranking = inferenceService.rankCausalLinks(events, await requestCalendar(req), {
+        minConfidence,
+        limit: 10,
+        maxPairs: SUGGESTION_PAIR_BUDGET,
+      });
+
+      const patterns = {
+        pressures: pressures.map((p) => p.toJSON()),
+        causalSuggestions: ranking.suggestions,
+        causalSuggestionsTruncated: ranking.truncated,
+        eventCount: events.length,
+        parameters: { minClusterSize, minConfidence },
+      };
+
+      res.json({
+        success: true,
+        data: patterns,
+        filters: {
+          timeRange,
+          actors,
+          targets,
+          minClusterSize,
+          minConfidence,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    const parsedTimeRange = bodyRange(timeRange, 'timeRange');
-
-    // Validate parameters
-    if (typeof minClusterSize !== 'number' || minClusterSize < 1) {
-      throw new ValidationError('minClusterSize must be a positive number', 'minClusterSize', minClusterSize);
-    }
-
-    if (typeof minConfidence !== 'number' || minConfidence < 0 || minConfidence > 1) {
-      throw new ValidationError('minConfidence must be a number between 0 and 1', 'minConfidence', minConfidence);
-    }
-
-    // Get events within criteria
-    const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    let events = await eventRepository.findByTimeRange(parsedTimeRange);
-
-    // Filter by actors if specified
-    if (actors && Array.isArray(actors)) {
-      events = events.filter(event => actors.includes(event.actor));
-    }
-
-    // Filter by targets if specified
-    if (targets && Array.isArray(targets)) {
-      events = events.filter(event => targets.includes(event.target));
-    }
-
-    // Use existing inference service to analyze clusters and suggest causal links
-    const inferenceService = req.container.inferenceService;
-    const pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-    // The ten most confident of those at least `minConfidence` sure: the cut
-    // comes after the filter, so a high bar still finds ten when there are ten.
-    // A dense graph stops at the pair budget, and says so.
-    const ranking = inferenceService.rankCausalLinks(events, await requestCalendar(req), {
-      minConfidence,
-      limit: 10,
-      maxPairs: SUGGESTION_PAIR_BUDGET,
-    });
-
-    const patterns = {
-      pressures: pressures.map(p => p.toJSON()),
-      causalSuggestions: ranking.suggestions,
-      causalSuggestionsTruncated: ranking.truncated,
-      eventCount: events.length,
-      parameters: { minClusterSize, minConfidence }
-    };
-
-    res.json({
-      success: true,
-      data: patterns,
-      filters: {
-        timeRange,
-        actors,
-        targets,
-        minClusterSize,
-        minConfidence
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * GET /inference/pressures - Get inferred pressures
  */
-inferenceRoutes.get('/pressures', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const {
-      type, // 'social', 'economic', 'political', 'environmental'
-      minStrength = '0.1',
-      minConfidence = '0.3',
-      limit = '50',
-      offset = '0'
-    } = req.query;
+inferenceRoutes.get(
+  '/pressures',
+  ...entityPermission('read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const {
+        type, // 'social', 'economic', 'political', 'environmental'
+        minStrength = '0.1',
+        minConfidence = '0.3',
+        limit = '50',
+        offset = '0',
+      } = req.query;
 
-    const parsedMinStrength = parseFloat(minStrength as string);
-    const parsedMinConfidence = parseFloat(minConfidence as string);
-    const parsedLimit = parseInt(limit as string, 10);
-    const parsedOffset = parseInt(offset as string, 10);
+      const parsedMinStrength = parseFloat(minStrength as string);
+      const parsedMinConfidence = parseFloat(minConfidence as string);
+      const parsedLimit = parseInt(limit as string, 10);
+      const parsedOffset = parseInt(offset as string, 10);
 
-    // Validate parameters
-    if (isNaN(parsedMinStrength) || parsedMinStrength < 0 || parsedMinStrength > 1) {
-      throw new ValidationError('minStrength must be a number between 0 and 1', 'minStrength', minStrength);
-    }
-
-    if (isNaN(parsedMinConfidence) || parsedMinConfidence < 0 || parsedMinConfidence > 1) {
-      throw new ValidationError('minConfidence must be a number between 0 and 1', 'minConfidence', minConfidence);
-    }
-
-    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
-      throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
-    }
-    
-    if (isNaN(parsedOffset) || parsedOffset < 0) {
-      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
-    }
-
-    // Validate pressure type if specified
-    let typeFilter: PressureType | undefined;
-    if (type) {
-      // A repeated query param arrives as an array; that is never a valid type.
-      const requestedType = typeof type === 'string' ? type : '';
-      if (!isPressureType(requestedType)) {
-        throw new ValidationError(`Type must be one of: ${VALID_PRESSURE_TYPES.join(', ')}`, 'type', type);
+      // Validate parameters
+      if (isNaN(parsedMinStrength) || parsedMinStrength < 0 || parsedMinStrength > 1) {
+        throw new ValidationError('minStrength must be a number between 0 and 1', 'minStrength', minStrength);
       }
-      typeFilter = requestedType;
-    }
 
-    // Get all events and analyze clusters to infer pressures
-    const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    const inferenceService = req.container.inferenceService;
-    
-    const events = await eventRepository.findAll(1000); // Get sample of events
-    let pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-    
-    // Filter by type if specified
-    if (typeFilter) {
-      pressures = pressures.filter(p => p.pressure_type === typeFilter);
-    }
-    
-    // Filter by strength and confidence. InferredPressure carries a single
-    // score, `confidence_score`, so both thresholds are applied to it.
-    pressures = pressures.filter(
-      p => p.confidence_score >= parsedMinStrength && p.confidence_score >= parsedMinConfidence
-    );
-    
-    // Apply pagination
-    const paginatedPressures = pressures.slice(parsedOffset, parsedOffset + parsedLimit);
+      if (isNaN(parsedMinConfidence) || parsedMinConfidence < 0 || parsedMinConfidence > 1) {
+        throw new ValidationError('minConfidence must be a number between 0 and 1', 'minConfidence', minConfidence);
+      }
 
-    res.json({
-      success: true,
-      data: paginatedPressures.map(p => p.toJSON()),
-      pagination: {
-        limit: parsedLimit,
-        offset: parsedOffset,
-        total: pressures.length,
-        hasMore: parsedOffset + parsedLimit < pressures.length
-      },
-      filters: {
-        type,
-        minStrength: parsedMinStrength,
-        minConfidence: parsedMinConfidence
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
+      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
+        throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
+      }
+
+      if (isNaN(parsedOffset) || parsedOffset < 0) {
+        throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+      }
+
+      // Validate pressure type if specified
+      let typeFilter: PressureType | undefined;
+      if (type) {
+        // A repeated query param arrives as an array; that is never a valid type.
+        const requestedType = typeof type === 'string' ? type : '';
+        if (!isPressureType(requestedType)) {
+          throw new ValidationError(`Type must be one of: ${VALID_PRESSURE_TYPES.join(', ')}`, 'type', type);
+        }
+        typeFilter = requestedType;
+      }
+
+      // Get all events and analyze clusters to infer pressures
+      const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const inferenceService = req.container.inferenceService;
+
+      const events = await eventRepository.findAll(1000); // Get sample of events
+      let pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
+
+      // Filter by type if specified
+      if (typeFilter) {
+        pressures = pressures.filter((p) => p.pressure_type === typeFilter);
+      }
+
+      // Filter by strength and confidence. InferredPressure carries a single
+      // score, `confidence_score`, so both thresholds are applied to it.
+      pressures = pressures.filter(
+        (p) => p.confidence_score >= parsedMinStrength && p.confidence_score >= parsedMinConfidence
+      );
+
+      // Apply pagination
+      const paginatedPressures = pressures.slice(parsedOffset, parsedOffset + parsedLimit);
+
+      res.json({
+        success: true,
+        data: paginatedPressures.map((p) => p.toJSON()),
+        pagination: {
+          limit: parsedLimit,
+          offset: parsedOffset,
+          total: pressures.length,
+          hasMore: parsedOffset + parsedLimit < pressures.length,
+        },
+        filters: {
+          type,
+          minStrength: parsedMinStrength,
+          minConfidence: parsedMinConfidence,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /** The most actors one actor-relationships request may name. */
 const MAX_RELATIONSHIP_ACTORS = 100;
@@ -318,161 +334,177 @@ const MAX_RELATIONSHIP_ACTORS = 100;
 /**
  * GET /inference/actor-relationships - Analyze relationships between actors
  */
-inferenceRoutes.get('/actor-relationships', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { actors, minInteractions = '2', includeStrength = 'true' } = req.query;
-
-    if (!actors) {
-      throw new ValidationError('actors parameter is required', 'actors', actors);
-    }
-
-    // `?actors=A&actors=B`, or (as before) a JSON array in one parameter.
-    let actorList: unknown;
+inferenceRoutes.get(
+  '/actor-relationships',
+  ...entityPermission('read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
-      actorList = Array.isArray(actors) ? actors : JSON.parse(actors as string);
-    } catch {
-      throw new ValidationError('actors must be repeated (?actors=A&actors=B) or a JSON array', 'actors', actors);
-    }
+      const { actors, minInteractions = '2', includeStrength = 'true' } = req.query;
 
-    if (!Array.isArray(actorList) || actorList.length < 2 || !actorList.every((actor) => typeof actor === 'string')) {
-      throw new ValidationError('actors must name at least 2 actors', 'actors', actorList);
-    }
-    // Each is two reads of the graph; a hundred is far more than a question about relationships names.
-    if (actorList.length > MAX_RELATIONSHIP_ACTORS) {
-      throw new ValidationError(`actors may name at most ${MAX_RELATIONSHIP_ACTORS} actors`, 'actors', actorList.length);
-    }
-    const actorSet = new Set<string>(actorList);
+      if (!actors) {
+        throw new ValidationError('actors parameter is required', 'actors', actors);
+      }
 
-    const parsedMinInteractions = parseInt(minInteractions as string, 10);
-    if (isNaN(parsedMinInteractions) || parsedMinInteractions < 1) {
-      throw new ValidationError('minInteractions must be a positive number', 'minInteractions', minInteractions);
-    }
-    if (includeStrength !== 'true' && includeStrength !== 'false') {
-      throw new ValidationError('includeStrength must be "true" or "false"', 'includeStrength', includeStrength);
-    }
-    const withStrength = includeStrength === 'true';
+      // `?actors=A&actors=B`, or (as before) a JSON array in one parameter.
+      let actorList: unknown;
+      try {
+        actorList = Array.isArray(actors) ? actors : JSON.parse(actors as string);
+      } catch {
+        throw new ValidationError('actors must be repeated (?actors=A&actors=B) or a JSON array', 'actors', actors);
+      }
 
-    // `startTime`/`endTime`, as every other query takes a range (#116), or
-    // the legacy `timeRange` JSON object.
-    const parsedTimeRange = queryRange(req.query);
+      if (!Array.isArray(actorList) || actorList.length < 2 || !actorList.every((actor) => typeof actor === 'string')) {
+        throw new ValidationError('actors must name at least 2 actors', 'actors', actorList);
+      }
+      // Each is two reads of the graph; a hundred is far more than a question about relationships names.
+      if (actorList.length > MAX_RELATIONSHIP_ACTORS) {
+        throw new ValidationError(
+          `actors may name at most ${MAX_RELATIONSHIP_ACTORS} actors`,
+          'actors',
+          actorList.length
+        );
+      }
+      const actorSet = new Set<string>(actorList);
 
-    // Only the events in which a listed actor acts or is acted on are read
-    // (by actor and by target, within the range), not the whole graph.
-    const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    const range = parsedTimeRange ?? {};
-    const byId = new Map<string, Awaited<ReturnType<typeof eventRepository.findMatching>>[number]>();
-    for (const actor of actorSet) {
-      for (const event of await eventRepository.findMatching({ ...range, actor })) byId.set(event.id, event);
-      for (const event of await eventRepository.findMatching({ ...range, target: actor })) byId.set(event.id, event);
-    }
-    const involved = [...byId.values()];
+      const parsedMinInteractions = parseInt(minInteractions as string, 10);
+      if (isNaN(parsedMinInteractions) || parsedMinInteractions < 1) {
+        throw new ValidationError('minInteractions must be a positive number', 'minInteractions', minInteractions);
+      }
+      if (includeStrength !== 'true' && includeStrength !== 'false') {
+        throw new ValidationError('includeStrength must be "true" or "false"', 'includeStrength', includeStrength);
+      }
+      const withStrength = includeStrength === 'true';
 
-    // How many events each listed actor takes part in...
-    const takesPart = (event: { actor: string; target: string }, actor: string) => event.actor === actor || event.target === actor;
-    // ...and, between each pair of listed actors, the events one directs at
-    // the other (#83: this used to answer only the first count, with a note).
-    const pairCounts = new Map<string, { actors: [string, string]; interactions: number }>();
-    for (const event of involved) {
-      if (event.actor === event.target || !actorSet.has(event.actor) || !actorSet.has(event.target)) continue;
-      const pair: [string, string] = event.actor < event.target ? [event.actor, event.target] : [event.target, event.actor];
-      const key = JSON.stringify(pair);
-      const entry = pairCounts.get(key) ?? { actors: pair, interactions: 0 };
-      entry.interactions += 1;
-      pairCounts.set(key, entry);
-    }
-    // A pair's strength: its interactions over the events either of the two
-    // takes part in, so naming another actor does not change it.
-    const pairs = [...pairCounts.values()]
-      .filter((pair) => pair.interactions >= parsedMinInteractions)
-      .sort((a, b) => b.interactions - a.interactions || a.actors.join().localeCompare(b.actors.join()))
-      .map((pair) => {
-        if (!withStrength) return pair;
-        const either = involved.filter((event) => takesPart(event, pair.actors[0]) || takesPart(event, pair.actors[1])).length;
-        return { ...pair, strength: pair.interactions / either };
+      // `startTime`/`endTime`, as every other query takes a range (#116), or
+      // the legacy `timeRange` JSON object.
+      const parsedTimeRange = queryRange(req.query);
+
+      // Only the events in which a listed actor acts or is acted on are read
+      // (by actor and by target, within the range), not the whole graph.
+      const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const range = parsedTimeRange ?? {};
+      const byId = new Map<string, Awaited<ReturnType<typeof eventRepository.findMatching>>[number]>();
+      for (const actor of actorSet) {
+        for (const event of await eventRepository.findMatching({ ...range, actor })) byId.set(event.id, event);
+        for (const event of await eventRepository.findMatching({ ...range, target: actor })) byId.set(event.id, event);
+      }
+      const involved = [...byId.values()];
+
+      // How many events each listed actor takes part in...
+      const takesPart = (event: { actor: string; target: string }, actor: string) =>
+        event.actor === actor || event.target === actor;
+      // ...and, between each pair of listed actors, the events one directs at
+      // the other (#83: this used to answer only the first count, with a note).
+      const pairCounts = new Map<string, { actors: [string, string]; interactions: number }>();
+      for (const event of involved) {
+        if (event.actor === event.target || !actorSet.has(event.actor) || !actorSet.has(event.target)) continue;
+        const pair: [string, string] =
+          event.actor < event.target ? [event.actor, event.target] : [event.target, event.actor];
+        const key = JSON.stringify(pair);
+        const entry = pairCounts.get(key) ?? { actors: pair, interactions: 0 };
+        entry.interactions += 1;
+        pairCounts.set(key, entry);
+      }
+      // A pair's strength: its interactions over the events either of the two
+      // takes part in, so naming another actor does not change it.
+      const pairs = [...pairCounts.values()]
+        .filter((pair) => pair.interactions >= parsedMinInteractions)
+        .sort((a, b) => b.interactions - a.interactions || a.actors.join().localeCompare(b.actors.join()))
+        .map((pair) => {
+          if (!withStrength) return pair;
+          const either = involved.filter(
+            (event) => takesPart(event, pair.actors[0]) || takesPart(event, pair.actors[1])
+          ).length;
+          return { ...pair, strength: pair.interactions / either };
+        });
+
+      res.json({
+        success: true,
+        data: {
+          actors: actorList,
+          interactions: involved.length,
+          pairs,
+          timeRange: parsedTimeRange,
+        },
+        filters: {
+          actors: actorList,
+          timeRange: parsedTimeRange,
+          minInteractions: parsedMinInteractions,
+          includeStrength: withStrength,
+        },
+        requestId: req.requestId,
       });
-
-    res.json({
-      success: true,
-      data: {
-        actors: actorList,
-        interactions: involved.length,
-        pairs,
-        timeRange: parsedTimeRange,
-      },
-      filters: {
-        actors: actorList,
-        timeRange: parsedTimeRange,
-        minInteractions: parsedMinInteractions,
-        includeStrength: withStrength
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * POST /inference/similarity - Find events similar to a given event
  */
-inferenceRoutes.post('/similarity', ...entityPermission('read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { eventId, threshold = 0.5, limit = 10 } = req.body;
-    
-    if (!eventId) {
-      throw new ValidationError('eventId is required', 'eventId', eventId);
+inferenceRoutes.post(
+  '/similarity',
+  ...entityPermission('read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { eventId, threshold = 0.5, limit = 10 } = req.body;
+
+      if (!eventId) {
+        throw new ValidationError('eventId is required', 'eventId', eventId);
+      }
+
+      if (typeof threshold !== 'number' || threshold < 0 || threshold > 1) {
+        throw new ValidationError('threshold must be a number between 0 and 1', 'threshold', threshold);
+      }
+
+      if (typeof limit !== 'number' || limit < 1 || limit > 100) {
+        throw new ValidationError('limit must be a number between 1 and 100', 'limit', limit);
+      }
+
+      // Get the reference event
+      const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const referenceEvent = await eventRepository.findById(eventId);
+
+      if (!referenceEvent) {
+        throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+      }
+
+      // Basic similarity analysis - would need more sophisticated implementation
+      const allEvents = await eventRepository.findAll(1000);
+
+      // Simple similarity based on actor/target matching
+      const similarEvents = allEvents
+        .filter((e) => e.id !== referenceEvent.id)
+        .filter((e) => e.actor === referenceEvent.actor || e.target === referenceEvent.target)
+        .slice(0, limit)
+        .map((event) => ({
+          event,
+          similarity: event.actor === referenceEvent.actor ? 0.8 : 0.6,
+          factors: ['actor_match', 'temporal_proximity'],
+        }));
+
+      res.json({
+        success: true,
+        data: {
+          reference: referenceEvent.toJSON(),
+          similar: similarEvents.map((result) => ({
+            event: result.event.toJSON(),
+            similarity: result.similarity,
+            factors: result.factors,
+          })),
+        },
+        parameters: {
+          threshold,
+          limit,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    if (typeof threshold !== 'number' || threshold < 0 || threshold > 1) {
-      throw new ValidationError('threshold must be a number between 0 and 1', 'threshold', threshold);
-    }
-
-    if (typeof limit !== 'number' || limit < 1 || limit > 100) {
-      throw new ValidationError('limit must be a number between 1 and 100', 'limit', limit);
-    }
-
-    // Get the reference event
-    const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-    const referenceEvent = await eventRepository.findById(eventId);
-    
-    if (!referenceEvent) {
-      throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
-    }
-
-    // Basic similarity analysis - would need more sophisticated implementation
-    const allEvents = await eventRepository.findAll(1000);
-    
-    // Simple similarity based on actor/target matching
-    const similarEvents = allEvents
-      .filter(e => e.id !== referenceEvent.id)
-      .filter(e => e.actor === referenceEvent.actor || e.target === referenceEvent.target)
-      .slice(0, limit)
-      .map(event => ({
-        event,
-        similarity: event.actor === referenceEvent.actor ? 0.8 : 0.6,
-        factors: ['actor_match', 'temporal_proximity']
-      }));
-
-    res.json({
-      success: true,
-      data: {
-        reference: referenceEvent.toJSON(),
-        similar: similarEvents.map(result => ({
-          event: result.event.toJSON(),
-          similarity: result.similarity,
-          factors: result.factors
-        }))
-      },
-      parameters: {
-        threshold,
-        limit
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * GET /inference/anomalies - Detect anomalous events or patterns
@@ -481,9 +513,18 @@ inferenceRoutes.post('/similarity', ...entityPermission('read:events'), async (r
  * a note, which a client could not tell from a real answer. It now answers
  * 501, and the OpenAPI document marks it `x-not-implemented`.
  */
-inferenceRoutes.get('/anomalies', ...entityPermission('read:events'), (_req: Request, _res: Response, next: NextFunction) => {
-  next(new NotImplementedError('Anomaly detection', 'Anomaly detection is not implemented; POST /api/inference/detect-patterns and GET /api/temporal/constraints cover what the server can find'));
-});
+inferenceRoutes.get(
+  '/anomalies',
+  ...entityPermission('read:events'),
+  (_req: Request, _res: Response, next: NextFunction) => {
+    next(
+      new NotImplementedError(
+        'Anomaly detection',
+        'Anomaly detection is not implemented; POST /api/inference/detect-patterns and GET /api/temporal/constraints cover what the server can find'
+      )
+    );
+  }
+);
 
 /**
  * POST /inference/predict - Make predictions based on current patterns
@@ -492,9 +533,18 @@ inferenceRoutes.get('/anomalies', ...entityPermission('read:events'), (_req: Req
  * a note, which a client could not tell from a real answer. It now answers
  * 501, and the OpenAPI document marks it `x-not-implemented`.
  */
-inferenceRoutes.post('/predict', ...entityPermission('read:events'), (_req: Request, _res: Response, next: NextFunction) => {
-  next(new NotImplementedError('Prediction', 'Prediction is not implemented; POST /api/inference/simulate runs a simulation forward from the graph'));
-});
+inferenceRoutes.post(
+  '/predict',
+  ...entityPermission('read:events'),
+  (_req: Request, _res: Response, next: NextFunction) => {
+    next(
+      new NotImplementedError(
+        'Prediction',
+        'Prediction is not implemented; POST /api/inference/simulate runs a simulation forward from the graph'
+      )
+    );
+  }
+);
 
 /**
  * POST /inference/simulate - Evolve a timeline forward under inferred pressures
@@ -504,42 +554,46 @@ inferenceRoutes.post('/predict', ...entityPermission('read:events'), (_req: Requ
  * `dryRun: true` to get the same plan without writes, or `stream: true` (or an
  * `Accept: text/event-stream` header) to receive each milestone as it lands.
  */
-inferenceRoutes.post('/simulate', ...entityPermission('write:events', 'write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const graphId = requireGraphId(req);
-    const body = isUnknownRecord(req.body) ? req.body : {};
-    const request = parseSimulationRequest(graphId, body);
-    // Both read before either is acted on, so neither is refused only some of
-    // the time. A dryRun that is not a boolean (the string "true") is refused:
-    // read as false, it would write the run it was meant only to preview.
-    const dryRun = readRequestBoolean(body, 'dryRun') === true;
-    const stream = wantsEventStream(req, body);
+inferenceRoutes.post(
+  '/simulate',
+  ...entityPermission('write:events', 'write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const graphId = requireGraphId(req);
+      const body = isUnknownRecord(req.body) ? req.body : {};
+      const request = parseSimulationRequest(graphId, body);
+      // Both read before either is acted on, so neither is refused only some of
+      // the time. A dryRun that is not a boolean (the string "true") is refused:
+      // read as false, it would write the run it was meant only to preview.
+      const dryRun = readRequestBoolean(body, 'dryRun') === true;
+      const stream = wantsEventStream(req, body);
 
-    if (dryRun) {
-      const preview = await req.container.simulationService.preview(request);
+      if (dryRun) {
+        const preview = await req.container.simulationService.preview(request);
+        res.json({
+          success: true,
+          data: serializeSimulation(preview),
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      if (stream) {
+        await streamSimulation(req, res, request);
+        return;
+      }
+
+      const result = await req.container.simulationService.simulate(request);
       res.json({
         success: true,
-        data: serializeSimulation(preview),
-        requestId: req.requestId
+        data: serializeSimulation(result),
+        requestId: req.requestId,
       });
-      return;
+    } catch (error) {
+      next(error);
     }
-
-    if (stream) {
-      await streamSimulation(req, res, request);
-      return;
-    }
-
-    const result = await req.container.simulationService.simulate(request);
-    res.json({
-      success: true,
-      data: serializeSimulation(result),
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /** Read a simulation request out of an untyped body, rejecting bad fields. */
 function parseSimulationRequest(graphId: string, body: Record<string, unknown>): SimulationRequest {
@@ -556,12 +610,20 @@ function parseSimulationRequest(graphId: string, body: Record<string, unknown>):
   const steps = readRequestNumber(body, 'steps', 'steps must be a whole number from 1 to 10');
   if (steps !== undefined) request.steps = steps;
 
-  const stepDurationMs = readRequestNumber(body, 'stepDurationMs', 'stepDurationMs must be a positive number of milliseconds');
+  const stepDurationMs = readRequestNumber(
+    body,
+    'stepDurationMs',
+    'stepDurationMs must be a positive number of milliseconds'
+  );
   if (stepDurationMs !== undefined) request.stepDurationMs = stepDurationMs;
 
   // Months of the graph's own calendar (a world's, when it has one), stepped
   // there: not 30.4-day spans. The service refuses it beside stepDurationMs.
-  const timeAdvanceMonths = readRequestNumber(body, 'timeAdvanceMonths', 'timeAdvanceMonths must be a whole number of months, at least 1');
+  const timeAdvanceMonths = readRequestNumber(
+    body,
+    'timeAdvanceMonths',
+    'timeAdvanceMonths must be a whole number of months, at least 1'
+  );
   if (timeAdvanceMonths !== undefined) request.step = { unit: 'month', count: timeAdvanceMonths };
 
   const aggressiveness = readRequestNumber(body, 'aggressiveness', 'aggressiveness must be a number from 0 to 1');
@@ -599,11 +661,7 @@ function wantsEventStream(req: Request, body: Record<string, unknown>): boolean 
  * failure is reported as a `simulation_error` frame instead of a status code,
  * and the stream is always closed.
  */
-async function streamSimulation(
-  req: Request,
-  res: Response,
-  request: SimulationRequest
-): Promise<void> {
+async function streamSimulation(req: Request, res: Response, request: SimulationRequest): Promise<void> {
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -637,7 +695,7 @@ async function streamSimulation(
       code: error instanceof AppError ? errorCodeOf(error) : 'INTERNAL_ERROR',
       message: error instanceof AppError ? error.message : 'The simulation failed',
       ...(details ? { details } : {}),
-      requestId: req.requestId || 'unknown'
+      requestId: req.requestId || 'unknown',
     });
   } finally {
     res.end();
@@ -663,7 +721,7 @@ function serializeEvent(event: Event): SerializedEvent {
     target: event.target,
     timestamp: event.timestamp.toISOString(),
     timestamp_ms: event.timestampMs,
-    metadata: event.metadata ?? {}
+    metadata: event.metadata ?? {},
   };
 }
 
@@ -673,7 +731,7 @@ function serializePressure(pressure: InferredPressure): Record<string, unknown> 
     description: pressure.description,
     confidence_score: pressure.confidence_score,
     pressure_type: pressure.pressure_type,
-    evidence: pressure.evidence
+    evidence: pressure.evidence,
   };
 }
 
@@ -685,7 +743,7 @@ function serializeRelationship(relationship: StoredCausalRelationship): Record<s
     weight: relationship.weight,
     evidence: relationship.evidence,
     confidence: relationship.confidence,
-    relationship_type: relationship.relationship_type
+    relationship_type: relationship.relationship_type,
   };
 }
 
@@ -694,7 +752,7 @@ function serializeSimulationStep(step: SimulationStep): Record<string, unknown> 
     index: step.index,
     event: serializeEvent(step.event),
     pressure: serializePressure(step.pressure),
-    causalLink: step.causalLink ? serializeRelationship(step.causalLink) : null
+    causalLink: step.causalLink ? serializeRelationship(step.causalLink) : null,
   };
 }
 
@@ -710,7 +768,7 @@ function serializeSimulation(result: SimulationResult): Record<string, unknown> 
     dryRun: result.dryRun,
     events: result.events.map(serializeEvent),
     relationships: result.relationships.map(serializeRelationship),
-    pressures: result.pressures.map(serializePressure)
+    pressures: result.pressures.map(serializePressure),
   };
 }
 

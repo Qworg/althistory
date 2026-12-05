@@ -168,7 +168,9 @@ describe('an engine that follows the app (the MCP server)', () => {
   function eventsOnDisk(graphId: string): string[] {
     const file = liveFile(graphId);
     if (!fs.existsSync(file)) return [];
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { nodes: Record<string, { properties?: { description?: string } }> };
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      nodes: Record<string, { properties?: { description?: string } }>;
+    };
     return Object.values(parsed.nodes)
       .map((node) => node.properties?.description)
       .filter((description): description is string => typeof description === 'string');
@@ -179,7 +181,10 @@ describe('an engine that follows the app (the MCP server)', () => {
     const ctx = new ExecutionContext({}, { appAddresses: [address], reprobeMs: 60_000, flushMs: 0 });
     const engine = await ctx.getFollowingEngine();
     const graph = await engine.createGraph('Written before the app');
-    await engine.createEvent(graph.id, { description: 'Agent event before the app', timestamp: '1800-01-01T00:00:00Z' });
+    await engine.createEvent(graph.id, {
+      description: 'Agent event before the app',
+      timestamp: '1800-01-01T00:00:00Z',
+    });
     // The app starts and loads the graph from the file now: the event is there.
     await startApp(port);
     expect(eventsOnDisk(graph.id)).toContain('Agent event before the app');

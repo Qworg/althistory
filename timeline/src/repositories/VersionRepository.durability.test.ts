@@ -16,7 +16,12 @@ describe('VersionRepository durability', () => {
   let repository: VersionRepository;
 
   const addEvent = (id: string) =>
-    repository.commit('g1', { added: [{ type: 'event', id, data: { id, description: `Event ${id}` } }], modified: [], deleted: [] }, 'create', `Added ${id}`);
+    repository.commit(
+      'g1',
+      { added: [{ type: 'event', id, data: { id, description: `Event ${id}` } }], modified: [], deleted: [] },
+      'create',
+      `Added ${id}`
+    );
 
   beforeEach(async () => {
     dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'version-durability-'));
@@ -112,9 +117,13 @@ describe('VersionRepository durability', () => {
       await addEvent('e0');
       // Hold the commit between storing its tree and recording its version.
       let reachedGate!: () => void;
-      const reached = new Promise<void>((resolve) => { reachedGate = resolve; });
+      const reached = new Promise<void>((resolve) => {
+        reachedGate = resolve;
+      });
       let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
       const proto = Object.getPrototypeOf(repository) as { storeVersionRef: (...args: unknown[]) => Promise<void> };
       const original = proto.storeVersionRef;
       vi.spyOn(proto, 'storeVersionRef').mockImplementation(async function (this: unknown, ...args: unknown[]) {
@@ -204,7 +213,9 @@ describe('VersionRepository durability', () => {
 
     it('removes the loose copies a pack holds, but keeps what the head still names loose', async () => {
       for (let i = 0; i < 11; i++) await addEventPacked(`e${i}`);
-      const objects = new Set((await fs.promises.readdir(path.join(graphDir, 'objects'))).map((f) => f.replace('.json', '')));
+      const objects = new Set(
+        (await fs.promises.readdir(path.join(graphDir, 'objects'))).map((f) => f.replace('.json', ''))
+      );
       const packs = await packsOf();
       const packedTrees = packs.flatMap(({ pack }) => Object.keys(pack.trees));
       // A packed version's tree is not the head's, and is now only in its pack.
@@ -214,7 +225,9 @@ describe('VersionRepository durability', () => {
       expect(objects.has(head!.hash)).toBe(true);
       for (const hash of Object.values(head!.tree.events)) expect(objects.has(hash)).toBe(true);
       // Versions 0..5 are packed; their files are gone.
-      const loose = (await fs.promises.readdir(path.join(graphDir, 'versions'))).sort((a, b) => parseInt(a) - parseInt(b));
+      const loose = (await fs.promises.readdir(path.join(graphDir, 'versions'))).sort(
+        (a, b) => parseInt(a) - parseInt(b)
+      );
       expect(loose[0]).toBe('6.json');
     });
 
@@ -224,7 +237,10 @@ describe('VersionRepository durability', () => {
       // Two packs as the old code wrote them: unnamed ranges, the second holding the first.
       await repository.packVersions('g1', 0, 3);
       const [first] = await fs.promises.readdir(path.join(graphDir, 'packs'));
-      await fs.promises.rename(path.join(graphDir, 'packs', first), path.join(graphDir, 'packs', 'pack_1700000000000_legacy.json'));
+      await fs.promises.rename(
+        path.join(graphDir, 'packs', first),
+        path.join(graphDir, 'packs', 'pack_1700000000000_legacy.json')
+      );
       repository = new VersionRepository({ dataDir: dir, packThreshold: 1000 });
       await repository.packVersions('g1', 0, 6);
 
@@ -239,9 +255,13 @@ describe('VersionRepository durability', () => {
       for (let i = 0; i < 5; i++) await addEvent(`e${i}`);
       // Hold the pack while it reads the versions it packs.
       let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
       let reachedGate!: () => void;
-      const reached = new Promise<void>((resolve) => { reachedGate = resolve; });
+      const reached = new Promise<void>((resolve) => {
+        reachedGate = resolve;
+      });
       const proto = Object.getPrototypeOf(repository) as { buildPack: (...args: unknown[]) => Promise<unknown> };
       const original = proto.buildPack;
       vi.spyOn(proto, 'buildPack').mockImplementation(async function (this: unknown, ...args: unknown[]) {
@@ -290,9 +310,13 @@ describe('VersionRepository durability', () => {
       await addEvent('a');
       const collector = new VersionRepository({ dataDir: dir });
       let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
       let reachedRef!: () => void;
-      const reached = new Promise<void>((resolve) => { reachedRef = resolve; });
+      const reached = new Promise<void>((resolve) => {
+        reachedRef = resolve;
+      });
       const proto = Object.getPrototypeOf(repository) as { storeVersionRef: (...args: unknown[]) => Promise<void> };
       const original = proto.storeVersionRef;
       vi.spyOn(proto, 'storeVersionRef').mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
@@ -315,7 +339,8 @@ describe('VersionRepository durability', () => {
       for (let i = 0; i < 3; i++) await addEvent(`e${i}`);
       const real = fs.promises.readdir as (...args: unknown[]) => Promise<unknown>;
       vi.spyOn(fs.promises, 'readdir').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
-        if (String(target).endsWith(`${path.sep}versions`)) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+        if (String(target).endsWith(`${path.sep}versions`))
+          throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
         return real(target, ...rest);
       }) as never);
       await expect(repository.gc('g1')).rejects.toThrow('EMFILE');
@@ -343,7 +368,9 @@ describe('VersionRepository durability', () => {
       vi.restoreAllMocks();
       expect(await new VersionRepository({ dataDir: dir }).getVersionRef('g1', 5)).not.toBeNull();
       // Version 10 packed version 0; then 1..4 and 6..10 were packed, and 5 stays loose.
-      expect((await fs.promises.readdir(path.join(graphDir, 'packs'))).map((file) => file.split('_')[1]).sort()).toEqual(['v0-0', 'v1-4', 'v6-10']);
+      expect(
+        (await fs.promises.readdir(path.join(graphDir, 'packs'))).map((file) => file.split('_')[1]).sort()
+      ).toEqual(['v0-0', 'v1-4', 'v6-10']);
       for (let v = 1; v <= 10; v++) expect(fs.existsSync(path.join(graphDir, 'versions', `${v}.json`))).toBe(v === 5);
       for (let v = 0; v <= 20; v++) expect((await repository.getVersionRef('g1', v))?.version).toBe(v);
     });
@@ -362,10 +389,20 @@ describe('VersionRepository durability', () => {
       }
       vi.restoreAllMocks();
       // Only the damaged version and those not yet due stay loose.
-      const loose = (await fs.promises.readdir(path.join(graphDir, 'versions'))).map((file) => parseInt(file, 10)).sort((x, y) => x - y);
+      const loose = (await fs.promises.readdir(path.join(graphDir, 'versions')))
+        .map((file) => parseInt(file, 10))
+        .sort((x, y) => x - y);
       expect(loose).toEqual([1, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
-      expect(errors.some((message) => message.includes('versions/1.json out of the data directory') && message.includes('lacks version 1'))).toBe(true);
-      const gc = await repository.gc('g1').then(() => null, (error: unknown) => error);
+      expect(
+        errors.some(
+          (message) =>
+            message.includes('versions/1.json out of the data directory') && message.includes('lacks version 1')
+        )
+      ).toBe(true);
+      const gc = await repository.gc('g1').then(
+        () => null,
+        (error: unknown) => error
+      );
       expect(gc).toBeInstanceOf(UnreadableVersionError);
       expect((gc as UnreadableVersionError).damaged).toBe(true);
       // Following the advice: the gap is skipped, commits and GC go on, history keeps the rest.
@@ -385,7 +422,10 @@ describe('VersionRepository durability', () => {
         String(file).endsWith(`${path.sep}versions${path.sep}2.json`)
           ? Promise.reject(denied)
           : (realRead as (...args: unknown[]) => Promise<unknown>)(file, ...rest)) as typeof fs.promises.readFile);
-      const error = await addEvent('x').then(() => null, (failure: unknown) => failure);
+      const error = await addEvent('x').then(
+        () => null,
+        (failure: unknown) => failure
+      );
       vi.restoreAllMocks();
       expect(error).toBeInstanceOf(UnreadableVersionError);
       expect((error as UnreadableVersionError).damaged).toBe(false);
@@ -401,8 +441,12 @@ describe('VersionRepository durability', () => {
         await repository.waitForPacking('g1');
       }
       // What a crash part-way through removing a pack's sources leaves: some of them still there.
-      const packed = (await fs.promises.readdir(path.join(graphDir, 'packs'))).find((file) => file.startsWith('pack_v1-5_'))!;
-      const pack = JSON.parse(fs.readFileSync(path.join(graphDir, 'packs', packed), 'utf-8')) as { versions: Array<{ version: number }> };
+      const packed = (await fs.promises.readdir(path.join(graphDir, 'packs'))).find((file) =>
+        file.startsWith('pack_v1-5_')
+      )!;
+      const pack = JSON.parse(fs.readFileSync(path.join(graphDir, 'packs', packed), 'utf-8')) as {
+        versions: Array<{ version: number }>;
+      };
       for (const version of pack.versions.filter((v) => v.version >= 3)) {
         fs.writeFileSync(path.join(graphDir, 'versions', `${version.version}.json`), JSON.stringify(version));
       }
@@ -446,8 +490,12 @@ describe('VersionRepository durability', () => {
         await repository.waitForPacking('g1');
       }
       // A version 3 numbered over the packed one (a store from before #57), not a leftover of the pack.
-      const packed = (await fs.promises.readdir(path.join(graphDir, 'packs'))).find((file) => file.startsWith('pack_v1-5_'))!;
-      const pack = JSON.parse(fs.readFileSync(path.join(graphDir, 'packs', packed), 'utf-8')) as { versions: Array<{ version: number; timestamp: string }> };
+      const packed = (await fs.promises.readdir(path.join(graphDir, 'packs'))).find((file) =>
+        file.startsWith('pack_v1-5_')
+      )!;
+      const pack = JSON.parse(fs.readFileSync(path.join(graphDir, 'packs', packed), 'utf-8')) as {
+        versions: Array<{ version: number; timestamp: string }>;
+      };
       const other = { ...pack.versions.find((v) => v.version === 3)!, timestamp: '1999-01-01T00:00:00.000Z' };
       fs.writeFileSync(path.join(graphDir, 'versions', '3.json'), JSON.stringify(other));
       for (let i = 11; i < 16; i++) {
@@ -475,7 +523,10 @@ describe('VersionRepository durability', () => {
         String(file).endsWith(`${path.sep}versions${path.sep}2.json`)
           ? Promise.reject(gone)
           : (realRead as (...args: unknown[]) => Promise<unknown>)(file, ...rest)) as typeof fs.promises.readFile);
-      const error = await addEvent('x').then(() => null, (failure: unknown) => failure);
+      const error = await addEvent('x').then(
+        () => null,
+        (failure: unknown) => failure
+      );
       vi.restoreAllMocks();
       expect(error).toBeInstanceOf(UnreadableVersionError);
       expect((error as Error).message).toContain('vanished');
@@ -485,7 +536,11 @@ describe('VersionRepository durability', () => {
     it('reads the head from the latest version when current.json lags it', async () => {
       await addEvent('a');
       const lagging = await fs.promises.readFile(path.join(graphDir, 'current.json'), 'utf-8');
-      await repository.commit('g1', { added: [{ type: 'pressure', id: 'p', data: { id: 'p' } }], modified: [], deleted: [] }, 'create');
+      await repository.commit(
+        'g1',
+        { added: [{ type: 'pressure', id: 'p', data: { id: 'p' } }], modified: [], deleted: [] },
+        'create'
+      );
       await fs.promises.writeFile(path.join(graphDir, 'current.json'), lagging);
       const fresh = new VersionRepository({ dataDir: dir });
       expect(await fresh.getHeadIds('g1', 'pressure')).toEqual(['p']);
@@ -497,7 +552,9 @@ describe('VersionRepository durability', () => {
       repository = new VersionRepository({ dataDir: dir, packThreshold: 5 });
       for (let i = 0; i < 5; i++) await addEvent(`e${i}`);
       let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
       const proto = Object.getPrototypeOf(repository) as { buildPack: (...args: unknown[]) => Promise<unknown> };
       const original = proto.buildPack;
       vi.spyOn(proto, 'buildPack').mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {

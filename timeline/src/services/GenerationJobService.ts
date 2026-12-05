@@ -330,10 +330,7 @@ export class GenerationJobService {
       );
     }
     if (total >= this.limits.maxRunningTotal) {
-      throw new GenerationLimitError(
-        `The app is running ${total} generation jobs, its limit; try again shortly`,
-        15
-      );
+      throw new GenerationLimitError(`The app is running ${total} generation jobs, its limit; try again shortly`, 15);
     }
     const hourAgo = this.now() - 60 * 60 * 1000;
     const recent = (this.starts.get(keyId) ?? []).filter((at) => at > hourAgo);

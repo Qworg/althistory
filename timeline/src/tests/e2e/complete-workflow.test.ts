@@ -46,7 +46,7 @@ function resolveServiceRoster(): Record<string, unknown> {
     jobRepository: container.jobRepository,
     authService: container.authService,
     rateLimitService: container.rateLimitService,
-    apiKeyRepository: container.apiKeyRepository
+    apiKeyRepository: container.apiKeyRepository,
   };
 }
 
@@ -85,7 +85,7 @@ describe('Complete End-to-End Workflow Tests', () => {
     const container = getContainer();
     const graph = await container.graphRepository.create({
       name: 'E2E Workflow Graph',
-      description: 'Active graph for the end-to-end workflow suite'
+      description: 'Active graph for the end-to-end workflow suite',
     });
     await container.graphRepository.setActiveGraph(graph.id);
 
@@ -112,16 +112,14 @@ describe('Complete End-to-End Workflow Tests', () => {
 
   describe('Application Health and Status', () => {
     it('should return application status from root endpoint', async () => {
-      const response = await request(expressApp(app))
-        .get('/')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/').expect(200);
 
       expect(response.body).toMatchObject({
         name: 'Hierarchical Temporal Graph System',
         version: '1.0.0',
         status: 'running',
         api: '/api',
-        health: '/health'
+        health: '/health',
       });
       expect(response.body.timestamp).toBeDefined();
     });
@@ -129,20 +127,18 @@ describe('Complete End-to-End Workflow Tests', () => {
     it('should return health status', async () => {
       const singletons = resolveServiceRoster();
 
-      const response = await request(expressApp(app))
-        .get('/health')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/health').expect(200);
 
       expect(response.body).toMatchObject({
         status: 'healthy',
         services: expect.any(Object),
         database: {
           neo4j: true,
-          redis: true
+          redis: true,
         },
         uptime: expect.any(Number),
         memory: expect.any(Object),
-        version: '1.0.0'
+        version: '1.0.0',
       });
 
       // The health endpoint reports on exactly the roster of services the
@@ -152,15 +148,13 @@ describe('Complete End-to-End Workflow Tests', () => {
     });
 
     it('should return API info', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/info')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/api/info').expect(200);
 
       expect(response.body).toMatchObject({
         name: 'Hierarchical Temporal Graph API',
         version: '1.0.0',
         description: expect.any(String),
-        endpoints: expect.any(Object)
+        endpoints: expect.any(Object),
       });
     });
 
@@ -168,13 +162,11 @@ describe('Complete End-to-End Workflow Tests', () => {
       // Everything else drives supertest with the Express app (supertest spins
       // up its own ephemeral listener per request). This one goes through the
       // server this suite booted, so the listener itself is exercised too.
-      const response = await request(server)
-        .get('/api/health')
-        .expect(200);
+      const response = await request(server).get('/api/health').expect(200);
 
       expect(response.body).toMatchObject({
         status: 'ok',
-        service: 'hierarchical-temporal-graph'
+        service: 'hierarchical-temporal-graph',
       });
       expect(response.body.timestamp).toEqual(expect.any(String));
     });
@@ -191,19 +183,16 @@ describe('Complete End-to-End Workflow Tests', () => {
         timestamp: '2023-01-01T12:00:00Z',
         metadata: {
           source: 'test',
-          confidence: 0.9
-        }
+          confidence: 0.9,
+        },
       };
 
-      const response = await request(expressApp(app))
-        .post('/api/events')
-        .send(eventData)
-        .expect(201);
+      const response = await request(expressApp(app)).post('/api/events').send(eventData).expect(201);
 
       expect(response.body).toMatchObject({
         success: true,
         message: 'Event created successfully',
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
 
       expect(response.body.data).toMatchObject({
@@ -215,7 +204,7 @@ describe('Complete End-to-End Workflow Tests', () => {
         // serialises it back through toISOString(), which always carries
         // milliseconds. The echoed value is therefore the normalised instant,
         // not the literal request string.
-        timestamp: new Date(eventData.timestamp).toISOString()
+        timestamp: new Date(eventData.timestamp).toISOString(),
       });
       expect(response.body.data.metadata).toEqual(eventData.metadata);
 
@@ -223,20 +212,18 @@ describe('Complete End-to-End Workflow Tests', () => {
     });
 
     it('should retrieve the created event by ID', async () => {
-      const response = await request(expressApp(app))
-        .get(`/api/events/${createdEventId}`)
-        .expect(200);
+      const response = await request(expressApp(app)).get(`/api/events/${createdEventId}`).expect(200);
 
       expect(response.body).toMatchObject({
         success: true,
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
 
       expect(response.body.data).toMatchObject({
         id: createdEventId,
         description: 'Test historical event',
         actor: 'Test Actor',
-        target: 'Test Target'
+        target: 'Test Target',
       });
     });
 
@@ -245,19 +232,16 @@ describe('Complete End-to-End Workflow Tests', () => {
         description: 'Updated test historical event',
         metadata: {
           source: 'test-updated',
-          confidence: 0.95
-        }
+          confidence: 0.95,
+        },
       };
 
-      const response = await request(expressApp(app))
-        .put(`/api/events/${createdEventId}`)
-        .send(updateData)
-        .expect(200);
+      const response = await request(expressApp(app)).put(`/api/events/${createdEventId}`).send(updateData).expect(200);
 
       expect(response.body).toMatchObject({
         success: true,
         message: 'Event updated successfully',
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
 
       expect(response.body.data).toMatchObject({
@@ -265,14 +249,12 @@ describe('Complete End-to-End Workflow Tests', () => {
         description: updateData.description,
         actor: 'Test Actor',
         target: 'Test Target',
-        metadata: updateData.metadata
+        metadata: updateData.metadata,
       });
     });
 
     it('should list events with pagination', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/events?limit=10&offset=0')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/api/events?limit=10&offset=0').expect(200);
 
       expect(response.body).toMatchObject({
         success: true,
@@ -281,9 +263,9 @@ describe('Complete End-to-End Workflow Tests', () => {
           limit: 10,
           offset: 0,
           total: expect.any(Number),
-          hasMore: expect.any(Boolean)
+          hasMore: expect.any(Boolean),
         },
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
 
       // The store is this run's own (see beforeAll), so the workflow created
@@ -294,9 +276,7 @@ describe('Complete End-to-End Workflow Tests', () => {
     });
 
     it('should filter events by actor', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/events?actor=Test Actor')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/api/events?actor=Test Actor').expect(200);
 
       expect(response.body).toMatchObject({
         success: true,
@@ -304,8 +284,8 @@ describe('Complete End-to-End Workflow Tests', () => {
         filters: {
           actor: 'Test Actor',
           target: null,
-          timeRange: null
-        }
+          timeRange: null,
+        },
       });
 
       // Should contain our created event
@@ -326,9 +306,9 @@ describe('Complete End-to-End Workflow Tests', () => {
           target: null,
           timeRange: {
             startTime: '2022-01-01T00:00:00Z',
-            endTime: '2024-01-01T00:00:00Z'
-          }
-        }
+            endTime: '2024-01-01T00:00:00Z',
+          },
+        },
       });
 
       const foundEvent = response.body.data.find((event: { id?: string }) => event.id === createdEventId);
@@ -336,36 +316,30 @@ describe('Complete End-to-End Workflow Tests', () => {
     });
 
     it('should get event count statistics', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/events/stats/count')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/api/events/stats/count').expect(200);
 
       expect(response.body).toMatchObject({
         success: true,
         data: {
-          count: 1
+          count: 1,
         },
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
     });
 
     it('should delete the event', async () => {
-      const response = await request(expressApp(app))
-        .delete(`/api/events/${createdEventId}`)
-        .expect(200);
+      const response = await request(expressApp(app)).delete(`/api/events/${createdEventId}`).expect(200);
 
       expect(response.body).toMatchObject({
         success: true,
         message: 'Event deleted successfully',
         data: { id: createdEventId },
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
     });
 
     it('should return 404 for deleted event', async () => {
-      const response = await request(expressApp(app))
-        .get(`/api/events/${createdEventId}`)
-        .expect(404);
+      const response = await request(expressApp(app)).get(`/api/events/${createdEventId}`).expect(404);
 
       expect(response.body.error.message).toContain(createdEventId);
       expect(response.body.error.requestId).toEqual(expect.any(String));
@@ -379,14 +353,11 @@ describe('Complete End-to-End Workflow Tests', () => {
         // Missing required fields: actor, target, timestamp
       };
 
-      const response = await request(expressApp(app))
-        .post('/api/events')
-        .send(invalidEventData)
-        .expect(400);
+      const response = await request(expressApp(app)).post('/api/events').send(invalidEventData).expect(400);
 
       expect(response.body.error).toMatchObject({
         message: expect.stringContaining('Missing required fields'),
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
     });
 
@@ -399,7 +370,7 @@ describe('Complete End-to-End Workflow Tests', () => {
 
       expect(response.body.error).toMatchObject({
         message: 'Content-Type must be application/json',
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
     });
 
@@ -417,33 +388,27 @@ describe('Complete End-to-End Workflow Tests', () => {
         .expect(400);
 
       expect(response.body.error).toMatchObject({
-        requestId: expect.any(String)
+        requestId: expect.any(String),
       });
     });
 
     it('should return 404 for non-existent routes', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/nonexistent')
-        .expect(404);
+      const response = await request(expressApp(app)).get('/api/nonexistent').expect(404);
 
       expect(response.body.error).toMatchObject({
-        message: expect.stringContaining('Route GET /api/nonexistent not found')
+        message: expect.stringContaining('Route GET /api/nonexistent not found'),
       });
     });
 
     it('should handle invalid event ID format', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/events/invalid-id-format')
-        .expect(404);
+      const response = await request(expressApp(app)).get('/api/events/invalid-id-format').expect(404);
 
       expect(response.body.error.message).toContain('Event with ID invalid-id-format not found');
       expect(response.body.error.requestId).toEqual(expect.any(String));
     });
 
     it('should reject an out-of-range pagination limit', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/events?limit=5000')
-        .expect(400);
+      const response = await request(expressApp(app)).get('/api/events?limit=5000').expect(400);
 
       expect(response.body.error.message).toContain('Limit must be a number between 1 and 1000');
     });
@@ -451,13 +416,9 @@ describe('Complete End-to-End Workflow Tests', () => {
 
   describe('Request Logging and Monitoring', () => {
     it('should include a distinct request ID in every response', async () => {
-      const first = await request(expressApp(app))
-        .get('/api/events?limit=1')
-        .expect(200);
+      const first = await request(expressApp(app)).get('/api/events?limit=1').expect(200);
 
-      const second = await request(expressApp(app))
-        .get('/api/events?limit=1')
-        .expect(200);
+      const second = await request(expressApp(app)).get('/api/events?limit=1').expect(200);
 
       expect(first.body.requestId).toMatch(/^req_/);
       expect(second.body.requestId).toMatch(/^req_/);
@@ -474,13 +435,11 @@ describe('Complete End-to-End Workflow Tests', () => {
         // deliberately never responds
       });
 
-      const response = await request(timeoutApp)
-        .get('/never-answers')
-        .expect(408);
+      const response = await request(timeoutApp).get('/never-answers').expect(408);
 
       expect(response.body.error).toMatchObject({
         message: 'Request timeout',
-        timeout: 50
+        timeout: 50,
       });
     });
   });
@@ -491,9 +450,7 @@ describe('Complete End-to-End Workflow Tests', () => {
       // and services are accessible through the API
       const singletons = resolveServiceRoster();
 
-      const response = await request(expressApp(app))
-        .get('/health')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/health').expect(200);
 
       expect(response.body.status).toBe('healthy');
       expect(response.body.services).toBeDefined();
@@ -510,44 +467,34 @@ describe('Complete End-to-End Workflow Tests', () => {
           description: 'Container injected event',
           actor: 'Test Actor',
           target: 'Test Target',
-          timestamp: '2023-06-01T00:00:00Z'
+          timestamp: '2023-06-01T00:00:00Z',
         })
         .expect(201);
 
       const eventId: string = created.body.data.id;
       expect(eventId).toEqual(expect.any(String));
 
-      const listed = await request(expressApp(app))
-        .get('/api/events?limit=10&offset=0')
-        .expect(200);
+      const listed = await request(expressApp(app)).get('/api/events?limit=10&offset=0').expect(200);
 
       expect(listed.body.data.map((event: { id: string }) => event.id)).toContain(eventId);
 
-      await request(expressApp(app))
-        .delete(`/api/events/${eventId}`)
-        .expect(200);
+      await request(expressApp(app)).delete(`/api/events/${eventId}`).expect(200);
     });
   });
 
   describe('Performance and Scalability', () => {
     it('should handle multiple concurrent requests', async () => {
-      const requests = Array.from({ length: 10 }, () =>
-        request(expressApp(app))
-          .get('/api/info')
-          .expect(200)
-      );
+      const requests = Array.from({ length: 10 }, () => request(expressApp(app)).get('/api/info').expect(200));
 
       const responses = await Promise.all(requests);
 
-      responses.forEach(response => {
+      responses.forEach((response) => {
         expect(response.body.name).toBe('Hierarchical Temporal Graph API');
       });
     });
 
     it('should respect pagination limits', async () => {
-      const response = await request(expressApp(app))
-        .get('/api/events?limit=5')
-        .expect(200);
+      const response = await request(expressApp(app)).get('/api/events?limit=5').expect(200);
 
       expect(response.body.pagination.limit).toBe(5);
       expect(response.body.data.length).toBeLessThanOrEqual(5);

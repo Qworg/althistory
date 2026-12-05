@@ -1,8 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import {
-  ExportService,
-  AlthistoryExport,
-} from './ExportService';
+import { ExportService, AlthistoryExport } from './ExportService';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { Graph, IGraph } from '../models/Graph';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
@@ -26,13 +23,14 @@ vi.mock('fs', async () => {
 
   return {
     ...actual,
-    createWriteStream: vi.fn(() =>
-      new Writable({
-        write(chunk: Buffer | string, _encoding, callback) {
-          written.chunks.push(chunk.toString());
-          callback();
-        },
-      })
+    createWriteStream: vi.fn(
+      () =>
+        new Writable({
+          write(chunk: Buffer | string, _encoding, callback) {
+            written.chunks.push(chunk.toString());
+            callback();
+          },
+        })
     ),
     promises: {
       mkdir: vi.fn().mockResolvedValue(undefined),
@@ -181,11 +179,13 @@ describe('ExportService', () => {
     it('should throw error when graph not found', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(exportService.exportGraph({
-        graphId: 'nonexistent',
-        scope: 'full',
-        includeProvenance: false,
-      })).rejects.toThrow('Graph not found: nonexistent');
+      await expect(
+        exportService.exportGraph({
+          graphId: 'nonexistent',
+          scope: 'full',
+          includeProvenance: false,
+        })
+      ).rejects.toThrow('Graph not found: nonexistent');
     });
 
     it('should include provenance when requested', async () => {
@@ -418,11 +418,9 @@ describe('ExportService', () => {
       mockGraphRepository.checkout.mockResolvedValue(createMockGraphData());
 
       const fractions: number[] = [];
-      await exportService.exportToFile(
-        { graphId: 'graph_123', scope: 'full', includeProvenance: false },
-        undefined,
-        { onProgress: (fraction) => fractions.push(fraction) }
-      );
+      await exportService.exportToFile({ graphId: 'graph_123', scope: 'full', includeProvenance: false }, undefined, {
+        onProgress: (fraction) => fractions.push(fraction),
+      });
 
       // Five entities in the fixture, so a per-entity report yields five
       // in-band values plus the terminal 1. Section-boundary reporting would
@@ -473,11 +471,14 @@ describe('ExportService', () => {
       mockGraphRepository.checkout.mockResolvedValue(mockData);
 
       const customPath = '/custom/path/export.json';
-      const filePath = await exportService.exportToFile({
-        graphId: 'graph_123',
-        scope: 'full',
-        includeProvenance: false,
-      }, customPath);
+      const filePath = await exportService.exportToFile(
+        {
+          graphId: 'graph_123',
+          scope: 'full',
+          includeProvenance: false,
+        },
+        customPath
+      );
 
       expect(filePath).toBe(customPath);
     });
@@ -508,11 +509,13 @@ describe('ExportService', () => {
     it('should throw error when graph not found', async () => {
       mockGraphRepository.findById.mockResolvedValue(null);
 
-      await expect(exportService.estimateExportSize({
-        graphId: 'nonexistent',
-        scope: 'full',
-        includeProvenance: false,
-      })).rejects.toThrow('Graph not found: nonexistent');
+      await expect(
+        exportService.estimateExportSize({
+          graphId: 'nonexistent',
+          scope: 'full',
+          includeProvenance: false,
+        })
+      ).rejects.toThrow('Graph not found: nonexistent');
     });
   });
 
@@ -702,7 +705,7 @@ describe('ExportService', () => {
 
       const result = exportService.validateExport(exportData);
 
-      expect(result.warnings.some(w => w.includes('missing effect event missing_event'))).toBe(true);
+      expect(result.warnings.some((w) => w.includes('missing effect event missing_event'))).toBe(true);
     });
 
     it('should not warn about cross-graph references', () => {
@@ -738,7 +741,7 @@ describe('ExportService', () => {
       const result = exportService.validateExport(exportData);
 
       // Should not warn about external_event since it's a cross-graph reference
-      expect(result.warnings.filter(w => w.includes('external_event'))).toHaveLength(0);
+      expect(result.warnings.filter((w) => w.includes('external_event'))).toHaveLength(0);
     });
   });
 
@@ -770,8 +773,20 @@ describe('ExportService', () => {
       const mockGraph = createMockGraph();
       const mockData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Event 1', actor: 'Napoleon', target: 'Target', timestamp: '2024-01-01T00:00:00Z' },
-          event2: { id: 'event2', description: 'Event 2', actor: 'Wellington', target: 'Target', timestamp: '2024-01-02T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Event 1',
+            actor: 'Napoleon',
+            target: 'Target',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
+          event2: {
+            id: 'event2',
+            description: 'Event 2',
+            actor: 'Wellington',
+            target: 'Target',
+            timestamp: '2024-01-02T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -797,8 +812,20 @@ describe('ExportService', () => {
       const mockGraph = createMockGraph();
       const mockData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Event 1', actor: 'Actor', target: 'France', timestamp: '2024-01-01T00:00:00Z' },
-          event2: { id: 'event2', description: 'Event 2', actor: 'Actor', target: 'Prussia', timestamp: '2024-01-02T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Event 1',
+            actor: 'Actor',
+            target: 'France',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
+          event2: {
+            id: 'event2',
+            description: 'Event 2',
+            actor: 'Actor',
+            target: 'Prussia',
+            timestamp: '2024-01-02T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {},
@@ -844,8 +871,24 @@ describe('ExportService', () => {
       const mockData: ResolvedGraphData = {
         events: {},
         arcs: {
-          arc1: { id: 'arc1', name: 'Arc 1', description: 'Desc', start_time: '2024-01-01', end_time: '2024-12-31', level: 0, parent_arc_id: null },
-          arc2: { id: 'arc2', name: 'Arc 2', description: 'Desc', start_time: '2024-01-01', end_time: '2024-12-31', level: 0, parent_arc_id: null },
+          arc1: {
+            id: 'arc1',
+            name: 'Arc 1',
+            description: 'Desc',
+            start_time: '2024-01-01',
+            end_time: '2024-12-31',
+            level: 0,
+            parent_arc_id: null,
+          },
+          arc2: {
+            id: 'arc2',
+            name: 'Arc 2',
+            description: 'Desc',
+            start_time: '2024-01-01',
+            end_time: '2024-12-31',
+            level: 0,
+            parent_arc_id: null,
+          },
         },
         relationships: {},
         pressures: {},
@@ -871,8 +914,24 @@ describe('ExportService', () => {
       const mockData: ResolvedGraphData = {
         events: {},
         arcs: {
-          arc1: { id: 'arc1', name: 'Arc 1', description: 'Desc', start_time: '2024-01-01', end_time: '2024-06-30', level: 0, parent_arc_id: null },
-          arc2: { id: 'arc2', name: 'Arc 2', description: 'Desc', start_time: '2024-07-01', end_time: '2024-12-31', level: 0, parent_arc_id: null },
+          arc1: {
+            id: 'arc1',
+            name: 'Arc 1',
+            description: 'Desc',
+            start_time: '2024-01-01',
+            end_time: '2024-06-30',
+            level: 0,
+            parent_arc_id: null,
+          },
+          arc2: {
+            id: 'arc2',
+            name: 'Arc 2',
+            description: 'Desc',
+            start_time: '2024-07-01',
+            end_time: '2024-12-31',
+            level: 0,
+            parent_arc_id: null,
+          },
         },
         relationships: {},
         pressures: {},
@@ -901,12 +960,32 @@ describe('ExportService', () => {
       const mockGraph = createMockGraph();
       const mockData: ResolvedGraphData = {
         events: {
-          event1: { id: 'event1', description: 'Event 1', actor: 'Napoleon', target: 'Target', timestamp: '2024-01-01T00:00:00Z' },
-          event2: { id: 'event2', description: 'Event 2', actor: 'Wellington', target: 'Target', timestamp: '2024-01-02T00:00:00Z' },
+          event1: {
+            id: 'event1',
+            description: 'Event 1',
+            actor: 'Napoleon',
+            target: 'Target',
+            timestamp: '2024-01-01T00:00:00Z',
+          },
+          event2: {
+            id: 'event2',
+            description: 'Event 2',
+            actor: 'Wellington',
+            target: 'Target',
+            timestamp: '2024-01-02T00:00:00Z',
+          },
         },
         arcs: {},
         relationships: {
-          rel1: { id: 'rel1', cause_event_id: 'event1', effect_event_id: 'event2', weight: 0.8, evidence: 'Test', confidence: 0.9, relationship_type: 'direct' },
+          rel1: {
+            id: 'rel1',
+            cause_event_id: 'event1',
+            effect_event_id: 'event2',
+            weight: 0.8,
+            evidence: 'Test',
+            confidence: 0.9,
+            relationship_type: 'direct',
+          },
         },
         pressures: {},
       };
@@ -931,13 +1010,43 @@ describe('ExportService', () => {
       const mockData: ResolvedGraphData = {
         events: {},
         arcs: {
-          arc1: { id: 'arc1', name: 'Arc 1', description: 'Desc', start_time: '2024-01-01', end_time: '2024-12-31', level: 0, parent_arc_id: null },
-          arc2: { id: 'arc2', name: 'Arc 2', description: 'Desc', start_time: '2024-01-01', end_time: '2024-12-31', level: 0, parent_arc_id: null },
+          arc1: {
+            id: 'arc1',
+            name: 'Arc 1',
+            description: 'Desc',
+            start_time: '2024-01-01',
+            end_time: '2024-12-31',
+            level: 0,
+            parent_arc_id: null,
+          },
+          arc2: {
+            id: 'arc2',
+            name: 'Arc 2',
+            description: 'Desc',
+            start_time: '2024-01-01',
+            end_time: '2024-12-31',
+            level: 0,
+            parent_arc_id: null,
+          },
         },
         relationships: {},
         pressures: {
-          pressure1: { id: 'pressure1', description: 'P1', confidence_score: 0.8, pressure_type: 'political', evidence_event_ids: [], affected_arc_ids: ['arc1'] },
-          pressure2: { id: 'pressure2', description: 'P2', confidence_score: 0.8, pressure_type: 'economic', evidence_event_ids: [], affected_arc_ids: ['arc2'] },
+          pressure1: {
+            id: 'pressure1',
+            description: 'P1',
+            confidence_score: 0.8,
+            pressure_type: 'political',
+            evidence_event_ids: [],
+            affected_arc_ids: ['arc1'],
+          },
+          pressure2: {
+            id: 'pressure2',
+            description: 'P2',
+            confidence_score: 0.8,
+            pressure_type: 'economic',
+            evidence_event_ids: [],
+            affected_arc_ids: ['arc2'],
+          },
         },
       };
       mockGraphRepository.findById.mockResolvedValue(mockGraph);
@@ -1311,19 +1420,15 @@ describe('ExportService', () => {
 
     it('should embed the referenced entity in the streamed document too', async () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(treeWithRef())
-        .mockResolvedValueOnce(remoteTree());
+      mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(remoteTree());
 
-      await exportService.exportToFile(
-        {
-          graphId: 'graph_123',
-          scope: 'full',
-          includeProvenance: false,
-          embedReferences: true,
-          canReadGraph: () => true,
-        }
-      );
+      await exportService.exportToFile({
+        graphId: 'graph_123',
+        scope: 'full',
+        includeProvenance: false,
+        embedReferences: true,
+        canReadGraph: () => true,
+      });
 
       // The job path streams, and the resolution happens before the stream
       // starts, so the payload has to be matched back to its reference.
@@ -1346,10 +1451,18 @@ describe('ExportService', () => {
     it('marks an in-memory document "1.1" when an embedded entity is beyond a Date, and "1.0" when not', async () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(deepRemoteTree());
-      const options = { graphId: 'graph_123', scope: 'full' as const, includeProvenance: false, embedReferences: true, canReadGraph: () => true };
+      const options = {
+        graphId: 'graph_123',
+        scope: 'full' as const,
+        includeProvenance: false,
+        embedReferences: true,
+        canReadGraph: () => true,
+      };
 
       const deep = await exportService.exportGraph(options);
-      expect(deep.export.data.crossGraphRefs?.[0].embeddedEntity).toMatchObject({ timestamp: '+300000-01-01T00:00:00.000Z' });
+      expect(deep.export.data.crossGraphRefs?.[0].embeddedEntity).toMatchObject({
+        timestamp: '+300000-01-01T00:00:00.000Z',
+      });
       expect(deep.export.version).toBe('1.1');
 
       mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(remoteTree());
@@ -1359,7 +1472,13 @@ describe('ExportService', () => {
     it('marks a streamed document "1.1" when an embedded entity is beyond a Date, and "1.0" when not', async () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(deepRemoteTree());
-      const options = { graphId: 'graph_123', scope: 'full' as const, includeProvenance: false, embedReferences: true, canReadGraph: () => true };
+      const options = {
+        graphId: 'graph_123',
+        scope: 'full' as const,
+        includeProvenance: false,
+        embedReferences: true,
+        canReadGraph: () => true,
+      };
 
       await exportService.exportToFile(options);
       const deep = JSON.parse(written.chunks.join('')) as AlthistoryExport;
@@ -1376,15 +1495,13 @@ describe('ExportService', () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
       mockGraphRepository.checkout.mockResolvedValue(treeWithRef());
 
-      await exportService.exportToFile(
-        {
-          graphId: 'graph_123',
-          scope: 'full',
-          includeProvenance: false,
-          embedReferences: true,
-          canReadGraph: () => false,
-        }
-      );
+      await exportService.exportToFile({
+        graphId: 'graph_123',
+        scope: 'full',
+        includeProvenance: false,
+        embedReferences: true,
+        canReadGraph: () => false,
+      });
 
       const document = JSON.parse(written.chunks.join('')) as AlthistoryExport;
       expect(document.data.crossGraphRefs?.[0].embeddedEntityStatus).toBe('forbidden');
@@ -1393,9 +1510,7 @@ describe('ExportService', () => {
 
     it('should give the streamed and the in-memory document the same checksum', async () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(treeWithRef())
-        .mockResolvedValueOnce(remoteTree());
+      mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(remoteTree());
 
       const inMemory = await exportService.exportGraph({
         graphId: 'graph_123',
@@ -1405,9 +1520,7 @@ describe('ExportService', () => {
         canReadGraph: () => true,
       });
 
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(treeWithRef())
-        .mockResolvedValueOnce(remoteTree());
+      mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(remoteTree());
 
       await exportService.exportToFile({
         graphId: 'graph_123',
@@ -1464,9 +1577,7 @@ describe('ExportService', () => {
 
     it('should report a deleted referenced graph as missing', async () => {
       mockGraphRepository.findById.mockImplementation(async (id: string) =>
-        id === 'graph_remote'
-          ? createMockGraph({ status: 'deleted' } as never)
-          : createMockGraph()
+        id === 'graph_remote' ? createMockGraph({ status: 'deleted' } as never) : createMockGraph()
       );
       mockGraphRepository.checkout.mockResolvedValue(treeWithRef());
 
@@ -1566,9 +1677,7 @@ describe('ExportService', () => {
 
     it('should embed the referenced entity when the caller may read its graph', async () => {
       mockGraphRepository.findById.mockResolvedValue(createMockGraph());
-      mockGraphRepository.checkout
-        .mockResolvedValueOnce(treeWithRef())
-        .mockResolvedValueOnce(remoteTree());
+      mockGraphRepository.checkout.mockResolvedValueOnce(treeWithRef()).mockResolvedValueOnce(remoteTree());
 
       const result = await exportService.exportGraph({
         graphId: 'graph_123',

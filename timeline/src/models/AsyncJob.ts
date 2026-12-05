@@ -189,7 +189,7 @@ export class AsyncJob implements IAsyncJob {
     // bag (see CreateJobData); the cast is the model's existing escape hatch
     // for that generic shape and is not used by the typed export/import/ingest
     // paths, which always pass a concrete JobParameters value.
-    this.parameters = data.parameters || { type: data.type, metadata: data.metadata } as unknown as JobParameters;
+    this.parameters = data.parameters || ({ type: data.type, metadata: data.metadata } as unknown as JobParameters);
     this.webhookUrl = data.webhookUrl;
     this.webhookSent = false;
   }

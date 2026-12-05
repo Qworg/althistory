@@ -305,7 +305,9 @@ export function parseTimeWindowExact(value: string, calendar?: WorldCalendarSet)
     }))
     .filter((split) => split.start && split.end);
   if (readable.length > 1) {
-    throw new Error(`Invalid time window "${value}": it can be read as more than one pair of dates; separate them with ".."`);
+    throw new Error(
+      `Invalid time window "${value}": it can be read as more than one pair of dates; separate them with ".."`
+    );
   }
   if (readable.length === 0) {
     // Say what is wrong with the most likely reading: the split nearest the middle.
@@ -370,13 +372,11 @@ export class TimelineGenerator {
 
     // Pass 2: Generate Chronological Micro-Events
     run.report('drafting', 'Drafting the events');
-    const { events: intermediateEvents, source, modelError } = await this.generateEventsPass(
-      options,
-      plan,
-      eventCount,
-      plan.start,
-      stepMs
-    );
+    const {
+      events: intermediateEvents,
+      source,
+      modelError,
+    } = await this.generateEventsPass(options, plan, eventCount, plan.start, stepMs);
     run.target(undefined, source);
     run.checkpoint();
 
@@ -576,7 +576,11 @@ export class TimelineGenerator {
         timestamp: toInstant(e.timestamp),
         actor: e.actor,
         target: e.target,
-        metadata: { ...dateMetadataOf(e), importance: e.importance, ...(arcIdOf(e.timestamp) ? { arcId: arcIdOf(e.timestamp) } : {}) },
+        metadata: {
+          ...dateMetadataOf(e),
+          importance: e.importance,
+          ...(arcIdOf(e.timestamp) ? { arcId: arcIdOf(e.timestamp) } : {}),
+        },
       });
       try {
         await container.graphWriteVersioningService.recordEvent(graphId, created, 'create');
@@ -818,16 +822,16 @@ export class TimelineGenerator {
     // Generate divergent events
     run.checkpoint();
     run.report('drafting', 'Drafting the divergent events');
-    const { events: intermediateEvents, source, modelError } = await this.generateEventsPass(
-      divergentTimelineOptions,
-      branchPlan,
-      eventCount,
-      branchPlan.start,
-      stepMs
-    );
+    const {
+      events: intermediateEvents,
+      source,
+      modelError,
+    } = await this.generateEventsPass(divergentTimelineOptions, branchPlan, eventCount, branchPlan.start, stepMs);
     run.target(undefined, source);
     run.checkpoint();
-    const times = intermediateEvents.map((e) => parseAxis(e.timestamp)).filter((time): time is AxisTime => time !== null);
+    const times = intermediateEvents
+      .map((e) => parseAxis(e.timestamp))
+      .filter((time): time is AxisTime => time !== null);
     const arcStart = times.reduce((least, time) => (time < least ? time : least), times[0] ?? branchPlan.start);
     const latest = times.reduce((most, time) => (time > most ? time : most), arcStart);
     const atLeastADay = addClamped(arcStart, MS_PER_DAY);
@@ -930,9 +934,7 @@ export class TimelineGenerator {
 
     // Copy ancestor events up to pivot into target graph store if not already present
     const sourceEvents = await sourceScoped.eventRepository.findAll();
-    const ancestorEvents = sourceEvents.filter(
-      (e) => compareInstants(e.timestamp, pivotEvent.timestamp) <= 0
-    );
+    const ancestorEvents = sourceEvents.filter((e) => compareInstants(e.timestamp, pivotEvent.timestamp) <= 0);
     run.checkpoint();
 
     let branchPivotEvent = await targetScoped.eventRepository.findById(pivotEvent.id);
@@ -1366,12 +1368,7 @@ export class TimelineGenerator {
    * The description names the events on either side, so a reader can tell
    * which gap the event fills instead of reading a numbered placeholder.
    */
-  private describeExpansion(
-    before: Event | undefined,
-    after: Event | undefined,
-    index: number,
-    count: number
-  ): string {
+  private describeExpansion(before: Event | undefined, after: Event | undefined, index: number, count: number): string {
     if (before && before === after) return `Local development ${index} of ${count} alongside "${before.description}"`;
     const from = before ? `"${before.description}"` : 'the start of the window';
     const to = after ? `"${after.description}"` : 'the end of the window';
@@ -1408,9 +1405,7 @@ export class TimelineGenerator {
 
     if (world) {
       if (premise || divergencePoint) {
-        throw new ValidationErrorCLI(
-          'Give either a world to invent, or a premise and a point of divergence, not both'
-        );
+        throw new ValidationErrorCLI('Give either a world to invent, or a premise and a point of divergence, not both');
       }
       const startYear = startParsed === null ? undefined : instantOf(startParsed).getUTCFullYear();
       // A calendar set given whole (any shape), or the simple form: the
@@ -1421,7 +1416,10 @@ export class TimelineGenerator {
         else {
           const simple = (options.calendar ?? {}) as { epochYear?: number };
           // Checked as a new graph's calendar is, before any model is asked.
-          calendar = calendarSetFromInput({ ...simple, epochYear: simple.epochYear ?? startYear ?? WORLD_DEFAULT_EPOCH_YEAR });
+          calendar = calendarSetFromInput({
+            ...simple,
+            epochYear: simple.epochYear ?? startYear ?? WORLD_DEFAULT_EPOCH_YEAR,
+          });
         }
       } catch (err) {
         throw new ValidationErrorCLI((err as Error).message);
@@ -1439,7 +1437,8 @@ export class TimelineGenerator {
       startParsed = readDate(options.startDate, 'start');
       endParsed = readDate(options.endDate, 'end');
       // The world's year 1, unless a start is given.
-      const yearOne = positionOf(calendarIn(calendar), { year: 1, part: 0, day: 1, hour: 0, minute: 0, second: 0 }) ?? 0n;
+      const yearOne =
+        positionOf(calendarIn(calendar), { year: 1, part: 0, day: 1, hour: 0, minute: 0, second: 0 }) ?? 0n;
       const start = startParsed ?? yearOne;
       // The default span stops where the axis does; an end date past it was
       // already refused by the reader above, in the world's own words.
@@ -1456,9 +1455,7 @@ export class TimelineGenerator {
       );
     }
     if (options.calendar) {
-      throw new ValidationErrorCLI(
-        'A calendar is for an invented world; an alternate history keeps the real calendar'
-      );
+      throw new ValidationErrorCLI('A calendar is for an invented world; an alternate history keeps the real calendar');
     }
 
     let start = startParsed;
@@ -1536,7 +1533,11 @@ Generate ${eventCount} chronological historical events demonstrating this counte
     const reason = modelError ? { modelError } : {};
 
     if (isWorld) {
-      return { events: this.worldTemplateEvents(plan, style, eventCount, start, stepMs), source: 'template', ...reason };
+      return {
+        events: this.worldTemplateEvents(plan, style, eventCount, start, stepMs),
+        source: 'template',
+        ...reason,
+      };
     }
 
     // Deterministic counterfactual progression synthesizer
@@ -1550,13 +1551,14 @@ Generate ${eventCount} chronological historical events demonstrating this counte
           ? 'United States'
           : 'Divergent Coalition';
 
-    const target = actor === 'French Empire'
-      ? 'Coalition Allies'
-      : actor === 'Roman Empire'
-        ? 'Germanic Tribes'
-        : actor === 'United States'
-          ? 'British Crown'
-          : 'Continental Alliance';
+    const target =
+      actor === 'French Empire'
+        ? 'Coalition Allies'
+        : actor === 'Roman Empire'
+          ? 'Germanic Tribes'
+          : actor === 'United States'
+            ? 'British Crown'
+            : 'Continental Alliance';
 
     const narrativeMilestones = [
       `Point of Divergence: ${plan.divergencePoint}`,
@@ -1572,10 +1574,7 @@ Generate ${eventCount} chronological historical events demonstrating this counte
     for (let i = 0; i < eventCount; i++) {
       const time = addClamped(start, stepMs * i);
       const milestone = narrativeMilestones[i % narrativeMilestones.length];
-      const desc =
-        i === 0
-          ? plan.divergencePoint
-          : STYLE_RENDERERS[style](milestone, premise.slice(0, 50));
+      const desc = i === 0 ? plan.divergencePoint : STYLE_RENDERERS[style](milestone, premise.slice(0, 50));
       events.push({
         description: desc,
         timestamp: isoOf(time),

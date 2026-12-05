@@ -50,7 +50,16 @@ describe('batch writes after the first review', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Reviewer',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+        ],
         rateLimit: { requestsPerMinute: 10000, requestsPerHour: 100000, requestsPerDay: 1000000, batchSizeLimit: 1000 },
       })
     ).key;
@@ -74,7 +83,11 @@ describe('batch writes after the first review', () => {
   const newGraph = async (name: string): Promise<string> => (await container.graphService.createGraph({ name })).id;
 
   const batch = (graphId: string, route: string, body: Record<string, unknown>): request.Test =>
-    request(app).post(`/api/batch/${route}`).set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, ...body });
+    request(app)
+      .post(`/api/batch/${route}`)
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({ graphId, ...body });
 
   async function addEvent(graphId: string, description: string, timestamp: string): Promise<string> {
     const res = await request(app)
@@ -91,7 +104,11 @@ describe('batch writes after the first review', () => {
       .post('/api/causal/link')
       .set('X-API-Key', key)
       .set('X-Graph-Id', graphId)
-      .send({ causeEventId: cause, effectEventId: effect, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence } })
+      .send({
+        causeEventId: cause,
+        effectEventId: effect,
+        relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence },
+      })
       .expect(201);
   }
 
@@ -113,7 +130,8 @@ describe('batch writes after the first review', () => {
     return { heard, stop };
   }
 
-  const summaries = (heard: ChangeRecord[]): string[] => heard.map((record) => String((record as { summary?: unknown }).summary));
+  const summaries = (heard: ChangeRecord[]): string[] =>
+    heard.map((record) => String((record as { summary?: unknown }).summary));
 
   describe('1. undoing a link keeps an older link between the same events', () => {
     it('in an atomic transaction that fails', async () => {
@@ -174,7 +192,11 @@ describe('batch writes after the first review', () => {
         .post('/api/causal/link')
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
-        .send({ causeEventId: a, effectEventId: b, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'SECOND' } })
+        .send({
+          causeEventId: a,
+          effectEventId: b,
+          relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'SECOND' },
+        })
         .expect(500);
 
       expect(await evidence(graphId)).toEqual({ live: ['ORIGINAL'], head: ['ORIGINAL'] });
@@ -189,11 +211,69 @@ describe('batch writes after the first review', () => {
         graphId,
         {
           added: [
-            { type: 'arc', id: 'arc-parent', data: { id: 'arc-parent', name: 'Parent', description: 'Outer', start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0, parent_arc_id: null } },
-            { type: 'arc', id: 'arc-child', data: { id: 'arc-child', name: 'Child', description: 'Inner', start_time: '1810-01-01T00:00:00.000Z', end_time: '1820-01-01T00:00:00.000Z', level: 1, parent_arc_id: 'arc-parent' } },
-            { type: 'event', id: 'evt-a', data: { id: 'evt-a', description: 'Cause', actor: 'A', target: 'B', timestamp: '1811-01-01T00:00:00.000Z', sourceRef: 'doc-1#a' } },
-            { type: 'event', id: 'evt-b', data: { id: 'evt-b', description: 'Effect', actor: 'A', target: 'B', timestamp: '1812-01-01T00:00:00.000Z' } },
-            { type: 'relationship', id: 'rel-1', data: { id: 'rel-1', cause_event_id: 'evt-a', effect_event_id: 'evt-b', weight: 0.5, evidence: 'Imported', confidence: 0.5, relationship_type: 'direct', sourceRef: 'doc-1#rel' } },
+            {
+              type: 'arc',
+              id: 'arc-parent',
+              data: {
+                id: 'arc-parent',
+                name: 'Parent',
+                description: 'Outer',
+                start_time: '1800-01-01T00:00:00.000Z',
+                end_time: '1900-01-01T00:00:00.000Z',
+                level: 0,
+                parent_arc_id: null,
+              },
+            },
+            {
+              type: 'arc',
+              id: 'arc-child',
+              data: {
+                id: 'arc-child',
+                name: 'Child',
+                description: 'Inner',
+                start_time: '1810-01-01T00:00:00.000Z',
+                end_time: '1820-01-01T00:00:00.000Z',
+                level: 1,
+                parent_arc_id: 'arc-parent',
+              },
+            },
+            {
+              type: 'event',
+              id: 'evt-a',
+              data: {
+                id: 'evt-a',
+                description: 'Cause',
+                actor: 'A',
+                target: 'B',
+                timestamp: '1811-01-01T00:00:00.000Z',
+                sourceRef: 'doc-1#a',
+              },
+            },
+            {
+              type: 'event',
+              id: 'evt-b',
+              data: {
+                id: 'evt-b',
+                description: 'Effect',
+                actor: 'A',
+                target: 'B',
+                timestamp: '1812-01-01T00:00:00.000Z',
+              },
+            },
+            {
+              type: 'relationship',
+              id: 'rel-1',
+              data: {
+                id: 'rel-1',
+                cause_event_id: 'evt-a',
+                effect_event_id: 'evt-b',
+                weight: 0.5,
+                evidence: 'Imported',
+                confidence: 0.5,
+                relationship_type: 'direct',
+                sourceRef: 'doc-1#rel',
+              },
+            },
           ],
           modified: [],
           deleted: [],
@@ -216,7 +296,9 @@ describe('batch writes after the first review', () => {
       expect(res.body.results[0].success).toBe(false);
 
       expect(await versions()).toBe(before);
-      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({ parent_arc_id: 'arc-parent' });
+      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({
+        parent_arc_id: 'arc-parent',
+      });
     });
 
     it("keeps an arc's parent and an event's source through an edit", async () => {
@@ -250,9 +332,17 @@ describe('batch writes after the first review', () => {
       const { graphId } = await importedGraph('Promoted by PUT');
       expect(await exportValidates(graphId)).toEqual({ valid: true, codes: [] });
 
-      await request(app).put('/api/arcs/arc-child').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ level: 0 }).expect(200);
+      await request(app)
+        .put('/api/arcs/arc-child')
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .send({ level: 0 })
+        .expect(200);
 
-      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({ level: 0, parent_arc_id: null });
+      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({
+        level: 0,
+        parent_arc_id: null,
+      });
       expect(await exportValidates(graphId)).toEqual({ valid: true, codes: [] });
     });
 
@@ -262,7 +352,10 @@ describe('batch writes after the first review', () => {
         operations: [{ type: 'update_arc', data: { id: 'arc-child', level: 0 } }],
       }).expect(200);
 
-      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({ level: 0, parent_arc_id: null });
+      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({
+        level: 0,
+        parent_arc_id: null,
+      });
       expect(await exportValidates(graphId)).toEqual({ valid: true, codes: [] });
     });
 
@@ -272,18 +365,26 @@ describe('batch writes after the first review', () => {
     // Second review: the head read for the overlay swallowed its errors, so
     // the edit was versioned as the bare live projection (parent and source
     // gone) and announced as a normal edit.
-    it("fails an edit, rather than versioning it without what only the head holds, when the head cannot be read", async () => {
+    it('fails an edit, rather than versioning it without what only the head holds, when the head cannot be read', async () => {
       const { graphId } = await importedGraph('Head read fails');
       const { heard, stop } = listen(graphId);
       vi.spyOn(container.graphRepository, 'getHeadEntities').mockRejectedValueOnce(new Error('object missing'));
       try {
-        await request(app).put('/api/arcs/arc-child').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ name: 'Renamed' }).expect(500);
+        await request(app)
+          .put('/api/arcs/arc-child')
+          .set('X-API-Key', key)
+          .set('X-Graph-Id', graphId)
+          .send({ name: 'Renamed' })
+          .expect(500);
       } finally {
         stop();
       }
       // The route undid the edit, so nothing is announced and the head is as it was.
       expect(summaries(heard)).toEqual([]);
-      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({ name: 'Child', parent_arc_id: 'arc-parent' });
+      expect((await container.graphRepository.checkout(graphId)).arcs['arc-child']).toMatchObject({
+        name: 'Child',
+        parent_arc_id: 'arc-parent',
+      });
       const { arcRepository } = await container.graphScopedRepositories(graphId);
       expect((await arcRepository.findById('arc-child'))?.name).toBe('Child');
     });
@@ -295,12 +396,17 @@ describe('batch writes after the first review', () => {
       const updated = await eventRepository.update('evt-a', { description: 'Cause, renamed' });
       vi.spyOn(container.graphRepository, 'getHeadEntities').mockRejectedValueOnce(new Error('object missing'));
       try {
-        await expect(container.graphWriteVersioningService.recordEvent(graphId, updated!, 'update')).rejects.toThrow('object missing');
+        await expect(container.graphWriteVersioningService.recordEvent(graphId, updated!, 'update')).rejects.toThrow(
+          'object missing'
+        );
       } finally {
         stop();
       }
       expect(summaries(heard)).toEqual(['Edited event “Cause, renamed” (not versioned)']);
-      expect((await container.graphRepository.checkout(graphId)).events['evt-a']).toMatchObject({ description: 'Cause', sourceRef: 'doc-1#a' });
+      expect((await container.graphRepository.checkout(graphId)).events['evt-a']).toMatchObject({
+        description: 'Cause',
+        sourceRef: 'doc-1#a',
+      });
     });
 
     /**
@@ -311,17 +417,36 @@ describe('batch writes after the first review', () => {
     async function cliGraph(name: string): Promise<{ graphId: string; parentId: string; childId: string }> {
       const graphId = await newGraph(name);
       const { arcRepository } = await container.graphScopedRepositories(graphId);
-      const parent = await arcRepository.create({ name: 'Age', description: 'Outer', start_time: new Date('1800-01-01T00:00:00.000Z'), end_time: new Date('1900-01-01T00:00:00.000Z'), level: 0 });
+      const parent = await arcRepository.create({
+        name: 'Age',
+        description: 'Outer',
+        start_time: new Date('1800-01-01T00:00:00.000Z'),
+        end_time: new Date('1900-01-01T00:00:00.000Z'),
+        level: 0,
+      });
       await container.graphWriteVersioningService.recordArc(graphId, parent, 'create');
-      const child = await arcRepository.create({ name: 'Reign', description: 'Inner', start_time: new Date('1810-01-01T00:00:00.000Z'), end_time: new Date('1820-01-01T00:00:00.000Z'), level: 1, metadata: { parentArcId: parent.id, note: 'kept' } });
+      const child = await arcRepository.create({
+        name: 'Reign',
+        description: 'Inner',
+        start_time: new Date('1810-01-01T00:00:00.000Z'),
+        end_time: new Date('1820-01-01T00:00:00.000Z'),
+        level: 1,
+        metadata: { parentArcId: parent.id, note: 'kept' },
+      });
       await container.graphWriteVersioningService.recordArc(graphId, child, 'create');
       return { graphId, parentId: parent.id, childId: child.id };
     }
 
-    async function parentRecords(graphId: string, arcId: string): Promise<{ live: unknown; head: unknown; note: unknown }> {
+    async function parentRecords(
+      graphId: string,
+      arcId: string
+    ): Promise<{ live: unknown; head: unknown; note: unknown }> {
       const { arcRepository } = await container.graphScopedRepositories(graphId);
       const live = (await arcRepository.findById(arcId))?.metadata ?? {};
-      const head = ((await container.graphRepository.checkout(graphId)).arcs[arcId]?.metadata ?? {}) as Record<string, unknown>;
+      const head = ((await container.graphRepository.checkout(graphId)).arcs[arcId]?.metadata ?? {}) as Record<
+        string,
+        unknown
+      >;
       return { live: live.parentArcId, head: head.parentArcId, note: live.note };
     }
 
@@ -333,7 +458,12 @@ describe('batch writes after the first review', () => {
       expect(await exportValidates(graphId)).toEqual({ valid: true, codes: [] });
       expect(await parentRecords(graphId, childId)).toEqual({ live: parentId, head: parentId, note: 'kept' });
 
-      await request(app).put(`/api/arcs/${childId}`).set('X-API-Key', key).set('X-Graph-Id', graphId).send({ level: 0 }).expect(200);
+      await request(app)
+        .put(`/api/arcs/${childId}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .send({ level: 0 })
+        .expect(200);
 
       expect(await exportValidates(graphId)).toEqual({ valid: true, codes: [] });
       expect(await parentRecords(graphId, childId)).toEqual({ live: undefined, head: undefined, note: 'kept' });
@@ -351,7 +481,12 @@ describe('batch writes after the first review', () => {
 
     it("keeps a CLI arc's recorded parent through an edit that leaves its level alone, or one that still fits", async () => {
       const { graphId, parentId, childId } = await cliGraph('CLI arc renamed');
-      await request(app).put(`/api/arcs/${childId}`).set('X-API-Key', key).set('X-Graph-Id', graphId).send({ name: 'Reign, renamed', level: 1 }).expect(200);
+      await request(app)
+        .put(`/api/arcs/${childId}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .send({ name: 'Reign, renamed', level: 1 })
+        .expect(200);
       expect(await parentRecords(graphId, childId)).toEqual({ live: parentId, head: parentId, note: 'kept' });
       expect(await exportValidates(graphId)).toEqual({ valid: true, codes: [] });
     });
@@ -367,7 +502,9 @@ describe('batch writes after the first review', () => {
       const latest = history.versions[0];
       expect(latest.description).toBe('Added 1 link in a batch');
       expect(latest.changes.modified).toEqual([]);
-      expect((await container.graphRepository.checkout(graphId)).relationships['rel-1']).toMatchObject({ sourceRef: 'doc-1#rel' });
+      expect((await container.graphRepository.checkout(graphId)).relationships['rel-1']).toMatchObject({
+        sourceRef: 'doc-1#rel',
+      });
     });
   });
 
@@ -454,7 +591,13 @@ describe('batch writes after the first review', () => {
           .post('/api/arcs')
           .set('X-API-Key', key)
           .set('X-Graph-Id', graphId)
-          .send({ name: 'Undone', description: 'Arc', start_time: '1600-01-01T00:00:00.000Z', end_time: '1700-01-01T00:00:00.000Z', level: 0 })
+          .send({
+            name: 'Undone',
+            description: 'Arc',
+            start_time: '1600-01-01T00:00:00.000Z',
+            end_time: '1700-01-01T00:00:00.000Z',
+            level: 0,
+          })
           .expect(500);
         commit.mockRejectedValueOnce(new Error('version store is down'));
         await request(app)

@@ -17,7 +17,7 @@ describe('SchemaManager Unit Tests', () => {
       const mockResult = {
         valid: true,
         constraints: { expected: 6, found: 6, missing: [] },
-        indexes: { expected: 11, found: 11, missing: [] }
+        indexes: { expected: 11, found: 11, missing: [] },
       };
 
       expect(mockResult.valid).toBe(true);
@@ -33,7 +33,7 @@ describe('SchemaManager Unit Tests', () => {
   describe('Schema Utility Functions', () => {
     it('should export initialization functions', async () => {
       const { initializeSchema, validateSchema } = await import('./schema');
-      
+
       expect(typeof initializeSchema).toBe('function');
       expect(typeof validateSchema).toBe('function');
     });

@@ -38,7 +38,15 @@ export function describeDroppedRows(counts: DroppedRowCounts): DroppedRows | und
       const entry = counts[reason];
       if (!entry || entry.count === 0) return [];
       const ids = [...entry.ids];
-      return [{ reason, count: entry.count, items: ids.length, itemIds: ids.slice(0, MAX_DROPPED_ITEM_IDS), description: TEXT[reason] }];
+      return [
+        {
+          reason,
+          count: entry.count,
+          items: ids.length,
+          itemIds: ids.slice(0, MAX_DROPPED_ITEM_IDS),
+          description: TEXT[reason],
+        },
+      ];
     })
     .sort((a, b) => b.count - a.count);
   if (reasons.length === 0) return undefined;

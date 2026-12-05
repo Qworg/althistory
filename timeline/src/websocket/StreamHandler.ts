@@ -113,10 +113,7 @@ import type { CreateArcRequest } from '@/models/Arc';
 import { ArcHierarchySession } from '@/services/ArcHierarchyService';
 import type { CausalRelationshipType } from '@/models/relationships';
 import type { StoredCausalRelationship } from '@/services/CausalService';
-import {
-  isRecord,
-  readNonEmptyString,
-} from './StreamProtocol';
+import { isRecord, readNonEmptyString } from './StreamProtocol';
 import type { ServerMessage, StreamErrorCode } from './StreamProtocol';
 import type { ChangeFeedService, ChangeRecord, ChangedEntity } from '@/services/ChangeFeedService';
 import { runWithChangeContext } from '@/utils/ChangeContext';
@@ -251,10 +248,7 @@ export interface StreamKeyResolver {
  * can pass a fake without importing the service's configuration.
  */
 export interface StreamRateLimiter {
-  recordRequest(
-    keyId: string,
-    config: RateLimitConfig
-  ): { allowed: boolean; limit: string; retryAfter?: number };
+  recordRequest(keyId: string, config: RateLimitConfig): { allowed: boolean; limit: string; retryAfter?: number };
 }
 
 /**
@@ -268,8 +262,16 @@ export interface StreamWriteDeps {
   authService: StreamKeyResolver;
   graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
   graphWriteVersioningService: {
-    recordEvent(graphId: string, event: Awaited<ReturnType<GraphScopedRepositories['eventRepository']['create']>>, operation: 'create'): Promise<void>;
-    recordArc(graphId: string, arc: Awaited<ReturnType<GraphScopedRepositories['arcRepository']['create']>>, operation: 'create'): Promise<void>;
+    recordEvent(
+      graphId: string,
+      event: Awaited<ReturnType<GraphScopedRepositories['eventRepository']['create']>>,
+      operation: 'create'
+    ): Promise<void>;
+    recordArc(
+      graphId: string,
+      arc: Awaited<ReturnType<GraphScopedRepositories['arcRepository']['create']>>,
+      operation: 'create'
+    ): Promise<void>;
     recordRelationship?(graphId: string, relationship: StoredCausalRelationship, operation: 'create'): Promise<void>;
     /** The head's copy of some arcs, so a new arc's parent is read as the hierarchy reads it (an imported parent is only there). */
     headArcs?(graphId: string, ids: string[]): Promise<Record<string, Record<string, unknown>>>;
@@ -352,14 +354,9 @@ type AuthorizeResult =
   | { ok: true; apiKey: ApiKey; graphId: string; mode: 'write' | 'feed' }
   | { ok: false; rejection: Rejection };
 
-type KeyResolution =
-  | { ok: true; apiKey: ApiKey }
-  | { ok: false; rejection: Rejection };
+type KeyResolution = { ok: true; apiKey: ApiKey } | { ok: false; rejection: Rejection };
 
-const TOKEN_REJECTIONS: Record<
-  'malformed' | 'unknown' | 'expired' | 'replayed',
-  Rejection
-> = {
+const TOKEN_REJECTIONS: Record<'malformed' | 'unknown' | 'expired' | 'replayed', Rejection> = {
   malformed: {
     status: 400,
     statusText: 'Bad Request',
@@ -416,9 +413,7 @@ export class StreamHandler {
    */
   private readonly backpressuredSockets = new WeakSet<WebSocket>();
   private attachedServer: HttpServer | undefined;
-  private upgradeListener:
-    | ((req: IncomingMessage, socket: Duplex, head: Buffer) => void)
-    | undefined;
+  private upgradeListener: ((req: IncomingMessage, socket: Duplex, head: Buffer) => void) | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
 
   constructor(options: StreamHandlerOptions) {
@@ -427,10 +422,7 @@ export class StreamHandler {
     this.deps = options.deps;
     this.logger = options.logger ?? createLogger('StreamHandler');
     this.maxPayloadBytes = options.maxPayloadBytes ?? STREAM_MAX_PAYLOAD_BYTES;
-    this.maxInFlightWrites = Math.max(
-      1,
-      Math.floor(options.maxInFlightWrites ?? DEFAULT_MAX_IN_FLIGHT_WRITES)
-    );
+    this.maxInFlightWrites = Math.max(1, Math.floor(options.maxInFlightWrites ?? DEFAULT_MAX_IN_FLIGHT_WRITES));
     this.reservationTimeoutMs = options.reservationTimeoutMs ?? STREAM_RESERVATION_TIMEOUT_MS;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SESSION_SWEEP_INTERVAL_MS;
     this.maxBufferedBytes = options.maxBufferedBytes ?? STREAM_MAX_BUFFERED_BYTES;
@@ -530,12 +522,16 @@ export class StreamHandler {
 
     const path = getRequestPath(req);
     if (path !== STREAM_PATH) {
-      sendUpgradeRejection(socket, {
-        status: 404,
-        statusText: 'Not Found',
-        code: 'UNKNOWN_TOKEN',
-        message: `Unknown WebSocket path '${path}'`,
-      }, path);
+      sendUpgradeRejection(
+        socket,
+        {
+          status: 404,
+          statusText: 'Not Found',
+          code: 'UNKNOWN_TOKEN',
+          message: `Unknown WebSocket path '${path}'`,
+        },
+        path
+      );
       return;
     }
 
@@ -548,12 +544,16 @@ export class StreamHandler {
         path,
         reason: upgradeProblem.message,
       });
-      sendUpgradeRejection(socket, {
-        status: upgradeProblem.status,
-        statusText: upgradeProblem.statusText,
-        code: 'UPGRADE_INVALID',
-        message: upgradeProblem.message,
-      }, path);
+      sendUpgradeRejection(
+        socket,
+        {
+          status: upgradeProblem.status,
+          statusText: upgradeProblem.statusText,
+          code: 'UPGRADE_INVALID',
+          message: upgradeProblem.message,
+        },
+        path
+      );
       return;
     }
 
@@ -562,12 +562,16 @@ export class StreamHandler {
       result = await this.authorizeConnection(req);
     } catch (error) {
       this.logger.error('Stream connection authorisation failed', error);
-      sendUpgradeRejection(socket, {
-        status: 500,
-        statusText: 'Internal Server Error',
-        code: 'KEY_INVALID',
-        message: 'Failed to authorise stream connection',
-      }, path);
+      sendUpgradeRejection(
+        socket,
+        {
+          status: 500,
+          statusText: 'Internal Server Error',
+          code: 'KEY_INVALID',
+          message: 'Failed to authorise stream connection',
+        },
+        path
+      );
       return;
     }
 
@@ -595,22 +599,22 @@ export class StreamHandler {
     // Reserved here -- synchronously, after every validation and immediately
     // before the handshake -- rather than inside `authorizeConnection`, so there
     // is no `await` between "the socket is still good" and "a slot exists".
-    const opened = this.sessionManager.tryOpen(
-      result.apiKey.id,
-      result.graphId,
-      result.apiKey.maxConcurrentStreams()
-    );
+    const opened = this.sessionManager.tryOpen(result.apiKey.id, result.graphId, result.apiKey.maxConcurrentStreams());
     if (!opened.ok) {
       this.logger.warn('Stream connection refused', {
         code: 'CONCURRENT_LIMIT',
         path,
       });
-      sendUpgradeRejection(socket, {
-        status: 429,
-        statusText: 'Too Many Requests',
-        code: 'CONCURRENT_LIMIT',
-        message: `Concurrent stream limit of ${opened.limit} reached for this API key`,
-      }, path);
+      sendUpgradeRejection(
+        socket,
+        {
+          status: 429,
+          statusText: 'Too Many Requests',
+          code: 'CONCURRENT_LIMIT',
+          message: `Concurrent stream limit of ${opened.limit} reached for this API key`,
+        },
+        path
+      );
       return;
     }
 
@@ -863,11 +867,7 @@ export class StreamHandler {
    * removed id must be refused too, or the next message from it would be
    * handled as if the session were live and its write persisted.
    */
-  private refuseSession(
-    ws: WebSocket,
-    session: StreamSession,
-    reason: StreamSessionRefusalReason
-  ): void {
+  private refuseSession(ws: WebSocket, session: StreamSession, reason: StreamSessionRefusalReason): void {
     this.inFlightWrites.delete(session.id);
     this.sessionManager.close(session.id);
     let message = 'Session exceeded its maximum lifetime; request a new stream token';
@@ -885,11 +885,7 @@ export class StreamHandler {
     this.sendThenClose(ws, { type: 'error', code: 'SESSION_EXPIRED', message }, 'session_expired');
   }
 
-  private async onMessage(
-    ws: WebSocket,
-    context: ConnectionContext,
-    raw: RawData
-  ): Promise<void> {
+  private async onMessage(ws: WebSocket, context: ConnectionContext, raw: RawData): Promise<void> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawDataToString(raw));
@@ -1013,9 +1009,8 @@ export class StreamHandler {
     try {
       // A socket is no Express request, so the router's attribution never ran:
       // say whose key this write is by, or the live feed credits it to "the app".
-      await runWithChangeContext(
-        { actor: { kind: 'api', name: context.apiKey.name, keyId: context.apiKey.id } },
-        () => this.handleEntity(ws, context, entityType, data, requestId)
+      await runWithChangeContext({ actor: { kind: 'api', name: context.apiKey.name, keyId: context.apiKey.id } }, () =>
+        this.handleEntity(ws, context, entityType, data, requestId)
       );
     } finally {
       const remaining = (this.inFlightWrites.get(context.session.id) ?? 1) - 1;
@@ -1147,11 +1142,7 @@ export class StreamHandler {
     }
 
     const requiredPermission: Permission =
-      entityType === 'event'
-        ? 'write:events'
-        : entityType === 'arc'
-          ? 'write:arcs'
-          : 'write:relationships';
+      entityType === 'event' ? 'write:events' : entityType === 'arc' ? 'write:arcs' : 'write:relationships';
     if (!apiKey.hasPermission(requiredPermission)) {
       this.send(ws, {
         type: 'ack',
@@ -1261,7 +1252,10 @@ export class StreamHandler {
       return;
     }
     if (!context.subscriptions.has(channel) && context.subscriptions.size >= this.maxSubscriptions) {
-      fail('SUBSCRIPTION_LIMIT', `A stream may watch at most ${this.maxSubscriptions} graphs; unsubscribe from one first`);
+      fail(
+        'SUBSCRIPTION_LIMIT',
+        `A stream may watch at most ${this.maxSubscriptions} graphs; unsubscribe from one first`
+      );
       return;
     }
 
@@ -1521,7 +1515,11 @@ export class StreamHandler {
       // As every write of an arc: its parent must be an arc of the graph, a child sits
       // one level below it and within its span, and an arc with no parent is level 0.
       const versioning = this.deps.graphWriteVersioningService;
-      const hierarchy = new ArcHierarchySession(context.graphId, { arcRepository }, { headArcs: versioning.headArcs?.bind(versioning) });
+      const hierarchy = new ArcHierarchySession(
+        context.graphId,
+        { arcRepository },
+        { headArcs: versioning.headArcs?.bind(versioning) }
+      );
       await hierarchy.preflight([{ kind: 'create', data: converted.value }]);
       const arc = await hierarchy.create(converted.value);
       await this.ackPersistedEntity(
@@ -1591,11 +1589,7 @@ export class StreamHandler {
         relationship.id,
         async () => {
           if (this.deps.graphWriteVersioningService.recordRelationship) {
-            await this.deps.graphWriteVersioningService.recordRelationship(
-              context.graphId,
-              relationship,
-              'create'
-            );
+            await this.deps.graphWriteVersioningService.recordRelationship(context.graphId, relationship, 'create');
           }
         },
         requestId
@@ -2063,9 +2057,7 @@ interface StreamCausalRelationshipInput {
   relationshipType: CausalRelationshipType;
 }
 
-function toCreateCausalRelationshipInput(
-  data: Record<string, unknown>
-): Converted<StreamCausalRelationshipInput> {
+function toCreateCausalRelationshipInput(data: Record<string, unknown>): Converted<StreamCausalRelationshipInput> {
   const causeEventId = readNonEmptyString(data, 'cause_event_id') ?? readNonEmptyString(data, 'causeEventId');
   const effectEventId = readNonEmptyString(data, 'effect_event_id') ?? readNonEmptyString(data, 'effectEventId');
   const weight = typeof data.weight === 'number' && !Number.isNaN(data.weight) ? data.weight : 0.5;
@@ -2083,10 +2075,7 @@ function toCreateCausalRelationshipInput(
   }
 
   if (!causeEventId || !effectEventId) {
-    const missing = [
-      ...(!causeEventId ? ['cause_event_id'] : []),
-      ...(!effectEventId ? ['effect_event_id'] : []),
-    ];
+    const missing = [...(!causeEventId ? ['cause_event_id'] : []), ...(!effectEventId ? ['effect_event_id'] : [])];
     return { ok: false, error: `Missing required fields: ${missing.join(', ')}` };
   }
   if (evidence === undefined) {

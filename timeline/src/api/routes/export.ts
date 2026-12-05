@@ -1,6 +1,6 @@
 /**
  * Export API Routes
- * 
+ *
  * Endpoints for exporting graph data and managing export jobs.
  * Uses dependency injection via the container pattern.
  */
@@ -19,12 +19,7 @@ import {
   resolveGraphContext,
   asRequestHandler,
 } from '../middleware';
-import { 
-  CreateExportJobRequest, 
-  JobStatusResponse,
-  publicJobResult,
-  ExportFilters,
-} from '../../models/AsyncJob';
+import { CreateExportJobRequest, JobStatusResponse, publicJobResult, ExportFilters } from '../../models/AsyncJob';
 import { AlthistoryExport, ExportOptions } from '../../services/ExportService';
 import type { AsyncJob, ExportJobParams } from '../../models/AsyncJob';
 import { ValidationError, NotFoundError } from '../../utils/errors';
@@ -54,27 +49,28 @@ exportRoutes.post(
   resolveGraphContext(),
   asRequestHandler(authorizeGraphAccess((req) => requireGraphId(req))),
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.jobService;
+    try {
+      const service = req.container.jobService;
 
-    const request = parseExportBody(req.body, requireGraphId(req));
+      const request = parseExportBody(req.body, requireGraphId(req));
 
-    // The job runs later and may embed referenced entities, so it records who
-    // asked: the access check is made again, from the key, when it runs.
-    request.requestedBy = req.apiKey?.id;
+      // The job runs later and may embed referenced entities, so it records who
+      // asked: the access check is made again, from the key, when it runs.
+      request.requestedBy = req.apiKey?.id;
 
-    const result = await service.createExportJob(request);
+      const result = await service.createExportJob(request);
 
-    res.status(202).json({
-      success: true,
-      data: result,
-      message: 'Export job created',
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
+      res.status(202).json({
+        success: true,
+        data: result,
+        message: 'Export job created',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * GET /export - Export a graph
@@ -172,7 +168,7 @@ exportRoutes.get('/jobs', ...exportAuth, async (req: RequestWithContainer, res: 
 
     // Apply pagination
     const paginatedJobs = accessibleJobs.slice(parsedOffset, parsedOffset + parsedLimit);
-    const responseJobs: JobStatusResponse[] = paginatedJobs.map(job => ({
+    const responseJobs: JobStatusResponse[] = paginatedJobs.map((job) => ({
       id: job.id,
       type: job.type,
       status: job.status,
@@ -203,138 +199,150 @@ exportRoutes.get('/jobs', ...exportAuth, async (req: RequestWithContainer, res: 
 /**
  * GET /export/jobs/:jobId - Get export job status
  */
-exportRoutes.get('/jobs/:jobId', ...exportAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.jobService;
+exportRoutes.get(
+  '/jobs/:jobId',
+  ...exportAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.jobService;
 
-    const { jobId } = req.params;
-    const job = await service.getJob(jobId);
+      const { jobId } = req.params;
+      const job = await service.getJob(jobId);
 
-    if (!job) {
-      throw new NotFoundError('Export job not found', 'Job', jobId);
+      if (!job) {
+        throw new NotFoundError('Export job not found', 'Job', jobId);
+      }
+
+      assertJobGraphAccess(req, job);
+
+      const response: JobStatusResponse = {
+        id: job.id,
+        type: job.type,
+        status: job.status,
+        progress: job.progress,
+        createdAt: job.createdAt,
+        startedAt: job.startedAt,
+        completedAt: job.completedAt,
+        result: publicJobResult(job),
+        error: job.error,
+      };
+
+      res.json({
+        success: true,
+        data: response,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    assertJobGraphAccess(req, job);
-
-    const response: JobStatusResponse = {
-      id: job.id,
-      type: job.type,
-      status: job.status,
-      progress: job.progress,
-      createdAt: job.createdAt,
-      startedAt: job.startedAt,
-      completedAt: job.completedAt,
-      result: publicJobResult(job),
-      error: job.error,
-    };
-
-    res.json({
-      success: true,
-      data: response,
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * DELETE /export/jobs/:jobId - Cancel or delete an export job
  */
-exportRoutes.delete('/jobs/:jobId', ...exportAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.jobService;
+exportRoutes.delete(
+  '/jobs/:jobId',
+  ...exportAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.jobService;
 
-    const { jobId } = req.params;
-    const job = await service.getJob(jobId);
+      const { jobId } = req.params;
+      const job = await service.getJob(jobId);
 
-    if (!job) {
-      throw new NotFoundError('Export job not found', 'Job', jobId);
+      if (!job) {
+        throw new NotFoundError('Export job not found', 'Job', jobId);
+      }
+
+      assertJobGraphAccess(req, job);
+
+      // If pending/processing, cancel it; otherwise delete it
+      if (job.status === 'pending' || job.status === 'processing') {
+        await service.cancelJob(jobId);
+        res.json({
+          success: true,
+          message: 'Export job cancelled',
+          requestId: req.requestId,
+        });
+      } else {
+        await service.deleteJob(jobId);
+        res.json({
+          success: true,
+          message: 'Export job deleted',
+          requestId: req.requestId,
+        });
+      }
+    } catch (error) {
+      next(error);
     }
-
-    assertJobGraphAccess(req, job);
-
-    // If pending/processing, cancel it; otherwise delete it
-    if (job.status === 'pending' || job.status === 'processing') {
-      await service.cancelJob(jobId);
-      res.json({
-        success: true,
-        message: 'Export job cancelled',
-        requestId: req.requestId,
-      });
-    } else {
-      await service.deleteJob(jobId);
-      res.json({
-        success: true,
-        message: 'Export job deleted',
-        requestId: req.requestId,
-      });
-    }
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * GET /export/jobs/:jobId/download - Download the export file
  */
-exportRoutes.get('/jobs/:jobId/download', ...exportAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.jobService;
-
-    const { jobId } = req.params;
-    const job = await service.getJob(jobId);
-
-    if (!job) {
-      throw new NotFoundError('Export job not found', 'Job', jobId);
-    }
-
-    assertJobGraphAccess(req, job);
-
-    if (job.status !== 'completed') {
-      throw new ValidationError(`Export job is not completed (status: ${job.status})`, 'status', job.status);
-    }
-
-    const filePath = await service.getExportFilePath(jobId);
-    if (!filePath) {
-      throw new NotFoundError('Export file not found', 'File', jobId);
-    }
-
-    // Check file exists
+exportRoutes.get(
+  '/jobs/:jobId/download',
+  ...exportAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
-      await fs.promises.access(filePath);
-    } catch {
-      throw new NotFoundError('Export file not found', 'File', filePath);
-    }
+      const service = req.container.jobService;
 
-    // Get filename for download
-    const filename = path.basename(filePath);
+      const { jobId } = req.params;
+      const job = await service.getJob(jobId);
 
-    res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    
-    const stream = fs.createReadStream(filePath);
-    
-    // Handle stream errors with proper cleanup
-    stream.on('error', (streamError) => {
-      stream.destroy();
-      if (!res.headersSent) {
-        next(streamError);
+      if (!job) {
+        throw new NotFoundError('Export job not found', 'Job', jobId);
       }
-    });
-    
-    // Clean up stream on client disconnect
-    res.on('close', () => {
-      if (!stream.destroyed) {
+
+      assertJobGraphAccess(req, job);
+
+      if (job.status !== 'completed') {
+        throw new ValidationError(`Export job is not completed (status: ${job.status})`, 'status', job.status);
+      }
+
+      const filePath = await service.getExportFilePath(jobId);
+      if (!filePath) {
+        throw new NotFoundError('Export file not found', 'File', jobId);
+      }
+
+      // Check file exists
+      try {
+        await fs.promises.access(filePath);
+      } catch {
+        throw new NotFoundError('Export file not found', 'File', filePath);
+      }
+
+      // Get filename for download
+      const filename = path.basename(filePath);
+
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+
+      const stream = fs.createReadStream(filePath);
+
+      // Handle stream errors with proper cleanup
+      stream.on('error', (streamError) => {
         stream.destroy();
-      }
-    });
-    
-    stream.pipe(res);
-  } catch (error) {
-    next(error);
+        if (!res.headersSent) {
+          next(streamError);
+        }
+      });
+
+      // Clean up stream on client disconnect
+      res.on('close', () => {
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      });
+
+      stream.pipe(res);
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * POST /export/sync - Synchronous export for small graphs
@@ -346,65 +354,66 @@ exportRoutes.post(
   resolveGraphContext(),
   asRequestHandler(authorizeGraphAccess((req) => requireGraphId(req))),
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.exportService;
+    try {
+      const service = req.container.exportService;
 
-    const request = parseExportBody(req.body, requireGraphId(req));
-    const version = request.version;
-    const exportOptions = {
-      graphId: request.graphId,
-      scope: request.scope,
-      filters: request.filters,
-      includeProvenance: request.includeProvenance ?? false,
-      version,
-      embedReferences: request.embedReferences,
-      // Whether the caller may read a referenced graph; embedding copies
-      // another graph's data into the file they download.
-      canReadGraph: graphAccessCheck(req),
-    };
+      const request = parseExportBody(req.body, requireGraphId(req));
+      const version = request.version;
+      const exportOptions = {
+        graphId: request.graphId,
+        scope: request.scope,
+        filters: request.filters,
+        includeProvenance: request.includeProvenance ?? false,
+        version,
+        embedReferences: request.embedReferences,
+        // Whether the caller may read a referenced graph; embedding copies
+        // another graph's data into the file they download.
+        canReadGraph: graphAccessCheck(req),
+      };
 
-    // Req 5.4: the trigger is the entity count, not the byte estimate. A graph
-    // can be over the limit while serialising small, and the synchronous path
-    // is bounded by the work it does as well as the response it writes.
-    const { entityCount, useAsync } = await service.shouldUseAsyncExport(exportOptions);
-    if (useAsync) {
-      throw new ValidationError(
-        `Export has ${entityCount} entities, above the ${service.asyncExportThreshold}-entity synchronous limit. Use POST /export/jobs or GET /export instead.`,
-        'entityCount',
-        entityCount
-      );
+      // Req 5.4: the trigger is the entity count, not the byte estimate. A graph
+      // can be over the limit while serialising small, and the synchronous path
+      // is bounded by the work it does as well as the response it writes.
+      const { entityCount, useAsync } = await service.shouldUseAsyncExport(exportOptions);
+      if (useAsync) {
+        throw new ValidationError(
+          `Export has ${entityCount} entities, above the ${service.asyncExportThreshold}-entity synchronous limit. Use POST /export/jobs or GET /export instead.`,
+          'entityCount',
+          entityCount
+        );
+      }
+
+      // Check estimated size - only allow sync for small exports
+      const estimatedSize = await service.estimateExportSize({
+        graphId: requireGraphId(req),
+        scope: request.scope,
+        filters: request.filters,
+        includeProvenance: request.includeProvenance ?? false,
+        version,
+      });
+
+      const maxSyncSize = 5 * 1024 * 1024; // 5MB
+      if (estimatedSize > maxSyncSize) {
+        throw new ValidationError(
+          `Export too large for synchronous export (${Math.round(estimatedSize / 1024)}KB). Use async job endpoint instead.`,
+          'size',
+          estimatedSize
+        );
+      }
+
+      const result = await service.exportGraph(exportOptions);
+
+      res.json({
+        success: true,
+        data: result.export,
+        size: result.size,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    // Check estimated size - only allow sync for small exports
-    const estimatedSize = await service.estimateExportSize({
-      graphId: requireGraphId(req),
-      scope: request.scope,
-      filters: request.filters,
-      includeProvenance: request.includeProvenance ?? false,
-      version,
-    });
-
-    const maxSyncSize = 5 * 1024 * 1024; // 5MB
-    if (estimatedSize > maxSyncSize) {
-      throw new ValidationError(
-        `Export too large for synchronous export (${Math.round(estimatedSize / 1024)}KB). Use async job endpoint instead.`,
-        'size',
-        estimatedSize
-      );
-    }
-
-    const result = await service.exportGraph(exportOptions);
-
-    res.json({
-      success: true,
-      data: result.export,
-      size: result.size,
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * POST /export/validate - Validate an export file
@@ -442,12 +451,9 @@ exportRoutes.get('/stats', ...exportAuth, async (req: RequestWithContainer, res:
   try {
     const service = req.container.jobService;
 
-    const jobs = (await service.getJobs({ type: 'export' })).filter((job) =>
-      canAccessJobGraph(req, job)
-    );
+    const jobs = (await service.getJobs({ type: 'export' })).filter((job) => canAccessJobGraph(req, job));
 
-    const countBy = (status: string): number =>
-      jobs.filter((job) => job.status === status).length;
+    const countBy = (status: string): number => jobs.filter((job) => job.status === status).length;
 
     res.json({
       success: true,
@@ -501,7 +507,7 @@ function validateFilters(filters: ExportFilters): void {
   if (filters.timeRange) {
     const start = queryInstant(filters.timeRange.start);
     const end = queryInstant(filters.timeRange.end);
-    
+
     if (isNaN(start.getTime())) {
       throw new ValidationError('Invalid start date in timeRange', 'filters.timeRange.start', filters.timeRange.start);
     }
@@ -610,10 +616,7 @@ function graphAccessCheck(req: RequestWithContainer): (graphId: string) => boole
  * both share `normalizeFilters`, so a value that is a 400 as a query parameter
  * is a 400 as a body field too.
  */
-function parseExportBody(
-  body: unknown,
-  resolvedGraphId: string
-): CreateExportJobRequest {
+function parseExportBody(body: unknown, resolvedGraphId: string): CreateExportJobRequest {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new ValidationError('Request body must be a JSON object', 'body');
   }
@@ -633,8 +636,7 @@ function parseExportBody(
 
   const scope = parseScope(request.scope);
   const includeProvenance = parseBoolean(request.includeProvenance, 'includeProvenance') ?? false;
-  const filters =
-    request.filters === undefined ? undefined : normalizeFilters(request.filters);
+  const filters = request.filters === undefined ? undefined : normalizeFilters(request.filters);
   const version = parseVersion(request.version);
   const embedReferences = parseBoolean(request.embedReferences, 'embedReferences') ?? false;
 
@@ -642,10 +644,7 @@ function parseExportBody(
     throw new ValidationError('Filters are required when scope is "filtered"', 'filters');
   }
   if (scope === 'full' && filters) {
-    throw new ValidationError(
-      'Filters are only applied when scope is "filtered"',
-      'filters'
-    );
+    throw new ValidationError('Filters are only applied when scope is "filtered"', 'filters');
   }
   if (filters) {
     validateFilters(filters);
@@ -682,10 +681,7 @@ function normalizeFilters(value: unknown): ExportFilters {
     try {
       parsed = JSON.parse(value);
     } catch {
-      throw new ValidationError(
-        'filters must be a JSON object or bracket-notation query parameters',
-        'filters'
-      );
+      throw new ValidationError('filters must be a JSON object or bracket-notation query parameters', 'filters');
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new ValidationError('filters must be a JSON object', 'filters');
@@ -707,10 +703,7 @@ function normalizeFilters(value: unknown): ExportFilters {
  * `graphId` follows the `reconcileGraphId` rule used by the body variants: it is
  * optional, but when present it must agree with the resolved scope.
  */
-function parseExportQuery(
-  query: RequestWithContainer['query'],
-  resolvedGraphId: string
-): ExportOptions {
+function parseExportQuery(query: RequestWithContainer['query'], resolvedGraphId: string): ExportOptions {
   const rawGraphId = query.graphId;
   if (rawGraphId !== undefined && typeof rawGraphId !== 'string') {
     throw new ValidationError('graphId must be a single value', 'graphId');
@@ -735,10 +728,7 @@ function parseExportQuery(
   if (scope === 'full' && filters) {
     // `exportGraph` only applies predicates when the scope says filtered, so
     // accepting filters here would acknowledge them and then export everything.
-    throw new ValidationError(
-      'Filters are only applied when scope is "filtered"',
-      'filters'
-    );
+    throw new ValidationError('Filters are only applied when scope is "filtered"', 'filters');
   }
   if (filters) {
     validateFilters(filters);
@@ -764,11 +754,7 @@ function parseVersion(value: unknown): number | undefined {
   // A JSON body may carry a number; a query string is digits only. `Number()`
   // would otherwise accept `0x10`, `1e2`, `0b1` and `+1`.
   const numeric =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^\d+$/.test(value)
-        ? Number(value)
-        : Number.NaN;
+    typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : Number.NaN;
 
   if (!Number.isInteger(numeric) || numeric < 0) {
     throw new ValidationError('version must be a non-negative integer', 'version', value);
@@ -816,22 +802,20 @@ function asExportFilters(raw: Record<string, unknown>): ExportFilters {
 function toStringList(value: unknown, name: string): string[] | undefined {
   if (value === undefined) return undefined;
 
-  const list = Array.isArray(value)
-    ? value
-    : typeof value === 'string'
-      ? value.split(',')
-      : null;
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : null;
 
   if (!list) {
     throw new ValidationError(`${name} must be a string or an array of strings`, name, value);
   }
 
-  const strings = list.map((item) => {
-    if (typeof item !== 'string') {
-      throw new ValidationError(`${name} must contain only strings`, name, item);
-    }
-    return item.trim();
-  }).filter((item) => item.length > 0);
+  const strings = list
+    .map((item) => {
+      if (typeof item !== 'string') {
+        throw new ValidationError(`${name} must contain only strings`, name, item);
+      }
+      return item.trim();
+    })
+    .filter((item) => item.length > 0);
 
   return strings.length > 0 ? strings : undefined;
 }
@@ -839,18 +823,12 @@ function toStringList(value: unknown, name: string): string[] | undefined {
 function toTimeRange(value: unknown): ExportFilters['timeRange'] | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new ValidationError(
-      'filters[timeRange] must provide start and end',
-      'filters.timeRange'
-    );
+    throw new ValidationError('filters[timeRange] must provide start and end', 'filters.timeRange');
   }
 
   const range = value as Record<string, unknown>;
   if (typeof range.start !== 'string' || typeof range.end !== 'string') {
-    throw new ValidationError(
-      'filters[timeRange] must provide string start and end values',
-      'filters.timeRange'
-    );
+    throw new ValidationError('filters[timeRange] must provide string start and end values', 'filters.timeRange');
   }
 
   return { start: range.start, end: range.end };

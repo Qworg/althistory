@@ -22,8 +22,11 @@ describe('LocalGraphStore durability', () => {
   let store: LocalGraphStore;
 
   /** What a process started now would read: the file, not this store's memory. */
-  const onDisk = (): { nodes: Record<string, { labels: string[]; properties: Record<string, unknown> }>; relationships: Record<string, unknown>; syncedVersion?: unknown } =>
-    JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+  const onDisk = (): {
+    nodes: Record<string, { labels: string[]; properties: Record<string, unknown> }>;
+    relationships: Record<string, unknown>;
+    syncedVersion?: unknown;
+  } => JSON.parse(fs.readFileSync(dataFile, 'utf8'));
   const createEvent = (id: string, description = id) =>
     store.executeQuery('CREATE (e:Event { id: $id, description: $description }) RETURN e', { id, description });
   const createArc = (id: string, name = id) =>
@@ -47,7 +50,10 @@ describe('LocalGraphStore durability', () => {
       await createEvent('e1', 'First');
       expect(onDisk().nodes.e1.properties.description).toBe('First');
 
-      await store.executeQuery('MATCH (e:Event { id: $id }) SET e.description = $description RETURN e', { id: 'e1', description: 'Renamed' });
+      await store.executeQuery('MATCH (e:Event { id: $id }) SET e.description = $description RETURN e', {
+        id: 'e1',
+        description: 'Renamed',
+      });
       expect(onDisk().nodes.e1.properties.description).toBe('Renamed');
 
       await store.executeQuery('MATCH (e:Event { id: $id }) DETACH DELETE e', { id: 'e1' });
@@ -190,7 +196,10 @@ describe('LocalGraphStore durability', () => {
     });
 
     it('is unknown for a file written before it was recorded, and a commit leaves it unknown (review 2)', async () => {
-      fs.writeFileSync(dataFile, JSON.stringify({ nodes: {}, relationships: {}, nodesByLabel: {}, relationshipsByType: {}, backups: [] }));
+      fs.writeFileSync(
+        dataFile,
+        JSON.stringify({ nodes: {}, relationships: {}, nodesByLabel: {}, relationshipsByType: {}, backups: [] })
+      );
       const longAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
       fs.utimesSync(dataFile, longAgo, longAgo);
       const legacy = new LocalGraphStore({ dataFile });
@@ -222,7 +231,9 @@ describe('LocalGraphStore durability', () => {
       const writes = vi.spyOn(fs.promises, 'writeFile');
       await store.recordCommitted(null, 0);
       const targets = writes.mock.calls.map(([file]) => String(file));
-      expect(targets.filter((file) => file.startsWith(`${dataFile}.`) && !file.startsWith(syncedSidecarPath(dataFile)))).toEqual([]);
+      expect(
+        targets.filter((file) => file.startsWith(`${dataFile}.`) && !file.startsWith(syncedSidecarPath(dataFile)))
+      ).toEqual([]);
       expect(targets.filter((file) => file.startsWith(syncedSidecarPath(dataFile)))).toHaveLength(1);
       expect((await readSyncedVersion(dataFile)).syncedVersion).toBe(0);
       const restarted = new LocalGraphStore({ dataFile });
@@ -259,10 +270,13 @@ describe('LocalGraphStore durability', () => {
     it('refuses an id another node has, under its own label or another', async () => {
       await createEvent('taken', 'The original');
       await expect(createEvent('taken', 'dup')).rejects.toBeInstanceOf(DuplicateNodeIdError);
-      await expect(createArc('taken')).rejects.toMatchObject({ existingLabel: 'Event', code: 'Neo.ClientError.Schema.ConstraintValidationFailed' });
+      await expect(createArc('taken')).rejects.toMatchObject({
+        existingLabel: 'Event',
+        code: 'Neo.ClientError.Schema.ConstraintValidationFailed',
+      });
       await expect(store.createNode(['Arc'], { id: 'taken' })).rejects.toBeInstanceOf(DuplicateNodeIdError);
       expect((await store.getNode('taken'))?.properties.description).toBe('The original');
-      expect((await store.getNodesByLabel('Arc'))).toEqual([]);
+      expect(await store.getNodesByLabel('Arc')).toEqual([]);
       expect(onDisk().nodes.taken.properties.description).toBe('The original');
     });
   });

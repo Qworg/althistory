@@ -101,12 +101,26 @@ describe('batch writes against a real store', () => {
     else process.env.LOCAL_BACKUP_ENABLED = originalBackupSetting;
   });
 
-  const post = (url: string, body: unknown) => request(app).post(url).set('X-Graph-Id', graphId).send(body as object);
+  const post = (url: string, body: unknown) =>
+    request(app)
+      .post(url)
+      .set('X-Graph-Id', graphId)
+      .send(body as object);
   const scoped = () => container.graphScopedRepositories(graphId);
   const twoEvents = async () => {
     const { eventRepository } = await scoped();
-    const cause = await eventRepository.create({ description: 'Cause', actor: 'A', target: 'B', timestamp: new Date('1914-06-28T00:00:00Z') });
-    const effect = await eventRepository.create({ description: 'Effect', actor: 'B', target: 'C', timestamp: new Date('1914-07-28T00:00:00Z') });
+    const cause = await eventRepository.create({
+      description: 'Cause',
+      actor: 'A',
+      target: 'B',
+      timestamp: new Date('1914-06-28T00:00:00Z'),
+    });
+    const effect = await eventRepository.create({
+      description: 'Effect',
+      actor: 'B',
+      target: 'C',
+      timestamp: new Date('1914-07-28T00:00:00Z'),
+    });
     return { cause, effect };
   };
   const tooLong = 'e'.repeat(TEXT_LIMITS.evidence + 1);
@@ -139,10 +153,19 @@ describe('batch writes against a real store', () => {
     const { cause, effect } = await twoEvents();
     const refused = await post('/api/batch/transaction', {
       operations: [
-        { type: 'create_event', data: { description: 'Made first', actor: 'A', target: 'B', timestamp: '1914-08-01T00:00:00Z' } },
+        {
+          type: 'create_event',
+          data: { description: 'Made first', actor: 'A', target: 'B', timestamp: '1914-08-01T00:00:00Z' },
+        },
         {
           type: 'create_relationship',
-          data: { cause_event_id: cause.id, effect_event_id: effect.id, weight: 0.5, confidence: 0.5, evidence: tooLong },
+          data: {
+            cause_event_id: cause.id,
+            effect_event_id: effect.id,
+            weight: 0.5,
+            confidence: 0.5,
+            evidence: tooLong,
+          },
         },
       ],
     }).expect(400);
@@ -157,9 +180,21 @@ describe('batch writes against a real store', () => {
   it("derives each arc's level from its parent, a child before its parent, with no level given", async () => {
     const response = await post('/api/batch/arcs', {
       arcs: [
-        { id: 'arc-decade', name: 'Decade', start_time: '1910-01-01T00:00:00Z', end_time: '1919-12-31T00:00:00Z', parent_arc_id: 'arc-age' },
+        {
+          id: 'arc-decade',
+          name: 'Decade',
+          start_time: '1910-01-01T00:00:00Z',
+          end_time: '1919-12-31T00:00:00Z',
+          parent_arc_id: 'arc-age',
+        },
         { id: 'arc-age', name: 'Age', start_time: '1900-01-01T00:00:00Z', end_time: '1999-12-31T00:00:00Z' },
-        { id: 'arc-year', name: 'Year', start_time: '1914-01-01T00:00:00Z', end_time: '1914-12-31T00:00:00Z', parent_arc_id: 'arc-decade' },
+        {
+          id: 'arc-year',
+          name: 'Year',
+          start_time: '1914-01-01T00:00:00Z',
+          end_time: '1914-12-31T00:00:00Z',
+          parent_arc_id: 'arc-decade',
+        },
       ],
     }).expect(201);
     expect(response.body.created).toHaveLength(3);
@@ -176,7 +211,12 @@ describe('batch writes against a real store', () => {
     };
     await post('/api/batch/arcs', {
       arcs: [
-        { name: 'Decade', start_time: '1910-01-01T00:00:00Z', end_time: '1919-12-31T00:00:00Z', parent_arc_id: 'arc-age' },
+        {
+          name: 'Decade',
+          start_time: '1910-01-01T00:00:00Z',
+          end_time: '1919-12-31T00:00:00Z',
+          parent_arc_id: 'arc-age',
+        },
         { id: 'arc-age', name: 'Age', start_time: '1900-01-01T00:00:00Z', end_time: '1999-12-31T00:00:00Z' },
       ],
     }).expect(201);
@@ -186,11 +226,22 @@ describe('batch writes against a real store', () => {
       operations: [
         {
           type: 'create_arc',
-          data: { name: 'Year', start_time: '1914-01-01T00:00:00Z', end_time: '1914-12-31T00:00:00Z', parent_arc_id: 'arc-war' },
+          data: {
+            name: 'Year',
+            start_time: '1914-01-01T00:00:00Z',
+            end_time: '1914-12-31T00:00:00Z',
+            parent_arc_id: 'arc-war',
+          },
         },
         {
           type: 'create_arc',
-          data: { id: 'arc-war', name: 'War', start_time: '1914-01-01T00:00:00Z', end_time: '1918-12-31T00:00:00Z', parent_arc_id: 'arc-age' },
+          data: {
+            id: 'arc-war',
+            name: 'War',
+            start_time: '1914-01-01T00:00:00Z',
+            end_time: '1918-12-31T00:00:00Z',
+            parent_arc_id: 'arc-age',
+          },
         },
       ],
     }).expect(200);
@@ -200,10 +251,19 @@ describe('batch writes against a real store', () => {
   it("derives an arc's level in a transaction too", async () => {
     await post('/api/batch/transaction', {
       operations: [
-        { type: 'create_arc', data: { id: 'arc-age', name: 'Age', start_time: '1900-01-01T00:00:00Z', end_time: '1999-12-31T00:00:00Z' } },
         {
           type: 'create_arc',
-          data: { id: 'arc-decade', name: 'Decade', start_time: '1910-01-01T00:00:00Z', end_time: '1919-12-31T00:00:00Z', parent_arc_id: 'arc-age' },
+          data: { id: 'arc-age', name: 'Age', start_time: '1900-01-01T00:00:00Z', end_time: '1999-12-31T00:00:00Z' },
+        },
+        {
+          type: 'create_arc',
+          data: {
+            id: 'arc-decade',
+            name: 'Decade',
+            start_time: '1910-01-01T00:00:00Z',
+            end_time: '1919-12-31T00:00:00Z',
+            parent_arc_id: 'arc-age',
+          },
         },
       ],
     }).expect(200);

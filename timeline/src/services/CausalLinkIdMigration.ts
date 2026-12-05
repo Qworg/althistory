@@ -52,7 +52,10 @@ import type { Container } from '@/container';
 
 /** The slice of a Neo4j session the migration uses. */
 export interface MigrationSession {
-  run(query: string, parameters?: Record<string, unknown>): Promise<{ records: ReadonlyArray<{ get(key: string): unknown }> }>;
+  run(
+    query: string,
+    parameters?: Record<string, unknown>
+  ): Promise<{ records: ReadonlyArray<{ get(key: string): unknown }> }>;
   close(): Promise<void>;
 }
 
@@ -78,7 +81,14 @@ export interface CausalLinkIdMigrationOptions {
   /** Reads the links of a graph's version head; null when the graph has no versions. Without it (and `versioning`) edges are only named. */
   headLinks?: (graphId: string) => Promise<Record<string, HeadLink> | null>;
   /** Records the reconciling version of a graph. */
-  versioning?: { recordBatch(graphId: string, state: BatchLiveState, steps: BatchStep[], options?: { announceIfNotVersioned?: boolean; summary?: string; userId?: string; reconcilePairs?: boolean }): Promise<void> };
+  versioning?: {
+    recordBatch(
+      graphId: string,
+      state: BatchLiveState,
+      steps: BatchStep[],
+      options?: { announceIfNotVersioned?: boolean; summary?: string; userId?: string; reconcilePairs?: boolean }
+    ): Promise<void>;
+  };
   /** Edges per naming statement (a pair is never split). Default 5,000. */
   chunkSize?: number;
   log?: (message: string) => void;
@@ -206,11 +216,15 @@ function planPair(
   for (const edge of [...freeEdges]) {
     if (!freeEdges.includes(edge)) continue;
     const twins = freeEdges.filter((other) => sameDataEdges(other, edge));
-    const matching = freeHeads.filter(([, head]) => sameData(edge, head)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    for (let i = 0; i < Math.min(twins.length, matching.length); i += 1) claim(twins[i] as Edge, (matching[i] as [string, HeadLink])[0], true);
+    const matching = freeHeads
+      .filter(([, head]) => sameData(edge, head))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (let i = 0; i < Math.min(twins.length, matching.length); i += 1)
+      claim(twins[i] as Edge, (matching[i] as [string, HeadLink])[0], true);
   }
   // 2. A lone edge and a lone head link.
-  if (freeEdges.length === 1 && freeHeads.length === 1) claim(freeEdges[0] as Edge, (freeHeads[0] as [string, HeadLink])[0], true);
+  if (freeEdges.length === 1 && freeHeads.length === 1)
+    claim(freeEdges[0] as Edge, (freeHeads[0] as [string, HeadLink])[0], true);
   // 3. The rest: the oldest takes cause->effect if nothing uses it, the others a derived id.
   const pairId = `${cause}->${effect}`;
   // (Looked up, never copied: `taken` holds every id of the graph, and a copy per pair is quadratic.)
@@ -224,7 +238,9 @@ function planPair(
   return { ids, adopted };
 }
 
-export async function migrateCausalLinkIds(options: CausalLinkIdMigrationOptions): Promise<CausalLinkIdMigrationResult> {
+export async function migrateCausalLinkIds(
+  options: CausalLinkIdMigrationOptions
+): Promise<CausalLinkIdMigrationResult> {
   const warn = options.warn ?? ((message: string) => console.warn(message));
   const log = options.log ?? ((message: string) => console.log(message));
   const chunkSize = Math.max(1, options.chunkSize ?? DEFAULT_CHUNK);
@@ -263,7 +279,9 @@ export async function migrateCausalLinkIds(options: CausalLinkIdMigrationOptions
       if (list) list.push(edge);
       else byGraph.set(key, [edge]);
     }
-    log(`Causal link ids: ${found.records.length} link(s) in ${byGraph.size} graph group(s) have no id yet; naming them (a one-off)`);
+    log(
+      `Causal link ids: ${found.records.length} link(s) in ${byGraph.size} graph group(s) have no id yet; naming them (a one-off)`
+    );
 
     for (const [key, edges] of byGraph) {
       const graphId = key === '' ? null : key;
@@ -326,12 +344,16 @@ async function migrateGraph(
       weight: num(record.get('weight'), 0.5),
       confidence: num(record.get('confidence'), 0.7),
       evidence: typeof record.get('evidence') === 'string' ? (record.get('evidence') as string) : '',
-      relationship_type: (typeof record.get('type') === 'string' ? record.get('type') : 'direct') as StoredCausalRelationship['relationship_type'],
+      relationship_type: (typeof record.get('type') === 'string'
+        ? record.get('type')
+        : 'direct') as StoredCausalRelationship['relationship_type'],
     });
     namedByPair.set(key, list);
   }
 
-  log(`Causal link ids: graph ${label}: read ${namedResult.records.length} named link(s) (${since()}); reading the version history`);
+  log(
+    `Causal link ids: graph ${label}: read ${namedResult.records.length} named link(s) (${since()}); reading the version history`
+  );
   let head: Record<string, HeadLink> = {};
   if (reconcile) {
     const read = await (options.headLinks as NonNullable<typeof options.headLinks>)(graphId as string);
@@ -347,7 +369,9 @@ async function migrateGraph(
     headByPair.set(key, list);
   }
 
-  log(`Causal link ids: graph ${label}: read ${Object.keys(head).length} link(s) of the version history (${since()}); planning ids`);
+  log(
+    `Causal link ids: graph ${label}: read ${Object.keys(head).length} link(s) of the version history (${since()}); planning ids`
+  );
   // 1. Plan, pair by pair.
   const pairs = new Map<string, Edge[]>();
   for (const edge of edges) {
@@ -368,7 +392,12 @@ async function migrateGraph(
     const plan = planPair(first.cause, first.effect, pairEdges, free, taken, new Set(pairHeads.map(([id]) => id)));
     result.adopted += plan.adopted;
     for (const id of plan.ids.values()) taken.add(id);
-    for (const edge of pairEdges) rows.push({ element: edge.element, id: plan.ids.get(edge.element) as string, evidence: edge.noEvidence ? NO_EVIDENCE_PLACEHOLDER : null });
+    for (const edge of pairEdges)
+      rows.push({
+        element: edge.element,
+        id: plan.ids.get(edge.element) as string,
+        evidence: edge.noEvidence ? NO_EVIDENCE_PLACEHOLDER : null,
+      });
     rowsByPair.push(pairEdges.length);
 
     if (!reconcile) continue;
@@ -399,7 +428,12 @@ async function migrateGraph(
           num(held.confidence, 0.7) === link.confidence
         );
       });
-    if (!agrees) (changed as NonNullable<typeof changed>).push({ cause_event_id: first.cause, effect_event_id: first.effect, live: desired });
+    if (!agrees)
+      (changed as NonNullable<typeof changed>).push({
+        cause_event_id: first.cause,
+        effect_event_id: first.effect,
+        live: desired,
+      });
   }
 
   // Head links on pairs this graph has no live edge for (what `main` left behind, e.g.
@@ -413,23 +447,34 @@ async function migrateGraph(
       const key = pairKey(link.cause_event_id, link.effect_event_id);
       if (live.has(key) || reported.has(key) || link.causeGraphId || link.effectGraphId) continue;
       reported.add(key);
-      (changed as NonNullable<typeof changed>).push({ cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id, live: [] });
+      (changed as NonNullable<typeof changed>).push({
+        cause_event_id: link.cause_event_id,
+        effect_event_id: link.effect_event_id,
+        live: [],
+      });
     }
     for (const key of reported) stale += (headByPair.get(key) ?? []).length;
   }
   log(`Causal link ids: graph ${label}: planned ${rows.length} id(s) (${since()})`);
   // 2. Reconcile the head first, where it differs.
   if (reconcile && (changed as NonNullable<typeof changed>).length > 0) {
-    log(`Causal link ids: graph ${label}: writing the version history for ${(changed as NonNullable<typeof changed>).length} pair(s) of ${pairs.size}`);
+    log(
+      `Causal link ids: graph ${label}: writing the version history for ${(changed as NonNullable<typeof changed>).length} pair(s) of ${pairs.size}`
+    );
     const summary =
       `Upgrade: named ${rows.length} causal ${rows.length === 1 ? 'link' : 'links'} (link ids)` +
       (stale > 0 ? `, removed ${stale} ${stale === 1 ? 'link' : 'links'} the graph no longer holds` : '');
-    await (options.versioning as NonNullable<typeof options.versioning>).recordBatch(graphId as string, { links: changed }, [], {
-      announceIfNotVersioned: false,
-      reconcilePairs: true,
-      summary,
-      userId: LINK_ID_UPGRADE_USER,
-    });
+    await (options.versioning as NonNullable<typeof options.versioning>).recordBatch(
+      graphId as string,
+      { links: changed },
+      [],
+      {
+        announceIfNotVersioned: false,
+        reconcilePairs: true,
+        summary,
+        userId: LINK_ID_UPGRADE_USER,
+      }
+    );
     result.reconciledGraphs += 1;
   }
 
@@ -440,7 +485,10 @@ async function migrateGraph(
   let pairIndex = 0;
   while (start < total) {
     let end = start;
-    while (pairIndex < rowsByPair.length && (end === start || end + (rowsByPair[pairIndex] as number) - start <= chunkSize)) {
+    while (
+      pairIndex < rowsByPair.length &&
+      (end === start || end + (rowsByPair[pairIndex] as number) - start <= chunkSize)
+    ) {
       end += rowsByPair[pairIndex] as number;
       pairIndex += 1;
     }

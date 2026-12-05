@@ -1,0 +1,13 @@
+# Prettier for the backend (`npm run format`, `npm run format:check`).
+#
+# The settings are the house style the code is already closest to: single
+# quotes, semicolons, 120 columns, trailing commas where ES5 allows them.
+#
+# endOfLine: auto keeps each file's own line endings. Some files here are CRLF
+# and most are LF; Prettier's default (lf) would rewrite every CRLF file's line
+# endings in a reformat, a change on every line that hides the real one. With
+# auto, a file with mixed endings is normalised to the ending of its first line.
+singleQuote: true
+printWidth: 120
+trailingComma: es5
+endOfLine: auto

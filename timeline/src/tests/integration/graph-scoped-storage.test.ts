@@ -32,11 +32,7 @@ import { GRAPH_SCOPED_LABELS } from '@/repositories/graphScope';
 import { GraphScopedRepositories } from '@/container';
 import { CausalParadoxError } from '@/utils/errors';
 import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
-import {
-  adoptUnattributedCloudData,
-  attributeUnattributedData,
-  countUnattributedData,
-} from '@/utils/graphAttribution';
+import { adoptUnattributedCloudData, attributeUnattributedData, countUnattributedData } from '@/utils/graphAttribution';
 
 /** A cause/effect pair at the same moment, which is what the cycle guard checks. */
 const SAME_MOMENT = '2020-06-01T00:00:00.000Z';
@@ -87,10 +83,7 @@ describe('graph-scoped cloud storage (#59)', () => {
   }
 
   beforeAll(async () => {
-    testDataDir = path.join(
-      os.tmpdir(),
-      `graph-scoped-storage-${process.pid}-${Date.now()}`
-    );
+    testDataDir = path.join(os.tmpdir(), `graph-scoped-storage-${process.pid}-${Date.now()}`);
     await fs.mkdir(testDataDir, { recursive: true });
 
     const base = loadConfig();
@@ -144,9 +137,7 @@ describe('graph-scoped cloud storage (#59)', () => {
       expect(await repositoryA.findById(eventB.id)).toBeNull();
       expect(await repositoryB.findById(eventA.id)).toBeNull();
       expect(await repositoryA.exists(eventB.id)).toBe(false);
-      expect((await repositoryA.findByActor('actor')).map((event) => event.id)).toEqual([
-        eventA.id,
-      ]);
+      expect((await repositoryA.findByActor('actor')).map((event) => event.id)).toEqual([eventA.id]);
       expect(
         (
           await repositoryA.findByTimeRange({
@@ -171,10 +162,7 @@ describe('graph-scoped cloud storage (#59)', () => {
 
       const event = await repository.create(eventData('stamped'));
 
-      const result = await session.run(
-        'MATCH (e:Event {id: $id}) RETURN e.graphId AS graphId',
-        { id: event.id }
-      );
+      const result = await session.run('MATCH (e:Event {id: $id}) RETURN e.graphId AS graphId', { id: event.id });
       expect(result.records[0]?.get('graphId')).toBe(graphA);
     });
   });
@@ -225,18 +213,12 @@ describe('graph-scoped cloud storage (#59)', () => {
       const parentB = await repositoryB.create(
         arcData('B parent', '2019-01-01T00:00:00.000Z', '2021-01-01T00:00:00.000Z', 1)
       );
-      await repositoryB.create(
-        arcData('B child', '2020-01-01T00:00:00.000Z', '2020-06-01T00:00:00.000Z', 2)
-      );
+      await repositoryB.create(arcData('B child', '2020-01-01T00:00:00.000Z', '2020-06-01T00:00:00.000Z', 2));
 
-      expect((await repositoryA.findDirectChildren(parentA.id)).map((arc) => arc.id)).toEqual([
-        childA.id,
-      ]);
+      expect((await repositoryA.findDirectChildren(parentA.id)).map((arc) => arc.id)).toEqual([childA.id]);
       expect(await repositoryA.findDirectChildren(parentB.id)).toEqual([]);
       expect(await repositoryB.findDirectChildren(parentA.id)).toEqual([]);
-      expect((await repositoryA.findNestedArcs(parentA.id)).map((arc) => arc.name)).toEqual([
-        'A child',
-      ]);
+      expect((await repositoryA.findNestedArcs(parentA.id)).map((arc) => arc.name)).toEqual(['A child']);
       expect((await repositoryB.findParentArcs(childA.id)).map((arc) => arc.name)).toEqual([]);
     });
 
@@ -336,9 +318,7 @@ describe('graph-scoped cloud storage (#59)', () => {
       const scopedA = await scoped(graphA);
 
       const cause = await scopedA.eventRepository.create(eventData('cause'));
-      const effect = await scopedA.eventRepository.create(
-        eventData('effect', '2020-06-01T01:00:00.000Z')
-      );
+      const effect = await scopedA.eventRepository.create(eventData('effect', '2020-06-01T01:00:00.000Z'));
 
       await scopedA.causalService.createCausalLink(
         (await scopedA.eventRepository.findById(cause.id))!,
@@ -441,12 +421,8 @@ describe('graph-scoped cloud storage (#59)', () => {
       );
 
       // A cannot update or delete B's link, and B's link survives both attempts.
-      await expect(
-        scopedA.causalService.updateCausalLink(b1.id, b2.id, { weight: 0.1 })
-      ).rejects.toThrow(/not found/);
-      await expect(scopedA.causalService.deleteCausalLink(b1.id, b2.id)).rejects.toThrow(
-        /not found/
-      );
+      await expect(scopedA.causalService.updateCausalLink(b1.id, b2.id, { weight: 0.1 })).rejects.toThrow(/not found/);
+      await expect(scopedA.causalService.deleteCausalLink(b1.id, b2.id)).rejects.toThrow(/not found/);
       expect((await scopedB.causalService.getAllRelationships()).length).toBe(1);
       expect((await scopedA.causalService.getAllRelationships()).length).toBe(0);
     });
@@ -456,7 +432,10 @@ describe('graph-scoped cloud storage (#59)', () => {
       // placeholder in cloud mode; the chain and cycle queries used to run on
       // it and find nothing.
       const graphA = nextGraphId('causal-walk-a');
-      const routeStyle = new CausalService({ graphStore: await container.graphContextStore.getStore(graphA), graphId: graphA });
+      const routeStyle = new CausalService({
+        graphStore: await container.graphContextStore.getStore(graphA),
+        graphId: graphA,
+      });
       const scopedA = await scoped(graphA);
       const w1 = await scopedA.eventRepository.create(eventData('w1', '2020-01-01T00:00:00.000Z'));
       const w2 = await scopedA.eventRepository.create(eventData('w2', '2020-02-01T00:00:00.000Z'));
@@ -465,12 +444,20 @@ describe('graph-scoped cloud storage (#59)', () => {
       await routeStyle.createCausalLink(w2, w3, { ...relationship, weight: 0.5 });
 
       const paths = await routeStyle.findCausalChain(w1, 3);
-      expect(paths.map((p) => p.events)).toEqual([[w1.id, w2.id], [w1.id, w2.id, w3.id]]);
+      expect(paths.map((p) => p.events)).toEqual([
+        [w1.id, w2.id],
+        [w1.id, w2.id, w3.id],
+      ]);
       expect(paths[1]!.relationship_weights).toEqual([0.8, 0.5]);
 
       // A link back, as a version rebuild restores it: the query matches the
       // cycle once per event on it, and it is listed once.
-      await routeStyle.restoreCausalLink({ id: 'link_back', cause_event_id: w3.id, effect_event_id: w1.id, ...relationship });
+      await routeStyle.restoreCausalLink({
+        id: 'link_back',
+        cause_event_id: w3.id,
+        effect_event_id: w1.id,
+        ...relationship,
+      });
       const cycles = await routeStyle.detectCausalCycles();
       const first = [w1.id, w2.id, w3.id].sort()[0]!;
       expect(cycles).toHaveLength(1);
@@ -505,7 +492,12 @@ describe('graph-scoped cloud storage (#59)', () => {
       // B holds an event with p1's id and an early effect of it: none of it is A's.
       const q1 = await scopedB.eventRepository.create({ ...eventData('q1', '1600-01-01T00:00:00.000Z'), id: p1.id });
       const q2 = await scopedB.eventRepository.create(eventData('q2', '1500-01-01T00:00:00.000Z'));
-      await scopedB.causalService.restoreCausalLink({ id: 'link_b', cause_event_id: q1.id, effect_event_id: q2.id, ...relationship });
+      await scopedB.causalService.restoreCausalLink({
+        id: 'link_b',
+        cause_event_id: q1.id,
+        effect_event_id: q2.id,
+        ...relationship,
+      });
 
       await expect(
         scopedA.causalService.assertRetimingKeepsCausalOrder(p1, new Date('1700-01-01T00:00:00.000Z'))
@@ -525,7 +517,11 @@ describe('graph-scoped cloud storage (#59)', () => {
       // More than one batch of events, with links between them.
       const created = [];
       for (let i = 0; i < 1100; i++) {
-        created.push({ ...eventData(`a${i}`, new Date(Date.UTC(2000, 0, 1 + i)).toISOString()), id: `clear-a-${i}`, graphId: graphA });
+        created.push({
+          ...eventData(`a${i}`, new Date(Date.UTC(2000, 0, 1 + i)).toISOString()),
+          id: `clear-a-${i}`,
+          graphId: graphA,
+        });
       }
       await session.run(
         `UNWIND $events AS event
@@ -540,13 +536,17 @@ describe('graph-scoped cloud storage (#59)', () => {
       );
       await scopedA.arcRepository.create(arcData('arc-a', '2000-01-01T00:00:00.000Z', '2010-01-01T00:00:00.000Z', 0));
       const keptEvent = await scopedB.eventRepository.create(eventData('b-kept'));
-      const keptArc = await scopedB.arcRepository.create(arcData('arc-b', '2000-01-01T00:00:00.000Z', '2010-01-01T00:00:00.000Z', 0));
+      const keptArc = await scopedB.arcRepository.create(
+        arcData('arc-b', '2000-01-01T00:00:00.000Z', '2010-01-01T00:00:00.000Z', 0)
+      );
 
       await container.clearLiveStore(graphA);
 
       expect(await scopedA.eventRepository.count()).toBe(0);
       expect((await scopedA.arcRepository.findAll()).length).toBe(0);
-      const links = await session.run('MATCH ()-[r:CAUSES {graphId: $graphId}]->() RETURN count(r) AS n', { graphId: graphA });
+      const links = await session.run('MATCH ()-[r:CAUSES {graphId: $graphId}]->() RETURN count(r) AS n', {
+        graphId: graphA,
+      });
       expect(Number(links.records[0]!.get('n'))).toBe(0);
       expect((await scopedB.eventRepository.findAll()).map((event) => event.id)).toEqual([keptEvent.id]);
       expect((await scopedB.arcRepository.findAll()).map((arc) => arc.id)).toEqual([keptArc.id]);
@@ -579,8 +579,14 @@ describe('graph-scoped cloud storage (#59)', () => {
         const plan = explained.summary.plan;
         expect(plan, label).toBeTruthy();
         const used = operators(plan as { operatorType: string; children?: unknown[] });
-        expect(used.filter((operator) => /LabelScan|AllNodesScan/.test(operator)), `${label}: ${used.join(' > ')}`).toEqual([]);
-        expect(used.some((operator) => /NodeIndexSeek|NodeUniqueIndexSeek/.test(operator)), `${label}: ${used.join(' > ')}`).toBe(true);
+        expect(
+          used.filter((operator) => /LabelScan|AllNodesScan/.test(operator)),
+          `${label}: ${used.join(' > ')}`
+        ).toEqual([]);
+        expect(
+          used.some((operator) => /NodeIndexSeek|NodeUniqueIndexSeek/.test(operator)),
+          `${label}: ${used.join(' > ')}`
+        ).toBe(true);
       }
     });
 
@@ -589,9 +595,19 @@ describe('graph-scoped cloud storage (#59)', () => {
       const scopedA = await scoped(graphA);
       const cause = await scopedA.eventRepository.create(eventData('seek cause', '2000-01-01T00:00:00.000Z'));
       const effect = await scopedA.eventRepository.create(eventData('seek effect', '2001-01-01T00:00:00.000Z'));
-      await scopedA.causalService.createCausalLink(cause, effect, { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' });
-      await scopedA.arcRepository.create(arcData('seek arc', '1999-01-01T00:00:00.000Z', '2002-01-01T00:00:00.000Z', 0));
-      await session.run('CREATE (:InferredPressure {id: $id, graphId: $graphId, description: "p"})', { id: `${graphA}-p`, graphId: graphA });
+      await scopedA.causalService.createCausalLink(cause, effect, {
+        weight: 0.5,
+        confidence: 0.5,
+        evidence: 'x',
+        relationship_type: 'direct',
+      });
+      await scopedA.arcRepository.create(
+        arcData('seek arc', '1999-01-01T00:00:00.000Z', '2002-01-01T00:00:00.000Z', 0)
+      );
+      await session.run('CREATE (:InferredPressure {id: $id, graphId: $graphId, description: "p"})', {
+        id: `${graphA}-p`,
+        graphId: graphA,
+      });
 
       const recorded: Array<{ query: string; parameters: Record<string, unknown> }> = [];
       const manager = getDatabaseManager();
@@ -618,18 +634,34 @@ describe('graph-scoped cloud storage (#59)', () => {
         await scopedA.arcRepository.findAll();
         await scopedA.arcRepository.count();
         await container.graphCopyService.copyFullGraph(graphA, copies[0]!);
-        await container.graphCopyService.copyByTimeRange(graphA, { start: new Date('1990-01-01T00:00:00Z'), end: new Date('2010-01-01T00:00:00Z') }, copies[1]!);
+        await container.graphCopyService.copyByTimeRange(
+          graphA,
+          { start: new Date('1990-01-01T00:00:00Z'), end: new Date('2010-01-01T00:00:00Z') },
+          copies[1]!
+        );
       } finally {
         vi.restoreAllMocks();
       }
 
-      const reads = recorded.filter(({ query }) =>
-        /MATCH \((e|a):(Event|Arc) \{graphId: \$graphId\}\)/.test(query) ||
-        /count\((n|r)\) AS total/.test(query) ||
-        query.includes('_sourceNodeId = id(')
+      const reads = recorded.filter(
+        ({ query }) =>
+          /MATCH \((e|a):(Event|Arc) \{graphId: \$graphId\}\)/.test(query) ||
+          /count\((n|r)\) AS total/.test(query) ||
+          query.includes('_sourceNodeId = id(')
       );
-      for (const pattern of ['RETURN e\n', 'count(e) as total', 'RETURN a\n', 'count(a) as total', 'count(n) AS total', 'count(r) AS total', '_sourceNodeId = id(']) {
-        expect(reads.some(({ query }) => query.includes(pattern)), pattern).toBe(true);
+      for (const pattern of [
+        'RETURN e\n',
+        'count(e) as total',
+        'RETURN a\n',
+        'count(a) as total',
+        'count(n) AS total',
+        'count(r) AS total',
+        '_sourceNodeId = id(',
+      ]) {
+        expect(
+          reads.some(({ query }) => query.includes(pattern)),
+          pattern
+        ).toBe(true);
       }
       const operators = (plan: { operatorType: string; children?: unknown[] }): string[] => [
         plan.operatorType,
@@ -638,7 +670,10 @@ describe('graph-scoped cloud storage (#59)', () => {
       for (const { query, parameters } of reads) {
         const explained = await session.run(`EXPLAIN ${query}`, parameters);
         const used = operators(explained.summary.plan as { operatorType: string; children?: unknown[] });
-        expect(used.filter((operator) => /NodeByLabelScan/.test(operator)), `${query}\n${used.join(' > ')}`).toEqual([]);
+        expect(
+          used.filter((operator) => /NodeByLabelScan/.test(operator)),
+          `${query}\n${used.join(' > ')}`
+        ).toEqual([]);
       }
       await session.run('MATCH (n) WHERE n.graphId IN $graphs DETACH DELETE n', { graphs: [graphA, ...copies] });
     });
@@ -658,7 +693,10 @@ describe('graph-scoped cloud storage (#59)', () => {
         );
         expect(left.records.map((record) => record.get('graphId'))).toEqual([graphB]);
       } finally {
-        await session.run('MATCH (p:InferredPressure) WHERE p.graphId IN [$graphA, $graphB] DETACH DELETE p', { graphA, graphB });
+        await session.run('MATCH (p:InferredPressure) WHERE p.graphId IN [$graphA, $graphB] DETACH DELETE p', {
+          graphA,
+          graphB,
+        });
       }
     });
   });
@@ -667,7 +705,9 @@ describe('graph-scoped cloud storage (#59)', () => {
     it('creates each index the schema lists, once, and drops the ones it retired', async () => {
       // An index an older release made, under a retired name.
       await session.run('CREATE INDEX event_timestamp_actor IF NOT EXISTS FOR (e:Event) ON (e.timestamp, e.actor)');
-      await session.run('CREATE FULLTEXT INDEX event_description_fulltext IF NOT EXISTS FOR (e:Event) ON EACH [e.description]');
+      await session.run(
+        'CREATE FULLTEXT INDEX event_description_fulltext IF NOT EXISTS FOR (e:Event) ON EACH [e.description]'
+      );
 
       await initializeSchema();
 
@@ -678,7 +718,8 @@ describe('graph-scoped cloud storage (#59)', () => {
       for (const statement of SCHEMA_INDEXES) expect(names).toContain(indexName(statement));
       expect(names.filter((name) => RETIRED_INDEXES.includes(name))).toEqual([]);
       const keys = shown.records.map(
-        (record) => `${record.get('entityType')} ${(record.get('labelsOrTypes') as string[]).join(',')} ${(record.get('properties') as string[]).join(',')}`
+        (record) =>
+          `${record.get('entityType')} ${(record.get('labelsOrTypes') as string[]).join(',')} ${(record.get('properties') as string[]).join(',')}`
       );
       expect(keys.filter((key, index) => keys.indexOf(key) !== index)).toEqual([]);
       expect((await validateSchema()).indexes.missing).toEqual([]);
@@ -733,9 +774,7 @@ describe('graph-scoped cloud storage (#59)', () => {
       const outcome = await attributeUnattributedData(session, graphA);
       expect(outcome.attributed.events).toBe(1);
       expect(outcome.remaining.events).toBe(0);
-      expect((await repositoryA.findById(legacyId))?.description).toBe(
-        'written before graph identity'
-      );
+      expect((await repositoryA.findById(legacyId))?.description).toBe('written before graph identity');
       expect(await repositoryA.count()).toBe(1);
     });
 

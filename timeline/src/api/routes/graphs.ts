@@ -1,6 +1,6 @@
 /**
  * Graph Management API Routes
- * 
+ *
  * Endpoints for managing multiple graphs, versions, branching, and merging.
  * Uses dependency injection via the container pattern.
  */
@@ -60,15 +60,9 @@ const writeGraphsAuth: RequestHandler[] = [
 const graphIdFromParams = (req: AuthenticatedRequest): string | undefined => req.params?.id;
 const copyIdFromParams = (req: AuthenticatedRequest): string | undefined => req.params?.copyId;
 
-const readGraphAuth = [
-  ...readGraphsAuth,
-  authorizeGraphAccess(graphIdFromParams) as RequestHandler,
-];
+const readGraphAuth = [...readGraphsAuth, authorizeGraphAccess(graphIdFromParams) as RequestHandler];
 
-const writeGraphAuth = [
-  ...writeGraphsAuth,
-  authorizeGraphAccess(graphIdFromParams) as RequestHandler,
-];
+const writeGraphAuth = [...writeGraphsAuth, authorizeGraphAccess(graphIdFromParams) as RequestHandler];
 
 /**
  * Answer 403 for a request that resolved to the active graph when the key may
@@ -106,10 +100,21 @@ interface CopyGraphRequest {
 function toCopyResponse(target: { id: string; name: string; createdAt: string }, job: AsyncJob | null) {
   if (!job) {
     // A copy from before copies were jobs, or one whose job has expired: the graph is there, so it finished.
-    return { id: target.id, name: target.name, status: 'completed' as const, progress: 100, created_at: target.createdAt, targetGraphId: target.id };
+    return {
+      id: target.id,
+      name: target.name,
+      status: 'completed' as const,
+      progress: 100,
+      created_at: target.createdAt,
+      targetGraphId: target.id,
+    };
   }
   const parameters = job.parameters as CopyJobParams;
-  const summary = (job.result?.summary ?? {}) as { copiedNodes?: number; copiedRelationships?: number; duration?: number };
+  const summary = (job.result?.summary ?? {}) as {
+    copiedNodes?: number;
+    copiedRelationships?: number;
+    duration?: number;
+  };
   const status =
     job.status === 'completed'
       ? ('completed' as const)
@@ -258,7 +263,10 @@ graphRoutes.post(
         const start = request.timeRange?.start;
         const end = request.timeRange?.end;
         if (!start || !end) {
-          throw new ValidationError('timeRange.start and timeRange.end are required for a time_range copy', 'timeRange');
+          throw new ValidationError(
+            'timeRange.start and timeRange.end are required for a time_range copy',
+            'timeRange'
+          );
         }
         const calendar = storedCalendarSet(sourceGraph.calendar) ?? undefined;
         range = { start: bodyInstant(start, calendar, 'start'), end: bodyInstant(end, calendar, 'end') };
@@ -328,7 +336,9 @@ const copyRequestedByCaller: RequestHandler = (req, _res, next) => {
   findCopyJob(authed.container, req.params.copyId)
     .then((job) => {
       const parameters = job?.parameters as CopyJobParams | undefined;
-      authed.copyRequestedByCaller = Boolean(parameters && parameters.requestedBy === key.id && key.canAccessGraph(parameters.sourceGraphId));
+      authed.copyRequestedByCaller = Boolean(
+        parameters && parameters.requestedBy === key.id && key.canAccessGraph(parameters.sourceGraphId)
+      );
       next();
     })
     .catch(next);
@@ -339,7 +349,9 @@ graphRoutes.get(
   ...readGraphsAuth,
   copyRequestedByCaller,
   authorizeGraphAccess((req) =>
-    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller ? undefined : copyIdFromParams(req)
+    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller
+      ? undefined
+      : copyIdFromParams(req)
   ) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
@@ -348,7 +360,14 @@ graphRoutes.get(
         // In progress, or failed and removed: the job is all there is to report.
         res.json({
           success: true,
-          data: toCopyResponse({ id: req.params.copyId, name: (job.parameters as CopyJobParams).targetName ?? '', createdAt: job.createdAt }, job),
+          data: toCopyResponse(
+            {
+              id: req.params.copyId,
+              name: (job.parameters as CopyJobParams).targetName ?? '',
+              createdAt: job.createdAt,
+            },
+            job
+          ),
           requestId: req.requestId,
         });
         return;
@@ -360,7 +379,14 @@ graphRoutes.get(
         if (filling?.status === 'copying') {
           res.json({
             success: true,
-            data: { id: filling.id, name: filling.name, status: 'in_progress', progress: 0, created_at: filling.createdAt, targetGraphId: filling.id },
+            data: {
+              id: filling.id,
+              name: filling.name,
+              status: 'in_progress',
+              progress: 0,
+              created_at: filling.createdAt,
+              targetGraphId: filling.id,
+            },
             requestId: req.requestId,
           });
           return;
@@ -392,7 +418,9 @@ graphRoutes.post(
   ...writeGraphsAuth,
   copyRequestedByCaller,
   authorizeGraphAccess((req) =>
-    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller ? undefined : copyIdFromParams(req)
+    (req as AuthenticatedRequest & { copyRequestedByCaller?: boolean }).copyRequestedByCaller
+      ? undefined
+      : copyIdFromParams(req)
   ) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
@@ -401,7 +429,11 @@ graphRoutes.post(
         throw new NotFoundError('Copy not found', 'copy', req.params.copyId);
       }
       const outcome = requestCopyCancel(job.id);
-      const target = { id: req.params.copyId, name: (job.parameters as CopyJobParams).targetName ?? '', createdAt: job.createdAt };
+      const target = {
+        id: req.params.copyId,
+        name: (job.parameters as CopyJobParams).targetName ?? '',
+        createdAt: job.createdAt,
+      };
       if (outcome === 'not-running') {
         sendError(
           req,
@@ -550,170 +582,195 @@ function requireServerWideGraphAccess(req: RequestWithContainer, res: Response, 
 /**
  * POST /graphs/:id/activate - Set a graph as the active graph
  */
-graphRoutes.post('/:id/activate', ...writeGraphAuth, requireServerWideGraphAccess, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.graphService;
+graphRoutes.post(
+  '/:id/activate',
+  ...writeGraphAuth,
+  requireServerWideGraphAccess,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.graphService;
 
-    await service.setActiveGraph(req.params.id);
+      await service.setActiveGraph(req.params.id);
 
-    res.json({
-      success: true,
-      message: 'Graph activated successfully',
-      activeGraphId: req.params.id,
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
+      res.json({
+        success: true,
+        message: 'Graph activated successfully',
+        activeGraphId: req.params.id,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * GET /graphs/:id/versions - Get version history for a graph
  */
-graphRoutes.get('/:id/versions', ...readGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.graphService;
+graphRoutes.get(
+  '/:id/versions',
+  ...readGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.graphService;
 
-    const { limit = '50', offset = '0' } = req.query;
+      const { limit = '50', offset = '0' } = req.query;
 
-    const parsedLimit = parseInt(limit as string, 10);
-    const parsedOffset = parseInt(offset as string, 10);
+      const parsedLimit = parseInt(limit as string, 10);
+      const parsedOffset = parseInt(offset as string, 10);
 
-    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
-      throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
+      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
+        throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
+      }
+
+      if (isNaN(parsedOffset) || parsedOffset < 0) {
+        throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+      }
+
+      const result = await service.getVersionHistory(req.params.id, parsedLimit, parsedOffset);
+
+      res.json({
+        success: true,
+        data: result.versions,
+        pagination: {
+          total: result.total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: parsedOffset + result.versions.length < result.total,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    if (isNaN(parsedOffset) || parsedOffset < 0) {
-      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
-    }
-
-    const result = await service.getVersionHistory(req.params.id, parsedLimit, parsedOffset);
-
-    res.json({
-      success: true,
-      data: result.versions,
-      pagination: {
-        total: result.total,
-        limit: parsedLimit,
-        offset: parsedOffset,
-        hasMore: parsedOffset + result.versions.length < result.total,
-      },
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * PUT /graphs/:id/versions/:version/label - Name a version (an empty label clears it)
  */
-graphRoutes.put('/:id/versions/:version/label', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const version = parseInt(req.params.version, 10);
-    if (isNaN(version) || version < 0) {
-      throw new ValidationError('Version must be a non-negative integer', 'version', req.params.version);
+graphRoutes.put(
+  '/:id/versions/:version/label',
+  ...writeGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const version = parseInt(req.params.version, 10);
+      if (isNaN(version) || version < 0) {
+        throw new ValidationError('Version must be a non-negative integer', 'version', req.params.version);
+      }
+      const label = req.body?.label;
+      if (typeof label !== 'string') {
+        throw new ValidationError('label must be a string (empty to clear the name)', 'label', label);
+      }
+      const versionRef = await req.container.graphService.setVersionLabel(req.params.id, version, label);
+      res.json({ success: true, data: versionRef, requestId: req.requestId });
+    } catch (error) {
+      next(error);
     }
-    const label = req.body?.label;
-    if (typeof label !== 'string') {
-      throw new ValidationError('label must be a string (empty to clear the name)', 'label', label);
-    }
-    const versionRef = await req.container.graphService.setVersionLabel(req.params.id, version, label);
-    res.json({ success: true, data: versionRef, requestId: req.requestId });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * POST /graphs/:id/rollback/:version - Rollback to a specific version
  */
-graphRoutes.post('/:id/rollback/:version', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.graphService;
+graphRoutes.post(
+  '/:id/rollback/:version',
+  ...writeGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.graphService;
 
-    const version = parseInt(req.params.version, 10);
+      const version = parseInt(req.params.version, 10);
 
-    if (isNaN(version) || version < 0) {
-      throw new ValidationError('Version must be a non-negative integer', 'version', req.params.version);
+      if (isNaN(version) || version < 0) {
+        throw new ValidationError('Version must be a non-negative integer', 'version', req.params.version);
+      }
+
+      // A report a rebuild left that nobody collected is not this rollback's.
+      req.container.liveStoreSyncService?.takeReport?.(req.params.id);
+      const versionRef = await service.rollbackGraph(req.params.id, version);
+
+      // The client stores the response as the graph detail, so return the graph's
+      // post-rollback state (plus the version record) rather than the version
+      // record alone.
+      const graph = await service.getGraph(req.params.id);
+
+      // What the rebuild could not write, or kept against a rule (an arc outside its parent's span).
+      const rebuild = req.container.liveStoreSyncService?.takeReport?.(req.params.id);
+
+      res.json({
+        success: true,
+        data: graph,
+        version: versionRef,
+        ...(rebuild ? { rebuild } : {}),
+        message: `Rolled back to version ${version}`,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    // A report a rebuild left that nobody collected is not this rollback's.
-    req.container.liveStoreSyncService?.takeReport?.(req.params.id);
-    const versionRef = await service.rollbackGraph(req.params.id, version);
-
-    // The client stores the response as the graph detail, so return the graph's
-    // post-rollback state (plus the version record) rather than the version
-    // record alone.
-    const graph = await service.getGraph(req.params.id);
-
-    // What the rebuild could not write, or kept against a rule (an arc outside its parent's span).
-    const rebuild = req.container.liveStoreSyncService?.takeReport?.(req.params.id);
-
-    res.json({
-      success: true,
-      data: graph,
-      version: versionRef,
-      ...(rebuild ? { rebuild } : {}),
-      message: `Rolled back to version ${version}`,
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * POST /graphs/:id/branch - Create a branch from a graph
  */
-graphRoutes.post('/:id/branch', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.graphService;
+graphRoutes.post(
+  '/:id/branch',
+  ...writeGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.graphService;
 
-    // The service checks the name and description, by type (#86).
-    const request: BranchGraphRequest = req.body;
-    const branchGraph = await service.branchGraph(req.params.id, request);
+      // The service checks the name and description, by type (#86).
+      const request: BranchGraphRequest = req.body;
+      const branchGraph = await service.branchGraph(req.params.id, request);
 
-    res.status(201).json({
-      success: true,
-      data: branchGraph,
-      message: 'Branch created successfully',
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
+      res.status(201).json({
+        success: true,
+        data: branchGraph,
+        message: 'Branch created successfully',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * GET /graphs/:id/branches - List graphs created as branches of this graph
  */
-graphRoutes.get('/:id/branches', ...readGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.graphService;
+graphRoutes.get(
+  '/:id/branches',
+  ...readGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.graphService;
 
-    // 404 when the source graph does not exist, rather than returning an empty
-    // list for an unknown id.
-    await service.getGraph(req.params.id);
+      // 404 when the source graph does not exist, rather than returning an empty
+      // list for an unknown id.
+      await service.getGraph(req.params.id);
 
-    // GraphRepository has no parent filter, so list the graphs (the API caps
-    // listings at 1000) and select the ones branched from this graph.
-    const result = await service.listGraphs({
-      include: (graphId) => mayAccessGraph(req, graphId),
-      limit: 1000,
-      offset: 0,
-    });
-    const branches = result.graphs.filter((graph) => graph.parentGraphId === req.params.id);
+      // GraphRepository has no parent filter, so list the graphs (the API caps
+      // listings at 1000) and select the ones branched from this graph.
+      const result = await service.listGraphs({
+        include: (graphId) => mayAccessGraph(req, graphId),
+        limit: 1000,
+        offset: 0,
+      });
+      const branches = result.graphs.filter((graph) => graph.parentGraphId === req.params.id);
 
-    res.json({
-      success: true,
-      data: branches,
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
+      res.json({
+        success: true,
+        data: branches,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * POST /graphs/:id/merge - Merge a source graph into this graph
@@ -736,7 +793,10 @@ graphRoutes.post(
         throw new ValidationError('Source graph ID is required', 'sourceGraphId');
       }
 
-      if (!request.conflictResolution || !['keep-target', 'keep-source', 'manual'].includes(request.conflictResolution)) {
+      if (
+        !request.conflictResolution ||
+        !['keep-target', 'keep-source', 'manual'].includes(request.conflictResolution)
+      ) {
         throw new ValidationError(
           'Conflict resolution must be one of: keep-target, keep-source, manual',
           'conflictResolution'
@@ -757,7 +817,7 @@ graphRoutes.post(
           'manualResolutions values must be "keep-source", "keep-target", or { strategy: "merged", value: { ... } }',
           'manualResolutions',
           request.manualResolutions,
-          invalidManualResolutions.map(key => `manualResolutions[${key}] is not a valid resolution`)
+          invalidManualResolutions.map((key) => `manualResolutions[${key}] is not a valid resolution`)
         );
       }
 
@@ -766,13 +826,21 @@ graphRoutes.post(
 
       if (!result.success) {
         // The conflicts and anomalies beside the error envelope, where clients read them.
-        sendError(req, res, 409, 'MERGE_CONFLICTS', 'Merge has conflicts or validation anomalies that need resolution', {}, {
-          success: false,
-          conflicts: result.conflicts,
-          anomalies: result.anomalies,
-          message: 'Merge has conflicts or validation anomalies that need resolution',
-          requestId: req.requestId,
-        });
+        sendError(
+          req,
+          res,
+          409,
+          'MERGE_CONFLICTS',
+          'Merge has conflicts or validation anomalies that need resolution',
+          {},
+          {
+            success: false,
+            conflicts: result.conflicts,
+            anomalies: result.anomalies,
+            message: 'Merge has conflicts or validation anomalies that need resolution',
+            requestId: req.requestId,
+          }
+        );
         return;
       }
 
@@ -780,10 +848,12 @@ graphRoutes.post(
         success: true,
         data: result.mergedGraph,
         newVersion: result.newVersion,
-        ...(result.dryRun === true ? {} : (() => {
-          const rebuild = req.container.liveStoreSyncService?.takeReport?.(req.params.id);
-          return rebuild ? { rebuild } : {};
-        })()),
+        ...(result.dryRun === true
+          ? {}
+          : (() => {
+              const rebuild = req.container.liveStoreSyncService?.takeReport?.(req.params.id);
+              return rebuild ? { rebuild } : {};
+            })()),
         conflicts: result.conflicts,
         anomalies: result.anomalies,
         // Present (and true) only for a preview, so a client that asked for a dry

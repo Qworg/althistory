@@ -84,10 +84,7 @@ describe('TextExtractor (pattern-based)', () => {
       text: 'Paris was liberated on 25 August 1944. The armistice followed on 8 May 1945.',
     });
     expect(result.events).toHaveLength(2);
-    expect(result.events.map((event) => event.timestamp)).toEqual([
-      '1944-08-25T00:00:00Z',
-      '1945-05-08T00:00:00Z',
-    ]);
+    expect(result.events.map((event) => event.timestamp)).toEqual(['1944-08-25T00:00:00Z', '1945-05-08T00:00:00Z']);
   });
 
   it('uses a default actor from context', async () => {
@@ -163,12 +160,16 @@ describe('TextExtractor (LLM-assisted)', () => {
     const llm = fakeLLMClient({
       extractEvents: vi.fn().mockRejectedValue(new Error('Anthropic request to claude-x failed: 404 not_found_error')),
     });
-    await expect(new TextExtractor({ llmClient: llm }).extractWithLLM({ text: 'x' })).rejects.toThrow(/404 not_found_error/);
+    await expect(new TextExtractor({ llmClient: llm }).extractWithLLM({ text: 'x' })).rejects.toThrow(
+      /404 not_found_error/
+    );
   });
 
   it('returns null from extractWithLLM only when no model is configured', async () => {
     await expect(new TextExtractor().extractWithLLM({ text: 'x' })).resolves.toBeNull();
-    const empty = await new TextExtractor({ llmClient: fakeLLMClient({ extractEvents: vi.fn().mockResolvedValue([]) }) }).extractWithLLM({ text: 'x' });
+    const empty = await new TextExtractor({
+      llmClient: fakeLLMClient({ extractEvents: vi.fn().mockResolvedValue([]) }),
+    }).extractWithLLM({ text: 'x' });
     expect(empty?.events).toEqual([]);
   });
 
@@ -213,7 +214,10 @@ describe('TextExtractor (LLM relationships)', () => {
     });
   });
 
-  it.each([['empty', ''], ['whitespace', '   ']])(
+  it.each([
+    ['empty', ''],
+    ['whitespace', '   '],
+  ])(
     'does not suggest a relationship the model gave %s reasoning for: a link needs evidence',
     async (_name, reasoning) => {
       const first = fakeEvent({ tempId: 'llm-1' });

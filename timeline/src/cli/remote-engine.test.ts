@@ -124,9 +124,7 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
 
   app.get('/api/graphs/:id/data', (req, res) => {
     const graphId = req.params.id;
-    const events = state.events.filter(
-      (event) => (event.metadata?.graphId ?? 'g1') === graphId
-    );
+    const events = state.events.filter((event) => (event.metadata?.graphId ?? 'g1') === graphId);
     const arcs = state.arcs.filter((arc) => (arc.graphId ?? 'g1') === graphId);
     res.json({
       success: true,
@@ -236,9 +234,16 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
       data: {
         cause: { id: causeEventId },
         effect: { id: effectEventId },
-        relationship: state.echoLinkId === false
-          ? relationship
-          : { ...relationship, id: stored.id, evidence: stored.evidence, weight: stored.weight, relationship_type: stored.relationship_type },
+        relationship:
+          state.echoLinkId === false
+            ? relationship
+            : {
+                ...relationship,
+                id: stored.id,
+                evidence: stored.evidence,
+                weight: stored.weight,
+                relationship_type: stored.relationship_type,
+              },
       },
       message: 'Causal link created successfully',
     });
@@ -300,7 +305,14 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
         void _errors;
         res.status(400).json({
           ...withoutErrors,
-          error: { code: 'IMPORT_REFUSED', message: 'The import was refused', details: { errors: [state.importRefusal] }, timestamp: '', path: '/api/import', requestId: 'r' },
+          error: {
+            code: 'IMPORT_REFUSED',
+            message: 'The import was refused',
+            details: { errors: [state.importRefusal] },
+            timestamp: '',
+            path: '/api/import',
+            requestId: 'r',
+          },
         });
       }
       return;
@@ -328,18 +340,37 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
       status: done ? job.outcome : 'processing',
       progress: done ? 100 : 50,
       createdAt: '2026-01-01T00:00:00.000Z',
-      ...(done && job.outcome === 'completed' ? { result: { ...importResult, graphId: 'big-graph', imported: { events: 120, arcs: 0, relationships: 0, pressures: 0 } } } : {}),
+      ...(done && job.outcome === 'completed'
+        ? {
+            result: {
+              ...importResult,
+              graphId: 'big-graph',
+              imported: { events: 120, arcs: 0, relationships: 0, pressures: 0 },
+            },
+          }
+        : {}),
       ...(done && job.outcome === 'failed'
-        ? { result: { ...importResult, success: false, graphId: '', errors: [{ path: '$.version', code: 'VERSION_MISMATCH', message: "Unsupported version: 9.9. Expected '1.0' or '1.1'" }] } }
+        ? {
+            result: {
+              ...importResult,
+              success: false,
+              graphId: '',
+              errors: [
+                {
+                  path: '$.version',
+                  code: 'VERSION_MISMATCH',
+                  message: "Unsupported version: 9.9. Expected '1.0' or '1.1'",
+                },
+              ],
+            },
+          }
         : {}),
     });
   });
 
   app.post('/api/ingest/text', (req, res) => {
     const useLLM = (req.body as { useLLM?: boolean }).useLLM !== false;
-    const modelAnswered = state.ingestSourceType
-      ? state.ingestSourceType === 'llm'
-      : useLLM;
+    const modelAnswered = state.ingestSourceType ? state.ingestSourceType === 'llm' : useLLM;
     const eventSourceType = modelAnswered ? 'llm' : 'text';
     const resultSourceType = modelAnswered ? 'llm-generated' : 'text-extraction';
     res.json({
@@ -392,7 +423,15 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
         overallConfidence: 0,
         droppedRows: {
           total: 3,
-          reasons: [{ reason: 'before-timeline', count: 3, items: 3, itemIds: ['Q1', 'Q2', 'Q3'], description: 'the date is beyond the timeline (older than about 285 million years)' }],
+          reasons: [
+            {
+              reason: 'before-timeline',
+              count: 3,
+              items: 3,
+              itemIds: ['Q1', 'Q2', 'Q3'],
+              description: 'the date is beyond the timeline (older than about 285 million years)',
+            },
+          ],
         },
       },
       validationIssues: [],
@@ -401,7 +440,13 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
 
   const exportDocument = (): Record<string, unknown> => ({
     version: '1.0',
-    metadata: { graphId: 'g1', graphName: 'First', description: '', graphVersion: 1, ...(state.calendar ? { calendar: state.calendar } : {}) },
+    metadata: {
+      graphId: 'g1',
+      graphName: 'First',
+      description: '',
+      graphVersion: 1,
+      ...(state.calendar ? { calendar: state.calendar } : {}),
+    },
     data: {
       events: state.events,
       arcs: state.arcs,
@@ -543,9 +588,7 @@ describe('RemoteEngine against a stand-in daemon', () => {
     await engine.listCausalLinks('g1');
     await engine.exportGraph('g1', 'json');
 
-    const graphScoped = daemon.requests.filter((request) =>
-      /^\/api\/(events|arcs|causal|export)/.test(request.path)
-    );
+    const graphScoped = daemon.requests.filter((request) => /^\/api\/(events|arcs|causal|export)/.test(request.path));
 
     expect(graphScoped.length).toBeGreaterThan(4);
     for (const request of graphScoped) {
@@ -564,12 +607,16 @@ describe('RemoteEngine against a stand-in daemon', () => {
     expect((posted[1]!.body as { metadata: Record<string, unknown> }).metadata.datePrecision).toBe('month');
 
     // Prose is refused here, as in direct mode, and never reaches the daemon.
-    await expect(engine.createEvent('g1', { description: 'Prose', timestamp: 'Feb 14 1870' })).rejects.toThrow(/Invalid timestamp/);
-    await expect(engine.updateEvent('g1', 'event-1', { timestamp: 'Feb 14 1870' })).rejects.toThrow(/Invalid timestamp/);
+    await expect(engine.createEvent('g1', { description: 'Prose', timestamp: 'Feb 14 1870' })).rejects.toThrow(
+      /Invalid timestamp/
+    );
+    await expect(engine.updateEvent('g1', 'event-1', { timestamp: 'Feb 14 1870' })).rejects.toThrow(
+      /Invalid timestamp/
+    );
     expect(daemon.requests.filter((request) => request.path.startsWith('/api/events')).length).toBe(2);
   });
 
-  it('sends text that needs the graph\'s calendars as written when the key cannot read the graph', async () => {
+  it("sends text that needs the graph's calendars as written when the key cannot read the graph", async () => {
     daemon.state.refuseGraph = true;
     await engine.createEvent('g1', { description: 'A day', timestamp: '1871-03-04' });
     await engine.createEvent('g1', { description: 'A month', timestamp: '1871-03' });
@@ -592,7 +639,9 @@ describe('RemoteEngine against a stand-in daemon', () => {
     const result = await engine.ingestText('g1', 'x', { mode: 'pattern' });
     expect(result.entities.events[0]!.metadata).toEqual({ datePrecision: 'month', dateCalendar: 'tide' });
 
-    const imported = await engine.importGraph(JSON.stringify({ version: '1.0', metadata: {}, data: { events: [] } }), { graphId: 'g1' });
+    const imported = await engine.importGraph(JSON.stringify({ version: '1.0', metadata: {}, data: { events: [] } }), {
+      graphId: 'g1',
+    });
     expect(imported.warnings).toEqual(['shown as Gregorian dates']);
   });
 
@@ -613,7 +662,9 @@ describe('RemoteEngine against a stand-in daemon', () => {
     expect(after.metadata?.datePrecision).toBeUndefined();
 
     // An arc's times are read as an event's are, before anything is sent.
-    await expect(engine.createArc('g1', { name: 'Prose', startTime: 'Jan 1 1870', endTime: '1871' })).rejects.toThrow(/Invalid timestamp/);
+    await expect(engine.createArc('g1', { name: 'Prose', startTime: 'Jan 1 1870', endTime: '1871' })).rejects.toThrow(
+      /Invalid timestamp/
+    );
     expect(daemon.requests.some((request) => request.path === '/api/arcs' && request.method === 'POST')).toBe(false);
   });
 
@@ -811,9 +862,7 @@ describe('RemoteEngine against a stand-in daemon', () => {
       metadata: { graphId: 'g1' },
     });
 
-    await expect(engine.assignEventToArc('g1', 'event-1', 'arc-that-is-not-there')).rejects.toThrow(
-      /not found/i
-    );
+    await expect(engine.assignEventToArc('g1', 'event-1', 'arc-that-is-not-there')).rejects.toThrow(/not found/i);
   });
 
   it('reports a remote ingestion as a preview, because the daemon writes nothing', async () => {
@@ -844,9 +893,9 @@ describe('RemoteEngine against a stand-in daemon', () => {
     // asked for, which is what a daemon without a provider does.
     daemon.state.ingestSourceType = 'text';
 
-    await expect(
-      engine.ingestText('g1', 'The Congress votes on 4 July 1776.', { mode: 'llm' })
-    ).rejects.toThrow(/LLM extraction produced nothing/);
+    await expect(engine.ingestText('g1', 'The Congress votes on 4 July 1776.', { mode: 'llm' })).rejects.toThrow(
+      /LLM extraction produced nothing/
+    );
   });
 
   it('accepts a remote model extraction when the daemon answered with the model', async () => {
@@ -956,7 +1005,9 @@ describe('RemoteEngine against a stand-in daemon', () => {
     // The link is still there.
     expect(daemon.state.relationships).toHaveLength(1);
     // The report does not claim that it was deleted.
-    expect(report.repairsApplied?.some((repair) => repair.includes('Deleted orphaned causal relationship'))).toBe(false);
+    expect(report.repairsApplied?.some((repair) => repair.includes('Deleted orphaned causal relationship'))).toBe(
+      false
+    );
     const failure = report.repairFailures?.find((entry) => entry.includes('rel-1'));
     expect(failure).toBeDefined();
     expect(failure).toContain('still there');
@@ -1059,7 +1110,9 @@ describe('RemoteEngine against a stand-in daemon', () => {
     expect(result.graphId).toBe('big-graph');
     expect(result.imported.events).toBe(120);
     expect(daemon.state.importJob.polls).toBe(2);
-    expect(daemon.requests.find((request) => request.path === '/api/import')?.body).toMatchObject({ mode: 'create-new' });
+    expect(daemon.requests.find((request) => request.path === '/api/import')?.body).toMatchObject({
+      mode: 'create-new',
+    });
   });
 
   it('rides out failed reads of the job, waiting as long as Retry-After asks', async () => {
@@ -1073,9 +1126,13 @@ describe('RemoteEngine against a stand-in daemon', () => {
 
   it('names the job, and says it may still be running, when the reads keep failing', async () => {
     daemon.state.importJob = { outcome: 'completed', polls: 0, failReads: [500, 500, 500, 500, 500] };
-    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toMatchObject({
+    await expect(
+      engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))
+    ).rejects.toMatchObject({
       code: 'IMPORT_JOB_UNFINISHED',
-      message: expect.stringMatching(/failed 5 times in a row \(the daemon answered 500\)\. The import job import-job-1 may still be running.*GET \/api\/import\/jobs\/import-job-1/),
+      message: expect.stringMatching(
+        /failed 5 times in a row \(the daemon answered 500\)\. The import job import-job-1 may still be running.*GET \/api\/import\/jobs\/import-job-1/
+      ),
     });
   });
 
@@ -1084,31 +1141,56 @@ describe('RemoteEngine against a stand-in daemon', () => {
     const patient = new RemoteEngine(baseUrl, undefined, { sleep: async (ms: number) => void waits.push(ms) });
     // Four refusals asking for a minute each, then one read, over and over: the
     // budget of reads alone would let this run for hours.
-    daemon.state.importJob = { outcome: 'completed', polls: 0, stuckSince: new Date().toISOString(), retryAfter: '60', failReads: Array.from({ length: 400 }, () => [429, 429, 429, 429, 0]).flat() };
-    await expect(patient.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toThrow(/did not finish within 10 minutes/);
+    daemon.state.importJob = {
+      outcome: 'completed',
+      polls: 0,
+      stuckSince: new Date().toISOString(),
+      retryAfter: '60',
+      failReads: Array.from({ length: 400 }, () => [429, 429, 429, 429, 0]).flat(),
+    };
+    await expect(
+      patient.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))
+    ).rejects.toThrow(/did not finish within 10 minutes/);
     expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(10 * 60 * 1000);
   });
 
   it("judges a job stale by the daemon's clock, not this machine's", async () => {
     // Started five minutes before the daemon's now, which is two hours behind this machine's clock: a healthy job.
     const daemonNow = Date.now() - 2 * 60 * 60 * 1000;
-    daemon.state.importJob = { outcome: 'completed', polls: 0, stuckSince: new Date(daemonNow - 5 * 60 * 1000).toISOString(), daemonNow: new Date(daemonNow).toISOString() };
-    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toThrow(/did not finish within 10 minutes/);
+    daemon.state.importJob = {
+      outcome: 'completed',
+      polls: 0,
+      stuckSince: new Date(daemonNow - 5 * 60 * 1000).toISOString(),
+      daemonNow: new Date(daemonNow).toISOString(),
+    };
+    await expect(
+      engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))
+    ).rejects.toThrow(/did not finish within 10 minutes/);
   });
 
   it('says the daemon lost the job, rather than a bare 404', async () => {
     daemon.state.importJob = { outcome: 'completed', polls: 0, lost: true };
-    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toMatchObject({
+    await expect(
+      engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))
+    ).rejects.toMatchObject({
       code: 'IMPORT_JOB_LOST',
       message: expect.stringMatching(/no longer knows the import job import-job-1: it may have restarted/),
     });
   });
 
   it('stops waiting for a job left "processing" past the stale-job threshold, and says it was probably lost', async () => {
-    daemon.state.importJob = { outcome: 'completed', polls: 0, stuckSince: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() };
-    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))).rejects.toMatchObject({
+    daemon.state.importJob = {
+      outcome: 'completed',
+      polls: 0,
+      stuckSince: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    };
+    await expect(
+      engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }))
+    ).rejects.toMatchObject({
       code: 'IMPORT_JOB_UNFINISHED',
-      message: expect.stringMatching(/30-minute threshold for a stale job; it was probably lost when the daemon restarted\. The import job import-job-1 may still be running/),
+      message: expect.stringMatching(
+        /30-minute threshold for a stale job; it was probably lost when the daemon restarted\. The import job import-job-1 may still be running/
+      ),
     });
     expect(daemon.state.importJob.polls).toBe(1);
   });
@@ -1122,20 +1204,29 @@ describe('RemoteEngine against a stand-in daemon', () => {
   });
 
   it("reports a refused import with the daemon's reasons, not a bare status code", async () => {
-    daemon.state.importRefusal = { path: '$.metadata.checksum', code: 'CHECKSUM_MISMATCH', message: 'Checksum validation failed - data may be corrupted' };
+    daemon.state.importRefusal = {
+      path: '$.metadata.checksum',
+      code: 'CHECKSUM_MISMATCH',
+      message: 'Checksum validation failed - data may be corrupted',
+    };
     await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: {} }))).rejects.toThrow(
       /Import refused: \$\.metadata\.checksum: Checksum validation failed.*CHECKSUM_MISMATCH/
     );
     // An older server put them beside the result.
     daemon.state.importRefusalShape = 'flat';
-    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: {} }))).rejects.toThrow(/CHECKSUM_MISMATCH/);
+    await expect(engine.importGraph(JSON.stringify({ version: '1.1', metadata: {}, data: {} }))).rejects.toThrow(
+      /CHECKSUM_MISMATCH/
+    );
   });
 
   it("reads an import file against the caller's directory, and says when there is no such file", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'althistory-cwd-'));
     const previous = process.env.ALTHISTORY_CWD;
     try {
-      fs.writeFileSync(path.join(dir, 'export.json'), JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } }));
+      fs.writeFileSync(
+        path.join(dir, 'export.json'),
+        JSON.stringify({ version: '1.1', metadata: {}, data: { events: [] } })
+      );
       process.env.ALTHISTORY_CWD = dir;
       await expect(engine.importGraph('./export.json')).resolves.toMatchObject({ graphId: 'g1' });
       await expect(engine.importGraph('missing.json')).rejects.toMatchObject({

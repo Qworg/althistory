@@ -14,7 +14,9 @@ import { MAX_EPOCH_YEAR, MIN_EPOCH_YEAR, calendarProblems, parseEpochYear } from
 
 /** A stored year as ISO 8601 writes it: four digits, or an expanded signed year beyond 0000-9999 ("+300000"). */
 function isoYear(year: number): string {
-  return (year >= 0 && year <= 9999 ? String(year).padStart(4, '0') : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`);
+  return year >= 0 && year <= 9999
+    ? String(year).padStart(4, '0')
+    : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
 }
 
 export interface McpPromptArgument {
@@ -59,7 +61,9 @@ function worldbuild(args: Record<string, string>): string {
   // Read as the tools and the app's form read it: "1e3" and "0x3E8" are not years.
   const epoch = epochText ? parseEpochYear(epochText) : DEFAULT_EPOCH_YEAR;
   if (epoch === null || epoch < MIN_EPOCH_YEAR || epoch > MAX_EPOCH_YEAR) {
-    throw new ValidationErrorCLI(`Invalid epochYear "${epochText}": expected a whole year between ${MIN_EPOCH_YEAR} and ${MAX_EPOCH_YEAR}`);
+    throw new ValidationErrorCLI(
+      `Invalid epochYear "${epochText}": expected a whole year between ${MIN_EPOCH_YEAR} and ${MAX_EPOCH_YEAR}`
+    );
   }
   // The calendar the prompt tells the agent to create has to be one the tools accept.
   const problems = calendarProblems({ epochYear: epoch, ...(label ? { eraLabel: label } : {}) });
@@ -97,8 +101,7 @@ Names, places and dates are canon once written, so keep the world consistent wit
 
 function alternateHistory(args: Record<string, string>): string {
   const premise =
-    args.premise ??
-    'Not given yet. Before calling any tool, ask the author for the what-if, in a sentence.';
+    args.premise ?? 'Not given yet. Before calling any tool, ask the author for the what-if, in a sentence.';
   const divergence = args.divergencePoint?.trim();
   const divergenceLine = divergence
     ? `The point of divergence: ${divergence}`
@@ -146,11 +149,16 @@ const PROMPTS: PromptSpec[] = [
     name: 'worldbuild',
     description: 'Build the history of an invented world: its calendar, ages, events and causes, checked as you go',
     arguments: [
-      { name: 'eraLabel', description: 'Written after a year, as in "312 AR"; without one, years read "Year 312"', required: false },
+      {
+        name: 'eraLabel',
+        description: 'Written after a year, as in "312 AR"; without one, years read "Year 312"',
+        required: false,
+      },
       { name: 'epochYear', description: "The stored year that is the world's year 1 (default 1000)", required: false },
       {
         name: 'world',
-        description: 'The world in a few sentences: its peoples, its land, what is at stake. Leave it out to describe the world in your next message.',
+        description:
+          'The world in a few sentences: its peoples, its land, what is at stake. Leave it out to describe the world in your next message.',
         required: false,
       },
     ],
@@ -158,14 +166,19 @@ const PROMPTS: PromptSpec[] = [
   },
   {
     name: 'alternate_history',
-    description: 'Explore an alternate history: draft it from a premise, ground it in what really happened, and branch it',
+    description:
+      'Explore an alternate history: draft it from a premise, ground it in what really happened, and branch it',
     arguments: [
       {
         name: 'premise',
         description: 'The what-if, e.g. "Byzantium wins at Manzikert". Leave it out to give it in your next message.',
         required: false,
       },
-      { name: 'divergencePoint', description: 'Where real history turns, e.g. "1071-08-26: the Seljuk flank breaks"', required: false },
+      {
+        name: 'divergencePoint',
+        description: 'Where real history turns, e.g. "1071-08-26: the Seljuk flank breaks"',
+        required: false,
+      },
     ],
     render: alternateHistory,
   },
@@ -175,7 +188,8 @@ const PROMPTS: PromptSpec[] = [
     arguments: [
       {
         name: 'graphId',
-        description: 'The graph to extend (althistory graph list shows the ids); without it, the agent lists them and asks',
+        description:
+          'The graph to extend (althistory graph list shows the ids); without it, the agent lists them and asks',
         required: false,
       },
     ],
@@ -194,7 +208,10 @@ export const MCP_PROMPTS: McpPromptDefinition[] = PROMPTS.map(({ name, descripti
  * One prompt with its arguments filled in. Throws a validation error for an
  * unknown prompt or a missing required argument.
  */
-export function renderPrompt(name: string, rawArgs: Record<string, unknown> = {}): { description: string; text: string } {
+export function renderPrompt(
+  name: string,
+  rawArgs: Record<string, unknown> = {}
+): { description: string; text: string } {
   const spec = PROMPTS.find((prompt) => prompt.name === name);
   if (!spec) {
     throw new ValidationErrorCLI(
@@ -206,7 +223,9 @@ export function renderPrompt(name: string, rawArgs: Record<string, unknown> = {}
     const value = rawArgs[argument.name];
     if (value === undefined || value === null || String(value).trim() === '') {
       if (argument.required) {
-        throw new ValidationErrorCLI(`The ${name} prompt needs the argument "${argument.name}": ${argument.description}`);
+        throw new ValidationErrorCLI(
+          `The ${name} prompt needs the argument "${argument.name}": ${argument.description}`
+        );
       }
       continue;
     }

@@ -60,13 +60,72 @@ const RELATED_COVERAGE = 0.5;
  * not the event.
  */
 const STOP_WORDS = new Set([
-  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by',
-  'for', 'from', 'had', 'has', 'have', 'he', 'her', 'hers', 'him', 'his',
-  'in', 'into', 'is', 'it', 'its', 'of', 'on', 'or', 'she', 'that', 'the',
-  'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'to',
-  'was', 'were', 'when', 'which', 'while', 'who', 'whom', 'whose', 'with',
-  'would', 'could', 'shall', 'should', 'will', 'also', 'after', 'before',
-  'during', 'over', 'under', 'about', 'than', 'then', 'thus', 'such',
+  'a',
+  'an',
+  'and',
+  'are',
+  'as',
+  'at',
+  'be',
+  'been',
+  'being',
+  'but',
+  'by',
+  'for',
+  'from',
+  'had',
+  'has',
+  'have',
+  'he',
+  'her',
+  'hers',
+  'him',
+  'his',
+  'in',
+  'into',
+  'is',
+  'it',
+  'its',
+  'of',
+  'on',
+  'or',
+  'she',
+  'that',
+  'the',
+  'their',
+  'them',
+  'then',
+  'there',
+  'these',
+  'they',
+  'this',
+  'those',
+  'to',
+  'was',
+  'were',
+  'when',
+  'which',
+  'while',
+  'who',
+  'whom',
+  'whose',
+  'with',
+  'would',
+  'could',
+  'shall',
+  'should',
+  'will',
+  'also',
+  'after',
+  'before',
+  'during',
+  'over',
+  'under',
+  'about',
+  'than',
+  'then',
+  'thus',
+  'such',
 ]);
 
 /**
@@ -76,9 +135,33 @@ const STOP_WORDS = new Set([
  * day, the other the month -- and the date is compared on its own.
  */
 const DATE_WORDS = new Set([
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
-  'september', 'october', 'november', 'december', 'jan', 'feb', 'mar', 'apr',
-  'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'ad', 'ce', 'bc',
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'sept',
+  'oct',
+  'nov',
+  'dec',
+  'ad',
+  'ce',
+  'bc',
   'bce',
 ]);
 
@@ -248,9 +331,7 @@ export function mergeExtractionResults(
     // A pattern event is only matched against the events of the model: two
     // sentences of the patterns are two sentences, and the patterns have
     // already dropped the duplicates of their own.
-    const matchIndex = llmResult.events.findIndex((event) =>
-      describesSameEvent(patternEvent, event)
-    );
+    const matchIndex = llmResult.events.findIndex((event) => describesSameEvent(patternEvent, event));
     if (matchIndex < 0) {
       events.push(patternEvent);
       continue;
@@ -278,8 +359,7 @@ export function mergeExtractionResults(
     // A relationship that names an event the merged result does not hold is
     // dropped: it would be a link to nothing.
     .filter(
-      (relationship) =>
-        knownIds.has(relationship.causeEventTempId) && knownIds.has(relationship.effectEventTempId)
+      (relationship) => knownIds.has(relationship.causeEventTempId) && knownIds.has(relationship.effectEventTempId)
     );
 
   const totalConfidence = events.reduce((sum, event) => sum + event.confidence, 0);

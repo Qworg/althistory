@@ -4,7 +4,7 @@
 
 import { EventEmitter } from 'events';
 import {
-  AsyncJob, 
+  AsyncJob,
   JobStatus,
   JobResult,
   ExportJobParams,
@@ -99,7 +99,7 @@ export class JobService extends EventEmitter {
    * access when a job embeds referenced entities.
    */
   private readonly resolveApiKey?: (id: string) => Promise<ApiKey | null>;
-  
+
   private activeJobs: Map<string, Promise<void>> = new Map();
   private pollInterval?: NodeJS.Timeout;
   private readonly logger: ILogger;
@@ -430,7 +430,7 @@ export class JobService extends EventEmitter {
 
     // Get pending jobs
     const availableSlots = this.maxConcurrentJobs - this.activeJobs.size;
-    
+
     for (let i = 0; i < availableSlots; i++) {
       // These jobs live in the same store but are not this worker's to run:
       // `ImportService` executes imports itself in-process, and ingestion is
@@ -524,18 +524,14 @@ export class JobService extends EventEmitter {
       // no reason to resolve a key for that purpose. (The key IS resolved for
       // every job, by `mayStillExport`, because the job may no longer be
       // allowed to read the graph it exports.)
-      canReadGraph: params.embedReferences
-        ? await this.buildGraphAccessCheck(params.requestedBy)
-        : undefined,
+      canReadGraph: params.embedReferences ? await this.buildGraphAccessCheck(params.requestedBy) : undefined,
     };
 
     // The key may have been revoked, or lost access to the graph, since the
     // request. An export that would copy a graph the caller may no longer
     // read must not run.
     if (!(await this.mayStillExport(params.graphId, params.requestedBy))) {
-      throw new Error(
-        'The API key that requested this export may no longer read the exported graph'
-      );
+      throw new Error('The API key that requested this export may no longer read the exported graph');
     }
 
     await this.reportProgress(job, 50, 'Preparing export...');
@@ -603,9 +599,7 @@ export class JobService extends EventEmitter {
    * closed matters here: embedding copies another graph's data into a file
    * the caller downloads.
    */
-  private async buildGraphAccessCheck(
-    requestedBy: string | undefined
-  ): Promise<(graphId: string) => boolean> {
+  private async buildGraphAccessCheck(requestedBy: string | undefined): Promise<(graphId: string) => boolean> {
     // No key to check against means nothing may be embedded. Failing open here
     // would let a service built without a resolver embed whatever it liked.
     if (!requestedBy || !this.resolveApiKey) {
@@ -633,10 +627,7 @@ export class JobService extends EventEmitter {
    * lost access to the graph, in between. An export that would copy a graph
    * the caller may no longer read must not run.
    */
-  private async mayStillExport(
-    graphId: string,
-    requestedBy: string | undefined
-  ): Promise<boolean> {
+  private async mayStillExport(graphId: string, requestedBy: string | undefined): Promise<boolean> {
     // Without a key there is nothing to check against, and the job was not
     // created by a request: it is not refused here. A key that WAS recorded
     // but cannot be resolved is a different case, and it fails closed.
@@ -660,11 +651,7 @@ export class JobService extends EventEmitter {
    * stored job, so an event-only update leaves the caller polling a job that
    * stays at 0% until it completes.
    */
-  private async reportProgress(
-    job: AsyncJob,
-    progress: number,
-    message: string
-  ): Promise<void> {
+  private async reportProgress(job: AsyncJob, progress: number, message: string): Promise<void> {
     job.updateProgress(progress);
     job.progressMessage = message;
     await this.jobRepository.update(job);
@@ -755,10 +742,7 @@ export class JobService extends EventEmitter {
         return;
       }
 
-      const backoffMs = Math.min(
-        this.webhookInitialBackoffMs * 2 ** (attempt - 1),
-        this.webhookMaxBackoffMs
-      );
+      const backoffMs = Math.min(this.webhookInitialBackoffMs * 2 ** (attempt - 1), this.webhookMaxBackoffMs);
       this.logger.warn('Webhook delivery failed; retrying', {
         jobId: job.id,
         attempt,
@@ -784,10 +768,7 @@ export class JobService extends EventEmitter {
    * Distinguishes a response that will not change on retry (4xx) from one that
    * might (5xx, 408, 429, timeout, connection error).
    */
-  private async attemptWebhook(
-    webhookUrl: string,
-    payload: string
-  ): Promise<WebhookAttemptResult> {
+  private async attemptWebhook(webhookUrl: string, payload: string): Promise<WebhookAttemptResult> {
     // Validate (and normalize) the caller-supplied destination, including the
     // addresses its hostname resolves to, before any request is made. An
     // invalid destination is terminal: retrying cannot make it valid. A name

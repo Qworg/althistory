@@ -193,8 +193,24 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         evidence: string;
         relationship_type: 'direct' | 'indirect' | 'contributory';
       }> = [
-        { id: 'r1', cause_event_id: 'c2', effect_event_id: 'c3', weight: 0.9, confidence: 0.9, evidence: 'e1', relationship_type: 'direct' },
-        { id: 'r2', cause_event_id: 'c1', effect_event_id: 'c2', weight: 0.5, confidence: 0.5, evidence: 'e2', relationship_type: 'direct' },
+        {
+          id: 'r1',
+          cause_event_id: 'c2',
+          effect_event_id: 'c3',
+          weight: 0.9,
+          confidence: 0.9,
+          evidence: 'e1',
+          relationship_type: 'direct',
+        },
+        {
+          id: 'r2',
+          cause_event_id: 'c1',
+          effect_event_id: 'c2',
+          weight: 0.5,
+          confidence: 0.5,
+          evidence: 'e2',
+          relationship_type: 'direct',
+        },
       ];
 
       const scopedMock: ScopedGraphServices = {
@@ -253,9 +269,33 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         new Event({ id: 'c3', description: 'Event Gamma', timestamp: new Date('2002-01-01'), actor: 'A', target: 'B' }),
       ];
       let rels = [
-        { id: 'r1', cause_event_id: 'c1', effect_event_id: 'c2', weight: 0.9, confidence: 0.9, evidence: 'e1', relationship_type: 'direct' },
-        { id: 'r2', cause_event_id: 'c2', effect_event_id: 'c3', weight: 0.9, confidence: 0.9, evidence: 'e2', relationship_type: 'direct' },
-        { id: 'r3', cause_event_id: 'c3', effect_event_id: 'c1', weight: 0.3, confidence: 0.3, evidence: 'e3', relationship_type: 'direct' },
+        {
+          id: 'r1',
+          cause_event_id: 'c1',
+          effect_event_id: 'c2',
+          weight: 0.9,
+          confidence: 0.9,
+          evidence: 'e1',
+          relationship_type: 'direct',
+        },
+        {
+          id: 'r2',
+          cause_event_id: 'c2',
+          effect_event_id: 'c3',
+          weight: 0.9,
+          confidence: 0.9,
+          evidence: 'e2',
+          relationship_type: 'direct',
+        },
+        {
+          id: 'r3',
+          cause_event_id: 'c3',
+          effect_event_id: 'c1',
+          weight: 0.3,
+          confidence: 0.3,
+          evidence: 'e3',
+          relationship_type: 'direct',
+        },
       ];
 
       const scopedMock: ScopedGraphServices = {
@@ -442,10 +482,29 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
 
   describe('dates in a graph without a world', () => {
     async function antiquity(): Promise<{ caesar: string; gaul: string; march: string; arc: string }> {
-      const arc = await engine.createArc(testGraphId, { name: 'The Late Republic', startTime: '100 BCE', endTime: '50 BCE' });
-      const caesar = await engine.createEvent(testGraphId, { description: 'Caesar is killed', timestamp: '44-03-15 BCE', actor: 'Senate', target: 'Caesar' });
-      const gaul = await engine.createEvent(testGraphId, { description: 'Gaul is conquered', timestamp: '50 BCE', actor: 'Caesar', target: 'Gaul' });
-      const march = await engine.createEvent(testGraphId, { description: 'The Commune rises', timestamp: '1871-03', actor: 'Paris', target: 'Versailles' });
+      const arc = await engine.createArc(testGraphId, {
+        name: 'The Late Republic',
+        startTime: '100 BCE',
+        endTime: '50 BCE',
+      });
+      const caesar = await engine.createEvent(testGraphId, {
+        description: 'Caesar is killed',
+        timestamp: '44-03-15 BCE',
+        actor: 'Senate',
+        target: 'Caesar',
+      });
+      const gaul = await engine.createEvent(testGraphId, {
+        description: 'Gaul is conquered',
+        timestamp: '50 BCE',
+        actor: 'Caesar',
+        target: 'Gaul',
+      });
+      const march = await engine.createEvent(testGraphId, {
+        description: 'The Commune rises',
+        timestamp: '1871-03',
+        actor: 'Paris',
+        target: 'Versailles',
+      });
       await engine.assignEventToArc(testGraphId, caesar.id, arc.id).catch(() => undefined);
       return { caesar: caesar.id, gaul: gaul.id, march: march.id, arc: arc.id };
     }
@@ -469,11 +528,13 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       const { caesar, gaul } = await antiquity();
       const report = await engine.validateGraph(testGraphId);
       const outside = report.issues.find((issue) => /falls outside arc/.test(issue.message));
-      expect(outside?.message).toContain('44-03-15 BCE) falls outside arc "The Late Republic" bounds (100-01-01 BCE - 50-12-31 BCE)');
-
-      await expect(engine.createCausalLink(testGraphId, { reasoning: 'Test evidence', causeId: caesar, effectId: gaul })).rejects.toThrow(
-        'cause timestamp (44-03-15 BCE) must not be after effect timestamp (50 BCE)'
+      expect(outside?.message).toContain(
+        '44-03-15 BCE) falls outside arc "The Late Republic" bounds (100-01-01 BCE - 50-12-31 BCE)'
       );
+
+      await expect(
+        engine.createCausalLink(testGraphId, { reasoning: 'Test evidence', causeId: caesar, effectId: gaul })
+      ).rejects.toThrow('cause timestamp (44-03-15 BCE) must not be after effect timestamp (50 BCE)');
     });
   });
 
@@ -511,8 +572,14 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
     });
 
     it('imports a link exported without evidence, keeping it with a placeholder and a warning (#31)', async () => {
-      const a = await engine.createEvent(testGraphId, { description: 'Old cause', timestamp: '1900-01-01T00:00:00.000Z' });
-      const b = await engine.createEvent(testGraphId, { description: 'Old effect', timestamp: '1901-01-01T00:00:00.000Z' });
+      const a = await engine.createEvent(testGraphId, {
+        description: 'Old cause',
+        timestamp: '1900-01-01T00:00:00.000Z',
+      });
+      const b = await engine.createEvent(testGraphId, {
+        description: 'Old effect',
+        timestamp: '1901-01-01T00:00:00.000Z',
+      });
       await engine.createCausalLink(testGraphId, { causeId: a.id, effectId: b.id, reasoning: 'Seen' });
       const exportRes = await engine.exportGraph(testGraphId, 'json');
       // An export from before evidence was required: the field is not there.
@@ -573,22 +640,34 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       await engine.createCausalLink(testGraphId, { reasoning: 'Test evidence', causeId: e1.id, effectId: e2.id });
       await redateInStore(testGraphId, e1.id, '2030-01-01T00:00:00.000Z');
 
-      const exitCode = await runCLI([
-        'node',
-        'althistory',
-        'validate',
-        testGraphId,
-        '--direct',
-        '--json',
-      ]);
+      const exitCode = await runCLI(['node', 'althistory', 'validate', testGraphId, '--direct', '--json']);
 
       expect(exitCode).toBe(ExitCode.VALIDATION_FAILED);
     });
 
     it('refuses `causal link` without --evidence, and accepts --evidence and the older --reasoning (#31)', async () => {
-      const a = await engine.createEvent(testGraphId, { description: 'CLI cause', timestamp: '1800-01-01T00:00:00.000Z' });
-      const b = await engine.createEvent(testGraphId, { description: 'CLI effect', timestamp: '1801-01-01T00:00:00.000Z' });
-      const base = ['node', 'althistory', 'causal', 'link', '-g', testGraphId, '-c', a.id, '-e', b.id, '--direct', '--json'];
+      const a = await engine.createEvent(testGraphId, {
+        description: 'CLI cause',
+        timestamp: '1800-01-01T00:00:00.000Z',
+      });
+      const b = await engine.createEvent(testGraphId, {
+        description: 'CLI effect',
+        timestamp: '1801-01-01T00:00:00.000Z',
+      });
+      const base = [
+        'node',
+        'althistory',
+        'causal',
+        'link',
+        '-g',
+        testGraphId,
+        '-c',
+        a.id,
+        '-e',
+        b.id,
+        '--direct',
+        '--json',
+      ];
 
       expect(await runCLI([...base])).toBe(ExitCode.VALIDATION_FAILED);
       expect(await runCLI([...base, '--evidence', '   '])).toBe(ExitCode.VALIDATION_FAILED);
@@ -599,7 +678,10 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
     });
 
     /** Run the CLI, returning its exit code and the JSON envelope it printed. */
-    async function cli(args: string[]): Promise<{ code: number; body: { success: boolean; meta: { mode: string }; error?: { code: string }; data?: unknown } }> {
+    async function cli(args: string[]): Promise<{
+      code: number;
+      body: { success: boolean; meta: { mode: string }; error?: { code: string }; data?: unknown };
+    }> {
       let out = '';
       const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
         out += chunk.toString();
@@ -616,7 +698,22 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
     it("exits 2 for a service's own validation refusal in direct mode, as remote mode does (#92)", async () => {
       const a = await engine.createEvent(testGraphId, { description: 'Cause', timestamp: '1800-01-01T00:00:00.000Z' });
       const b = await engine.createEvent(testGraphId, { description: 'Effect', timestamp: '1801-01-01T00:00:00.000Z' });
-      const link = await cli(['causal', 'link', '-g', testGraphId, '-c', a.id, '-e', b.id, '-w', '5', '--evidence', 'Seen', '--direct', '--json']);
+      const link = await cli([
+        'causal',
+        'link',
+        '-g',
+        testGraphId,
+        '-c',
+        a.id,
+        '-e',
+        b.id,
+        '-w',
+        '5',
+        '--evidence',
+        'Seen',
+        '--direct',
+        '--json',
+      ]);
       expect(link.code).toBe(ExitCode.VALIDATION_FAILED);
       expect(link.body.error?.code).toBe('VALIDATION_FAILED');
 
@@ -629,7 +726,17 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         const direct = await cli(['generate', 'simulate', '-g', testGraphId, '--months', months, '--direct', '--json']);
         expect(direct.code).toBe(ExitCode.VALIDATION_FAILED);
         // Refused before any request: no daemon listens here.
-        const remote = await cli(['generate', 'simulate', '-g', testGraphId, '--months', months, '--url', 'http://127.0.0.1:9', '--json']);
+        const remote = await cli([
+          'generate',
+          'simulate',
+          '-g',
+          testGraphId,
+          '--months',
+          months,
+          '--url',
+          'http://127.0.0.1:9',
+          '--json',
+        ]);
         expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
         expect(remote.body.meta.mode).toBe('remote');
       }
@@ -638,13 +745,33 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       for (const steps of ['abc', '2.5', '0', '11']) {
         const direct = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', steps, '--direct', '--json']);
         expect(direct.code).toBe(ExitCode.VALIDATION_FAILED);
-        const remote = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', steps, '--url', 'http://127.0.0.1:9', '--json']);
+        const remote = await cli([
+          'generate',
+          'simulate',
+          '-g',
+          testGraphId,
+          '--steps',
+          steps,
+          '--url',
+          'http://127.0.0.1:9',
+          '--json',
+        ]);
         expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
       }
       const simulate = vi.spyOn(DirectEngine.prototype, 'generateSimulate');
       try {
         await engine.createEvent(testGraphId, { description: 'Anchor', timestamp: '1800-01-01T00:00:00.000Z' });
-        const run = await cli(['generate', 'simulate', '-g', testGraphId, '--steps', '1', '--dry-run', '--direct', '--json']);
+        const run = await cli([
+          'generate',
+          'simulate',
+          '-g',
+          testGraphId,
+          '--steps',
+          '1',
+          '--dry-run',
+          '--direct',
+          '--json',
+        ]);
         expect(run.code).toBe(0);
         // A year of the graph's calendar, as the service decides: not 12 months.
         expect(simulate.mock.calls[0]![0].timeAdvanceMonths).toBeUndefined();
@@ -662,7 +789,16 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
 
     it('names the mode a refusal happened in, the remote one too (#92)', async () => {
       // Refused by the CLI before it reaches the daemon (an era label needs an epoch year).
-      const remote = await cli(['graph', 'create', 'World', '--era-label', 'AR', '--url', 'http://127.0.0.1:9', '--json']);
+      const remote = await cli([
+        'graph',
+        'create',
+        'World',
+        '--era-label',
+        'AR',
+        '--url',
+        'http://127.0.0.1:9',
+        '--json',
+      ]);
       expect(remote.code).toBe(ExitCode.VALIDATION_FAILED);
       expect(remote.body.meta.mode).toBe('remote');
       const direct = await cli(['graph', 'create', 'World', '--era-label', 'AR', '--direct', '--json']);
@@ -675,15 +811,34 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       expect(exported.code).toBe(ExitCode.SUCCESS);
       expect(JSON.stringify(exported.body.data)).toContain(testGraphId);
       // Two different graphs is a mistake, not a choice.
-      expect((await cli(['export', testGraphId, '-g', 'another', '--direct', '--json'])).code).toBe(ExitCode.VALIDATION_FAILED);
+      expect((await cli(['export', testGraphId, '-g', 'another', '--direct', '--json'])).code).toBe(
+        ExitCode.VALIDATION_FAILED
+      );
     });
 
     it('takes an event description as --description on add, as update does, and the older --desc (#92)', async () => {
-      const base = ['event', 'add', '-g', testGraphId, '-t', '1900-01-01', '-a', 'A', '--target', 'B', '--direct', '--json'];
+      const base = [
+        'event',
+        'add',
+        '-g',
+        testGraphId,
+        '-t',
+        '1900-01-01',
+        '-a',
+        'A',
+        '--target',
+        'B',
+        '--direct',
+        '--json',
+      ];
       expect((await cli([...base, '--description', 'Spelled out'])).code).toBe(ExitCode.SUCCESS);
       expect((await cli([...base, '-d', 'Short flag'])).code).toBe(ExitCode.SUCCESS);
       expect((await cli([...base, '--desc', 'Older spelling'])).code).toBe(ExitCode.SUCCESS);
-      expect((await engine.listEvents(testGraphId)).map((event) => event.description).sort()).toEqual(['Older spelling', 'Short flag', 'Spelled out']);
+      expect((await engine.listEvents(testGraphId)).map((event) => event.description).sort()).toEqual([
+        'Older spelling',
+        'Short flag',
+        'Spelled out',
+      ]);
     });
 
     it('executes export command via CLI runner to stdout', async () => {

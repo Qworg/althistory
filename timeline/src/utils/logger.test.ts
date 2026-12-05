@@ -82,7 +82,7 @@ describe('Logger', () => {
       logger.info('info message');
       logger.warn('warn message');
       logger.error('error message');
-      
+
       expect(consoleLogSpy).not.toHaveBeenCalled();
       expect(consoleWarnSpy).toHaveBeenCalledTimes(1);
       expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
@@ -94,7 +94,7 @@ describe('Logger', () => {
       logger.info('info');
       logger.warn('warn');
       logger.error('error');
-      
+
       expect(consoleLogSpy).toHaveBeenCalledTimes(2); // debug and info
       expect(consoleWarnSpy).toHaveBeenCalledTimes(1);
       expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
@@ -105,11 +105,11 @@ describe('Logger', () => {
     it('should output JSON when jsonFormat is true', () => {
       const logger = new Logger({ jsonFormat: true });
       logger.info('test message', { key: 'value' });
-      
+
       expect(consoleLogSpy).toHaveBeenCalled();
       const output = consoleLogSpy.mock.calls[0][0];
       const parsed = parseLoggedJson(output);
-      
+
       expect(parsed.level).toBe('info');
       expect(parsed.message).toBe('test message');
       expect(parsed.context).toEqual({ key: 'value' });
@@ -120,10 +120,10 @@ describe('Logger', () => {
       const logger = new Logger({ jsonFormat: true });
       const error = new Error('test error');
       logger.error('error occurred', error);
-      
+
       const output = consoleErrorSpy.mock.calls[0][0];
       const parsed = parseLoggedJson(output);
-      
+
       expect(parsed.error?.name).toBe('Error');
       expect(parsed.error?.message).toBe('test error');
       expect(parsed.error?.stack).toBeDefined();
@@ -137,9 +137,9 @@ describe('Logger', () => {
         jsonFormat: true,
         output: (entry) => entries.push(entry),
       });
-      
+
       logger.info('test', { requestId: '123', userId: 'abc' });
-      
+
       expect(entries[0].context).toEqual({ requestId: '123', userId: 'abc' });
     });
 
@@ -149,9 +149,9 @@ describe('Logger', () => {
         defaultContext: { service: 'test-service' },
         output: (entry) => entries.push(entry),
       });
-      
+
       logger.info('test', { requestId: '123' });
-      
+
       expect(entries[0].context).toEqual({ service: 'test-service', requestId: '123' });
     });
   });
@@ -168,7 +168,9 @@ describe('Logger', () => {
       const serialized = JSON.stringify(entries[0]);
       expect(serialized.length).toBeLessThan(64 * 1024);
       expect(entries[0].message.startsWith('failed: xxx')).toBe(true);
-      expect(entries[0].message).toContain(`[${8 * 1024 * 1024 + 'failed: '.length - MAX_LOG_STRING_LENGTH} more characters]`);
+      expect(entries[0].message).toContain(
+        `[${8 * 1024 * 1024 + 'failed: '.length - MAX_LOG_STRING_LENGTH} more characters]`
+      );
       expect((entries[0].context?.detail as { nested: string }).nested.length).toBeLessThan(MAX_LOG_STRING_LENGTH + 64);
     });
 
@@ -202,10 +204,10 @@ describe('Logger', () => {
         defaultContext: { service: 'parent' },
         output: (entry) => entries.push(entry),
       });
-      
+
       const childLogger = parentLogger.child({ component: 'child' });
       childLogger.info('child message');
-      
+
       expect(entries[0].context).toEqual({ service: 'parent', component: 'child' });
     });
 
@@ -215,10 +217,10 @@ describe('Logger', () => {
         defaultContext: { version: '1.0' },
         output: (entry) => entries.push(entry),
       });
-      
+
       const childLogger = parentLogger.child({ version: '2.0' });
       childLogger.info('message');
-      
+
       expect(entries[0].context?.version).toBe('2.0');
     });
   });
@@ -229,10 +231,10 @@ describe('Logger', () => {
       const logger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       const error = new Error('Something went wrong');
       logger.error('Operation failed', error);
-      
+
       expect(entries[0].error).toBeDefined();
       expect(entries[0].error?.name).toBe('Error');
       expect(entries[0].error?.message).toBe('Something went wrong');
@@ -244,9 +246,9 @@ describe('Logger', () => {
       const logger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       logger.error('Operation failed', { code: 'ERR_001', details: 'Invalid input' });
-      
+
       expect(entries[0].error).toBeDefined();
       expect(entries[0].error?.message).toContain('ERR_001');
     });
@@ -256,9 +258,9 @@ describe('Logger', () => {
       const logger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       logger.error('Operation failed', 'Simple string error');
-      
+
       expect(entries[0].error?.message).toBe('Simple string error');
     });
 
@@ -267,9 +269,9 @@ describe('Logger', () => {
       const logger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       logger.error('Operation failed', undefined);
-      
+
       expect(entries[0].error).toBeUndefined();
     });
 
@@ -278,10 +280,10 @@ describe('Logger', () => {
       const logger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       const error = new Error('DB connection failed');
       logger.error('Database error', error, { database: 'neo4j', retries: 3 });
-      
+
       expect(entries[0].error).toBeDefined();
       expect(entries[0].context).toEqual({ database: 'neo4j', retries: 3 });
     });
@@ -291,9 +293,9 @@ describe('Logger', () => {
     it('should use custom output function when provided', () => {
       const customOutput = vi.fn();
       const logger = new Logger({ output: customOutput });
-      
+
       logger.info('test message');
-      
+
       expect(customOutput).toHaveBeenCalledWith(
         expect.objectContaining({
           level: 'info',
@@ -310,11 +312,11 @@ describe('Logger', () => {
       const originalLogger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       // Test with the module's createLogger by checking behavior
       const componentLogger = originalLogger.child({ component: 'TestComponent' });
       componentLogger.info('test');
-      
+
       expect(entries[0].context?.component).toBe('TestComponent');
     });
   });
@@ -328,7 +330,7 @@ describe('Logger', () => {
       silent.info('info');
       silent.warn('warn');
       silent.error('error', new Error('test'));
-      
+
       expect(consoleLogSpy).not.toHaveBeenCalled();
       expect(consoleWarnSpy).not.toHaveBeenCalled();
       expect(consoleErrorSpy).not.toHaveBeenCalled();
@@ -351,11 +353,11 @@ describe('Logger', () => {
       const logger = new Logger({
         output: (entry) => entries.push(entry),
       });
-      
+
       const before = new Date().toISOString();
       logger.info('test');
       const after = new Date().toISOString();
-      
+
       const timestamp = entries[0].timestamp;
       expect(timestamp >= before).toBe(true);
       expect(timestamp <= after).toBe(true);

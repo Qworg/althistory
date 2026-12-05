@@ -63,7 +63,15 @@ export function createFeedbackRouter(resolve: () => FeedbackService = () => getC
         return;
       }
       if (!service.enabled) {
-        sendError(req, res, 503, 'FEEDBACK_NOT_CONFIGURED', 'This server does not file feedback. Use the GitHub form instead.', {}, { success: false });
+        sendError(
+          req,
+          res,
+          503,
+          'FEEDBACK_NOT_CONFIGURED',
+          'This server does not file feedback. Use the GitHub form instead.',
+          {},
+          { success: false }
+        );
         return;
       }
 

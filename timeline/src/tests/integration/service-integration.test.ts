@@ -12,7 +12,7 @@ describe('Service Integration Tests', () => {
     const config = loadConfig();
     const dbManager = initializeDatabaseManager(config.database);
     container = initializeContainer(dbManager, config);
-    
+
     try {
       await container.initialize();
     } catch (error) {
@@ -28,12 +28,12 @@ describe('Service Integration Tests', () => {
   describe('Container Initialization', () => {
     it('should initialize all services successfully', async () => {
       const health = await container.getHealthStatus();
-      
+
       expect(health).toMatchObject({
         status: expect.stringMatching(/healthy|unhealthy/),
         services: expect.any(Object),
         database: expect.any(Object),
-        timestamp: expect.any(String)
+        timestamp: expect.any(String),
       });
 
       // Verify all services are initialized
@@ -66,14 +66,14 @@ describe('Service Integration Tests', () => {
       expect(container.temporalService).toBeDefined();
       expect(container.causalService).toBeDefined();
       expect(container.inferenceService).toBeDefined();
-      
+
       // These services should be able to interact with each other
       // through their injected dependencies
     });
 
     it('should provide database access to all services', () => {
       expect(container.databaseManager).toBeDefined();
-      
+
       // Verify database manager is accessible
       expect(container.databaseManager.getConnectionPoolStats).toBeDefined();
     });
@@ -83,10 +83,10 @@ describe('Service Integration Tests', () => {
     it('should integrate repositories with services', () => {
       const eventRepo = container.eventRepository;
       const arcRepo = container.arcRepository;
-      
+
       expect(eventRepo).toBeDefined();
       expect(arcRepo).toBeDefined();
-      
+
       // Repositories should have access to validation and cache services
       expect(eventRepo.create).toBeDefined();
       expect(arcRepo.create).toBeDefined();
@@ -97,14 +97,14 @@ describe('Service Integration Tests', () => {
     it('should support temporal validation workflow', async () => {
       const temporalService = container.temporalService;
       const validationService = container.validationService;
-      
+
       // Create test event and arc
       const event = new Event({
         id: 'test-event-1',
         description: 'Test event',
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date('2023-06-15T12:00:00Z')
+        timestamp: new Date('2023-06-15T12:00:00Z'),
       });
 
       const arc = new Arc({
@@ -112,7 +112,7 @@ describe('Service Integration Tests', () => {
         name: 'Test Arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 1
+        level: 1,
       });
 
       // Test temporal validation
@@ -126,14 +126,14 @@ describe('Service Integration Tests', () => {
     it('should support causal relationship workflow', async () => {
       const causalService = container.causalService;
       const temporalService = container.temporalService;
-      
+
       // Create test events with proper temporal ordering
       const causeEvent = new Event({
         id: 'cause-event',
         description: 'Cause event',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp: new Date('2023-06-15T10:00:00Z')
+        timestamp: new Date('2023-06-15T10:00:00Z'),
       });
 
       const effectEvent = new Event({
@@ -141,7 +141,7 @@ describe('Service Integration Tests', () => {
         description: 'Effect event',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp: new Date('2023-06-15T14:00:00Z')
+        timestamp: new Date('2023-06-15T14:00:00Z'),
       });
 
       // Test temporal paradox prevention
@@ -153,17 +153,15 @@ describe('Service Integration Tests', () => {
         events: [causeEvent.id, effectEvent.id],
         total_strength: 0,
         relationship_weights: [0.8],
-        relationships: [
-          { weight: 0.8, evidence: 'test', confidence: 0.9, relationship_type: 'direct' },
-        ],
-        depth: 1
+        relationships: [{ weight: 0.8, evidence: 'test', confidence: 0.9, relationship_type: 'direct' }],
+        depth: 1,
       };
       expect(causalService.calculateCausalStrength(path)).toBeGreaterThan(0);
     });
 
     it('should support inference workflow', async () => {
       const inferenceService = container.inferenceService;
-      
+
       // Test inference service initialization
       expect(inferenceService.analyzeEventClusters).toBeDefined();
       expect(inferenceService.updatePressureConfidence).toBeDefined();
@@ -171,7 +169,7 @@ describe('Service Integration Tests', () => {
 
     it('should support graph copy workflow', async () => {
       const graphCopyService = container.graphCopyService;
-      
+
       // Test graph copy service methods
       expect(graphCopyService.copyFullGraph).toBeDefined();
       expect(graphCopyService.copyByTimeRange).toBeDefined();
@@ -182,7 +180,7 @@ describe('Service Integration Tests', () => {
   describe('Cache Integration', () => {
     it('should integrate cache invalidation across services', async () => {
       const cacheService = container.cacheInvalidationService;
-      
+
       expect(cacheService).toBeDefined();
       expect(cacheService.invalidateEventCache).toBeDefined();
       expect(cacheService.invalidateArcCache).toBeDefined();
@@ -192,7 +190,7 @@ describe('Service Integration Tests', () => {
   describe('Database Optimization', () => {
     it('should provide database optimization services', async () => {
       const optimizationService = container.databaseOptimizationService;
-      
+
       expect(optimizationService).toBeDefined();
       expect(optimizationService.analyzeQueryPerformance).toBeDefined();
       expect(optimizationService.optimizeIndexes).toBeDefined();
@@ -219,7 +217,7 @@ describe('Service Integration Tests', () => {
     it('should maintain service availability during errors', async () => {
       // Even if one service has issues, others should remain functional
       const health = await container.getHealthStatus();
-      
+
       // Health check should always return a response
       expect(health.status).toBeDefined();
       expect(health.timestamp).toBeDefined();
@@ -229,18 +227,18 @@ describe('Service Integration Tests', () => {
   describe('Performance Integration', () => {
     it('should maintain performance across service calls', async () => {
       const startTime = Date.now();
-      
+
       // Perform multiple service operations
       const temporalService = container.temporalService;
       const validationService = container.validationService;
-      
+
       // These operations should complete quickly
       const event = new Event({
         id: 'perf-test-event',
         description: 'Performance test event',
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date()
+        timestamp: new Date(),
       });
 
       validationService.validateEvent(event);
@@ -250,12 +248,12 @@ describe('Service Integration Tests', () => {
         name: 'Performance test arc',
         start_time: new Date(event.timestamp.getTime() - 3600000),
         end_time: new Date(event.timestamp.getTime() + 3600000),
-        level: 0
+        level: 0,
       });
       temporalService.validateEventInArc(event, arc);
-      
+
       const duration = Date.now() - startTime;
-      
+
       // Service operations should be fast (under 100ms for basic operations)
       expect(duration).toBeLessThan(100);
     });
@@ -264,11 +262,11 @@ describe('Service Integration Tests', () => {
   describe('Configuration Integration', () => {
     it('should use configuration across all services', () => {
       const config = container.config;
-      
+
       expect(config).toBeDefined();
       expect(config.database).toBeDefined();
       expect(config.performance).toBeDefined();
-      
+
       // Services should have access to configuration
       expect(config.performance.queryTimeoutMs).toBeGreaterThan(0);
       expect(config.performance.maxQueryResults).toBeGreaterThan(0);

@@ -1,6 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Mock } from 'vitest';
-import { type WorldCalendarSet, axisOf, calendarIn, dateAt, instantOfAxisTime, positionOf, toAxisTime, toInstant } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  axisOf,
+  calendarIn,
+  dateAt,
+  instantOfAxisTime,
+  positionOf,
+  toAxisTime,
+  toInstant,
+} from '@althistory/calendar';
 import { Event } from '@/models';
 import { NotFoundError, ValidationError } from '@/utils/errors';
 import { InferenceService } from './InferenceService';
@@ -40,7 +49,9 @@ vi.mock('@/utils/LocalGraphStore', async (importOriginal) => {
 });
 import type { StoredCausalRelationship } from './CausalService';
 
-function makeEvent(overrides: Partial<{ id: string; actor: string; target: string; timestamp: Date; description: string }> = {}): Event {
+function makeEvent(
+  overrides: Partial<{ id: string; actor: string; target: string; timestamp: Date; description: string }> = {}
+): Event {
   return new Event({
     id: overrides.id ?? 'event-anchor',
     description: overrides.description ?? 'Founding of the republic',
@@ -83,15 +94,17 @@ function makeHarness(seedEvents: Event[]): Harness {
     return event;
   });
 
-  const createCausalLink = vi.fn(async (cause: Event, effect: Event, relationship: CausalRelationship): Promise<StoredCausalRelationship> => ({
-    id: `rel-${cause.id}-${effect.id}`,
-    cause_event_id: cause.id,
-    effect_event_id: effect.id,
-    weight: relationship.weight,
-    evidence: relationship.evidence,
-    confidence: relationship.confidence,
-    relationship_type: relationship.relationship_type,
-  }));
+  const createCausalLink = vi.fn(
+    async (cause: Event, effect: Event, relationship: CausalRelationship): Promise<StoredCausalRelationship> => ({
+      id: `rel-${cause.id}-${effect.id}`,
+      cause_event_id: cause.id,
+      effect_event_id: effect.id,
+      weight: relationship.weight,
+      evidence: relationship.evidence,
+      confidence: relationship.confidence,
+      relationship_type: relationship.relationship_type,
+    })
+  );
 
   const preventTemporalParadox = vi.fn((cause: Event, effect: Event): boolean => {
     // The project's rule: a cause may not follow its effect, but it may
@@ -147,7 +160,20 @@ const VAEL: WorldCalendarSet = {
       id: 'reckoning',
       name: 'the Reckoning',
       parts: [
-        ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
+        ...[
+          'Lowtide',
+          'Greywater',
+          'Thaw',
+          'Seedtide',
+          'Brightwater',
+          'Highsun',
+          'Saltreap',
+          'Panfire',
+          'Gale',
+          'Ebb',
+          'Wrack',
+          'Longnight',
+        ].map((name) => ({ name, days: 30 })),
         { name: 'The Drowned Days', days: 5, intercalary: true },
       ],
       epoch: 0,
@@ -157,7 +183,7 @@ const VAEL: WorldCalendarSet = {
   ],
 };
 
-describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
+describe("SimulationService steps in the graph's own calendar (#93)", () => {
   const vael = calendarIn(VAEL);
   const inVael = (year: number, part: number, day: number): Date =>
     instantOfAxisTime(positionOf(vael, { year, part, day, hour: 3, minute: 0, second: 0 })!)!;
@@ -168,7 +194,9 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
 
   function inWorld(calendar: WorldCalendarSet | null, anchor: Date): SimulationService {
     const base = makeHarness([makeEvent({ timestamp: anchor })]);
-    const { graphScopedRepositories } = base.service as unknown as { graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'] };
+    const { graphScopedRepositories } = base.service as unknown as {
+      graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'];
+    };
     return new SimulationService({
       inferenceService: new InferenceService(),
       validationService: new ValidationService(),
@@ -177,24 +205,43 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
     });
   }
 
-  it("steps a year of the world by default, not 365 Earth days", async () => {
+  it('steps a year of the world by default, not 365 Earth days', async () => {
     const result = await inWorld(VAEL, inVael(312, 2, 4)).preview({ graphId: 'g1', steps: 2 });
-    expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([[313, 2, 4, 3], [314, 2, 4, 3]]);
+    expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([
+      [313, 2, 4, 3],
+      [314, 2, 4, 3],
+    ]);
     expect(result.step).toEqual({ unit: 'year', count: 1 });
     // A world year: 365 days of 30 hours.
     expect(result.stepDurationMs).toBe(365 * 30 * 3600 * 1000);
   });
 
   it("steps the world's months, past its festival days, keeping the day", async () => {
-    const result = await inWorld(VAEL, inVael(312, 10, 30)).preview({ graphId: 'g1', steps: 3, step: { unit: 'month', count: 1 } });
+    const result = await inWorld(VAEL, inVael(312, 10, 30)).preview({
+      graphId: 'g1',
+      steps: 3,
+      step: { unit: 'month', count: 1 },
+    });
     // Wrack 30 -> Longnight 30 -> Lowtide 30 of the next year (the Drowned Days are no month).
-    expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([[312, 11, 30, 3], [313, 0, 30, 3], [313, 1, 30, 3]]);
+    expect(result.events.map((event) => worldDate(event.timestamp))).toEqual([
+      [312, 11, 30, 3],
+      [313, 0, 30, 3],
+      [313, 1, 30, 3],
+    ]);
   });
 
   it('steps Gregorian months in a graph without world calendars, each hop from the anchor so a short month does not carry on', async () => {
-    const result = await inWorld(null, new Date('1871-01-31T00:00:00Z')).preview({ graphId: 'g1', steps: 3, step: { unit: 'month', count: 1 } });
+    const result = await inWorld(null, new Date('1871-01-31T00:00:00Z')).preview({
+      graphId: 'g1',
+      steps: 3,
+      step: { unit: 'month', count: 1 },
+    });
     // Not Feb 28, Mar 28, Apr 28: a day cut to February is not cut again.
-    expect(result.events.map((event) => event.timestamp.toISOString())).toEqual(['1871-02-28T00:00:00.000Z', '1871-03-31T00:00:00.000Z', '1871-04-30T00:00:00.000Z']);
+    expect(result.events.map((event) => event.timestamp.toISOString())).toEqual([
+      '1871-02-28T00:00:00.000Z',
+      '1871-03-31T00:00:00.000Z',
+      '1871-04-30T00:00:00.000Z',
+    ]);
   });
 
   it('steps a fixed span exactly, where a double holds no whole milliseconds', async () => {
@@ -203,15 +250,21 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
     // About 127,000 years, odd: three of it pass 2^53, where 3 x span as a double rounds to even.
     const span = 4_000_000_000_000_001;
     const result = await harness.service.preview({ graphId: 'g1', steps: 3, stepDurationMs: span });
-    expect(result.events.map((event) => axisOf(event.timestamp))).toEqual([anchor + 4_000_000_000_000_001n, anchor + 8_000_000_000_000_002n, anchor + 12_000_000_000_000_003n]);
+    expect(result.events.map((event) => axisOf(event.timestamp))).toEqual([
+      anchor + 4_000_000_000_000_001n,
+      anchor + 8_000_000_000_000_002n,
+      anchor + 12_000_000_000_000_003n,
+    ]);
   });
 
   it('refuses a run whose last hop passes the end of the timeline before writing any of it', async () => {
-    const harness = makeHarness([makeEvent({ timestamp: instantOfAxisTime(toAxisTime('+280000000-06-01T00:00:00.000Z')!)! })]);
+    const harness = makeHarness([
+      makeEvent({ timestamp: instantOfAxisTime(toAxisTime('+280000000-06-01T00:00:00.000Z')!)! }),
+    ]);
     // Five hops of a million years fit before the axis's bound (about 285 million years); the sixth passes it.
-    await expect(harness.service.simulate({ graphId: 'g1', steps: 8, step: { unit: 'year', count: 1_000_000 } })).rejects.toThrow(
-      /of 8 steps would pass the end of the timeline at step 6/
-    );
+    await expect(
+      harness.service.simulate({ graphId: 'g1', steps: 8, step: { unit: 'year', count: 1_000_000 } })
+    ).rejects.toThrow(/of 8 steps would pass the end of the timeline at step 6/);
     expect(harness.create).not.toHaveBeenCalled();
   });
 
@@ -220,9 +273,15 @@ describe('SimulationService steps in the graph\'s own calendar (#93)', () => {
     const fixed = await service.preview({ graphId: 'g1', steps: 1, stepDurationMs: 1000 });
     expect(fixed.events[0]!.timestamp.getTime() - inVael(312, 2, 4).getTime()).toBe(1000);
     expect(fixed.step).toBeUndefined();
-    await expect(service.preview({ graphId: 'g1', stepDurationMs: 1000, step: { unit: 'month', count: 1 } })).rejects.toBeInstanceOf(ValidationError);
-    await expect(service.preview({ graphId: 'g1', step: { unit: 'month', count: 0 } })).rejects.toBeInstanceOf(ValidationError);
-    await expect(service.preview({ graphId: 'g1', step: { unit: 'month', count: 1.5 } })).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      service.preview({ graphId: 'g1', stepDurationMs: 1000, step: { unit: 'month', count: 1 } })
+    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(service.preview({ graphId: 'g1', step: { unit: 'month', count: 0 } })).rejects.toBeInstanceOf(
+      ValidationError
+    );
+    await expect(service.preview({ graphId: 'g1', step: { unit: 'month', count: 1.5 } })).rejects.toBeInstanceOf(
+      ValidationError
+    );
   });
 });
 
@@ -230,7 +289,9 @@ describe('SimulationService write recording', () => {
   let harness: Harness;
   function withRecorder(recorder: SimulationServiceDependencies['recorder']): SimulationService {
     harness = makeHarness([makeEvent()]);
-    const deps = (harness.service as unknown as { graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'] });
+    const deps = harness.service as unknown as {
+      graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'];
+    };
     return new SimulationService({
       inferenceService: new InferenceService(),
       validationService: new ValidationService(),
@@ -262,7 +323,9 @@ describe('SimulationService write recording', () => {
     // Swallowed, it left a milestone no version holds while the run said it succeeded.
     const error = await service.simulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SimulationRecordError);
-    expect((error as Error).message).toBe('Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there');
+    expect((error as Error).message).toBe(
+      'Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there'
+    );
     // The store's own words stay in the server's log.
     expect((error as Error).message).not.toContain('version store down');
     expect(error).toMatchObject({
@@ -288,10 +351,17 @@ describe('SimulationService write recording', () => {
     });
     const service = withRecorder({ recordEvent, recordRelationship });
     const error = await service.simulate({ graphId: 'g1', steps: 2 }).catch((caught: unknown) => caught);
-    expect((error as Error).message).toMatch(/^Simulation step 1: the link to its milestone could not be recorded as a version; it was undone/);
+    expect((error as Error).message).toMatch(
+      /^Simulation step 1: the link to its milestone could not be recorded as a version; it was undone/
+    );
     expect((error as Error).message).not.toContain('commit refused');
-    expect(error).toMatchObject({ kept: { events: ['sim-1'], relationships: [] }, undone: { events: [], relationships: ['rel-event-anchor-sim-1'] } });
-    expect(harness.deleteCausalLinkById).toHaveBeenCalledWith(expect.objectContaining({ id: 'rel-event-anchor-sim-1' }));
+    expect(error).toMatchObject({
+      kept: { events: ['sim-1'], relationships: [] },
+      undone: { events: [], relationships: ['rel-event-anchor-sim-1'] },
+    });
+    expect(harness.deleteCausalLinkById).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'rel-event-anchor-sim-1' })
+    );
     expect(recordRelationship).toHaveBeenCalledTimes(1);
   });
 
@@ -305,7 +375,10 @@ describe('SimulationService write recording', () => {
     const sent: Array<{ index: number; event: string; link?: string } | 'flushed'> = [];
     vi.mocked(flushDeferredLiveStoreSaves).mockImplementationOnce(async () => void sent.push('flushed'));
     const error = await service
-      .simulate({ graphId: 'g1', steps: 2 }, (step) => void sent.push({ index: step.index, event: step.event.id, link: step.causalLink?.id }))
+      .simulate(
+        { graphId: 'g1', steps: 2 },
+        (step) => void sent.push({ index: step.index, event: step.event.id, link: step.causalLink?.id })
+      )
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ kept: { events: ['sim-1'] } });
     // On disk first, as every reported step is.
@@ -378,9 +451,7 @@ describe('SimulationService', () => {
 
   it('rejects an unknown anchor event', async () => {
     const { service } = makeHarness([makeEvent()]);
-    await expect(
-      service.simulate({ graphId: 'g1', anchorEventId: 'missing' })
-    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(service.simulate({ graphId: 'g1', anchorEventId: 'missing' })).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it('refuses to evolve a graph with no events', async () => {
@@ -479,7 +550,9 @@ describe('SimulationService', () => {
     const { service, create } = makeHarness([makeEvent()]);
     for (const steps of [MAX_SIMULATION_STEPS + 1, 999, 1.5, 0, Number.NaN]) {
       await expect(service.simulate({ graphId: 'g1', steps })).rejects.toBeInstanceOf(ValidationError);
-      await expect(service.preview({ graphId: 'g1', steps })).rejects.toThrow('steps must be a whole number from 1 to 10');
+      await expect(service.preview({ graphId: 'g1', steps })).rejects.toThrow(
+        'steps must be a whole number from 1 to 10'
+      );
     }
     expect(create).not.toHaveBeenCalled();
     const result = await service.simulate({ graphId: 'g1', steps: MAX_SIMULATION_STEPS });

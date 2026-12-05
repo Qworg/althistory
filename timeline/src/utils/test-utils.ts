@@ -16,13 +16,13 @@ export const getTestConfig = (): DatabaseConfig => ({
     uri: process.env.NEO4J_TEST_URI || process.env.NEO4J_URI || 'bolt://localhost:7687',
     username: process.env.NEO4J_TEST_USERNAME || process.env.NEO4J_USERNAME || 'neo4j',
     password: process.env.NEO4J_TEST_PASSWORD || process.env.NEO4J_PASSWORD || 'password',
-    database: process.env.NEO4J_TEST_DATABASE || process.env.NEO4J_DATABASE || 'test'
+    database: process.env.NEO4J_TEST_DATABASE || process.env.NEO4J_DATABASE || 'test',
   },
   redis: {
     host: process.env.REDIS_TEST_HOST || process.env.REDIS_HOST || 'localhost',
     port: parseInt(process.env.REDIS_TEST_PORT || process.env.REDIS_PORT || '6379', 10),
-    password: process.env.REDIS_TEST_PASSWORD || process.env.REDIS_PASSWORD
-  }
+    password: process.env.REDIS_TEST_PASSWORD || process.env.REDIS_PASSWORD,
+  },
 });
 
 /**
@@ -61,10 +61,7 @@ export async function isRedisAvailable(): Promise<boolean> {
  * Check if both databases are available
  */
 export async function areDatabasesAvailable(): Promise<boolean> {
-  const [neo4jAvailable, redisAvailable] = await Promise.all([
-    isNeo4jAvailable(),
-    isRedisAvailable()
-  ]);
+  const [neo4jAvailable, redisAvailable] = await Promise.all([isNeo4jAvailable(), isRedisAvailable()]);
   return neo4jAvailable && redisAvailable;
 }
 
@@ -103,17 +100,17 @@ export async function createTestDatabaseManager(): Promise<DatabaseManager | nul
   try {
     const testConfig = getTestConfig();
     const manager = initializeDatabaseManager(testConfig);
-    
+
     // Try to initialize connections
     await manager.initializeNeo4j();
-    
+
     // Try Redis if available
     try {
       await manager.initializeRedis();
     } catch (error) {
       console.warn('Redis not available, continuing without it');
     }
-    
+
     // `initializeDatabaseManager` installs a `LocalDatabaseManager` when local
     // execution is enabled. This helper drives the Neo4j-backed manager, so
     // report the union it hands back as that manager; a local run simply keeps
@@ -131,7 +128,8 @@ export async function createTestDatabaseManager(): Promise<DatabaseManager | nul
 export async function cleanupTestData(manager: DatabaseManager, prefix: string = 'test_'): Promise<void> {
   try {
     const session = manager.getNeo4jSession();
-    await session.run(`
+    await session.run(
+      `
       MATCH (n) 
       WHERE n.id IS NOT NULL AND (
         n.id STARTS WITH $prefix OR 
@@ -141,7 +139,9 @@ export async function cleanupTestData(manager: DatabaseManager, prefix: string =
         n.id STARTS WITH 'advanced_'
       )
       DETACH DELETE n
-    `, { prefix });
+    `,
+      { prefix }
+    );
     await session.close();
   } catch (error) {
     console.warn('Could not clean up test data:', errorMessage(error));

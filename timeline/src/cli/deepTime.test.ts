@@ -21,7 +21,8 @@ import { withAxisTimes } from './mcp/worldDates';
 /** The moment of each event as an axis time, which every reader of a timestamp reads alike. */
 const momentsOf = (events: EventDto[]) => events.map((event) => toAxisTime(event.timestamp)!);
 
-const isSorted = (moments: bigint[]) => moments.every((moment, index) => index === 0 || compareAxisTime(moments[index - 1]!, moment) <= 0);
+const isSorted = (moments: bigint[]) =>
+  moments.every((moment, index) => index === 0 || compareAxisTime(moments[index - 1]!, moment) <= 0);
 
 /** The checksum an export document claims, and the one its data section has. */
 function checksums(content: string): { claimed: string; actual: string; version: string; document: any } {
@@ -34,11 +35,19 @@ function checksums(content: string): { claimed: string; actual: string; version:
   };
 }
 
-describe('the generator\'s integrity pass beyond a Date\'s range', () => {
+describe("the generator's integrity pass beyond a Date's range", () => {
   // verifyIntegrityPass is private; it is what reports a generated timeline's
   // inverted links and unordered events, and it must read deep moments exactly.
-  const pass = (events: Array<{ timestamp: string }>, arcs: Array<{ start_time: string; end_time: string }>, links: Array<{ causeIndex: number; effectIndex: number }>) =>
-    (new TimelineGenerator() as unknown as { verifyIntegrityPass: (e: unknown, a: unknown, l: unknown) => { issues: Array<{ type: string }> } }).verifyIntegrityPass(events, arcs, links);
+  const pass = (
+    events: Array<{ timestamp: string }>,
+    arcs: Array<{ start_time: string; end_time: string }>,
+    links: Array<{ causeIndex: number; effectIndex: number }>
+  ) =>
+    (
+      new TimelineGenerator() as unknown as {
+        verifyIntegrityPass: (e: unknown, a: unknown, l: unknown) => { issues: Array<{ type: string }> };
+      }
+    ).verifyIntegrityPass(events, arcs, links);
 
   it('reports a cause that follows its effect at +300000', () => {
     const report = pass(
@@ -105,13 +114,20 @@ describe('deep time', () => {
       const listed = await engine.listEvents(graphId);
       expect(listed.map((event) => event.description)).toEqual(DATES.map(([description]) => description));
       expect(isSorted(momentsOf(listed))).toBe(true);
-      expect(listed.map((event) => event.timestamp)).toEqual(DATES.map(([, timestamp]) => isoOfAxisTime(toAxisTime(timestamp)!)));
+      expect(listed.map((event) => event.timestamp)).toEqual(
+        DATES.map(([, timestamp]) => isoOfAxisTime(toAxisTime(timestamp)!))
+      );
     });
 
     it('reads the year-first text the app writes, and keeps 500,000 BCE as it is', async () => {
       const graph = await engine.createGraph('Year first');
       created.push(graph.id);
-      const event = await engine.createEvent(graph.id, { description: 'Fire', timestamp: '500000 BCE', actor: 'A', target: 'B' });
+      const event = await engine.createEvent(graph.id, {
+        description: 'Fire',
+        timestamp: '500000 BCE',
+        actor: 'A',
+        target: 'B',
+      });
       expect(event.timestamp).toBe('-499999-01-01T00:00:00.000Z');
       expect(withAxisTimes(event)).toMatchObject({ timestampMs: String(toAxisTime('-499999-01-01T00:00:00.000Z')) });
     });
@@ -132,20 +148,46 @@ describe('deep time', () => {
     it('orders two moments a millisecond apart, far past where a double can tell them apart', async () => {
       const graph = await engine.createGraph('Milliseconds');
       created.push(graph.id);
-      const later = await engine.createEvent(graph.id, { description: 'later', timestamp: '+200000000-01-01T00:00:00.001Z', actor: 'A', target: 'B' });
-      const earlier = await engine.createEvent(graph.id, { description: 'earlier', timestamp: '+200000000-01-01T00:00:00.000Z', actor: 'A', target: 'B' });
+      const later = await engine.createEvent(graph.id, {
+        description: 'later',
+        timestamp: '+200000000-01-01T00:00:00.001Z',
+        actor: 'A',
+        target: 'B',
+      });
+      const earlier = await engine.createEvent(graph.id, {
+        description: 'earlier',
+        timestamp: '+200000000-01-01T00:00:00.000Z',
+        actor: 'A',
+        target: 'B',
+      });
       const listed = await engine.listEvents(graph.id);
       expect(listed.map((event) => event.description)).toEqual(['earlier', 'later']);
       // A cause one millisecond after its effect is a paradox, and refused.
-      await expect(engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: later.id, effectId: earlier.id })).rejects.toThrow();
-      await expect(engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: earlier.id, effectId: later.id })).resolves.toBeDefined();
+      await expect(
+        engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: later.id, effectId: earlier.id })
+      ).rejects.toThrow();
+      await expect(
+        engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: earlier.id, effectId: later.id })
+      ).resolves.toBeDefined();
     });
 
     it('validates causal order across the whole range, and refuses a cause after its effect', async () => {
       const { graphId, ids } = await build();
-      await engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[0]!, effectId: ids[1]!, type: 'indirect' });
-      await engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[2]!, effectId: ids[3]!, type: 'indirect' });
-      await expect(engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[4]!, effectId: ids[0]! })).rejects.toThrow(/after|paradox|before/i);
+      await engine.createCausalLink(graphId, {
+        reasoning: 'Test evidence',
+        causeId: ids[0]!,
+        effectId: ids[1]!,
+        type: 'indirect',
+      });
+      await engine.createCausalLink(graphId, {
+        reasoning: 'Test evidence',
+        causeId: ids[2]!,
+        effectId: ids[3]!,
+        type: 'indirect',
+      });
+      await expect(
+        engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[4]!, effectId: ids[0]! })
+      ).rejects.toThrow(/after|paradox|before/i);
       const report = await engine.validateGraph(graphId);
       expect(report.valid).toBe(true);
       expect(report.errorCount).toBe(0);
@@ -153,11 +195,18 @@ describe('deep time', () => {
 
     it('holds an arc from 500,000 BCE to 300,000 CE, with its events in it', async () => {
       const { graphId, ids } = await build();
-      const arc = await engine.createArc(graphId, { name: 'The whole story', startTime: '-499999-01-01T00:00:00Z', endTime: '+300000-12-31T23:59:59.999Z' });
+      const arc = await engine.createArc(graphId, {
+        name: 'The whole story',
+        startTime: '-499999-01-01T00:00:00Z',
+        endTime: '+300000-12-31T23:59:59.999Z',
+      });
       expect(arc.startTime).toBe('-499999-01-01T00:00:00.000Z');
       expect(arc.endTime).toBe('+300000-12-31T23:59:59.999Z');
       await engine.assignEventToArc(graphId, ids[4]!, arc.id);
-      expect(withAxisTimes(arc)).toMatchObject({ startTimeMs: String(toAxisTime(arc.startTime)), endTimeMs: String(toAxisTime(arc.endTime)) });
+      expect(withAxisTimes(arc)).toMatchObject({
+        startTimeMs: String(toAxisTime(arc.startTime)),
+        endTimeMs: String(toAxisTime(arc.endTime)),
+      });
       const report = await engine.validateGraph(graphId);
       expect(report.errorCount).toBe(0);
     });
@@ -165,7 +214,11 @@ describe('deep time', () => {
     it('expands inside an arc that ends on the last millisecond of +300000, to the millisecond', async () => {
       // Past about 287,000 CE a double has no whole milliseconds: this end rounds up to the next year if it goes through getTime().
       const { graphId, ids } = await build();
-      const arc = await engine.createArc(graphId, { name: 'Age', startTime: '+300000-01-01T00:00:00Z', endTime: '+300000-12-31T23:59:59.999Z' });
+      const arc = await engine.createArc(graphId, {
+        name: 'Age',
+        startTime: '+300000-01-01T00:00:00Z',
+        endTime: '+300000-12-31T23:59:59.999Z',
+      });
       await engine.assignEventToArc(graphId, ids[4]!, arc.id);
 
       const preview = await engine.generateExpand({ graphId, arcId: arc.id, eventCount: 3, dryRun: true });
@@ -184,7 +237,13 @@ describe('deep time', () => {
       }
 
       // A time window inside the arc is clamped to it exactly, too.
-      const windowed = await engine.generateExpand({ graphId, arcId: arc.id, timeWindow: '+300000-06/+300000-12', eventCount: 2, dryRun: true });
+      const windowed = await engine.generateExpand({
+        graphId,
+        arcId: arc.id,
+        timeWindow: '+300000-06/+300000-12',
+        eventCount: 2,
+        dryRun: true,
+      });
       expect(windowed.arcs[0]!.endTime).toBe('+300000-12-31T23:59:59.999Z');
       expect((await engine.validateGraph(graphId)).errorCount).toBe(0);
     });
@@ -192,15 +251,25 @@ describe('deep time', () => {
     it('is exported as version 1.1, with a checksum that matches, and imports again to the same moments', async () => {
       const { graphId, ids } = await build();
       await engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[0]!, effectId: ids[1]! });
-      await engine.createArc(graphId, { name: 'Ages', startTime: '-499999-01-01T00:00:00Z', endTime: '+300000-12-31T23:59:59.999Z' });
+      await engine.createArc(graphId, {
+        name: 'Ages',
+        startTime: '-499999-01-01T00:00:00Z',
+        endTime: '+300000-12-31T23:59:59.999Z',
+      });
 
       const exported = checksums((await engine.exportGraph(graphId, 'json')).content!);
       expect(exported.version).toBe('1.1');
       expect(exported.claimed).toBe(exported.actual);
-      expect(exported.document.data.events.map((event: { timestamp: string }) => event.timestamp)).toContain('+300000-01-01T00:00:00.000Z');
-      expect(exported.document.data.events.map((event: { timestamp: string }) => event.timestamp)).toContain('-499999-06-15T00:00:00.000Z');
+      expect(exported.document.data.events.map((event: { timestamp: string }) => event.timestamp)).toContain(
+        '+300000-01-01T00:00:00.000Z'
+      );
+      expect(exported.document.data.events.map((event: { timestamp: string }) => event.timestamp)).toContain(
+        '-499999-06-15T00:00:00.000Z'
+      );
 
-      const imported = await engine.importGraph(JSON.stringify(exported.document), { graphId: (await engine.createGraph('Imported')).id });
+      const imported = await engine.importGraph(JSON.stringify(exported.document), {
+        graphId: (await engine.createGraph('Imported')).id,
+      });
       created.push(imported.graphId);
       expect(imported.imported.events).toBe(DATES.length);
       const before = await engine.listEvents(graphId);
@@ -233,8 +302,18 @@ describe('deep time', () => {
     it('writes version 1.0 for a graph inside what a Date holds, with its checksum', async () => {
       const graph = await engine.createGraph('Modern');
       created.push(graph.id);
-      await engine.createEvent(graph.id, { description: 'Sarajevo', timestamp: '1914-06-28T10:00:00Z', actor: 'Princip', target: 'Franz Ferdinand' });
-      await engine.createEvent(graph.id, { description: 'Caesar', timestamp: '-000043-03-15T00:00:00Z', actor: 'Senate', target: 'Caesar' });
+      await engine.createEvent(graph.id, {
+        description: 'Sarajevo',
+        timestamp: '1914-06-28T10:00:00Z',
+        actor: 'Princip',
+        target: 'Franz Ferdinand',
+      });
+      await engine.createEvent(graph.id, {
+        description: 'Caesar',
+        timestamp: '-000043-03-15T00:00:00Z',
+        actor: 'Senate',
+        target: 'Caesar',
+      });
       const exported = checksums((await engine.exportGraph(graph.id, 'json')).content!);
       expect(exported.version).toBe('1.0');
       expect(exported.claimed).toBe(exported.actual);
@@ -243,7 +322,11 @@ describe('deep time', () => {
     it('lists a history with years before 1 CE in the order of time', async () => {
       const graph = await engine.createGraph('Antiquity');
       created.push(graph.id);
-      for (const [description, timestamp] of [['b', '-000043-03-15T00:00:00Z'], ['a', '-000100-07-12T00:00:00Z'], ['c', '0001-01-01T00:00:00Z']] as const) {
+      for (const [description, timestamp] of [
+        ['b', '-000043-03-15T00:00:00Z'],
+        ['a', '-000100-07-12T00:00:00Z'],
+        ['c', '0001-01-01T00:00:00Z'],
+      ] as const) {
         await engine.createEvent(graph.id, { description, timestamp, actor: 'A', target: 'B' });
       }
       expect((await engine.listEvents(graph.id)).map((event) => event.description)).toEqual(['a', 'b', 'c']);
@@ -279,14 +362,19 @@ describe('deep time', () => {
       const texts = ['Ember 4, 20 BF', 'Ash 9, 250000 AF', 'Rest 2, 500000 AF, 17:30', 'Ember 1, 1000000 AF'];
       const ids: string[] = [];
       for (const [index, timestamp] of [2, 0, 3, 1].entries()) {
-        const event = await engine.createEvent(graph.id, { description: `Event ${timestamp}`, timestamp: texts[timestamp]!, actor: 'Folk', target: 'Land' });
+        const event = await engine.createEvent(graph.id, {
+          description: `Event ${timestamp}`,
+          timestamp: texts[timestamp]!,
+          actor: 'Folk',
+          target: 'Land',
+        });
         ids[timestamp] = event.id;
         expect(index).toBeGreaterThanOrEqual(0);
       }
       return { graphId: graph.id, ids };
     }
 
-    it('keeps each event where it falls, listed in order, and shows them in the world\'s notation', async () => {
+    it("keeps each event where it falls, listed in order, and shows them in the world's notation", async () => {
       const { graphId } = await build();
       const listed = await engine.listEvents(graphId);
       expect(listed.map((event) => event.description)).toEqual(['Event 0', 'Event 1', 'Event 2', 'Event 3']);
@@ -297,12 +385,19 @@ describe('deep time', () => {
       expect(momentsOf(listed).every((moment) => moment < MAX_AXIS_MS)).toBe(true);
     });
 
-    it('filters by the world\'s own dates, and validates causal order', async () => {
+    it("filters by the world's own dates, and validates causal order", async () => {
       const { graphId, ids } = await build();
       const middle = await engine.listEvents(graphId, { from: 'Ember 1, 100 AF', to: 'Rest 3, 600000 AF' });
       expect(middle.map((event) => event.description)).toEqual(['Event 1', 'Event 2']);
-      await engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[0]!, effectId: ids[3]!, type: 'indirect' });
-      await expect(engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[3]!, effectId: ids[1]! })).rejects.toThrow();
+      await engine.createCausalLink(graphId, {
+        reasoning: 'Test evidence',
+        causeId: ids[0]!,
+        effectId: ids[3]!,
+        type: 'indirect',
+      });
+      await expect(
+        engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: ids[3]!, effectId: ids[1]! })
+      ).rejects.toThrow();
       expect((await engine.validateGraph(graphId)).valid).toBe(true);
     });
 
@@ -337,7 +432,12 @@ describe('deep time', () => {
     it("expands a chronicle of one event over a year of the world's either side of it", async () => {
       const graph = await engine.createGraph('One event', 'A single moment', WORLD);
       created.push(graph.id);
-      const event = await engine.createEvent(graph.id, { description: 'The Thaw', timestamp: 'Ash 9, 250000 AF', actor: 'Folk', target: 'Land' });
+      const event = await engine.createEvent(graph.id, {
+        description: 'The Thaw',
+        timestamp: 'Ash 9, 250000 AF',
+        actor: 'Folk',
+        target: 'Land',
+      });
       const expanded = await engine.generateExpand({ graphId: graph.id, eventCount: 2, dryRun: false });
       const at = toAxisTime(event.timestamp)!;
       // The world's average year: 84.1 thirty-hour days.
@@ -385,7 +485,14 @@ describe('deep time', () => {
 
     it('refuses a span a second inside-out', async () => {
       await expect(
-        engine.generateTimeline({ premise: 'The first reef', divergencePoint: 'A reef forms', startDate: LATER, endDate: EARLIER, eventCount: 3, dryRun: true })
+        engine.generateTimeline({
+          premise: 'The first reef',
+          divergencePoint: 'A reef forms',
+          startDate: LATER,
+          endDate: EARLIER,
+          eventCount: 3,
+          dryRun: true,
+        })
       ).rejects.toThrow(/end date must be after the start date/);
     });
 
@@ -393,9 +500,19 @@ describe('deep time', () => {
       const graph = await engine.createGraph('Reef');
       created.push(graph.id);
       const at = '-200000000-01-01T00:00:00.001Z';
-      const pivot = await engine.createEvent(graph.id, { description: 'A reef forms', timestamp: at, actor: 'Coral', target: 'Sea' });
+      const pivot = await engine.createEvent(graph.id, {
+        description: 'A reef forms',
+        timestamp: at,
+        actor: 'Coral',
+        target: 'Sea',
+      });
 
-      const simulated = await engine.generateSimulate({ graphId: graph.id, steps: 2, timeAdvanceMonths: 12, dryRun: true });
+      const simulated = await engine.generateSimulate({
+        graphId: graph.id,
+        steps: 2,
+        timeAdvanceMonths: 12,
+        dryRun: true,
+      });
       // Twelve months of the graph's calendar (Gregorian here): the same day a year on, to the millisecond.
       expect(simulated.events.map((event) => toAxisTime(event.timestamp)!)).toEqual([
         toAxisTime('-199999999-01-01T00:00:00.001Z')!,

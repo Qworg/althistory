@@ -50,12 +50,18 @@ export function needsCalendar(text: string): boolean {
  * 'end'`, a world date without a time is the last moment of the day, month
  * or year it names (an arc's end); ISO text is the instant it names.
  */
-export function readAgentTimestamp(text: string, calendar?: WorldCalendarSet, edge: 'start' | 'end' = 'start'): AgentTimestamp {
+export function readAgentTimestamp(
+  text: string,
+  calendar?: WorldCalendarSet,
+  edge: 'start' | 'end' = 'start'
+): AgentTimestamp {
   // As an end, a world date without a time is the last moment of what it names (the package's rule).
   const read = readWorldTimestamp(calendar, String(text), edge);
   if (!read) {
     if (calendar) {
-      throw new ValidationErrorCLI(`Invalid timestamp: ${unreadDateReason(calendar, String(text))} A date in the world's calendar reads like "${worldExample(calendar)}".`);
+      throw new ValidationErrorCLI(
+        `Invalid timestamp: ${unreadDateReason(calendar, String(text))} A date in the world's calendar reads like "${worldExample(calendar)}".`
+      );
     }
     // The reason, which says what is wrong with year-first text ("-0043" names two years).
     throw new ValidationErrorCLI(`Invalid timestamp: ${unreadDateReason(null, String(text))}`);

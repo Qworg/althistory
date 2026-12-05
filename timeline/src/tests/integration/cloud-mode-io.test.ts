@@ -169,10 +169,7 @@ describe('Cloud mode I/O subsystem (localExecution.enabled = false)', () => {
     });
 
     it('GET /api/graphs lists graphs from the configured data directory', async () => {
-      const response = await request(app)
-        .get('/api/graphs')
-        .set('X-API-Key', writeKey)
-        .expect(200);
+      const response = await request(app).get('/api/graphs').set('X-API-Key', writeKey).expect(200);
 
       expect(response.body.success).toBe(true);
       const names = (response.body.data as Array<{ name: string }>).map((g) => g.name);
@@ -202,10 +199,7 @@ describe('Cloud mode I/O subsystem (localExecution.enabled = false)', () => {
     });
 
     it('GET /api/export/jobs/:jobId returns the created job', async () => {
-      const response = await request(app)
-        .get(`/api/export/jobs/${jobId}`)
-        .set('X-API-Key', writeKey)
-        .expect(200);
+      const response = await request(app).get(`/api/export/jobs/${jobId}`).set('X-API-Key', writeKey).expect(200);
 
       expect(response.body.success).toBe(true);
       expect(response.body.data.id).toBe(jobId);
@@ -225,9 +219,7 @@ describe('Cloud mode I/O subsystem (localExecution.enabled = false)', () => {
         },
       });
 
-      await expect(
-        fs.access(path.join(testDataDir, 'jobs', `${job.id}.json`))
-      ).resolves.toBeUndefined();
+      await expect(fs.access(path.join(testDataDir, 'jobs', `${job.id}.json`))).resolves.toBeUndefined();
 
       const reloaded = new JobRepository({ dataDir: testDataDir });
       await reloaded.initialize();
@@ -275,10 +267,7 @@ describe('Cloud mode I/O subsystem (localExecution.enabled = false)', () => {
       // in-process afterwards.
       service.stop();
 
-      const raw = await fs.readFile(
-        path.join(testDataDir, 'rate-limits', 'limits.json'),
-        'utf8'
-      );
+      const raw = await fs.readFile(path.join(testDataDir, 'rate-limits', 'limits.json'), 'utf8');
       const persisted = JSON.parse(raw) as Array<{ keyId: string }>;
       expect(persisted.some((state) => state.keyId === 'cloud-mode-key')).toBe(true);
     });

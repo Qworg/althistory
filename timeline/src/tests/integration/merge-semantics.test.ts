@@ -163,8 +163,18 @@ describe('Merge semantics (local execution)', () => {
 
     await container.graphRepository.commitChanges(target.id, add('base', 'base'), 'create', 'base');
     await container.graphRepository.commitChanges(source.id, add('base', 'base'), 'create', 'base');
-    await container.graphRepository.commitChanges(target.id, add('target first', 'target second'), 'update', 'target edit');
-    await container.graphRepository.commitChanges(source.id, add('source first', 'source second'), 'update', 'source edit');
+    await container.graphRepository.commitChanges(
+      target.id,
+      add('target first', 'target second'),
+      'update',
+      'target edit'
+    );
+    await container.graphRepository.commitChanges(
+      source.id,
+      add('source first', 'source second'),
+      'update',
+      'source edit'
+    );
 
     return { target, source };
   }
@@ -332,10 +342,7 @@ describe('Merge semantics (local execution)', () => {
       const { target, source } = await seedConflictingPair();
 
       await expect(
-        isolatedService.mergeGraph(
-          target.id,
-          manualRequest(source.id, { [`event:${ENTITY_ID}`]: null })
-        )
+        isolatedService.mergeGraph(target.id, manualRequest(source.id, { [`event:${ENTITY_ID}`]: null }))
       ).rejects.toThrow(ValidationError);
 
       // Nothing was committed: the target is still at version 1.
@@ -346,10 +353,7 @@ describe('Merge semantics (local execution)', () => {
       const { target, source } = await seedConflictingPair();
 
       await expect(
-        isolatedService.mergeGraph(
-          target.id,
-          manualRequest(source.id, { [`event:${ENTITY_ID}`]: '' })
-        )
+        isolatedService.mergeGraph(target.id, manualRequest(source.id, { [`event:${ENTITY_ID}`]: '' }))
       ).rejects.toThrow(ValidationError);
 
       expect((await container.graphRepository.getLatestVersion(target.id))?.version).toBe(1);
@@ -359,10 +363,7 @@ describe('Merge semantics (local execution)', () => {
       const { target, source } = await seedConflictingPair();
 
       await expect(
-        isolatedService.mergeGraph(
-          target.id,
-          manualRequest(source.id, { [`event:${ENTITY_ID}`]: 'garbage' })
-        )
+        isolatedService.mergeGraph(target.id, manualRequest(source.id, { [`event:${ENTITY_ID}`]: 'garbage' }))
       ).rejects.toThrow(ValidationError);
 
       expect((await container.graphRepository.getLatestVersion(target.id))?.version).toBe(1);
@@ -372,10 +373,7 @@ describe('Merge semantics (local execution)', () => {
       const { target, source } = await seedConflictingPair();
 
       await expect(
-        isolatedService.mergeGraph(
-          target.id,
-          manualRequest(source.id, { [`event:${ENTITY_ID}`]: ['keep-source'] })
-        )
+        isolatedService.mergeGraph(target.id, manualRequest(source.id, { [`event:${ENTITY_ID}`]: ['keep-source'] }))
       ).rejects.toThrow(ValidationError);
 
       expect((await container.graphRepository.getLatestVersion(target.id))?.version).toBe(1);

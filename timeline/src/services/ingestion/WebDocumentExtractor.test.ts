@@ -7,13 +7,22 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { WebDocumentExtractor, htmlToText, decodeHtmlEntities, isWikipediaUrl, stripControlCharacters } from './WebDocumentExtractor';
+import {
+  WebDocumentExtractor,
+  htmlToText,
+  decodeHtmlEntities,
+  isWikipediaUrl,
+  stripControlCharacters,
+} from './WebDocumentExtractor';
 import { HttpClient, HttpRequest, HttpResponse } from './http';
 
 class SingleResponseHttpClient implements HttpClient {
   readonly requests: HttpRequest[] = [];
 
-  constructor(private readonly body: string, private readonly contentType = 'text/html') {}
+  constructor(
+    private readonly body: string,
+    private readonly contentType = 'text/html'
+  ) {}
 
   async request(request: HttpRequest): Promise<HttpResponse> {
     this.requests.push(request);
@@ -132,8 +141,9 @@ describe('htmlToText', () => {
   });
 
   it('returns when there are many scripts and styles', () => {
-    const page = Array.from({ length: 200 }, (_value, index) =>
-      `<script>${index}();</script><style>.c${index} { color: red; }</style><p>Text ${index}.</p>`
+    const page = Array.from(
+      { length: 200 },
+      (_value, index) => `<script>${index}();</script><style>.c${index} { color: red; }</style><p>Text ${index}.</p>`
     ).join('');
 
     const text = htmlToText(page);

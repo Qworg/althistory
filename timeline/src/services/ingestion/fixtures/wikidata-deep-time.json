@@ -1,11 +1,6 @@
 {
   "head": {
-    "vars": [
-      "event",
-      "eventLabel",
-      "date",
-      "precision"
-    ]
+    "vars": ["event", "eventLabel", "date", "precision"]
   },
   "results": {
     "bindings": [

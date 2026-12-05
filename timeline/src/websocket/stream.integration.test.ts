@@ -327,11 +327,7 @@ describe('WebSocket streaming (requirement 16)', () => {
   }
 
   /** Wait until the handler's socket is holding at least `bytes` unsent. */
-  async function waitForBufferedOver(
-    local: LocalHandler,
-    bytes: number,
-    timeoutMs = 5000
-  ): Promise<void> {
+  async function waitForBufferedOver(local: LocalHandler, bytes: number, timeoutMs = 5000): Promise<void> {
     const start = Date.now();
     for (;;) {
       const bufferedAmount = serverSideSocket(local).bufferedAmount;
@@ -339,9 +335,7 @@ describe('WebSocket streaming (requirement 16)', () => {
         return;
       }
       if (Date.now() - start > timeoutMs) {
-        throw new Error(
-          `the socket never buffered ${bytes} bytes (bufferedAmount ${bufferedAmount})`
-        );
+        throw new Error(`the socket never buffered ${bytes} bytes (bufferedAmount ${bufferedAmount})`);
       }
       await settle(10);
     }
@@ -543,10 +537,7 @@ describe('WebSocket streaming (requirement 16)', () => {
     return expectUpgradeRejectedAt(STREAM_PATH, query);
   }
 
-  function expectUpgradeRejectedAt(
-    requestPath: string,
-    query: string
-  ): Promise<UpgradeRejection> {
+  function expectUpgradeRejectedAt(requestPath: string, query: string): Promise<UpgradeRejection> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}${requestPath}${query}`);
       let settled = false;
@@ -570,7 +561,10 @@ describe('WebSocket streaming (requirement 16)', () => {
           const parsed: unknown = JSON.parse(text);
           // The envelope every HTTP error has (#116).
           const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : {};
-          const code = typeof error.code === 'string' && typeof error.requestId === 'string' && error.path === requestPath ? error.code : '';
+          const code =
+            typeof error.code === 'string' && typeof error.requestId === 'string' && error.path === requestPath
+              ? error.code
+              : '';
           resolve({ statusCode: res.statusCode ?? 0, code });
         });
       });
@@ -640,9 +634,14 @@ describe('WebSocket streaming (requirement 16)', () => {
         try {
           const parsed: unknown = JSON.parse(body);
           // The envelope every HTTP error has (#116): `{ error: { code, message, path, requestId } }`.
-          if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.code === 'string'
-            && typeof parsed.error.message === 'string' && typeof parsed.error.requestId === 'string'
-            && typeof parsed.error.path === 'string') {
+          if (
+            isRecord(parsed) &&
+            isRecord(parsed.error) &&
+            typeof parsed.error.code === 'string' &&
+            typeof parsed.error.message === 'string' &&
+            typeof parsed.error.requestId === 'string' &&
+            typeof parsed.error.path === 'string'
+          ) {
             code = parsed.error.code;
           }
         } catch {
@@ -690,9 +689,7 @@ describe('WebSocket streaming (requirement 16)', () => {
     const start = Date.now();
     while (sessions.countFor(keyId) !== expected) {
       if (Date.now() - start > timeoutMs) {
-        throw new Error(
-          `session count for ${keyId} was ${sessions.countFor(keyId)}, expected ${expected}`
-        );
+        throw new Error(`session count for ${keyId} was ${sessions.countFor(keyId)}, expected ${expected}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -700,10 +697,7 @@ describe('WebSocket streaming (requirement 16)', () => {
 
   describe('POST /api/stream/token', () => {
     it('requires authentication', async () => {
-      const response = await request(app)
-        .post('/api/stream/token')
-        .set('X-Graph-Id', graphId)
-        .send({});
+      const response = await request(app).post('/api/stream/token').set('X-Graph-Id', graphId).send({});
       expect(response.status).toBe(401);
     });
 
@@ -979,7 +973,11 @@ describe('WebSocket streaming (requirement 16)', () => {
       const harness = await connectAccepted(token);
       try {
         const event = (requestId: string, timestamp: unknown) =>
-          sendJson(harness, { type: 'event', requestId, data: { description: requestId, actor: 'A', target: 'B', timestamp } });
+          sendJson(harness, {
+            type: 'event',
+            requestId,
+            data: { description: requestId, actor: 'A', target: 'B', timestamp },
+          });
         event('month', '1871-03');
         const month = await harness.next();
         expect(month.success).toBe(true);
@@ -993,7 +991,11 @@ describe('WebSocket streaming (requirement 16)', () => {
         expect(zero.success).toBe(false);
         expect(String(zero.error)).toMatch(/timestamp/);
 
-        sendJson(harness, { type: 'arc', requestId: 'year', data: { name: 'A year', level: 0, start_time: '1871', end_time: '1871' } });
+        sendJson(harness, {
+          type: 'arc',
+          requestId: 'year',
+          data: { name: 'A year', level: 0, start_time: '1871', end_time: '1871' },
+        });
         const arc = await harness.next();
         expect(arc.success).toBe(true);
         const stored2 = await scoped.arcRepository.findById(arc.entityId as string);
@@ -1068,28 +1070,62 @@ describe('WebSocket streaming (requirement 16)', () => {
           sendJson(harness, { type: 'arc', requestId, data });
           return harness.next();
         };
-        const parent = await send('p', { name: 'Age', start_time: '1400-01-01T00:00:00.000Z', end_time: '1600-01-01T00:00:00.000Z', level: 0 });
+        const parent = await send('p', {
+          name: 'Age',
+          start_time: '1400-01-01T00:00:00.000Z',
+          end_time: '1600-01-01T00:00:00.000Z',
+          level: 0,
+        });
         expect(parent.success).toBe(true);
         const within = { start_time: '1450-01-01T00:00:00.000Z', end_time: '1550-01-01T00:00:00.000Z' };
         // A root above level 0, a missing parent, a level that does not fit, and a span outside the parent: all refused.
         expect((await send('r1', { name: 'Root1', ...within, level: 1 })).success).toBe(false);
-        expect((await send('r2', { name: 'Orphan', ...within, level: 1, parent_arc_id: 'nowhere' })).success).toBe(false);
-        expect((await send('r3', { name: 'Skip', ...within, level: 2, parent_arc_id: parent.entityId })).success).toBe(false);
-        expect((await send('r4', { name: 'Outside', start_time: '1300-01-01T00:00:00.000Z', end_time: '1500-01-01T00:00:00.000Z', level: 1, parent_arc_id: parent.entityId })).success).toBe(false);
+        expect((await send('r2', { name: 'Orphan', ...within, level: 1, parent_arc_id: 'nowhere' })).success).toBe(
+          false
+        );
+        expect((await send('r3', { name: 'Skip', ...within, level: 2, parent_arc_id: parent.entityId })).success).toBe(
+          false
+        );
+        expect(
+          (
+            await send('r4', {
+              name: 'Outside',
+              start_time: '1300-01-01T00:00:00.000Z',
+              end_time: '1500-01-01T00:00:00.000Z',
+              level: 1,
+              parent_arc_id: parent.entityId,
+            })
+          ).success
+        ).toBe(false);
         const child = await send('ok', { name: 'Reign', ...within, level: 1, parent_arc_id: parent.entityId });
         expect(child.success).toBe(true);
         const scoped = await container.graphScopedRepositories(graphId);
-        expect((await scoped.arcRepository.findById(child.entityId as string))?.metadata?.parentArcId).toBe(parent.entityId);
-        expect((await scoped.arcRepository.findAll()).map((arc) => arc.name)).not.toEqual(expect.arrayContaining(['Root1', 'Orphan', 'Skip', 'Outside']));
+        expect((await scoped.arcRepository.findById(child.entityId as string))?.metadata?.parentArcId).toBe(
+          parent.entityId
+        );
+        expect((await scoped.arcRepository.findAll()).map((arc) => arc.name)).not.toEqual(
+          expect.arrayContaining(['Root1', 'Orphan', 'Skip', 'Outside'])
+        );
 
         // With no level given, as POST /api/arcs takes one: its parent's level and one, or a root.
-        const derived = await send('derived', { name: 'Decade', start_time: '1460-01-01T00:00:00.000Z', end_time: '1470-01-01T00:00:00.000Z', parent_arc_id: child.entityId });
+        const derived = await send('derived', {
+          name: 'Decade',
+          start_time: '1460-01-01T00:00:00.000Z',
+          end_time: '1470-01-01T00:00:00.000Z',
+          parent_arc_id: child.entityId,
+        });
         expect(derived.success).toBe(true);
         expect((await scoped.arcRepository.findById(derived.entityId as string))?.level).toBe(2);
-        const root = await send('root', { name: 'Another age', start_time: '1700-01-01T00:00:00.000Z', end_time: '1800-01-01T00:00:00.000Z' });
+        const root = await send('root', {
+          name: 'Another age',
+          start_time: '1700-01-01T00:00:00.000Z',
+          end_time: '1800-01-01T00:00:00.000Z',
+        });
         expect(root.success).toBe(true);
         expect((await scoped.arcRepository.findById(root.entityId as string))?.level).toBe(0);
-        expect((await send('bad-level', { name: 'Odd', ...within, level: 1.5, parent_arc_id: parent.entityId })).success).toBe(false);
+        expect(
+          (await send('bad-level', { name: 'Odd', ...within, level: 1.5, parent_arc_id: parent.entityId })).success
+        ).toBe(false);
       } finally {
         await harness.close();
       }
@@ -1168,7 +1204,12 @@ describe('WebSocket streaming (requirement 16)', () => {
           data: { causeEventId: cause.id, effectEventId: effect.id, weight: 0.7, confidence: 0.9, ...extra },
         });
         const ack = await harness.next();
-        expect(ack).toMatchObject({ type: 'ack', success: false, code: 'INVALID_MESSAGE', requestId: 'rel-no-evidence' });
+        expect(ack).toMatchObject({
+          type: 'ack',
+          success: false,
+          code: 'INVALID_MESSAGE',
+          requestId: 'rel-no-evidence',
+        });
         expect(String(ack.error)).toMatch(/evidence is required/);
       } finally {
         await harness.close();
@@ -1274,9 +1315,7 @@ describe('WebSocket streaming (requirement 16)', () => {
         expect(sessionManager.countFor(limitedKeyId)).toBe(1);
 
         const secondToken = await requestToken(limitedKey);
-        const rejection = await expectUpgradeRejected(
-          `?token=${encodeURIComponent(secondToken)}`
-        );
+        const rejection = await expectUpgradeRejected(`?token=${encodeURIComponent(secondToken)}`);
         expect(rejection.statusCode).toBe(429);
         expect(rejection.code).toBe('CONCURRENT_LIMIT');
       } finally {
@@ -1295,7 +1334,7 @@ describe('WebSocket streaming (requirement 16)', () => {
     });
   });
 
-  describe('the app\'s own key (ADMIN_API_KEY)', () => {
+  describe("the app's own key (ADMIN_API_KEY)", () => {
     it('holds more streams than its stored limit and writes past its request budget; a minted admin key does not', async () => {
       // Lower the app key's stored limits well below what the test does: the
       // exemption, not a generous default, is what lets it through.
@@ -1364,9 +1403,7 @@ describe('WebSocket streaming (requirement 16)', () => {
         permissions: ['write:events'],
       });
 
-      const harness = createHarness(
-        `ws://127.0.0.1:${address.port}${STREAM_PATH}?token=${record.token}`
-      );
+      const harness = createHarness(`ws://127.0.0.1:${address.port}${STREAM_PATH}?token=${record.token}`);
       await new Promise<void>((resolve, reject) => {
         harness.ws.once('open', () => resolve());
         harness.ws.once('error', reject);
@@ -1429,10 +1466,10 @@ describe('WebSocket streaming (requirement 16)', () => {
           testCase.headers,
           testCase.method
         );
-        expect(
-          { name: testCase.name, status: result.statusCode },
-          testCase.name
-        ).toEqual({ name: testCase.name, status: testCase.status });
+        expect({ name: testCase.name, status: result.statusCode }, testCase.name).toEqual({
+          name: testCase.name,
+          status: testCase.status,
+        });
         expect(result.code, testCase.name).toBe('UPGRADE_INVALID');
 
         // Nothing was reserved, so the (concurrentStreams: 1) key still has its
@@ -1450,11 +1487,10 @@ describe('WebSocket streaming (requirement 16)', () => {
       // out of streaming until the process restarted.
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const token = await requestToken(limitedKey);
-        const result = await rawUpgradeRequest(
-          port,
-          `${STREAM_PATH}?token=${encodeURIComponent(token)}`,
-          { Connection: 'Upgrade', Upgrade: 'foo' }
-        );
+        const result = await rawUpgradeRequest(port, `${STREAM_PATH}?token=${encodeURIComponent(token)}`, {
+          Connection: 'Upgrade',
+          Upgrade: 'foo',
+        });
         expect(result.statusCode).toBe(400);
       }
 
@@ -1518,10 +1554,7 @@ describe('WebSocket streaming (requirement 16)', () => {
         await Promise.race([
           closed,
           new Promise<void>((_resolve, reject) =>
-            setTimeout(
-              () => reject(new Error('reservation timeout did not destroy the socket')),
-              3000
-            )
+            setTimeout(() => reject(new Error('reservation timeout did not destroy the socket')), 3000)
           ),
         ]);
       } finally {
@@ -1710,9 +1743,18 @@ describe('WebSocket streaming (requirement 16)', () => {
         expect((await harness.next()).success).toBe(true);
 
         unreadable = true;
-        sendJson(harness, { type: 'event', requestId: 'while-unreadable', data: eventData('While the record was unreadable') });
+        sendJson(harness, {
+          type: 'event',
+          requestId: 'while-unreadable',
+          data: eventData('While the record was unreadable'),
+        });
         const refused = await harness.next();
-        expect(refused).toMatchObject({ type: 'ack', requestId: 'while-unreadable', success: false, code: 'GRAPH_UNAVAILABLE' });
+        expect(refused).toMatchObject({
+          type: 'ack',
+          requestId: 'while-unreadable',
+          success: false,
+          code: 'GRAPH_UNAVAILABLE',
+        });
 
         // The session is still open, and the same write succeeds once the graph reads again.
         unreadable = false;
@@ -2136,9 +2178,7 @@ describe('WebSocket streaming (requirement 16)', () => {
         const harness = await openHarness(local.url(record.token));
         expect((await harness.next()).success).toBe(true);
 
-        const closed = new Promise<number>((resolve) =>
-          harness.ws.once('close', (code: number) => resolve(code))
-        );
+        const closed = new Promise<number>((resolve) => harness.ws.once('close', (code: number) => resolve(code)));
         harness.ws.send(
           JSON.stringify({
             type: 'event',
@@ -2211,9 +2251,7 @@ describe('WebSocket streaming (requirement 16)', () => {
           data: eventDataForActor(actor, 'Second write'),
         });
 
-        const closed = new Promise<number>((resolve) =>
-          harness.ws.once('close', (code: number) => resolve(code))
-        );
+        const closed = new Promise<number>((resolve) => harness.ws.once('close', (code: number) => resolve(code)));
         harness.ws.resume();
 
         // The one frame the server wrote before the limit was reached...

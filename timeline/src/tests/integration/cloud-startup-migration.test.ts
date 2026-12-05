@@ -31,7 +31,10 @@ describe('the startup migration of the id constraints (#35)', () => {
     else process.env[name] = value;
   };
 
-  const neo = async <T = Record<string, unknown>>(query: string, parameters: Record<string, unknown> = {}): Promise<T[]> => {
+  const neo = async <T = Record<string, unknown>>(
+    query: string,
+    parameters: Record<string, unknown> = {}
+  ): Promise<T[]> => {
     const session = getDatabaseManager().getNeo4jSession();
     try {
       return (await session.run(query, parameters)).records.map((record) => record.toObject() as T);
@@ -92,9 +95,19 @@ describe('the startup migration of the id constraints (#35)', () => {
     const parent = (await container.graphService.createGraph({ name: 'Startup parent' })).id;
     graphs.push(parent);
     const parentRepos = await container.graphScopedRepositories(parent);
-    const arc = await parentRepos.arcRepository.create({ name: 'Era', start_time: new Date(Date.UTC(1900, 0, 1)), end_time: new Date(Date.UTC(1999, 0, 1)), level: 1 });
+    const arc = await parentRepos.arcRepository.create({
+      name: 'Era',
+      start_time: new Date(Date.UTC(1900, 0, 1)),
+      end_time: new Date(Date.UTC(1999, 0, 1)),
+      level: 1,
+    });
     await container.graphWriteVersioningService.recordArc(parent, arc, 'create');
-    const event = await parentRepos.eventRepository.create({ description: 'Something', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1950, 0, 1)) });
+    const event = await parentRepos.eventRepository.create({
+      description: 'Something',
+      actor: 'A',
+      target: 'B',
+      timestamp: new Date(Date.UTC(1950, 0, 1)),
+    });
     await container.graphWriteVersioningService.recordEvent(parent, event, 'create');
 
     const branch = (await container.graphService.branchGraph(parent, { name: 'Startup branch' } as never)).id;

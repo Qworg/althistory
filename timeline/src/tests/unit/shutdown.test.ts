@@ -42,7 +42,10 @@ class FakeServer implements ShutdownServer {
 }
 
 /** A stream handler stand-in; records the order of its calls. */
-function fakeHandler(order: string[], closeImplementation?: () => Promise<void>): {
+function fakeHandler(
+  order: string[],
+  closeImplementation?: () => Promise<void>
+): {
   detach: () => void;
   close: () => Promise<void>;
 } {

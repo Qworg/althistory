@@ -166,18 +166,13 @@ export function isInternalIPv6(address: string): boolean {
   // Several IPv6 forms carry an IPv4 address, and each of them reaches the
   // IPv4 address it names. Checking only the mapped form leaves the others as
   // a way to name the loopback.
-  const ipv4From = (from: number): string =>
-    `${bytes[from]}.${bytes[from + 1]}.${bytes[from + 2]}.${bytes[from + 3]}`;
+  const ipv4From = (from: number): string => `${bytes[from]}.${bytes[from + 1]}.${bytes[from + 2]}.${bytes[from + 3]}`;
 
   // The IPv4-mapped form (`::ffff:a.b.c.d`).
   const isIpv4Mapped = isZeroPrefix(10) && bytes[10] === 0xff && bytes[11] === 0xff;
   // The IPv4-translated form (`::ffff:0:a.b.c.d`).
   const isIpv4Translated =
-    isZeroPrefix(8) &&
-    bytes[8] === 0xff &&
-    bytes[9] === 0xff &&
-    bytes[10] === 0x00 &&
-    bytes[11] === 0x00;
+    isZeroPrefix(8) && bytes[8] === 0xff && bytes[9] === 0xff && bytes[10] === 0x00 && bytes[11] === 0x00;
   // The IPv4-compatible form (`::a.b.c.d`), deprecated but still routable to
   // the address it names.
   const isIpv4Compatible = isZeroPrefix(12) && !(isZeroPrefix(15) && (bytes[15] === 0 || bytes[15] === 1));
@@ -310,15 +305,9 @@ export async function assertPublicWebUrlResolved(
 
   let addresses: string[];
   try {
-    addresses = await withTimeout(
-      resolver(host),
-      resolveTimeoutMs,
-      `The DNS lookup for ${parsed.hostname}`
-    );
+    addresses = await withTimeout(resolver(host), resolveTimeoutMs, `The DNS lookup for ${parsed.hostname}`);
   } catch (error) {
-    throw new Error(
-      `Could not resolve ${parsed.hostname}: ${error instanceof Error ? error.message : String(error)}`
-    );
+    throw new Error(`Could not resolve ${parsed.hostname}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   if (addresses.length === 0) {
@@ -327,9 +316,7 @@ export async function assertPublicWebUrlResolved(
 
   for (const address of addresses) {
     if (isInternalAddress(address)) {
-      throw new Error(
-        `Refusing to fetch ${parsed.hostname}: it resolves to the internal address ${address}`
-      );
+      throw new Error(`Refusing to fetch ${parsed.hostname}: it resolves to the internal address ${address}`);
     }
   }
 
@@ -374,7 +361,11 @@ export class PublicWebHttpClient implements HttpClient {
         if (response.status >= 300 && response.status < 400) {
           const location = response.headers.get('location');
           if (!location) {
-            throw new HttpRequestError(response.status, currentUrl, `HTTP ${response.status} redirect without Location header`);
+            throw new HttpRequestError(
+              response.status,
+              currentUrl,
+              `HTTP ${response.status} redirect without Location header`
+            );
           }
           redirects++;
           if (redirects > 5) {

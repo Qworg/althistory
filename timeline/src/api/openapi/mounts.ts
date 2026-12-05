@@ -1,4 +1,4 @@
-import type { Router } from 'express'
+import type { Router } from 'express';
 
 /**
  * The routers mounted on the API router, and the path each is mounted at.
@@ -11,12 +11,12 @@ import type { Router } from 'express'
  */
 export interface MountedRouter {
   /** The path the router is mounted at, without a trailing slash. */
-  prefix: string
+  prefix: string;
   /** The router itself. */
-  router: Router
+  router: Router;
 }
 
-const mountedRouters: MountedRouter[] = []
+const mountedRouters: MountedRouter[] = [];
 
 /**
  * Mount a router on the API router, and record where.
@@ -32,14 +32,14 @@ export function mountApi(parent: Router, prefix: string, router: Router): void {
     throw new Error(
       `The router is already mounted (at ${mountedRouters.find((mount) => mount.router === router)?.prefix}). ` +
         'Mount it once, or mount a different router instance.'
-    )
+    );
   }
 
-  mountedRouters.push({ prefix, router })
-  parent.use(prefix, router)
+  mountedRouters.push({ prefix, router });
+  parent.use(prefix, router);
 }
 
 /** The routers mounted on the API router, and where. */
 export function getMountedRouters(): MountedRouter[] {
-  return mountedRouters
+  return mountedRouters;
 }

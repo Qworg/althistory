@@ -54,7 +54,16 @@ describe("an arc's parent when a subtree moves", () => {
     key = (
       await container.authService.createApiKey({
         name: 'Arcs',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+        ],
         rateLimit: { requestsPerMinute: 10000, requestsPerHour: 100000, requestsPerDay: 1000000, batchSizeLimit: 1000 },
       })
     ).key;
@@ -75,7 +84,11 @@ describe("an arc's parent when a subtree moves", () => {
   });
 
   const transaction = (graphId: string, operations: unknown[]): request.Test =>
-    request(app).post('/api/batch/transaction').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, operations });
+    request(app)
+      .post('/api/batch/transaction')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({ graphId, operations });
   const put = (graphId: string, id: string, body: Record<string, unknown>): request.Test =>
     request(app).put(`/api/arcs/${id}`).set('X-API-Key', key).set('X-Graph-Id', graphId).send(body);
 
@@ -86,7 +99,15 @@ describe("an arc's parent when a subtree moves", () => {
     if (kind === 'cli') {
       const { arcRepository } = await container.graphScopedRepositories(graphId);
       for (const [id, level, start, end, parent] of arcs) {
-        const arc = await arcRepository.create({ id, name: id, description: id, start_time: new Date(start), end_time: new Date(end), level, metadata: parent ? { parentArcId: parent } : {} } as never);
+        const arc = await arcRepository.create({
+          id,
+          name: id,
+          description: id,
+          start_time: new Date(start),
+          end_time: new Date(end),
+          level,
+          metadata: parent ? { parentArcId: parent } : {},
+        } as never);
         await container.graphWriteVersioningService.recordArc(graphId, arc, 'create');
       }
       return graphId;
@@ -97,7 +118,15 @@ describe("an arc's parent when a subtree moves", () => {
         added: arcs.map(([id, level, start, end, parent]) => ({
           type: 'arc' as const,
           id,
-          data: { id, name: id, description: id, start_time: start, end_time: end, level, parent_arc_id: parent ?? null },
+          data: {
+            id,
+            name: id,
+            description: id,
+            start_time: start,
+            end_time: end,
+            level,
+            parent_arc_id: parent ?? null,
+          },
         })),
         modified: [],
         deleted: [],
@@ -110,21 +139,36 @@ describe("an arc's parent when a subtree moves", () => {
   }
 
   /** Each arc's level and its parent as the export reads it (`parent_arc_id`, or the recorded `metadata.parentArcId`). */
-  async function exported(graphId: string): Promise<{ valid: boolean; errors: string[]; arcs: Record<string, [number, string | null]> }> {
+  async function exported(
+    graphId: string
+  ): Promise<{ valid: boolean; errors: string[]; arcs: Record<string, [number, string | null]> }> {
     const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
     const result = await new ImportService({ dataDir: testDataDir }).validateFormat(document.export);
-    const arcs = Object.fromEntries(document.export.data.arcs.map((arc) => [arc.id, [arc.level, arc.parent_arc_id ?? null] as [number, string | null]]));
+    const arcs = Object.fromEntries(
+      document.export.data.arcs.map((arc) => [
+        arc.id,
+        [arc.level, arc.parent_arc_id ?? null] as [number, string | null],
+      ])
+    );
     return { valid: result.valid, errors: result.errors.map((error) => `${error.code}: ${error.message}`), arcs };
   }
 
   // P (0) with child C (1) moves under G: [C -> 2, P -> 1 under G].
-  const demoteArcs: ArcSpec[] = [G, ['P', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z'], ['C', 1, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'P']];
+  const demoteArcs: ArcSpec[] = [
+    G,
+    ['P', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z'],
+    ['C', 1, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'P'],
+  ];
   const demoteChild = { type: 'update_arc', data: { id: 'C', level: 2 } };
   const demoteParent = { type: 'update_arc', data: { id: 'P', level: 1, metadata: { parentArcId: 'G' } } };
   const demoted = { G: [0, null], P: [1, 'G'], C: [2, 'P'] };
 
   // P (1, under G) with child C (2) moves to the top: [C -> 1, P -> 0].
-  const promoteArcs: ArcSpec[] = [G, ['P', 1, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z', 'G'], ['C', 2, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'P']];
+  const promoteArcs: ArcSpec[] = [
+    G,
+    ['P', 1, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z', 'G'],
+    ['C', 2, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'P'],
+  ];
   const promoteChild = { type: 'update_arc', data: { id: 'C', level: 1 } };
   const promoteParent = { type: 'update_arc', data: { id: 'P', level: 0 } };
   const promoted = { G: [0, null], P: [0, null], C: [1, 'P'] };
@@ -143,7 +187,9 @@ describe("an arc's parent when a subtree moves", () => {
       it(`${kind} arcs: one batch promotes a subtree to the top, ${order}`, async () => {
         const graphId = await graphOf(kind, promoteArcs);
         expect((await exported(graphId)).valid).toBe(true);
-        await transaction(graphId, childFirst ? [promoteChild, promoteParent] : [promoteParent, promoteChild]).expect(200);
+        await transaction(graphId, childFirst ? [promoteChild, promoteParent] : [promoteParent, promoteChild]).expect(
+          200
+        );
         expect(await exported(graphId)).toEqual({ valid: true, errors: [], arcs: promoted });
       });
 
@@ -190,13 +236,21 @@ describe("an arc's parent when a subtree moves", () => {
         { type: 'update_arc', data: { id: 'C', level: 1 } },
         { type: 'update_arc', data: { id: 'P', level: 0 } },
       ]).expect(200);
-      expect(await exported(graphId)).toEqual({ valid: true, errors: [], arcs: { G: [0, null], P: [0, null], C: [1, 'P'], D: [2, 'C'] } });
+      expect(await exported(graphId)).toEqual({
+        valid: true,
+        errors: [],
+        arcs: { G: [0, null], P: [0, null], C: [1, 'P'], D: [2, 'C'] },
+      });
     });
 
     it(`${kind} arcs: a promotion to the top level still clears the parent`, async () => {
       const graphId = await graphOf(kind, demoteArcs);
       await put(graphId, 'C', { level: 0 }).expect(200);
-      expect(await exported(graphId)).toEqual({ valid: true, errors: [], arcs: { G: [0, null], P: [0, null], C: [0, null] } });
+      expect(await exported(graphId)).toEqual({
+        valid: true,
+        errors: [],
+        arcs: { G: [0, null], P: [0, null], C: [0, null] },
+      });
       const { arcRepository } = await container.graphScopedRepositories(graphId);
       expect((await arcRepository.findById('C'))?.metadata?.parentArcId).toBeUndefined();
     });
@@ -205,12 +259,42 @@ describe("an arc's parent when a subtree moves", () => {
   for (const childFirst of [true, false]) {
     it(`the CLI importer's overwrite demotes a subtree, ${childFirst ? 'child' : 'parent'} listed first`, async () => {
       const graphId = await graphOf('cli', demoteArcs);
-      const C = { id: 'C', name: 'C', description: 'C', start_time: '1810-01-01T00:00:00.000Z', end_time: '1820-01-01T00:00:00.000Z', level: 2, metadata: { parentArcId: 'P' } };
-      const P = { id: 'P', name: 'P', description: 'P', start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 1, metadata: { parentArcId: 'G' } };
-      const Garc = { id: 'G', name: 'G', description: 'G', start_time: '1700-01-01T00:00:00.000Z', end_time: '1950-01-01T00:00:00.000Z', level: 0, metadata: {} };
-      const document = { metadata: { graphId }, data: { arcs: childFirst ? [C, P, Garc] : [Garc, P, C], events: [], causalRelationships: [] } };
+      const C = {
+        id: 'C',
+        name: 'C',
+        description: 'C',
+        start_time: '1810-01-01T00:00:00.000Z',
+        end_time: '1820-01-01T00:00:00.000Z',
+        level: 2,
+        metadata: { parentArcId: 'P' },
+      };
+      const P = {
+        id: 'P',
+        name: 'P',
+        description: 'P',
+        start_time: '1800-01-01T00:00:00.000Z',
+        end_time: '1900-01-01T00:00:00.000Z',
+        level: 1,
+        metadata: { parentArcId: 'G' },
+      };
+      const Garc = {
+        id: 'G',
+        name: 'G',
+        description: 'G',
+        start_time: '1700-01-01T00:00:00.000Z',
+        end_time: '1950-01-01T00:00:00.000Z',
+        level: 0,
+        metadata: {},
+      };
+      const document = {
+        metadata: { graphId },
+        data: { arcs: childFirst ? [C, P, Garc] : [Garc, P, C], events: [], causalRelationships: [] },
+      };
 
-      await new GraphImporter().import(JSON.stringify(document), container as never, { strategy: 'overwrite', graphId });
+      await new GraphImporter().import(JSON.stringify(document), container as never, {
+        strategy: 'overwrite',
+        graphId,
+      });
 
       // The live store, and (the import is versioned) the export agree.
       const { arcRepository } = await container.graphScopedRepositories(graphId);
@@ -228,8 +312,14 @@ describe("an arc's parent when a subtree moves", () => {
   // and the edit was versioned as the bare projection, announced as ordinary.
   it('fails a batch edit, as a PUT fails, when the head names an arc whose object is missing', async () => {
     const graphId = await graphOf('imported', demoteArcs);
-    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>> }).versionRepository;
-    const tree = (await versions.getTree(graphId, await versions.getCurrentTree(graphId))) as { arcs: Record<string, string> };
+    const versions = (
+      container.graphRepository as unknown as {
+        versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>>;
+      }
+    ).versionRepository;
+    const tree = (await versions.getTree(graphId, await versions.getCurrentTree(graphId))) as {
+      arcs: Record<string, string>;
+    };
     await fs.rm((versions.getObjectPath as unknown as (graphId: string, hash: string) => string)(graphId, tree.arcs.C));
     const history = async (): Promise<number> => (await container.graphRepository.getVersionHistory(graphId)).total;
     const before = await history();
@@ -255,9 +345,18 @@ describe("an arc's parent when a subtree moves", () => {
 
   /** Remove the object a head entry points at, as a damaged store would have lost it. */
   async function loseObject(graphId: string, kind: 'arcs' | 'events' | 'relationships', id: string): Promise<void> {
-    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>> }).versionRepository;
-    const tree = (await versions.getTree(graphId, await versions.getCurrentTree(graphId))) as Record<string, Record<string, string>>;
-    await fs.rm((versions.getObjectPath as unknown as (graphId: string, hash: string) => string)(graphId, tree[kind][id]));
+    const versions = (
+      container.graphRepository as unknown as {
+        versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>>;
+      }
+    ).versionRepository;
+    const tree = (await versions.getTree(graphId, await versions.getCurrentTree(graphId))) as Record<
+      string,
+      Record<string, string>
+    >;
+    await fs.rm(
+      (versions.getObjectPath as unknown as (graphId: string, hash: string) => string)(graphId, tree[kind][id])
+    );
   }
 
   // Fourth review, finding 1: the batch read the whole head strictly, so one
@@ -270,7 +369,12 @@ describe("an arc's parent when a subtree moves", () => {
     const event = { description: 'An event', actor: 'A', target: 'B', timestamp: '1850-01-01T00:00:00.000Z' };
 
     let versions = await history();
-    const bulk = await request(app).post('/api/batch/events').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, events: [event] }).expect(201);
+    const bulk = await request(app)
+      .post('/api/batch/events')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({ graphId, events: [event] })
+      .expect(201);
     expect(await history()).toBe(++versions);
     const created = await transaction(graphId, [{ type: 'create_event', data: event }]).expect(200);
     expect(await history()).toBe(++versions);
@@ -287,17 +391,28 @@ describe("an arc's parent when a subtree moves", () => {
     expect(await history()).toBe(versions);
   });
 
-  it("fails a batch that deletes an event when a link object it would have to check is missing", async () => {
+  it('fails a batch that deletes an event when a link object it would have to check is missing', async () => {
     const graphId = (await container.graphService.createGraph({ name: 'Lost link' })).id;
     const add = async (description: string, timestamp: string): Promise<string> =>
-      (await request(app).post('/api/events').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ description, actor: 'A', target: 'B', timestamp }).expect(201)).body.data.id as string;
+      (
+        await request(app)
+          .post('/api/events')
+          .set('X-API-Key', key)
+          .set('X-Graph-Id', graphId)
+          .send({ description, actor: 'A', target: 'B', timestamp })
+          .expect(201)
+      ).body.data.id as string;
     const cause = await add('Cause', '1800-01-01T00:00:00.000Z');
     const effect = await add('Effect', '1801-01-01T00:00:00.000Z');
     await request(app)
       .post('/api/causal/link')
       .set('X-API-Key', key)
       .set('X-Graph-Id', graphId)
-      .send({ causeEventId: cause, effectEventId: effect, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' } })
+      .send({
+        causeEventId: cause,
+        effectEventId: effect,
+        relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' },
+      })
       .expect(201);
     const linkId = Object.keys((await container.graphRepository.checkout(graphId)).relationships)[0]!;
     await loseObject(graphId, 'relationships', linkId);
@@ -309,7 +424,7 @@ describe("an arc's parent when a subtree moves", () => {
 
   // Fourth review, finding 2: an arc moved by naming a new parent in its
   // metadata kept the head's old parent_arc_id, which the export prefers.
-  it("moves an imported arc to the parent its edit names in metadata, by PUT", async () => {
+  it('moves an imported arc to the parent its edit names in metadata, by PUT', async () => {
     const graphId = await graphOf('imported', [
       G,
       ['A', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z'],
@@ -317,10 +432,14 @@ describe("an arc's parent when a subtree moves", () => {
       ['C', 2, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'B'],
     ]);
     await put(graphId, 'C', { level: 1, metadata: { parentArcId: 'G' } }).expect(200);
-    expect(await exported(graphId)).toEqual({ valid: true, errors: [], arcs: { G: [0, null], A: [0, null], B: [1, 'A'], C: [1, 'G'] } });
+    expect(await exported(graphId)).toEqual({
+      valid: true,
+      errors: [],
+      arcs: { G: [0, null], A: [0, null], B: [1, 'A'], C: [1, 'G'] },
+    });
   });
 
-  it("moves an imported arc to the parent its edit names in metadata, in a batch, at the same level too", async () => {
+  it('moves an imported arc to the parent its edit names in metadata, in a batch, at the same level too', async () => {
     const graphId = await graphOf('imported', [
       G,
       ['A', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z'],
@@ -328,24 +447,42 @@ describe("an arc's parent when a subtree moves", () => {
       ['C', 2, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'B'],
       ['D', 1, '1860-01-01T00:00:00.000Z', '1899-01-01T00:00:00.000Z', 'A'],
     ]);
-    await transaction(graphId, [{ type: 'update_arc', data: { id: 'C', level: 1, metadata: { parentArcId: 'G' } } }]).expect(200);
+    await transaction(graphId, [
+      { type: 'update_arc', data: { id: 'C', level: 1, metadata: { parentArcId: 'G' } } },
+    ]).expect(200);
     await transaction(graphId, [{ type: 'update_arc', data: { id: 'D', metadata: { parentArcId: 'G' } } }]).expect(200);
-    expect(await exported(graphId)).toEqual({ valid: true, errors: [], arcs: { G: [0, null], A: [0, null], B: [1, 'A'], C: [1, 'G'], D: [1, 'G'] } });
+    expect(await exported(graphId)).toEqual({
+      valid: true,
+      errors: [],
+      arcs: { G: [0, null], A: [0, null], B: [1, 'A'], C: [1, 'G'], D: [1, 'G'] },
+    });
   });
 
   /** The tree entries of a graph's head, by kind (present even when an object is lost). */
   async function headTree(graphId: string): Promise<Record<string, Record<string, string>>> {
-    const versions = (container.graphRepository as unknown as { versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>> }).versionRepository;
-    return (await versions.getTree(graphId, await versions.getCurrentTree(graphId))) as Record<string, Record<string, string>>;
+    const versions = (
+      container.graphRepository as unknown as {
+        versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>>;
+      }
+    ).versionRepository;
+    return (await versions.getTree(graphId, await versions.getCurrentTree(graphId))) as Record<
+      string,
+      Record<string, string>
+    >;
   }
 
-  const versionCount = async (graphId: string): Promise<number> => (await container.graphRepository.getVersionHistory(graphId)).total;
+  const versionCount = async (graphId: string): Promise<number> =>
+    (await container.graphRepository.getVersionHistory(graphId)).total;
 
   describe('fifth review', () => {
     let importer: ImportService;
 
     beforeAll(async () => {
-      importer = new ImportService({ dataDir: testDataDir, onHeadReplaced: (graphId, reason) => container.liveStoreSyncService.materialize(graphId, reason).then(() => undefined) });
+      importer = new ImportService({
+        dataDir: testDataDir,
+        onHeadReplaced: (graphId, reason) =>
+          container.liveStoreSyncService.materialize(graphId, reason).then(() => undefined),
+      });
       await importer.initialize();
     });
 
@@ -358,9 +495,19 @@ describe("an arc's parent when a subtree moves", () => {
     // that stale metadata for a move, and an unrelated rename moved the copy.
     for (const via of ['PUT', 'batch'] as const) {
       it(`keeps an arc copied by a renaming import under its renamed parent through a rename, by ${via}`, async () => {
-        const graphId = await graphOf('cli', [['P', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z'], ['C', 1, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'P']]);
-        const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
-        expect((await importer.executeImport(document.export, { mode: 'merge', conflictResolution: 'rename', graphId })).success).toBe(true);
+        const graphId = await graphOf('cli', [
+          ['P', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z'],
+          ['C', 1, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'P'],
+        ]);
+        const document = await container.exportService.exportGraph({
+          graphId,
+          scope: 'full',
+          includeProvenance: false,
+        });
+        expect(
+          (await importer.executeImport(document.export, { mode: 'merge', conflictResolution: 'rename', graphId }))
+            .success
+        ).toBe(true);
 
         const imported = await exported(graphId);
         const childCopy = Object.keys(imported.arcs).find((id) => id.startsWith('C_imported'))!;
@@ -371,7 +518,10 @@ describe("an arc's parent when a subtree moves", () => {
         expect((await arcRepository.findById(childCopy))?.metadata?.parentArcId).toBe(parentCopy);
 
         if (via === 'PUT') await put(graphId, childCopy, { name: 'Renamed copy' }).expect(200);
-        else await transaction(graphId, [{ type: 'update_arc', data: { id: childCopy, name: 'Renamed copy' } }]).expect(200);
+        else
+          await transaction(graphId, [{ type: 'update_arc', data: { id: childCopy, name: 'Renamed copy' } }]).expect(
+            200
+          );
 
         const after = await exported(graphId);
         expect(after.valid).toBe(true);
@@ -385,25 +535,48 @@ describe("an arc's parent when a subtree moves", () => {
       // this fix left one: the field is what the export reads.
       graphCount += 1;
       const graphId = (await container.graphService.createGraph({ name: `Stale metadata ${graphCount}` })).id;
-      const arc = (id: string, level: number, start: string, end: string, parent: string | null, metadataParent?: string) => ({
+      const arc = (
+        id: string,
+        level: number,
+        start: string,
+        end: string,
+        parent: string | null,
+        metadataParent?: string
+      ) => ({
         type: 'arc' as const,
         id,
-        data: { id, name: id, description: id, start_time: start, end_time: end, level, parent_arc_id: parent, metadata: metadataParent ? { parentArcId: metadataParent } : {} },
+        data: {
+          id,
+          name: id,
+          description: id,
+          start_time: start,
+          end_time: end,
+          level,
+          parent_arc_id: parent,
+          metadata: metadataParent ? { parentArcId: metadataParent } : {},
+        },
       });
-      await container.graphRepository.commitChanges(graphId, {
-        added: [
-          arc('A', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z', null),
-          arc('B', 0, '1801-01-01T00:00:00.000Z', '1899-01-01T00:00:00.000Z', null),
-          arc('C', 1, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'B', 'A'),
-        ],
-        modified: [],
-        deleted: [],
-      }, 'import', 'An import');
+      await container.graphRepository.commitChanges(
+        graphId,
+        {
+          added: [
+            arc('A', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z', null),
+            arc('B', 0, '1801-01-01T00:00:00.000Z', '1899-01-01T00:00:00.000Z', null),
+            arc('C', 1, '1810-01-01T00:00:00.000Z', '1820-01-01T00:00:00.000Z', 'B', 'A'),
+          ],
+          modified: [],
+          deleted: [],
+        },
+        'import',
+        'An import'
+      );
       await container.liveStoreSyncService.materialize(graphId, 'import');
 
       await put(graphId, 'C', { name: 'C renamed' }).expect(200);
       expect((await exported(graphId)).arcs.C).toEqual([1, 'B']);
-      await transaction(graphId, [{ type: 'update_arc', data: { id: 'C', description: 'Edited in a batch' } }]).expect(200);
+      await transaction(graphId, [{ type: 'update_arc', data: { id: 'C', description: 'Edited in a batch' } }]).expect(
+        200
+      );
       expect((await exported(graphId)).arcs.C).toEqual([1, 'B']);
     });
 
@@ -413,7 +586,14 @@ describe("an arc's parent when a subtree moves", () => {
       graphCount += 1;
       const graphId = (await container.graphService.createGraph({ name: `Lost link ${graphCount}` })).id;
       const add = async (description: string, timestamp: string): Promise<string> =>
-        (await request(app).post('/api/events').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ description, actor: 'A', target: 'B', timestamp }).expect(201)).body.data.id as string;
+        (
+          await request(app)
+            .post('/api/events')
+            .set('X-API-Key', key)
+            .set('X-Graph-Id', graphId)
+            .send({ description, actor: 'A', target: 'B', timestamp })
+            .expect(201)
+        ).body.data.id as string;
       const a = await add('A', '1800-01-01T00:00:00.000Z');
       const b = await add('B', '1801-01-01T00:00:00.000Z');
       const c = await add('C', '1802-01-01T00:00:00.000Z');
@@ -422,16 +602,26 @@ describe("an arc's parent when a subtree moves", () => {
         .post('/api/causal/link')
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
-        .send({ causeEventId: a, effectEventId: b, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' } })
+        .send({
+          causeEventId: a,
+          effectEventId: b,
+          relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' },
+        })
         .expect(201);
       const lost = Object.keys((await container.graphRepository.checkout(graphId)).relationships)[0]!;
       await loseObject(graphId, 'relationships', lost);
 
       let versions = await versionCount(graphId);
-      await transaction(graphId, [{ type: 'create_relationship', data: { cause_event_id: b, effect_event_id: c, evidence: 'Seen' } }]).expect(200);
+      await transaction(graphId, [
+        { type: 'create_relationship', data: { cause_event_id: b, effect_event_id: c, evidence: 'Seen' } },
+      ]).expect(200);
       expect(await versionCount(graphId)).toBe(++versions);
-      await request(app).post('/api/batch/relationships').set('X-API-Key', key).set('X-Graph-Id', graphId)
-        .send({ graphId, relationships: [{ cause_event_id: a, effect_event_id: d, evidence: 'Seen' }] }).expect(201);
+      await request(app)
+        .post('/api/batch/relationships')
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .send({ graphId, relationships: [{ cause_event_id: a, effect_event_id: d, evidence: 'Seen' }] })
+        .expect(201);
       expect(await versionCount(graphId)).toBe(++versions);
 
       const head = await container.graphRepository.checkout(graphId);
@@ -441,19 +631,30 @@ describe("an arc's parent when a subtree moves", () => {
       expect(lost in (await headTree(graphId)).relationships).toBe(true);
 
       // A batch that deletes a link still reads every link, and fails.
-      await transaction(graphId, [{ type: 'delete_relationship', data: { cause_event_id: b, effect_event_id: c } }]).expect(500);
+      await transaction(graphId, [
+        { type: 'delete_relationship', data: { cause_event_id: b, effect_event_id: c } },
+      ]).expect(500);
     });
 
     // 4. A delete needs only the tree entry, but the batch read the object.
     it('deletes, in a batch, an arc and an event whose objects are lost, as the single DELETE does', async () => {
       const graphId = await graphOf('imported', [G, ['P', 0, '1800-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z']]);
-      const event = (await request(app).post('/api/events').set('X-API-Key', key).set('X-Graph-Id', graphId)
-        .send({ description: 'Alone', actor: 'A', target: 'B', timestamp: '1850-01-01T00:00:00.000Z' }).expect(201)).body.data.id as string;
+      const event = (
+        await request(app)
+          .post('/api/events')
+          .set('X-API-Key', key)
+          .set('X-Graph-Id', graphId)
+          .send({ description: 'Alone', actor: 'A', target: 'B', timestamp: '1850-01-01T00:00:00.000Z' })
+          .expect(201)
+      ).body.data.id as string;
       await loseObject(graphId, 'arcs', 'G');
       await loseObject(graphId, 'events', event);
       const versions = await versionCount(graphId);
 
-      await transaction(graphId, [{ type: 'delete_arc', data: { id: 'G' } }, { type: 'delete_event', data: { id: event } }]).expect(200);
+      await transaction(graphId, [
+        { type: 'delete_arc', data: { id: 'G' } },
+        { type: 'delete_event', data: { id: event } },
+      ]).expect(200);
 
       expect(await versionCount(graphId)).toBe(versions + 1);
       const tree = await headTree(graphId);
@@ -485,7 +686,9 @@ describe("an arc's parent when a subtree moves", () => {
         const graphId = await graphOf(kind, fourDeep);
         await put(graphId, 'B', { metadata: { parentArcId: 'G' } }).expect(200);
         expect((await exported(graphId)).arcs.B).toEqual([1, 'G']);
-        await transaction(graphId, [{ type: 'update_arc', data: { id: 'B', metadata: { parentArcId: 'A' } } }]).expect(200);
+        await transaction(graphId, [{ type: 'update_arc', data: { id: 'B', metadata: { parentArcId: 'A' } } }]).expect(
+          200
+        );
         const after = await exported(graphId);
         expect(after.arcs.B).toEqual([1, 'A']);
         expect(after.valid).toBe(true);
@@ -531,10 +734,16 @@ describe("an arc's parent when a subtree moves", () => {
     it('keeps the parents of a graph re-imported over itself (overwrite) through a rename', async () => {
       const graphId = await graphOf('cli', fourDeep);
       const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
-      const importer = new ImportService({ dataDir: testDataDir, onHeadReplaced: (id, reason) => container.liveStoreSyncService.materialize(id, reason).then(() => undefined) });
+      const importer = new ImportService({
+        dataDir: testDataDir,
+        onHeadReplaced: (id, reason) => container.liveStoreSyncService.materialize(id, reason).then(() => undefined),
+      });
       await importer.initialize();
       try {
-        expect((await importer.executeImport(document.export, { mode: 'merge', conflictResolution: 'overwrite', graphId })).success).toBe(true);
+        expect(
+          (await importer.executeImport(document.export, { mode: 'merge', conflictResolution: 'overwrite', graphId }))
+            .success
+        ).toBe(true);
       } finally {
         await importer.destroy();
       }
@@ -548,14 +757,25 @@ describe("an arc's parent when a subtree moves", () => {
       graphCount += 1;
       const graphId = (await container.graphService.createGraph({ name: `Lost event ${graphCount}` })).id;
       const add = async (description: string, timestamp: string): Promise<string> =>
-        (await request(app).post('/api/events').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ description, actor: 'A', target: 'B', timestamp }).expect(201)).body.data.id as string;
+        (
+          await request(app)
+            .post('/api/events')
+            .set('X-API-Key', key)
+            .set('X-Graph-Id', graphId)
+            .send({ description, actor: 'A', target: 'B', timestamp })
+            .expect(201)
+        ).body.data.id as string;
       const cause = await add('Cause', '1800-01-01T00:00:00.000Z');
       const effect = await add('Effect', '1801-01-01T00:00:00.000Z');
       await request(app)
         .post('/api/causal/link')
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
-        .send({ causeEventId: cause, effectEventId: effect, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' } })
+        .send({
+          causeEventId: cause,
+          effectEventId: effect,
+          relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' },
+        })
         .expect(201);
       await loseObject(graphId, 'events', cause);
 
@@ -570,7 +790,10 @@ describe("an arc's parent when a subtree moves", () => {
   // rollback brings back) can give a top-level arc a parent. The live store must
   // not record it, or two edits leave the export a level-0 arc under a parent.
   it('a top-level arc an older head gives a parent is rebuilt with none, and two edits keep the export importable', async () => {
-    const graphId = await graphOf('imported', [G, ['C', 0, '1200-01-01T00:00:00.000Z', '1800-01-01T00:00:00.000Z', 'G']]);
+    const graphId = await graphOf('imported', [
+      G,
+      ['C', 0, '1200-01-01T00:00:00.000Z', '1800-01-01T00:00:00.000Z', 'G'],
+    ]);
     const { arcRepository } = await container.graphScopedRepositories(graphId);
     expect((await arcRepository.findById('C'))?.metadata?.parentArcId).toBeUndefined();
     await put(graphId, 'C', { name: 'C1' }).expect(200);
@@ -579,8 +802,12 @@ describe("an arc's parent when a subtree moves", () => {
     expect(after).toMatchObject({ valid: true, errors: [], arcs: { G: [0, null], C: [0, null] } });
     const head = await container.graphRepository.checkout(graphId);
     expect((head.arcs.C!.metadata as Record<string, unknown> | undefined)?.parentArcId).toBeUndefined();
-    const document = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
-    const again = await new ImportService({ dataDir: testDataDir }).executeImport(document, { mode: 'create-new', conflictResolution: 'skip' });
+    const document = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false }))
+      .export;
+    const again = await new ImportService({ dataDir: testDataDir }).executeImport(document, {
+      mode: 'create-new',
+      conflictResolution: 'skip',
+    });
     expect(again.errors).toEqual([]);
     expect(again.success).toBe(true);
   });

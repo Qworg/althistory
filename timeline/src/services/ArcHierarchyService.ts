@@ -39,7 +39,14 @@
  * of each, once per request or batch. Never the whole head.
  */
 
-import { type WorldCalendarSet, axisOf, compareInstants, formatInWorld, isoOfAxisTime, toInstant } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  axisOf,
+  compareInstants,
+  formatInWorld,
+  isoOfAxisTime,
+  toInstant,
+} from '@althistory/calendar';
 import type { Arc, CreateArcRequest, UpdateArcRequest } from '@/models/Arc';
 import type { Event } from '@/models/Event';
 import type { ArcRepository } from '@/repositories/ArcRepository';
@@ -194,7 +201,11 @@ export class ArcHierarchyPlan {
   /** Mark `id` and its ancestors as having a misplaced arc below them, up to the first already marked. */
   private markFrom(id: string | null): void {
     const seen = new Set<string>();
-    for (let cursor = id; cursor !== null && !this.badBelow.has(cursor) && !seen.has(cursor); cursor = this.get(cursor)?.parent ?? null) {
+    for (
+      let cursor = id;
+      cursor !== null && !this.badBelow.has(cursor) && !seen.has(cursor);
+      cursor = this.get(cursor)?.parent ?? null
+    ) {
       seen.add(cursor);
       this.badBelow.add(cursor);
     }
@@ -297,7 +308,16 @@ export class ArcHierarchyPlan {
     // end), or at the top without one, as POST /api/arcs places it (#86).
     const given = typeof data.level === 'number';
     this.put(
-      { id, name: data.name ?? id, level: given ? (data.level as number) : 0, parent, metaParent: parent, start: instantOf(data.start_time), end: instantOf(data.end_time), follows: !given && parent !== null },
+      {
+        id,
+        name: data.name ?? id,
+        level: given ? (data.level as number) : 0,
+        parent,
+        metaParent: parent,
+        start: instantOf(data.start_time),
+        end: instantOf(data.end_time),
+        follows: !given && parent !== null,
+      },
       true
     );
     this.timeTouched.add(id);
@@ -372,7 +392,10 @@ export class ArcHierarchyPlan {
     // A parent that is gone, the arc itself, or one of the arc's own
     // descendants (a stored cycle) leaves the children top level.
     const below = this.descendants(id, children);
-    const parent = node.parent !== null && node.parent !== id && !below.has(node.parent) && this.get(node.parent) ? node.parent : null;
+    const parent =
+      node.parent !== null && node.parent !== id && !below.has(node.parent) && this.get(node.parent)
+        ? node.parent
+        : null;
     this.release(id, node.parent);
     this.state.set(id, null);
     this.touched.add(id);
@@ -447,20 +470,43 @@ export class ArcHierarchyPlan {
       const label = `Arc "${node.name}"`;
       if (node.parent === null) {
         if (node.level > 0) {
-          problems.push({ id, kind: 'level', message: `${label} has no parent but is at level ${node.level}; an arc with no parent is a top-level arc (level 0). Name its parent, or set its level to 0.` });
+          problems.push({
+            id,
+            kind: 'level',
+            message: `${label} has no parent but is at level ${node.level}; an arc with no parent is a top-level arc (level 0). Name its parent, or set its level to 0.`,
+          });
         }
       } else if (node.parent === node.id) {
-        problems.push({ id, kind: 'parent', message: `${label} cannot be its own parent. Name a different parent, or set its level to 0.` });
+        problems.push({
+          id,
+          kind: 'parent',
+          message: `${label} cannot be its own parent. Name a different parent, or set its level to 0.`,
+        });
       } else {
         const parent = this.get(node.parent);
         if (!parent) {
-          problems.push({ id, kind: 'parent', other: node.parent, message: `${label} names parent ${node.parent}, which is not an arc in this graph. Name an existing arc, or set its level to 0.` });
+          problems.push({
+            id,
+            kind: 'parent',
+            other: node.parent,
+            message: `${label} names parent ${node.parent}, which is not an arc in this graph. Name an existing arc, or set its level to 0.`,
+          });
         } else {
           // Its parent is one of its descendants exactly when it is on a cycle of parents.
           if (cyclic.has(node.id)) {
-            problems.push({ id, kind: 'parent', other: parent.id, message: `${label} cannot be placed under "${parent.name}", which is one of its own descendants. Move "${parent.name}" out from under it first, or name another parent.` });
+            problems.push({
+              id,
+              kind: 'parent',
+              other: parent.id,
+              message: `${label} cannot be placed under "${parent.name}", which is one of its own descendants. Move "${parent.name}" out from under it first, or name another parent.`,
+            });
           } else if (node.level === 0) {
-            problems.push({ id, kind: 'level', other: parent.id, message: `${label} is at level 0 (the top) but names parent "${parent.name}". Set its level to ${parent.level + 1}, or clear its parent.` });
+            problems.push({
+              id,
+              kind: 'level',
+              other: parent.id,
+              message: `${label} is at level 0 (the top) but names parent "${parent.name}". Set its level to ${parent.level + 1}, or clear its parent.`,
+            });
           } else if (node.level !== parent.level + 1) {
             problems.push({
               id,
@@ -578,7 +624,11 @@ export class ArcHierarchySession {
     private readonly graphId: string,
     private readonly repositories: ArcHierarchyRepositories,
     private readonly versioning: {
-      headArcs?: (graphId: string, ids: string[], options?: { strict?: boolean }) => Promise<Record<string, Record<string, unknown>>>;
+      headArcs?: (
+        graphId: string,
+        ids: string[],
+        options?: { strict?: boolean }
+      ) => Promise<Record<string, Record<string, unknown>>>;
       calendarOf?: (graphId: string) => Promise<WorldCalendarSet | undefined>;
     }
   ) {}
@@ -594,13 +644,25 @@ export class ArcHierarchySession {
   /** Read the graph's arcs and their recorded parents, fresh. */
   private async loadNodes(): Promise<Map<string, ArcNode>> {
     const arcs = await this.repositories.arcRepository.findAll();
-    const head = (await this.versioning.headArcs?.(this.graphId, arcs.map((arc) => arc.id))) ?? {};
+    const head =
+      (await this.versioning.headArcs?.(
+        this.graphId,
+        arcs.map((arc) => arc.id)
+      )) ?? {};
     const nodes = new Map<string, ArcNode>();
     for (const arc of arcs) {
       this.current.set(arc.id, arc);
       const metaParent = recordedParent(arc.metadata);
       const parent = asParent(head[arc.id]?.parent_arc_id) ?? metaParent;
-      nodes.set(arc.id, { id: arc.id, name: arc.name, level: arc.level, parent, metaParent, start: arc.start_time, end: arc.end_time });
+      nodes.set(arc.id, {
+        id: arc.id,
+        name: arc.name,
+        level: arc.level,
+        parent,
+        metaParent,
+        start: arc.start_time,
+        end: arc.end_time,
+      });
     }
     return nodes;
   }
@@ -633,10 +695,14 @@ export class ArcHierarchySession {
     const effective = asParent(head?.parent_arc_id) ?? recordedParent(existing.metadata);
     const named = namedParent(data);
     if (named !== undefined && named.value !== effective) return true;
-    if (typeof data.level === 'number' && (data.level !== existing.level || (data.level === 0 && effective !== null))) return true;
+    if (typeof data.level === 'number' && (data.level !== existing.level || (data.level === 0 && effective !== null)))
+      return true;
     const start = instantOf(data.start_time);
     const end = instantOf(data.end_time);
-    return (start !== undefined && compareInstants(start, existing.start_time) !== 0) || (end !== undefined && compareInstants(end, existing.end_time) !== 0);
+    return (
+      (start !== undefined && compareInstants(start, existing.start_time) !== 0) ||
+      (end !== undefined && compareInstants(end, existing.end_time) !== 0)
+    );
   }
 
   private async needsBase(steps: PlanStep[]): Promise<boolean> {
@@ -668,12 +734,17 @@ export class ArcHierarchySession {
       const id = step.kind === 'create' ? (typeof step.data.id === 'string' ? step.data.id : undefined) : step.id;
       if (step.kind === 'create' && id !== undefined) {
         if (touchedIds.has(id) || (await this.arcOf(id)) !== null) {
-          throw new ValidationError(`An arc with the id "${id}" already exists in this graph, or an earlier step of this batch uses it; a create cannot take its place (use an update, or another id)`, 'id', id);
+          throw new ValidationError(
+            `An arc with the id "${id}" already exists in this graph, or an earlier step of this batch uses it; a create cannot take its place (use an update, or another id)`,
+            'id',
+            id
+          );
         }
       }
       if (id !== undefined) touchedIds.add(id);
       if (step.kind === 'create') dry.create(step.data);
-      else if (step.kind === 'update') queue('update', step.id, needsBase && dry.update(step.id, step.data) ? {} : null);
+      else if (step.kind === 'update')
+        queue('update', step.id, needsBase && dry.update(step.id, step.data) ? {} : null);
       else {
         const lifted = dry.delete(step.id);
         queue('delete', step.id, lifted ? { lifted } : null);
@@ -737,7 +808,11 @@ export class ArcHierarchySession {
       if (request.metadata !== undefined && recorded) request.metadata = withParent(request.metadata, recorded);
       return this.write(id, request, false);
     }
-    return this.write(id, { ...request, level: node.level, metadata: this.metadataFor(request.metadata ?? existing.metadata, node) }, true);
+    return this.write(
+      id,
+      { ...request, level: node.level, metadata: this.metadataFor(request.metadata ?? existing.metadata, node) },
+      true
+    );
   }
 
   private async write(id: string, request: UpdateArcRequest, validated: boolean): Promise<Arc | null> {
@@ -762,7 +837,11 @@ export class ArcHierarchySession {
       const arc = node ? await this.arcOf(id) : null;
       if (!node || !arc || this.deletedIds.has(id)) continue;
       if (arc.level === node.level && recordedParent(arc.metadata) === node.metaParent) continue;
-      const moved = await this.repositories.arcRepository.setHierarchy(id, { level: node.level, metadata: this.metadataFor(arc.metadata, node) }, { validated: true });
+      const moved = await this.repositories.arcRepository.setHierarchy(
+        id,
+        { level: node.level, metadata: this.metadataFor(arc.metadata, node) },
+        { validated: true }
+      );
       if (!moved) continue;
       if (!this.arcWrites.has(id)) this.arcWrites.set(id, { before: arc });
       this.current.set(id, moved);
@@ -822,7 +901,18 @@ export class ArcHierarchySession {
       this.current.set(id, write.before);
     } else {
       const before = write.before;
-      await arcRepository.update(id, { name: before.name, description: before.description, start_time: before.start_time, end_time: before.end_time, level: before.level, metadata: before.metadata ?? {} }, { validated: true });
+      await arcRepository.update(
+        id,
+        {
+          name: before.name,
+          description: before.description,
+          start_time: before.start_time,
+          end_time: before.end_time,
+          level: before.level,
+          metadata: before.metadata ?? {},
+        },
+        { validated: true }
+      );
       this.current.set(id, before);
     }
   }
@@ -872,14 +962,16 @@ export class ArcHierarchySession {
       const named = stepRefs.get(event.id);
       // Only a reference a step of the batch wrote: an event the batch only edited otherwise keeps what it had.
       if (!named || !metadata) continue;
-      const ours = [metadata.arcId, metadata.arc_id].some((ref) => typeof ref === 'string' && gone.has(ref) && named.has(ref));
+      const ours = [metadata.arcId, metadata.arc_id].some(
+        (ref) => typeof ref === 'string' && gone.has(ref) && named.has(ref)
+      );
       if (!ours) continue;
       const { arcId: _a, arc_id: _b, ...rest } = metadata;
       try {
         await eventRepository.update(event.id, { metadata: rest });
         this.clearedEvents.add(event.id);
       } catch (error) {
-        logger.error('Could not clear an event\'s reference to an arc that was not made', error, { id: event.id });
+        logger.error("Could not clear an event's reference to an arc that was not made", error, { id: event.id });
       }
     }
   }
@@ -932,7 +1024,9 @@ export class ArcHierarchySession {
 
   /** Arcs written beyond the ones the caller named (a subtree that moved, children lifted). */
   moved(): string[] {
-    return [...this.arcWrites.keys()].filter((id) => !this.namedIds.has(id) && !this.deletedIds.has(id) && this.arcWrites.get(id)!.before !== null);
+    return [...this.arcWrites.keys()].filter(
+      (id) => !this.namedIds.has(id) && !this.deletedIds.has(id) && this.arcWrites.get(id)!.before !== null
+    );
   }
 
   /** The children deleted arcs let go of to their parents. */
@@ -973,7 +1067,13 @@ export class ArcHierarchySession {
       const arc = this.deletedIds.has(id) ? undefined : this.current.get(id);
       if (arc) updated.push(arc);
     }
-    return { updated, deleted: [...this.deletedIds], events: [...this.eventWrites.values()].map((write) => write.after), summary, parents: this.parents() };
+    return {
+      updated,
+      deleted: [...this.deletedIds],
+      events: [...this.eventWrites.values()].map((write) => write.after),
+      summary,
+      parents: this.parents(),
+    };
   }
 }
 
@@ -1003,12 +1103,22 @@ export class ArcHierarchyService {
    * it moved as one version. Null when there is no such arc. Refuses an
    * impossible hierarchy (a 400) before writing anything.
    */
-  async updateArc(graphId: string, repositories: ArcHierarchyRepositories, id: string, updates: UpdateArcRequest & ArcParentRequest): Promise<Arc | null> {
+  async updateArc(
+    graphId: string,
+    repositories: ArcHierarchyRepositories,
+    id: string,
+    updates: UpdateArcRequest & ArcParentRequest
+  ): Promise<Arc | null> {
     // A move writes its whole subtree: saved once, when it is done (#56).
     return deferLiveStoreSaves(() => this.updateArcNow(graphId, repositories, id, updates));
   }
 
-  private async updateArcNow(graphId: string, repositories: ArcHierarchyRepositories, id: string, updates: UpdateArcRequest & ArcParentRequest): Promise<Arc | null> {
+  private async updateArcNow(
+    graphId: string,
+    repositories: ArcHierarchyRepositories,
+    id: string,
+    updates: UpdateArcRequest & ArcParentRequest
+  ): Promise<Arc | null> {
     const session = this.open(graphId, repositories);
     await session.preflight([{ kind: 'update', id, data: updates }]);
     let updated: Arc | null;
@@ -1017,14 +1127,27 @@ export class ArcHierarchyService {
       if (!updated) return null;
       await session.finish();
     } catch (error) {
-      await session.undo().catch((rollbackError) => logger.error('Compensating rollback failed for an arc edit', rollbackError, { id }));
+      await session
+        .undo()
+        .catch((rollbackError) => logger.error('Compensating rollback failed for an arc edit', rollbackError, { id }));
       throw error;
     }
     const arc = updated;
-    await this.version(graphId, session, async () => {
-      if (!session.decided) await this.versioning.recordArc(graphId, arc, 'update', { undoneOnFailure: true });
-      else await this.versioning.recordArcEdit(graphId, session.edit(describeMoves(arc.name, 'update', session.moved().length, 0)), { undoneOnFailure: true });
-    }, id, arc.name);
+    await this.version(
+      graphId,
+      session,
+      async () => {
+        if (!session.decided) await this.versioning.recordArc(graphId, arc, 'update', { undoneOnFailure: true });
+        else
+          await this.versioning.recordArcEdit(
+            graphId,
+            session.edit(describeMoves(arc.name, 'update', session.moved().length, 0)),
+            { undoneOnFailure: true }
+          );
+      },
+      id,
+      arc.name
+    );
     return arc;
   }
 
@@ -1033,12 +1156,20 @@ export class ArcHierarchyService {
    * no such arc. A child that would not lie within its new parent refuses the
    * delete (a 400).
    */
-  async deleteArc(graphId: string, repositories: ArcHierarchyRepositories, id: string): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
+  async deleteArc(
+    graphId: string,
+    repositories: ArcHierarchyRepositories,
+    id: string
+  ): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
     // A delete lifts children and lets go of events: saved once, when it is done (#56).
     return deferLiveStoreSaves(() => this.deleteArcNow(graphId, repositories, id));
   }
 
-  private async deleteArcNow(graphId: string, repositories: ArcHierarchyRepositories, id: string): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
+  private async deleteArcNow(
+    graphId: string,
+    repositories: ArcHierarchyRepositories,
+    id: string
+  ): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
     const session = this.open(graphId, repositories);
     const name = (await session.peek(id))?.name ?? '';
     await session.preflight([{ kind: 'delete', id }]);
@@ -1046,7 +1177,11 @@ export class ArcHierarchyService {
       if (!(await session.delete(id))) return { deleted: false, moved: [], unassigned: [] };
       await session.finish();
     } catch (error) {
-      await session.undo().catch((rollbackError) => logger.error('Compensating rollback failed for an arc delete', rollbackError, { id }));
+      await session
+        .undo()
+        .catch((rollbackError) =>
+          logger.error('Compensating rollback failed for an arc delete', rollbackError, { id })
+        );
       throw error;
     }
     const summary = describeMoves(name, 'delete', session.lifted().length, session.eventIds().length);
@@ -1054,7 +1189,13 @@ export class ArcHierarchyService {
     return { deleted: true, moved: session.lifted(), unassigned: session.eventIds() };
   }
 
-  private async version(graphId: string, session: ArcHierarchySession, record: () => Promise<void>, id: string, name: string): Promise<void> {
+  private async version(
+    graphId: string,
+    session: ArcHierarchySession,
+    record: () => Promise<void>,
+    id: string,
+    name: string
+  ): Promise<void> {
     try {
       await record();
     } catch (versionError) {

@@ -55,7 +55,10 @@ function describeTarget(target: CloudTarget): string {
   return `${target.uri} (database "${target.database}")`;
 }
 
-async function withSession<T>(target: CloudTarget, work: (run: (query: string) => Promise<Neo4jRecord[]>) => Promise<T>): Promise<T> {
+async function withSession<T>(
+  target: CloudTarget,
+  work: (run: (query: string) => Promise<Neo4jRecord[]>) => Promise<T>
+): Promise<T> {
   const driver = neo4j.driver(target.uri, neo4j.auth.basic(target.username, target.password));
   const session = driver.session({ database: target.database });
   try {

@@ -5,7 +5,15 @@ import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from './utils/exitCodes';
-import { AppError, CausalParadoxError, ErrorHandler, NotFoundError, TemporalConstraintError, ValidationError, errorCodeOf } from '@/utils/errors';
+import {
+  AppError,
+  CausalParadoxError,
+  ErrorHandler,
+  NotFoundError,
+  TemporalConstraintError,
+  ValidationError,
+  errorCodeOf,
+} from '@/utils/errors';
 import { MAX_SIMULATION_STEPS, isSimulationDomain } from '@/services/SimulationService';
 import { logger } from './utils/logger';
 import { McpServer } from './mcp/McpServer';
@@ -30,7 +38,10 @@ function worldOf(result: unknown): WorldCalendarSet | undefined {
 }
 
 /** A graph's world calendars, to show its dates in; none for a graph without (or one that cannot be read). */
-async function graphCalendar(engine: { getGraph(id: string): Promise<{ calendar?: unknown }> }, graphId: string): Promise<WorldCalendarSet | undefined> {
+async function graphCalendar(
+  engine: { getGraph(id: string): Promise<{ calendar?: unknown }> },
+  graphId: string
+): Promise<WorldCalendarSet | undefined> {
   try {
     return storedCalendarSet((await engine.getGraph(graphId)).calendar) ?? undefined;
   } catch {
@@ -130,25 +141,43 @@ export function createProgram(): Command {
     .option('--epoch-year <year>', "For an invented world: the stored year that is the world's year 1 (e.g. 1000)")
     .option('--era-label <label>', 'Written after a world year, as in "312 AR" (needs --epoch-year)')
     .option('--calendar-name <name>', "What the world's calendar is called (needs --epoch-year)")
-    .option('--month-names <names>', "The world's twelve month names, January's first, separated by commas or one per line, or as a JSON list (needs --epoch-year)")
-    .option('--calendar-file <path>', "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags")
-    .action(async (name: string, cmdOpts: { description?: string; epochYear?: string; eraLabel?: string; calendarName?: string; monthNames?: string; calendarFile?: string }) => {
-      const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
-      const start = Date.now();
-      try {
-        const calendar = calendarFrom(withCalendarFile(cmdOpts));
-        const engine = await ctx.getEngine();
-        const graph = await engine.createGraph(name, cmdOpts.description, calendar);
-        const output = formatOutput(graph, getFormat(opts), engine.mode, {
-          durationMs: Date.now() - start,
-          graphId: graph.id,
-        });
-        process.stdout.write(output + '\n');
-      } finally {
-        await ctx.shutdown();
+    .option(
+      '--month-names <names>',
+      "The world's twelve month names, January's first, separated by commas or one per line, or as a JSON list (needs --epoch-year)"
+    )
+    .option(
+      '--calendar-file <path>',
+      "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags"
+    )
+    .action(
+      async (
+        name: string,
+        cmdOpts: {
+          description?: string;
+          epochYear?: string;
+          eraLabel?: string;
+          calendarName?: string;
+          monthNames?: string;
+          calendarFile?: string;
+        }
+      ) => {
+        const opts = program.opts<GlobalCLIOptions>();
+        const ctx = new ExecutionContext(opts);
+        const start = Date.now();
+        try {
+          const calendar = calendarFrom(withCalendarFile(cmdOpts));
+          const engine = await ctx.getEngine();
+          const graph = await engine.createGraph(name, cmdOpts.description, calendar);
+          const output = formatOutput(graph, getFormat(opts), engine.mode, {
+            durationMs: Date.now() - start,
+            graphId: graph.id,
+          });
+          process.stdout.write(output + '\n');
+        } finally {
+          await ctx.shutdown();
+        }
       }
-    });
+    );
 
   graphCmd
     .command('info <id>')
@@ -259,32 +288,52 @@ export function createProgram(): Command {
     .option('--epoch-year <year>', "The stored year that is the world's year 1 (e.g. 1000)")
     .option('--era-label <label>', 'Written after a world year, as in "312 AR"; without one a year reads "Year 312"')
     .option('--calendar-name <name>', "What the world's calendar is called")
-    .option('--month-names <names>', "The world's twelve month names, January's first, separated by commas or one per line, or as a JSON list")
-    .option('--calendar-file <path>', "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags")
+    .option(
+      '--month-names <names>',
+      "The world's twelve month names, January's first, separated by commas or one per line, or as a JSON list"
+    )
+    .option(
+      '--calendar-file <path>',
+      "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags"
+    )
     .option('--clear', 'Remove the calendar, so years show as stored')
-    .action(async (id: string, cmdOpts: { epochYear?: string; eraLabel?: string; calendarName?: string; monthNames?: string; calendarFile?: string; clear?: boolean }) => {
-      const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
-      const start = Date.now();
-      try {
-        const calendar = calendarFrom(withCalendarFile(cmdOpts));
-        if (cmdOpts.clear && calendar) {
-          throw new ValidationErrorCLI('Give either --clear or a calendar, not both');
+    .action(
+      async (
+        id: string,
+        cmdOpts: {
+          epochYear?: string;
+          eraLabel?: string;
+          calendarName?: string;
+          monthNames?: string;
+          calendarFile?: string;
+          clear?: boolean;
         }
-        if (!cmdOpts.clear && !calendar) {
-          throw new ValidationErrorCLI('Give --epoch-year (with --era-label, --calendar-name and --month-names if wanted), --calendar-file, or --clear');
+      ) => {
+        const opts = program.opts<GlobalCLIOptions>();
+        const ctx = new ExecutionContext(opts);
+        const start = Date.now();
+        try {
+          const calendar = calendarFrom(withCalendarFile(cmdOpts));
+          if (cmdOpts.clear && calendar) {
+            throw new ValidationErrorCLI('Give either --clear or a calendar, not both');
+          }
+          if (!cmdOpts.clear && !calendar) {
+            throw new ValidationErrorCLI(
+              'Give --epoch-year (with --era-label, --calendar-name and --month-names if wanted), --calendar-file, or --clear'
+            );
+          }
+          const engine = await ctx.getEngine();
+          const graph = await engine.setGraphCalendar(id, cmdOpts.clear ? null : (calendar ?? null));
+          const output = formatOutput(graph, getFormat(opts), engine.mode, {
+            durationMs: Date.now() - start,
+            graphId: graph.id,
+          });
+          process.stdout.write(output + '\n');
+        } finally {
+          await ctx.shutdown();
         }
-        const engine = await ctx.getEngine();
-        const graph = await engine.setGraphCalendar(id, cmdOpts.clear ? null : (calendar ?? null));
-        const output = formatOutput(graph, getFormat(opts), engine.mode, {
-          durationMs: Date.now() - start,
-          graphId: graph.id,
-        });
-        process.stdout.write(output + '\n');
-      } finally {
-        await ctx.shutdown();
       }
-    });
+    );
 
   graphCmd
     .command('delete <id>')
@@ -313,7 +362,10 @@ export function createProgram(): Command {
     .command('add [description]')
     .description('Add a new historical event to a graph')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
-    .requiredOption('-t, --timestamp <date>', 'When it happened: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")')
+    .requiredOption(
+      '-t, --timestamp <date>',
+      'When it happened: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")'
+    )
     .requiredOption('-a, --actor <actor>', 'Primary actor or entity')
     .requiredOption('--target <target>', 'Target actor or entity')
     .option('-d, --description <description>', 'Event description (as event update takes it)')
@@ -353,7 +405,7 @@ export function createProgram(): Command {
     .description('List events in a graph with optional filtering')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-a, --actor <actor>', 'Filter events by actor name')
-    .option('--from <date>', 'Filter events on or after a date (ISO 8601, a year first, or the world\'s notation)')
+    .option('--from <date>', "Filter events on or after a date (ISO 8601, a year first, or the world's notation)")
     .option('--to <date>', 'Filter events on or before a date (its last moment, without a time)')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -406,7 +458,10 @@ export function createProgram(): Command {
     .description('Update an existing event')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-d, --description <desc>', 'New description')
-    .option('-t, --timestamp <date>', 'When it happened: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")')
+    .option(
+      '-t, --timestamp <date>',
+      'When it happened: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")'
+    )
     .option('-a, --actor <actor>', 'New actor')
     .option('--target <target>', 'New target')
     .action(async (id: string, cmdOpts?: Record<string, unknown>) => {
@@ -461,8 +516,14 @@ export function createProgram(): Command {
     .command('create <name>')
     .description('Create a new narrative arc in a graph')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
-    .requiredOption('-s, --start <date>', 'When the arc begins: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")')
-    .requiredOption('-e, --end <date>', 'When the arc ends: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR"); a day, month or year without a time ends at its last moment')
+    .requiredOption(
+      '-s, --start <date>',
+      'When the arc begins: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")'
+    )
+    .requiredOption(
+      '-e, --end <date>',
+      'When the arc ends: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR"); a day, month or year without a time ends at its last moment'
+    )
     .option('-d, --description <desc>', 'Arc narrative description')
     .option('-p, --parent <parentArcId>', 'Parent arc ID for hierarchical nesting')
     .action(async (name: string, cmdOpts?: Record<string, unknown>) => {
@@ -568,16 +629,16 @@ export function createProgram(): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const event = await engine.assignEventToArc(
-          String(cmdOpts?.graphId),
-          eventId,
-          String(cmdOpts?.arc)
-        );
+        const event = await engine.assignEventToArc(String(cmdOpts?.graphId), eventId, String(cmdOpts?.arc));
         const output = formatOutput(
           { success: true, event, arcId: String(cmdOpts?.arc) },
           getFormat(opts),
           engine.mode,
-          { durationMs: Date.now() - start, graphId: String(cmdOpts?.graphId), calendar: await graphCalendar(engine, String(cmdOpts?.graphId)) }
+          {
+            durationMs: Date.now() - start,
+            graphId: String(cmdOpts?.graphId),
+            calendar: await graphCalendar(engine, String(cmdOpts?.graphId)),
+          }
         );
         process.stdout.write(output + '\n');
       } finally {
@@ -638,10 +699,15 @@ export function createProgram(): Command {
       try {
         const engine = await ctx.getEngine();
         await engine.deleteCausalLink(String(cmdOpts?.graphId), String(cmdOpts?.cause), String(cmdOpts?.effect));
-        const output = formatOutput({ success: true, unlinked: { cause: cmdOpts?.cause, effect: cmdOpts?.effect } }, getFormat(opts), engine.mode, {
-          durationMs: Date.now() - start,
-          graphId: String(cmdOpts?.graphId),
-        });
+        const output = formatOutput(
+          { success: true, unlinked: { cause: cmdOpts?.cause, effect: cmdOpts?.effect } },
+          getFormat(opts),
+          engine.mode,
+          {
+            durationMs: Date.now() - start,
+            graphId: String(cmdOpts?.graphId),
+          }
+        );
         process.stdout.write(output + '\n');
       } finally {
         await ctx.shutdown();
@@ -705,7 +771,10 @@ export function createProgram(): Command {
     .option('-m, --mode <mode>', 'Extraction mode: pattern, llm, or hybrid', 'hybrid')
     .option('--provider <provider>', 'LLM provider: openai or anthropic')
     .option('--model <model>', 'LLM model name')
-    .option('--temperature <val>', 'LLM sampling temperature (left out: 0 for OpenAI\'s chat models; the API\'s own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)')
+    .option(
+      '--temperature <val>',
+      "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)"
+    )
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
     .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
@@ -723,17 +792,22 @@ export function createProgram(): Command {
         });
 
         if (!text || text.trim().length === 0) {
-          throw new CLIError('No text provided. Specify text argument, --file, or pipe input via stdin.', ExitCode.GENERAL_ERROR);
+          throw new CLIError(
+            'No text provided. Specify text argument, --file, or pipe input via stdin.',
+            ExitCode.GENERAL_ERROR
+          );
         }
 
         const validModes = ['pattern', 'llm', 'hybrid'] as const;
-        const mode = typeof cmdOpts?.mode === 'string' && (validModes as readonly string[]).includes(cmdOpts.mode)
-          ? (cmdOpts.mode as 'pattern' | 'llm' | 'hybrid')
-          : 'hybrid';
+        const mode =
+          typeof cmdOpts?.mode === 'string' && (validModes as readonly string[]).includes(cmdOpts.mode)
+            ? (cmdOpts.mode as 'pattern' | 'llm' | 'hybrid')
+            : 'hybrid';
         const validProviders = ['openai', 'anthropic'] as const;
-        const provider = typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-          ? (cmdOpts.provider as 'openai' | 'anthropic')
-          : undefined;
+        const provider =
+          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
+            ? (cmdOpts.provider as 'openai' | 'anthropic')
+            : undefined;
 
         const engine = await ctx.getEngine();
         const result = await engine.ingestText(cmdOpts?.graphId as string | undefined, text, {
@@ -771,7 +845,10 @@ export function createProgram(): Command {
     .option('--filter <filter>', 'Regex filter for followed URLs')
     .option('--provider <provider>', 'LLM provider: openai or anthropic')
     .option('--model <model>', 'LLM model name')
-    .option('--temperature <val>', 'LLM sampling temperature (left out: 0 for OpenAI\'s chat models; the API\'s own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)')
+    .option(
+      '--temperature <val>',
+      "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)"
+    )
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
     .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
@@ -787,9 +864,11 @@ export function createProgram(): Command {
           depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : undefined,
           maxPages: cmdOpts?.maxPages ? parseInt(String(cmdOpts.maxPages), 10) : undefined,
           filter: cmdOpts?.filter as string | undefined,
-          provider: typeof cmdOpts?.provider === 'string' && (['openai', 'anthropic'] as readonly string[]).includes(cmdOpts.provider)
-            ? (cmdOpts.provider as 'openai' | 'anthropic')
-            : undefined,
+          provider:
+            typeof cmdOpts?.provider === 'string' &&
+            (['openai', 'anthropic'] as readonly string[]).includes(cmdOpts.provider)
+              ? (cmdOpts.provider as 'openai' | 'anthropic')
+              : undefined,
           model: cmdOpts?.model as string | undefined,
           temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
@@ -853,7 +932,9 @@ export function createProgram(): Command {
     });
 
   // --- Generation Commands (Phase 3) ---
-  const generate = program.command('generate').description('Whole-cloth and counterfactual alternate history generator');
+  const generate = program
+    .command('generate')
+    .description('Whole-cloth and counterfactual alternate history generator');
 
   generate
     .command('timeline')
@@ -862,20 +943,41 @@ export function createProgram(): Command {
     )
     .option('-p, --premise <text>', 'Counterfactual premise or what-if hypothesis (with --divergence-point)')
     .option('-d, --divergence-point <text>', 'Point of divergence anchor event (with --premise)')
-    .option('-w, --world <text>', 'An invented world to chronicle from its founding, instead of --premise and --divergence-point')
-    .option('--epoch-year <year>', "With --world: the stored year that is the world's year 1 (default: the start date's year, or 1000)")
+    .option(
+      '-w, --world <text>',
+      'An invented world to chronicle from its founding, instead of --premise and --divergence-point'
+    )
+    .option(
+      '--epoch-year <year>',
+      "With --world: the stored year that is the world's year 1 (default: the start date's year, or 1000)"
+    )
     .option('--era-label <label>', 'With --world: written after a world year, as in "312 AR"')
     .option('--calendar-name <name>', "With --world: what the world's calendar is called")
-    .option('--month-names <names>', "With --world: the world's twelve month names, January's first, separated by commas or one per line, or as a JSON list")
-    .option('--calendar-file <path>', "With --world: the world's calendars of any shape, as a JSON file (see docs/specs/world-calendars.md), instead of the simple flags")
-    .option('--start-date <date>', "Earliest timeline date boundary (ISO-8601, or with --world a date in the world's calendar)")
-    .option('--end-date <date>', "Latest timeline date boundary (ISO-8601, or with --world a date in the world's calendar)")
+    .option(
+      '--month-names <names>',
+      "With --world: the world's twelve month names, January's first, separated by commas or one per line, or as a JSON list"
+    )
+    .option(
+      '--calendar-file <path>',
+      "With --world: the world's calendars of any shape, as a JSON file (see docs/specs/world-calendars.md), instead of the simple flags"
+    )
+    .option(
+      '--start-date <date>',
+      "Earliest timeline date boundary (ISO-8601, or with --world a date in the world's calendar)"
+    )
+    .option(
+      '--end-date <date>',
+      "Latest timeline date boundary (ISO-8601, or with --world a date in the world's calendar)"
+    )
     .option('-n, --event-count <count>', 'Number of pivotal events to synthesize (default: 8)', '8')
     .option('--depth <levels>', 'Arc hierarchy depth (default: 1)', '1')
     .option('--style <style>', 'Narrative style: academic, narrative, or concise', 'academic')
     .option('--provider <provider>', 'LLM provider: openai or anthropic')
     .option('--model <model>', 'LLM model name')
-    .option('--temperature <val>', 'LLM sampling temperature (left out: 0 for OpenAI\'s chat models; the API\'s own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)')
+    .option(
+      '--temperature <val>',
+      "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)"
+    )
     .option('--graph-name <name>', 'Name for generated graph')
     .option('--dry-run', 'Preview generated timeline without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
@@ -885,31 +987,38 @@ export function createProgram(): Command {
       try {
         const engine = await ctx.getEngine();
         const validStyles = ['academic', 'narrative', 'concise'] as const;
-        const style = typeof cmdOpts?.style === 'string' && (validStyles as readonly string[]).includes(cmdOpts.style)
-          ? (cmdOpts.style as 'academic' | 'narrative' | 'concise')
-          : 'academic';
+        const style =
+          typeof cmdOpts?.style === 'string' && (validStyles as readonly string[]).includes(cmdOpts.style)
+            ? (cmdOpts.style as 'academic' | 'narrative' | 'concise')
+            : 'academic';
         const validProviders = ['openai', 'anthropic'] as const;
-        const provider = typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-          ? (cmdOpts.provider as 'openai' | 'anthropic')
-          : undefined;
+        const provider =
+          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
+            ? (cmdOpts.provider as 'openai' | 'anthropic')
+            : undefined;
 
         const run = cliGenerationHooks();
-        const result = await engine.generateTimeline({
-          premise: cmdOpts?.premise as string | undefined,
-          divergencePoint: cmdOpts?.divergencePoint as string | undefined,
-          world: cmdOpts?.world as string | undefined,
-          calendar: partialCalendarFrom(withCalendarFile(cmdOpts ?? {})),
-          startDate: cmdOpts?.startDate as string | undefined,
-          endDate: cmdOpts?.endDate as string | undefined,
-          eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 8,
-          depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : 1,
-          style,
-          provider,
-          model: cmdOpts?.model as string | undefined,
-          temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
-          graphName: cmdOpts?.graphName as string | undefined,
-          dryRun: Boolean(cmdOpts?.dryRun),
-        }, run.hooks).finally(run.dispose);
+        const result = await engine
+          .generateTimeline(
+            {
+              premise: cmdOpts?.premise as string | undefined,
+              divergencePoint: cmdOpts?.divergencePoint as string | undefined,
+              world: cmdOpts?.world as string | undefined,
+              calendar: partialCalendarFrom(withCalendarFile(cmdOpts ?? {})),
+              startDate: cmdOpts?.startDate as string | undefined,
+              endDate: cmdOpts?.endDate as string | undefined,
+              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 8,
+              depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : 1,
+              style,
+              provider,
+              model: cmdOpts?.model as string | undefined,
+              temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+              graphName: cmdOpts?.graphName as string | undefined,
+              dryRun: Boolean(cmdOpts?.dryRun),
+            },
+            run.hooks
+          )
+          .finally(run.dispose);
 
         const output = formatOutput(result, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
@@ -941,21 +1050,27 @@ export function createProgram(): Command {
       try {
         const engine = await ctx.getEngine();
         const validProviders = ['openai', 'anthropic'] as const;
-        const provider = typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-          ? (cmdOpts.provider as 'openai' | 'anthropic')
-          : undefined;
+        const provider =
+          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
+            ? (cmdOpts.provider as 'openai' | 'anthropic')
+            : undefined;
 
         const run = cliGenerationHooks();
-        const result = await engine.generateBranch({
-          sourceGraphId: String(cmdOpts?.sourceGraphId || ''),
-          divergeAtEventId: String(cmdOpts?.divergeAtEvent || ''),
-          counterfactualPrompt: String(cmdOpts?.counterfactualPrompt || ''),
-          branchName: String(cmdOpts?.branchName || ''),
-          eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 6,
-          provider,
-          model: cmdOpts?.model as string | undefined,
-          dryRun: Boolean(cmdOpts?.dryRun),
-        }, run.hooks).finally(run.dispose);
+        const result = await engine
+          .generateBranch(
+            {
+              sourceGraphId: String(cmdOpts?.sourceGraphId || ''),
+              divergeAtEventId: String(cmdOpts?.divergeAtEvent || ''),
+              counterfactualPrompt: String(cmdOpts?.counterfactualPrompt || ''),
+              branchName: String(cmdOpts?.branchName || ''),
+              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 6,
+              provider,
+              model: cmdOpts?.model as string | undefined,
+              dryRun: Boolean(cmdOpts?.dryRun),
+            },
+            run.hooks
+          )
+          .finally(run.dispose);
 
         const output = formatOutput(result, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
@@ -974,7 +1089,10 @@ export function createProgram(): Command {
     .description('Interpolate granular sub-events within an arc or time window')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-a, --arc <id>', 'Arc ID to expand')
-    .option('-w, --time-window <window>', 'Time window: two dates, start/end (ISO 8601, a year first, or the world\'s notation)')
+    .option(
+      '-w, --time-window <window>',
+      "Time window: two dates, start/end (ISO 8601, a year first, or the world's notation)"
+    )
     .option('-n, --event-count <count>', 'Number of sub-events to generate', '3')
     .option('--provider <provider>', 'LLM provider')
     .option('--model <model>', 'LLM model name')
@@ -986,20 +1104,26 @@ export function createProgram(): Command {
       try {
         const engine = await ctx.getEngine();
         const validProviders = ['openai', 'anthropic'] as const;
-        const provider = typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-          ? (cmdOpts.provider as 'openai' | 'anthropic')
-          : undefined;
+        const provider =
+          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
+            ? (cmdOpts.provider as 'openai' | 'anthropic')
+            : undefined;
 
         const run = cliGenerationHooks();
-        const result = await engine.generateExpand({
-          graphId: String(cmdOpts?.graphId || ''),
-          arcId: cmdOpts?.arc as string | undefined,
-          timeWindow: cmdOpts?.timeWindow as string | undefined,
-          eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 3,
-          provider,
-          model: cmdOpts?.model as string | undefined,
-          dryRun: Boolean(cmdOpts?.dryRun),
-        }, run.hooks).finally(run.dispose);
+        const result = await engine
+          .generateExpand(
+            {
+              graphId: String(cmdOpts?.graphId || ''),
+              arcId: cmdOpts?.arc as string | undefined,
+              timeWindow: cmdOpts?.timeWindow as string | undefined,
+              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 3,
+              provider,
+              model: cmdOpts?.model as string | undefined,
+              dryRun: Boolean(cmdOpts?.dryRun),
+            },
+            run.hooks
+          )
+          .finally(run.dispose);
 
         const output = formatOutput(result, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
@@ -1018,11 +1142,11 @@ export function createProgram(): Command {
     .description('Advance timeline sequentially into the future based on causal pressures')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-s, --steps <steps>', 'Simulation steps, 1 to 10 (default: 3)', '3')
-    .option('-m, --months <months>', "Months of the graph's own calendar to advance per step, a whole number (default: one year of that calendar, a world's when it has one)")
     .option(
-      '-d, --domain <domain>',
-      'Domain to evolve: political|military|economic|scientific|social|environmental'
+      '-m, --months <months>',
+      "Months of the graph's own calendar to advance per step, a whole number (default: one year of that calendar, a world's when it has one)"
     )
+    .option('-d, --domain <domain>', 'Domain to evolve: political|military|economic|scientific|social|environmental')
     .option('-a, --anchor <eventId>', 'Point of divergence event ID (default: latest event)')
     .option('--aggressiveness <value>', 'Causal pressure bias between 0 and 1 (default: 0.5)')
     .option('--seed <text>', 'Premise recorded on every generated event')
@@ -1039,9 +1163,17 @@ export function createProgram(): Command {
         const wholeOption = (name: string, value: unknown, what: string, most?: number): number | undefined => {
           if (value === undefined) return undefined;
           const text = String(value).trim();
-          if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) || Number(text) < 1 || (most !== undefined && Number(text) > most)) {
+          if (
+            !/^\d+$/.test(text) ||
+            !Number.isSafeInteger(Number(text)) ||
+            Number(text) < 1 ||
+            (most !== undefined && Number(text) > most)
+          ) {
             const range = most === undefined ? 'at least 1' : `from 1 to ${most}`;
-            throw new CLIError(`--${name} must be a whole number of ${what}, ${range} (got '${text}')`, ExitCode.VALIDATION_FAILED);
+            throw new CLIError(
+              `--${name} must be a whole number of ${what}, ${range} (got '${text}')`,
+              ExitCode.VALIDATION_FAILED
+            );
           }
           return Number(text);
         };
@@ -1059,11 +1191,11 @@ export function createProgram(): Command {
 
         const aggressivenessValue =
           cmdOpts?.aggressiveness !== undefined ? parseFloat(String(cmdOpts.aggressiveness)) : undefined;
-        if (aggressivenessValue !== undefined && (isNaN(aggressivenessValue) || aggressivenessValue < 0 || aggressivenessValue > 1)) {
-          throw new CLIError(
-            'aggressiveness must be a number between 0 and 1',
-            ExitCode.VALIDATION_FAILED
-          );
+        if (
+          aggressivenessValue !== undefined &&
+          (isNaN(aggressivenessValue) || aggressivenessValue < 0 || aggressivenessValue > 1)
+        ) {
+          throw new CLIError('aggressiveness must be a number between 0 and 1', ExitCode.VALIDATION_FAILED);
         }
 
         const result = await engine.generateSimulate({
@@ -1103,11 +1235,7 @@ export function createProgram(): Command {
       try {
         const graphId = graphIdArgument(positional, cmdOpts);
         const engine = await ctx.getEngine();
-        const report = await engine.validateGraph(
-          graphId,
-          Boolean(cmdOpts?.strict),
-          Boolean(cmdOpts?.autoRepair)
-        );
+        const report = await engine.validateGraph(graphId, Boolean(cmdOpts?.strict), Boolean(cmdOpts?.autoRepair));
 
         const output = formatOutput(report, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
@@ -1143,11 +1271,7 @@ export function createProgram(): Command {
             ? (cmdOpts.format as ExportFormat)
             : 'json';
 
-        const result = await engine.exportGraph(
-          graphId,
-          requestedFormat,
-          cmdOpts?.output as string | undefined
-        );
+        const result = await engine.exportGraph(graphId, requestedFormat, cmdOpts?.output as string | undefined);
 
         if (cmdOpts?.output) {
           const output = formatOutput(
@@ -1189,9 +1313,10 @@ export function createProgram(): Command {
       try {
         const engine = await ctx.getEngine();
         const validStrategies = ['skip', 'overwrite', 'rename'] as const;
-        const strategy = typeof cmdOpts?.strategy === 'string' && (validStrategies as readonly string[]).includes(cmdOpts.strategy)
-          ? (cmdOpts.strategy as 'skip' | 'overwrite' | 'rename')
-          : 'skip';
+        const strategy =
+          typeof cmdOpts?.strategy === 'string' && (validStrategies as readonly string[]).includes(cmdOpts.strategy)
+            ? (cmdOpts.strategy as 'skip' | 'overwrite' | 'rename')
+            : 'skip';
 
         const result = await engine.importGraph(source, {
           strategy,
@@ -1273,7 +1398,9 @@ export function createProgram(): Command {
       if (opts.plain) {
         process.stdout.write(prompt.text + '\n');
       } else {
-        process.stdout.write(formatSuccessJson({ name, description: prompt.description, text: prompt.text }, 'direct') + '\n');
+        process.stdout.write(
+          formatSuccessJson({ name, description: prompt.description, text: prompt.text }, 'direct') + '\n'
+        );
       }
     });
 
@@ -1339,7 +1466,12 @@ export function asCLIError(err: unknown): CLIError {
   // one (SIMULATION_NOT_RECORDED), else its name's (GRAPH_BEING_COPIED), as
   // remote mode reads them from the envelope.
   if (err instanceof AppError) {
-    return new CLIError(message, ExitCode.GENERAL_ERROR, errorCodeOf(err), ErrorHandler.formatErrorResponse(err).details);
+    return new CLIError(
+      message,
+      ExitCode.GENERAL_ERROR,
+      errorCodeOf(err),
+      ErrorHandler.formatErrorResponse(err).details
+    );
   }
   return new CLIError(message, ExitCode.GENERAL_ERROR);
 }
@@ -1363,7 +1495,8 @@ export async function runCLI(args: string[] = process.argv): Promise<number> {
     await program.parseAsync(args);
     return process.exitCode || ExitCode.SUCCESS;
   } catch (err: unknown) {
-    const isJson = args.includes('-j') || args.includes('--json') || (!args.includes('--plain') && !args.includes('--markdown'));
+    const isJson =
+      args.includes('-j') || args.includes('--json') || (!args.includes('--plain') && !args.includes('--markdown'));
     const cliErr = asCLIError(err);
 
     if (isJson) {

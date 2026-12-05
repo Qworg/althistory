@@ -37,7 +37,13 @@ import { Arc } from '@/models/Arc';
 import { createLogger, ILogger } from '@/utils/logger';
 import { StoredCausalRelationship } from './CausalService';
 import type { ChangeBody, ChangedEntity, ChangeRecord } from './ChangeFeedService';
-import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatHistoricalDateAt, storedCalendarSet } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  dateCalendarOf,
+  datePrecisionOf,
+  formatHistoricalDateAt,
+  storedCalendarSet,
+} from '@althistory/calendar';
 
 /** A write to a live entity that should be reflected in one named graph's version. */
 export type EntityWriteOperation = 'create' | 'update';
@@ -108,9 +114,7 @@ function arcToVersionData(arc: Arc): Record<string, unknown> {
 }
 
 /** Causal relationship -> version-store entity. Mirrors ImportService's relationship shape. */
-function relationshipToVersionData(
-  relationship: StoredCausalRelationship
-): Record<string, unknown> {
+function relationshipToVersionData(relationship: StoredCausalRelationship): Record<string, unknown> {
   return {
     id: relationship.id,
     cause_event_id: relationship.cause_event_id,
@@ -308,7 +312,11 @@ function canonical(value: unknown): string {
   const sort = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(sort);
     if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.keys(v as Record<string, unknown>).sort().map((k) => [k, sort((v as Record<string, unknown>)[k])]));
+      return Object.fromEntries(
+        Object.keys(v as Record<string, unknown>)
+          .sort()
+          .map((k) => [k, sort((v as Record<string, unknown>)[k])])
+      );
     }
     return v;
   };
@@ -347,7 +355,10 @@ export function liveDiffersFromHead(
   const written = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
   const held: Record<string, unknown> = {};
   for (const key of Object.keys(written)) {
-    held[key] = ['timestamp', 'start_time', 'end_time'].includes(key) && sameInstant(head[key], written[key]) ? written[key] : head[key];
+    held[key] =
+      ['timestamp', 'start_time', 'end_time'].includes(key) && sameInstant(head[key], written[key])
+        ? written[key]
+        : head[key];
   }
   return !sameData(held, written);
 }
@@ -421,7 +432,8 @@ function overlay(
       named !== undefined &&
       named === head.parent_arc_id &&
       recordedParent(head.metadata) === undefined &&
-      projected && typeof projected === 'object'
+      projected &&
+      typeof projected === 'object'
     ) {
       const { parentArcId: _same, ...rest } = projected as Record<string, unknown>;
       data.metadata = head.metadata === undefined && Object.keys(rest).length === 0 ? undefined : rest;
@@ -429,7 +441,10 @@ function overlay(
     }
   }
   if (type === 'relationship') {
-    for (const [graphField, eventField] of [['causeGraphId', 'cause_event_id'], ['effectGraphId', 'effect_event_id']] as const) {
+    for (const [graphField, eventField] of [
+      ['causeGraphId', 'cause_event_id'],
+      ['effectGraphId', 'effect_event_id'],
+    ] as const) {
       if (graphField in head && head[eventField] !== data[eventField]) delete data[graphField];
     }
   }
@@ -508,11 +523,16 @@ export class GraphWriteVersioningService {
     operation: EntityWriteOperation,
     options: WriteOptions = {}
   ): Promise<void> {
-    await this.commitWrite(graphId, {
-      type: 'event',
-      id: event.id,
-      data: eventToVersionData(event),
-    }, operation, options);
+    await this.commitWrite(
+      graphId,
+      {
+        type: 'event',
+        id: event.id,
+        data: eventToVersionData(event),
+      },
+      operation,
+      options
+    );
   }
 
   /** Record a created or updated arc against one named graph. */
@@ -522,11 +542,16 @@ export class GraphWriteVersioningService {
     operation: EntityWriteOperation,
     options: WriteOptions = {}
   ): Promise<void> {
-    await this.commitWrite(graphId, {
-      type: 'arc',
-      id: arc.id,
-      data: arcToVersionData(arc),
-    }, operation, options);
+    await this.commitWrite(
+      graphId,
+      {
+        type: 'arc',
+        id: arc.id,
+        data: arcToVersionData(arc),
+      },
+      operation,
+      options
+    );
   }
 
   /** Record a created or updated causal relationship against one named graph. */
@@ -536,11 +561,16 @@ export class GraphWriteVersioningService {
     operation: EntityWriteOperation,
     options: WriteOptions = {}
   ): Promise<void> {
-    await this.commitWrite(graphId, {
-      type: 'relationship',
-      id: relationship.id,
-      data: relationshipToVersionData(relationship),
-    }, operation, options);
+    await this.commitWrite(
+      graphId,
+      {
+        type: 'relationship',
+        id: relationship.id,
+        data: relationshipToVersionData(relationship),
+      },
+      operation,
+      options
+    );
   }
 
   /**
@@ -594,12 +624,7 @@ export class GraphWriteVersioningService {
     // A pressure that rests on a deleted event lets go of it (#81).
     if (type === 'event' || type === 'arc') this.releasePressures(changes, await this.headPressures(graphId));
 
-    await this.commit(
-      graphId,
-      changes,
-      'delete',
-      describeEntityWrite('delete', type, context)
-    );
+    await this.commit(graphId, changes, 'delete', describeEntityWrite('delete', type, context));
   }
 
   /**
@@ -657,7 +682,11 @@ export class GraphWriteVersioningService {
     }
   }
 
-  async headArcs(graphId: string, ids: string[], { strict = false }: { strict?: boolean } = {}): Promise<Record<string, Record<string, unknown>>> {
+  async headArcs(
+    graphId: string,
+    ids: string[],
+    { strict = false }: { strict?: boolean } = {}
+  ): Promise<Record<string, Record<string, unknown>>> {
     return strict ? this.requireHeadEntities(graphId, 'arc', ids) : this.headEntities(graphId, 'arc', ids);
   }
 
@@ -671,8 +700,16 @@ export class GraphWriteVersioningService {
   async recordArcEdit(graphId: string, edit: ArcEdit, options: WriteOptions = {}): Promise<void> {
     const changes: EntityChanges = { added: [], modified: [], deleted: [] };
     try {
-      const headArcs = await this.requireHeadEntities(graphId, 'arc', edit.updated.map((arc) => arc.id));
-      const headEvents = await this.requireHeadEntities(graphId, 'event', (edit.events ?? []).map((event) => event.id));
+      const headArcs = await this.requireHeadEntities(
+        graphId,
+        'arc',
+        edit.updated.map((arc) => arc.id)
+      );
+      const headEvents = await this.requireHeadEntities(
+        graphId,
+        'event',
+        (edit.events ?? []).map((event) => event.id)
+      );
       for (const arc of edit.updated) {
         const head = headArcs[arc.id];
         const data = overlay('arc', head, arcToVersionData(arc));
@@ -690,11 +727,17 @@ export class GraphWriteVersioningService {
       if (edit.deleted.length > 0) this.releasePressures(changes, await this.headPressures(graphId));
     } catch (error) {
       this.logger.error(`Could not read the head to version an arc edit in graph ${graphId}`, error);
-      if (!options.undoneOnFailure) this.announceNotVersioned(graphId, 'update', 'arc', edit.updated[0]?.id ?? edit.deleted[0] ?? '', {});
+      if (!options.undoneOnFailure)
+        this.announceNotVersioned(graphId, 'update', 'arc', edit.updated[0]?.id ?? edit.deleted[0] ?? '', {});
       throw error;
     }
     if (changes.added.length + changes.modified.length + changes.deleted.length === 0) return;
-    const operation: EntityWriteOperation | 'delete' = changes.deleted.length > 0 ? 'delete' : changes.added.length > 0 && changes.modified.length === 0 ? 'create' : 'update';
+    const operation: EntityWriteOperation | 'delete' =
+      changes.deleted.length > 0
+        ? 'delete'
+        : changes.added.length > 0 && changes.modified.length === 0
+          ? 'create'
+          : 'update';
     await this.commit(graphId, changes, operation, edit.summary, options);
   }
 
@@ -734,7 +777,12 @@ export class GraphWriteVersioningService {
     graphId: string,
     state: BatchLiveState,
     steps: BatchStep[],
-    { announceIfNotVersioned = true, summary, userId, reconcilePairs = false }: { announceIfNotVersioned?: boolean; summary?: string; userId?: string; reconcilePairs?: boolean } = {}
+    {
+      announceIfNotVersioned = true,
+      summary,
+      userId,
+      reconcilePairs = false,
+    }: { announceIfNotVersioned?: boolean; summary?: string; userId?: string; reconcilePairs?: boolean } = {}
   ): Promise<void> {
     try {
       await this.commitBatch(graphId, state, summary, userId, reconcilePairs);
@@ -748,7 +796,13 @@ export class GraphWriteVersioningService {
   }
 
   /** The difference a batch made from the head, committed as one version (nothing when it made none). */
-  private async commitBatch(graphId: string, state: BatchLiveState, describeAs?: string, userId?: string, reconcilePairs = false): Promise<void> {
+  private async commitBatch(
+    graphId: string,
+    state: BatchLiveState,
+    describeAs?: string,
+    userId?: string,
+    reconcilePairs = false
+  ): Promise<void> {
     // Strict only where leaving an unreadable object out would lose data:
     //   - an event or arc the batch edited (it would read as one the head never
     //     had, and be versioned as the bare projection);
@@ -761,9 +815,12 @@ export class GraphWriteVersioningService {
     const liveLinks = new Set((state.links ?? []).flatMap((pair) => pair.live.map((link) => link.id)));
     const crossGraphLinks = state.crossGraphLinks ?? new Map<string, Record<string, unknown>>();
     const mustResolve = (type: EntityType, id: string): boolean =>
-      type === 'event' ? state.events?.get(id) != null
-        : type === 'arc' ? state.arcs?.get(id) != null
-          : type === 'relationship' ? state.deletesLinks === true || liveLinks.has(id)
+      type === 'event'
+        ? state.events?.get(id) != null
+        : type === 'arc'
+          ? state.arcs?.get(id) != null
+          : type === 'relationship'
+            ? state.deletesLinks === true || liveLinks.has(id)
             : false;
     const missing: Array<{ type: EntityType; id: string }> = [];
     // Only what the batch can touch is read from the head, so the cost follows
@@ -779,7 +836,7 @@ export class GraphWriteVersioningService {
     // delete, or by a cross-graph link the sync cannot rebuild. Such a batch
     // keeps it; only a delete on that pair or event, or a `reconcilePairs`
     // batch, removes it.
-    const readsAllLinks =state.deletesLinks === true || deletesEvent || reconcilePairs;
+    const readsAllLinks = state.deletesLinks === true || deletesEvent || reconcilePairs;
     const selection: TreeSelection = {
       events: [...(state.events?.keys() ?? [])],
       arcs: [...(state.arcs?.keys() ?? [])],
@@ -801,8 +858,17 @@ export class GraphWriteVersioningService {
       deleted.add(`${type}:${id}`);
       changes.deleted.push({ type, id });
     };
-    const write = (type: EntityType, id: string, projection: Record<string, unknown>, current: Record<string, unknown> | undefined, whole = false): void => {
-      const data = { ...(whole ? projection : overlay(type, current, projection)), ...state.versionOnly?.get(`${type}:${id}`) };
+    const write = (
+      type: EntityType,
+      id: string,
+      projection: Record<string, unknown>,
+      current: Record<string, unknown> | undefined,
+      whole = false
+    ): void => {
+      const data = {
+        ...(whole ? projection : overlay(type, current, projection)),
+        ...state.versionOnly?.get(`${type}:${id}`),
+      };
       if (type === 'arc') decideParent(data, state.parents?.get(id));
       if (!current) changes.added.push({ type, id, data });
       else if (!sameData(current, data)) changes.modified.push({ type, id, data });
@@ -839,7 +905,13 @@ export class GraphWriteVersioningService {
     for (const [id, link] of crossGraphLinks) write('relationship', id, { ...link, id }, head.relationships[id], true);
     for (const pair of state.links ?? []) {
       for (const link of pair.live) {
-        write('relationship', link.id, relationshipToVersionData(link), head.relationships[link.id], state.replacedLinks?.has(link.id) === true);
+        write(
+          'relationship',
+          link.id,
+          relationshipToVersionData(link),
+          head.relationships[link.id],
+          state.replacedLinks?.has(link.id) === true
+        );
       }
       for (const id of headLinksByPair.get(`${pair.cause_event_id}\u0000${pair.effect_event_id}`) ?? []) {
         if (!liveLinkIds.has(id)) remove('relationship', id);
@@ -857,7 +929,8 @@ export class GraphWriteVersioningService {
       if (liveLinkIds.has(id)) continue;
       // Only an end in this graph went with its event: another graph's event of the same id is still there.
       const goes = (end: 'cause' | 'effect'): boolean =>
-        !endElsewhere(link, end, graphId) && goneEvents.has(String(link[end === 'cause' ? 'cause_event_id' : 'effect_event_id']));
+        !endElsewhere(link, end, graphId) &&
+        goneEvents.has(String(link[end === 'cause' ? 'cause_event_id' : 'effect_event_id']));
       if (goes('cause') || goes('effect')) remove('relationship', id);
     }
 
@@ -872,7 +945,11 @@ export class GraphWriteVersioningService {
           : 'update';
 
     const empty = changes.added.length + changes.modified.length + changes.deleted.length === 0;
-    if (!empty) await this.committed(graphId, await this.graphRepository.commitChanges(graphId, changes, operation, summary, userId));
+    if (!empty)
+      await this.committed(
+        graphId,
+        await this.graphRepository.commitChanges(graphId, changes, operation, summary, userId)
+      );
   }
 
   /**
@@ -918,7 +995,11 @@ export class GraphWriteVersioningService {
       : await this.graphRepository.checkout(graphId);
     // An end in another graph names that graph's event, not this one.
     return Object.entries(data.relationships)
-      .filter(([, rel]) => (rel.cause_event_id === eventId && !endElsewhere(rel, 'cause', graphId)) || (rel.effect_event_id === eventId && !endElsewhere(rel, 'effect', graphId)))
+      .filter(
+        ([, rel]) =>
+          (rel.cause_event_id === eventId && !endElsewhere(rel, 'cause', graphId)) ||
+          (rel.effect_event_id === eventId && !endElsewhere(rel, 'effect', graphId))
+      )
       .map(([id]) => id);
   }
 
@@ -957,7 +1038,8 @@ export class GraphWriteVersioningService {
     const context: EntityWriteContext = { data: entity.data };
     if (operation === 'update') {
       context.previous = previous;
-      if (write.type === 'event') context.calendar = (await this.graphRepository.findById(graphId).catch(() => null))?.calendar;
+      if (write.type === 'event')
+        context.calendar = (await this.graphRepository.findById(graphId).catch(() => null))?.calendar;
     }
     if (write.type === 'relationship') {
       Object.assign(context, await this.linkEnds(graphId, entity.data));
@@ -1077,12 +1159,13 @@ export class GraphWriteVersioningService {
     summary: string
   ): void {
     if (!this.changeFeed) return;
-    const touched = operation === 'create'
-      ? changes.added
-      : operation === 'update'
-        ? changes.modified
-        // An arc's delete also moves its children and unassigns its events.
-        : [...changes.deleted, ...changes.modified];
+    const touched =
+      operation === 'create'
+        ? changes.added
+        : operation === 'update'
+          ? changes.modified
+          : // An arc's delete also moves its children and unassigns its events.
+            [...changes.deleted, ...changes.modified];
     const entities: ChangedEntity[] = touched.map((entity) => ({ type: entity.type, id: entity.id }));
     if (entities.length === 0) return;
     try {

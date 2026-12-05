@@ -24,19 +24,19 @@ describe('DataMigrationUtility', () => {
     // Mock database manager
     mockSession = {
       run: vi.fn(),
-      close: vi.fn()
+      close: vi.fn(),
     };
 
     mockDatabaseManager = {
       getNeo4jSession: vi.fn().mockReturnValue(mockSession),
-      getRedisClient: vi.fn()
+      getRedisClient: vi.fn(),
     };
 
     // Mock cache manager
     mockCacheManager = {
       clear: vi.fn(),
       get: vi.fn(),
-      set: vi.fn()
+      set: vi.fn(),
     };
 
     vi.mocked(getDatabaseManager).mockReturnValue(mockDatabaseManager);
@@ -56,28 +56,31 @@ describe('DataMigrationUtility', () => {
       const mockNodeResult = {
         records: [
           {
-            get: vi.fn()
-              .mockReturnValueOnce({ identity: { toString: () => '1' }, properties: { id: 'event-1', name: 'Test Event' } })
-              .mockReturnValueOnce(['Event'])
-          }
-        ]
+            get: vi
+              .fn()
+              .mockReturnValueOnce({
+                identity: { toString: () => '1' },
+                properties: { id: 'event-1', name: 'Test Event' },
+              })
+              .mockReturnValueOnce(['Event']),
+          },
+        ],
       };
 
       const mockRelResult = {
         records: [
           {
-            get: vi.fn()
+            get: vi
+              .fn()
               .mockReturnValueOnce({ identity: { toString: () => '1' }, properties: { strength: 0.8 } })
               .mockReturnValueOnce('CAUSES')
               .mockReturnValueOnce({ toString: () => '1' })
-              .mockReturnValueOnce({ toString: () => '1' }) // Use same node ID to avoid validation error
-          }
-        ]
+              .mockReturnValueOnce({ toString: () => '1' }), // Use same node ID to avoid validation error
+          },
+        ],
       };
 
-      mockSession.run
-        .mockResolvedValueOnce(mockNodeResult)
-        .mockResolvedValueOnce(mockRelResult);
+      mockSession.run.mockResolvedValueOnce(mockNodeResult).mockResolvedValueOnce(mockRelResult);
 
       const exportPath = path.join(tempDir, 'export.json');
       const result = await migrationUtility.exportCloudToLocal(exportPath, { includeCache: false });
@@ -103,7 +106,7 @@ describe('DataMigrationUtility', () => {
       const exportPath = path.join(tempDir, 'export.json');
       await migrationUtility.exportCloudToLocal(exportPath, {
         includeCache: false,
-        onProgress
+        onProgress,
       });
 
       expect(onProgress).toHaveBeenCalled();
@@ -120,7 +123,7 @@ describe('DataMigrationUtility', () => {
       const exportPath = path.join(tempDir, 'export.json');
       await migrationUtility.exportCloudToLocal(exportPath, {
         includeCache: false,
-        validateData: true
+        validateData: true,
       });
 
       // Should complete without validation errors
@@ -138,14 +141,14 @@ describe('DataMigrationUtility', () => {
           version: '1.0.0',
           nodeCount: 1,
           relationshipCount: 1,
-          cacheKeyCount: 0
+          cacheKeyCount: 0,
         },
         nodes: [
           {
             id: '1',
             labels: ['Event'],
-            properties: { id: 'event-1', name: 'Test Event' }
-          }
+            properties: { id: 'event-1', name: 'Test Event' },
+          },
         ],
         relationships: [
           {
@@ -153,10 +156,10 @@ describe('DataMigrationUtility', () => {
             type: 'CAUSES',
             startNodeId: '1',
             endNodeId: '1', // Use same node ID to avoid validation error
-            properties: { strength: 0.8 }
-          }
+            properties: { strength: 0.8 },
+          },
         ],
-        cacheData: []
+        cacheData: [],
       };
 
       const importPath = path.join(tempDir, 'import.json');
@@ -166,7 +169,7 @@ describe('DataMigrationUtility', () => {
 
       await migrationUtility.importLocalToCloud(importPath, {
         clearExisting: false,
-        includeCache: false
+        includeCache: false,
       });
 
       expect(mockSession.run).toHaveBeenCalled();
@@ -180,11 +183,11 @@ describe('DataMigrationUtility', () => {
           version: '1.0.0',
           nodeCount: 0,
           relationshipCount: 0,
-          cacheKeyCount: 0
+          cacheKeyCount: 0,
         },
         nodes: [],
         relationships: [],
-        cacheData: []
+        cacheData: [],
       };
 
       const importPath = path.join(tempDir, 'import.json');
@@ -194,7 +197,7 @@ describe('DataMigrationUtility', () => {
 
       await migrationUtility.importLocalToCloud(importPath, {
         clearExisting: true,
-        includeCache: false
+        includeCache: false,
       });
 
       // Should call clear query
@@ -206,18 +209,18 @@ describe('DataMigrationUtility', () => {
       const invalidData = {
         metadata: null, // Invalid metadata
         nodes: [
-          { id: null, labels: null } // Invalid node
+          { id: null, labels: null }, // Invalid node
         ],
         relationships: [],
-        cacheData: []
+        cacheData: [],
       };
 
       const importPath = path.join(tempDir, 'invalid.json');
       await fs.writeFile(importPath, JSON.stringify(invalidData));
 
-      await expect(
-        migrationUtility.importLocalToCloud(importPath, { validateData: true })
-      ).rejects.toThrow('Import validation failed');
+      await expect(migrationUtility.importLocalToCloud(importPath, { validateData: true })).rejects.toThrow(
+        'Import validation failed'
+      );
     });
   });
 
@@ -226,16 +229,14 @@ describe('DataMigrationUtility', () => {
       const mockNodeCount = { records: [{ get: vi.fn().mockReturnValue({ toNumber: () => 100 }) }] };
       const mockRelCount = { records: [{ get: vi.fn().mockReturnValue({ toNumber: () => 50 }) }] };
 
-      mockSession.run
-        .mockResolvedValueOnce(mockNodeCount)
-        .mockResolvedValueOnce(mockRelCount);
+      mockSession.run.mockResolvedValueOnce(mockNodeCount).mockResolvedValueOnce(mockRelCount);
 
       const stats = await migrationUtility.getCloudDataStats();
 
       expect(stats).toEqual({
         nodeCount: 100,
         relationshipCount: 50,
-        cacheKeyCount: 0
+        cacheKeyCount: 0,
       });
     });
   });
@@ -263,16 +264,14 @@ describe('DataMigrationUtility', () => {
           version: '1.0.0',
           nodeCount: 2,
           relationshipCount: 1,
-          cacheKeyCount: 0
+          cacheKeyCount: 0,
         },
         nodes: [
           { id: '1', labels: ['Event'], properties: { name: 'Event 1' } },
-          { id: '2', labels: ['Event'], properties: { name: 'Event 2' } }
+          { id: '2', labels: ['Event'], properties: { name: 'Event 2' } },
         ],
-        relationships: [
-          { id: '1', type: 'CAUSES', startNodeId: '1', endNodeId: '2', properties: {} }
-        ],
-        cacheData: []
+        relationships: [{ id: '1', type: 'CAUSES', startNodeId: '1', endNodeId: '2', properties: {} }],
+        cacheData: [],
       };
 
       // Access private method through type assertion
@@ -291,14 +290,14 @@ describe('DataMigrationUtility', () => {
           version: '1.0.0',
           nodeCount: 2,
           relationshipCount: 0,
-          cacheKeyCount: 0
+          cacheKeyCount: 0,
         },
         nodes: [
           { id: '1', labels: ['Event'], properties: { name: 'Event 1' } },
-          { id: '1', labels: ['Event'], properties: { name: 'Event 2' } } // Duplicate ID
+          { id: '1', labels: ['Event'], properties: { name: 'Event 2' } }, // Duplicate ID
         ],
         relationships: [],
-        cacheData: []
+        cacheData: [],
       };
 
       const validation = await (migrationUtility as any).validateExportData(invalidData);
@@ -314,15 +313,13 @@ describe('DataMigrationUtility', () => {
           version: '1.0.0',
           nodeCount: 1,
           relationshipCount: 1,
-          cacheKeyCount: 0
+          cacheKeyCount: 0,
         },
-        nodes: [
-          { id: '1', labels: ['Event'], properties: { name: 'Event 1' } }
-        ],
+        nodes: [{ id: '1', labels: ['Event'], properties: { name: 'Event 1' } }],
         relationships: [
-          { id: '1', type: 'CAUSES', startNodeId: '1', endNodeId: '999', properties: {} } // Non-existent end node
+          { id: '1', type: 'CAUSES', startNodeId: '1', endNodeId: '999', properties: {} }, // Non-existent end node
         ],
-        cacheData: []
+        cacheData: [],
       };
 
       const validation = await (migrationUtility as any).validateExportData(invalidData);
@@ -335,7 +332,7 @@ describe('DataMigrationUtility', () => {
   describe('property conversion', () => {
     it('should convert Neo4j DateTime objects', async () => {
       const mockDateTime = {
-        toString: vi.fn().mockReturnValue('2023-01-01T00:00:00Z')
+        toString: vi.fn().mockReturnValue('2023-01-01T00:00:00Z'),
       };
 
       const properties = { timestamp: mockDateTime, name: 'Test' };
@@ -347,7 +344,7 @@ describe('DataMigrationUtility', () => {
 
     it('should convert Neo4j Integer objects', async () => {
       const mockInteger = {
-        toNumber: vi.fn().mockReturnValue(42)
+        toNumber: vi.fn().mockReturnValue(42),
       };
 
       const properties = { count: mockInteger, name: 'Test' };

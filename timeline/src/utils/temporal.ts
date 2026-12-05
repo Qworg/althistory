@@ -16,7 +16,14 @@
  *   `AxisDate`) every reader makes.
  */
 
-import { type AxisTime, axisTimeOfCivil, inDateRange, instantOfAxisTime, toAxisTime, toInstant } from '@althistory/calendar';
+import {
+  type AxisTime,
+  axisTimeOfCivil,
+  inDateRange,
+  instantOfAxisTime,
+  toAxisTime,
+  toInstant,
+} from '@althistory/calendar';
 import { int } from 'neo4j-driver';
 
 const DATETIME_PARAM = /datetime\(\$(\w+)\)/g;
@@ -85,9 +92,15 @@ export function readInstantValue(value: unknown, field: string): Date {
     const nanosecond = parts.nanosecond === undefined ? 0 : fieldNumber(parts.nanosecond);
     const offset = parts.timeZoneOffsetSeconds === undefined ? 0 : fieldNumber(parts.timeZoneOffsetSeconds);
     const msOfDay =
-      ((fieldNumber(parts.hour ?? 0) * 60 + fieldNumber(parts.minute ?? 0)) * 60 + fieldNumber(parts.second ?? 0)) * 1000 +
+      ((fieldNumber(parts.hour ?? 0) * 60 + fieldNumber(parts.minute ?? 0)) * 60 + fieldNumber(parts.second ?? 0)) *
+        1000 +
       Math.floor(nanosecond / 1_000_000);
-    const time = axisTimeOfCivil(fieldNumber(parts.year), fieldNumber(parts.month), fieldNumber(parts.day), msOfDay - offset * 1000);
+    const time = axisTimeOfCivil(
+      fieldNumber(parts.year),
+      fieldNumber(parts.month),
+      fieldNumber(parts.day),
+      msOfDay - offset * 1000
+    );
     return instantOfAxisTime(time) ?? new Date(NaN);
   }
   return toInstant(String(value));

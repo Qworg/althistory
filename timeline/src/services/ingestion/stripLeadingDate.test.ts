@@ -12,7 +12,9 @@ describe('stripLeadingDate', () => {
     expect(stripLeadingDate('In 1843, Babbage completed the Analytical Engine.', '1843')).toBe(
       'Babbage completed the Analytical Engine.'
     );
-    expect(stripLeadingDate('1851: the census was tabulated by engine.', '1851')).toBe('1851: the census was tabulated by engine.');
+    expect(stripLeadingDate('1851: the census was tabulated by engine.', '1851')).toBe(
+      '1851: the census was tabulated by engine.'
+    );
   });
 
   it('leaves a date that is not at the start, or a remainder too short to stand alone', () => {

@@ -6,16 +6,16 @@ import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar';
 export interface IEvent {
   /** Unique identifier for the event */
   id: string;
-  
+
   /** Human-readable description of what happened */
   description: string;
-  
+
   /** The entity or person who performed the action */
   actor: string;
-  
+
   /** The entity or person who was affected by the action */
   target: string;
-  
+
   /** Exact timestamp when the event occurred */
   timestamp: Date;
 
@@ -24,7 +24,7 @@ export interface IEvent {
    * `AxisTime`; JSON has no bigint). Exact at any distance from 1970.
    */
   timestamp_ms?: string;
-  
+
   /** Additional metadata for the event */
   metadata?: Record<string, unknown>;
 }
@@ -43,7 +43,7 @@ export class Event implements IEvent {
   constructor(data: CreateEventRequest & { id?: string }) {
     // Generate ID if not provided
     this.id = data.id || this.generateId();
-    
+
     // Validate and assign properties
     const validation = Event.validate(data);
     if (!validation.isValid) {
@@ -87,13 +87,16 @@ export class Event implements IEvent {
     }
 
     // Metadata validation (if provided)
-    if (data.metadata !== undefined && (typeof data.metadata !== 'object' || data.metadata === null || Array.isArray(data.metadata))) {
+    if (
+      data.metadata !== undefined &&
+      (typeof data.metadata !== 'object' || data.metadata === null || Array.isArray(data.metadata))
+    ) {
       errors.push('Metadata must be an object');
     }
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -114,7 +117,7 @@ export class Event implements IEvent {
       actor: updates.actor ?? this.actor,
       target: updates.target ?? this.target,
       timestamp: updates.timestamp ?? this.timestamp,
-      metadata: updates.metadata ?? this.metadata
+      metadata: updates.metadata ?? this.metadata,
     });
   }
 
@@ -138,7 +141,7 @@ export class Event implements IEvent {
       target: this.target,
       timestamp: this.timestamp,
       timestamp_ms: this.timestampMs,
-      metadata: this.metadata
+      metadata: this.metadata,
     };
   }
 

@@ -2,7 +2,13 @@ import neo4j, { Driver, Session, auth } from 'neo4j-driver';
 import type { Record as Neo4jRecord } from 'neo4j-driver';
 import { createClient, RedisClientType } from 'redis';
 import { DatabaseConnectionError } from './errors';
-import { DuplicateNodeIdError, LocalGraphStore, LocalQueryResult, LocalQueryRecord, GraphParameters } from './LocalGraphStore';
+import {
+  DuplicateNodeIdError,
+  LocalGraphStore,
+  LocalQueryResult,
+  LocalQueryRecord,
+  GraphParameters,
+} from './LocalGraphStore';
 import { getCacheManager, CacheManager } from './cache';
 import { loadConfig } from './config';
 import { checkpoint, commitSection, currentBudget, raceAbort } from './requestBudget';
@@ -33,35 +39,40 @@ export function cancellableSession(session: Session): Session {
     const signal = budget.signal;
     // `run` returns a Result, which callers await; a Promise of the same
     // QueryResult is what they get here.
-    const work = previous.catch(() => undefined).then(async () => {
-      checkpoint();
-      if (commitsInBatches(query)) {
-        // `CALL { ... } IN TRANSACTIONS` commits batch by batch in transactions
-        // of its own, which Neo4j refuses inside an explicit one: it runs as
-        // the auto-commit query it must be. Each batch is durable as it lands,
-        // so the request is past its point of no return from here (#87).
-        budget.markCommitted();
-        return plainRun(query, parameters as never, config as never) as unknown as Promise<unknown>;
-      }
-      if (!isWriteQuery(query)) {
-        // The caller owns the session and closes it; closing it here would
-        // break a session that outlives the request.
-        return raceAbort(plainRun(query, parameters as never, config as never) as unknown as Promise<unknown>, signal);
-      }
-      // `executeWrite` retries a transient failure (a deadlock between two
-      // writers that share a node) in a new transaction, as the driver does
-      // for any managed transaction. The work function is the whole unit: it is
-      // checked against the signal each time it starts, so a request past its
-      // deadline is not retried, and it marks the request committed only when
-      // it has finished, just before the driver commits.
-      return session.executeWrite(async (tx) => {
+    const work = previous
+      .catch(() => undefined)
+      .then(async () => {
         checkpoint();
-        const result = await raceAbort(tx.run(query, parameters as never) as unknown as Promise<unknown>, signal);
-        checkpoint();
-        budget.markCommitted();
-        return result;
+        if (commitsInBatches(query)) {
+          // `CALL { ... } IN TRANSACTIONS` commits batch by batch in transactions
+          // of its own, which Neo4j refuses inside an explicit one: it runs as
+          // the auto-commit query it must be. Each batch is durable as it lands,
+          // so the request is past its point of no return from here (#87).
+          budget.markCommitted();
+          return plainRun(query, parameters as never, config as never) as unknown as Promise<unknown>;
+        }
+        if (!isWriteQuery(query)) {
+          // The caller owns the session and closes it; closing it here would
+          // break a session that outlives the request.
+          return raceAbort(
+            plainRun(query, parameters as never, config as never) as unknown as Promise<unknown>,
+            signal
+          );
+        }
+        // `executeWrite` retries a transient failure (a deadlock between two
+        // writers that share a node) in a new transaction, as the driver does
+        // for any managed transaction. The work function is the whole unit: it is
+        // checked against the signal each time it starts, so a request past its
+        // deadline is not retried, and it marks the request committed only when
+        // it has finished, just before the driver commits.
+        return session.executeWrite(async (tx) => {
+          checkpoint();
+          const result = await raceAbort(tx.run(query, parameters as never) as unknown as Promise<unknown>, signal);
+          checkpoint();
+          budget.markCommitted();
+          return result;
+        });
       });
-    });
     previous = work;
     return work as unknown as ReturnType<Session['run']>;
   };
@@ -116,7 +127,7 @@ export class DatabaseManager {
     total: 0,
     created: 0,
     closed: 0,
-    failedToCreate: 0
+    failedToCreate: 0,
   };
 
   constructor(config: DatabaseConfig) {
@@ -138,7 +149,7 @@ export class DatabaseManager {
           connectionAcquisitionTimeout: 30 * 1000, // 30 seconds (reduced from 2 minutes)
           connectionTimeout: 20 * 1000, // 20 seconds
           maxTransactionRetryTime: 15 * 1000, // 15 seconds
-          
+
           // Enable connection pooling metrics
           logging: {
             level: 'info',
@@ -146,21 +157,21 @@ export class DatabaseManager {
               if (message.includes('pool')) {
                 this.updateConnectionStats(message);
               }
-            }
+            },
           },
-          
+
           // Optimize for high throughput
           fetchSize: 1000, // Fetch more records per batch
-          disableLosslessIntegers: true // Use JavaScript numbers instead of Neo4j integers
+          disableLosslessIntegers: true, // Use JavaScript numbers instead of Neo4j integers
         }
       );
 
       // Verify connectivity
       await this.neo4jDriver.verifyConnectivity();
-      
+
       // Set up connection pool monitoring
       this.setupConnectionPoolMonitoring();
-      
+
       console.log('Neo4j connection established successfully with optimized pooling');
     } catch (error) {
       console.error('Failed to connect to Neo4j:', error);
@@ -196,21 +207,26 @@ export class DatabaseManager {
   /**
    * Get Neo4j session with optimized settings
    */
-  getNeo4jSession(database?: string, options?: { 
-    defaultAccessMode?: 'READ' | 'WRITE';
-    bookmarks?: string[];
-    fetchSize?: number;
-  }): Session {
+  getNeo4jSession(
+    database?: string,
+    options?: {
+      defaultAccessMode?: 'READ' | 'WRITE';
+      bookmarks?: string[];
+      fetchSize?: number;
+    }
+  ): Session {
     if (!this.neo4jDriver) {
       throw new DatabaseConnectionError('Neo4j driver not initialized');
     }
-    
-    return cancellableSession(this.neo4jDriver.session({
-      database: database || this.config.neo4j.database || 'neo4j',
-      defaultAccessMode: options?.defaultAccessMode === 'READ' ? neo4j.session.READ : neo4j.session.WRITE,
-      bookmarks: options?.bookmarks,
-      fetchSize: options?.fetchSize || 1000
-    }));
+
+    return cancellableSession(
+      this.neo4jDriver.session({
+        database: database || this.config.neo4j.database || 'neo4j',
+        defaultAccessMode: options?.defaultAccessMode === 'READ' ? neo4j.session.READ : neo4j.session.WRITE,
+        bookmarks: options?.bookmarks,
+        fetchSize: options?.fetchSize || 1000,
+      })
+    );
   }
 
   /**
@@ -233,13 +249,13 @@ export class DatabaseManager {
       mapper?: (record: Neo4jRecord) => T;
     }
   ): Promise<T[]> {
-    const session = options?.readOnly ? 
-      this.getReadOnlySession(options?.database) : 
-      this.getNeo4jSession(options?.database);
-    
+    const session = options?.readOnly
+      ? this.getReadOnlySession(options?.database)
+      : this.getNeo4jSession(options?.database);
+
     try {
       const timeout = options?.timeout || 30000; // 30 second default timeout
-      
+
       const queryPromise = session.run(query, parameters);
       const timeoutPromise = new Promise<never>((_, reject) => {
         setTimeout(() => {
@@ -248,10 +264,8 @@ export class DatabaseManager {
       });
 
       const result = await Promise.race([queryPromise, timeoutPromise]);
-      
-      return options?.mapper ? 
-        result.records.map(options.mapper) : 
-        result.records as T[];
+
+      return options?.mapper ? result.records.map(options.mapper) : (result.records as T[]);
     } finally {
       await session.close();
     }
@@ -361,7 +375,6 @@ export class DatabaseManager {
   }
 }
 
-
 /**
  * Singleton database manager instance.
  *
@@ -376,13 +389,13 @@ let databaseManager: DatabaseManager | LocalDatabaseManager | null = null;
  */
 export function initializeDatabaseManager(config: DatabaseConfig): DatabaseManager | LocalDatabaseManager {
   const appConfig = loadConfig();
-  
+
   if (appConfig.localExecution.enabled) {
     databaseManager = new LocalDatabaseManager();
   } else {
     databaseManager = new DatabaseManager(config);
   }
-  
+
   return databaseManager;
 }
 
@@ -424,7 +437,7 @@ export class LocalSession {
     // change the store. The query below applies in memory in one synchronous
     // step, so once this passes the write cannot be interrupted by the timer.
     checkpoint();
-    
+
     try {
       if (isWriteQuery(query)) {
         return await commitSection(() => this.graphStore.executeQuery(query, parameters));
@@ -466,7 +479,7 @@ export class LocalDatabaseManager {
     total: 1, // Single local connection
     created: 1,
     closed: 0,
-    failedToCreate: 0
+    failedToCreate: 0,
   };
 
   /**
@@ -509,11 +522,14 @@ export class LocalDatabaseManager {
    * `DatabaseManager.getNeo4jSession`, but the local store has a single
    * implicit database and no session-level read/write mode, so they are unused.
    */
-  getNeo4jSession(_database?: string, _options?: { 
-    defaultAccessMode?: 'READ' | 'WRITE';
-    bookmarks?: string[];
-    fetchSize?: number;
-  }): LocalSession {
+  getNeo4jSession(
+    _database?: string,
+    _options?: {
+      defaultAccessMode?: 'READ' | 'WRITE';
+      bookmarks?: string[];
+      fetchSize?: number;
+    }
+  ): LocalSession {
     this.connectionStats.inUse++;
     return new LocalSession(this.graphStore);
   }
@@ -539,13 +555,11 @@ export class LocalDatabaseManager {
     }
   ): Promise<T[]> {
     const session = this.getNeo4jSession(options?.database);
-    
+
     try {
       const result = await session.run(query, parameters);
-      
-      return options?.mapper ? 
-        result.records.map(options.mapper) : 
-        result.records as T[];
+
+      return options?.mapper ? result.records.map(options.mapper) : (result.records as T[]);
     } finally {
       await session.close();
       this.connectionStats.inUse = Math.max(0, this.connectionStats.inUse - 1);
@@ -576,10 +590,10 @@ export class LocalDatabaseManager {
    * Health check for local components
    */
   async healthCheck(): Promise<{ neo4j: boolean; redis: boolean; connectionPool?: ConnectionPoolStats }> {
-    const health = { 
+    const health = {
       neo4j: true, // Local graph store is always available
       redis: this.cacheManager.isConnected(),
-      connectionPool: this.connectionStats 
+      connectionPool: this.connectionStats,
     };
 
     // Basic functionality test

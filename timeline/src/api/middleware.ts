@@ -100,8 +100,7 @@ export interface AuthenticatedRequest extends RequestWithContainer {
 export function asRequestHandler(
   middleware: (req: AuthenticatedRequest, res: Response, next: NextFunction) => void
 ): RequestHandler {
-  return (req: Request, res: Response, next: NextFunction) =>
-    middleware(req as AuthenticatedRequest, res, next);
+  return (req: Request, res: Response, next: NextFunction) => middleware(req as AuthenticatedRequest, res, next);
 }
 
 /**
@@ -286,7 +285,7 @@ export function errorHandler(
     error: {
       name: error.name,
       message: error.message,
-      stack: error.stack
+      stack: error.stack,
     },
     request: {
       method: req.method,
@@ -294,9 +293,9 @@ export function errorHandler(
       path: req.path,
       userAgent: req.get('User-Agent'),
       ip: req.ip,
-      duration
+      duration,
     },
-    level: 'error'
+    level: 'error',
   };
 
   console.error('Request error:', JSON.stringify(errorLog, null, 2));
@@ -320,14 +319,16 @@ export function errorHandler(
   const bodyError = bodyParserError(error);
   const statusCode = bodyError?.status ?? errorResponse.statusCode;
 
-  res.status(statusCode).json(
-    errorBody(
-      { path: requestPath(req), requestId },
-      bodyError?.code ?? errorResponse.code,
-      bodyError?.message ?? errorResponse.message,
-      { details: errorResponse.details }
-    )
-  );
+  res
+    .status(statusCode)
+    .json(
+      errorBody(
+        { path: requestPath(req), requestId },
+        bodyError?.code ?? errorResponse.code,
+        bodyError?.message ?? errorResponse.message,
+        { details: errorResponse.details }
+      )
+    );
 }
 
 /** Whether text parses as JSON at all (a `null` body does; `{bad` does not). */
@@ -345,7 +346,8 @@ function isJson(text: string): boolean {
  * message that says what to fix. `undefined` for any other error.
  */
 function bodyParserError(error: unknown): { status: number; code: string; message: string } | undefined {
-  if (typeof error !== 'object' || error === null || !('type' in error) || typeof error.type !== 'string') return undefined;
+  if (typeof error !== 'object' || error === null || !('type' in error) || typeof error.type !== 'string')
+    return undefined;
   const limit = 'limit' in error && typeof error.limit === 'number' ? error.limit : undefined;
   switch (error.type) {
     case 'entity.parse.failed': {
@@ -369,7 +371,11 @@ function bodyParserError(error: unknown): { status: number; code: string; messag
       };
     case 'charset.unsupported':
     case 'encoding.unsupported':
-      return { status: 415, code: 'UNSUPPORTED_ENCODING', message: 'The request body\'s character set or encoding is not supported; send UTF-8' };
+      return {
+        status: 415,
+        code: 'UNSUPPORTED_ENCODING',
+        message: "The request body's character set or encoding is not supported; send UTF-8",
+      };
     default:
       return undefined;
   }
@@ -388,7 +394,7 @@ export function notFoundHandler(req: Request, res: Response): void {
 export function requestLogger(req: RequestWithContainer, res: Response, next: NextFunction): void {
   const requestId = req.requestId || generateRequestId();
   const startTime = Date.now();
-  
+
   // Log request start
   const requestLog = {
     requestId,
@@ -400,37 +406,37 @@ export function requestLogger(req: RequestWithContainer, res: Response, next: Ne
       userAgent: req.get('User-Agent'),
       ip: req.ip,
       contentType: req.get('Content-Type'),
-      contentLength: req.get('Content-Length')
+      contentLength: req.get('Content-Length'),
     },
     level: 'info',
-    type: 'request_start'
+    type: 'request_start',
   };
 
   console.log('Request start:', JSON.stringify(requestLog, null, 2));
-  
+
   res.on('finish', () => {
     const duration = Date.now() - startTime;
-    
+
     // Log request completion
     const responseLog = {
       requestId,
       timestamp: new Date().toISOString(),
       request: {
         method: req.method,
-        path: req.path
+        path: req.path,
       },
       response: {
         statusCode: res.statusCode,
         contentLength: res.get('Content-Length'),
-        duration
+        duration,
       },
       level: res.statusCode >= 400 ? 'warn' : 'info',
-      type: 'request_complete'
+      type: 'request_complete',
     };
 
     console.log('Request complete:', JSON.stringify(responseLog, null, 2));
   });
-  
+
   next();
 }
 
@@ -446,40 +452,44 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
   return (req: RequestWithContainer, res: Response, next: NextFunction): void => {
     const requestId = req.requestId || 'unknown';
     const path = req.originalUrl.split('?')[0];
-    const budgetMs =
-      prefixes.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1] ?? timeoutMs;
+    const budgetMs = prefixes.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1] ?? timeoutMs;
 
     // The budget's signal fires just before the 408 goes out, so the work
     // behind the request stops (a write is refused or rolled back) and a 408
     // means nothing was saved. `res.locals.signal` is the same signal for a
     // route that wants it; the stores read it from the request's async context.
-    const budget = new RequestBudget(budgetMs, () => {
-      if (res.headersSent) return;
-      const timeoutLog = {
-        requestId,
-        timestamp: new Date().toISOString(),
-        request: {
-          method: req.method,
-          path: req.path,
-          timeout: budgetMs
-        },
-        level: 'warn',
-        type: 'request_timeout'
-      };
+    const budget = new RequestBudget(
+      budgetMs,
+      () => {
+        if (res.headersSent) return;
+        const timeoutLog = {
+          requestId,
+          timestamp: new Date().toISOString(),
+          request: {
+            method: req.method,
+            path: req.path,
+            timeout: budgetMs,
+          },
+          level: 'warn',
+          type: 'request_timeout',
+        };
 
-      console.warn('Request timeout:', JSON.stringify(timeoutLog, null, 2));
+        console.warn('Request timeout:', JSON.stringify(timeoutLog, null, 2));
 
-      sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budgetMs });
-      // Whatever still runs for this request (a rate limiter that was waiting,
-      // a route that does not check the signal) must not write to the response
-      // that has gone.
-      muteResponse(res);
-    }, () => res.headersSent, (budgets) => {
-      console.warn(
-        `Request still running after ${budgets} budgets of ${budgetMs} ms: it had begun to commit, so it is not answered 408`,
-        JSON.stringify({ requestId, method: req.method, path: req.path })
-      );
-    });
+        sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budgetMs });
+        // Whatever still runs for this request (a rate limiter that was waiting,
+        // a route that does not check the signal) must not write to the response
+        // that has gone.
+        muteResponse(res);
+      },
+      () => res.headersSent,
+      (budgets) => {
+        console.warn(
+          `Request still running after ${budgets} budgets of ${budgetMs} ms: it had begun to commit, so it is not answered 408`,
+          JSON.stringify({ requestId, method: req.method, path: req.path })
+        );
+      }
+    );
     res.locals.signal = budget.signal;
 
     const clear = (): void => budget.dispose();
@@ -500,7 +510,23 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
  */
 export function muteResponse(res: Response): void {
   const inert = (): Response => res;
-  for (const method of ['status', 'set', 'header', 'setHeader', 'append', 'type', 'json', 'jsonp', 'send', 'sendStatus', 'sendFile', 'redirect', 'cookie', 'end', 'write']) {
+  for (const method of [
+    'status',
+    'set',
+    'header',
+    'setHeader',
+    'append',
+    'type',
+    'json',
+    'jsonp',
+    'send',
+    'sendStatus',
+    'sendFile',
+    'redirect',
+    'cookie',
+    'end',
+    'write',
+  ]) {
     (res as unknown as Record<string, unknown>)[method] = inert;
   }
 }
@@ -525,11 +551,11 @@ export function validateJsonRequest(req: RequestWithContainer, res: Response, ne
         request: {
           method: req.method,
           path: req.path,
-          contentType: req.get('Content-Type')
+          contentType: req.get('Content-Type'),
         },
         error: 'Invalid content type',
         level: 'warn',
-        type: 'validation_error'
+        type: 'validation_error',
       };
 
       console.warn('Validation error:', JSON.stringify(validationLog, null, 2));
@@ -593,7 +619,6 @@ export function extractApiKeyFromRequest(req: Request): string | undefined {
  * Authentication middleware - validates API key from X-API-Key or Authorization header
  */
 export function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-
   // The application mounts this globally (`index.ts`) and a router-level guard
   // may mount it again (`api/entityAuth.ts`). Verifying twice would hash the
   // presented key twice for no benefit, so a request that has already been
@@ -660,9 +685,13 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
         // Log successful authentication
         console.log(`[Auth] Key ${result.apiKey.keyPrefix}... authenticated for ${req.method} ${req.path}`);
       } else if (result.retryAfterSeconds !== undefined) {
-        console.warn(`[Auth] Too many failed API key attempts from ${clientAddressOf(req)} for ${req.method} ${req.path}`);
+        console.warn(
+          `[Auth] Too many failed API key attempts from ${clientAddressOf(req)} for ${req.method} ${req.path}`
+        );
         res.setHeader('Retry-After', String(result.retryAfterSeconds));
-        sendError(req, res, 429, 'TOO_MANY_KEY_ATTEMPTS', 'Too many failed API key attempts', { retryAfter: result.retryAfterSeconds });
+        sendError(req, res, 429, 'TOO_MANY_KEY_ATTEMPTS', 'Too many failed API key attempts', {
+          retryAfter: result.retryAfterSeconds,
+        });
         return;
       } else {
         console.warn(`[Auth] Invalid API key attempted for ${req.method} ${req.path}: ${result.error}`);
@@ -691,11 +720,7 @@ function clientAddressOf(req: Request): string {
  * routes, where keys may be optional, refuse those too.
  */
 export function refuseUntrustedKeylessWrites(req: Request, res: Response, next: NextFunction): void {
-  if (
-    UNSAFE_METHODS.has(req.method.toUpperCase()) &&
-    !req.apiKey &&
-    isUntrustedBrowserRequest(req)
-  ) {
+  if (UNSAFE_METHODS.has(req.method.toUpperCase()) && !req.apiKey && isUntrustedBrowserRequest(req)) {
     refuseUntrustedOrigin(req, res);
     return;
   }
@@ -721,7 +746,6 @@ function refuseUnauthenticated(req: Request, res: Response, noKeyMessage: string
  * Require authentication middleware - must be used after authenticate()
  */
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-
   if (!req.isAuthenticated || !req.apiKey) {
     refuseUnauthenticated(req, res, 'API key is required');
     return;
@@ -735,7 +759,6 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
  */
 export function authorize(...permissions: Permission[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-
     if (!req.isAuthenticated || !req.apiKey) {
       refuseUnauthenticated(req, res, 'Authentication required');
       return;
@@ -762,7 +785,6 @@ export function authorize(...permissions: Permission[]) {
  */
 export function authorizeAny(...permissions: Permission[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-
     if (!req.isAuthenticated || !req.apiKey) {
       refuseUnauthenticated(req, res, 'Authentication required');
       return;
@@ -787,7 +809,6 @@ export function authorizeAny(...permissions: Permission[]) {
  */
 export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => string | undefined) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-
     if (!req.isAuthenticated || !req.apiKey) {
       refuseUnauthenticated(req, res, 'Authentication required');
       return;
@@ -817,7 +838,6 @@ export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => 
  */
 export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-
     // Get rate limit service from container
     let rateLimitService;
     try {
@@ -845,9 +865,7 @@ export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
       return;
     }
 
-    const config = customConfig
-      ? { ...req.apiKey.rateLimit, ...customConfig }
-      : req.apiKey.rateLimit;
+    const config = customConfig ? { ...req.apiKey.rateLimit, ...customConfig } : req.apiKey.rateLimit;
 
     // A request that has already been answered 408 (it was still waiting to
     // reach this point) is not counted and does not go on: nothing is left to
@@ -867,11 +885,11 @@ export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
     });
 
     if (!result.allowed) {
-      console.warn(
-        `[RateLimit] Key ${req.apiKey.keyPrefix}... exceeded ${result.limit} for ${req.method} ${req.path}`
-      );
+      console.warn(`[RateLimit] Key ${req.apiKey.keyPrefix}... exceeded ${result.limit} for ${req.method} ${req.path}`);
 
-      sendError(req, res, 429, 'RATE_LIMITED', `Rate limit exceeded: ${result.limit}`, { retryAfter: result.retryAfter });
+      sendError(req, res, 429, 'RATE_LIMITED', `Rate limit exceeded: ${result.limit}`, {
+        retryAfter: result.retryAfter,
+      });
       return;
     }
 
@@ -883,12 +901,7 @@ export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
  * Combined auth middleware - authenticate + requireAuth + rateLimit
  */
 export function withAuth(...permissions: Permission[]) {
-  return [
-    authenticate,
-    requireAuth,
-    rateLimit(),
-    ...(permissions.length > 0 ? [authorize(...permissions)] : [])
-  ];
+  return [authenticate, requireAuth, rateLimit(), ...(permissions.length > 0 ? [authorize(...permissions)] : [])];
 }
 
 /**

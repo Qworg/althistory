@@ -87,9 +87,24 @@ describe('routes that used to be stubs (#83)', () => {
     app.use(errorHandler);
 
     const { eventRepository, causalService } = await container.graphScopedRepositories('graph-a');
-    first = await eventRepository.create({ description: 'First', actor: 'Rome', target: 'Carthage', timestamp: new Date('1900-01-01T00:00:00Z') });
-    second = await eventRepository.create({ description: 'Second', actor: 'Carthage', target: 'Rome', timestamp: new Date('1900-01-08T00:00:00Z') });
-    third = await eventRepository.create({ description: 'Third', actor: 'Rome', target: 'Carthage', timestamp: new Date('1900-01-15T00:00:00Z') });
+    first = await eventRepository.create({
+      description: 'First',
+      actor: 'Rome',
+      target: 'Carthage',
+      timestamp: new Date('1900-01-01T00:00:00Z'),
+    });
+    second = await eventRepository.create({
+      description: 'Second',
+      actor: 'Carthage',
+      target: 'Rome',
+      timestamp: new Date('1900-01-08T00:00:00Z'),
+    });
+    third = await eventRepository.create({
+      description: 'Third',
+      actor: 'Rome',
+      target: 'Carthage',
+      timestamp: new Date('1900-01-15T00:00:00Z'),
+    });
     await causalService.createCausalLink(first, second, link);
     await causalService.createCausalLink(second, third, link);
   });
@@ -108,7 +123,10 @@ describe('routes that used to be stubs (#83)', () => {
     expect(asEffect.map((l: { cause_event_id: string }) => l.cause_event_id)).toEqual([first.id]);
     expect(both.body.data.relationships.note).toBeUndefined();
 
-    const causes = await request(app).get(`/api/causal/relationships/${second.id}`).query({ direction: 'cause' }).expect(200);
+    const causes = await request(app)
+      .get(`/api/causal/relationships/${second.id}`)
+      .query({ direction: 'cause' })
+      .expect(200);
     expect(causes.body.data.relationships.asCause).toHaveLength(1);
     expect(causes.body.data.relationships.asEffect).toEqual([]);
   });
@@ -130,11 +148,17 @@ describe('routes that used to be stubs (#83)', () => {
 
   it('GET /temporal/density gives the density in the unit asked for', async () => {
     const range = { startTime: '1900-01-01T00:00:00Z', endTime: '1900-01-29T00:00:00Z' };
-    const perWeek = await request(app).get('/api/temporal/density').query({ ...range, granularity: 'week' }).expect(200);
+    const perWeek = await request(app)
+      .get('/api/temporal/density')
+      .query({ ...range, granularity: 'week' })
+      .expect(200);
     expect(perWeek.body.data.eventCount).toBe(3);
     expect(perWeek.body.data.eventDensity).toBeCloseTo(0.75);
     expect(perWeek.body.data.densityUnit).toBe('events per week');
-    const perDay = await request(app).get('/api/temporal/density').query({ ...range, granularity: 'day' }).expect(200);
+    const perDay = await request(app)
+      .get('/api/temporal/density')
+      .query({ ...range, granularity: 'day' })
+      .expect(200);
     expect(perDay.body.data.eventDensity).toBeCloseTo(3 / 28);
   });
 
@@ -161,14 +185,27 @@ describe('routes that used to be stubs (#83)', () => {
     const world = await container.graphRepository.create({ name: 'A world', calendar });
     const { eventRepository } = await container.graphScopedRepositories(world.id);
     for (const hour of ['01', '20']) {
-      await eventRepository.create({ description: `At ${hour}`, actor: 'A', target: 'B', timestamp: new Date(`1900-01-01T${hour}:00:00Z`) });
+      await eventRepository.create({
+        description: `At ${hour}`,
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(`1900-01-01T${hour}:00:00Z`),
+      });
     }
     // Sixty hours: two of the world's days, not two and a half.
     const range = { startTime: '1900-01-01T00:00:00Z', endTime: '1900-01-03T12:00:00Z' };
-    const perDay = await request(app).get('/api/temporal/density').set('X-Graph-Id', world.id).query({ ...range, granularity: 'day' }).expect(200);
+    const perDay = await request(app)
+      .get('/api/temporal/density')
+      .set('X-Graph-Id', world.id)
+      .query({ ...range, granularity: 'day' })
+      .expect(200);
     expect(perDay.body.data.eventCount).toBe(2);
     expect(perDay.body.data.eventDensity).toBeCloseTo(1);
-    const perMonth = await request(app).get('/api/temporal/density').set('X-Graph-Id', world.id).query({ ...range, granularity: 'month' }).expect(200);
+    const perMonth = await request(app)
+      .get('/api/temporal/density')
+      .set('X-Graph-Id', world.id)
+      .query({ ...range, granularity: 'month' })
+      .expect(200);
     expect(perMonth.body.data.eventDensity).toBeCloseTo(365 / 13);
   });
 
@@ -183,7 +220,11 @@ describe('routes that used to be stubs (#83)', () => {
 
     const ranged = await request(app)
       .get('/api/inference/actor-relationships')
-      .query({ actors: JSON.stringify(['Rome', 'Carthage']), startTime: '1900-01-05T00:00:00Z', endTime: '1900-01-31T00:00:00Z' })
+      .query({
+        actors: JSON.stringify(['Rome', 'Carthage']),
+        startTime: '1900-01-05T00:00:00Z',
+        endTime: '1900-01-31T00:00:00Z',
+      })
       .expect(200);
     expect(ranged.body.data.interactions).toBe(2);
   });
@@ -206,11 +247,17 @@ describe('routes that used to be stubs (#83)', () => {
     expect(reversed.body.error.message).toMatch(/startTime must be before endTime/);
     await request(app)
       .get('/api/inference/actor-relationships')
-      .query({ actors: ['Rome', 'Carthage'], timeRange: JSON.stringify({ startTime: '1900-01-31', endTime: '1900-01-01' }) })
+      .query({
+        actors: ['Rome', 'Carthage'],
+        timeRange: JSON.stringify({ startTime: '1900-01-31', endTime: '1900-01-01' }),
+      })
       .expect(400);
     // Equal bounds are an empty range in either form, as at GET /api/events.
     const same = '1900-01-08T00:00:00Z';
-    await request(app).get('/api/inference/actor-relationships').query({ actors: ['Rome', 'Carthage'], startTime: same, endTime: same }).expect(400);
+    await request(app)
+      .get('/api/inference/actor-relationships')
+      .query({ actors: ['Rome', 'Carthage'], startTime: same, endTime: same })
+      .expect(400);
     const legacy = await request(app)
       .get('/api/inference/actor-relationships')
       .query({ actors: ['Rome', 'Carthage'], timeRange: JSON.stringify({ startTime: same, endTime: same }) })
@@ -220,7 +267,12 @@ describe('routes that used to be stubs (#83)', () => {
 
   it("GET /inference/actor-relationships gives a pair's strength over the pair's own events, whoever else is named", async () => {
     const { eventRepository } = await container.graphScopedRepositories('graph-a');
-    await eventRepository.create({ description: 'Elsewhere', actor: 'Numidia', target: 'Gaul', timestamp: new Date('1900-01-20T00:00:00Z') });
+    await eventRepository.create({
+      description: 'Elsewhere',
+      actor: 'Numidia',
+      target: 'Gaul',
+      timestamp: new Date('1900-01-20T00:00:00Z'),
+    });
     const ask = async (actors: string[]) =>
       (await request(app).get('/api/inference/actor-relationships').query({ actors }).expect(200)).body.data;
     const two = await ask(['Rome', 'Carthage']);
@@ -231,7 +283,12 @@ describe('routes that used to be stubs (#83)', () => {
     expect(three.pairs).toEqual(two.pairs);
 
     // An event of Rome's with someone else does weaken the pair.
-    await eventRepository.create({ description: 'Aside', actor: 'Rome', target: 'Gaul', timestamp: new Date('1900-01-21T00:00:00Z') });
+    await eventRepository.create({
+      description: 'Aside',
+      actor: 'Rome',
+      target: 'Gaul',
+      timestamp: new Date('1900-01-21T00:00:00Z'),
+    });
     expect((await ask(['Rome', 'Carthage'])).pairs[0].strength).toBeCloseTo(3 / 4);
   });
 
@@ -255,7 +312,10 @@ describe('routes that used to be stubs (#83)', () => {
   it('refuses a body time range whose start is not before its end, as the query forms do', async () => {
     const same = '1900-01-08T00:00:00Z';
     for (const route of ['/api/inference/analyze-clusters', '/api/inference/detect-patterns']) {
-      for (const timeRange of [{ startTime: '1900-01-31T00:00:00Z', endTime: '1900-01-01T00:00:00Z' }, { start: same, end: same }]) {
+      for (const timeRange of [
+        { startTime: '1900-01-31T00:00:00Z', endTime: '1900-01-01T00:00:00Z' },
+        { start: same, end: same },
+      ]) {
         const refused = await request(app).post(route).send({ timeRange }).expect(400);
         expect(refused.body.error.message, route).toMatch(/startTime must be before endTime/);
       }

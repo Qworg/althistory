@@ -42,11 +42,19 @@ export interface IApiKey {
 
 /** Every permission a key may hold. */
 export const ALL_PERMISSIONS: readonly Permission[] = [
-  'read:events', 'write:events',
-  'read:arcs', 'write:arcs',
-  'read:relationships', 'write:relationships',
-  'read:graphs', 'write:graphs',
-  'export', 'import', 'ingest', 'generate', 'admin',
+  'read:events',
+  'write:events',
+  'read:arcs',
+  'write:arcs',
+  'read:relationships',
+  'write:relationships',
+  'read:graphs',
+  'write:graphs',
+  'export',
+  'import',
+  'ingest',
+  'generate',
+  'admin',
 ];
 
 /** The fields of a key's `rateLimit`. */
@@ -168,14 +176,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
  * Permission groups for convenience
  */
 export const PERMISSION_GROUPS = {
-  readOnly: [
-    'read:events',
-    'read:arcs',
-    'read:relationships',
-    'read:graphs',
-    'export',
-  ] as Permission[],
-  
+  readOnly: ['read:events', 'read:arcs', 'read:relationships', 'read:graphs', 'export'] as Permission[],
+
   readWrite: [
     'read:events',
     'write:events',
@@ -188,7 +190,7 @@ export const PERMISSION_GROUPS = {
     'export',
     'import',
   ] as Permission[],
-  
+
   full: [
     'read:events',
     'write:events',
@@ -203,7 +205,7 @@ export const PERMISSION_GROUPS = {
     'ingest',
     'generate',
   ] as Permission[],
-  
+
   admin: [
     'read:events',
     'write:events',
@@ -334,14 +336,14 @@ export class ApiKey implements IApiKey {
    * Check if key has any of the specified permissions
    */
   hasAnyPermission(permissions: Permission[]): boolean {
-    return permissions.some(p => this.hasPermission(p));
+    return permissions.some((p) => this.hasPermission(p));
   }
 
   /**
    * Check if key has all specified permissions
    */
   hasAllPermissions(permissions: Permission[]): boolean {
-    return permissions.every(p => this.hasPermission(p));
+    return permissions.every((p) => this.hasPermission(p));
   }
 
   /**
@@ -444,7 +446,12 @@ export class ApiKey implements IApiKey {
    */
   static fromStorage(data: IApiKey): ApiKey {
     const { fields, extras, errors } = readStoredKey(data);
-    if (typeof fields.keyHash !== 'string' || !fields.keyHash || typeof fields.keyPrefix !== 'string' || fields.keyPrefix.length < 8) {
+    if (
+      typeof fields.keyHash !== 'string' ||
+      !fields.keyHash ||
+      typeof fields.keyPrefix !== 'string' ||
+      fields.keyPrefix.length < 8
+    ) {
       errors.unshift('a stored key needs its key hash and prefix');
     }
     if (errors.length > 0) {
@@ -544,7 +551,9 @@ export function storedKeyErrors(fields: { name: unknown; permissions: unknown; a
     }
   }
   if (Array.isArray(fields.allowedGraphs) && fields.allowedGraphs.length === 0) {
-    errors.push('allowedGraphs cannot be an empty array (would deny all graph access). Use "*" for all graphs or specify graph IDs.');
+    errors.push(
+      'allowedGraphs cannot be an empty array (would deny all graph access). Use "*" for all graphs or specify graph IDs.'
+    );
   }
   return errors;
 }
@@ -656,7 +665,7 @@ export interface CreateApiKeyRequest {
 
 export interface CreateApiKeyResponse {
   id: string;
-  key: string;  // Full key, shown only once
+  key: string; // Full key, shown only once
   keyPrefix: string;
   name: string;
   permissions: Permission[];

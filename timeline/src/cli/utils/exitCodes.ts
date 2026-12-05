@@ -27,7 +27,12 @@ export class CLIError extends Error {
   readonly code: string;
   readonly details?: unknown;
 
-  constructor(message: string, exitCode: ExitCode = ExitCode.GENERAL_ERROR, code: string = 'CLI_ERROR', details?: unknown) {
+  constructor(
+    message: string,
+    exitCode: ExitCode = ExitCode.GENERAL_ERROR,
+    code: string = 'CLI_ERROR',
+    details?: unknown
+  ) {
     super(message);
     this.name = 'CLIError';
     this.exitCode = exitCode;

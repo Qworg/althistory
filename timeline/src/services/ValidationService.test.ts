@@ -11,7 +11,7 @@ describe('ValidationService', () => {
         description: 'Battle of Austerlitz',
         actor: 'Napoleon Bonaparte',
         target: 'Coalition Forces',
-        timestamp: new Date('1805-12-02')
+        timestamp: new Date('1805-12-02'),
       };
 
       const result = validationService.validateCreateEvent(request);
@@ -24,7 +24,7 @@ describe('ValidationService', () => {
         description: '',
         actor: '',
         target: '',
-        timestamp: new Date('1805-12-02')
+        timestamp: new Date('1805-12-02'),
       };
 
       const result = validationService.validateCreateEvent(request);
@@ -39,7 +39,7 @@ describe('ValidationService', () => {
         description: 'Test event',
         actor: 'Test actor',
         target: 'Test target',
-        timestamp: new Date('invalid-date')
+        timestamp: new Date('invalid-date'),
       };
 
       const result = validationService.validateCreateEvent(request);
@@ -55,7 +55,7 @@ describe('ValidationService', () => {
         description: 'Series of conflicts involving Napoleon',
         start_time: new Date('1803-05-18'),
         end_time: new Date('1815-11-20'),
-        level: 0
+        level: 0,
       };
 
       const result = validationService.validateCreateArc(request);
@@ -68,7 +68,7 @@ describe('ValidationService', () => {
         name: 'Invalid Arc',
         start_time: new Date('1815-11-20'),
         end_time: new Date('1803-05-18'), // End before start
-        level: 0
+        level: 0,
       };
 
       const result = validationService.validateCreateArc(request);
@@ -81,7 +81,7 @@ describe('ValidationService', () => {
         name: 'Test Arc',
         start_time: new Date('1800-01-01'),
         end_time: new Date('1810-01-01'),
-        level: -1
+        level: -1,
       };
 
       const result = validationService.validateCreateArc(request);

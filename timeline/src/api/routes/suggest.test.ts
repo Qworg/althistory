@@ -83,17 +83,14 @@ describe('Suggest Routes', () => {
       // InferenceService now, so the route delegates. The mock forwards to a
       // real instance -- whose `suggestCausalLinks` is the mocked one below --
       // so the HTTP assertions exercise the production filtering.
-      rankRelationships: vi.fn(
-        (events: GraphEvent[], options?: RelationshipSuggestionOptions) =>
-          realInferenceService.rankRelationships(events, options)
+      rankRelationships: vi.fn((events: GraphEvent[], options?: RelationshipSuggestionOptions) =>
+        realInferenceService.rankRelationships(events, options)
       ),
-      clusterEventsIntoArcs: vi.fn(
-        (events: ArcClusterEvent[], temporalWindowDays: number, minClusterSize: number) =>
-          realInferenceService.clusterEventsIntoArcs(events, temporalWindowDays, minClusterSize)
+      clusterEventsIntoArcs: vi.fn((events: ArcClusterEvent[], temporalWindowDays: number, minClusterSize: number) =>
+        realInferenceService.clusterEventsIntoArcs(events, temporalWindowDays, minClusterSize)
       ),
-      analyzeCompleteness: vi.fn(
-        (events: CompletenessEvent[], relationships: CausalRelationshipRef[]) =>
-          realInferenceService.analyzeCompleteness(events, relationships)
+      analyzeCompleteness: vi.fn((events: CompletenessEvent[], relationships: CausalRelationshipRef[]) =>
+        realInferenceService.analyzeCompleteness(events, relationships)
       ),
     };
 
@@ -142,10 +139,7 @@ describe('Suggest Routes', () => {
 
   describe('POST /api/suggest/relationships', () => {
     it('should return 401 without authentication', async () => {
-      const response = await request(app)
-        .post('/api/suggest/relationships')
-        .send({})
-        .expect(401);
+      const response = await request(app).post('/api/suggest/relationships').send({}).expect(401);
 
       expect(response.body.error.message).toBe('API key is required');
     });
@@ -312,12 +306,7 @@ describe('Suggest Routes', () => {
         .send({ events, options: { minClusterSize: 4, temporalWindow: 'P10D' } })
         .expect(200);
 
-      expect(mockInferenceService.clusterEventsIntoArcs).toHaveBeenCalledWith(
-        expect.any(Array),
-        10,
-        4,
-        undefined
-      );
+      expect(mockInferenceService.clusterEventsIntoArcs).toHaveBeenCalledWith(expect.any(Array), 10, 4, undefined);
       // The HTTP body is the service result, unchanged.
       expect(response.body.suggestions).toHaveLength(1);
       expect(response.body.suggestions[0].eventIds).toEqual(['e0', 'e1', 'e2', 'e3', 'e4']);
@@ -395,9 +384,7 @@ describe('Suggest Routes', () => {
       // regression there (swapped cause and effect, a dropped push) has to be
       // visible, which it is not when the causal service is missing from the
       // mock and every call throws into the route's empty catch.
-      mockCausalService.findCausalChain.mockResolvedValue([
-        { events: ['e0', 'e1'] } as never,
-      ]);
+      mockCausalService.findCausalChain.mockResolvedValue([{ events: ['e0', 'e1'] } as never]);
       mockEventRepository.findAll.mockResolvedValue([
         {
           id: 'e0',

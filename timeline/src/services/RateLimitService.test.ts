@@ -41,7 +41,7 @@ describe('RateLimitService', () => {
   afterEach(async () => {
     rateLimitService.stop();
     vi.restoreAllMocks();
-    
+
     // Cleanup test directory
     try {
       await fs.promises.rm(testDir, { recursive: true, force: true });
@@ -94,7 +94,7 @@ describe('RateLimitService', () => {
     it('should deny request when hour limit exceeded', () => {
       const lowLimit: RateLimitConfig = {
         requestsPerMinute: 100, // High minute limit
-        requestsPerHour: 2,      // Low hour limit
+        requestsPerHour: 2, // Low hour limit
         requestsPerDay: 1000,
         batchSizeLimit: 100,
         concurrentStreams: 5,
@@ -305,7 +305,9 @@ describe('RateLimitService', () => {
     });
 
     it('reads all zeros for a key never used', () => {
-      expect(rateLimitService.getHistory('never', 30 * HOUR).map((bucket) => bucket.count)).toEqual(new Array(24).fill(0));
+      expect(rateLimitService.getHistory('never', 30 * HOUR).map((bucket) => bucket.count)).toEqual(
+        new Array(24).fill(0)
+      );
     });
 
     it('keeps the history across a restart', async () => {
@@ -431,7 +433,7 @@ describe('RateLimitService', () => {
     it('should not load fully expired state', async () => {
       // Record request and manually expire
       rateLimitService.recordRequest('key-expired', defaultRateLimit);
-      
+
       const now = Date.now();
       const internalState = (rateLimitService as any).limits.get('key-expired');
       internalState.minute.resetAt = now - 1000;
@@ -439,7 +441,7 @@ describe('RateLimitService', () => {
       internalState.day.resetAt = now - 1000;
       // and its request history a day old (Req 20.4 keeps the last 24 hours)
       internalState.hourly = [{ start: now - 25 * 60 * 60 * 1000, count: 1 }];
-      
+
       rateLimitService.stop();
 
       // Create new service instance
@@ -502,9 +504,7 @@ describe('RateLimitService', () => {
       }
 
       // Should have logged warning
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('approaching minute limit')
-      );
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('approaching minute limit'));
     });
   });
 });

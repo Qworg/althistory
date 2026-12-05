@@ -60,9 +60,7 @@ function createMockStore(events: Event[], relationships: MockRelationship[]): Sc
         return undefined;
       },
       deleteCausalLink: async (causeId: string, effectId: string) => {
-        const index = rels.findIndex(
-          (r) => r.cause_event_id === causeId && r.effect_event_id === effectId
-        );
+        const index = rels.findIndex((r) => r.cause_event_id === causeId && r.effect_event_id === effectId);
         if (index >= 0) rels.splice(index, 1);
         return true;
       },
@@ -216,20 +214,40 @@ describe('DirectEngine auto-repair of an inverted causal link', () => {
   });
 
   it('turns round a stored link whose evidence is over the limit new text has (#86)', async () => {
-    const earlier = await engine.createEvent(graphId, { description: 'Earlier', timestamp: '1900-01-01T00:00:00Z', actor: 'A', target: 'B' });
-    const later = await engine.createEvent(graphId, { description: 'Later', timestamp: '1950-01-01T00:00:00Z', actor: 'A', target: 'B' });
+    const earlier = await engine.createEvent(graphId, {
+      description: 'Earlier',
+      timestamp: '1900-01-01T00:00:00Z',
+      actor: 'A',
+      target: 'B',
+    });
+    const later = await engine.createEvent(graphId, {
+      description: 'Later',
+      timestamp: '1950-01-01T00:00:00Z',
+      actor: 'A',
+      target: 'B',
+    });
     // As an old export brings it in: evidence longer than a new link may carry.
     const evidence = 'e'.repeat(TEXT_LIMITS.evidence + 500);
     const scoped = await (await engine.getContainer()).graphScopedRepositories(graphId);
-    const [cause, effect] = [await scoped.eventRepository.findById(earlier.id), await scoped.eventRepository.findById(later.id)];
-    await scoped.causalService.createCausalLink(cause!, effect!, { weight: 0.5, confidence: 0.5, evidence, relationship_type: 'direct' }, { storedText: true });
+    const [cause, effect] = [
+      await scoped.eventRepository.findById(earlier.id),
+      await scoped.eventRepository.findById(later.id),
+    ];
+    await scoped.causalService.createCausalLink(
+      cause!,
+      effect!,
+      { weight: 0.5, confidence: 0.5, evidence, relationship_type: 'direct' },
+      { storedText: true }
+    );
     // The engine refuses this date now (#59); a graph from before that check can hold it.
     await redateInStore(graphId, earlier.id, '1980-01-01T00:00:00Z');
 
     const repaired = await engine.validateGraph(graphId, false, true);
     expect(repaired.valid).toBe(true);
     const links = await engine.listCausalLinks(graphId);
-    expect(links.map((link) => [link.causeId, link.effectId, link.reasoning?.length])).toEqual([[later.id, earlier.id, evidence.length]]);
+    expect(links.map((link) => [link.causeId, link.effectId, link.reasoning?.length])).toEqual([
+      [later.id, earlier.id, evidence.length],
+    ]);
   });
 });
 
@@ -272,19 +290,13 @@ function createCloudLikeStore(
         return undefined;
       },
       deleteCausalLink: async (causeId: string, effectId: string) => {
-        const matches = rels.filter(
-          (r) => r.cause_event_id === causeId && r.effect_event_id === effectId
-        );
+        const matches = rels.filter((r) => r.cause_event_id === causeId && r.effect_event_id === effectId);
         if (matches.length === 0) {
-          const error = new Error(
-            `Causal relationship from ${causeId} to ${effectId} not found`
-          );
+          const error = new Error(`Causal relationship from ${causeId} to ${effectId} not found`);
           error.name = 'NotFoundError';
           throw error;
         }
-        rels = rels.filter(
-          (r) => !(r.cause_event_id === causeId && r.effect_event_id === effectId)
-        );
+        rels = rels.filter((r) => !(r.cause_event_id === causeId && r.effect_event_id === effectId));
         return true;
       },
     },
@@ -636,7 +648,9 @@ describe('GraphValidator and the references that point into another graph', () =
 
     const links = await store.causalService.getAllRelationships();
     expect(links).toHaveLength(1);
-    expect(report.repairsApplied?.some((repair) => repair.includes('Deleted orphaned causal relationship'))).toBe(false);
+    expect(report.repairsApplied?.some((repair) => repair.includes('Deleted orphaned causal relationship'))).toBe(
+      false
+    );
     const failure = report.repairFailures?.find((entry) => entry.includes('r1'));
     expect(failure).toBeDefined();
     expect(failure).toContain('429');
@@ -662,9 +676,7 @@ describe('GraphValidator and the references that point into another graph', () =
       },
     });
 
-    const warning = report.issues.find(
-      (issue) => issue.severity === 'warning' && issue.message.includes('429')
-    );
+    const warning = report.issues.find((issue) => issue.severity === 'warning' && issue.message.includes('429'));
     expect(warning).toBeDefined();
   });
 });

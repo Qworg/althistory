@@ -20,7 +20,11 @@ source does not state a date, no event is produced for it.
 
 ## Extraction modes
 
-`--mode` on the CLI; `useLLM` over the API. The two readings are:
+`--mode` on the CLI's `ingest text`; `useLLM` over the API. The other ingest
+commands take no `--mode`: `ingest url` reads a Wikipedia page without a model,
+and any other page as `hybrid` does (the model when a provider key is set,
+patterns otherwise); `ingest wikidata` reads structured data and asks no model.
+The two readings are:
 
 | Mode | What it does | When to use |
 | --- | --- | --- |
@@ -133,8 +137,8 @@ althistory ingest wikidata Q6534
 | --- | --- |
 | `-g, --graph-id <id>` | Target graph. Creates one when omitted. |
 | `--graph-name <name>` | Name for the graph created when `-g` is absent. |
-| `-m, --mode <mode>` | `pattern`, `llm` or `hybrid`. Default `hybrid`. |
-| `--provider`, `--model`, `--temperature` | Model selection. |
+| `-m, --mode <mode>` | `ingest text` only: `pattern`, `llm` or `hybrid`. Default `hybrid`. |
+| `--provider`, `--model`, `--temperature` | Model selection (`ingest text` and `ingest url`). |
 | `--group-arcs` | Cluster the extracted events into narrative arcs. |
 | `--infer-causes` | Infer causal links between them. |
 | `--min-confidence <0..1>` | Drop events below this confidence. |

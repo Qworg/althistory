@@ -77,10 +77,30 @@ describe('GET /api/events filters on a real store', () => {
 
     // Four events; one names target T1, one is Solo's.
     const { eventRepository } = await container.graphScopedRepositories('graph-a');
-    await eventRepository.create({ description: 'One', actor: 'Solo', target: 'T1', timestamp: new Date('1901-01-01T00:00:00Z') });
-    await eventRepository.create({ description: 'Two', actor: 'Other', target: 'T2', timestamp: new Date('1902-01-01T00:00:00Z') });
-    await eventRepository.create({ description: 'Three', actor: 'Other', target: 'T2', timestamp: new Date('1903-01-01T00:00:00Z') });
-    await eventRepository.create({ description: 'Four', actor: 'Other', target: 'T3', timestamp: new Date('1904-01-01T00:00:00Z') });
+    await eventRepository.create({
+      description: 'One',
+      actor: 'Solo',
+      target: 'T1',
+      timestamp: new Date('1901-01-01T00:00:00Z'),
+    });
+    await eventRepository.create({
+      description: 'Two',
+      actor: 'Other',
+      target: 'T2',
+      timestamp: new Date('1902-01-01T00:00:00Z'),
+    });
+    await eventRepository.create({
+      description: 'Three',
+      actor: 'Other',
+      target: 'T2',
+      timestamp: new Date('1903-01-01T00:00:00Z'),
+    });
+    await eventRepository.create({
+      description: 'Four',
+      actor: 'Other',
+      target: 'T3',
+      timestamp: new Date('1904-01-01T00:00:00Z'),
+    });
   });
 
   afterEach(async () => {

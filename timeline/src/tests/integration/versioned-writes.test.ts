@@ -116,9 +116,7 @@ describe('Versioned entity writes (route level)', () => {
     // (a) A version now exists for the active graph.
     const history = await container.graphRepository.getVersionHistory(graph.id);
     expect(history.total).toBe(4);
-    expect(history.versions.map(v => v.operation)).toEqual(
-      expect.arrayContaining(['create'])
-    );
+    expect(history.versions.map((v) => v.operation)).toEqual(expect.arrayContaining(['create']));
 
     // (b) Checkout contains every entity.
     const data = await container.graphRepository.checkout(graph.id);
@@ -126,7 +124,7 @@ describe('Versioned entity writes (route level)', () => {
     expect(data.events[eventBId]).toBeDefined();
     expect(data.arcs[arcId]).toBeDefined();
     const relationship = Object.values(data.relationships).find(
-      rel => rel.cause_event_id === eventAId && rel.effect_event_id === eventBId
+      (rel) => rel.cause_event_id === eventAId && rel.effect_event_id === eventBId
     );
     expect(relationship).toBeDefined();
     expect(relationship?.relationship_type).toBe('direct');
@@ -137,13 +135,13 @@ describe('Versioned entity writes (route level)', () => {
       scope: 'full',
       includeProvenance: false,
     });
-    expect(exportResult.export.data.events.map(event => event.id)).toEqual(
+    expect(exportResult.export.data.events.map((event) => event.id)).toEqual(
       expect.arrayContaining([eventAId, eventBId])
     );
-    expect(exportResult.export.data.arcs.map(arc => arc.id)).toContain(arcId);
+    expect(exportResult.export.data.arcs.map((arc) => arc.id)).toContain(arcId);
     expect(
       exportResult.export.data.causalRelationships.some(
-        rel => rel.cause_event_id === eventAId && rel.effect_event_id === eventBId
+        (rel) => rel.cause_event_id === eventAId && rel.effect_event_id === eventBId
       )
     ).toBe(true);
   });
@@ -163,18 +161,13 @@ describe('Versioned entity writes (route level)', () => {
       .expect(201);
     const eventId = created.body.data.id;
 
-    await request(app)
-      .put(`/api/events/${eventId}`)
-      .send({ description: 'Updated event' })
-      .expect(200);
+    await request(app).put(`/api/events/${eventId}`).send({ description: 'Updated event' }).expect(200);
 
     await request(app).delete(`/api/events/${eventId}`).expect(200);
 
     const history = await container.graphRepository.getVersionHistory(graph.id);
     expect(history.total).toBe(3);
-    expect(history.versions.map(v => v.operation)).toEqual(
-      expect.arrayContaining(['create', 'update', 'delete'])
-    );
+    expect(history.versions.map((v) => v.operation)).toEqual(expect.arrayContaining(['create', 'update', 'delete']));
 
     const data = await container.graphRepository.checkout(graph.id);
     expect(data.events[eventId]).toBeUndefined();
@@ -228,9 +221,7 @@ describe('Versioned entity writes (route level)', () => {
     expect(data.events[causeId]).toBeUndefined();
     expect(data.events[effectId]).toBeDefined();
     expect(
-      Object.values(data.relationships).some(
-        rel => rel.cause_event_id === causeId || rel.effect_event_id === causeId
-      )
+      Object.values(data.relationships).some((rel) => rel.cause_event_id === causeId || rel.effect_event_id === causeId)
     ).toBe(false);
 
     const exportResult = await container.exportService.exportGraph({
@@ -238,11 +229,11 @@ describe('Versioned entity writes (route level)', () => {
       scope: 'full',
       includeProvenance: false,
     });
-    expect(exportResult.export.data.events.map(event => event.id)).not.toContain(causeId);
-    expect(exportResult.export.data.events.map(event => event.id)).toContain(effectId);
+    expect(exportResult.export.data.events.map((event) => event.id)).not.toContain(causeId);
+    expect(exportResult.export.data.events.map((event) => event.id)).toContain(effectId);
     expect(
       exportResult.export.data.causalRelationships.some(
-        rel => rel.cause_event_id === causeId || rel.effect_event_id === causeId
+        (rel) => rel.cause_event_id === causeId || rel.effect_event_id === causeId
       )
     ).toBe(false);
   });
@@ -257,20 +248,18 @@ describe('Versioned entity writes (route level)', () => {
     };
 
     try {
-      const res = await request(app)
-        .post('/api/events')
-        .send({
-          description: 'Orphan Event',
-          actor: 'Actor X',
-          target: 'Target Y',
-          timestamp: '2023-01-01T00:00:00.000Z',
-        });
+      const res = await request(app).post('/api/events').send({
+        description: 'Orphan Event',
+        actor: 'Actor X',
+        target: 'Target Y',
+        timestamp: '2023-01-01T00:00:00.000Z',
+      });
 
       expect(res.status).toBe(500);
 
       const { eventRepository } = await container.graphScopedRepositories(graph.id);
       const allEvents = await eventRepository.findAll();
-      expect(allEvents.some(e => e.description === 'Orphan Event')).toBe(false);
+      expect(allEvents.some((e) => e.description === 'Orphan Event')).toBe(false);
     } finally {
       container.graphWriteVersioningService.recordEvent = originalRecord;
     }

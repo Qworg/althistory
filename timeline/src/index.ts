@@ -9,10 +9,10 @@ import { runCausalLinkIdMigration } from '@/services/CausalLinkIdMigration';
 import { initializeContainer, cleanupContainer, getContainer } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { StreamHandler, StreamSessionManager, getStreamTokenStore, STREAM_PATH, streamGraphExists } from '@/websocket';
-import { 
-  errorHandler, 
-  notFoundHandler, 
-  requestLogger, 
+import {
+  errorHandler,
+  notFoundHandler,
+  requestLogger,
   requestTimeout,
   validateJsonRequest,
   injectContainer,
@@ -159,10 +159,10 @@ class Application {
         console.log(`📊 Neo4j: ${this.config.database.neo4j.uri}`);
         console.log(`🗄️  Redis: ${this.config.database.redis.host}:${this.config.database.redis.port}`);
       }
-      
+
       // Initialize database manager
       const dbManager = initializeDatabaseManager(this.config.database);
-      
+
       // Initialize service container (includes auth services)
       const container = initializeContainer(dbManager, this.config);
       await container.initialize();
@@ -231,17 +231,19 @@ class Application {
     this.app.set('trust proxy', this.config.trustProxy ?? false);
 
     // Security middleware
-    this.app.use(helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: ["'self'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          scriptSrc: ["'self'"],
-          imgSrc: ["'self'", "data:", "https:"],
+    this.app.use(
+      helmet({
+        contentSecurityPolicy: {
+          directives: {
+            defaultSrc: ["'self'"],
+            styleSrc: ["'self'", "'unsafe-inline'"],
+            scriptSrc: ["'self'"],
+            imgSrc: ["'self'", 'data:', 'https:'],
+          },
         },
-      },
-    }));
-    
+      })
+    );
+
     // No CORS headers unless CORS_ORIGIN names origins (or, in development,
     // the Vite dev server's): see `api/cors.ts`.
     this.app.use(createCorsMiddleware(process.env.CORS_ORIGIN, this.config.nodeEnv));
@@ -261,7 +263,7 @@ class Application {
       })
     );
     this.app.use(validateJsonRequest);
-    
+
     // Global authentication middleware - validates API keys on all routes
     // Note: Individual routes use requireAuth to enforce authentication.
     //
@@ -287,19 +289,23 @@ class Application {
       try {
         const container = req.container;
         const health = await container.getHealthStatus();
-        
+
         res.status(health.status === 'healthy' ? 200 : 503).json({
           ...health,
           uptime: process.uptime(),
           memory: process.memoryUsage(),
-          version: '1.0.0'
+          version: '1.0.0',
         });
       } catch (error) {
         // The status a monitor reads, in the error envelope every route has (#116).
         console.error('Health check failed:', error);
         res.status(503).json({
           status: 'unhealthy',
-          ...errorBody({ path: requestPath(req), requestId: req.requestId }, 'HEALTH_CHECK_FAILED', 'Health check failed'),
+          ...errorBody(
+            { path: requestPath(req), requestId: req.requestId },
+            'HEALTH_CHECK_FAILED',
+            'Health check failed'
+          ),
         });
       }
     });
@@ -316,7 +322,7 @@ class Application {
         timestamp: new Date().toISOString(),
         api: '/api',
         health: '/health',
-        environment: this.config.nodeEnv
+        environment: this.config.nodeEnv,
       });
     });
   }
@@ -368,7 +374,9 @@ class Application {
           console.log(`Server running on ${this.config.host}:${this.config.port}`);
           console.log(`Environment: ${this.config.nodeEnv}`);
           console.log(`API available at: http://localhost:${this.config.port}/api`);
-          console.log(`WebSocket stream and live change feed available at: ws://localhost:${this.config.port}${STREAM_PATH}`);
+          console.log(
+            `WebSocket stream and live change feed available at: ws://localhost:${this.config.port}${STREAM_PATH}`
+          );
           resolve();
         });
 

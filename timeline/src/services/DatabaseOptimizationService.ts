@@ -41,7 +41,7 @@ export class DatabaseOptimizationService {
    */
   async createOptimizedIndexes(): Promise<void> {
     const session = getDatabaseManager().getNeo4jSession();
-    
+
     try {
       const indexQueries = SCHEMA_INDEXES;
 
@@ -57,11 +57,7 @@ export class DatabaseOptimizationService {
 
       console.log('Database indexes optimization completed');
     } catch (error) {
-      throw new DatabaseError(
-        'Failed to create optimized indexes',
-        'createOptimizedIndexes',
-        error as Error
-      );
+      throw new DatabaseError('Failed to create optimized indexes', 'createOptimizedIndexes', error as Error);
     } finally {
       await session.close();
     }
@@ -70,36 +66,39 @@ export class DatabaseOptimizationService {
   /**
    * Analyze query performance and suggest optimizations
    */
-  async analyzeQueryPerformance(query: string, parameters: Record<string, unknown> = {}): Promise<QueryPerformanceMetrics> {
+  async analyzeQueryPerformance(
+    query: string,
+    parameters: Record<string, unknown> = {}
+  ): Promise<QueryPerformanceMetrics> {
     const session = getDatabaseManager().getNeo4jSession();
-    
+
     try {
       const startTime = Date.now();
-      
+
       // Execute query with profiling
       const profileQuery = `PROFILE ${query}`;
       const result = await session.run(profileQuery, parameters);
-      
+
       const executionTime = Date.now() - startTime;
       const recordsReturned = result.records.length;
-      
+
       // Extract performance information from profile
       const profile = result.summary.profile;
       const planDescription = this.extractPlanDescription(profile);
       const indexesUsed = this.extractIndexesUsed(profile);
-      
+
       const metrics: QueryPerformanceMetrics = {
         queryType: this.determineQueryType(query),
         executionTime,
         recordsReturned,
         indexesUsed,
         planDescription,
-        timestamp: new Date()
+        timestamp: new Date(),
       };
 
       // Store metrics for analysis
       this.performanceMetrics.push(metrics);
-      
+
       // Keep only last 1000 metrics
       if (this.performanceMetrics.length > 1000) {
         this.performanceMetrics = this.performanceMetrics.slice(-1000);
@@ -120,11 +119,7 @@ export class DatabaseOptimizationService {
       if (error instanceof PerformanceError) {
         throw error;
       }
-      throw new DatabaseError(
-        'Failed to analyze query performance',
-        'analyzeQueryPerformance',
-        error as Error
-      );
+      throw new DatabaseError('Failed to analyze query performance', 'analyzeQueryPerformance', error as Error);
     } finally {
       await session.close();
     }
@@ -136,44 +131,44 @@ export class DatabaseOptimizationService {
   async executeOptimizedQuery(
     query: string,
     parameters?: Record<string, unknown>
-  ): Promise<{ results: Neo4jRecord[], metrics: QueryPerformanceMetrics }>;
+  ): Promise<{ results: Neo4jRecord[]; metrics: QueryPerformanceMetrics }>;
   async executeOptimizedQuery<T>(
     query: string,
     parameters: Record<string, unknown>,
     mapper: (record: Neo4jRecord) => T
-  ): Promise<{ results: T[], metrics: QueryPerformanceMetrics }>;
+  ): Promise<{ results: T[]; metrics: QueryPerformanceMetrics }>;
   async executeOptimizedQuery<T>(
     query: string,
     parameters: Record<string, unknown> = {},
     mapper?: (record: Neo4jRecord) => T
-  ): Promise<{ results: Neo4jRecord[] | T[], metrics: QueryPerformanceMetrics }> {
+  ): Promise<{ results: Neo4jRecord[] | T[]; metrics: QueryPerformanceMetrics }> {
     const session = getDatabaseManager().getNeo4jSession();
-    
+
     try {
       const startTime = Date.now();
-      
+
       // Add query timeout
       const timeoutPromise = new Promise<never>((_, reject) => {
         setTimeout(() => {
-          reject(new PerformanceError(
-            'Query timeout exceeded',
-            this.determineQueryType(query),
-            this.config.performance.queryTimeoutMs,
-            this.config.performance.queryTimeoutMs
-          ));
+          reject(
+            new PerformanceError(
+              'Query timeout exceeded',
+              this.determineQueryType(query),
+              this.config.performance.queryTimeoutMs,
+              this.config.performance.queryTimeoutMs
+            )
+          );
         }, this.config.performance.queryTimeoutMs);
       });
 
       // Execute query with timeout
       const queryPromise = session.run(query, parameters);
       const result: QueryResult = await Promise.race([queryPromise, timeoutPromise]);
-      
+
       const executionTime = Date.now() - startTime;
-      
+
       // Map results if mapper provided
-      const results = mapper ? 
-        result.records.map(mapper) : 
-        result.records;
+      const results = mapper ? result.records.map(mapper) : result.records;
 
       const metrics: QueryPerformanceMetrics = {
         queryType: this.determineQueryType(query),
@@ -181,7 +176,7 @@ export class DatabaseOptimizationService {
         recordsReturned: result.records.length,
         indexesUsed: [], // Would need EXPLAIN to get this
         planDescription: 'Optimized execution',
-        timestamp: new Date()
+        timestamp: new Date(),
       };
 
       this.performanceMetrics.push(metrics);
@@ -191,11 +186,7 @@ export class DatabaseOptimizationService {
       if (error instanceof PerformanceError) {
         throw error;
       }
-      throw new DatabaseError(
-        'Failed to execute optimized query',
-        'executeOptimizedQuery',
-        error as Error
-      );
+      throw new DatabaseError('Failed to execute optimized query', 'executeOptimizedQuery', error as Error);
     } finally {
       await session.close();
     }
@@ -215,26 +206,22 @@ export class DatabaseOptimizationService {
         averageExecutionTime: 0,
         slowestQueries: [],
         queryTypeBreakdown: {},
-        indexUsageStats: {}
+        indexUsageStats: {},
       };
     }
 
-    const totalExecutionTime = this.performanceMetrics.reduce(
-      (sum, metric) => sum + metric.executionTime, 0
-    );
+    const totalExecutionTime = this.performanceMetrics.reduce((sum, metric) => sum + metric.executionTime, 0);
     const averageExecutionTime = totalExecutionTime / this.performanceMetrics.length;
 
-    const slowestQueries = [...this.performanceMetrics]
-      .sort((a, b) => b.executionTime - a.executionTime)
-      .slice(0, 10);
+    const slowestQueries = [...this.performanceMetrics].sort((a, b) => b.executionTime - a.executionTime).slice(0, 10);
 
     const queryTypeBreakdown: Record<string, number> = {};
     const indexUsageStats: Record<string, number> = {};
 
-    this.performanceMetrics.forEach(metric => {
+    this.performanceMetrics.forEach((metric) => {
       queryTypeBreakdown[metric.queryType] = (queryTypeBreakdown[metric.queryType] || 0) + 1;
-      
-      metric.indexesUsed.forEach(index => {
+
+      metric.indexesUsed.forEach((index) => {
         indexUsageStats[index] = (indexUsageStats[index] || 0) + 1;
       });
     });
@@ -243,7 +230,7 @@ export class DatabaseOptimizationService {
       averageExecutionTime,
       slowestQueries,
       queryTypeBreakdown,
-      indexUsageStats
+      indexUsageStats,
     };
   }
 
@@ -261,7 +248,7 @@ export class DatabaseOptimizationService {
 
     // Check for slow temporal queries
     const slowTemporalQueries = stats.slowestQueries.filter(
-      q => q.queryType.includes('temporal') || q.queryType.includes('range')
+      (q) => q.queryType.includes('temporal') || q.queryType.includes('range')
     );
     if (slowTemporalQueries.length > 0) {
       suggestions.push('Temporal queries are slow - consider partitioning data by time ranges');
@@ -297,23 +284,23 @@ export class DatabaseOptimizationService {
    */
   async optimizeConnectionSettings(): Promise<void> {
     const session = getDatabaseManager().getNeo4jSession();
-    
+
     try {
       // Set optimal database settings for performance
       const optimizationQueries = [
         // Increase query cache size
         'CALL dbms.setConfigValue("dbms.query_cache_size", "256M")',
-        
+
         // Optimize memory settings
         'CALL dbms.setConfigValue("dbms.memory.heap.initial_size", "1G")',
         'CALL dbms.setConfigValue("dbms.memory.heap.max_size", "2G")',
-        
+
         // Set optimal page cache
         'CALL dbms.setConfigValue("dbms.memory.pagecache.size", "1G")',
-        
+
         // Enable query logging for slow queries
         'CALL dbms.setConfigValue("dbms.logs.query.enabled", "true")',
-        'CALL dbms.setConfigValue("dbms.logs.query.threshold", "1s")'
+        'CALL dbms.setConfigValue("dbms.logs.query.threshold", "1s")',
       ];
 
       for (const query of optimizationQueries) {
@@ -327,11 +314,7 @@ export class DatabaseOptimizationService {
 
       console.log('Database connection optimization completed');
     } catch (error) {
-      throw new DatabaseError(
-        'Failed to optimize connection settings',
-        'optimizeConnectionSettings',
-        error as Error
-      );
+      throw new DatabaseError('Failed to optimize connection settings', 'optimizeConnectionSettings', error as Error);
     } finally {
       await session.close();
     }
@@ -349,7 +332,7 @@ export class DatabaseOptimizationService {
    */
   private extractPlanDescription(profile: QueryProfileNode | false | null | undefined): string {
     if (!profile) return 'No profile available';
-    
+
     try {
       return profile.operatorType || 'Unknown operation';
     } catch {
@@ -362,21 +345,21 @@ export class DatabaseOptimizationService {
    */
   private extractIndexesUsed(profile: QueryProfileNode | false | null | undefined): string[] {
     if (!profile) return [];
-    
+
     try {
       const indexes: string[] = [];
-      
+
       // Recursively search for index usage in profile tree
       const searchProfile = (node: QueryProfileNode): void => {
         if (node.operatorType && node.operatorType.includes('Index')) {
           indexes.push(node.operatorType);
         }
-        
+
         if (node.children) {
           node.children.forEach(searchProfile);
         }
       };
-      
+
       searchProfile(profile);
       return indexes;
     } catch {
@@ -389,10 +372,13 @@ export class DatabaseOptimizationService {
    */
   private determineQueryType(query: string): string {
     const normalizedQuery = query.toLowerCase().trim();
-    
+
     // Check temporal patterns first (before generic event/arc checks)
-    if (normalizedQuery.includes('datetime') || 
-        (normalizedQuery.includes('timestamp') && (normalizedQuery.includes('>') || normalizedQuery.includes('<') || normalizedQuery.includes('between')))) {
+    if (
+      normalizedQuery.includes('datetime') ||
+      (normalizedQuery.includes('timestamp') &&
+        (normalizedQuery.includes('>') || normalizedQuery.includes('<') || normalizedQuery.includes('between')))
+    ) {
       return 'temporal_range';
     }
     if (normalizedQuery.includes('causes') || normalizedQuery.includes('causal')) {
@@ -413,7 +399,7 @@ export class DatabaseOptimizationService {
     if (normalizedQuery.includes('pressure')) {
       return 'inference_query';
     }
-    
+
     return 'unknown_query';
   }
 }

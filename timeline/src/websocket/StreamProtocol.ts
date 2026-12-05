@@ -221,10 +221,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  * Returns `undefined` for anything that is not a non-empty string, so a
  * numeric/object field is treated as missing rather than coerced.
  */
-export function readNonEmptyString(
-  data: Record<string, unknown>,
-  key: string
-): string | undefined {
+export function readNonEmptyString(data: Record<string, unknown>, key: string): string | undefined {
   const value = data[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }

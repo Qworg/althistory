@@ -194,7 +194,14 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     // Many equal confidences, and events at one moment.
     const same = Array.from(
       { length: 30 },
-      (_, i) => new Event({ id: `s${String(i).padStart(2, '0')}`, description: 'x y z', actor: 'A', target: 'B', timestamp: new Date(START) })
+      (_, i) =>
+        new Event({
+          id: `s${String(i).padStart(2, '0')}`,
+          description: 'x y z',
+          actor: 'A',
+          target: 'B',
+          timestamp: new Date(START),
+        })
     );
     const key = (r: { suggestions: { cause_event_id: string; effect_event_id: string }[] }) =>
       r.suggestions.map((s) => `${s.cause_event_id}>${s.effect_event_id}`);
@@ -204,11 +211,16 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     // A pair at one moment is taken the lower id first.
     expect(forwards[0]).toBe('s00>s01');
 
-    const shuffled = [...same].sort((a, b) => (a.id.charCodeAt(2) * 7) % 11 - (b.id.charCodeAt(2) * 7) % 11);
+    const shuffled = [...same].sort((a, b) => ((a.id.charCodeAt(2) * 7) % 11) - ((b.id.charCodeAt(2) * 7) % 11));
     const all = key(service.rankCausalLinks(shuffled));
     const pages: string[] = [];
     for (let offset = 0; offset < 100; offset += 20) {
-      pages.push(...key(service.rankCausalLinks([...same].reverse(), undefined, { limit: offset + 20 })).slice(offset, offset + 20));
+      pages.push(
+        ...key(service.rankCausalLinks([...same].reverse(), undefined, { limit: offset + 20 })).slice(
+          offset,
+          offset + 20
+        )
+      );
     }
     expect(pages).toEqual(all.slice(0, 100));
   });
@@ -217,7 +229,13 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     const service = new InferenceService();
     const scorer = vi.spyOn(InferenceService.prototype as unknown as Scorer, 'evaluateCausalRelationship');
     const at = (id: string, minutes: number) =>
-      new Event({ id, description: 'Edict of the grain council', actor: 'A', target: 'B', timestamp: new Date(START + minutes * 60_000) });
+      new Event({
+        id,
+        description: 'Edict of the grain council',
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(START + minutes * 60_000),
+      });
     // Before the focus: 1 and 2 minutes away; after it: 10, 11, 12.
     const events = [at('b2', -2), at('b1', -1), at('f', 0), at('a10', 10), at('a11', 11), at('a12', 12)];
     const focus = service.rankCausalLinks(events, undefined, { focusEventId: 'f', maxPairs: 3 });
@@ -235,7 +253,11 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
     expect(scorer.mock.calls.length).toBeGreaterThan(SUGGESTION_PAIR_BUDGET / 2);
     expect(ranked.suggestions).toHaveLength(5);
 
-    const small = service.rankRelationships(events.slice(0, 50), { minConfidence: 0, maxSuggestions: 5, maxPairs: 10_000 });
+    const small = service.rankRelationships(events.slice(0, 50), {
+      minConfidence: 0,
+      maxSuggestions: 5,
+      maxPairs: 10_000,
+    });
     expect(small.truncated).toBe(false);
   });
 });

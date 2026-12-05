@@ -78,10 +78,7 @@ export function whereClause(conditions: readonly string[]): string {
  * Registering the parameter happens here too, so the fragment and the value it
  * reads cannot drift apart.
  */
-export function graphPatternProperty(
-  parameters: Record<string, unknown>,
-  graphId: string | undefined
-): string {
+export function graphPatternProperty(parameters: Record<string, unknown>, graphId: string | undefined): string {
   if (graphId === undefined) {
     return '';
   }
@@ -97,10 +94,7 @@ export function graphPatternProperty(
  * in braces: appending `, graphId: $graphId` after a label (`(e:Event, graphId:
  * ...)`) is a syntax error, not a wider pattern.
  */
-export function graphPatternMap(
-  parameters: Record<string, unknown>,
-  graphId: string | undefined
-): string {
+export function graphPatternMap(parameters: Record<string, unknown>, graphId: string | undefined): string {
   if (graphId === undefined) {
     return '';
   }
@@ -117,10 +111,7 @@ export function graphPatternMap(
  * exact Cypher it had before #59 -- the row simply has no graph, which is what
  * the attribution report in `@/utils/graphAttribution` looks for.
  */
-export function graphPropertyEntry(
-  parameters: Record<string, unknown>,
-  graphId: string | undefined
-): string {
+export function graphPropertyEntry(parameters: Record<string, unknown>, graphId: string | undefined): string {
   if (graphId === undefined) {
     return '';
   }

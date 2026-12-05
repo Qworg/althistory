@@ -33,7 +33,13 @@ import * as crypto from 'crypto';
 import { type WorldCalendarSet, compareInstants, toInstant } from '@althistory/calendar';
 import { type CausalPair, isSimultaneous, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import { type ArcNode, type HierarchyProblem, ArcHierarchyPlan, momentText } from './ArcHierarchyService';
-import type { AlthistoryExport, ExportedArc, ExportedEvent, ExportedPressure, ExportedRelationship } from './ExportService';
+import type {
+  AlthistoryExport,
+  ExportedArc,
+  ExportedEvent,
+  ExportedPressure,
+  ExportedRelationship,
+} from './ExportService';
 import type { ImportError, ImportMode } from './ImportService';
 
 export type ImportEntityKind = 'event' | 'arc' | 'relationship' | 'pressure';
@@ -142,7 +148,10 @@ export function planWarnings(plan: ImportPlan): Array<{ path: string; message: s
   }
   for (const pressure of plan.pressures) {
     if (!pressure.dropped) continue;
-    const named = [...pressure.dropped.events.map((id) => `event ${id}`), ...pressure.dropped.arcs.map((id) => `arc ${id}`)].join(', ');
+    const named = [
+      ...pressure.dropped.events.map((id) => `event ${id}`),
+      ...pressure.dropped.arcs.map((id) => `arc ${id}`),
+    ].join(', ');
     warnings.push({
       path: `$.data.inferredPressures[${pressure.index}]`,
       code: 'PRESSURE_LEFT_OUT',
@@ -275,10 +284,16 @@ export function planImport(input: PlanInput): ImportPlan {
     }
     return { action: held[kind].has(id) ? 'overwrite' : 'new', id };
   };
-  const finalId = (kind: ImportEntityKind, originalId: string): string => renamed.get(key(kind, originalId)) ?? originalId;
+  const finalId = (kind: ImportEntityKind, originalId: string): string =>
+    renamed.get(key(kind, originalId)) ?? originalId;
 
   // Arcs first: an event in a renamed arc follows it to the copy.
-  const arcs = entries<ExportedArc>(data.arcs).map(({ entity, index }) => ({ index, originalId: entity.id, ...decide('arc', entity.id), data: entity }));
+  const arcs = entries<ExportedArc>(data.arcs).map(({ entity, index }) => ({
+    index,
+    originalId: entity.id,
+    ...decide('arc', entity.id),
+    data: entity,
+  }));
   // An arc an event names that the graph will not hold, and that the
   // document does not give, is taken out of it (with a warning): in a merge
   // one the graph holds stays; in `replace` only the document's arcs exist,
@@ -286,7 +301,13 @@ export function planImport(input: PlanInput): ImportPlan {
   // arcs the import ends with (an event in one the import skips is refused).
   const namedArcs = new Set<string>([...arcs.map((arc) => arc.originalId), ...(mode === 'merge' ? held.arc : [])]);
   const events = entries<ExportedEvent>(data.events).map(({ entity, index }): PlannedEvent => {
-    const planned = { index, originalId: entity.id, ...decide('event', entity.id), data: entity, time: instantOf(entity.timestamp) };
+    const planned = {
+      index,
+      originalId: entity.id,
+      ...decide('event', entity.id),
+      data: entity,
+      time: instantOf(entity.timestamp),
+    };
     const dropped = arcsOf(entity.metadata).filter((id) => !namedArcs.has(id));
     if (dropped.length === 0) return planned;
     const metadata = { ...(entity.metadata as Record<string, unknown>) };
@@ -297,7 +318,12 @@ export function planImport(input: PlanInput): ImportPlan {
       else delete metadata.arc_ids;
     }
     const droppedHeld = dropped.filter((id) => held.arc.has(id));
-    return { ...planned, data: { ...entity, metadata }, droppedArcs: dropped, ...(droppedHeld.length > 0 ? { droppedHeldArcs: droppedHeld } : {}) };
+    return {
+      ...planned,
+      data: { ...entity, metadata },
+      droppedArcs: dropped,
+      ...(droppedHeld.length > 0 ? { droppedHeldArcs: droppedHeld } : {}),
+    };
   });
   // The events the graph ends with: in a merge, the graph's own (each is kept
   // or written over), and every event the import writes.
@@ -311,10 +337,24 @@ export function planImport(input: PlanInput): ImportPlan {
     const cause = link.causeGraphId ? link.cause_event_id : finalId('event', link.cause_event_id);
     const effect = link.effectGraphId ? link.effect_event_id : finalId('event', link.effect_event_id);
     // An end in this graph that the import leaves out: the link goes with it.
-    const missing = !link.causeGraphId && !present.has(cause) ? 'cause' : !link.effectGraphId && !present.has(effect) ? 'effect' : undefined;
+    const missing =
+      !link.causeGraphId && !present.has(cause)
+        ? 'cause'
+        : !link.effectGraphId && !present.has(effect)
+          ? 'effect'
+          : undefined;
     if (missing) {
       const eventId = missing === 'cause' ? link.cause_event_id : link.effect_event_id;
-      return { index, originalId: entity.id, action: 'skip', id: entity.id, data: link, cause, effect, leftOut: { end: missing, eventId } };
+      return {
+        index,
+        originalId: entity.id,
+        action: 'skip',
+        id: entity.id,
+        data: link,
+        cause,
+        effect,
+        leftOut: { end: missing, eventId },
+      };
     }
     return { index, originalId: entity.id, ...decide('relationship', entity.id), data: link, cause, effect };
   });
@@ -336,24 +376,32 @@ export function planImport(input: PlanInput): ImportPlan {
     const arcs = keep(entity.affected_arc_ids, 'arc');
     const droppedEvents = events?.gone ?? [];
     const droppedArcs = arcs?.gone ?? [];
-    if (droppedEvents.length === 0 && droppedArcs.length === 0) return { index, originalId: entity.id, ...decide('pressure', entity.id), data: entity };
+    if (droppedEvents.length === 0 && droppedArcs.length === 0)
+      return { index, originalId: entity.id, ...decide('pressure', entity.id), data: entity };
     const dropped = { events: droppedEvents, arcs: droppedArcs };
     const trimmed: ExportedPressure = {
       ...entity,
       ...(events ? { evidence_event_ids: events.kept } : {}),
       ...(arcs ? { affected_arc_ids: arcs.kept } : {}),
     };
-    const emptied = (droppedEvents.length > 0 && events!.kept.length === 0) || (droppedArcs.length > 0 && arcs!.kept.length === 0);
+    const emptied =
+      (droppedEvents.length > 0 && events!.kept.length === 0) || (droppedArcs.length > 0 && arcs!.kept.length === 0);
     if (emptied) return { index, originalId: entity.id, action: 'skip', id: entity.id, data: trimmed, dropped };
     return { index, originalId: entity.id, ...decide('pressure', entity.id), data: trimmed, dropped };
   });
 
-  const deletes = { events: [] as string[], arcs: [] as string[], relationships: [] as string[], pressures: [] as string[] };
+  const deletes = {
+    events: [] as string[],
+    arcs: [] as string[],
+    relationships: [] as string[],
+    pressures: [] as string[],
+  };
   if (mode === 'replace') {
     // The graph becomes the document: what it does not write goes.
     const written = (list: ReadonlyArray<{ id: string; action: PlannedAction }>): Set<string> =>
       new Set(list.filter((entity) => entity.action !== 'skip').map((entity) => entity.id));
-    const gone = (stored: StoredRecord[], kept: Set<string>): string[] => stored.filter((entity) => !kept.has(entity.id)).map((entity) => entity.id);
+    const gone = (stored: StoredRecord[], kept: Set<string>): string[] =>
+      stored.filter((entity) => !kept.has(entity.id)).map((entity) => entity.id);
     deletes.events = gone(graph.events, written(events));
     deletes.arcs = gone(graph.arcs, written(arcs));
     deletes.relationships = gone(graph.relationships, written(links));
@@ -372,11 +420,25 @@ export function planImport(input: PlanInput): ImportPlan {
     for (const arc of graph.arcs) {
       if (arcHierarchy.written.has(arc.id)) continue;
       const node = arcHierarchy.hierarchy.get(arc.id);
-      if (node && node.level !== (typeof arc.level === 'number' ? arc.level : 0)) relevelled.push({ ...arc, level: node.level });
+      if (node && node.level !== (typeof arc.level === 'number' ? arc.level : 0))
+        relevelled.push({ ...arc, level: node.level });
     }
   }
 
-  return { mode, graphId: target, events, arcs, links, pressures, finalId, deletes, relevelled, calendar: input.calendar, arcHierarchy, conflicted };
+  return {
+    mode,
+    graphId: target,
+    events,
+    arcs,
+    links,
+    pressures,
+    finalId,
+    deletes,
+    relevelled,
+    calendar: input.calendar,
+    arcHierarchy,
+    conflicted,
+  };
 }
 
 /**
@@ -418,8 +480,16 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
     if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
     const [causeTime, effectTime] = [final.get(link.cause), final.get(link.effect)];
     if (causeTime && effectTime && isTemporalInversion(causeTime, effectTime)) {
-      const settleable = settle.link(link.originalId) || settle.event(link.data.cause_event_id) || settle.event(link.data.effect_event_id);
-      refuse(`$.data.causalRelationships[${link.index}]`, link.data.cause_event_id, link.data.effect_event_id, settleable);
+      const settleable =
+        settle.link(link.originalId) ||
+        settle.event(link.data.cause_event_id) ||
+        settle.event(link.data.effect_event_id);
+      refuse(
+        `$.data.causalRelationships[${link.index}]`,
+        link.data.cause_event_id,
+        link.data.effect_event_id,
+        settleable
+      );
     }
   }
 
@@ -434,7 +504,11 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
       if (!isLocal(causeGraphId, plan.graphId) || !isLocal(effectGraphId, plan.graphId)) continue;
       if (redated.has(cause) || redated.has(effect)) kept.push({ cause_event_id: cause, effect_event_id: effect });
     }
-    for (const link of newlyInvertedLinks(kept, (id) => stored.get(id), (id) => final.get(id))) {
+    for (const link of newlyInvertedLinks(
+      kept,
+      (id) => stored.get(id),
+      (id) => final.get(id)
+    )) {
       const moved = redated.get(link.cause_event_id) ?? redated.get(link.effect_event_id)!;
       // A link the graph keeps, out of order only at a date the import writes over: keeping the graph's date settles it.
       refuse(`$.data.events[${moved}].timestamp`, link.cause_event_id, link.effect_event_id, true);
@@ -461,9 +535,17 @@ function settleableOf(plan: ImportPlan, graph: ImportGraphState): Settleable {
   // Every entity of the document's with a conflict the user settles (an id
   // the graph holds, or a new arc outside its parent), and every one the
   // graph holds that the document gives.
-  const conflicted = (kind: ImportEntityKind, planned: ReadonlyArray<{ originalId: string }>, held: StoredRecord[]): Set<string> => {
+  const conflicted = (
+    kind: ImportEntityKind,
+    planned: ReadonlyArray<{ originalId: string }>,
+    held: StoredRecord[]
+  ): Set<string> => {
     const holds = new Set(held.map((entity) => entity.id));
-    return new Set(planned.map((entity) => entity.originalId).filter((id) => id !== '' && (holds.has(id) || plan.conflicted?.has(`${kind}:${id}`))));
+    return new Set(
+      planned
+        .map((entity) => entity.originalId)
+        .filter((id) => id !== '' && (holds.has(id) || plan.conflicted?.has(`${kind}:${id}`)))
+    );
   };
   const events = conflicted('event', plan.events, graph.events);
   const arcs = conflicted('arc', plan.arcs, graph.arcs);
@@ -484,7 +566,8 @@ function parentOf(arc: Record<string, unknown>): string | null {
   const field = arc.parent_arc_id;
   if (typeof field === 'string' && field.trim() !== '') return field.trim();
   const metadata = arc.metadata;
-  const recorded = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
+  const recorded =
+    metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
   return typeof recorded === 'string' && recorded.trim() !== '' ? recorded.trim() : null;
 }
 
@@ -493,7 +576,8 @@ function arcsOf(metadata: unknown): string[] {
   if (!metadata || typeof metadata !== 'object') return [];
   const { arcId, arc_ids: arcIds } = metadata as { arcId?: unknown; arc_ids?: unknown };
   const named = typeof arcId === 'string' && arcId !== '' ? [arcId] : [];
-  if (Array.isArray(arcIds)) for (const id of arcIds) if (typeof id === 'string' && id !== '' && !named.includes(id)) named.push(id);
+  if (Array.isArray(arcIds))
+    for (const id of arcIds) if (typeof id === 'string' && id !== '' && !named.includes(id)) named.push(id);
   return named;
 }
 
@@ -508,7 +592,12 @@ function arcsOf(metadata: unknown): string[] {
  * the import leaves out. What the graph already held out of place, the plan
  * not touching it, is left to the validator.
  */
-function hierarchyErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyMap<string, Date>, settle: Settleable): ImportError[] {
+function hierarchyErrors(
+  plan: ImportPlan,
+  graph: ImportGraphState,
+  final: ReadonlyMap<string, Date>,
+  settle: Settleable
+): ImportError[] {
   if (!plan.arcHierarchy) return [];
   return hierarchyProblems(plan, graph, final, plan.arcHierarchy, settle);
 }
@@ -588,17 +677,31 @@ function hierarchyProblems(
   // An arc the document or the graph names that the graph will not end with:
   // one the import skips that the graph does not hold, or one `replace` drops.
   const known = new Set<string>([...graph.arcs.map((arc) => arc.id), ...plan.arcs.map((arc) => arc.originalId)]);
-  const judge = (eventId: string, time: Date | undefined, arcIds: string[], path: string, eventSettleable: boolean): void => {
+  const judge = (
+    eventId: string,
+    time: Date | undefined,
+    arcIds: string[],
+    path: string,
+    eventSettleable: boolean
+  ): void => {
     for (const arcId of arcIds) {
       const arc = hierarchy.get(arcId);
       const settleable = eventSettleable || settle.arc(arcId);
       if (!arc && known.has(arcId)) {
-        refuse(path, `Event "${eventId}" is placed in arc "${arcId}", which the graph would not hold after the import (it skips it, or replaces the graph without it)`, settleable);
+        refuse(
+          path,
+          `Event "${eventId}" is placed in arc "${arcId}", which the graph would not hold after the import (it skips it, or replaces the graph without it)`,
+          settleable
+        );
         continue;
       }
       if (!arc || !arc.start || !arc.end || !time) continue;
       if (compareInstants(time, arc.start) < 0 || compareInstants(time, arc.end) > 0) {
-        refuse(path, `Event "${eventId}" (${when(time)}) falls outside arc "${arc.name}" (${when(arc.start)} to ${when(arc.end)})`, settleable);
+        refuse(
+          path,
+          `Event "${eventId}" (${when(time)}) falls outside arc "${arc.name}" (${when(arc.start)} to ${when(arc.end)})`,
+          settleable
+        );
       }
     }
   };
@@ -606,7 +709,13 @@ function hierarchyProblems(
   for (const event of plan.events) {
     if (event.action === 'skip' || event.id === '') continue;
     planned.add(event.id);
-    judge(event.originalId, event.time, arcsOf(event.data.metadata).map((id) => plan.finalId('arc', id)), `$.data.events[${event.index}].timestamp`, settle.event(event.id));
+    judge(
+      event.originalId,
+      event.time,
+      arcsOf(event.data.metadata).map((id) => plan.finalId('arc', id)),
+      `$.data.events[${event.index}].timestamp`,
+      settle.event(event.id)
+    );
   }
   if (merge && written.size > 0) {
     // The graph's own events in an arc the plan writes (a new span, say).
@@ -628,7 +737,13 @@ function hierarchyProblems(
  * it re-dates to one moment -- is refused; one the graph already held is left
  * to the validator, as every write leaves it.
  */
-function cycleErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyMap<string, Date>, redated: ReadonlyMap<string, number>, settle: Settleable): ImportError[] {
+function cycleErrors(
+  plan: ImportPlan,
+  graph: ImportGraphState,
+  final: ReadonlyMap<string, Date>,
+  redated: ReadonlyMap<string, number>,
+  settle: Settleable
+): ImportError[] {
   type Edge = { cause: string; effect: string; path?: string; label: [string, string]; settleable: boolean };
   const edges: Edge[] = [];
   const sameMoment = (cause: string, effect: string): boolean => {
@@ -639,7 +754,13 @@ function cycleErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyM
     if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
     if (sameMoment(link.cause, link.effect)) {
       const settleable = settle.link(link.originalId) || settle.event(link.cause) || settle.event(link.effect);
-      edges.push({ cause: link.cause, effect: link.effect, path: `$.data.causalRelationships[${link.index}]`, label: [link.data.cause_event_id, link.data.effect_event_id], settleable });
+      edges.push({
+        cause: link.cause,
+        effect: link.effect,
+        path: `$.data.causalRelationships[${link.index}]`,
+        label: [link.data.cause_event_id, link.data.effect_event_id],
+        settleable,
+      });
     }
   }
   if (plan.mode === 'merge') {
@@ -653,7 +774,13 @@ function cycleErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyM
       const moved = redated.get(cause) ?? redated.get(effect);
       // A link of the graph's the document gives under its id: the choice on
       // that conflict (overwrite it, or skip it) may break the cycle.
-      edges.push({ cause, effect, path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`, label: [cause, effect], settleable: moved !== undefined || settle.link(link.id) || settle.event(cause) || settle.event(effect) });
+      edges.push({
+        cause,
+        effect,
+        path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`,
+        label: [cause, effect],
+        settleable: moved !== undefined || settle.link(link.id) || settle.event(cause) || settle.event(effect),
+      });
     }
   }
   if (!edges.some((edge) => edge.path)) return [];
@@ -715,7 +842,9 @@ function cycleErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyM
   // A cycle a choice could break: one of its links, or one of its events,
   // is in a conflict the user settles.
   const settleableComponents = new Set<number>();
-  for (const edge of edges) if (edge.settleable && component.get(edge.cause) === component.get(edge.effect)) settleableComponents.add(component.get(edge.cause)!);
+  for (const edge of edges)
+    if (edge.settleable && component.get(edge.cause) === component.get(edge.effect))
+      settleableComponents.add(component.get(edge.cause)!);
   const errors: ImportError[] = [];
   const said = new Set<string>();
   for (const edge of edges) {

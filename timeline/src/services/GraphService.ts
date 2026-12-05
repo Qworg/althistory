@@ -18,18 +18,11 @@ import {
   findInvalidManualResolutions,
   isManualResolution,
 } from '../models/Graph';
-import {
-  GraphRepository,
-  GraphListOptions,
-  GraphListResult,
-} from '../repositories/GraphRepository';
+import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
 import { ValidationError, NotFoundError, GraphBeingCopiedError } from '../utils/errors';
-import {
-  validateMergedEntity,
-  describeMergedEntityProblems,
-} from './mergedEntityValidation';
+import { validateMergedEntity, describeMergedEntityProblems } from './mergedEntityValidation';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { type WorldCalendarSet, calendarSetFromInput, toAxisTime } from '@althistory/calendar';
@@ -98,9 +91,9 @@ class OperationRateLimiter {
   canProceed(operationType: string): boolean {
     const now = Date.now();
     const timestamps = this.operations.get(operationType) || [];
-    
+
     // Remove old timestamps outside the window
-    const validTimestamps = timestamps.filter(t => now - t < this.windowMs);
+    const validTimestamps = timestamps.filter((t) => now - t < this.windowMs);
     this.operations.set(operationType, validTimestamps);
 
     return validTimestamps.length < this.maxOperations;
@@ -115,7 +108,7 @@ class OperationRateLimiter {
   getRemainingQuota(operationType: string): number {
     const now = Date.now();
     const timestamps = this.operations.get(operationType) || [];
-    const validTimestamps = timestamps.filter(t => now - t < this.windowMs);
+    const validTimestamps = timestamps.filter((t) => now - t < this.windowMs);
     return Math.max(0, this.maxOperations - validTimestamps.length);
   }
 }
@@ -129,7 +122,11 @@ async function asValidationError<T>(write: () => Promise<T>): Promise<T> {
   try {
     return await write();
   } catch (error) {
-    if (error instanceof Error && !(error instanceof ValidationError) && error.message.includes('Graph validation failed')) {
+    if (
+      error instanceof Error &&
+      !(error instanceof ValidationError) &&
+      error.message.includes('Graph validation failed')
+    ) {
       throw new ValidationError(error.message.slice(error.message.indexOf('Graph validation failed')));
     }
     throw error;
@@ -195,7 +192,11 @@ export class GraphService {
     // Validate request: by type first, so a number is a 400 and not a crash in trim() (#86).
     const name: unknown = request.name;
     if (typeof name !== 'string' || name.trim().length === 0) {
-      throw new ValidationError(name === undefined || name === '' ? 'Graph name is required' : 'Graph name must be a non-empty string', 'name', name);
+      throw new ValidationError(
+        name === undefined || name === '' ? 'Graph name is required' : 'Graph name must be a non-empty string',
+        'name',
+        name
+      );
     }
     const description: unknown = request.description;
     if (description !== undefined && description !== null && typeof description !== 'string') {
@@ -237,7 +238,10 @@ export class GraphService {
    * A graph to read or change: missing is a 404, and a copy still filling is
    * a 409, since it is incomplete until the copy ends (#47).
    */
-  private async usableGraph(id: string, notFound = 'Graph not found'): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
+  private async usableGraph(
+    id: string,
+    notFound = 'Graph not found'
+  ): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
     const graph = await this.graphRepository.findById(id);
     if (!graph) {
       throw new NotFoundError(notFound, 'Graph', id);
@@ -413,11 +417,7 @@ export class GraphService {
   /**
    * Get version history for a graph
    */
-  async getVersionHistory(
-    graphId: string,
-    limit = 50,
-    offset = 0
-  ): Promise<{ versions: VersionRef[]; total: number }> {
+  async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
     await this.usableGraph(graphId);
 
     return this.graphRepository.getVersionHistory(graphId, limit, offset);
@@ -444,11 +444,7 @@ export class GraphService {
   /**
    * Rollback a graph to a specific version
    */
-  async rollbackGraph(
-    graphId: string,
-    version: number,
-    userId?: string
-  ): Promise<VersionRef> {
+  async rollbackGraph(graphId: string, version: number, userId?: string): Promise<VersionRef> {
     await this.usableGraph(graphId);
 
     // Verify the target version exists
@@ -465,10 +461,7 @@ export class GraphService {
   /**
    * Branch a graph
    */
-  async branchGraph(
-    sourceGraphId: string,
-    request: BranchGraphRequest
-  ): Promise<IGraph> {
+  async branchGraph(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
     // Validate request, by type first (a number is a 400, not a crash in trim()).
     const name: unknown = request.name;
     if (typeof name !== 'string' || name.trim().length === 0) {
@@ -492,7 +485,7 @@ export class GraphService {
     try {
       await copySuggestionFeedback(this.dataDir, sourceGraphId, branchGraph.id);
     } catch (error) {
-      this.logger.warn('The branch was made without its source\'s suggestion feedback', {
+      this.logger.warn("The branch was made without its source's suggestion feedback", {
         sourceGraphId,
         branchGraphId: branchGraph.id,
         error: error instanceof Error ? error.message : String(error),
@@ -534,10 +527,7 @@ export class GraphService {
    * is recomputed, so the recorded parents always name the trees that were
    * actually merged.
    */
-  async mergeGraph(
-    targetGraphId: string,
-    request: MergeGraphRequest
-  ): Promise<MergeResult> {
+  async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
     // Rate limit merge operations (expensive)
     if (!this.rateLimiter.canProceed('merge')) {
       throw new ValidationError(
@@ -618,7 +608,7 @@ export class GraphService {
           success: conflicts.length === 0 && anomalies.length === 0,
           conflicts,
           anomalies,
-          mergedGraph: (conflicts.length === 0 && anomalies.length === 0) ? targetGraph.toJSON() : undefined,
+          mergedGraph: conflicts.length === 0 && anomalies.length === 0 ? targetGraph.toJSON() : undefined,
           dryRun: true,
         };
       }
@@ -640,7 +630,7 @@ export class GraphService {
           // keys is rejected too.
           const manualResolutions = request.manualResolutions ?? {};
           const unresolved = conflicts.filter(
-            conflict => !isManualResolution(manualResolutions[`${conflict.entityType}:${conflict.entityId}`])
+            (conflict) => !isManualResolution(manualResolutions[`${conflict.entityType}:${conflict.entityId}`])
           );
           if (unresolved.length > 0) {
             return {
@@ -729,13 +719,7 @@ export class GraphService {
   ): Promise<VersionRef> {
     await this.usableGraph(graphId);
 
-    const versionRef = await this.graphRepository.commitChanges(
-      graphId,
-      changes,
-      operation,
-      description,
-      userId
-    );
+    const versionRef = await this.graphRepository.commitChanges(graphId, changes, operation, description, userId);
     await this.onHeadReplaced?.(graphId, 'commit');
     return versionRef;
   }
@@ -751,10 +735,7 @@ export class GraphService {
 
   // Private helper methods
 
-  private detectMergeConflicts(
-    target: ResolvedGraphData,
-    source: ResolvedGraphData
-  ): MergeConflict[] {
+  private detectMergeConflicts(target: ResolvedGraphData, source: ResolvedGraphData): MergeConflict[] {
     const conflicts: MergeConflict[] = [];
 
     // Check for conflicts in each entity type
@@ -774,7 +755,7 @@ export class GraphService {
   ): void {
     for (const [id, sourceData] of Object.entries(sourceEntities)) {
       const targetData = targetEntities[id];
-      
+
       if (targetData && JSON.stringify(targetData) !== JSON.stringify(sourceData)) {
         // Both have the same entity but with different data
         conflicts.push({
@@ -916,11 +897,7 @@ export class GraphService {
     const candidateArcs: Record<string, Record<string, unknown>> = { ...targetData.arcs };
     const candidatePressures: Record<string, Record<string, unknown>> = { ...targetData.pressures };
 
-    const applyToCandidate = (
-      type: string,
-      id: string,
-      data: Record<string, unknown>
-    ): void => {
+    const applyToCandidate = (type: string, id: string, data: Record<string, unknown>): void => {
       if (type === 'event') candidateEvents[id] = data;
       else if (type === 'relationship') candidateRels[id] = data;
       else if (type === 'arc') candidateArcs[id] = data;
@@ -1027,8 +1004,7 @@ export class GraphService {
       // A cycle that the merge did not touch is not this merge's doing.
       const involvesChange = cycle.some(
         (eventId) =>
-          changedEventIds.has(eventId) ||
-          (edgeSource.get(eventId) ?? []).some((relId) => changedRelIds.has(relId))
+          changedEventIds.has(eventId) || (edgeSource.get(eventId) ?? []).some((relId) => changedRelIds.has(relId))
       );
       if (!involvesChange) continue;
 
@@ -1047,10 +1023,7 @@ export class GraphService {
 
       // The relationship itself changed, or one of its endpoints did: a
       // merged event's new timestamp can invert a relationship nobody touched.
-      const affectedByMerge =
-        changedRelIds.has(relId) ||
-        changedEventIds.has(causeId) ||
-        changedEventIds.has(effectId);
+      const affectedByMerge = changedRelIds.has(relId) || changedEventIds.has(causeId) || changedEventIds.has(effectId);
       if (!affectedByMerge) continue;
 
       const cause = candidateEvents[causeId];

@@ -1,14 +1,14 @@
 import { compareInstants } from '@althistory/calendar';
-import { 
-  Event, 
-  Arc, 
+import {
+  Event,
+  Arc,
   InferredPressure,
   CreateEventRequest,
   CreateArcRequest,
   CreateInferredPressureRequest,
   EventValidationResult,
   ArcValidationResult,
-  PressureValidationResult
+  PressureValidationResult,
 } from '@/models';
 import { CausalRelationship, CausalValidationResult } from '@/models/relationships';
 
@@ -56,7 +56,7 @@ export class ValidationService {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -92,9 +92,14 @@ export class ValidationService {
     }
 
     // Temporal validation
-    if (request.start_time && request.end_time && 
-        request.start_time instanceof Date && request.end_time instanceof Date &&
-        !isNaN(request.start_time.getTime()) && !isNaN(request.end_time.getTime())) {
+    if (
+      request.start_time &&
+      request.end_time &&
+      request.start_time instanceof Date &&
+      request.end_time instanceof Date &&
+      !isNaN(request.start_time.getTime()) &&
+      !isNaN(request.end_time.getTime())
+    ) {
       if (compareInstants(request.start_time, request.end_time) >= 0) {
         errors.push('Start time must be before end time');
       }
@@ -111,7 +116,7 @@ export class ValidationService {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -157,7 +162,7 @@ export class ValidationService {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -203,7 +208,7 @@ export class ValidationService {
     return {
       isValid: errors.length === 0,
       errors,
-      warnings
+      warnings,
     };
   }
 
@@ -222,7 +227,7 @@ export class ValidationService {
       actor: event.actor,
       target: event.target,
       timestamp: event.timestamp,
-      metadata: event.metadata
+      metadata: event.metadata,
     };
 
     const createValidation = this.validateCreateEvent(createRequest);
@@ -230,7 +235,7 @@ export class ValidationService {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -250,7 +255,7 @@ export class ValidationService {
       start_time: arc.start_time,
       end_time: arc.end_time,
       level: arc.level,
-      metadata: arc.metadata
+      metadata: arc.metadata,
     };
 
     const createValidation = this.validateCreateArc(createRequest);
@@ -258,7 +263,7 @@ export class ValidationService {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -278,7 +283,7 @@ export class ValidationService {
       description: pressure.description,
       confidence_score: pressure.confidence_score,
       pressure_type: pressure.pressure_type,
-      evidence: pressure.evidence
+      evidence: pressure.evidence,
     };
 
     const createValidation = this.validateCreateInferredPressure(createRequest);
@@ -286,7 +291,7 @@ export class ValidationService {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 }

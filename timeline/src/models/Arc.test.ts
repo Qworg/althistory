@@ -13,7 +13,6 @@ import { Arc, IArc, CreateArcRequest } from './Arc';
  */
 const invalid = <T>(value: unknown): T => value as T;
 
-
 describe('Arc Model', () => {
   const validArcData: CreateArcRequest = {
     name: 'Napoleonic Wars',
@@ -21,7 +20,7 @@ describe('Arc Model', () => {
     start_time: new Date('1803-05-18'),
     end_time: new Date('1815-11-20'),
     level: 0,
-    metadata: { region: 'Europe' }
+    metadata: { region: 'Europe' },
   };
 
   describe('Arc Class Creation', () => {
@@ -47,7 +46,7 @@ describe('Arc Model', () => {
       // Drop the property by renaming the binding to an intentionally-ignored one.
       const { description: _description, ...dataWithoutDescription } = validArcData;
       const arc = new Arc(dataWithoutDescription);
-      
+
       expect(arc.description).toBeUndefined();
       expect(arc.name).toBe('Napoleonic Wars');
     });
@@ -55,7 +54,7 @@ describe('Arc Model', () => {
     it('should create an arc without metadata', () => {
       const { metadata: _metadata, ...dataWithoutMetadata } = validArcData;
       const arc = new Arc(dataWithoutMetadata);
-      
+
       expect(arc.metadata).toBeUndefined();
       expect(arc.name).toBe('Napoleonic Wars');
     });
@@ -66,7 +65,7 @@ describe('Arc Model', () => {
         description: '  Series of conflicts  ',
         start_time: new Date('1803-05-18'),
         end_time: new Date('1815-11-20'),
-        level: 0
+        level: 0,
       });
 
       expect(arcWithWhitespace.name).toBe('Napoleonic Wars');
@@ -117,7 +116,7 @@ describe('Arc Model', () => {
       const result = Arc.validate({
         ...validArcData,
         start_time: new Date('1815-11-20'),
-        end_time: new Date('1803-05-18')
+        end_time: new Date('1803-05-18'),
       });
       expect(result.isValid).toBe(false);
       expect(result.errors).toContain('Start time must be before end time');
@@ -128,7 +127,7 @@ describe('Arc Model', () => {
       const result = Arc.validate({
         ...validArcData,
         start_time: sameDate,
-        end_time: sameDate
+        end_time: sameDate,
       });
       expect(result.isValid).toBe(false);
       expect(result.errors).toContain('Start time must be before end time');
@@ -182,9 +181,9 @@ describe('Arc Model', () => {
         name: '',
         start_time: new Date('invalid'),
         end_time: new Date('invalid'),
-        level: -1
+        level: -1,
       });
-      
+
       expect(result.isValid).toBe(false);
       expect(result.errors.length).toBeGreaterThan(3);
     });
@@ -203,7 +202,7 @@ describe('Arc Model', () => {
           name: '',
           start_time: new Date('1803-05-18'),
           end_time: new Date('1803-05-18'),
-          level: -1
+          level: -1,
         });
       }).toThrow('Arc validation failed');
     });
@@ -214,28 +213,28 @@ describe('Arc Model', () => {
       name: 'Napoleonic Wars',
       start_time: new Date('1803-05-18'),
       end_time: new Date('1815-11-20'),
-      level: 0
+      level: 0,
     });
 
     const childArc = new Arc({
       name: 'Battle of Austerlitz Campaign',
       start_time: new Date('1805-10-01'),
       end_time: new Date('1805-12-31'),
-      level: 1
+      level: 1,
     });
 
     const overlappingArc = new Arc({
       name: 'Congress of Vienna',
       start_time: new Date('1814-09-01'),
       end_time: new Date('1816-06-09'), // Extends beyond parent arc
-      level: 0
+      level: 0,
     });
 
     const separateArc = new Arc({
       name: 'Franco-Prussian War',
       start_time: new Date('1870-07-19'),
       end_time: new Date('1871-05-10'),
-      level: 0
+      level: 0,
     });
 
     describe('canContainArc', () => {
@@ -341,7 +340,7 @@ describe('Arc Model', () => {
         start_time: newStartTime,
         end_time: newEndTime,
         level: 1,
-        metadata: { updated: true }
+        metadata: { updated: true },
       });
 
       expect(updatedArc.name).toBe('Updated Name');
@@ -354,7 +353,7 @@ describe('Arc Model', () => {
 
     it('should validate updated arc data', () => {
       const originalArc = new Arc(validArcData);
-      
+
       expect(() => {
         originalArc.update({ name: '' });
       }).toThrow('Arc validation failed');
@@ -362,11 +361,11 @@ describe('Arc Model', () => {
 
     it('should validate temporal boundaries in updated arc', () => {
       const originalArc = new Arc(validArcData);
-      
+
       expect(() => {
         originalArc.update({
           start_time: new Date('1815-11-20'),
-          end_time: new Date('1803-05-18')
+          end_time: new Date('1803-05-18'),
         });
       }).toThrow('Arc validation failed');
     });
@@ -386,14 +385,26 @@ describe('Arc Model', () => {
         start_time_ms: String(Date.parse('1803-05-18')),
         end_time_ms: String(Date.parse('1815-11-20')),
         level: 0,
-        metadata: { region: 'Europe' }
+        metadata: { region: 'Europe' },
       });
     });
 
     it('holds an arc across a million years exactly, ordering to the millisecond past a Date', () => {
-      const arc = new Arc({ ...validArcData, start_time: '-400000-01-01T00:00:00.000Z' as unknown as Date, end_time: '+600000-01-01T00:00:00.000Z' as unknown as Date });
+      const arc = new Arc({
+        ...validArcData,
+        start_time: '-400000-01-01T00:00:00.000Z' as unknown as Date,
+        end_time: '+600000-01-01T00:00:00.000Z' as unknown as Date,
+      });
       expect(arc.toJSON().start_time_ms).toBe(String(toAxisTime('-400000-01-01T00:00:00.000Z')));
-      expect(arc.containsTimestamp(new Arc({ ...validArcData, start_time: '+500000-01-01T00:00:00.000Z' as unknown as Date, end_time: '+500001-01-01T00:00:00.000Z' as unknown as Date }).start_time)).toBe(true);
+      expect(
+        arc.containsTimestamp(
+          new Arc({
+            ...validArcData,
+            start_time: '+500000-01-01T00:00:00.000Z' as unknown as Date,
+            end_time: '+500001-01-01T00:00:00.000Z' as unknown as Date,
+          }).start_time
+        )
+      ).toBe(true);
       // Two moments one millisecond apart, far past where a double can tell them apart: the arc is still one.
       const start = '+200000000-01-01T00:00:00.000Z' as unknown as Date;
       const end = '+200000000-01-01T00:00:00.001Z' as unknown as Date;
@@ -430,9 +441,21 @@ describe('Arc Model', () => {
 
 describe('Arc times given as text', () => {
   it('reads ISO 8601 as UTC, with no zone too, and refuses an ISO-shaped date that does not exist', () => {
-    const arc = new Arc({ name: 'Age', start_time: '1066 ' as unknown as Date, end_time: '1100-06-01 12:00' as unknown as Date, level: 0 });
+    const arc = new Arc({
+      name: 'Age',
+      start_time: '1066 ' as unknown as Date,
+      end_time: '1100-06-01 12:00' as unknown as Date,
+      level: 0,
+    });
     expect(arc.start_time.toISOString()).toBe('1066-01-01T00:00:00.000Z');
     expect(arc.end_time.toISOString()).toBe('1100-06-01T12:00:00.000Z');
-    expect(Arc.validate({ name: 'Age', start_time: '1066-02-30' as unknown as Date, end_time: '1100' as unknown as Date, level: 0 }).isValid).toBe(false);
+    expect(
+      Arc.validate({
+        name: 'Age',
+        start_time: '1066-02-30' as unknown as Date,
+        end_time: '1100' as unknown as Date,
+        level: 0,
+      }).isValid
+    ).toBe(false);
   });
 });

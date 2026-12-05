@@ -108,7 +108,12 @@ function makeImportExecutor(): ImportExecutor & { calls: Array<{ data: Althistor
         success: true,
         graphId: options.graphId ?? 'created',
         graphVersion: 1,
-        imported: { events: data.data.events.length, arcs: data.data.arcs.length, relationships: data.data.causalRelationships.length, pressures: 0 },
+        imported: {
+          events: data.data.events.length,
+          arcs: data.data.arcs.length,
+          relationships: data.data.causalRelationships.length,
+          pressures: 0,
+        },
         skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         errors: [],
@@ -249,7 +254,10 @@ describe('IngestionOrchestrator.approve', () => {
     ] as const) {
       const { orchestrator, importExecutor } = makeOrchestrator();
       const preview = await orchestrator.ingest({ source: 'text', text: { text: 'x' } });
-      await orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1', edits: { 'event-1': { timestamp: typed } } });
+      await orchestrator.approve(preview.jobId, {
+        targetGraphId: 'graph-1',
+        edits: { 'event-1': { timestamp: typed } },
+      });
       const event = importExecutor.calls[0].data.data.events.find((entry) => entry.id === 'event-1');
       // What the import (and new Date() anywhere after it) reads as one instant on any server.
       expect(event?.timestamp, typed).toBe(iso);
@@ -261,7 +269,10 @@ describe('IngestionOrchestrator.approve', () => {
     const { orchestrator, importExecutor } = makeOrchestrator();
     const preview = await orchestrator.ingest({ source: 'text', text: { text: 'x' } });
     await expect(
-      orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1', edits: { 'event-1': { timestamp: 'Feb 14 1870' } } })
+      orchestrator.approve(preview.jobId, {
+        targetGraphId: 'graph-1',
+        edits: { 'event-1': { timestamp: 'Feb 14 1870' } },
+      })
     ).rejects.toThrow();
     expect(importExecutor.calls).toHaveLength(0);
   });
@@ -287,7 +298,10 @@ describe('IngestionOrchestrator.approve', () => {
     const [arc] = preview.extraction.arcs;
 
     await expect(
-      orchestrator.approve(preview.jobId, { targetGraphId: 'g', edits: { [arc!.tempId]: { end_time: arc!.start_time } } })
+      orchestrator.approve(preview.jobId, {
+        targetGraphId: 'g',
+        edits: { [arc!.tempId]: { end_time: arc!.start_time } },
+      })
     ).rejects.toBeInstanceOf(IngestionValidationError);
     expect(importExecutor.calls).toHaveLength(0);
     expect(orchestrator.getJob(preview.jobId)?.status).toBe('review');
@@ -317,9 +331,9 @@ describe('IngestionOrchestrator.approve', () => {
 
     await orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' });
 
-    await expect(
-      orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' })
-    ).rejects.toBeInstanceOf(IngestionJobStateError);
+    await expect(orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' })).rejects.toBeInstanceOf(
+      IngestionJobStateError
+    );
     expect(importExecutor.calls).toHaveLength(1);
   });
 
@@ -354,9 +368,9 @@ describe('IngestionOrchestrator job ownership', () => {
     expect(orchestrator.getJob(preview.jobId)).toBeUndefined();
     expect(() => orchestrator.getPreview(preview.jobId, 'key-b')).toThrow(IngestionJobNotFoundError);
     expect(orchestrator.deleteJob(preview.jobId, 'key-b')).toBe(false);
-    await expect(
-      orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' }, 'key-b')
-    ).rejects.toBeInstanceOf(IngestionJobNotFoundError);
+    await expect(orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' }, 'key-b')).rejects.toBeInstanceOf(
+      IngestionJobNotFoundError
+    );
     expect(importExecutor.calls).toHaveLength(0);
 
     // The owner still can.
@@ -379,7 +393,7 @@ describe('validateExtraction', () => {
     expect(errors.some((issue) => issue.message.includes('effect event'))).toBe(true);
   });
 
-  it("flags an arc or an event dated in prose, which the server would otherwise read in its own zone", () => {
+  it('flags an arc or an event dated in prose, which the server would otherwise read in its own zone', () => {
     const extraction = makeExtraction({
       events: [makeEvent({ timestamp: 'Feb 14 1870' })],
       relationships: [],
@@ -394,11 +408,16 @@ describe('validateExtraction', () => {
     const extraction = makeExtraction({
       events: [],
       relationships: [],
-      arcs: [makeArc({ tempId: 'a-instant', start_time: '1066-01-01T00:00:00Z', end_time: '1066-01-01T00:00:00Z' }), makeArc({ tempId: 'a-half', level: 0.5 })],
+      arcs: [
+        makeArc({ tempId: 'a-instant', start_time: '1066-01-01T00:00:00Z', end_time: '1066-01-01T00:00:00Z' }),
+        makeArc({ tempId: 'a-half', level: 0.5 }),
+      ],
     });
     const errors = validateExtraction(extraction).filter((issue) => issue.severity === 'error');
     expect(errors.some((issue) => issue.entityTempId === 'a-instant' && /same instant/.test(issue.message))).toBe(true);
-    expect(errors.some((issue) => issue.entityTempId === 'a-half' && /non-negative integer/.test(issue.message))).toBe(true);
+    expect(errors.some((issue) => issue.entityTempId === 'a-half' && /non-negative integer/.test(issue.message))).toBe(
+      true
+    );
   });
 
   it('flags an arc whose start is after its end', () => {
@@ -418,7 +437,8 @@ describe('validateExtraction', () => {
       arcs: [makeArc({ name: 'n'.repeat(TEXT_LIMITS.name + 1) })],
     });
     const errors = validateExtraction(extraction).filter((issue) => issue.severity === 'error');
-    const flagged = (type: string, pattern: RegExp) => errors.some((issue) => issue.entityType === type && pattern.test(issue.message));
+    const flagged = (type: string, pattern: RegExp) =>
+      errors.some((issue) => issue.entityType === type && pattern.test(issue.message));
     expect(flagged('event', /description is \d+ characters long/)).toBe(true);
     expect(flagged('arc', /name is \d+ characters long/)).toBe(true);
     expect(flagged('relationship', /evidence is \d+ characters long/)).toBe(true);
@@ -475,18 +495,35 @@ describe('review edits in a world', () => {
   it("reads an arc's edited end as the last moment of the month it names, as the API does", () => {
     const extraction = {
       events: [],
-      arcs: [{ tempId: 'a1', name: 'War', description: '', start_time: '', end_time: '', level: 0, confidence: 1, source: 'llm', selected: true, edited: false }],
+      arcs: [
+        {
+          tempId: 'a1',
+          name: 'War',
+          description: '',
+          start_time: '',
+          end_time: '',
+          level: 0,
+          confidence: 1,
+          source: 'llm',
+          selected: true,
+          edited: false,
+        },
+      ],
       relationships: [],
       sources: [],
       overallConfidence: 1,
     } as unknown as Parameters<typeof selectForImport>[0];
-    const selected = selectForImport(extraction, { edits: { a1: { start_time: 'Seedtide 312 AR', end_time: 'Seedtide 312 AR' } } } as never, VAEL);
+    const selected = selectForImport(
+      extraction,
+      { edits: { a1: { start_time: 'Seedtide 312 AR', end_time: 'Seedtide 312 AR' } } } as never,
+      VAEL
+    );
     const arc = selected.arcs[0]!;
     expect(formatInWorld(VAEL, Date.parse(arc.start_time))).toBe('Seedtide 1, 312 AR');
     expect(formatInWorld(VAEL, Date.parse(arc.end_time))).toBe('Seedtide 30, 312 AR, 23:59');
   });
 
-  it('reads the reviewer\'s dates with the calendars of the graph the review goes into, not the job\'s', async () => {
+  it("reads the reviewer's dates with the calendars of the graph the review goes into, not the job's", async () => {
     const edits = { 'event-1': { timestamp: 'Thaw 4, 312 AR' } };
     // Extracted for no world, approved into Vael: the world's notation is read.
     const into = makeOrchestrator();
@@ -509,8 +546,28 @@ describe('validating an extraction for a world', () => {
   it('refuses a Gregorian month the reviewer typed, and calls no world date future', () => {
     const extraction = {
       events: [
-        { tempId: 'e1', description: 'A', actor: 'A', target: 'B', timestamp: '1871-03', confidence: 1, source: { type: 'llm' }, selected: true, edited: true },
-        { tempId: 'e2', description: 'B', actor: 'A', target: 'B', timestamp: '2358-11-19T06:00:00.000Z', confidence: 1, source: { type: 'llm' }, selected: true, edited: false },
+        {
+          tempId: 'e1',
+          description: 'A',
+          actor: 'A',
+          target: 'B',
+          timestamp: '1871-03',
+          confidence: 1,
+          source: { type: 'llm' },
+          selected: true,
+          edited: true,
+        },
+        {
+          tempId: 'e2',
+          description: 'B',
+          actor: 'A',
+          target: 'B',
+          timestamp: '2358-11-19T06:00:00.000Z',
+          confidence: 1,
+          source: { type: 'llm' },
+          selected: true,
+          edited: false,
+        },
       ],
       arcs: [],
       relationships: [],
@@ -518,8 +575,12 @@ describe('validating an extraction for a world', () => {
       overallConfidence: 1,
     } as unknown as Parameters<typeof validateExtraction>[0];
     const world: WorldCalendarSet = {
-      version: 2, dayLength: 86_400, primary: 'r',
-      calendars: [{ id: 'r', name: 'R', parts: [{ name: 'Thaw', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+      version: 2,
+      dayLength: 86_400,
+      primary: 'r',
+      calendars: [
+        { id: 'r', name: 'R', parts: [{ name: 'Thaw', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] },
+      ],
     };
     const issues = validateExtraction(extraction, world);
     expect(issues.filter((issue) => issue.severity === 'error').map((issue) => issue.entityTempId)).toEqual(['e1']);

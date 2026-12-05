@@ -35,7 +35,10 @@ describe('Container.cleanup and generation jobs', () => {
 
     const jobs = container.generationJobService;
     const job = jobs.start(
-      { kind: 'timeline', options: { premise: 'A tide that never turned', divergencePoint: 'The wall holds', eventCount: 40 } },
+      {
+        kind: 'timeline',
+        options: { premise: 'A tide that never turned', divergencePoint: 'The wall holds', eventCount: 40 },
+      },
       { keyId: 'key-1', name: 'agent' }
     );
     await container.cleanup();
@@ -46,8 +49,8 @@ describe('Container.cleanup and generation jobs', () => {
     const written = jobs.get(job.id, 'key-1')?.written;
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(jobs.get(job.id, 'key-1')?.written).toEqual(written);
-    expect(() => jobs.start({ kind: 'timeline', options: { premise: 'x', eventCount: 3 } }, { keyId: 'key-1' })).toThrow(
-      GenerationLimitError
-    );
+    expect(() =>
+      jobs.start({ kind: 'timeline', options: { premise: 'x', eventCount: 3 } }, { keyId: 'key-1' })
+    ).toThrow(GenerationLimitError);
   });
 });

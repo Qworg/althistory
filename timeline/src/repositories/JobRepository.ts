@@ -95,24 +95,24 @@ export class JobRepository {
     let jobs = Array.from(this.jobs.values());
 
     if (filter) {
-      jobs = jobs.filter(job => {
+      jobs = jobs.filter((job) => {
         if (filter.type && job.type !== filter.type) return false;
-        
+
         if (filter.status) {
           const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
           if (!statuses.includes(job.status)) return false;
         }
-        
+
         if (filter.createdAfter && job.createdAt < filter.createdAfter) return false;
         if (filter.createdBefore && job.createdAt > filter.createdBefore) return false;
-        
+
         return true;
       });
     }
 
     // Sort by createdAt descending (newest first)
     jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    
+
     return jobs;
   }
 
@@ -136,7 +136,7 @@ export class JobRepository {
     if (!job) return false;
 
     this.jobs.delete(id);
-    
+
     const jobPath = path.join(this.jobsDir, `${id}.json`);
     try {
       await fs.promises.unlink(jobPath);
@@ -165,7 +165,7 @@ export class JobRepository {
    */
   async getStats(): Promise<JobStats> {
     const jobs = Array.from(this.jobs.values());
-    
+
     const stats: JobStats = {
       total: jobs.length,
       byStatus: {
@@ -202,8 +202,12 @@ export class JobRepository {
     for (const job of jobs) {
       // A failed copy whose graph could not be removed yet is kept: its job is
       // how the next start finds the graph to remove (services/graphCopyJobs.ts).
-      if (job.type === 'copy' && (job.result?.summary as { removed?: boolean } | undefined)?.removed === false) continue;
-      if (job.expiresAt < now && (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled')) {
+      if (job.type === 'copy' && (job.result?.summary as { removed?: boolean } | undefined)?.removed === false)
+        continue;
+      if (
+        job.expiresAt < now &&
+        (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled')
+      ) {
         const outputPath = job.result?.outputPath;
         if (typeof outputPath === 'string' && outputPath.length > 0) {
           try {
@@ -228,8 +232,8 @@ export class JobRepository {
   async findStalledJobs(maxProcessingMs: number = 30 * 60 * 1000): Promise<AsyncJob[]> {
     const jobs = await this.findAll({ status: 'processing' });
     const cutoff = new Date(Date.now() - maxProcessingMs).toISOString();
-    
-    return jobs.filter(job => job.startedAt && job.startedAt < cutoff);
+
+    return jobs.filter((job) => job.startedAt && job.startedAt < cutoff);
   }
 
   /**
@@ -237,7 +241,7 @@ export class JobRepository {
    */
   async recoverStalledJobs(maxProcessingMs?: number): Promise<number> {
     const stalledJobs = await this.findStalledJobs(maxProcessingMs);
-    
+
     for (const job of stalledJobs) {
       job.fail('Job stalled - exceeded maximum processing time');
       await this.update(job);
@@ -251,15 +255,12 @@ export class JobRepository {
   private async loadJobs(): Promise<void> {
     try {
       const files = await fs.promises.readdir(this.jobsDir);
-      
+
       for (const file of files) {
         if (!file.endsWith('.json')) continue;
-        
+
         try {
-          const content = await fs.promises.readFile(
-            path.join(this.jobsDir, file),
-            'utf8'
-          );
+          const content = await fs.promises.readFile(path.join(this.jobsDir, file), 'utf8');
           const data = JSON.parse(content) as IAsyncJob;
           const job = AsyncJob.fromJSON(data);
           this.jobs.set(job.id, job);

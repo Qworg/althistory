@@ -16,11 +16,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import {
-  StreamTokenStore,
-  STREAM_TOKEN_TTL_MS,
-  STREAM_TOKEN_EVICTION_INTERVAL_MS,
-} from './StreamTokenStore';
+import { StreamTokenStore, STREAM_TOKEN_TTL_MS, STREAM_TOKEN_EVICTION_INTERVAL_MS } from './StreamTokenStore';
 import { getStreamTokenStore, resetStreamTokenStore } from './index';
 
 describe('StreamTokenStore', () => {

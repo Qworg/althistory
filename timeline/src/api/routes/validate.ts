@@ -194,7 +194,10 @@ validateRoutes.post(
       // Dates read as every door reads them, with the graph's calendars.
       const calendar = await requestCalendar(req);
       const events = withReadDates(request.events, calendar, [['timestamp', 'start']]);
-      const arcs = withReadDates(request.arcs, calendar, [['start_time', 'start'], ['end_time', 'end']]);
+      const arcs = withReadDates(request.arcs, calendar, [
+        ['start_time', 'start'],
+        ['end_time', 'end'],
+      ]);
       const relationships = request.relationships || [];
 
       // Build lookup maps
@@ -434,7 +437,11 @@ validateRoutes.post(
     const body: unknown = req.body;
     const given = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).additions : undefined;
     if (typeof given !== 'object' || given === null || Array.isArray(given)) {
-      throw new ValidationError('additions is required: an object with events, arcs and/or relationships', 'additions', given);
+      throw new ValidationError(
+        'additions is required: an object with events, arcs and/or relationships',
+        'additions',
+        given
+      );
     }
     for (const kind of ['events', 'arcs', 'relationships'] as const) {
       const list = (given as Record<string, unknown>)[kind];
@@ -459,8 +466,17 @@ validateRoutes.post(
       const additions = request.additions && {
         ...request.additions,
         // Dates read as every door reads them, with the graph's calendars.
-        ...(request.additions.events ? { events: withReadDates(request.additions.events, calendar, [['timestamp', 'start']]) } : {}),
-        ...(request.additions.arcs ? { arcs: withReadDates(request.additions.arcs, calendar, [['start_time', 'start'], ['end_time', 'end']]) } : {}),
+        ...(request.additions.events
+          ? { events: withReadDates(request.additions.events, calendar, [['timestamp', 'start']]) }
+          : {}),
+        ...(request.additions.arcs
+          ? {
+              arcs: withReadDates(request.additions.arcs, calendar, [
+                ['start_time', 'start'],
+                ['end_time', 'end'],
+              ]),
+            }
+          : {}),
       };
       if (!additions) {
         return res.json(response);
@@ -469,9 +485,7 @@ validateRoutes.post(
       // Read and check against the graph this request is scoped to. The scoped
       // repositories are bound to that graph's store, so no lookup can cross a
       // graph boundary even for a duplicate id that exists elsewhere.
-      const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(
-        requireGraphId(req)
-      );
+      const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
 
       // Check for event conflicts
       if (additions.events) {
@@ -485,7 +499,12 @@ validateRoutes.post(
             ...overTextLimits(event as unknown as Record<string, unknown>, ['description', 'actor', 'target']),
           ];
           for (const message of problems) {
-            response.conflicts.push({ type: 'invalid_data', entityType: 'event', entityId: event.id || 'new', message });
+            response.conflicts.push({
+              type: 'invalid_data',
+              entityType: 'event',
+              entityId: event.id || 'new',
+              message,
+            });
             response.valid = false;
           }
 
@@ -599,7 +618,9 @@ validateRoutes.post(
             ...(!hasLinkEvidence(rel.evidence) ? [LINK_EVIDENCE_REQUIRED] : []),
             ...(readLinkType(rel.relationship_type) === undefined ? [LINK_TYPE_MESSAGE] : []),
             ...(rel.weight !== undefined && !isScore(rel.weight) ? ['weight must be a number between 0 and 1'] : []),
-            ...(rel.confidence !== undefined && !isScore(rel.confidence) ? ['confidence must be a number between 0 and 1'] : []),
+            ...(rel.confidence !== undefined && !isScore(rel.confidence)
+              ? ['confidence must be a number between 0 and 1']
+              : []),
             ...overTextLimits(rel as unknown as Record<string, unknown>, ['evidence']),
           ];
           for (const message of linkProblems) {
@@ -683,7 +704,7 @@ function detectCircularDependencies(
 
   // DFS to detect ALL cycles (not just the first one)
   const globalVisited = new Set<string>();
-  
+
   function dfs(startNode: string): void {
     const visited = new Set<string>();
     const recursionStack = new Set<string>();
@@ -702,12 +723,12 @@ function detectCircularDependencies(
           // Found cycle - extract it
           const cycleStart = path.indexOf(neighbor);
           const cycle = [...path.slice(cycleStart), neighbor];
-          
+
           // Normalize cycle to avoid duplicates (sort by smallest node first)
-          const minIndex = cycle.indexOf(cycle.reduce((min, node) => node < min ? node : min));
+          const minIndex = cycle.indexOf(cycle.reduce((min, node) => (node < min ? node : min)));
           const normalizedCycle = [...cycle.slice(minIndex, -1), ...cycle.slice(0, minIndex), cycle[minIndex]];
           const cycleKey = normalizedCycle.join('->');
-          
+
           if (!foundCycles.has(cycleKey)) {
             foundCycles.add(cycleKey);
             cycles.push(cycle);
@@ -742,8 +763,8 @@ function suggestArcs(events: IEvent[]): SuggestedArc[] {
   if (events.length < 3) return suggestions;
 
   // Sort events by timestamp
-  const sortedEvents = [...events].sort(
-    (a, b) => compareInstants(queryInstant(a.timestamp), queryInstant(b.timestamp))
+  const sortedEvents = [...events].sort((a, b) =>
+    compareInstants(queryInstant(a.timestamp), queryInstant(b.timestamp))
   );
 
   // Simple clustering by time proximity (events within 30 days)
@@ -751,7 +772,9 @@ function suggestArcs(events: IEvent[]): SuggestedArc[] {
   let currentCluster: IEvent[] = [sortedEvents[0]];
 
   for (let i = 1; i < sortedEvents.length; i++) {
-    const daysDiff = msApart(queryInstant(sortedEvents[i - 1].timestamp), queryInstant(sortedEvents[i].timestamp)) / (1000 * 60 * 60 * 24);
+    const daysDiff =
+      msApart(queryInstant(sortedEvents[i - 1].timestamp), queryInstant(sortedEvents[i].timestamp)) /
+      (1000 * 60 * 60 * 24);
 
     if (daysDiff <= 30) {
       currentCluster.push(sortedEvents[i]);
@@ -795,13 +818,11 @@ function suggestRelationships(
   if (events.length < 2) return suggestions;
 
   // Build set of existing relationships
-  const existingPairs = new Set(
-    existingRelationships.map((r) => `${r.cause_event_id}->${r.effect_event_id}`)
-  );
+  const existingPairs = new Set(existingRelationships.map((r) => `${r.cause_event_id}->${r.effect_event_id}`));
 
   // Sort events by timestamp
-  const sortedEvents = [...events].sort(
-    (a, b) => compareInstants(queryInstant(a.timestamp), queryInstant(b.timestamp))
+  const sortedEvents = [...events].sort((a, b) =>
+    compareInstants(queryInstant(a.timestamp), queryInstant(b.timestamp))
   );
 
   // Suggest relationships between consecutive events by same actor

@@ -52,9 +52,16 @@ describe('errorHandler after a response was sent', () => {
       }),
       json: vi.fn(),
     } as unknown as Response;
-    const req = { path: '/api/ingest/url', url: '/api/ingest/url', method: 'POST', get: () => undefined } as unknown as Request;
+    const req = {
+      path: '/api/ingest/url',
+      url: '/api/ingest/url',
+      method: 'POST',
+      get: () => undefined,
+    } as unknown as Request;
 
-    expect(() => errorHandler(new Error('upstream failed late'), req, res, vi.fn() as unknown as NextFunction)).not.toThrow();
+    expect(() =>
+      errorHandler(new Error('upstream failed late'), req, res, vi.fn() as unknown as NextFunction)
+    ).not.toThrow();
     expect(res.status).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledWith('Request error:', expect.stringContaining('upstream failed late'));
     error.mockRestore();
@@ -62,7 +69,10 @@ describe('errorHandler after a response was sent', () => {
 });
 
 describe('a request that timed out is cancelled, not left running', () => {
-  const lateApp = (handler: (req: Request, res: Response, next: NextFunction) => void, before?: express.RequestHandler): express.Application => {
+  const lateApp = (
+    handler: (req: Request, res: Response, next: NextFunction) => void,
+    before?: express.RequestHandler
+  ): express.Application => {
     const app = express();
     app.use(requestTimeout(50));
     if (before) app.use(before);
@@ -135,7 +145,11 @@ describe('a request that timed out is cancelled, not left running', () => {
       Object.assign(req, {
         container: { rateLimitService: { recordRequest, getHeaders } },
         isAuthenticated: true,
-        apiKey: { id: 'k', keyPrefix: 'ak_', rateLimit: { requestsPerMinute: 1, requestsPerHour: 1, requestsPerDay: 1 } },
+        apiKey: {
+          id: 'k',
+          keyPrefix: 'ak_',
+          rateLimit: { requestsPerMinute: 1, requestsPerHour: 1, requestsPerDay: 1 },
+        },
       });
       setTimeout(next, 150);
     });
@@ -191,7 +205,13 @@ describe('the budget of a request that has gone past the point of no return', ()
 
 describe('errorHandler on a request that already got its 408', () => {
   const req = { path: '/api/events', url: '/api/events', method: 'POST', get: () => undefined } as unknown as Request;
-  const sent = (): Response => ({ headersSent: true, locals: { signal: AbortSignal.abort() }, status: vi.fn(), json: vi.fn() }) as unknown as Response;
+  const sent = (): Response =>
+    ({
+      headersSent: true,
+      locals: { signal: AbortSignal.abort() },
+      status: vi.fn(),
+      json: vi.fn(),
+    }) as unknown as Response;
 
   it('still logs an error that is not the cancellation', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -205,7 +225,12 @@ describe('errorHandler on a request that already got its 408', () => {
     const wrapped = new Error('wrapped');
     Object.assign(wrapped, { cause: new RequestCancelledError() });
     errorHandler(wrapped, req, sent(), vi.fn() as unknown as NextFunction);
-    errorHandler(Object.assign(new Error('Cannot set headers after they are sent'), { code: 'ERR_HTTP_HEADERS_SENT' }), req, sent(), vi.fn() as unknown as NextFunction);
+    errorHandler(
+      Object.assign(new Error('Cannot set headers after they are sent'), { code: 'ERR_HTTP_HEADERS_SENT' }),
+      req,
+      sent(),
+      vi.fn() as unknown as NextFunction
+    );
     expect(error).not.toHaveBeenCalled();
     error.mockRestore();
   });

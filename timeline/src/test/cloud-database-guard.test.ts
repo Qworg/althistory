@@ -33,7 +33,11 @@ describe('judgeCloudDatabase', () => {
   });
 
   it('says what it refused and how to get a throwaway database', () => {
-    const message = refusalMessage('bolt://neo4j:7687 (database "neo4j")', { nodes: 42, markers: 0, leftByLastRun: null });
+    const message = refusalMessage('bolt://neo4j:7687 (database "neo4j")', {
+      nodes: 42,
+      markers: 0,
+      leftByLastRun: null,
+    });
     expect(message).toContain('bolt://neo4j:7687');
     expect(message).toContain('42 node(s)');
     expect(message).toContain('./scripts/run-cloud-tests.sh');
@@ -49,7 +53,7 @@ describe('cloudTargets', () => {
     expect(uris).toContain('bolt://app:7687|neo4j');
   });
 
-  it("guards the `neo4j` database GraphCopyService.test.ts hard-codes, on NEO4J_URI", () => {
+  it('guards the `neo4j` database GraphCopyService.test.ts hard-codes, on NEO4J_URI', () => {
     // NEO4J_DATABASE unset: the other suites default to `test`, that one does not.
     const env = { NEO4J_URI: 'bolt://prod:7687', NEO4J_TEST_URI: 'bolt://throwaway:7687' };
     const uris = cloudTargets(env, app).map((t) => `${t.uri}|${t.database}`);
@@ -68,7 +72,15 @@ describe('cloudTargets', () => {
 // named. NEO4J_TEST_URI from the environment and NEO4J_URI only in .env must
 // both be guarded.
 describe('resolveCloudTargets', () => {
-  const keys = ['NEO4J_URI', 'NEO4J_USERNAME', 'NEO4J_PASSWORD', 'NEO4J_DATABASE', 'NEO4J_TEST_URI', 'NEO4J_TEST_DATABASE', 'NODE_ENV'];
+  const keys = [
+    'NEO4J_URI',
+    'NEO4J_USERNAME',
+    'NEO4J_PASSWORD',
+    'NEO4J_DATABASE',
+    'NEO4J_TEST_URI',
+    'NEO4J_TEST_DATABASE',
+    'NODE_ENV',
+  ];
   let saved: Record<string, string | undefined>;
   let dir: string;
 

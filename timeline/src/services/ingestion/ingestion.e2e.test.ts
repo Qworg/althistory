@@ -148,12 +148,8 @@ describe('Ingestion end-to-end', () => {
     const events = Object.values(data.events);
 
     expect(events.length).toBeGreaterThan(0);
-    expect(
-      events.some((event) => String(event.description).includes('Battle of Hastings'))
-    ).toBe(true);
-    expect(
-      events.some((event) => String(event.timestamp).includes('1066'))
-    ).toBe(true);
+    expect(events.some((event) => String(event.description).includes('Battle of Hastings'))).toBe(true);
+    expect(events.some((event) => String(event.timestamp).includes('1066'))).toBe(true);
   });
 
   it('refuses to import into a graph outside the key scope', async () => {

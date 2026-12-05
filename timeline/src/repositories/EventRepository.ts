@@ -11,7 +11,7 @@ import {
   graphPatternProperty,
   GraphScopedRepositoryOptions,
   idTakenBy,
-  idTakenMessage
+  idTakenMessage,
 } from './graphScope';
 
 type AnySession = Session | LocalSession;
@@ -52,8 +52,7 @@ interface IntegerLike {
 }
 
 function isIntegerLike(value: unknown): value is IntegerLike {
-  return typeof value === 'object' && value !== null
-    && 'toNumber' in value && typeof value.toNumber === 'function';
+  return typeof value === 'object' && value !== null && 'toNumber' in value && typeof value.toNumber === 'function';
 }
 
 function isPropertyBag(value: unknown): value is Record<string, unknown> {
@@ -158,8 +157,12 @@ interface EventCacheInvalidation {
 }
 
 function isEventCacheInvalidation(value: unknown): value is EventCacheInvalidation {
-  return typeof value === 'object' && value !== null
-    && 'invalidateEventCacheById' in value && typeof value.invalidateEventCacheById === 'function';
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'invalidateEventCacheById' in value &&
+    typeof value.invalidateEventCacheById === 'function'
+  );
 }
 
 /**
@@ -238,7 +241,7 @@ export class EventRepository {
       actor: event.actor,
       target: event.target,
       timestamp: event.timestamp.toISOString(),
-      metadata: JSON.stringify(event.metadata || {})
+      metadata: JSON.stringify(event.metadata || {}),
     };
     // A scoped repository stamps its graph on the row it writes: an unstamped
     // row would be invisible to the graph that created it.
@@ -259,7 +262,11 @@ export class EventRepository {
     const session = this.getSession();
     try {
       // An arc of this graph with the id: Neo4j's per-label constraint would let it through (#58).
-      if (!options.fromHead && !(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Arc', event.id, this.graphId))) {
+      if (
+        !options.fromHead &&
+        !(this.databaseManager instanceof LocalDatabaseManager) &&
+        (await idTakenBy(session, 'Arc', event.id, this.graphId))
+      ) {
         throw new ValidationError(idTakenMessage('Event', event.id, 'Arc'), 'id', event.id);
       }
 
@@ -336,7 +343,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events: ${error}`);
@@ -351,7 +358,7 @@ export class EventRepository {
   async findByTimeRange(timeRange: TimeRange, limit?: number, offset?: number): Promise<Event[]> {
     const parameters: Record<string, unknown> = {
       startTime: timeRange.start.toISOString(),
-      endTime: timeRange.end.toISOString()
+      endTime: timeRange.end.toISOString(),
     };
     const graphMap = graphPatternMap(parameters, this.graphId);
 
@@ -371,7 +378,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events by time range: ${error}`);
@@ -402,7 +409,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events by actor: ${error}`);
@@ -433,7 +440,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events by target: ${error}`);
@@ -445,11 +452,16 @@ export class EventRepository {
   /**
    * Find events by actor and time range (optimized query)
    */
-  async findByActorAndTimeRange(actor: string, timeRange: TimeRange, limit?: number, offset?: number): Promise<Event[]> {
+  async findByActorAndTimeRange(
+    actor: string,
+    timeRange: TimeRange,
+    limit?: number,
+    offset?: number
+  ): Promise<Event[]> {
     const parameters: Record<string, unknown> = {
       actor,
       startTime: timeRange.start.toISOString(),
-      endTime: timeRange.end.toISOString()
+      endTime: timeRange.end.toISOString(),
     };
     const graphMap = graphPatternMap(parameters, this.graphId);
 
@@ -471,7 +483,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events by actor and time range: ${error}`);
@@ -530,7 +542,7 @@ export class EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find events: ${error}`);
@@ -580,7 +592,7 @@ export class EventRepository {
       actor: updatedEvent.actor,
       target: updatedEvent.target,
       timestamp: updatedEvent.timestamp.toISOString(),
-      metadata: JSON.stringify(updatedEvent.metadata || {})
+      metadata: JSON.stringify(updatedEvent.metadata || {}),
     };
     // The graph filter is what stops this update from reaching an id that only
     // exists in another graph.
@@ -704,7 +716,7 @@ export class EventRepository {
   async countByTimeRange(timeRange: TimeRange): Promise<number> {
     const parameters: Record<string, unknown> = {
       startTime: timeRange.start.toISOString(),
-      endTime: timeRange.end.toISOString()
+      endTime: timeRange.end.toISOString(),
     };
     const graphMap = graphPatternMap(parameters, this.graphId);
 
@@ -774,7 +786,7 @@ export class EventRepository {
       target: readString(properties.target, 'target'),
       // Convert Neo4j DateTime to JavaScript Date
       timestamp: readDate(properties.timestamp, 'timestamp'),
-      metadata: readMetadata(properties.metadata, 'metadata')
+      metadata: readMetadata(properties.metadata, 'metadata'),
     });
   }
 }
@@ -857,7 +869,7 @@ export class AdvancedEventRepository extends EventRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToEvent(record));
+      return result.records.map((record) => this.mapRecordToEvent(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to search events: ${error}`);
