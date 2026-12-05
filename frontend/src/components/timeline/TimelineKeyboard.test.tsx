@@ -433,6 +433,16 @@ const translateX = (el: Element): number => {
   return Number(match[1])
 }
 const spanOf = (range: { start: Date; end: Date }) => range.end.getTime() - range.start.getTime()
+/** Run `act` with the window `width` px wide, as a phone's or a desktop's (the opening zoom keys on it, #142). */
+const withWindowWidth = (width: number, act: () => void): void => {
+  const original = window.innerWidth
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+  try {
+    act()
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: original })
+  }
+}
 const zoomTransform = (): { k: number; x: number } => {
   const host = canvas() as SVGSVGElement & { __zoom?: { k: number; x: number } }
   return host.__zoom ?? { k: 1, x: 0 }
@@ -546,7 +556,7 @@ describe('Timeline viewport across data changes', () => {
     expect(Math.abs(centre(next) - centre(kept)) / spanOf(kept)).toBeLessThan(0.01)
   })
 
-  it('keeps a zoomed view when a resize makes the canvas narrow', () => {
+  it('keeps a zoomed view when a resize makes the window a phone\'s', () => {
     const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
     const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} />)
     expect(zoomK()).toBe(1)
@@ -554,12 +564,12 @@ describe('Timeline viewport across data changes', () => {
     const k = zoomK()
     expect(k).toBeCloseTo(1.5625)
 
-    // Narrow, a canvas opens zoomed to a touch target per event: not over the user's zoom.
-    rerender(<Timeline events={many} arcs={[]} width={500} />)
+    // On a phone a canvas opens zoomed to a touch target per event: not over the user's zoom.
+    withWindowWidth(390, () => rerender(<Timeline events={many} arcs={[]} width={390} />))
     expect(zoomK()).toBe(k)
   })
 
-  it('opens zoomed on a canvas made narrow after Fit to View undid the user\'s zoom', async () => {
+  it('opens zoomed on a window made a phone\'s after Fit to View undid the user\'s zoom', async () => {
     const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
     const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={0} />)
     for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: '+' })
@@ -568,9 +578,20 @@ describe('Timeline viewport across data changes', () => {
     rerender(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={1} />)
     await waitFor(() => expect(zoomTransform()).toMatchObject({ k: 1, x: 0 }), { timeout: 3000 })
 
-    // The whole history again, as on opening: a narrow canvas zooms to a touch target per event.
-    rerender(<Timeline events={many} arcs={[]} width={500} fitToViewTrigger={1} />)
+    // The whole history again, as on opening: a phone zooms to a touch target per event.
+    withWindowWidth(390, () => rerender(<Timeline events={many} arcs={[]} width={390} fitToViewTrigger={1} />))
     expect(zoomK()).toBeGreaterThan(1.2)
+  })
+
+  it('opens fitted when a desktop window\'s side panels make the canvas narrow (#142)', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => makeEvent(`e${i}`, new Date(Date.UTC(2024, 0, 1 + i * 9)).toISOString()))
+    const { rerender } = render(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={0} />)
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: '+' })
+    rerender(<Timeline events={many} arcs={[]} width={1000} fitToViewTrigger={1} />)
+    await waitFor(() => expect(zoomTransform()).toMatchObject({ k: 1, x: 0 }), { timeout: 3000 })
+
+    withWindowWidth(1280, () => rerender(<Timeline events={many} arcs={[]} width={500} fitToViewTrigger={1} />))
+    expect(zoomK()).toBe(1)
   })
 
   it('shows the new whole extent when the view was the whole extent', () => {
