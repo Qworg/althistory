@@ -322,12 +322,15 @@ in either mode.
    within its arc's final span, and no event placed in an arc of the
    document's that the import skips. An arc it moves takes the graph's arcs
    under it along, one level apart. An arc's parent is its `parent_arc_id`
-   when that names one; only when it does not (absent, null or empty) is the
+   when that names one; only when it is absent, null or empty is the
    `metadata.parentArcId` the CLI, MCP and the generator record read, as the
    export reads it, in both engines -- when the two disagree, the field
-   wins. Both engines record the parent the arc ends with in its
-   `metadata.parentArcId` too (and none for a top-level arc), so the live
-   store, which reads the parent from there, agrees with the head. Each entity has one conflict at
+   wins, and a field of another type is refused (`INVALID_TYPE`). Both
+   engines record the parent the arc ends with in its `metadata.parentArcId`
+   too (and none for a top-level arc), so the live store, which reads the
+   parent from there, agrees with the head. A live store rebuilt from an
+   older head records the head's parent the same way; the head itself is
+   left as it was. Each entity has one conflict at
    most: an id the graph holds is its `duplicate-id` conflict, and the choice
    made for it is the one applied; an arc the graph does not hold that lies
    outside its parent (as the document gives the parent or as the graph holds
@@ -335,7 +338,9 @@ in either mode.
    parent's conflict is settled. The dates a refusal names are in the graph's
    world calendar (then ISO 8601) when it has one. A refusal in a merge that
    involves an entity of the document's with a conflict (an id the graph
-   holds, or a new arc outside its parent) carries `settleable: true`: a
+   holds, or a new arc outside its parent) carries `settleable: true` -- a
+   cycle at one moment through a graph link the document gives under its
+   id among them, since overwriting or skipping that link may open it: a
    choice on that conflict may change it, so the import wizard, which checks
    before the choices are made, shows only those as warnings and still blocks
    the rest. A link to an event the import skips (and the graph does not hold)
@@ -346,7 +351,7 @@ in either mode.
    -- one neither holds, which a filtered export can leave out, or, in
    `replace`, any arc the document leaves out, since only the document's
    arcs exist after it -- is imported without that arc, with a warning
-   (`ARC_LEFT_OUT`). A document arc written whole by `overwrite` is
+   (`ARC_LEFT_OUT`) that says which of the two it was. A document arc written whole by `overwrite` is
    judged as written: a parent it names at level 0 is refused, not taken as
    a promotion to the top.
 

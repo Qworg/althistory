@@ -590,6 +590,14 @@ export class GraphImporter {
     }
     await hierarchy.finish();
     for (const id of hierarchy.moved()) wrote('arc', id, 'update');
+    // The parent each arc it wrote ends with is recorded in the head's metadata
+    // too, as the API importer records it -- even where the head named the
+    // same parent in its field only, which a write that merely carries the
+    // live store's copy of it leaves as it was.
+    for (const op of arcOps) {
+      const metadata = (await scoped.arcRepository.findById(op.id))?.metadata;
+      if (metadata) versionOnly.set(`arc:${op.id}`, { ...versionOnly.get(`arc:${op.id}`), metadata });
+    }
 
     // 2. Process Events
     for (const planned of plan.events) {

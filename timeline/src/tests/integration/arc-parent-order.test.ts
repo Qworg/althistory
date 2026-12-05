@@ -498,7 +498,8 @@ describe("an arc's parent when a subtree moves", () => {
         await put(graphId, 'B', { metadata: { parentArcId: 'G' } }).expect(500);
         expect(await exported(graphId)).toEqual(before);
         const { arcRepository } = await container.graphScopedRepositories(graphId);
-        expect((await arcRepository.findById('B'))?.metadata?.parentArcId).toBe(kind === 'cli' ? 'A' : undefined);
+        // The live store records B's parent for an imported arc too (tenth review).
+        expect((await arcRepository.findById('B'))?.metadata?.parentArcId).toBe('A');
       });
 
       // Sixth review: the parent check (since removed) refused this swap in a

@@ -3195,9 +3195,10 @@ export function withRecordedParents<T>(document: T): T {
     if (!arc || typeof arc !== 'object') return undefined;
     const { parent_arc_id: field, metadata } = arc as { parent_arc_id?: unknown; metadata?: unknown };
     // The field wins whenever it names a parent; the metadata counts only when
-    // it does not (absent, null or empty), as the export reads an arc's parent
-    // (`ExportService.parentArcIdOf`), so a round trip keeps it.
-    if (typeof field === 'string' && field !== '') return undefined;
+    // it is absent, null or empty, as the export reads an arc's parent
+    // (`ExportService.parentArcIdOf`), so a round trip keeps it. A field of
+    // another type is left as it is, for the format check to refuse.
+    if (field !== undefined && field !== null && field !== '') return undefined;
     const parent = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
     return typeof parent === 'string' && parent !== '' ? parent : undefined;
   };

@@ -86,6 +86,8 @@ export interface PlannedEvent extends PlannedEntity<ExportedEvent> {
    * of its `data`, with a warning, rather than left naming nothing.
    */
   readonly droppedArcs?: readonly string[];
+  /** Of those, the ones the graph holds, which `replace` drops because the document leaves them out. */
+  readonly droppedHeldArcs?: readonly string[];
 }
 
 export interface PlannedLink extends PlannedEntity<ExportedRelationship> {
@@ -128,7 +130,9 @@ export function planWarnings(plan: ImportPlan): Array<{ path: string; message: s
       warnings.push({
         path: `$.data.events[${event.index}].metadata`,
         code: 'ARC_LEFT_OUT',
-        message: `The event ${event.originalId} names arc ${arcId}, which neither the document nor the graph holds: it is imported without that arc`,
+        message: event.droppedHeldArcs?.includes(arcId)
+          ? `The event ${event.originalId} names arc ${arcId}, which the document does not give: replaced by the document, the graph no longer holds it, so the event is imported without that arc`
+          : `The event ${event.originalId} names arc ${arcId}, which neither the document nor the graph holds: it is imported without that arc`,
       });
     }
   }
@@ -292,7 +296,8 @@ export function planImport(input: PlanInput): ImportPlan {
       if (kept.length > 0) metadata.arc_ids = kept;
       else delete metadata.arc_ids;
     }
-    return { ...planned, data: { ...entity, metadata }, droppedArcs: dropped };
+    const droppedHeld = dropped.filter((id) => held.arc.has(id));
+    return { ...planned, data: { ...entity, metadata }, droppedArcs: dropped, ...(droppedHeld.length > 0 ? { droppedHeldArcs: droppedHeld } : {}) };
   });
   // The events the graph ends with: in a merge, the graph's own (each is kept
   // or written over), and every event the import writes.
@@ -646,7 +651,9 @@ function cycleErrors(plan: ImportPlan, graph: ImportGraphState, final: ReadonlyM
       if (!isLocal(causeGraphId, plan.graphId) || !isLocal(effectGraphId, plan.graphId)) continue;
       if (!sameMoment(cause, effect)) continue;
       const moved = redated.get(cause) ?? redated.get(effect);
-      edges.push({ cause, effect, path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`, label: [cause, effect], settleable: moved !== undefined || settle.event(cause) || settle.event(effect) });
+      // A link of the graph's the document gives under its id: the choice on
+      // that conflict (overwrite it, or skip it) may break the cycle.
+      edges.push({ cause, effect, path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`, label: [cause, effect], settleable: moved !== undefined || settle.link(link.id) || settle.event(cause) || settle.event(effect) });
     }
   }
   if (!edges.some((edge) => edge.path)) return [];

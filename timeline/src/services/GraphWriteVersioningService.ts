@@ -413,6 +413,20 @@ function overlay(
     const named = recordedParent(projection.metadata);
     const moved = named !== recordedParent(head.metadata) ? named : undefined;
     data.parent_arc_id = consistentParent(head.parent_arc_id, data.level, moved);
+    // A live store rebuilt from a head that records the parent in its field
+    // only records it in the metadata too (LiveStoreSyncService): that is the
+    // same parent, not an edit, so the head keeps its metadata as it was.
+    const projected = projection.metadata;
+    if (
+      named !== undefined &&
+      named === head.parent_arc_id &&
+      recordedParent(head.metadata) === undefined &&
+      projected && typeof projected === 'object'
+    ) {
+      const { parentArcId: _same, ...rest } = projected as Record<string, unknown>;
+      data.metadata = head.metadata === undefined && Object.keys(rest).length === 0 ? undefined : rest;
+      if (data.metadata === undefined) delete data.metadata;
+    }
   }
   if (type === 'relationship') {
     for (const [graphField, eventField] of [['causeGraphId', 'cause_event_id'], ['effectGraphId', 'effect_event_id']] as const) {

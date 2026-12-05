@@ -578,7 +578,11 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     // N is imported without R, with a warning, as create-new imports it.
     const doc = documentOf({ N: 1850 }, []);
     (doc.data.events[0] as unknown as { metadata: unknown }).metadata = { arcId: 'R' };
-    const said = expect.objectContaining({ path: '$.data.events[0].metadata', code: 'ARC_LEFT_OUT', message: expect.stringMatching(/The event N names arc R, which neither the document nor the graph holds/) });
+    const said = expect.objectContaining({
+      path: '$.data.events[0].metadata',
+      code: 'ARC_LEFT_OUT',
+      message: 'The event N names arc R, which the document does not give: replaced by the document, the graph no longer holds it, so the event is imported without that arc',
+    });
     const checked = await importer.checkImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' });
     expect([checked.errors, checked.warnings]).toEqual([[], expect.arrayContaining([said])]);
     const replaced = await importer.executeImport(doc, { mode: 'replace', graphId, conflictResolution: 'skip' });
@@ -723,6 +727,66 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     expect(heads[1]).toEqual(heads[0]);
   });
 
+  it('a parent field of the wrong type is refused, not replaced by the parent the metadata names (tenth review)', async () => {
+    const d = documentOf({}, []) as unknown as { data: { arcs: unknown[] } };
+    d.data.arcs = [
+      { id: 'X', name: 'X', description: 'x', start_time: Y(1000), end_time: Y(2000), level: 0, parent_arc_id: null },
+      { id: 'Y', name: 'Y', description: 'y', start_time: Y(1100), end_time: Y(1900), level: 1, parent_arc_id: 5, metadata: { parentArcId: 'X' } },
+    ];
+    const doc = d as unknown as AlthistoryExport;
+    const said = expect.objectContaining({ path: '$.data.arcs[1].parent_arc_id', code: 'INVALID_TYPE' });
+    expect((await importer.checkImport(doc, { mode: 'create-new', conflictResolution: 'skip' })).errors).toContainEqual(said);
+    expect((await importer.executeImport(doc, { mode: 'create-new', conflictResolution: 'skip' })).errors).toContainEqual(said);
+    await expect(new DirectEngine().importGraph(JSON.stringify(doc), {})).rejects.toThrow(/arcs\[1\]\.parent_arc_id.*INVALID_TYPE/);
+  });
+
+  it('the live store is rebuilt with the parent the head gives an arc, whatever its stored metadata says (tenth review)', async () => {
+    // A head written before the importers recorded the parent: Y's field names X, its metadata a stale Z.
+    const graph = await container.graphRepository.create({ name: 'stale parents' });
+    const arc = (id: string, parent: string | null, metadata?: Record<string, unknown>) => ({
+      type: 'arc' as const,
+      id,
+      data: { id, name: id, description: id, start_time: Y(parent ? 1100 : 1000), end_time: Y(parent ? 1900 : 2000), level: parent ? 1 : 0, parent_arc_id: parent, ...(metadata ? { metadata } : {}) },
+    });
+    const added = [arc('X', null), arc('Z', null), arc('Y', 'X', { parentArcId: 'Z', note: 'kept' }), arc('V', 'X'), arc('R', null, { parentArcId: 'X' })];
+    await container.graphRepository.commitChanges(graph.id, { added, modified: [], deleted: [] }, 'import', 'stale');
+    // R: no field, so its metadata's parent is its parent (as the export reads it).
+    await container.liveStoreSyncService.materialize(graph.id, 'sync');
+    const live = (await container.graphScopedRepositories(graph.id)).arcRepository;
+    expect((await live.findById('Y'))?.metadata).toEqual({ parentArcId: 'X', note: 'kept' });
+    expect((await live.findById('V'))?.metadata).toMatchObject({ parentArcId: 'X' });
+    expect((await live.findById('R'))?.metadata).toMatchObject({ parentArcId: 'X' });
+    expect((await live.findById('X'))?.metadata?.parentArcId).toBeUndefined();
+    // The head, which is history, is left as it was.
+    const head = await container.graphRepository.checkout(graph.id);
+    expect(head.arcs.Y!.metadata).toEqual({ parentArcId: 'Z', note: 'kept' });
+    expect(head.arcs.V!.metadata).toBeUndefined();
+  });
+
+  it('an overwrite of an arc whose head names its parent in the field only records it in both engines (tenth review)', async () => {
+    const fieldOnly = async (): Promise<string> => {
+      const graph = await container.graphRepository.create({ name: 'field-only parents' });
+      const arc = (id: string, parent: string | null) => ({
+        type: 'arc' as const,
+        id,
+        data: { id, name: id, description: id, start_time: Y(parent ? 1100 : 1000), end_time: Y(parent ? 1900 : 2000), level: parent ? 1 : 0, parent_arc_id: parent },
+      });
+      await container.graphRepository.commitChanges(graph.id, { added: [arc('X', null), arc('Y', 'X')], modified: [], deleted: [] }, 'import', 'field only');
+      await container.liveStoreSyncService.materialize(graph.id, 'sync');
+      return graph.id;
+    };
+    const d = documentOf({}, []) as unknown as { data: { arcs: unknown[] } };
+    d.data.arcs = [{ id: 'Y', name: 'Y renamed', description: 'y', start_time: Y(1100), end_time: Y(1900), level: 1, parent_arc_id: 'X' }];
+    const doc = d as unknown as AlthistoryExport;
+    const [api, cli] = [await fieldOnly(), await fieldOnly()];
+    expect((await importer.executeImport(doc, { mode: 'merge', graphId: api, conflictResolution: 'overwrite' })).errors).toEqual([]);
+    await new DirectEngine().importGraph(JSON.stringify(doc), { strategy: 'overwrite', graphId: cli });
+    for (const graphId of [api, cli]) {
+      const head = await container.graphRepository.checkout(graphId);
+      expect([head.arcs.Y!.name, head.arcs.Y!.parent_arc_id, (head.arcs.Y!.metadata as Record<string, unknown>).parentArcId]).toEqual(['Y renamed', 'X', 'X']);
+    }
+  });
+
   it('a CLI write that fails after the live store was rebuilt says the rebuild is kept (ninth review, drift)', async () => {
     const d = documentOf({}, [ln('l9', 'A', 'B')]) as unknown as { data: { arcs: unknown[] } };
     d.data.arcs = [{ id: 'C', name: 'C', description: 'c', start_time: Y(1100), end_time: Y(1200), level: 1, parent_arc_id: 'P' }];
@@ -796,6 +860,9 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
       // The settle fuzz's counterexample (seed 8, #24): U is outside the graph's V, T is under U.
       ['a chain under a held arc the document moves', docOf([{ id: 'V', from: 1200, to: 1500 }], {}), docOf([{ id: 'V', from: 1000, to: 1100 }, { id: 'U', from: 1000, to: 1100, level: 1, parent: 'V' }, { id: 'T', from: 1000, to: 1100, level: 2, parent: 'U' }], { F: [1000, 'T'] })],
     ];
+    // The graph's L2 joins A -> B at one moment; the document gives L2 as B -> A and adds L1 B -> A.
+    // Kept, the graph's L2 closes a cycle with L1; overwritten, it does not (tenth review).
+    cases.push(['a cycle through a link of the graph’s the document gives', documentOf({ A: 1500, B: 1500 }, [ln('L2', 'A', 'B')]), documentOf({}, [ln('L1', 'B', 'A'), ln('L2', 'B', 'A')])]);
     for (const [name, seed, doc] of cases) {
       it(name, async () => {
         const graphId = (await importer.executeImport(seed, { mode: 'create-new', conflictResolution: 'skip' })).graphId;
