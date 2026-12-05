@@ -16,9 +16,10 @@ export default defineConfig({
       //
       // `ignoreEmptyLines` is not set here because Vitest 3 already defaults it
       // to true -- blank and comment-only lines are dropped from the
-      // denominator. The backend runs Vitest 1, which defaults it to false, so
-      // timeline/vitest.config.ts sets it explicitly to true to match. If this
-      // default ever changes, both configs must be re-checked together.
+      // denominator. The backend is on Vitest 3 too, and
+      // timeline/vitest.config.ts also sets it explicitly to true (it was on
+      // Vitest 1, which defaulted it to false). If this default ever changes,
+      // both configs must be re-checked together.
       //
       // Caveat: with `all: true`, a file that no test imports reports 0/0
       // branches and 0/0 functions, and v8 scores an empty or near-empty

@@ -23,8 +23,8 @@ describe('Graph Model', () => {
   // Mock Date.now for predictable ID generation
   // Date.now and Math.random are both zero-argument functions returning number, which
   // is what their spy instances expose.
-  let dateNowSpy: MockInstance<[], number>;
-  let mathRandomSpy: MockInstance<[], number>;
+  let dateNowSpy: MockInstance<() => number>;
+  let mathRandomSpy: MockInstance<() => number>;
 
   beforeEach(() => {
     dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1704067200000);

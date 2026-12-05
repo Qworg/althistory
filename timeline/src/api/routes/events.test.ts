@@ -19,7 +19,7 @@ vi.mock('@/container', () => ({
 }));
 
 /** A vitest mock function with no meaningful argument/return narrowing. */
-type MockFn = Mock<unknown[], unknown>;
+type MockFn = Mock<(...args: unknown[]) => unknown>;
 
 /** The subset of `EventRepository` the event routes call, all mocked. */
 type MockRepository = {
@@ -56,8 +56,8 @@ let mockVersioningService: MockVersioningService;
  * `getActiveGraph` is the fallback used when no X-Graph-Id header is sent.
  */
 interface MockGraphLookup {
-  findById: Mock<[id: string], Promise<{ id: string }>>;
-  getActiveGraph: Mock<[], Promise<{ id: string } | null>>;
+  findById: Mock<(id: string) => Promise<{ id: string }>>;
+  getActiveGraph: Mock<() => Promise<{ id: string } | null>>;
 }
 let mockGraphLookup: MockGraphLookup;
 /** The scoped repositories a handler takes; the causal check on a new date passes unless a test says otherwise. */
@@ -65,7 +65,7 @@ interface ScopedStub {
   eventRepository: MockRepository;
   causalService: { assertRetimingKeepsCausalOrder: Mock };
 }
-let mockGraphScopedRepositories: Mock<[], Promise<ScopedStub>>;
+let mockGraphScopedRepositories: Mock<() => Promise<ScopedStub>>;
 
 const app = express();
 app.use(express.json());

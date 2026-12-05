@@ -6,7 +6,7 @@ import { Logger, SilentLogger, silentLogger, LogEntry, ILogger, MAX_LOG_STRING_L
  * Signature of the spied `console` methods, so the mock instances keep the
  * argument types of what they replace instead of collapsing to `unknown`.
  */
-type ConsoleSpy = MockInstance<[message?: unknown, ...optionalParams: unknown[]], void>;
+type ConsoleSpy = MockInstance<(message?: unknown, ...optionalParams: unknown[]) => void>;
 
 /**
  * Shape of a JSON log line as emitted by `Logger` in JSON format.

@@ -21,14 +21,13 @@ export default defineConfig({
       // not. This is inherent to v8's all:true mode, not a config error.
       all: true,
       // Must match the frontend's effective value or the two packages count
-      // different things. Vitest 1 defaults this to false, which turned every
-      // physical line -- blank and comment-only lines included -- into a
-      // statement: the backend's statement total (31050) was exactly the
-      // physical line count of the 70 files the report covered. Vitest 3 (the
-      // frontend) defaults it to true, so blank and comment-only lines are
-      // dropped from the denominator. Setting it to true here drops the
-      // backend's denominator to 18834 executable lines, the same kind of
-      // denominator the frontend already counts.
+      // different things. Both packages are on Vitest 3, which defaults this
+      // to true: blank and comment-only lines are dropped from the
+      // denominator. It is set explicitly because the backend was once on
+      // Vitest 1, whose default of false turned every physical line into a
+      // statement (the statement total, 31050, was exactly the physical line
+      // count of the 70 files the report covered); true dropped that
+      // denominator to 18834 executable lines, the kind the frontend counts.
       ignoreEmptyLines: true,
       reporter: ['text', 'text-summary', 'json-summary', 'html'],
       reportsDirectory: './coverage',
