@@ -23,7 +23,6 @@ const asStore = (partial: Partial<GlobalStoreState>) => partial as GlobalStoreSt
 
 describe('ViewToolbar', () => {
   const mockStore = {
-    arcs: [],
     selectedEvents: [],
     selectedArcs: [],
     activeFilters: {
@@ -100,8 +99,8 @@ describe('ViewToolbar', () => {
         start_time: '1066-10-01T00:00:00.000Z', end_time: '1066-11-01T00:00:00.000Z',
         level: 0, parent_arc_id: null, created_at: '', updated_at: '',
       }
-      // The create hook reads the store through a selector (addArc).
-      const store = asStore({ ...mockStore, addArc: vi.fn() })
+      // The toolbar reads the store through selectors.
+      const store = asStore(mockStore)
       mockUseGlobalStore.mockImplementation(((selector?: (state: GlobalStoreState) => unknown) =>
         selector ? selector(store) : store) as typeof useGlobalStore)
       const create = vi.spyOn(apiClient.arcs, 'create').mockResolvedValue(made)

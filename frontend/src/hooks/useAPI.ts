@@ -453,8 +453,7 @@ export function useArc(id: string, options?: Omit<UseQueryOptions<Arc, APIError>
 
 export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, CreateArcRequest>) {
   const queryClient = useQueryClient()
-  const addArc = useGlobalStore(state => state.addArc)
-  
+
   return useMutation({
     // Offline-aware, like the event hooks above.
     mutationFn: (data: CreateArcRequest) =>
@@ -465,10 +464,7 @@ export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
 
-      // Update local state
-      addArc(outcome.value)
-      
-      // Invalidate and refetch related queries
+      // The views read the graph's arcs from these queries alone (#95)
       queryClient.invalidateQueries({ queryKey: queryKeys.arcs.all })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
@@ -480,21 +476,17 @@ export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
 
 export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, { id: string; data: UpdateArcRequest }>) {
   const queryClient = useQueryClient()
-  const updateArc = useGlobalStore(state => state.updateArc)
-  
+
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateArcRequest }) =>
       submitMutation<Arc>(
         { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}` },
         { send: () => apiClient.arcs.update(id, data) },
       ),
-    onSuccess: (outcome, { id }) => {
+    onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
 
-      // Update local state
-      updateArc(id, outcome.value)
-      
-      // Invalidate and refetch related queries
+      // The arcs are read again
       queryClient.invalidateQueries({ queryKey: queryKeys.arcs.all })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
@@ -506,8 +498,8 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
 
 export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, string>) {
   const queryClient = useQueryClient()
-  const deleteArc = useGlobalStore(state => state.deleteArc)
-  
+  const deselectArc = useGlobalStore(state => state.deselectArc)
+
   return useMutation({
     mutationFn: (id: string) =>
       submitMutation<void>(
@@ -517,10 +509,10 @@ export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<vo
     onSuccess: (outcome, id) => {
       if (outcome.delivery === 'queued') return
 
-      // Update local state
-      deleteArc(id)
-      
-      // Invalidate and refetch related queries
+      // A deleted arc is selected nowhere
+      deselectArc(id)
+
+      // The arcs are read again
       queryClient.invalidateQueries({ queryKey: queryKeys.arcs.all })
       // The events it held are unassigned from it
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all })

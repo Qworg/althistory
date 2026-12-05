@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useGlobalStore } from '@/stores/globalStore'
-import { Arc } from '@/types'
 import {
   userPreferencesPersistence,
   sessionDataPersistence,
@@ -40,7 +39,7 @@ vi.mock('@/utils/persistence', () => {
 
 type GlobalStoreState = ReturnType<typeof useGlobalStore.getState>
 
-/** What the store must not regain (#95): a copy of the graph's events and links. */
+/** What the store must not regain (#95): a copy of the graph's events, arcs and links. */
 const DUPLICATE_MEMBERS = [
   'events',
   'causalRelationships',
@@ -52,6 +51,11 @@ const DUPLICATE_MEMBERS = [
   'addCausalRelationship',
   'updateCausalRelationship',
   'deleteCausalRelationship',
+  'arcs',
+  'setArcs',
+  'addArc',
+  'updateArc',
+  'deleteArc',
 ] as const
 
 /**
@@ -60,14 +64,12 @@ const DUPLICATE_MEMBERS = [
  */
 const RESET_STATE: Pick<
   GlobalStoreState,
-  | 'arcs'
   | 'inferredPressures'
   | 'selectedEvents'
   | 'selectedArcs'
   | 'errors'
   | 'loadingOperations'
 > = {
-  arcs: [],
   inferredPressures: [],
   selectedEvents: [],
   selectedArcs: [],
@@ -81,7 +83,7 @@ describe('GlobalStore', () => {
     useGlobalStore.setState(RESET_STATE)
   })
 
-  describe("A graph's events and links (#95)", () => {
+  describe("A graph's events, arcs and links (#95)", () => {
     // They are the server's, read and kept by React Query (useEvents,
     // useCausalRelationships), which the writes refresh. A second copy here
     // was filled by some writes and read by some views, and the two drifted.
@@ -100,75 +102,21 @@ describe('GlobalStore', () => {
       expect(useGlobalStore.getState().selectedEvents).toEqual(['2'])
     })
 
+    it('drops a deleted arc from the selection, and only it', () => {
+      useGlobalStore.getState().setSelectedArcs(['a1', 'a2'])
+      useGlobalStore.getState().deselectArc('a1')
+      expect(useGlobalStore.getState().selectedArcs).toEqual(['a2'])
+      // An arc not selected leaves the selection as it was
+      const before = useGlobalStore.getState().selectedArcs
+      useGlobalStore.getState().deselectArc('a9')
+      expect(useGlobalStore.getState().selectedArcs).toBe(before)
+    })
+
     it('leaves the selection as it was when the event was not in it', () => {
       useGlobalStore.getState().setSelectedEvents(['2'])
       const before = useGlobalStore.getState().selectedEvents
       useGlobalStore.getState().deselectEvent('1')
       expect(useGlobalStore.getState().selectedEvents).toBe(before)
-    })
-  })
-
-  describe('Arc Management', () => {
-    it('should add an arc', () => {
-      const mockArc: Arc = {
-        id: '1',
-        name: 'Test arc',
-        description: 'Test arc description',
-        start_time: '2024-01-01T00:00:00Z',
-        end_time: '2024-01-02T00:00:00Z',
-        level: 0,
-        parent_arc_id: null,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addArc(mockArc)
-      
-      const arcs = useGlobalStore.getState().arcs
-      expect(arcs).toHaveLength(1)
-      expect(arcs[0]).toEqual(mockArc)
-    })
-
-    it('should update an arc', () => {
-      const mockArc: Arc = {
-        id: '1',
-        name: 'Test arc',
-        description: 'Test arc description',
-        start_time: '2024-01-01T00:00:00Z',
-        end_time: '2024-01-02T00:00:00Z',
-        level: 0,
-        parent_arc_id: null,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addArc(mockArc)
-      useGlobalStore.getState().updateArc('1', { name: 'Updated arc' })
-      
-      const arcs = useGlobalStore.getState().arcs
-      expect(arcs[0]?.name).toBe('Updated arc')
-    })
-
-    it('should delete an arc', () => {
-      const mockArc: Arc = {
-        id: '1',
-        name: 'Test arc',
-        description: 'Test arc description',
-        start_time: '2024-01-01T00:00:00Z',
-        end_time: '2024-01-02T00:00:00Z',
-        level: 0,
-        parent_arc_id: null,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addArc(mockArc)
-      useGlobalStore.getState().setSelectedArcs(['1'])
-      useGlobalStore.getState().deleteArc('1')
-      
-      const state = useGlobalStore.getState()
-      expect(state.arcs).toHaveLength(0)
-      expect(state.selectedArcs).toHaveLength(0)
     })
   })
 

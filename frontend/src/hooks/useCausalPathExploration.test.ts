@@ -101,7 +101,6 @@ describe('useCausalPathExploration', () => {
     mockUseGlobalStore.mockReturnValue({
       addError: mockAddError,
       // Add other required store properties with default values
-      arcs: [],
       inferredPressures: [],
       selectedEvents: [],
       selectedArcs: [],
@@ -178,14 +177,11 @@ describe('useCausalPathExploration', () => {
       loadingOperations: new Set(),
       errors: [],
       // Mock all the action functions
-      setArcs: vi.fn(),
       setInferredPressures: vi.fn(),
-      addArc: vi.fn(),
-      updateArc: vi.fn(),
-      deleteArc: vi.fn(),
       setSelectedEvents: vi.fn(),
       setSelectedArcs: vi.fn(),
       deselectEvent: vi.fn(),
+      deselectArc: vi.fn(),
       toggleEventSelection: vi.fn(),
       toggleArcSelection: vi.fn(),
       clearSelection: vi.fn(),

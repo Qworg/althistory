@@ -2,10 +2,10 @@ import { describe, it, expect, beforeEach, vi, afterEach, type Mock } from 'vite
 import { renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
-import { useEvents, useCreateEvent, useUpdateEvent, useDeleteEvent } from '@/hooks/useAPI'
+import { useEvents, useCreateEvent, useUpdateEvent, useDeleteEvent, useArcs, useCreateArc, useUpdateArc, useDeleteArc } from '@/hooks/useAPI'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
-import { Event } from '@/types'
+import { Arc, Event } from '@/types'
 
 // Mock the API client
 vi.mock('@/services/api', () => ({
@@ -15,7 +15,13 @@ vi.mock('@/services/api', () => ({
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
-    }
+    },
+    arcs: {
+      getAll: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    },
   },
   APIError: class APIError extends Error {
     constructor(message: string, public status: number) {
@@ -30,12 +36,14 @@ vi.mock('@/stores/globalStore', () => ({
 }))
 
 const mockDeselectEvent = vi.fn()
+const mockDeselectArc = vi.fn()
 const mockAddError = vi.fn()
 
-// Setup mock store. It holds no events (#95): a write shows in the views
-// through the event queries alone, which these tests read alongside it.
+// Setup mock store. It holds no events or arcs (#95): a write shows in the
+// views through the queries alone, which these tests read alongside it.
 const mockStore = {
   deselectEvent: mockDeselectEvent,
+  deselectArc: mockDeselectArc,
   addError: mockAddError,
 }
 
@@ -272,6 +280,60 @@ describe('useAPI hooks', () => {
       })
 
       expect(result.current.error).toEqual(error)
+    })
+  })
+
+  describe('arc writes show through the arc queries alone (#95)', () => {
+    const arc = (overrides: Partial<Arc> = {}): Arc => ({
+      id: 'a1',
+      name: 'Norman Conquest',
+      description: 'From landing to coronation',
+      start_time: '1066-09-28T00:00:00Z',
+      end_time: '1066-12-25T00:00:00Z',
+      level: 0,
+      parent_arc_id: null,
+      created_at: '',
+      updated_at: '',
+      ...overrides,
+    })
+
+    it('shows a created arc in the list, without a reload', async () => {
+      const made = arc()
+      vi.mocked(apiClient.arcs.create).mockResolvedValue(made)
+      vi.mocked(apiClient.arcs.getAll).mockResolvedValueOnce([]).mockResolvedValue([made])
+
+      const { result } = renderHook(() => ({ list: useArcs(), create: useCreateArc() }), { wrapper })
+      await waitFor(() => expect(result.current.list.data).toEqual([]))
+
+      result.current.create.mutate({ name: made.name, description: made.description, start_time: made.start_time, end_time: made.end_time, level: 0 })
+
+      await waitFor(() => expect(result.current.list.data).toEqual([made]))
+    })
+
+    it('shows an edited arc in the list, without a reload', async () => {
+      const edited = arc({ name: 'The Conquest' })
+      vi.mocked(apiClient.arcs.update).mockResolvedValue(edited)
+      vi.mocked(apiClient.arcs.getAll).mockResolvedValueOnce([arc()]).mockResolvedValue([edited])
+
+      const { result } = renderHook(() => ({ list: useArcs(), update: useUpdateArc() }), { wrapper })
+      await waitFor(() => expect(result.current.list.data).toEqual([arc()]))
+
+      result.current.update.mutate({ id: 'a1', data: { name: 'The Conquest' } })
+
+      await waitFor(() => expect(result.current.list.data).toEqual([edited]))
+    })
+
+    it('drops a deleted arc from the list and from the selection, without a reload', async () => {
+      vi.mocked(apiClient.arcs.delete).mockResolvedValue(undefined)
+      vi.mocked(apiClient.arcs.getAll).mockResolvedValueOnce([arc()]).mockResolvedValue([])
+
+      const { result } = renderHook(() => ({ list: useArcs(), remove: useDeleteArc() }), { wrapper })
+      await waitFor(() => expect(result.current.list.data).toEqual([arc()]))
+
+      result.current.remove.mutate('a1')
+
+      await waitFor(() => expect(result.current.list.data).toEqual([]))
+      expect(mockDeselectArc).toHaveBeenCalledWith('a1')
     })
   })
 })

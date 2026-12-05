@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
 import {
-  Arc,
   InferredPressure,
   FilterState,
   ViewMode,
@@ -14,10 +13,9 @@ import { userPreferencesPersistence, sessionDataPersistence } from '@/utils/pers
 import { mergeSessionRecords, sameJson, SHARED_SESSION_PATHS, withPathsFrom } from '@/utils/sessionMerge'
 
 interface GlobalState {
-  // Data state. A graph's events and causal links are not here: they are
-  // the server's, read and kept by React Query (useEvents,
+  // Data state. A graph's events, arcs and causal links are not here: they
+  // are the server's, read and kept by React Query (useEvents, useArcs,
   // useCausalRelationships), which the writes refresh or patch (#95).
-  arcs: Arc[]
   inferredPressures: InferredPressure[]
 
   // UI state
@@ -52,17 +50,15 @@ interface GlobalState {
   syncInProgress: boolean
   
   // Data manipulation actions
-  setArcs: (arcs: Arc[]) => void
   setInferredPressures: (pressures: InferredPressure[]) => void
-  addArc: (arc: Arc) => void
-  updateArc: (id: string, updates: Partial<Arc>) => void
-  deleteArc: (id: string) => void
 
   // Selection actions
   setSelectedEvents: (eventIds: string[]) => void
   setSelectedArcs: (arcIds: string[]) => void
   /** Drops an event from the selection (it was deleted). */
   deselectEvent: (eventId: string) => void
+  /** Drops an arc from the selection (it was deleted). */
+  deselectArc: (arcId: string) => void
   toggleEventSelection: (eventId: string) => void
 toggleArcSelection: (arcId: string) => void
   clearSelection: () => void
@@ -208,7 +204,6 @@ export const useGlobalStore = create<GlobalState>()(
   devtools(
     (set, get) => ({
       // Initial state
-      arcs: [],
       inferredPressures: [],
       selectedEvents: [],
       selectedArcs: [],
@@ -226,23 +221,7 @@ export const useGlobalStore = create<GlobalState>()(
       syncInProgress: false,
 
       // Data manipulation actions
-      setArcs: (arcs) => set({ arcs }),
       setInferredPressures: (pressures) => set({ inferredPressures: pressures }),
-
-      addArc: (arc) => set((state) => ({ 
-        arcs: [...state.arcs, arc] 
-      })),
-      
-      updateArc: (id, updates) => set((state) => ({
-        arcs: state.arcs.map(arc => 
-          arc.id === id ? { ...arc, ...updates } : arc
-        )
-      })),
-      
-      deleteArc: (id) => set((state) => ({
-        arcs: state.arcs.filter(arc => arc.id !== id),
-        selectedArcs: state.selectedArcs.filter(arcId => arcId !== id)
-      })),
 
       // Selection actions
       setSelectedEvents: (eventIds) => set({ selectedEvents: eventIds }),
@@ -251,6 +230,12 @@ export const useGlobalStore = create<GlobalState>()(
       deselectEvent: (eventId) => set((state) =>
         state.selectedEvents.includes(eventId)
           ? { selectedEvents: state.selectedEvents.filter(id => id !== eventId) }
+          : state
+      ),
+
+      deselectArc: (arcId) => set((state) =>
+        state.selectedArcs.includes(arcId)
+          ? { selectedArcs: state.selectedArcs.filter(id => id !== arcId) }
           : state
       ),
       
