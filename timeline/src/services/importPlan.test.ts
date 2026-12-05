@@ -587,7 +587,16 @@ describe('settleable, against every combination of choices (#150)', () => {
     expect(refusals - settleable).toBeGreaterThan(50);
   });
 
-  it('holds through the service: for documents its checks let through, with the conflicts it raises', async () => {
+  /**
+   * Each refusal the service raises, for documents its checks let through, against every combination of the
+   * choices on the conflicts it raises: those refused by the judgement itself (not by the format or date checks
+   * before it), checked with each base strategy, until `runs` such checks are judged.
+   */
+  async function throughService(
+    generate: (seed: number) => Pick<Case, 'graph' | 'document'>,
+    bases: readonly SettledConflict[],
+    runs: number
+  ): Promise<{ wrong: string[]; judged: number; settleable: number; unsettleable: number }> {
     const dataDir = mkdtempSync(join(tmpdir(), 'settleable-'));
     try {
       const service = new ImportService({ dataDir });
@@ -601,45 +610,174 @@ describe('settleable, against every combination of choices (#150)', () => {
         );
       const said = (list: Array<{ path: string; message: string }>): string =>
         list.map((error) => `${error.path}\u0000${error.message}`).join('\n');
-      let judged = 0;
-      let settleable = 0;
-      const wrong: string[] = [];
-      for (let seed = 1; judged < 300 && seed < 20000; seed++) {
-        const c = caseOf(seed);
+      const result = { wrong: [] as string[], judged: 0, settleable: 0, unsettleable: 0 };
+      for (let seed = 1; result.judged < runs && seed < 50000; seed++) {
+        const c = generate(seed);
         graph = c.graph;
-        // The wizard's check: a merge, every conflict kept.
-        const checked = await service.checkImport(structuredClone(c.document), {
-          mode: 'merge',
-          graphId: 'g1',
-          conflictResolution: 'skip',
-        });
-        if (checked.valid) continue;
-        // The Conflicts step's choices: one per entity the service raises a conflict for.
-        const conflicts = new Map<string, SettledConflict[]>();
-        for (const conflict of checked.conflicts)
-          if (conflict.entityType !== 'pressure')
-            conflicts.set(
-              `${conflict.entityType}:${conflict.entityId}`,
-              holds(conflict.entityType, conflict.entityId) ? ['skip', 'overwrite', 'rename'] : ['skip', 'overwrite']
-            );
-        if (combinations(conflicts).length > 243) continue;
-        const served: Case = { ...c, conflicts, base: new Map([...conflicts.keys()].map((key) => [key, 'skip'])) };
-        const verdict = verdicts(served);
-        // Only a document refused by the judgement, not by the format or date checks before it.
-        if (said(verdict.map((each) => each.error)) !== said(checked.errors)) continue;
-        judged++;
-        checked.errors.forEach((error, i) => {
-          if (error.settleable === true) settleable++;
-          if ((error.settleable === true) !== verdict[i]!.clearable)
-            wrong.push(`seed ${seed}: ${error.settleable ? 'marked' : 'not marked'}, ${error.path}: ${error.message}`);
-        });
+        for (const strategy of bases) {
+          if (result.judged >= runs) break;
+          // The wizard's check: a merge, every conflict settled by the strategy.
+          const checked = await service.checkImport(structuredClone(c.document), {
+            mode: 'merge',
+            graphId: 'g1',
+            conflictResolution: strategy,
+          });
+          if (checked.valid) continue;
+          // The Conflicts step's choices: one per entity the service raises a conflict for.
+          const conflicts = new Map<string, SettledConflict[]>();
+          for (const conflict of checked.conflicts)
+            if (conflict.entityType !== 'pressure')
+              conflicts.set(
+                `${conflict.entityType}:${conflict.entityId}`,
+                holds(conflict.entityType, conflict.entityId) ? ['skip', 'overwrite', 'rename'] : ['skip', 'overwrite']
+              );
+          if (combinations(conflicts).length > 243) continue;
+          const base = new Map([...conflicts.keys()].map((key) => [key, strategy]));
+          const verdict = verdicts({ ...c, conflicts, base });
+          if (said(verdict.map((each) => each.error)) !== said(checked.errors)) continue;
+          result.judged++;
+          checked.errors.forEach((error, i) => {
+            if (error.settleable === true) result.settleable++;
+            else result.unsettleable++;
+            if ((error.settleable === true) !== verdict[i]!.clearable)
+              result.wrong.push(
+                `seed ${seed}, ${strategy}: ${error.settleable ? 'marked' : 'not marked'}, ${error.path}: ${error.message}`
+              );
+          });
+        }
       }
-      expect(wrong).toEqual([]);
-      expect(judged).toBe(300);
-      expect(settleable).toBeGreaterThan(20);
+      return result;
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
+  }
+
+  it('holds through the service: for documents its checks let through, with the conflicts it raises', async () => {
+    const { wrong, judged, settleable } = await throughService(caseOf, ['skip'], 300);
+    expect(wrong).toEqual([]);
+    expect(judged).toBe(300);
+    expect(settleable).toBeGreaterThan(20);
+  });
+
+  /**
+   * A tree the graph holds, re-imported in part (some arcs given in their place with a new span, some moved, some
+   * re-levelled), with new arcs below, in either order: the shape that moves under a copy of an arc, and cascades.
+   * (After the review's generator.)
+   */
+  function treeCaseOf(seed: number): Pick<Case, 'graph' | 'document'> {
+    const next = random(seed * 47 + 3);
+    const int = (n: number): number => Math.floor(next() * n);
+    const pick = <T>(list: readonly T[]): T => list[int(list.length)]!;
+    const years = [1000, 1100, 1200, 1300, 1400, 1500];
+    const within = (from: number, to: number): [number, number] => {
+      const inside = years.filter((year) => year >= from && year <= to);
+      if (inside.length < 2) return [from, to > from ? to : from + 100];
+      const first = int(inside.length - 1);
+      return [inside[first]!, inside[first + 1 + int(inside.length - 1 - first)]!];
+    };
+    type Row = { id: string; parent: string | null; level: number; from: number; to: number };
+    const held: Row[] = [];
+    const add = (id: string, parent: Row | null): Row => {
+      const [from, to] = parent && next() >= 0.12 ? within(parent.from, parent.to) : within(1000, 1500);
+      const level = next() < 0.1 ? int(4) : parent ? parent.level + 1 : 0;
+      const row = { id, parent: parent?.id ?? null, level, from, to };
+      held.push(row);
+      return row;
+    };
+    const k0 = add('k0', null);
+    const k1 = next() < 0.7 ? add('k1', k0) : k0;
+    const P = add('P', k1);
+    for (let i = 0, leaves = 2 + int(3); i < leaves; i++) add(`l${i}`, next() < 0.8 ? P : k1);
+    // Now and then a cycle of parents in the graph.
+    if (next() < 0.1) k0.parent = P.id;
+    const given = new Map<string, Row>();
+    const order: string[] = [];
+    for (const row of held) {
+      if (order.length >= 5 || next() > 0.55) continue;
+      const roll = next();
+      let again: Row;
+      if (roll < 0.55) {
+        // In its place: its span alone may be new.
+        const [from, to] = within(1000, 1500);
+        const span = next();
+        again =
+          span < 0.35
+            ? { ...row, from, to }
+            : span < 0.6
+              ? { ...row, from: Math.max(1000, row.from - 100), to: Math.min(1500, row.to + 100) }
+              : span < 0.8 && row.to - row.from > 100
+                ? { ...row, to: row.to - 100 }
+                : { ...row };
+      } else if (roll < 0.8) {
+        // Moved.
+        const parent = next() < 0.2 ? null : pick(held.filter((other) => other.id !== row.id));
+        const [from, to] = parent && next() < 0.7 ? within(parent.from, parent.to) : within(1000, 1500);
+        const level = parent ? (next() < 0.8 ? parent.level + 1 : int(4)) : 0;
+        again = { id: row.id, parent: parent?.id ?? null, level, from, to };
+      } else {
+        // Re-levelled.
+        again = { ...row, level: row.parent === null ? 0 : next() < 0.5 ? row.level + 1 : Math.max(0, row.level - 1) };
+      }
+      given.set(row.id, again);
+      order.push(row.id);
+    }
+    for (const id of ['xa', 'xb', 'xc'].slice(0, int(4))) {
+      const parent = pick([...held, ...[...given.values()].filter((row) => !held.some((one) => one.id === row.id))]);
+      const placed = given.get(parent.id) ?? parent;
+      const [from, to] = next() < 0.7 ? within(placed.from, placed.to) : within(1000, 1500);
+      const level = given.has(parent.id) ? placed.level + 1 : next() < 0.85 ? parent.level + 1 : int(4);
+      given.set(id, { id, parent: parent.id, level, from, to });
+      order.push(id);
+    }
+    // What the format check asks of the document's own arcs: no cycle among them, and each a level below and
+    // within the parent it gives.
+    for (const row of given.values()) {
+      const seen = new Set([row.id]);
+      for (let at = row.parent; at && given.has(at); at = given.get(at)!.parent) {
+        if (seen.has(at)) {
+          row.parent = null;
+          break;
+        }
+        seen.add(at);
+      }
+      if (row.parent === null) row.level = 0;
+    }
+    for (let pass = 0; pass < 8; pass++)
+      for (const row of given.values()) {
+        const parent = row.parent === null ? undefined : given.get(row.parent);
+        if (!parent) continue;
+        row.level = parent.level + 1;
+        if (row.from < parent.from || row.to > parent.to) {
+          row.from = Math.max(row.from, parent.from);
+          row.to = Math.min(row.to, parent.to);
+          if (row.from >= row.to) [row.from, row.to] = [parent.from, parent.to];
+        }
+      }
+    if (next() < 0.5) order.reverse();
+    const arcRow = (row: Row) => ({
+      id: row.id,
+      name: row.id,
+      description: row.id,
+      level: row.level,
+      parent_arc_id: row.parent,
+      start_time: Y(row.from),
+      end_time: Y(row.to),
+    });
+    const document = documentOf({});
+    (document.data as unknown as { arcs: unknown[] }).arcs = order.map((id) => arcRow(given.get(id)!));
+    return { graph: { ...emptyGraphState(), arcs: held.map(arcRow) }, document };
+  }
+
+  it('holds through the service for re-imported trees, kept, written over or copied (third review)', async () => {
+    const { wrong, judged, settleable, unsettleable } = await throughService(
+      treeCaseOf,
+      ['skip', 'overwrite', 'rename'],
+      1500
+    );
+    expect(wrong).toEqual([]);
+    expect(judged).toBe(1500);
+    expect(settleable).toBeGreaterThan(50);
+    expect(unsettleable).toBeGreaterThan(50);
   });
 
   it('judges 30,000 cycles at one moment in time that grows with the document, not with its square (first review)', () => {
@@ -818,6 +956,84 @@ describe('settleable, against every combination of choices (#150)', () => {
     // varies, every leaf was marked settleable untried.
     expect(refused.filter((error) => error.settleable)).toEqual([]);
     expect(meter.gaveUp).toBe(0);
+  });
+
+  it('tries a copy of a parent the document gives in its place, when the arc it moves cascades (third review)', () => {
+    const arc = (id: string, parent: string | null, level: number, to = 1500) => ({
+      id,
+      name: id,
+      description: id,
+      start_time: Y(1000),
+      end_time: Y(to),
+      level,
+      parent_arc_id: parent,
+    });
+    const graph: ImportGraphState = {
+      ...emptyGraphState(),
+      arcs: [arc('k0', null, 0), arc('k1', 'k0', 1), arc('P', 'k1', 2), arc('l3', 'P', 3)],
+    };
+    // xa first, a level too high under l3; then P and k1, each in its place.
+    const document = documentOf({});
+    (document.data as unknown as { arcs: unknown[] }).arcs = [
+      arc('xa', 'l3', 2, 1100),
+      arc('P', 'k1', 2),
+      arc('k1', 'k0', 1),
+    ];
+    const settled = (k1: SettledConflict, P: SettledConflict) =>
+      planImport({
+        document,
+        graph,
+        mode: 'merge',
+        graphId: 'g1',
+        settle: (kind, id) => (kind !== 'arc' ? undefined : id === 'k1' ? k1 : id === 'P' ? P : undefined),
+      });
+    const [refusal] = judgeImportPlan(settled('skip', 'skip'), graph);
+    expect(refusal).toMatchObject({ code: 'ARC_HIERARCHY_VIOLATION', path: '$.data.arcs[0]', settleable: true });
+    // Copying k1 moves P (written over) under the copy, and the move cascades: xa, below it, takes its level.
+    expect(judgeImportPlan(settled('rename', 'overwrite'), graph)).toEqual([]);
+  });
+
+  it('gives up on a search the budget cannot pay for before it makes its combinations (third review)', () => {
+    // 5,000 chains of 6 arcs the graph holds, each moved by the document under a new root (each a conflict:
+    // 729 combinations), with a new arc under each that fits the document's chain and not the graph's.
+    const arc = (id: string, parent: string | null, level: number) => ({
+      id,
+      name: id,
+      description: id,
+      start_time: Y(1000),
+      end_time: Y(2000),
+      level,
+      parent_arc_id: parent,
+    });
+    const graph: ImportGraphState = { ...emptyGraphState(), arcs: [arc('R0', null, 0), arc('R', 'R0', 1)] };
+    const given: unknown[] = [arc('S', null, 0)];
+    for (let chain = 0; chain < 5000; chain++) {
+      for (let k = 0; k < 6; k++) {
+        graph.arcs.push(arc(`c${chain}_${k}`, k === 0 ? 'R' : `c${chain}_${k - 1}`, k + 2));
+        given.push(arc(`c${chain}_${k}`, k === 0 ? 'S' : `c${chain}_${k - 1}`, k + 1));
+      }
+      given.push(arc(`x${chain}`, `c${chain}_5`, 7));
+    }
+    const document = documentOf({});
+    (document.data as unknown as { arcs: unknown[] }).arcs = given;
+    const held = new Set(graph.arcs.map((each) => each.id));
+    const plan = planImport({
+      document,
+      graph,
+      mode: 'merge',
+      graphId: 'g1',
+      settle: (kind, id) => (kind === 'arc' && held.has(id) ? 'skip' : undefined),
+    });
+    const meter: SearchMeter = { spent: 0, gaveUp: 0 };
+    const started = performance.now();
+    const refused = judgeImportPlan(plan, graph, meter);
+    const judged = performance.now() - started;
+    expect(refused).toHaveLength(5000);
+    // Eight searches fit the budget (each 729 builds of its lineage); the other 4,992 give up before walking
+    // anything or making a combination. Before, each made its 729 combinations first and walked its lineage, at
+    // 1.2 s for the judgement (21 ms on main, which does not search).
+    expect(meter).toEqual({ spent: 99224, gaveUp: 4992 });
+    expect(judged).toBeLessThan(2000);
   });
 
   it('searches the leaves under a root the document moves as one, each exactly (third review)', () => {

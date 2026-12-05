@@ -1418,10 +1418,12 @@ class ChoiceSearch {
     group.searched = true;
     const members = [...group.members];
     const slots = this.slots(group);
-    const tries: Assignment[] | undefined =
-      group.shared.length === 0 ? [new Map()] : this.assignments(group.shared.map((id) => ['arc', id] as const));
-    if (!tries) return undefined;
-    if (tries.length * slots > MOST_COMBINATIONS) return this.giveUp();
+    const shared = group.shared.map((id) => ['arc', id] as const);
+    // Counted, and the budget asked, before anything is walked or made.
+    const builds = (shared.length === 0 ? 1 : this.combinations(shared)) * slots;
+    if (builds === 0 || builds > MOST_COMBINATIONS) return this.giveUp();
+    // Each build holds every member's arcs at least: past what is left, give up at no cost.
+    if (builds * (members.length + 1) > this.budget) return this.giveUp();
     const within = this.lineage(members.flatMap(([, { arcs }]) => arcs));
     if (!within) return this.giveUp();
     // In the order the whole hierarchy is built in: the graph's arcs as it lists them, the document's as it does.
@@ -1430,7 +1432,8 @@ class ChoiceSearch {
       .sort((one, other) => this.storedArcOrder.get(one)! - this.storedArcOrder.get(other)!)
       .map((id) => this.storedArcs.get(id)!);
     const given = within.flatMap((id) => this.givenArcs.get(id) ?? []).sort((one, other) => one.index - other.index);
-    if (!this.spend(tries.length * slots * (stored.length + given.length + 1))) return this.giveUp();
+    if (!this.spend(builds * (stored.length + given.length + 1))) return this.giveUp();
+    const tries: Assignment[] = shared.length === 0 ? [new Map()] : this.assignments(shared)!;
     const planned = (id: string): Choice => this.choice('arc', id, new Map());
     const cleared = new Set<string>();
     search: for (const assignment of tries) {
@@ -1498,7 +1501,9 @@ class ChoiceSearch {
    * - an arc with a conflict whose place a choice changes (not `placeFixed`);
    * - the graph's arc with a conflict that the document names as this one's
    *   parent (a copy of it takes this one under it), unless the document
-   *   gives it at its place with a level (so the copy is where it is);
+   *   gives it at its place with a level (so the copy is where it is) and
+   *   this one is new, or nothing below this one is out of level when it is
+   *   written over (the move under the copy cascades: see `cascadesInert`);
    * - below either, any arc with a conflict at all: kept, it follows what
    *   moved above it, and written, it keeps the level the document gives.
    * An arc's span bounds its children's alone, and its children's problems
@@ -1522,6 +1527,36 @@ class ChoiceSearch {
       if (list) list.push(id);
       else members.set(at, [id]);
     }
+    // Children first: below each component, the first place the document writes an arc, and whether the graph
+    // holds an arc out of level there; a cycle of parents is below itself.
+    const firstBelow = new Map<number, number>();
+    const misplacedBelow = new Set<number>();
+    const cyclic = new Set<number>();
+    for (const at of [...members.keys()].sort((one, other) => other - one)) {
+      const group = members.get(at)!;
+      if (group.length > 1 || group.some((id) => this.parentsOf(id).includes(id))) cyclic.add(at);
+      for (const id of group) {
+        const first = cyclic.has(at)
+          ? -Infinity
+          : Math.min(firstBelow.get(at) ?? Infinity, ...(this.givenArcs.get(id) ?? []).map((arc) => arc.index));
+        const misplaced = cyclic.has(at) || misplacedBelow.has(at) || this.storedMisplaced(id);
+        for (const parent of this.parentsOf(id)) {
+          const theirs = component.get(parent)!;
+          if (theirs === at) continue;
+          firstBelow.set(theirs, Math.min(firstBelow.get(theirs) ?? Infinity, first));
+          if (misplaced) misplacedBelow.add(theirs);
+        }
+      }
+    }
+    // Whether writing the graph's arc over under another parent id (a copy of the one it names) changes nothing
+    // below it: `ArcHierarchyPlan.update` moves it and cascades, which re-levels only an arc below it out of level
+    // by then -- one the graph holds so, or one the document writes before it.
+    const cascadesInert = (id: string): boolean => {
+      const at = component.get(id);
+      const given = this.givenArcs.get(id) ?? [];
+      if (at === undefined || given.length !== 1 || cyclic.has(at) || misplacedBelow.has(at)) return false;
+      return (firstBelow.get(at) ?? Infinity) > given[0]!.index;
+    };
     const varying = new Map<string, readonly string[] | null>();
     const counted = new Map<string, number>();
     for (const at of [...members.keys()].sort((one, other) => one - other)) {
@@ -1533,9 +1568,11 @@ class ChoiceSearch {
         const named = given ? parentOf(given) : null;
         for (const parent of this.parentsOf(id)) {
           if (above && parent === named && this.held.arc.has(parent) && this.conflicted('arc', parent)) {
-            // A copy at the graph's arc's own place (its parent, and a level given) holds this one as it does.
+            // A copy at the graph's arc's own place (its parent, and a level given) holds this one as it does --
+            // created there (a new arc), or written over there with nothing below it to re-level.
             const level = (this.arcs.get(parent)?.data as unknown as Record<string, unknown> | undefined)?.level;
-            if (!this.placeFixed(parent) || typeof level !== 'number') above.add(parent);
+            const inert = !this.held.arc.has(id) || cascadesInert(id);
+            if (!this.placeFixed(parent) || typeof level !== 'number' || !inert) above.add(parent);
           }
           if (component.get(parent) === at) continue;
           count = Math.min(count + (counted.get(parent) ?? 1), Number.MAX_SAFE_INTEGER);
@@ -1568,7 +1605,9 @@ class ChoiceSearch {
    * moved: the document gives the graph's arc under the parent the graph
    * holds it under, at the level it holds it at or none (its span may
    * differ). Kept, it is the graph's; written over, it keeps its parent and
-   * level; copied, the copy is a new arc and the graph's stays.
+   * level; copied, the copy is a new arc and the graph's stays. (The
+   * document's arcs that name it then go under the copy, which can move what
+   * is below them: `varyingArcs` judges that.)
    */
   private placeFixed(id: string): boolean {
     const stored = this.storedArcs.get(id);
@@ -1578,6 +1617,15 @@ class ChoiceSearch {
     const level = typeof stored.level === 'number' ? stored.level : 0;
     if (typeof data.level === 'number' && data.level !== level) return false;
     return parentOf(data) === parentOf(stored);
+  }
+
+  /** Whether the graph holds an arc at a level that is not its parent's + 1 (as `ArcHierarchyPlan` reads it). */
+  private storedMisplaced(id: string): boolean {
+    const stored = this.storedArcs.get(id);
+    const parent = stored ? parentOf(stored) : null;
+    const above = parent === null ? undefined : this.storedArcs.get(parent);
+    if (!stored || !above) return false;
+    return storedArcNode(stored).level !== storedArcNode(above).level + 1;
   }
 
   /** Every arc the graph or the document names as a parent. */
