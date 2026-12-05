@@ -62,6 +62,19 @@ const copyIdFromParams = (req: AuthenticatedRequest): string | undefined => req.
 
 const readGraphAuth = [...readGraphsAuth, authorizeGraphAccess(graphIdFromParams) as RequestHandler];
 
+/**
+ * A version number from a path or query: digits only, so `1.5`, `1e2`, `0x10`
+ * and `+1` are refused rather than read as some other version (`parseInt`
+ * took `1.5` as 1).
+ */
+function parseVersion(value: unknown): number {
+  const version = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(version)) {
+    throw new ValidationError('Version must be a non-negative integer', 'version', value);
+  }
+  return version;
+}
+
 const writeGraphAuth = [...writeGraphsAuth, authorizeGraphAccess(graphIdFromParams) as RequestHandler];
 
 /**
@@ -657,10 +670,7 @@ graphRoutes.put(
   ...writeGraphAuth,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
-      const version = parseInt(req.params.version, 10);
-      if (isNaN(version) || version < 0) {
-        throw new ValidationError('Version must be a non-negative integer', 'version', req.params.version);
-      }
+      const version = parseVersion(req.params.version);
       const label = req.body?.label;
       if (typeof label !== 'string') {
         throw new ValidationError('label must be a string (empty to clear the name)', 'label', label);
@@ -683,11 +693,7 @@ graphRoutes.post(
     try {
       const service = req.container.graphService;
 
-      const version = parseInt(req.params.version, 10);
-
-      if (isNaN(version) || version < 0) {
-        throw new ValidationError('Version must be a non-negative integer', 'version', req.params.version);
-      }
+      const version = parseVersion(req.params.version);
 
       // A report a rebuild left that nobody collected is not this rollback's.
       req.container.liveStoreSyncService?.takeReport?.(req.params.id);
@@ -872,21 +878,15 @@ graphRoutes.post(
 );
 
 /**
- * GET /graphs/:id/data - Get the full data for a graph
+ * GET /graphs/:id/data - Get the full data for a graph, at its head or at `?version=`
  */
 graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
     const service = req.container.graphService;
 
+    // A version the graph does not have is a 404 (the version store's NotFoundError).
     const { version } = req.query;
-
-    let parsedVersion: number | undefined;
-    if (version !== undefined) {
-      parsedVersion = parseInt(version as string, 10);
-      if (isNaN(parsedVersion) || parsedVersion < 0) {
-        throw new ValidationError('Version must be a non-negative integer', 'version', version);
-      }
-    }
+    const parsedVersion = version === undefined ? undefined : parseVersion(version);
 
     const data = await service.getGraphData(req.params.id, parsedVersion);
 
