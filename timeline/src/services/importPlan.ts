@@ -187,11 +187,12 @@ export interface ImportPlan {
   /** The arcs as the plan leaves them, built once for the plan and its judgement. */
   readonly arcHierarchy?: FinalHierarchy;
   /**
-   * The document's entities a conflict was raised for (`kind:originalId`):
-   * an id the graph holds, or a new arc outside its parent. A choice on one
-   * of them may change the judgement.
+   * How each of the document's entities a conflict was raised for
+   * (`kind:originalId`) was settled: an id the graph holds, or a new arc
+   * outside its parent. The judgement tries the other choices on them to say
+   * which refusals a choice clears (`settleable`).
    */
-  readonly conflicted?: ReadonlySet<string>;
+  readonly settled?: ReadonlyMap<string, SettledConflict>;
 }
 
 /** The arcs as a plan leaves them, and what does not fit. */
@@ -269,10 +270,14 @@ export function planImport(input: PlanInput): ImportPlan {
     }
     return `${originalId}_imported_${crypto.randomUUID()}`;
   };
-  const conflicted = new Set<string>();
-  const decide = (kind: ImportEntityKind, id: string): { action: PlannedAction; id: string } => {
+  const choices = new Map<string, SettledConflict>();
+  const settledAs = (kind: ImportEntityKind, id: string): SettledConflict | undefined => {
     const settled = id === '' ? undefined : input.settle(kind, id);
-    if (settled !== undefined) conflicted.add(`${kind}:${id}`);
+    if (settled !== undefined) choices.set(`${kind}:${id}`, settled);
+    return settled;
+  };
+  const decide = (kind: ImportEntityKind, id: string): { action: PlannedAction; id: string } => {
+    const settled = settledAs(kind, id);
     if (settled === 'skip') return { action: 'skip', id };
     // A copy is of something the graph holds: a conflict on an entity it does
     // not (an event outside its arc, say) settled `rename` writes it under its own id.
@@ -344,6 +349,8 @@ export function planImport(input: PlanInput): ImportPlan {
           ? 'effect'
           : undefined;
     if (missing) {
+      // Its choice is recorded all the same: another choice on its end may write it.
+      settledAs('relationship', entity.id);
       const eventId = missing === 'cause' ? link.cause_event_id : link.effect_event_id;
       return {
         index,
@@ -437,21 +444,21 @@ export function planImport(input: PlanInput): ImportPlan {
     relevelled,
     calendar: input.calendar,
     arcHierarchy,
-    conflicted,
+    settled: choices,
   };
 }
 
-/**
- * The causal order of the graph a plan ends with. Every link the plan writes
- * is judged at the final dates of the events it joins -- the document's for
- * an event it writes (or a renamed copy), the stored one for an event the
- * graph keeps or alone holds -- and so is every link the graph keeps whose
- * event the plan re-dates (one already out of order before is left to the
- * validator, as every re-dating path leaves it: see `newlyInvertedLinks`).
- * An end in another graph is not judged here, even when this graph holds an
- * event with the same id.
- */
-export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): ImportError[] {
+/** The dates the causal checks read: the graph's, and the ones the plan ends with. */
+interface CausalState {
+  /** The graph's events' dates, by id. */
+  readonly stored: ReadonlyMap<string, Date>;
+  /** Each event's date in the graph the plan ends with, by its final id. */
+  readonly final: ReadonlyMap<string, Date>;
+  /** The graph's events the plan writes over with a date, to their index in the document. */
+  readonly redated: ReadonlyMap<string, number>;
+}
+
+function causalState(plan: ImportPlan, graph: ImportGraphState): CausalState {
   const stored = new Map<string, Date>();
   for (const event of graph.events) {
     const time = instantOf(event.timestamp);
@@ -465,30 +472,104 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
     final.set(event.id, event.time);
     if (event.action === 'overwrite') redated.set(event.id, event.index);
   }
+  return { stored, final, redated };
+}
 
-  const errors: ImportError[] = [];
-  const said = new Set<string>();
-  const settle = settleableOf(plan, graph);
-  const refuse = (path: string, causeId: string, effectId: string, settleable: boolean): void => {
-    const message = `Causal paradox: cause event (${causeId}) occurs after effect event (${effectId})`;
-    if (said.has(`${path}\u0000${message}`)) return;
-    said.add(`${path}\u0000${message}`);
-    errors.push({ path, message, code: 'CAUSAL_PARADOX', ...(settleable ? { settleable: true } : {}) });
-  };
+/**
+ * What a refusal is about, whatever path or words it is reported with: the
+ * check, and the entities of the document (by the ids it gives them) or of
+ * the graph that it judges. A choice clears a refusal when, the plan made
+ * with it, none of its subjects is refused.
+ */
+type About = { readonly subject: string } & (
+  | { readonly check: 'order'; readonly link: PlannedLink }
+  | { readonly check: 'kept-order' }
+  | { readonly check: 'cycle'; readonly event: string }
+  | { readonly check: 'arc'; readonly arcs: readonly string[] }
+  | { readonly check: 'event-arc'; readonly event: string; readonly arc: string }
+);
+
+const subjectOf = (...parts: string[]): string => parts.join('\u0000');
+
+interface Refusal {
+  readonly error: ImportError;
+  readonly about: About[];
+}
+
+/** The refusals of one check, each said once (a path and a message). */
+class Refusals {
+  readonly list: Refusal[] = [];
+  private readonly said = new Map<string, Refusal>();
+  add(code: ImportError['code'], path: string, message: string, about: About): void {
+    const said = this.said.get(`${path}\u0000${message}`);
+    if (said) {
+      if (!said.about.some((known) => known.subject === about.subject)) said.about.push(about);
+      return;
+    }
+    const refusal: Refusal = { error: { path, message, code }, about: [about] };
+    this.said.set(`${path}\u0000${message}`, refusal);
+    this.list.push(refusal);
+  }
+}
+
+/**
+ * The causal order of the graph a plan ends with. Every link the plan writes
+ * is judged at the final dates of the events it joins -- the document's for
+ * an event it writes (or a renamed copy), the stored one for an event the
+ * graph keeps or alone holds -- and so is every link the graph keeps whose
+ * event the plan re-dates (one already out of order before is left to the
+ * validator, as every re-dating path leaves it: see `newlyInvertedLinks`).
+ * An end in another graph is not judged here, even when this graph holds an
+ * event with the same id.
+ *
+ * In a merge, a refusal that some choice on the conflicts it involves clears
+ * carries `settleable: true` (see {@link ChoiceSearch}): the import wizard
+ * checks before the choices are made, and shows only those as warnings.
+ */
+export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): ImportError[] {
+  const state = causalState(plan, graph);
+  const order = orderRefusals(plan, graph, state);
+  const refused =
+    order.length > 0 ? order : [...cycleRefusals(plan, graph, state), ...hierarchyRefusals(plan, graph, state)];
+  if (refused.length === 0) return [];
+  const search = plan.mode === 'merge' ? new ChoiceSearch(plan, graph, state) : undefined;
+  return refused.map(({ error, about }) => (search?.clears(about) ? { ...error, settleable: true } : error));
+}
+
+/**
+ * Every check's refusals of the graph a plan ends with, each with what it is
+ * about (its subjects) and without `settleable`: the cycles and the arcs are
+ * judged even when a link is out of order, which `judgeImportPlan` reports
+ * alone. For the property that `settleable` is exact: a refusal is cleared by
+ * a choice when the plan made with it refuses none of its subjects.
+ */
+export function judgeEveryCheck(
+  plan: ImportPlan,
+  graph: ImportGraphState
+): Array<{ error: ImportError; subjects: string[] }> {
+  const state = causalState(plan, graph);
+  return [
+    ...orderRefusals(plan, graph, state),
+    ...cycleRefusals(plan, graph, state),
+    ...hierarchyRefusals(plan, graph, state),
+  ].map(({ error, about }) => ({ error, subjects: about.map((each) => each.subject) }));
+}
+
+/** A cause after its effect: each link the plan writes, and each the graph keeps whose event it re-dates. */
+function orderRefusals(plan: ImportPlan, graph: ImportGraphState, { stored, final, redated }: CausalState): Refusal[] {
+  const refusals = new Refusals();
+  const message = (causeId: string, effectId: string): string =>
+    `Causal paradox: cause event (${causeId}) occurs after effect event (${effectId})`;
 
   for (const link of plan.links) {
     if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
     const [causeTime, effectTime] = [final.get(link.cause), final.get(link.effect)];
     if (causeTime && effectTime && isTemporalInversion(causeTime, effectTime)) {
-      const settleable =
-        settle.link(link.originalId) ||
-        settle.event(link.data.cause_event_id) ||
-        settle.event(link.data.effect_event_id);
-      refuse(
+      refusals.add(
+        'CAUSAL_PARADOX',
         `$.data.causalRelationships[${link.index}]`,
-        link.data.cause_event_id,
-        link.data.effect_event_id,
-        settleable
+        message(link.data.cause_event_id, link.data.effect_event_id),
+        { check: 'order', link, subject: subjectOf('order', 'link', String(link.index)) }
       );
     }
   }
@@ -510,55 +591,15 @@ export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): Impo
       (id) => final.get(id)
     )) {
       const moved = redated.get(link.cause_event_id) ?? redated.get(link.effect_event_id)!;
-      // A link the graph keeps, out of order only at a date the import writes over: keeping the graph's date settles it.
-      refuse(`$.data.events[${moved}].timestamp`, link.cause_event_id, link.effect_event_id, true);
+      refusals.add(
+        'CAUSAL_PARADOX',
+        `$.data.events[${moved}].timestamp`,
+        message(link.cause_event_id, link.effect_event_id),
+        { check: 'kept-order', subject: subjectOf('order', 'kept', link.cause_event_id, link.effect_event_id) }
+      );
     }
   }
-  if (errors.length > 0) return errors;
-  return [...cycleErrors(plan, graph, final, redated, settle), ...hierarchyErrors(plan, graph, final, settle)];
-}
-
-/**
- * Whether a choice could change a refusal: one that involves an entity of
- * the document's with a conflict the user settles (in a merge): an id the
- * graph already holds, or a new arc outside its parent. A refusal that
- * involves only entities without one stands whatever is chosen. The wizard checks a merge
- * before the choices are made, and shows only these as warnings.
- */
-interface Settleable {
-  event(id: string): boolean;
-  arc(id: string): boolean;
-  link(id: string): boolean;
-}
-function settleableOf(plan: ImportPlan, graph: ImportGraphState): Settleable {
-  if (plan.mode !== 'merge') return { event: () => false, arc: () => false, link: () => false };
-  // Every entity of the document's with a conflict the user settles (an id
-  // the graph holds, or a new arc outside its parent), and every one the
-  // graph holds that the document gives.
-  const conflicted = (
-    kind: ImportEntityKind,
-    planned: ReadonlyArray<{ originalId: string }>,
-    held: StoredRecord[]
-  ): Set<string> => {
-    const holds = new Set(held.map((entity) => entity.id));
-    return new Set(
-      planned
-        .map((entity) => entity.originalId)
-        .filter((id) => id !== '' && (holds.has(id) || plan.conflicted?.has(`${kind}:${id}`)))
-    );
-  };
-  const events = conflicted('event', plan.events, graph.events);
-  const arcs = conflicted('arc', plan.arcs, graph.arcs);
-  const links = conflicted('relationship', plan.links, graph.relationships);
-  // A renamed copy is the conflicted original's.
-  const original = new Map<string, string>();
-  for (const arc of plan.arcs) original.set(arc.id, arc.originalId);
-  for (const event of plan.events) original.set(`event:${event.id}`, event.originalId);
-  return {
-    event: (id) => events.has(original.get(`event:${id}`) ?? id),
-    arc: (id) => arcs.has(original.get(id) ?? id),
-    link: (id) => links.has(id),
-  };
+  return refusals.list;
 }
 
 /** The parent an arc names: its `parent_arc_id`, else its metadata's `parentArcId` (the order the export reads). */
@@ -581,25 +622,34 @@ function arcsOf(metadata: unknown): string[] {
   return named;
 }
 
-/**
- * The arc hierarchy the plan ends with, judged as every other write of an arc
- * is (`ArcHierarchyPlan`, the rules of the arc routes and the CLI): each arc
- * the plan writes against the parent it ends with -- one that exists, a
- * level below it, within its span -- and the arcs the graph keeps under one
- * whose span the plan changes; and each event against the arc it ends in:
- * one the plan writes, or one whose arc the plan writes, outside that arc's
- * final span is refused, and so is an event placed in an arc of the document
- * the import leaves out. What the graph already held out of place, the plan
- * not touching it, is left to the validator.
- */
-function hierarchyErrors(
-  plan: ImportPlan,
-  graph: ImportGraphState,
-  final: ReadonlyMap<string, Date>,
-  settle: Settleable
-): ImportError[] {
-  if (!plan.arcHierarchy) return [];
-  return hierarchyProblems(plan, graph, final, plan.arcHierarchy, settle);
+/** A graph's arc as the hierarchy holds it. */
+function storedArcNode(arc: StoredRecord): ArcNode {
+  const parent = parentOf(arc);
+  return {
+    id: arc.id,
+    name: typeof arc.name === 'string' ? arc.name : arc.id,
+    level: typeof arc.level === 'number' ? arc.level : 0,
+    parent,
+    metaParent: parent,
+    start: instantOf(arc.start_time),
+    end: instantOf(arc.end_time),
+  };
+}
+
+/** A document's arc as the plan writes it, under the parent it ends with. */
+function arcRequest(
+  arc: PlannedEntity<ExportedArc>,
+  finalId: ImportPlan['finalId']
+): Parameters<ArcHierarchyPlan['create']>[0] {
+  const named = parentOf(arc.data as unknown as Record<string, unknown>);
+  return {
+    name: arc.data.name,
+    // Without a level it follows its parent, as an arc route places it.
+    level: typeof arc.data.level === 'number' ? arc.data.level : undefined,
+    start_time: arc.data.start_time,
+    end_time: arc.data.end_time,
+    parent_arc_id: named === null ? null : finalId('arc', named),
+  };
 }
 
 /**
@@ -613,63 +663,72 @@ function finalHierarchy(
   graph: ImportGraphState,
   calendar: WorldCalendarSet | undefined
 ): FinalHierarchy {
-  const merge = plan.mode === 'merge';
   const nodes = new Map<string, ArcNode>();
-  if (merge) {
-    for (const arc of graph.arcs) {
-      const parent = parentOf(arc);
-      nodes.set(arc.id, {
-        id: arc.id,
-        name: typeof arc.name === 'string' ? arc.name : arc.id,
-        level: typeof arc.level === 'number' ? arc.level : 0,
-        parent,
-        metaParent: parent,
-        start: instantOf(arc.start_time),
-        end: instantOf(arc.end_time),
-      });
-    }
-  }
+  if (plan.mode === 'merge') for (const arc of graph.arcs) nodes.set(arc.id, storedArcNode(arc));
   const hierarchy = new ArcHierarchyPlan(nodes, momentText(calendar));
   const written = new Map<string, number>();
   for (const arc of plan.arcs) {
     if (arc.action === 'skip' || arc.id === '') continue;
-    const named = parentOf(arc.data as unknown as Record<string, unknown>);
-    const request = {
-      name: arc.data.name,
-      // Without a level it follows its parent, as an arc route places it.
-      level: typeof arc.data.level === 'number' ? arc.data.level : undefined,
-      start_time: arc.data.start_time,
-      end_time: arc.data.end_time,
-      parent_arc_id: named === null ? null : plan.finalId('arc', named),
-    };
+    const request = arcRequest(arc, plan.finalId);
     // Written whole: a parent it names at level 0 is a contradiction, not a promotion.
     if (arc.action === 'overwrite' && hierarchy.get(arc.id)) hierarchy.update(arc.id, request, { asWritten: true });
-    else hierarchy.create({ id: arc.id, ...request });
+    else hierarchy.create({ ...request, id: arc.id });
     written.set(arc.id, arc.index);
   }
   // Judged once, which also settles the level of each arc that follows its parent.
   return { hierarchy, written, problems: hierarchy.problemList() };
 }
 
-function hierarchyProblems(
-  plan: ImportPlan,
-  graph: ImportGraphState,
-  final: ReadonlyMap<string, Date>,
-  { hierarchy, written, problems }: FinalHierarchy,
-  settle: Settleable
-): ImportError[] {
+/**
+ * What an arc's problem is about: the arc and the one it names beside it (its
+ * parent, or the parent it does not fit), by the ids the document gives them
+ * (a renamed copy is its original's), and whether it is the arc's place (its
+ * parent and level) or its span.
+ */
+function arcSubject(problem: HierarchyProblem, original: (id: string) => string): string {
+  const check = problem.kind === 'time-parent' || problem.kind === 'time-child' ? 'span' : 'place';
+  return subjectOf('arc', check, original(problem.id), problem.other === undefined ? '' : original(problem.other));
+}
+
+/** Each arc the plan writes, by its final id, to the id the document gives it. */
+function arcOrigins(plan: ImportPlan): Map<string, string> {
+  const origins = new Map<string, string>();
+  for (const arc of plan.arcs) if (arc.id !== '') origins.set(arc.id, arc.originalId);
+  return origins;
+}
+
+/** Whether a moment falls outside an arc's span (not judged when either is unknown). */
+function outsideOf(time: Date | undefined, arc: ArcNode | null): boolean {
+  if (!time || !arc?.start || !arc.end) return false;
+  return compareInstants(time, arc.start) < 0 || compareInstants(time, arc.end) > 0;
+}
+
+/**
+ * The arc hierarchy the plan ends with, judged as every other write of an arc
+ * is (`ArcHierarchyPlan`, the rules of the arc routes and the CLI): each arc
+ * the plan writes against the parent it ends with -- one that exists, a
+ * level below it, within its span -- and the arcs the graph keeps under one
+ * whose span the plan changes; and each event against the arc it ends in:
+ * one the plan writes, or one whose arc the plan writes, outside that arc's
+ * final span is refused, and so is an event placed in an arc of the document
+ * the import leaves out. What the graph already held out of place, the plan
+ * not touching it, is left to the validator.
+ */
+function hierarchyRefusals(plan: ImportPlan, graph: ImportGraphState, { final }: CausalState): Refusal[] {
+  if (!plan.arcHierarchy) return [];
+  const { hierarchy, written, problems } = plan.arcHierarchy;
   const merge = plan.mode === 'merge';
-  const errors: ImportError[] = [];
-  const said = new Set<string>();
-  const refuse = (path: string, message: string, settleable: boolean): void => {
-    if (said.has(`${path}\u0000${message}`)) return;
-    said.add(`${path}\u0000${message}`);
-    errors.push({ path, message, code: 'ARC_HIERARCHY_VIOLATION', ...(settleable ? { settleable: true } : {}) });
-  };
+  const refusals = new Refusals();
+  const origins = arcOrigins(plan);
+  const original = (id: string): string => origins.get(id) ?? id;
   for (const problem of problems) {
     const at = written.get(problem.id) ?? (problem.other !== undefined ? written.get(problem.other) : undefined);
-    const settleable = settle.arc(problem.id) || (problem.other !== undefined && settle.arc(problem.other));
-    refuse(at === undefined ? '$.data.arcs' : `$.data.arcs[${at}]`, problem.message, settleable);
+    const arcs = [original(problem.id), ...(problem.other === undefined ? [] : [original(problem.other)])];
+    refusals.add('ARC_HIERARCHY_VIOLATION', at === undefined ? '$.data.arcs' : `$.data.arcs[${at}]`, problem.message, {
+      check: 'arc',
+      arcs,
+      subject: arcSubject(problem, original),
+    });
   }
 
   // Each event against the arc it ends in, its dates in the graph's calendar.
@@ -677,30 +736,31 @@ function hierarchyProblems(
   // An arc the document or the graph names that the graph will not end with:
   // one the import skips that the graph does not hold, or one `replace` drops.
   const known = new Set<string>([...graph.arcs.map((arc) => arc.id), ...plan.arcs.map((arc) => arc.originalId)]);
-  const judge = (
-    eventId: string,
-    time: Date | undefined,
-    arcIds: string[],
-    path: string,
-    eventSettleable: boolean
-  ): void => {
-    for (const arcId of arcIds) {
+  // `arcIds`: each arc it is placed in, as its final id and the id it is named by.
+  const judge = (eventId: string, time: Date | undefined, arcIds: Array<[string, string]>, path: string): void => {
+    for (const [arcId, named] of arcIds) {
       const arc = hierarchy.get(arcId);
-      const settleable = eventSettleable || settle.arc(arcId);
+      const about: About = {
+        check: 'event-arc',
+        event: eventId,
+        arc: named,
+        subject: subjectOf('event-arc', eventId, named),
+      };
       if (!arc && known.has(arcId)) {
-        refuse(
+        refusals.add(
+          'ARC_HIERARCHY_VIOLATION',
           path,
           `Event "${eventId}" is placed in arc "${arcId}", which the graph would not hold after the import (it skips it, or replaces the graph without it)`,
-          settleable
+          about
         );
         continue;
       }
-      if (!arc || !arc.start || !arc.end || !time) continue;
-      if (compareInstants(time, arc.start) < 0 || compareInstants(time, arc.end) > 0) {
-        refuse(
+      if (arc && time && outsideOf(time, arc)) {
+        refusals.add(
+          'ARC_HIERARCHY_VIOLATION',
           path,
           `Event "${eventId}" (${when(time)}) falls outside arc "${arc.name}" (${when(arc.start)} to ${when(arc.end)})`,
-          settleable
+          about
         );
       }
     }
@@ -712,9 +772,8 @@ function hierarchyProblems(
     judge(
       event.originalId,
       event.time,
-      arcsOf(event.data.metadata).map((id) => plan.finalId('arc', id)),
-      `$.data.events[${event.index}].timestamp`,
-      settle.event(event.id)
+      arcsOf(event.data.metadata).map((id) => [plan.finalId('arc', id), id]),
+      `$.data.events[${event.index}].timestamp`
     );
   }
   if (merge && written.size > 0) {
@@ -723,77 +782,23 @@ function hierarchyProblems(
       if (planned.has(event.id)) continue;
       const arcIds = arcsOf(event.metadata).filter((id) => written.has(id));
       if (arcIds.length === 0) continue;
-      judge(event.id, final.get(event.id), arcIds, `$.data.arcs[${written.get(arcIds[0]!)}]`, false);
+      judge(
+        event.id,
+        final.get(event.id),
+        arcIds.map((id) => [id, id]),
+        `$.data.arcs[${written.get(arcIds[0]!)}]`
+      );
     }
   }
-  return errors;
+  return refusals.list;
 }
 
 /**
- * Cycles in the graph a plan ends with. A cause may share its effect's moment,
- * so links between events at one moment can close a loop, which no link in
- * order can (every other link moves forward in time). A cycle the import
- * closes -- through a link it writes, or a link the graph keeps between events
- * it re-dates to one moment -- is refused; one the graph already held is left
- * to the validator, as every write leaves it.
+ * The strongly connected components of a directed graph (Tarjan's, with its
+ * own stack: a long chain must not overflow the call stack), each node to its
+ * component's number.
  */
-function cycleErrors(
-  plan: ImportPlan,
-  graph: ImportGraphState,
-  final: ReadonlyMap<string, Date>,
-  redated: ReadonlyMap<string, number>,
-  settle: Settleable
-): ImportError[] {
-  type Edge = { cause: string; effect: string; path?: string; label: [string, string]; settleable: boolean };
-  const edges: Edge[] = [];
-  const sameMoment = (cause: string, effect: string): boolean => {
-    const [causeTime, effectTime] = [final.get(cause), final.get(effect)];
-    return causeTime !== undefined && effectTime !== undefined && isSimultaneous(causeTime, effectTime);
-  };
-  for (const link of plan.links) {
-    if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
-    if (sameMoment(link.cause, link.effect)) {
-      const settleable = settle.link(link.originalId) || settle.event(link.cause) || settle.event(link.effect);
-      edges.push({
-        cause: link.cause,
-        effect: link.effect,
-        path: `$.data.causalRelationships[${link.index}]`,
-        label: [link.data.cause_event_id, link.data.effect_event_id],
-        settleable,
-      });
-    }
-  }
-  if (plan.mode === 'merge') {
-    // The graph's links the plan does not write over.
-    const replaced = new Set(plan.links.filter((link) => link.action === 'overwrite').map((link) => link.id));
-    for (const link of graph.relationships) {
-      const { cause_event_id: cause, effect_event_id: effect, causeGraphId, effectGraphId } = link;
-      if (replaced.has(link.id) || typeof cause !== 'string' || typeof effect !== 'string') continue;
-      if (!isLocal(causeGraphId, plan.graphId) || !isLocal(effectGraphId, plan.graphId)) continue;
-      if (!sameMoment(cause, effect)) continue;
-      const moved = redated.get(cause) ?? redated.get(effect);
-      // A link of the graph's the document gives under its id: the choice on
-      // that conflict (overwrite it, or skip it) may break the cycle.
-      edges.push({
-        cause,
-        effect,
-        path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`,
-        label: [cause, effect],
-        settleable: moved !== undefined || settle.link(link.id) || settle.event(cause) || settle.event(effect),
-      });
-    }
-  }
-  if (!edges.some((edge) => edge.path)) return [];
-
-  // The strongly connected components of the same-moment links (Tarjan's,
-  // with its own stack: a long chain must not overflow the call stack). A
-  // link closes a cycle when its two ends are in one component.
-  const next = new Map<string, string[]>();
-  for (const edge of edges) {
-    const effects = next.get(edge.cause);
-    if (effects) effects.push(edge.effect);
-    else next.set(edge.cause, [edge.effect]);
-  }
+function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<string, number> {
   const order = new Map<string, number>();
   const low = new Map<string, number>();
   const component = new Map<string, number>();
@@ -838,22 +843,587 @@ function cycleErrors(
       }
     }
   }
+  return component;
+}
 
-  // A cycle a choice could break: one of its links, or one of its events,
-  // is in a conflict the user settles.
-  const settleableComponents = new Set<number>();
-  for (const edge of edges)
-    if (edge.settleable && component.get(edge.cause) === component.get(edge.effect))
-      settleableComponents.add(component.get(edge.cause)!);
-  const errors: ImportError[] = [];
-  const said = new Set<string>();
-  for (const edge of edges) {
-    if (!edge.path || component.get(edge.cause) !== component.get(edge.effect)) continue;
-    const message = `Causal cycle detected: the link "${edge.label[0]}" -> "${edge.label[1]}" closes a cycle among events at the same moment`;
-    if (said.has(`${edge.path}\u0000${message}`)) continue;
-    said.add(`${edge.path}\u0000${message}`);
-    const settleable = settleableComponents.has(component.get(edge.cause)!);
-    errors.push({ path: edge.path, message, code: 'CAUSAL_PARADOX', ...(settleable ? { settleable: true } : {}) });
+/** A directed graph from its edges, for {@link stronglyConnected}. */
+function successors(edges: Iterable<{ from: string; to: string }>): Map<string, string[]> {
+  const next = new Map<string, string[]>();
+  for (const { from, to } of edges) {
+    const list = next.get(from);
+    if (list) list.push(to);
+    else next.set(from, [to]);
   }
-  return errors;
+  return next;
+}
+
+/**
+ * Cycles in the graph a plan ends with. A cause may share its effect's moment,
+ * so links between events at one moment can close a loop, which no link in
+ * order can (every other link moves forward in time). A cycle the import
+ * closes -- through a link it writes, or a link the graph keeps between events
+ * it re-dates to one moment -- is refused; one the graph already held is left
+ * to the validator, as every write leaves it.
+ */
+function cycleRefusals(plan: ImportPlan, graph: ImportGraphState, { final, redated }: CausalState): Refusal[] {
+  type Edge = { from: string; to: string; path?: string; label: [string, string]; about: About };
+  const edges: Edge[] = [];
+  const sameMoment = (cause: string, effect: string): boolean => {
+    const [causeTime, effectTime] = [final.get(cause), final.get(effect)];
+    return causeTime !== undefined && effectTime !== undefined && isSimultaneous(causeTime, effectTime);
+  };
+  for (const link of plan.links) {
+    if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
+    if (!sameMoment(link.cause, link.effect)) continue;
+    edges.push({
+      from: link.cause,
+      to: link.effect,
+      path: `$.data.causalRelationships[${link.index}]`,
+      label: [link.data.cause_event_id, link.data.effect_event_id],
+      about: {
+        check: 'cycle',
+        event: link.data.cause_event_id,
+        subject: subjectOf('cycle', 'link', String(link.index)),
+      },
+    });
+  }
+  if (plan.mode === 'merge') {
+    // The graph's links the plan does not write over.
+    const replaced = new Set(plan.links.filter((link) => link.action === 'overwrite').map((link) => link.id));
+    for (const link of graph.relationships) {
+      const { cause_event_id: cause, effect_event_id: effect, causeGraphId, effectGraphId } = link;
+      if (replaced.has(link.id) || typeof cause !== 'string' || typeof effect !== 'string') continue;
+      if (!isLocal(causeGraphId, plan.graphId) || !isLocal(effectGraphId, plan.graphId)) continue;
+      if (!sameMoment(cause, effect)) continue;
+      const moved = redated.get(cause) ?? redated.get(effect);
+      edges.push({
+        from: cause,
+        to: effect,
+        path: moved === undefined ? undefined : `$.data.events[${moved}].timestamp`,
+        label: [cause, effect],
+        about: { check: 'cycle', event: cause, subject: subjectOf('cycle', 'kept', cause, effect) },
+      });
+    }
+  }
+  if (!edges.some((edge) => edge.path)) return [];
+
+  // A link closes a cycle when its two ends are in one component.
+  const component = stronglyConnected(successors(edges));
+  const refusals = new Refusals();
+  for (const edge of edges) {
+    if (!edge.path || component.get(edge.from) !== component.get(edge.to)) continue;
+    refusals.add(
+      'CAUSAL_PARADOX',
+      edge.path,
+      `Causal cycle detected: the link "${edge.label[0]}" -> "${edge.label[1]}" closes a cycle among events at the same moment`,
+      edge.about
+    );
+  }
+  return refusals.list;
+}
+
+type Choice = SettledConflict;
+/** A choice for some of the conflicts (`kind:id`); every other entity is as the plan settled it. */
+type Assignment = ReadonlyMap<string, Choice>;
+type ConflictKind = 'event' | 'arc' | 'relationship';
+
+/**
+ * How many combinations of choices one search tries at most (six entities
+ * with three choices each), and how much work all the searches of one
+ * judgement may do (in entities judged). Past either, a refusal is marked
+ * `settleable` without trying: see {@link ChoiceSearch}.
+ */
+const MOST_COMBINATIONS = 729;
+const SEARCH_BUDGET = 100_000;
+
+/** The id a search gives an entity's renamed copy (a plan gives it a fresh one). */
+const COPY = '\u0000copy\u0000';
+const copyOf = (id: string): string => `${COPY}${id}`;
+
+/**
+ * Whether some choice on the conflicts of a merge clears a refusal, so the
+ * import wizard, which checks before the choices are made, can tell a refusal
+ * the conflict step can settle (a warning) from one it cannot (an error).
+ *
+ * The choices are those the conflict step offers: for each entity of the
+ * document's with a conflict (an id the graph holds, or a new arc or event
+ * outside its arc), keep the graph's (`skip`), write the document's over it
+ * (`overwrite`), or add the document's as a copy (`rename`, which for an
+ * entity the graph does not hold writes it under its own id). One choice
+ * settles every conflict of an entity. A refusal is cleared by a combination
+ * of choices when, the plan made with them, none of its subjects (see
+ * `About`) is refused: the same link out of order, the same cycle link, the
+ * same arc out of place or out of its parent's span, the same event outside
+ * the same arc.
+ *
+ * Each check is tried on only the entities that can change it, and exactly:
+ * - a link out of order: the link's own choice and its two events' (at most
+ *   27 combinations, each judged on its own);
+ * - an event outside its arc: the event's choice and the arc's (at most 9);
+ * - a cycle at one moment: every choice in the component of links that could
+ *   join events at one moment under some choice (outside it no choice adds
+ *   or removes a link of the cycle);
+ * - an arc out of place or out of span: the two arcs' choices and those of
+ *   every arc above either, as the graph or the document places it (the
+ *   level each follows, the cycle it is on and its parent all come from
+ *   above), each combination judged by building the hierarchy again;
+ * - a link of the graph's out of order at a date the import writes over:
+ *   always (keeping the graph's event keeps its date).
+ *
+ * Past {@link MOST_COMBINATIONS} for one search, or {@link SEARCH_BUDGET} for
+ * all of them, a refusal is marked settleable without trying. That is the
+ * safe direction: a refusal wrongly marked settleable lets the wizard pass
+ * Validate and the import then refuses with its reasons (an extra step),
+ * while one wrongly marked unsettleable blocks an import some choices allow.
+ *
+ * It judges each refusal on its own: two refusals that need opposite choices
+ * are each settleable, though no one set of choices clears both.
+ */
+class ChoiceSearch {
+  private readonly held: Record<ConflictKind, ReadonlySet<string>>;
+  private readonly events = new Map<string, PlannedEvent>();
+  private readonly arcs = new Map<string, PlannedEntity<ExportedArc>>();
+  private readonly links = new Map<string, PlannedLink>();
+  private readonly storedEvents = new Map<string, StoredRecord>();
+  private readonly storedArcs = new Map<string, StoredRecord>();
+  /** Where each of the graph's arcs is in its list. */
+  private readonly storedArcOrder = new Map<string, number>();
+  /** Every arc the document gives under an id, in its order. */
+  private readonly givenArcs = new Map<string, Array<PlannedEntity<ExportedArc>>>();
+  private readonly arcOrigins: Map<string, string>;
+  private budget = SEARCH_BUDGET;
+  /** Each arc's node under a choice. */
+  private readonly nodes = new Map<string, ArcNode | null>();
+  /** The arc problems' subjects under each assignment that changes an arc. */
+  private readonly builds = new Map<string, ReadonlySet<string>>();
+  /** The links that could join events at one moment under some choice, and their components. */
+  private possible?: {
+    component: Map<string, number>;
+    members: Map<number, string[]>;
+    links: PlannedLink[];
+    kept: Array<{ id: string; cause: string; effect: string }>;
+  };
+  /** The cycle subjects some choice clears, per component of `possible`. */
+  private readonly cycleClears = new Map<number, ReadonlySet<string>>();
+
+  constructor(
+    private readonly plan: ImportPlan,
+    private readonly graph: ImportGraphState,
+    private readonly state: CausalState
+  ) {
+    this.held = {
+      event: new Set(graph.events.map((entity) => entity.id)),
+      arc: new Set(graph.arcs.map((entity) => entity.id)),
+      relationship: new Set(graph.relationships.map((entity) => entity.id)),
+    };
+    const index = <T extends { originalId: string }>(list: readonly T[], into: Map<string, T>): void => {
+      for (const entity of list)
+        if (entity.originalId !== '' && !into.has(entity.originalId)) into.set(entity.originalId, entity);
+    };
+    index(plan.events, this.events);
+    index(plan.arcs, this.arcs);
+    index(plan.links, this.links);
+    for (const event of graph.events) this.storedEvents.set(event.id, event);
+    graph.arcs.forEach((arc, at) => {
+      this.storedArcs.set(arc.id, arc);
+      this.storedArcOrder.set(arc.id, at);
+    });
+    for (const arc of plan.arcs) {
+      const list = this.givenArcs.get(arc.originalId);
+      if (list) list.push(arc);
+      else this.givenArcs.set(arc.originalId, [arc]);
+    }
+    this.arcOrigins = arcOrigins(plan);
+  }
+
+  /** Whether some choice clears every subject of a refusal (each on its own). */
+  clears(about: readonly About[]): boolean {
+    return about.every((each) => {
+      switch (each.check) {
+        case 'order':
+          return this.clearsOrder(each.link);
+        case 'kept-order':
+          // Only an overwrite re-dates the graph's event; keeping it (skip) keeps its date.
+          return true;
+        case 'cycle':
+          return this.clearsCycle(each.event, each.subject);
+        case 'arc':
+          return this.clearsArc(each.arcs, each.subject);
+        case 'event-arc':
+          return this.clearsEventArc(each.event, each.arc);
+      }
+    });
+  }
+
+  private planned(kind: ConflictKind): ReadonlyMap<string, PlannedEntity<unknown>> {
+    return kind === 'event' ? this.events : kind === 'arc' ? this.arcs : this.links;
+  }
+
+  /** Whether the conflict step offers a choice on an entity: the document gives it, with a conflict. */
+  private conflicted(kind: ConflictKind, id: string): boolean {
+    return this.planned(kind).has(id) && (this.held[kind].has(id) || this.plan.settled?.has(`${kind}:${id}`) === true);
+  }
+
+  /** The choices that do different things: a copy of what the graph does not hold is the entity itself. */
+  private options(kind: ConflictKind, id: string): Choice[] {
+    return this.held[kind].has(id) ? ['skip', 'overwrite', 'rename'] : ['skip', 'overwrite'];
+  }
+
+  /** What an entity's choice is under an assignment: its own there, else the plan's. */
+  private choice(kind: ConflictKind, id: string, assignment: Assignment): Choice {
+    let chosen = assignment.get(`${kind}:${id}`);
+    if (chosen === undefined) {
+      const entity = this.planned(kind).get(id);
+      if (!entity) return 'skip';
+      if (kind === 'relationship' && (entity as PlannedLink).leftOut)
+        chosen = this.plan.settled?.get(`relationship:${id}`) ?? 'overwrite';
+      else chosen = entity.action === 'skip' ? 'skip' : entity.action === 'rename' ? 'rename' : 'overwrite';
+    }
+    return chosen === 'rename' && !this.held[kind].has(id) ? 'overwrite' : chosen;
+  }
+
+  /** Every combination of choices on the conflicts among `entities`; undefined past {@link MOST_COMBINATIONS}. */
+  private assignments(entities: ReadonlyArray<readonly [ConflictKind, string]>): Assignment[] | undefined {
+    const open = new Map<string, readonly [ConflictKind, string]>();
+    for (const [kind, id] of entities) if (this.conflicted(kind, id)) open.set(`${kind}:${id}`, [kind, id]);
+    let count = 1;
+    for (const [kind, id] of open.values()) count *= this.options(kind, id).length;
+    if (count > MOST_COMBINATIONS) return undefined;
+    let all: Array<Map<string, Choice>> = [new Map()];
+    for (const [key, [kind, id]] of open)
+      all = all.flatMap((assignment) => this.options(kind, id).map((choice) => new Map(assignment).set(key, choice)));
+    return all;
+  }
+
+  /** Charge a search's work to the budget; false when it would overrun it. */
+  private spend(work: number): boolean {
+    if (work > this.budget) return false;
+    this.budget -= work;
+    return true;
+  }
+
+  /** Where a link's end in this graph lands: the event or its copy, and its date; undefined when the graph does not end with it. */
+  private end(id: string, assignment: Assignment): { node: string; time: Date | undefined } | undefined {
+    const event = this.events.get(id);
+    const choice = event ? this.choice('event', id, assignment) : 'skip';
+    if (choice === 'skip') return this.held.event.has(id) ? { node: id, time: this.state.stored.get(id) } : undefined;
+    if (choice === 'rename') return { node: copyOf(id), time: event!.time };
+    return { node: id, time: event!.time ?? this.state.stored.get(id) };
+  }
+
+  /** The date a link the graph keeps reads for one of its events (a copy leaves the graph's event as it is). */
+  private keptTime(id: string, assignment: Assignment): Date | undefined {
+    const time = this.events.get(id)?.time;
+    return time && this.choice('event', id, assignment) === 'overwrite' ? time : this.state.stored.get(id);
+  }
+
+  /** Whether the import writes over the graph's event with a date of its own. */
+  private redates(id: string, assignment: Assignment): boolean {
+    return (
+      this.held.event.has(id) &&
+      this.events.get(id)?.time !== undefined &&
+      this.choice('event', id, assignment) === 'overwrite'
+    );
+  }
+
+  /** Whether the document's link is written over the graph's of the same id. */
+  private replaces(link: PlannedLink, assignment: Assignment): boolean {
+    if (!this.held.relationship.has(link.originalId)) return false;
+    if (this.choice('relationship', link.originalId, assignment) !== 'overwrite') return false;
+    return (
+      (!!link.data.causeGraphId || this.end(link.data.cause_event_id, assignment) !== undefined) &&
+      (!!link.data.effectGraphId || this.end(link.data.effect_event_id, assignment) !== undefined)
+    );
+  }
+
+  /** A link the document writes, out of order: skipped, or with an event kept, copied or left out, it may not be. */
+  private clearsOrder(link: PlannedLink): boolean {
+    if (this.conflicted('relationship', link.originalId)) return true;
+    const { cause_event_id: cause, effect_event_id: effect } = link.data;
+    for (const assignment of this.assignments([
+      ['event', cause],
+      ['event', effect],
+    ])!) {
+      const [from, to] = [this.end(cause, assignment), this.end(effect, assignment)];
+      if (!from?.time || !to?.time || !isTemporalInversion(from.time, to.time)) return true;
+    }
+    return false;
+  }
+
+  /** An event outside its arc, or in one the graph will not hold. */
+  private clearsEventArc(event: string, arc: string): boolean {
+    for (const assignment of this.assignments([
+      ['event', event],
+      ['arc', arc],
+    ])!)
+      if (!this.placedOutside(event, arc, assignment)) return true;
+    return false;
+  }
+
+  /** Whether an event is refused in an arc: the document's (or its copy), or the graph's own in an arc the plan writes. */
+  private placedOutside(eventId: string, arcId: string, assignment: Assignment): boolean {
+    const event = this.events.get(eventId);
+    const choice = event ? this.choice('event', eventId, assignment) : 'skip';
+    if (event && choice !== 'skip' && arcsOf(event.data.metadata).includes(arcId)) {
+      const arc = this.arcNode(arcId, assignment);
+      if (arc ? outsideOf(event.time, arc) : this.storedArcs.has(arcId) || this.arcs.has(arcId)) return true;
+    }
+    const stored = this.storedEvents.get(eventId);
+    if (
+      stored &&
+      !(event && choice === 'overwrite') &&
+      this.arcs.has(arcId) &&
+      this.choice('arc', arcId, assignment) === 'overwrite' &&
+      arcsOf(stored.metadata).includes(arcId)
+    )
+      return outsideOf(this.state.stored.get(eventId), this.arcNode(arcId, assignment));
+    return false;
+  }
+
+  /** An arc as the plan with an assignment leaves it (its span is its own choice's alone); null when it is not there. */
+  private arcNode(id: string, assignment: Assignment): ArcNode | null {
+    const arc = this.arcs.get(id);
+    const choice = arc ? this.choice('arc', id, assignment) : 'skip';
+    const key = `${choice}\u0000${id}`;
+    const known = this.nodes.get(key);
+    if (known !== undefined) return known;
+    const stored = this.storedArcs.get(id);
+    let node: ArcNode | null = stored ? storedArcNode(stored) : null;
+    if (arc && choice !== 'skip') {
+      const overwrite = node !== null && choice === 'overwrite';
+      const alone = new ArcHierarchyPlan(new Map(overwrite ? [[id, node!]] : []));
+      const request = arcRequest(arc, (_kind, named) => named);
+      if (overwrite) alone.update(id, request, { asWritten: true });
+      else alone.create({ ...request, id: choice === 'rename' ? copyOf(id) : id });
+      node = alone.get(choice === 'rename' ? copyOf(id) : id);
+    }
+    this.nodes.set(key, node);
+    return node;
+  }
+
+  /** An arc out of place or out of its parent's span. */
+  private clearsArc(arcs: readonly string[], subject: string): boolean {
+    // A new arc with a conflict, skipped, is not there to be out of place.
+    if (this.conflicted('arc', arcs[0]!) && !this.held.arc.has(arcs[0]!)) return true;
+    const lineage = this.lineage(arcs);
+    const tries = lineage && this.assignments(lineage.map((id) => ['arc', id] as const));
+    if (!lineage || !tries) return true;
+    const within = new Set(lineage);
+    for (const assignment of tries) {
+      // Only a choice that differs from the plan's changes the hierarchy (and with none, the refusal stands).
+      const changed = new Map<string, Choice>();
+      for (const key of assignment.keys()) {
+        const id = key.slice('arc:'.length);
+        const choice = this.choice('arc', id, assignment);
+        if (choice !== this.choice('arc', id, new Map())) changed.set(id, choice);
+      }
+      if (changed.size === 0) continue;
+      const problems = this.arcProblems(within, changed);
+      if (problems === undefined || !problems.has(subject)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * These arcs and every arc above them, as the graph or the document places
+   * each. What the hierarchy says of an arc -- its parent, its level (which
+   * may follow its parent's, or move with an arc above it), whether it is on
+   * a cycle of parents, its span and its parent's -- comes from these alone.
+   * Undefined past the budget, or once it holds more conflicts than a search
+   * tries (each offers two choices at least).
+   */
+  private lineage(ids: readonly string[]): string[] | undefined {
+    const seen = new Set(ids);
+    const queue = [...ids];
+    let conflicts = 0;
+    for (let next = 0; next < queue.length; next++) {
+      const id = queue[next]!;
+      if (!this.spend(1)) return undefined;
+      if (this.conflicted('arc', id) && 2 ** ++conflicts > MOST_COMBINATIONS) return undefined;
+      const stored = this.storedArcs.get(id);
+      const given = this.arcs.get(id)?.data as unknown as Record<string, unknown> | undefined;
+      for (const parent of [stored ? parentOf(stored) : null, given ? parentOf(given) : null]) {
+        if (parent === null || seen.has(parent)) continue;
+        seen.add(parent);
+        queue.push(parent);
+      }
+    }
+    return [...seen];
+  }
+
+  /**
+   * The subjects of the arc problems of the hierarchy an assignment leaves,
+   * built of the arcs `within` alone (a lineage: see `lineage`, whose arcs'
+   * problems it gives as the whole hierarchy would); undefined past the
+   * budget.
+   */
+  private arcProblems(
+    within: ReadonlySet<string>,
+    changed: ReadonlyMap<string, Choice>
+  ): ReadonlySet<string> | undefined {
+    const key = [
+      [...within].sort().join('\u0000'),
+      ...[...changed].map(([id, choice]) => `${choice}\u0000${id}`).sort(),
+    ].join('\u0001');
+    const built = this.builds.get(key);
+    if (built) return built;
+    // In the order the whole hierarchy is built in: the graph's arcs as it lists them, the document's as it does.
+    const ids = [...within];
+    const graph = {
+      ...this.graph,
+      arcs: ids
+        .filter((id) => this.storedArcs.has(id))
+        .sort((one, other) => this.storedArcOrder.get(one)! - this.storedArcOrder.get(other)!)
+        .map((id) => this.storedArcs.get(id)!),
+    };
+    const given = ids.flatMap((id) => this.givenArcs.get(id) ?? []).sort((one, other) => one.index - other.index);
+    if (!this.spend(graph.arcs.length + given.length + 1)) return undefined;
+    const arcs = given.map((arc): PlannedEntity<ExportedArc> => {
+      const choice = changed.get(arc.originalId);
+      if (choice === undefined || arc.id === '') return arc;
+      if (choice === 'skip') return { ...arc, action: 'skip', id: arc.originalId };
+      if (choice === 'rename') return { ...arc, action: 'rename', id: copyOf(arc.originalId) };
+      return { ...arc, action: this.held.arc.has(arc.originalId) ? 'overwrite' : 'new', id: arc.originalId };
+    });
+    const finalId = (kind: ImportEntityKind, id: string): string => {
+      const choice = kind === 'arc' ? changed.get(id) : undefined;
+      if (choice === undefined) return this.plan.finalId(kind, id);
+      return choice === 'rename' ? copyOf(id) : id;
+    };
+    const { problems } = finalHierarchy({ mode: this.plan.mode, arcs, finalId }, graph, undefined);
+    const original = (id: string): string =>
+      id.startsWith(COPY) ? id.slice(COPY.length) : (this.arcOrigins.get(id) ?? id);
+    const subjects = new Set(problems.map((problem) => arcSubject(problem, original)));
+    this.builds.set(key, subjects);
+    return subjects;
+  }
+
+  /** A link that closes a cycle at one moment. */
+  private clearsCycle(event: string, subject: string): boolean {
+    const component = this.possibleLinks().component.get(event);
+    if (component === undefined) return true;
+    let clearable = this.cycleClears.get(component);
+    if (!clearable) {
+      clearable = this.clearableCycles(component);
+      this.cycleClears.set(component, clearable);
+    }
+    return clearable.has(subject);
+  }
+
+  /**
+   * Every link that could join two events at one moment under some choice
+   * (each event at the graph's date or the document's), and the strongly
+   * connected components they make. Every cycle under any choice lies within
+   * one of these (a copy counted as its original).
+   */
+  private possibleLinks(): NonNullable<ChoiceSearch['possible']> {
+    if (this.possible) return this.possible;
+    const dates = (id: string): Date[] =>
+      [this.state.stored.get(id), this.events.get(id)?.time].filter((time): time is Date => time !== undefined);
+    const together = (cause: string, effect: string): boolean =>
+      dates(cause).some((one) => dates(effect).some((other) => isSimultaneous(one, other)));
+    const links = this.plan.links.filter(
+      (link) =>
+        !link.data.causeGraphId &&
+        !link.data.effectGraphId &&
+        together(link.data.cause_event_id, link.data.effect_event_id)
+    );
+    const kept: Array<{ id: string; cause: string; effect: string }> = [];
+    for (const link of this.graph.relationships) {
+      const { cause_event_id: cause, effect_event_id: effect, causeGraphId, effectGraphId } = link;
+      if (typeof cause !== 'string' || typeof effect !== 'string') continue;
+      if (!isLocal(causeGraphId, this.plan.graphId) || !isLocal(effectGraphId, this.plan.graphId)) continue;
+      if (together(cause, effect)) kept.push({ id: link.id, cause, effect });
+    }
+    const component = stronglyConnected(
+      successors([
+        ...links.map((link) => ({ from: link.data.cause_event_id, to: link.data.effect_event_id })),
+        ...kept.map((link) => ({ from: link.cause, to: link.effect })),
+      ])
+    );
+    const members = new Map<number, string[]>();
+    for (const [id, at] of component) {
+      const list = members.get(at);
+      if (list) list.push(id);
+      else members.set(at, [id]);
+    }
+    this.possible = { component, members, links, kept };
+    return this.possible;
+  }
+
+  /** The cycle subjects in one component that some combination of its choices clears. */
+  private clearableCycles(component: number): ReadonlySet<string> {
+    const possible = this.possibleLinks();
+    const inside = (cause: string, effect: string): boolean =>
+      possible.component.get(cause) === component && possible.component.get(effect) === component;
+    const links = possible.links.filter((link) => inside(link.data.cause_event_id, link.data.effect_event_id));
+    const kept = possible.kept.filter((link) => inside(link.cause, link.effect));
+    const subjects = new Set([
+      ...links.map((link) => subjectOf('cycle', 'link', String(link.index))),
+      ...kept.map((link) => subjectOf('cycle', 'kept', link.cause, link.effect)),
+    ]);
+    const entities: Array<readonly [ConflictKind, string]> = [];
+    for (const id of possible.members.get(component) ?? []) entities.push(['event', id]);
+    for (const link of links) entities.push(['relationship', link.originalId]);
+    for (const link of kept) {
+      // The document's link of the same id: overwriting it takes the graph's away, unless its end is left out.
+      const writes = this.links.get(link.id);
+      if (writes)
+        entities.push(
+          ['relationship', writes.originalId],
+          ['event', writes.data.cause_event_id],
+          ['event', writes.data.effect_event_id]
+        );
+    }
+    const tries = this.assignments(entities);
+    if (!tries || !this.spend(tries.length * (links.length + kept.length + 1))) return subjects;
+    const cleared = new Set<string>();
+    for (const assignment of tries) {
+      const closing = this.cyclesUnder(assignment, links, kept);
+      for (const subject of subjects) if (!closing.has(subject)) cleared.add(subject);
+      if (cleared.size === subjects.size) break;
+    }
+    return cleared;
+  }
+
+  /** The cycle subjects refused under an assignment, among these links. */
+  private cyclesUnder(
+    assignment: Assignment,
+    links: readonly PlannedLink[],
+    kept: ReadonlyArray<{ id: string; cause: string; effect: string }>
+  ): Set<string> {
+    const edges: Array<{ from: string; to: string; subject: string; judged: boolean }> = [];
+    for (const link of links) {
+      if (this.choice('relationship', link.originalId, assignment) === 'skip') continue;
+      const [from, to] = [
+        this.end(link.data.cause_event_id, assignment),
+        this.end(link.data.effect_event_id, assignment),
+      ];
+      if (!from?.time || !to?.time || !isSimultaneous(from.time, to.time)) continue;
+      edges.push({
+        from: from.node,
+        to: to.node,
+        subject: subjectOf('cycle', 'link', String(link.index)),
+        judged: true,
+      });
+    }
+    for (const link of kept) {
+      const writes = this.links.get(link.id);
+      if (writes && this.replaces(writes, assignment)) continue;
+      const [from, to] = [this.keptTime(link.cause, assignment), this.keptTime(link.effect, assignment)];
+      if (!from || !to || !isSimultaneous(from, to)) continue;
+      edges.push({
+        from: link.cause,
+        to: link.effect,
+        subject: subjectOf('cycle', 'kept', link.cause, link.effect),
+        judged: this.redates(link.cause, assignment) || this.redates(link.effect, assignment),
+      });
+    }
+    const component = stronglyConnected(successors(edges));
+    return new Set(
+      edges
+        .filter((edge) => edge.judged && component.get(edge.from) === component.get(edge.to))
+        .map((edge) => edge.subject)
+    );
+  }
 }

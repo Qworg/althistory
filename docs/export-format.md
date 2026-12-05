@@ -338,13 +338,18 @@ in either mode.
    it) is flagged instead, since which one it ends under depends on how the
    parent's conflict is settled. The dates a refusal names are in the graph's
    world calendar (then ISO 8601) when it has one. A refusal in a merge that
-   involves an entity of the document's with a conflict (an id the graph
-   holds, or a new arc outside its parent) carries `settleable: true` -- a
-   cycle at one moment through a graph link the document gives under its
-   id among them, since overwriting or skipping that link may open it: a
-   choice on that conflict may change it, so the import wizard, which checks
-   before the choices are made, shows only those as warnings and still blocks
-   the rest. A link to an event the import skips (and the graph does not hold)
+   some choice on the conflicts clears carries `settleable: true`: the check
+   tries the other choices (`skip`, `overwrite`, `rename`, one per entity) on
+   the entities with a conflict that can change it -- an id the graph holds,
+   or a new event or arc outside its arc or parent -- and marks it only when a
+   combination of them leaves the import without it (the same link out of
+   order, the same cycle link, the same arc out of place or out of span, the
+   same event outside the same arc). The import wizard, which checks before
+   the choices are made, shows only those as warnings and still blocks the
+   rest. Each refusal is judged on its own, so two that need opposite choices
+   are both marked though no one set of choices clears both; and a check past
+   the combinations it tries (more than 729 for one refusal) marks it rather
+   than block an import a choice might allow. A link to an event the import skips (and the graph does not hold)
    is left out with a warning (`LINK_LEFT_OUT`); a pressure lets go of such an
    event or arc, with a warning (`PRESSURE_LEFT_OUT`), and is left out if it
    is left naming none of its events, or none of its arcs. An event placed in

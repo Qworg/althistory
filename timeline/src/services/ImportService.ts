@@ -88,10 +88,10 @@ export interface ImportError {
   message: string;
   code: ImportErrorCode;
   /**
-   * Set on a refusal of the graph a merge ends with that a choice on one of
-   * its conflicts could change: it involves an entity of the document's with
-   * a conflict (an id the graph holds, or a new arc outside its parent). The wizard checks before the
-   * choices are made, and shows only these as warnings.
+   * Set on a refusal of the graph a merge ends with that some combination of
+   * choices on its conflicts clears (see `ChoiceSearch` in `importPlan.ts`).
+   * The wizard checks before the choices are made, and shows only these as
+   * warnings.
    */
   settleable?: boolean;
 }
