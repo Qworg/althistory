@@ -23,7 +23,8 @@
  * (not a service container's, which configure its image).
  */
 import { describe, it, expect } from 'vitest';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 
 const ROOT = join(__dirname, '..', '..', '..');
@@ -75,13 +76,42 @@ const SHELL_BUILT_INS = new Set([
 
 const NAME = '[A-Z][A-Z0-9_]*';
 
-function* walk(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir)) {
-    if (SKIPPED_DIRS.has(entry)) continue;
-    const path = join(dir, entry);
+/** True for the error a path that is not there (any more) gives. */
+function isGone(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/**
+ * Every file under `dir`. Other test files run alongside this one and make and
+ * remove their own scratch folders (`timeline/test-cache-data`, say), so a
+ * folder or file that is gone by the time it is reached is passed over: it was
+ * a test's scratch, not code.
+ */
+export function* walk(dir: string): Generator<string> {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    if (isGone(error)) return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (SKIPPED_DIRS.has(entry.name)) continue;
+    const path = join(dir, entry.name);
     if (SKIPPED_PATHS.has(relative(ROOT, path))) continue;
-    if (statSync(path).isDirectory()) yield* walk(path);
-    else yield path;
+    if (entry.isDirectory()) yield* walk(path);
+    else if (entry.isFile()) yield path;
+  }
+}
+
+/** A file's text, or '' if it was removed after the walk found it. */
+export function readSource(path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    if (isGone(error)) return '';
+    throw error;
   }
 }
 
@@ -248,19 +278,19 @@ function scan({ includeTests }: { includeTests: boolean }): Scan {
     const name = path.split(/[\\/]/).pop()!;
     if (CODE_FILE.test(name)) {
       if (TEST_FILE.test(name) && !includeTests) continue;
-      record(codeReads(readFileSync(path, 'utf8')), path);
+      record(codeReads(readSource(path)), path);
     } else if (COMPOSE_FILE.test(name)) {
-      record(composeReads(readFileSync(path, 'utf8')), path);
+      record(composeReads(readSource(path)), path);
     } else if (DOCKERFILE.test(name)) {
-      record(dockerfileReads(readFileSync(path, 'utf8')), path);
+      record(dockerfileReads(readSource(path)), path);
     } else if (name === 'Caddyfile') {
-      const text = readFileSync(path, 'utf8');
+      const text = readSource(path);
       record(
         [...text.matchAll(new RegExp(`\\{\\$(${NAME})`, 'g'))].map((m) => m[1]),
         path
       );
     } else if (!name.includes('.') || name.endsWith('.sh')) {
-      const text = readFileSync(path, 'utf8');
+      const text = readSource(path);
       if (isShellScript(path, text)) record(shellReads(text), path);
     }
   }
@@ -441,5 +471,25 @@ describe('the scanner', () => {
       '        run: true',
     ].join('\n');
     expect([...workflowEnv(workflow)].sort()).toEqual(['JOB_LEVEL', 'STEP_LEVEL']);
+  });
+
+  it('passes over a folder or file another test removes during the walk', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'configuration-doc-'));
+    try {
+      for (const sub of ['a', 'b']) {
+        mkdirSync(join(dir, sub));
+        writeFileSync(join(dir, sub, 'file.ts'), '');
+      }
+      const files = walk(dir);
+      const first = files.next().value as string;
+      // The other folder is in the listing already read; it goes before its turn.
+      rmSync(join(dir, first.startsWith(join(dir, 'a')) ? 'b' : 'a'), { recursive: true });
+      expect([first, ...files]).toEqual([first]);
+
+      rmSync(first);
+      expect(readSource(first)).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
