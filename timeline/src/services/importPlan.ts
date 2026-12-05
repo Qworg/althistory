@@ -941,6 +941,21 @@ function cycleRefusals(plan: ImportPlan, graph: ImportGraphState, { final, redat
 
 type Choice = SettledConflict;
 /** One component of the links that could join events at one moment: its events, and its links. */
+/**
+ * The arc refusals that vary the same arcs above their own, searched as one
+ * (see `ChoiceSearch.searchArcs`).
+ */
+interface ArcGroup {
+  /** The arcs whose choices every member tries: those above the members, and any member arc with arcs below. */
+  readonly shared: string[];
+  /** Each member's subject: its arcs, and the one of them that is a leaf with a choice of its own, if any. */
+  readonly members: Map<string, { readonly arcs: readonly string[]; readonly own?: string }>;
+  cost?: number;
+  searched: boolean;
+  /** The members' subjects some choice clears; undefined when the search gave up. */
+  cleared?: ReadonlySet<string>;
+}
+
 interface PossibleComponent {
   readonly events: string[];
   readonly links: PlannedLink[];
@@ -993,9 +1008,11 @@ const copyOf = (id: string): string => `${COPY}${id}`;
  *   every arc above either, as the graph or the document places it (the
  *   level each follows, the cycle it is on and its parent all come from
  *   above), each combination judged by building the hierarchy again -- but
- *   not an arc above that the document gives as the graph holds it, with no
- *   arc of the document under it and nothing tried above it, which no choice
- *   moves (see `fixedArc`);
+ *   of the arcs above, only those whose choice could move them (see
+ *   `varyingArcs`: an arc the document gives in its place, its span alone
+ *   new, moves nothing below it). The refusals that vary the same arcs above
+ *   theirs share one search, so the leaves under one lineage cost one build
+ *   of it per combination, not one each (see `searchArcs`);
  * - a link of the graph's out of order at a date the import writes over:
  *   always (keeping the graph's event keeps its date).
  *
@@ -1033,8 +1050,6 @@ class ChoiceSearch {
   gaveUp = 0;
   /** Each arc's node under a choice. */
   private readonly nodes = new Map<string, ArcNode | null>();
-  /** The arc problems' subjects under each assignment that changes an arc. */
-  private readonly builds = new Map<string, ReadonlySet<string>>();
   /** The links that could join events at one moment under some choice, and their components. */
   private possible?: {
     component: Map<string, number>;
@@ -1043,7 +1058,11 @@ class ChoiceSearch {
   };
   /** Per arc, the arcs at or above it whose choice is tried (see `varyingArcs`). */
   private varying?: ReadonlyMap<string, readonly string[] | null>;
+  /** Every arc the graph or the document names as a parent. */
   private parentsNamed?: Set<string>;
+  /** The arc searches, by the arcs they share (see `arcGroup`), and each arc refusal's, by its subject. */
+  private readonly arcGroups = new Map<string, ArcGroup>();
+  private readonly arcGroupOf = new Map<string, ArcGroup | null | undefined>();
   /** The cycle subjects some choice clears, per component of `possible`. */
   private readonly cycleClears = new Map<number, ReadonlySet<string>>();
   /** Per component of `possible`, the entities its search varies (see `cycleEntities`). */
@@ -1094,6 +1113,8 @@ class ChoiceSearch {
    * of the budget is marked untried, not every search after it.
    */
   clearsEach(refusals: ReadonlyArray<readonly About[]>): boolean[] {
+    // Each arc refusal joins its group first, so that a group's cost counts every member.
+    for (const about of refusals.flat()) if (about.check === 'arc') this.arcGroup(about.arcs, about.subject);
     const costs = refusals.map((about) => about.reduce((sum, each) => sum + this.cost(each), 0));
     const order = refusals.map((_, i) => i).sort((one, other) => costs[one]! - costs[other]! || one - other);
     const clears: boolean[] = [];
@@ -1124,11 +1145,20 @@ class ChoiceSearch {
     }
     if (about.check === 'arc') {
       if (this.conflicted('arc', about.arcs[0]!) && !this.held.arc.has(about.arcs[0]!)) return 0;
-      const varied = this.variedArcs(about.arcs);
-      if (!varied || varied.length === 0) return 0;
-      const combinations = this.combinations(varied.map((id) => ['arc', id] as const));
-      const above = Math.max(...about.arcs.map((id) => this.arcsAbove().get(id) ?? 1));
-      return combinations === 0 ? 0 : above + combinations * (2 * above + 1);
+      const group = this.arcGroup(about.arcs, about.subject);
+      if (!group || group.searched) return 0;
+      if (group.cost === undefined) {
+        // Its lineage: its members, and the arcs above the deepest of them.
+        let above = 1;
+        for (const { arcs } of group.members.values())
+          for (const id of arcs) above = Math.max(above, this.arcsAbove().get(id) ?? 1);
+        const size = group.members.size + above;
+        const combinations =
+          (group.shared.length === 0 ? 1 : this.combinations(group.shared.map((id) => ['arc', id] as const))) *
+          this.slots(group);
+        group.cost = combinations === 0 ? 0 : size + combinations * (2 * size + 1);
+      }
+      return group.cost;
     }
     return 0;
   }
@@ -1331,36 +1361,107 @@ class ChoiceSearch {
     return node;
   }
 
-  /** An arc out of place or out of its parent's span. */
+  /** An arc out of place or out of its parent's span: answered by its group's search. */
   private clearsArc(arcs: readonly string[], subject: string): boolean {
     // A new arc with a conflict, skipped, is not there to be out of place.
     if (this.conflicted('arc', arcs[0]!) && !this.held.arc.has(arcs[0]!)) return true;
-    const varied = this.variedArcs(arcs);
-    if (varied === undefined) return this.giveUp() ?? true;
+    const group = this.arcGroup(arcs, subject);
+    if (group === undefined) return this.giveUp() ?? true;
     // Nothing that could move it has a choice: it stands.
-    if (varied.length === 0) return false;
-    const tries = this.assignments(
-      varied.map((id) => ['arc', id] as const),
-      1
-    );
-    if (!tries) return true;
-    const lineage = this.lineage(arcs);
-    if (!lineage) return this.giveUp() ?? true;
-    const within = new Set(lineage);
-    for (const assignment of tries) {
-      // Only a choice that differs from the plan's changes the hierarchy (and with none, the refusal stands).
-      const changed = new Map<string, Choice>();
-      for (const key of assignment.keys()) {
-        const id = key.slice('arc:'.length);
-        const choice = this.choice('arc', id, assignment);
-        if (choice !== this.choice('arc', id, new Map())) changed.set(id, choice);
-      }
-      if (changed.size === 0) continue;
-      const problems = this.arcProblems(within, changed);
-      if (problems === undefined) return this.giveUp() ?? true;
-      if (!problems.has(subject)) return true;
+    if (group === null) return false;
+    const cleared = this.searchArcs(group);
+    return cleared === undefined || cleared.has(subject);
+  }
+
+  /**
+   * The search an arc refusal joins: null when no choice could move its arcs,
+   * undefined past {@link MOST_VARIED}. Refusals that vary the same arcs, but
+   * for a leaf of their own (an arc no arc names as its parent, whose choice
+   * moves nothing but itself), share one, so that the leaves under one
+   * lineage cost one search of it, not one each.
+   */
+  private arcGroup(arcs: readonly string[], subject: string): ArcGroup | null | undefined {
+    if (this.arcGroupOf.has(subject)) return this.arcGroupOf.get(subject);
+    const varied = this.variedArcs(arcs);
+    let group: ArcGroup | null | undefined = varied === undefined ? undefined : null;
+    if (varied && varied.length > 0) {
+      const own = varied.includes(arcs[0]!) && !this.namedParents().has(arcs[0]!) ? arcs[0] : undefined;
+      const shared = varied.filter((id) => id !== own).sort();
+      const key = shared.join('\u0000');
+      group = this.arcGroups.get(key);
+      if (!group) this.arcGroups.set(key, (group = { shared, members: new Map(), searched: false }));
+      group.members.set(subject, { arcs, own });
     }
-    return false;
+    this.arcGroupOf.set(subject, group);
+    return group;
+  }
+
+  /** How many choices a group tries for its members' own leaves: as many as the most any one offers. */
+  private slots(group: ArcGroup): number {
+    let slots = 1;
+    for (const { own } of group.members.values())
+      if (own !== undefined) slots = Math.max(slots, this.options('arc', own).length);
+    return slots;
+  }
+
+  /**
+   * The subjects of a group's members that some choice clears; undefined
+   * when it gave up (past the combinations, or the budget). One build of the
+   * hierarchy of every member's lineage per combination of the shared
+   * choices and per slot, in which each member's own leaf takes its slot's
+   * choice: the leaves are below no arc, so each member's arcs are as its own
+   * lineage alone would leave them (see `lineage`), and every member is tried
+   * with every choice of its own against every combination of the shared.
+   */
+  private searchArcs(group: ArcGroup): ReadonlySet<string> | undefined {
+    if (group.searched) return group.cleared;
+    group.searched = true;
+    const members = [...group.members];
+    const slots = this.slots(group);
+    const tries: Assignment[] | undefined =
+      group.shared.length === 0 ? [new Map()] : this.assignments(group.shared.map((id) => ['arc', id] as const));
+    if (!tries) return undefined;
+    if (tries.length * slots > MOST_COMBINATIONS) return this.giveUp();
+    const within = this.lineage(members.flatMap(([, { arcs }]) => arcs));
+    if (!within) return this.giveUp();
+    // In the order the whole hierarchy is built in: the graph's arcs as it lists them, the document's as it does.
+    const stored = within
+      .filter((id) => this.storedArcs.has(id))
+      .sort((one, other) => this.storedArcOrder.get(one)! - this.storedArcOrder.get(other)!)
+      .map((id) => this.storedArcs.get(id)!);
+    const given = within.flatMap((id) => this.givenArcs.get(id) ?? []).sort((one, other) => one.index - other.index);
+    if (!this.spend(tries.length * slots * (stored.length + given.length + 1))) return this.giveUp();
+    const planned = (id: string): Choice => this.choice('arc', id, new Map());
+    const cleared = new Set<string>();
+    search: for (const assignment of tries) {
+      const shared = new Map<string, Choice>();
+      for (const id of group.shared) {
+        const choice = this.choice('arc', id, assignment);
+        if (choice !== planned(id)) shared.set(id, choice);
+      }
+      for (let slot = 0; slot < slots; slot++) {
+        const changed = new Map(shared);
+        for (const [, { own }] of members) {
+          if (own === undefined) continue;
+          const options = this.options('arc', own);
+          const choice = this.choice(
+            'arc',
+            own,
+            new Map([[`arc:${own}`, options[Math.min(slot, options.length - 1)]!]])
+          );
+          if (choice !== planned(own)) changed.set(own, choice);
+        }
+        // Only a choice that differs from the plan's changes the hierarchy (and with none, every refusal stands).
+        if (changed.size === 0) continue;
+        const problems = this.arcProblems(stored, given, changed);
+        for (const [subject, { own }] of members)
+          if (slot < (own === undefined ? 1 : this.options('arc', own).length) && !problems.has(subject))
+            cleared.add(subject);
+        if (cleared.size === members.length) break search;
+      }
+    }
+    group.cleared = cleared;
+    return cleared;
   }
 
   /** The parents an arc names: the graph's, and the document's. */
@@ -1375,8 +1476,8 @@ class ChoiceSearch {
 
   /**
    * The arcs whose choice is tried for a problem of these arcs: them, if they
-   * have a conflict, and every arc above them with a conflict that is not
-   * fixed (see `fixedArc`). Undefined when there are more than a search tries.
+   * have a conflict, and every arc above them whose choice could move them
+   * (see `varyingArcs`). Undefined when there are more than a search tries.
    */
   private variedArcs(arcs: readonly string[]): string[] | undefined {
     const varying = this.varyingArcs();
@@ -1392,10 +1493,19 @@ class ChoiceSearch {
 
   /**
    * For each arc, the arcs at or above it, as the graph or the document places
-   * each, whose choice could move it (null past {@link MOST_VARIED}). Worked
-   * out once, over the components of the parent links (a cycle of parents is
-   * one, and varies every conflict on it), parents before children, so that a
-   * wide tree under a deep chain costs its arcs, not its arcs times its depth.
+   * each, whose choice could move it -- change its parent or its level, or
+   * whether it is on a cycle of parents (null past {@link MOST_VARIED}):
+   * - an arc with a conflict whose place a choice changes (not `placeFixed`);
+   * - the graph's arc with a conflict that the document names as this one's
+   *   parent (a copy of it takes this one under it), unless the document
+   *   gives it at its place with a level (so the copy is where it is);
+   * - below either, any arc with a conflict at all: kept, it follows what
+   *   moved above it, and written, it keeps the level the document gives.
+   * An arc's span bounds its children's alone, and its children's problems
+   * name it beside them, so it is tried for those.
+   * Worked out once, over the components of the parent links (a cycle of
+   * parents is one), parents before children, so that a wide tree under a
+   * deep chain costs its arcs, not its arcs times its depth.
    */
   private varyingArcs(): ReadonlyMap<string, readonly string[] | null> {
     if (this.varying) return this.varying;
@@ -1418,20 +1528,26 @@ class ChoiceSearch {
       const group = members.get(at)!;
       let above: Set<string> | null = new Set<string>();
       let count = group.length;
-      for (const id of group)
+      for (const id of group) {
+        const given = this.arcs.get(id)?.data as unknown as Record<string, unknown> | undefined;
+        const named = given ? parentOf(given) : null;
         for (const parent of this.parentsOf(id)) {
+          if (above && parent === named && this.held.arc.has(parent) && this.conflicted('arc', parent)) {
+            // A copy at the graph's arc's own place (its parent, and a level given) holds this one as it does.
+            const level = (this.arcs.get(parent)?.data as unknown as Record<string, unknown> | undefined)?.level;
+            if (!this.placeFixed(parent) || typeof level !== 'number') above.add(parent);
+          }
           if (component.get(parent) === at) continue;
           count = Math.min(count + (counted.get(parent) ?? 1), Number.MAX_SAFE_INTEGER);
           const theirs = varying.get(parent);
           if (theirs === null) above = null;
           else if (above) for (const each of theirs ?? []) above.add(each);
         }
+      }
       for (const id of group) counted.set(id, count);
       if (above) {
-        const cyclic = group.length > 1 || group.some((id) => this.parentsOf(id).includes(id));
-        const moved = above.size > 0;
-        for (const id of group)
-          if (this.conflicted('arc', id) && (cyclic || moved || !this.fixedArc(id))) above.add(id);
+        for (const id of group) if (this.conflicted('arc', id) && !this.placeFixed(id)) above.add(id);
+        if (above.size > 0) for (const id of group) if (this.conflicted('arc', id)) above.add(id);
       }
       const result = above === null || above.size > MOST_VARIED ? null : [...above];
       for (const id of group) varying.set(id, result);
@@ -1448,36 +1564,28 @@ class ChoiceSearch {
   }
 
   /**
-   * Whether every choice on an arc leaves the hierarchy below it as it is: the
-   * document gives the arc as the graph holds it (its parent, its span, and
-   * its level or none), so writing it over changes nothing; and no arc of the
-   * document names it as its parent, so a copy of it has nothing under it.
-   * (The caller also asks that nothing above it be tried.)
+   * Whether no choice on an arc changes its place, with nothing above it
+   * moved: the document gives the graph's arc under the parent the graph
+   * holds it under, at the level it holds it at or none (its span may
+   * differ). Kept, it is the graph's; written over, it keeps its parent and
+   * level; copied, the copy is a new arc and the graph's stays.
    */
-  private fixedArc(id: string): boolean {
+  private placeFixed(id: string): boolean {
     const stored = this.storedArcs.get(id);
     const given = this.arcs.get(id);
-    if (!stored || !given || this.namedParents().has(id)) return false;
+    if (!stored || !given) return false;
     const data = given.data as unknown as Record<string, unknown>;
     const level = typeof stored.level === 'number' ? stored.level : 0;
     if (typeof data.level === 'number' && data.level !== level) return false;
-    if (parentOf(data) !== parentOf(stored)) return false;
-    const same = (written: unknown, held: unknown): boolean => {
-      if (written === undefined || written === null) return true;
-      const [one, other] = [instantOf(written), instantOf(held)];
-      return !!one && !!other && compareInstants(one, other) === 0;
-    };
-    return same(data.start_time, stored.start_time) && same(data.end_time, stored.end_time);
+    return parentOf(data) === parentOf(stored);
   }
 
-  /** Every arc an arc of the document names as its parent. */
+  /** Every arc the graph or the document names as a parent. */
   private namedParents(): ReadonlySet<string> {
     if (!this.parentsNamed) {
       this.parentsNamed = new Set<string>();
-      for (const arc of this.plan.arcs) {
-        const parent = parentOf(arc.data as unknown as Record<string, unknown>);
-        if (parent !== null) this.parentsNamed.add(parent);
-      }
+      for (const id of new Set([...this.storedArcs.keys(), ...this.arcs.keys()]))
+        for (const parent of this.parentsOf(id)) this.parentsNamed.add(parent);
     }
     return this.parentsNamed;
   }
@@ -1496,7 +1604,7 @@ class ChoiceSearch {
    */
   private lineage(ids: readonly string[]): string[] | undefined {
     const seen = new Set(ids);
-    const queue = [...ids];
+    const queue = [...seen];
     for (let next = 0; next < queue.length; next++) {
       if (!this.spend(1)) return undefined;
       for (const parent of this.parentsOf(queue[next]!)) {
@@ -1505,36 +1613,19 @@ class ChoiceSearch {
         queue.push(parent);
       }
     }
-    return [...seen];
+    return queue;
   }
 
   /**
-   * The subjects of the arc problems of the hierarchy an assignment leaves,
-   * built of the arcs `within` alone (a lineage: see `lineage`, whose arcs'
-   * problems it gives as the whole hierarchy would); undefined past the
-   * budget.
+   * The subjects of the arc problems of the hierarchy a set of choices
+   * leaves, built of these arcs alone (a lineage, or several: see `lineage`),
+   * the graph's and the document's, each in its order.
    */
   private arcProblems(
-    within: ReadonlySet<string>,
+    stored: ImportGraphState['arcs'],
+    given: ReadonlyArray<PlannedEntity<ExportedArc>>,
     changed: ReadonlyMap<string, Choice>
-  ): ReadonlySet<string> | undefined {
-    const key = [
-      [...within].sort().join('\u0000'),
-      ...[...changed].map(([id, choice]) => `${choice}\u0000${id}`).sort(),
-    ].join('\u0001');
-    const built = this.builds.get(key);
-    if (built) return built;
-    // In the order the whole hierarchy is built in: the graph's arcs as it lists them, the document's as it does.
-    const ids = [...within];
-    const graph = {
-      ...this.graph,
-      arcs: ids
-        .filter((id) => this.storedArcs.has(id))
-        .sort((one, other) => this.storedArcOrder.get(one)! - this.storedArcOrder.get(other)!)
-        .map((id) => this.storedArcs.get(id)!),
-    };
-    const given = ids.flatMap((id) => this.givenArcs.get(id) ?? []).sort((one, other) => one.index - other.index);
-    if (!this.spend(graph.arcs.length + given.length + 1)) return undefined;
+  ): ReadonlySet<string> {
     const arcs = given.map((arc): PlannedEntity<ExportedArc> => {
       const choice = changed.get(arc.originalId);
       if (choice === undefined || arc.id === '') return arc;
@@ -1547,12 +1638,14 @@ class ChoiceSearch {
       if (choice === undefined) return this.plan.finalId(kind, id);
       return choice === 'rename' ? copyOf(id) : id;
     };
-    const { problems } = finalHierarchy({ mode: this.plan.mode, arcs, finalId }, graph, undefined);
+    const { problems } = finalHierarchy(
+      { mode: this.plan.mode, arcs, finalId },
+      { ...this.graph, arcs: stored },
+      undefined
+    );
     const original = (id: string): string =>
       id.startsWith(COPY) ? id.slice(COPY.length) : (this.arcOrigins.get(id) ?? id);
-    const subjects = new Set(problems.map((problem) => arcSubject(problem, original)));
-    this.builds.set(key, subjects);
-    return subjects;
+    return new Set(problems.map((problem) => arcSubject(problem, original)));
   }
 
   /** A link that closes a cycle at one moment. */

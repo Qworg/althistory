@@ -484,10 +484,17 @@ describe('settleable, against every combination of choices (#150)', () => {
     const documentEvents = some(['g0', 'g1', 'g2', 'g3', 'n0', 'n1', 'n2'], 5);
     const documentArcIds = some(arcPool, 3);
     const documentLevels = new Map(graphLevels);
-    // Now and then an arc given just as the graph holds it (a re-import), which no choice on it moves.
+    // Now and then an arc given just as the graph holds it (a re-import), which no choice on it moves, or in its
+    // place with a new span (a re-import that edits it), which moves only what its span bounds.
     const documentArcs = documentArcIds.map((id) => {
       const held = graphArcs.find((arc) => arc.id === id);
-      return held && next() < 0.35 ? { ...held } : arcRow(id, arcPool, documentLevels);
+      const roll = next();
+      if (held && roll < 0.25) return { ...held };
+      if (held && roll < 0.5) {
+        const [from, to] = span();
+        return { ...held, start_time: Y(from), end_time: Y(to) };
+      }
+      return arcRow(id, arcPool, documentLevels);
     });
     const ends = [...new Set([...documentEvents, ...graphEventIds])];
     const linkIds = some(['l0', 'l1', 'l2', 'l3', 'm0', 'm1', 'm2'], 4);
@@ -776,6 +783,96 @@ describe('settleable, against every combination of choices (#150)', () => {
     expect(refused).toHaveLength(50);
     // Before, nine conflicts above (3^9 combinations, past what a search tries) marked each settleable.
     expect(refused.filter((error) => error.settleable)).toEqual([]);
+  });
+
+  it('does not take an arc whose span alone the document changes to move the arcs below it (third review)', () => {
+    // A re-import of a chain of 30 arcs the graph holds, each a conflict, the root given a wider span; and 100
+    // new leaves under the bottom at a level that fits under no choice.
+    const chain = (id: number, to: number) => ({
+      id: `a${id}`,
+      name: `a${id}`,
+      description: `a${id}`,
+      start_time: Y(1000),
+      end_time: Y(to),
+      level: id,
+      parent_arc_id: id === 0 ? null : `a${id - 1}`,
+    });
+    const graph: ImportGraphState = {
+      ...emptyGraphState(),
+      arcs: Array.from({ length: 30 }, (_, i) => chain(i, 2000)),
+    };
+    const document = documentOf({});
+    (document.data as unknown as { arcs: unknown[] }).arcs = [
+      chain(0, 2100),
+      ...Array.from({ length: 29 }, (_, i) => chain(i + 1, 2000)),
+      ...Array.from({ length: 100 }, (_, j) => ({ ...chain(0, 2000), id: `leaf${j}`, level: 5, parent_arc_id: 'a29' })),
+    ];
+    const meter: SearchMeter = { spent: 0, gaveUp: 0 };
+    const refused = judgeImportPlan(
+      planImport({ document, graph, mode: 'merge', graphId: 'g1', settle: every(graph, 'overwrite') }),
+      graph,
+      meter
+    );
+    expect(refused).toHaveLength(100);
+    // Before, the root's new span counted as moving the 29 arcs below it, each then varied: past the 9 a search
+    // varies, every leaf was marked settleable untried.
+    expect(refused.filter((error) => error.settleable)).toEqual([]);
+    expect(meter.gaveUp).toBe(0);
+  });
+
+  it('searches the leaves under a root the document moves as one, each exactly (third review)', () => {
+    // A chain of 200 arcs the graph holds. The document moves its root a0 under a new arc, a level down, which
+    // takes the whole chain a level down; and hangs 3,000 new leaves under the bottom: 1,500 at the level the
+    // graph's chain puts them at (keeping a0, or copying it, puts them in place), 1,500 at a level that fits
+    // under no choice.
+    const graph: ImportGraphState = {
+      ...emptyGraphState(),
+      arcs: Array.from({ length: 200 }, (_, i) => ({
+        id: `a${i}`,
+        name: `a${i}`,
+        start_time: Y(1000),
+        end_time: Y(2000),
+        level: i,
+        parent_arc_id: i === 0 ? null : `a${i - 1}`,
+      })),
+    };
+    const given = (id: string, parent: string | null, level: number) => ({
+      id,
+      name: id,
+      description: id,
+      start_time: Y(1000),
+      end_time: Y(2000),
+      level,
+      parent_arc_id: parent,
+    });
+    const document = documentOf({});
+    (document.data as unknown as { arcs: unknown[] }).arcs = [
+      given('top', null, 0),
+      given('a0', 'top', 1),
+      ...Array.from({ length: 3000 }, (_, j) => given(`leaf${j}`, 'a199', j % 2 === 0 ? 200 : 5)),
+    ];
+    const meter: SearchMeter = { spent: 0, gaveUp: 0 };
+    const refused = judgeImportPlan(
+      planImport({
+        document,
+        graph,
+        mode: 'merge',
+        graphId: 'g1',
+        settle: (kind, id) => (kind === 'arc' && id === 'a0' ? 'overwrite' : undefined),
+      }),
+      graph,
+      meter
+    );
+    expect(refused).toHaveLength(3000);
+    const fits = refused.filter((error) => /^Arc "leaf\d+" is at level 200,/.test(error.message));
+    expect(fits).toHaveLength(1500);
+    expect(fits.every((error) => error.settleable === true)).toBe(true);
+    // Before, each leaf searched the chain on its own, and the budget ran out after some 160: the rest were
+    // marked settleable without trying.
+    expect(refused.filter((error) => error.settleable)).toHaveLength(1500);
+    // One search for all 3,000: the lineage (3,201 arcs) walked once, and a build charged for each of a0's three
+    // choices (the plan's own is not built).
+    expect(meter).toEqual({ spent: 3201 + 3 * (200 + 3002 + 1), gaveUp: 0 });
   });
 
   it('past the combinations it tries, marks a refusal settleable rather than block one a choice might settle', () => {
