@@ -76,7 +76,10 @@ export interface IEngine {
       metadata?: Record<string, unknown>;
     }
   ): Promise<EventDto>;
-  listEvents(graphId: string, filters?: { actor?: string; from?: string; to?: string }): Promise<EventDto[]>;
+  listEvents(
+    graphId: string,
+    filters?: { actor?: string; search?: string; from?: string; to?: string }
+  ): Promise<EventDto[]>;
   getEvent(graphId: string, eventId: string): Promise<EventDto>;
   updateEvent(
     graphId: string,

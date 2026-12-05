@@ -381,13 +381,23 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  async listEvents(graphId: string, filters?: { actor?: string; from?: string; to?: string }): Promise<EventDto[]> {
+  async listEvents(
+    graphId: string,
+    filters?: { actor?: string; search?: string; from?: string; to?: string }
+  ): Promise<EventDto[]> {
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     let events = await scoped.eventRepository.findAll();
 
     if (filters?.actor) {
       events = events.filter((e) => e.actor.toLowerCase().includes(filters.actor!.toLowerCase()));
+    }
+    // As `GET /api/events?q=` searches: the description, the actor or the target, in any case.
+    const needle = filters?.search?.trim().toLowerCase();
+    if (needle) {
+      events = events.filter((e) =>
+        [e.description, e.actor, e.target].some((field) => field.toLowerCase().includes(needle))
+      );
     }
     // Read as every date an agent gives is (in a world, its notation too): a
     // "to" of a day, month or year is its last moment.

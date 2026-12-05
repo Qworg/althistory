@@ -27,6 +27,7 @@ interface RecordedRequest {
   path: string;
   graphId: string | undefined;
   body: unknown;
+  query: Request['query'];
 }
 
 interface FakeEvent {
@@ -84,6 +85,7 @@ function createDaemon(): { app: Express; requests: RecordedRequest[]; state: Dae
       path: req.path,
       graphId: req.get('X-Graph-Id') || undefined,
       body: req.body,
+      query: req.query,
     });
     next();
   });
@@ -683,6 +685,12 @@ describe('RemoteEngine against a stand-in daemon', () => {
     expect(Array.isArray(events)).toBe(true);
     expect(events).toHaveLength(1);
     expect(events[0].id).toBe('event-1');
+  });
+
+  it('sends a search to the daemon as the list route reads it (#106)', async () => {
+    await engine.listEvents('g1', { search: '  Congress ', actor: 'Continental Congress' });
+    const listed = daemon.requests.filter((request) => request.path === '/api/events' && request.method === 'GET');
+    expect(listed.at(-1)!.query).toMatchObject({ q: 'Congress', actor: 'Continental Congress' });
   });
 
   it('calls the causal routes the daemon serves', async () => {

@@ -595,10 +595,15 @@ export class RemoteEngine implements IEngine {
     };
   }
 
-  async listEvents(graphId: string, filters?: { actor?: string; from?: string; to?: string }): Promise<EventDto[]> {
+  async listEvents(
+    graphId: string,
+    filters?: { actor?: string; search?: string; from?: string; to?: string }
+  ): Promise<EventDto[]> {
     try {
       const params: Record<string, string | number | undefined> = {};
       if (filters?.actor) params.actor = filters.actor;
+      // The daemon searches the description, the actor and the target, in any case.
+      if (filters?.search?.trim()) params.q = filters.search.trim();
       if (filters?.from || filters?.to) {
         // The daemon only filters by a range when both ends are given, so a
         // one-sided filter is completed with the widest bound that keeps the
