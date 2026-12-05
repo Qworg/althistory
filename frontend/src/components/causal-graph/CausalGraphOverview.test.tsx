@@ -75,6 +75,38 @@ describe('CausalGraphOverview', () => {
     expect(overview.fit).toHaveBeenCalled()
   })
 
+  it('leaves out a link to an event it does not hold, as cytoscape would refuse it (#106)', async () => {
+    // A filtered view once handed the map links to events the filter hid;
+    // cytoscape threw "nonexistant source/target" and the view failed.
+    const main = createMockCytoscape()
+    Object.assign(main, { extent: vi.fn(() => ({ x1: 0, y1: 0, x2: 500, y2: 400, w: 500, h: 400 })) })
+    const at = (id: string): Event => ({
+      id, description: id, actor: 'A', target: 'B',
+      timestamp: '1843-01-01T00:00:00Z', created_at: '', updated_at: '',
+    })
+    const link = (id: string, cause: string, effect: string) => ({
+      id, cause_event_id: cause, effect_event_id: effect, weight: 0.5, confidence: 0.5,
+      relationship_type: 'direct' as const, evidence: '', created_at: '', updated_at: '',
+    })
+
+    render(
+      <CausalGraphOverview
+        mainCytoscapeInstance={main as unknown as Core}
+        events={[at('e1'), at('e2')]}
+        causalRelationships={[link('kept', 'e1', 'e2'), link('dangling', 'e1', 'hidden')]}
+      />
+    )
+
+    const overview = await waitFor(() => {
+      const results = vi.mocked(cytoscape).mock.results
+      const instance = results[results.length - 1]?.value as unknown as ReturnType<typeof createMockCytoscape>
+      expect(instance?.add).toHaveBeenCalled()
+      return instance
+    })
+    const added = (overview.add.mock.calls[overview.add.mock.calls.length - 1]?.[0] ?? []) as Array<{ data: { id: string } }>
+    expect(added.map(({ data }) => data.id)).toEqual(['e1', 'e2', 'kept'])
+  })
+
   describe('"in view" rectangle', () => {
     const size = (w: number, h: number) => {
       const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')

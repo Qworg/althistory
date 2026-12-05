@@ -1,6 +1,7 @@
 import { useId } from 'react'
 import { formatHistoricalDate } from '@/utils/historicalTime'
-import { msApart } from '@althistory/calendar'
+import { useWorldCalendar } from '@/stores/worldCalendarStore'
+import { calendarSpan, msApart, type WorldCalendarSet } from '@althistory/calendar'
 
 export interface ActorStatsData {
   eventCount: number
@@ -28,25 +29,27 @@ export interface ActorStatsProps {
 
 const DAY_MS = 1000 * 60 * 60 * 24
 
-function formatDuration(start: Date, end: Date): string {
-  const diffDays = Math.floor(msApart(start, end) / DAY_MS)
-  const diffYears = Math.floor(diffDays / 365)
-  const remainingDays = diffDays % 365
-  const diffMonths = Math.floor(remainingDays / 30)
-  const remainingDaysAfterMonths = remainingDays % 30
-
-  if (diffYears > 0) {
-    if (diffMonths > 0) {
-      return `${diffYears}y ${diffMonths}m`
+/**
+ * The span in the graph's calendar: its own years, months and days, counted
+ * by the calendar (#106). As 365-day years and 30-day months, a span of
+ * 800,000 Gregorian years read "800531y 11m".
+ */
+function formatDuration(start: Date, end: Date, calendars: WorldCalendarSet | null): string {
+  const span = calendarSpan(start, end, calendars)
+  if (!span) return 'N/A'
+  const { years, months, days } = span
+  if (years > 0) {
+    if (months > 0) {
+      return `${years.toLocaleString()}y ${months}m`
     }
-    return `${diffYears} year${diffYears !== 1 ? 's' : ''}`
-  } else if (diffMonths > 0) {
-    if (remainingDaysAfterMonths > 0) {
-      return `${diffMonths}m ${remainingDaysAfterMonths}d`
+    return `${years.toLocaleString()} year${years !== 1 ? 's' : ''}`
+  } else if (months > 0) {
+    if (days > 0) {
+      return `${months}m ${days}d`
     }
-    return `${diffMonths} month${diffMonths !== 1 ? 's' : ''}`
-  } else if (diffDays > 0) {
-    return `${diffDays} day${diffDays !== 1 ? 's' : ''}`
+    return `${months} month${months !== 1 ? 's' : ''}`
+  } else if (days > 0) {
+    return `${days} day${days !== 1 ? 's' : ''}`
   }
   return 'Same day'
 }
@@ -115,6 +118,7 @@ function share(count: number, total: number): string {
  */
 export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
   const headingId = useId()
+  const calendars = useWorldCalendar()
   const rate = activityRate(stats)
   const { asActor, asTarget, uniqueTargets, uniqueActors } = stats.relationshipMetrics
   // The averages divide the events the partners were counted in.
@@ -138,13 +142,13 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
       <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-4 border-y border-line py-4 md:grid-cols-4">
         <div data-stat="total">
           <dt className="text-xs font-medium text-ink-muted">Total Events</dt>
-          <dd className="mt-1 font-mono-code text-base font-semibold text-ink">{stats.eventCount}</dd>
+          <dd className="mt-1 font-mono-code text-base font-semibold text-ink">{stats.eventCount.toLocaleString()}</dd>
         </div>
 
         <div data-stat="span">
           <dt className="text-xs font-medium text-ink-muted">Time Span</dt>
           <dd className="mt-1 text-base font-semibold text-ink">
-            {stats.timeSpan ? formatDuration(stats.timeSpan.start, stats.timeSpan.end) : 'N/A'}
+            {stats.timeSpan ? formatDuration(stats.timeSpan.start, stats.timeSpan.end, calendars) : 'N/A'}
           </dd>
           {stats.timeSpan && (
             <dd className="font-mono-code text-xs text-ink-muted">
@@ -170,7 +174,7 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
         <div data-stat="roles">
           <dt className="text-xs font-medium text-ink-muted">Actor / Target</dt>
           <dd className="mt-1 font-mono-code text-base font-semibold text-ink">
-            {asActor} / {asTarget}
+            {asActor.toLocaleString()} / {asTarget.toLocaleString()}
           </dd>
         </div>
       </dl>
@@ -185,7 +189,7 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
           <dl className="mt-2 space-y-1 text-sm">
             <div className="flex justify-between gap-4">
               <dt className="text-ink-secondary">Events</dt>
-              <dd className="font-mono-code text-ink">{asActor}</dd>
+              <dd className="font-mono-code text-ink">{asActor.toLocaleString()}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ink-secondary">Unique targets</dt>
@@ -206,7 +210,7 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
           <dl className="mt-2 space-y-1 text-sm">
             <div className="flex justify-between gap-4">
               <dt className="text-ink-secondary">Events</dt>
-              <dd className="font-mono-code text-ink">{asTarget}</dd>
+              <dd className="font-mono-code text-ink">{asTarget.toLocaleString()}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ink-secondary">Unique actors</dt>

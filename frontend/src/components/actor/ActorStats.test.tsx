@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/utils'
 import { ActorStats, ActorStatsData } from './ActorStats'
+import { instantOfAxisTime, axisTimeOfIso } from '@althistory/calendar'
 
 const mockStatsWithTimeSpan: ActorStatsData = {
   eventCount: 10,
@@ -117,9 +118,9 @@ describe('ActorStats', () => {
     it('displays formatted duration for month-long span', () => {
       renderWithProviders(<ActorStats actor="Alice" stats={mockStatsWithTimeSpan} />)
 
-      // The duration for Jan 1-31 is 30 days = 1 month (no remaining days, so shows "1 month")
+      // Jan 1 to the end of Jan 31 is a second short of a calendar month: 30 whole days
       const timeSpanSection = screen.getByText('Time Span').closest('[data-stat]')
-      expect(timeSpanSection).toHaveTextContent('1 month')
+      expect(timeSpanSection).toHaveTextContent('30 days')
       // Date formatting may vary by timezone, just check it contains the dates
       expect(timeSpanSection).toHaveTextContent(/Jan \d+, 2024/)
     })
@@ -132,6 +133,25 @@ describe('ActorStats', () => {
       // Over a multi-year span the rate is per year, with no per-day figure beside it
       expect(screen.getByText('Activity').closest('[data-stat]')).toHaveTextContent('13 events per year')
       expect(screen.queryByText(/per day/i)).not.toBeInTheDocument()
+    })
+
+    it('counts years by the calendar, not as 365 days, and groups large figures (#106)', () => {
+      const deep = (iso: string) => instantOfAxisTime(axisTimeOfIso(iso)!)!
+      renderWithProviders(
+        <ActorStats
+          actor="Rome"
+          stats={{
+            eventCount: 1234,
+            timeSpan: { start: deep('-400000-01-01T00:00:00.000Z'), end: deep('+400000-06-01T00:00:00.000Z') },
+            relationshipMetrics: { asActor: 1000, asTarget: 234, uniqueTargets: 7, uniqueActors: 7 },
+          }}
+        />
+      )
+
+      // As 365-day years this read "800531y 11m".
+      expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('800,000y 5m')
+      expect(screen.getByText('Total Events').closest('[data-stat]')).toHaveTextContent('1,234')
+      expect(screen.getByText('Actor / Target').closest('[data-stat]')).toHaveTextContent('1,000 / 234')
     })
 
     it('displays "Same day" for same-day events', () => {
@@ -393,11 +413,11 @@ describe('ActorStats', () => {
       // Numbers appear in multiple places (role distribution and detail sections)
       // Check Total Events section
       const totalEventsSection = screen.getByText('Total Events').closest('[data-stat]')
-      expect(totalEventsSection).toHaveTextContent('9999')
+      expect(totalEventsSection).toHaveTextContent('9,999')
 
       // Check role distribution section
       const roleSection = screen.getByText('Actor / Target').closest('[data-stat]')
-      expect(roleSection).toHaveTextContent('5000 / 4999')
+      expect(roleSection).toHaveTextContent('5,000 / 4,999')
     })
   })
 })

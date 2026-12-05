@@ -135,6 +135,59 @@ describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => 
     expect(screen.getByText(/1,200 events \(500 loaded\)/)).toHaveTextContent('1,200 events (500 loaded) · 1,200 as actor')
   })
 
+  it('keeps the server’s totals under a filter that narrows no event (link strength, confidence)', async () => {
+    useGlobalStore.getState().setFilters({ ...useGlobalStore.getState().activeFilters, confidenceThreshold: 0.6 })
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() => expect(screen.getByTestId('actor-partial-notice')).toBeInTheDocument())
+    const stats = screen.getByTestId('actor-stats').textContent!.split(' | ')
+    expect(stats.slice(0, 3)).toEqual(['1200', '1200', '0'])
+    expect(screen.getByText(/1,200 events \(500 loaded\)/)).toBeInTheDocument()
+  })
+
+  it('under a filter, heads the view with the actor’s matches, not the page loaded', async () => {
+    // "Event 3" matches Late Comer's events 3000 to 3999: a thousand, two pages.
+    useGlobalStore.getState().setFilters({ ...useGlobalStore.getState().activeFilters, searchQuery: 'Event 3' })
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() => expect(screen.getByTestId('actor-partial-notice')).toHaveTextContent('1,000 events that match the filters'))
+    expect(screen.getByText(/1,000 events \(500 loaded\)/)).toBeInTheDocument()
+    expect(screen.getByTestId('actor-stats').textContent).toMatch(/counted in the 500 earliest of the 1,000 events that match the filters/i)
+    // The summary counts every event, so under a filter it is not asked for by name.
+    expect(apiClient.events.getActors).not.toHaveBeenCalledWith(expect.objectContaining({ name: expect.anything() }), expect.anything())
+  })
+
+  it('says the totals are being read while the lookup by name is pending, and when it fails', async () => {
+    let fail: (error: Error) => void = () => {}
+    vi.mocked(apiClient.events.getActors).mockImplementation((query) =>
+      query.name
+        ? new Promise((_, reject) => {
+            fail = reject
+          })
+        : Promise.resolve({ actors: [], total: 1800 })
+    )
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() => expect(screen.getByTestId('actor-stats').textContent).toMatch(/while the totals over the whole graph are read/))
+    expect(screen.getByTestId('actor-stats').textContent).not.toMatch(/match the filters/)
+
+    fail(new Error('down'))
+    await waitFor(() => expect(screen.getByTestId('actor-stats').textContent).toMatch(/the totals over the whole graph could not be read/))
+  })
+
+  it('asks for an unlisted actor’s totals only when its events are more than a page', async () => {
+    vi.mocked(apiClient.events.getActors).mockResolvedValue({ actors: [], total: 1800 })
+    const first = renderView('/actors?actor=Actor%203')
+    await waitFor(() => expect(screen.getByTestId('actor-partial-notice')).toBeInTheDocument())
+    await waitFor(() => expect(apiClient.events.getActors).toHaveBeenCalledWith(expect.objectContaining({ name: ['Actor 3'] }), expect.anything()))
+    first.unmount()
+
+    vi.mocked(apiClient.events.getActors).mockClear()
+    renderView('/actors?actor=Someone%20Else')
+    await waitFor(() => expect(apiClient.events.getPage).toHaveBeenCalledWith(expect.objectContaining({ involving: ['Someone Else'] }), expect.anything()))
+    await waitFor(() => expect(apiClient.events.getActors).toHaveBeenCalled())
+    // Time for a lookup by name to be sent, were it to be.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(apiClient.events.getActors).not.toHaveBeenCalledWith(expect.objectContaining({ name: expect.anything() }), expect.anything())
+  })
+
   it('looks up an actor the summary does not list by its exact name', async () => {
     vi.mocked(apiClient.events.getActors).mockImplementation(async (query) =>
       query.name

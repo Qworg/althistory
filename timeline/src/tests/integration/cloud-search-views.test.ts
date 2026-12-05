@@ -257,11 +257,17 @@ describe('server-side search and views in cloud mode (#106)', () => {
     for (const [fragment, index] of expected) {
       const sent = recorded.find(({ query }) => fragment.test(query));
       expect(sent, String(fragment)).toBeDefined();
+      // On a small graph the planner may pick either plan; the hint makes it this one every time.
+      if (/count\(r\) AS total/.test(sent!.query))
+        expect(sent!.query).toMatch(/USING INDEX cause:Event\(graphId, id\)/);
       const explained = await session.run(`EXPLAIN ${sent!.query}`, sent!.parameters);
       const used = operators(explained.summary.plan as unknown as PlanNode);
       const trace = `${fragment}\n${used.map(({ operator, details }) => `${operator} ${details}`).join('\n')}`;
       expect(
-        used.filter(({ operator }) => /LabelScan|AllNodesScan/.test(operator)),
+        // A relationship scan reads every graph's links by their `graphId` index.
+        used.filter(({ operator }) =>
+          /LabelScan|AllNodesScan|RelationshipIndexScan|RelationshipTypeScan/.test(operator)
+        ),
         trace
       ).toEqual([]);
       expect(

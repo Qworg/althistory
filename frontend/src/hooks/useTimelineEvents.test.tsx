@@ -372,6 +372,18 @@ describe('useTimelineEvents', () => {
       }
     })
 
+    it('reads the stretch in view under a filter of one instant, as the list route does', async () => {
+      // 1500 events at one moment: a filter of that instant matches more than a page.
+      serve(makeEvents(5000).map((e, i) => (i < 1500 ? { ...e, timestamp: at(2000) } : e)))
+      const { result } = setup(null, { startTime: at(2000), endTime: at(2000) })
+      await waitFor(() => expect(result.current.coverage?.filtered).toBe(true))
+      // The overview's reads carry the filter's bounds too: count the window's after them.
+      const before = windowCalls().length
+      view(result, range(1000, 3000))
+      await waitFor(() => expect(windowCalls().length).toBeGreaterThan(before))
+      expect(windowCalls().slice(before).every(([q]) => q.startTime === at(2000) && q.endTime === at(2000))).toBe(true)
+    })
+
     it('takes a write in place: a match joins the filtered overview, an edit out of the filter leaves it', async () => {
       const all = filterable()
       serve(all)

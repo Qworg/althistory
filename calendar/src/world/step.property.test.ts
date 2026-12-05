@@ -3,10 +3,24 @@ import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
 import * as warb from '../test/worldArbitraries'
-import { axisOf, compareInstants } from '../time'
+import { axisOf, axisTimeOfIso, compareInstants, instantOfAxisTime } from '../time'
 import { daysInMonth } from '../gregorian'
-import { addCalendarStep, addCalendarStepIn, calendarIn, dateAt, partLengths, yearBefore, yearBeforeIn } from './index'
-import { legacyCalendarSet } from './legacy'
+import {
+  type CompiledCalendar,
+  addCalendarStep,
+  addCalendarStepIn,
+  calendarIn,
+  calendarSpan,
+  calendarSpanIn,
+  compileCalendar,
+  dateAt,
+  partLengths,
+  yearBefore,
+  yearBeforeIn,
+} from './index'
+import { gregorianDefinition, legacyCalendarSet } from './legacy'
+
+const gregorianCalendar = compileCalendar(gregorianDefinition({}), 86_400)
 
 describe('a year before, in the Gregorian calendar', () => {
   it('is the same month, day and time of day a year earlier, the day cut to the month', () => {
@@ -141,5 +155,66 @@ describe('a step of months or years, in any world calendar', () => {
     const from = new Date('1311-07-04T00:00:00Z')
     const on = addCalendarStep(from, set, { unit: 'year', count: 2 })
     expect(dateAt(calendarIn(set), axisOf(on)!).year).toBe(dateAt(calendarIn(set), axisOf(from)!).year + 2)
+  })
+})
+
+describe('a span in a calendar', () => {
+  /** The span's defining rule: the most whole months that fit, then the whole days left. */
+  function holds(calendar: CompiledCalendar, from: bigint, to: bigint) {
+    const span = calendarSpanIn(calendar, from, to)
+    expect(span).not.toBeNull()
+    const perYear = calendar.definition.parts.filter((part) => !part.intercalary).length
+    const { years, months, days } = span!
+    expect(years).toBeGreaterThanOrEqual(0)
+    expect(months).toBeGreaterThanOrEqual(0)
+    expect(months).toBeLessThan(perYear)
+    expect(days).toBeGreaterThanOrEqual(0)
+    const count = years * perYear + months
+    const reached = addCalendarStepIn(calendar, from, { unit: 'month', count })
+    expect(reached).not.toBeNull()
+    expect(reached! <= to).toBe(true)
+    const next = addCalendarStepIn(calendar, from, { unit: 'month', count: count + 1 })
+    if (next !== null) expect(next > to).toBe(true)
+    const day = BigInt(calendar.dayMs)
+    expect(reached! + BigInt(days) * day <= to).toBe(true)
+    expect(reached! + BigInt(days + 1) * day > to).toBe(true)
+  }
+
+  it('is the most whole months that fit, as years and months, then whole days, in any world calendar', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: -1e13, max: 1e13 }), fc.integer({ min: 0, max: 1e12 }), (set, ms, apart) => {
+        holds(calendarIn(set), BigInt(ms), BigInt(ms) + BigInt(apart))
+      }),
+      arb.runs(500)
+    )
+  })
+
+  it('is the same rule in the Gregorian calendar, across the whole axis', () => {
+    fc.assert(
+      fc.property(arb.axisTime, arb.axisTime, (a, b) => {
+        const [from, to] = a <= b ? [a, b] : [b, a]
+        holds(gregorianCalendar, from, to)
+      }),
+      arb.runs(1000)
+    )
+  })
+
+  it('counts Gregorian years by the calendar, not as 365 days', () => {
+    const at = (iso: string) => instantOfAxisTime(axisTimeOfIso(iso)!)!
+    expect(calendarSpan(at('2020-01-01T00:00:00.000Z'), at('2024-01-01T00:00:00.000Z'), null)).toEqual({ years: 4, months: 0, days: 0 })
+    expect(calendarSpan(at('2024-01-31T00:00:00.000Z'), at('2024-03-01T00:00:00.000Z'), null)).toEqual({ years: 0, months: 1, days: 1 })
+    // 365-day years made this "800531y 11m".
+    expect(calendarSpan(at('-400000-01-01T00:00:00.000Z'), at('+400000-06-01T00:00:00.000Z'), null)).toEqual({ years: 800000, months: 5, days: 0 })
+    expect(calendarSpan(at('1843-11-20T12:00:00.000Z'), at('1843-11-21T11:59:59.000Z'), null)).toEqual({ years: 0, months: 0, days: 0 })
+  })
+
+  it('is null when the end is before the start, or a Date is invalid', () => {
+    expect(calendarSpan(new Date(1000), new Date(0), null)).toBeNull()
+    expect(calendarSpan(new Date(NaN), new Date(0), null)).toBeNull()
+  })
+
+  it("counts a world's years in the world's own calendar", () => {
+    const set = legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
+    expect(calendarSpan(new Date('1311-07-04T00:00:00.000Z'), new Date('1315-07-04T00:00:00.000Z'), set)?.years).toBe(4)
   })
 })

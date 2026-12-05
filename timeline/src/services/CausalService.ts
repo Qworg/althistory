@@ -1021,8 +1021,10 @@ export class CausalService {
     const graphId = this.cloudGraphId();
     const parameters: GraphParameters = {};
     const node = graphNodeMap(parameters, graphId);
-    // `cause.id IS NOT NULL` (every event has one) seeks the `(graphId, id)` index, not every graph's events.
-    const seek = graphId === undefined ? '' : ' WHERE cause.id IS NOT NULL';
+    // `cause.id IS NOT NULL` (every event has one) seeks the `(graphId, id)`
+    // index. The hint pins it: unhinted, the planner may read every graph's
+    // links by the relationship `graphId` index and filter them.
+    const seek = graphId === undefined ? '' : ' USING INDEX cause:Event(graphId, id) WHERE cause.id IS NOT NULL';
     const session = getDatabaseManager().getNeo4jSession();
     try {
       const result = await session.run(

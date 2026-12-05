@@ -106,3 +106,57 @@ export function addCalendarStep(date: Date, calendars: WorldCalendarSet | null, 
   const moved = addCalendarStepIn(calendar, time, step)
   return (moved === null ? null : instantOfAxisTime(moved)) ?? new Date(NaN)
 }
+
+/** A span in a calendar's own units: whole years, then whole months, then whole days. */
+export interface CalendarSpan {
+  years: number
+  months: number
+  days: number
+}
+
+/** A position's month, counted from the calendar's epoch: a festival period counts as the month before it. */
+function monthCount(calendar: CompiledCalendar, position: AxisTime): number {
+  const date = dateAt(calendar, position)
+  const months = calendar.definition.parts.filter((definition) => !definition.intercalary).length
+  const before = calendar.definition.parts.slice(0, date.part + 1).filter((definition) => !definition.intercalary).length
+  return date.year * months + before - 1
+}
+
+/**
+ * How long from `from` to `to` in `calendar`: the most whole months `m` for
+ * which the step of `m` months from `from` is not after `to`, as years and
+ * months, then the whole days left. A world's year is no fixed number of
+ * milliseconds (nor a Gregorian one 365 days), so a span of them is counted
+ * in the calendar, never as `ms / 365 days`. Null when `to` is before `from`.
+ */
+export function calendarSpanIn(calendar: CompiledCalendar, from: AxisTime, to: AxisTime): CalendarSpan | null {
+  if (to < from) return null
+  const perYear = calendar.definition.parts.filter((definition) => !definition.intercalary).length
+  const step = (count: number) => addCalendarStepIn(calendar, from, { unit: 'month', count })
+  const within = (count: number) => {
+    const moved = step(count)
+    return moved !== null && moved <= to
+  }
+  // The months between the two by their fields, then the step's own rule:
+  // a day cut to a short month can make it one fewer.
+  let count = Math.max(0, monthCount(calendar, to) - monthCount(calendar, from))
+  while (count > 0 && !within(count)) count -= 1
+  while (within(count + 1)) count += 1
+  const reached = step(count) ?? from
+  const days = Number((to - reached) / BigInt(calendar.dayMs))
+  const years = Math.floor(count / perYear)
+  return { years, months: count - years * perYear, days }
+}
+
+/**
+ * How long from `start` to `end` in a graph's calendar: the world's primary
+ * calendar when it has world calendars, otherwise the Gregorian one (UTC).
+ * Null for an invalid Date, or when `end` is before `start`.
+ */
+export function calendarSpan(start: Date, end: Date, calendars: WorldCalendarSet | null): CalendarSpan | null {
+  const from = axisOf(start)
+  const to = axisOf(end)
+  if (from === null || to === null) return null
+  const calendar = calendars ? calendarIn(calendars) : (gregorian ??= compileCalendar(gregorianDefinition({}), 86_400))
+  return calendarSpanIn(calendar, from, to)
+}

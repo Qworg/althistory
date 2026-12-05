@@ -617,7 +617,8 @@ class APIClient {
          * One page of events, with the route's count of all it would list
          * (`pagination.total`). The timeline reads a window of a graph larger
          * than a page this way (#106): the window's bounds are the route's
-         * `startTime` and `endTime`, which it applies only together.
+         * `startTime` and `endTime`, either alone or both (equal bounds are
+         * one instant), with the query's other filters.
          */
         getPage: async (query: EventPageQuery, options?: GraphScope & { signal?: AbortSignal }): Promise<EventPage> => {
             try {

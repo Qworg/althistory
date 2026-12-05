@@ -85,13 +85,18 @@ const SERVER_FILTER_SETTLE_MS = 300
 const NO_EVENTS: Event[] = []
 const NO_LINKS: CausalRelationship[] = []
 
-/** What a filtered part of a large graph is, in a sentence (#106). */
-function describeMatches(drawn: number, total: number): string {
+/**
+ * What a filtered part of a large graph is, in a sentence (#106): `drawn`
+ * is the matches drawn (the neighbourhood of the first `anchors` holds
+ * others besides), of `total` across the graph.
+ */
+function describeMatches(drawn: number, anchors: number, total: number): string {
   const all = total.toLocaleString()
   if (drawn >= total) {
     return `The filters match ${total === 1 ? 'one event' : `${all} events`} across the graph: ${total === 1 ? 'it is' : 'all are'} drawn, with the links between them.`
   }
-  return `The filters match ${all} events across the graph: the first ${drawn.toLocaleString()} are drawn, with the links between them. Narrow the filters to see others.`
+  const around = anchors < drawn ? `, around the first ${anchors.toLocaleString()},` : ''
+  return `The filters match ${all} events across the graph: ${drawn.toLocaleString()} of them are drawn${around} with the links between them. Narrow the filters to see others.`
 }
 
 /** What the drawn part of a large graph is, in a sentence (#106). */
@@ -206,13 +211,16 @@ export function CausalGraphView() {
 
   const isLoading = eventsLoading || relationshipsLoading || partLoading
 
-  // The links drawn: those whose two events are both shown.
-  const visibleRelationshipCount = useMemo(() => {
+  // The links drawn: those whose two events are both shown. The canvas is
+  // given these alone: a link to an event a filter hides was drawn as a
+  // "Missing" node, and from the minimap's size up made cytoscape throw.
+  const drawnRelationships = useMemo(() => {
     const shown = new Set(filteredEvents.map((event) => event.id))
     return filteredRelationships.filter(
       (relationship) => shown.has(relationship.cause_event_id) && shown.has(relationship.effect_event_id)
-    ).length
+    )
   }, [filteredEvents, filteredRelationships])
+  const visibleRelationshipCount = drawnRelationships.length
   const loadIsSlow = useSlowLoading(isLoading)
 
   // The selected event as the graph holds it now (an edit shows at once), or
@@ -264,8 +272,8 @@ export function CausalGraphView() {
   // for the selected event).
   const selectedRelationshipNow = useMemo(
     () =>
-      selectedRelationship ? filteredRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
-    [selectedRelationship, filteredRelationships]
+      selectedRelationship ? drawnRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
+    [selectedRelationship, drawnRelationships]
   )
 
   // Mutation hooks
@@ -483,8 +491,10 @@ export function CausalGraphView() {
         {part && (
           <div className="mt-3 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
             <p role="status" data-testid="causal-part-notice">
-              {filteredByServer && matches
-                ? describeMatches(matchIds.length, matches.total)
+              {liveFilterKey !== serverFilterKey
+                ? 'Updating the part drawn for the filters as they now stand…'
+                : filteredByServer && matches
+                ? describeMatches(filteredEvents.length, matchIds.length, matches.total)
                 : describePart(part, anchors.length)}
               {partQuery.isPlaceholderData && ' Loading more…'}
             </p>
@@ -584,7 +594,7 @@ export function CausalGraphView() {
           <CausalGraphComponent
             canvasClassName={GRAPH_CANVAS_HEIGHT}
             events={filteredEvents}
-            causalRelationships={filteredRelationships}
+            causalRelationships={drawnRelationships}
             focusEventId={selectedEventNow?.id}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
@@ -608,6 +618,7 @@ export function CausalGraphView() {
             <CausalEventInspector
               event={selectedEventNow}
               events={filteredEvents}
+              // Its own links, those to an event not shown too (it names them so).
               relationships={filteredRelationships}
               onSelectEvent={handleNodeClick}
               onEdit={handleInspectorEdit}

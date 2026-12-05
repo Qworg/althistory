@@ -4,7 +4,7 @@
  * reaches events the first thousand do not hold, and says that it is partial.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from './CausalGraphView'
@@ -165,8 +165,44 @@ describe('CausalGraphView on a graph past a thousand events (#106)', () => {
         expect.anything()
       )
       expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('The filters match one event across the graph')
-      // The links of the part lead to events the filter hides: none of them is counted.
+      // The links of the part lead to events the filter hides: none of them is counted,
+      // and none is given to the canvas, which drew each as a "Missing" node (or threw).
       expect(screen.getByText(/1 event · 0 links/)).toBeInTheDocument()
+      expect(screen.getByTestId('drawn-links')).toHaveTextContent('0')
+    })
+
+    it('counts the matches drawn, those the neighbourhood holds besides the first page', async () => {
+      // The first match's neighbourhood holds two more; the graph holds 120.
+      vi.mocked(apiClient.events.getPage).mockResolvedValue({ events: [event(4100)], total: 120 })
+      vi.mocked(apiClient.causal.getNeighbourhood).mockResolvedValue({
+        events: [event(10), event(4100), event(4101), event(4102)],
+        relationships: [link(10, 4100), link(4100, 4101), link(4101, 4102)],
+        complete: true,
+        linksOut: {},
+        totals: { events: 5000, relationships: 6000 },
+        focus: ['ev4100'],
+        depth: 2,
+      })
+      search('Event 410')
+      renderView()
+      await waitFor(() => expect(drawn()).toEqual(['ev4100', 'ev4101', 'ev4102']))
+      expect(screen.getByTestId('causal-part-notice')).toHaveTextContent(
+        'The filters match 120 events across the graph: 3 of them are drawn, around the first 1, with the links between them.'
+      )
+      expect(screen.getByText(/3 events · 2 links/)).toBeInTheDocument()
+      expect(screen.getByTestId('drawn-links')).toHaveTextContent('2')
+    })
+
+    it('does not describe the last filters’ matches while clearing them', async () => {
+      vi.mocked(apiClient.events.getPage).mockResolvedValue({ events: [event(4100)], total: 1 })
+      search('Event 4100')
+      renderView()
+      await waitFor(() => expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('The filters match one event'))
+      act(() => useGlobalStore.getState().clearFilters())
+      expect(screen.getByTestId('causal-part-notice')).not.toHaveTextContent('The filters match')
+      expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('Updating the part drawn')
+      await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+      expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('3 most-linked of its 5,000 events')
     })
 
     it('says nothing matches only when nothing in the graph does', async () => {

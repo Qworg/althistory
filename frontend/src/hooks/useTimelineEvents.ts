@@ -152,13 +152,14 @@ async function readSample(
 
 /**
  * `range` as the page bounds of a filtered read: inside the filter's own
- * date range, when it has one. Null when the two do not meet.
+ * date range, when it has one. Null when the two do not meet; one instant
+ * when they meet at one, as the list route reads equal bounds.
  */
 function filteredBounds(range: TimeRange, filter: ServerEventFilter | null): PageParams | null {
   if (!filter) return boundsOf(range)
   const start = filter.startTime && compareInstants(toInstant(filter.startTime), range.start) > 0 ? toInstant(filter.startTime) : range.start
   const end = filter.endTime && compareInstants(toInstant(filter.endTime), range.end) < 0 ? toInstant(filter.endTime) : range.end
-  if (compareInstants(start, end) >= 0) return null
+  if (compareInstants(start, end) > 0) return null
   return { ...filter, ...boundsOf({ start, end }) }
 }
 

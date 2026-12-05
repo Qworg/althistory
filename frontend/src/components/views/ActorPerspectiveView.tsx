@@ -11,7 +11,7 @@ import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
-import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
+import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { historicalYear, formatEventDate } from '@/utils/historicalTime'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
@@ -47,6 +47,19 @@ const ACTOR_INDEX_LIMIT = 12
 
 /** How long a change to the filters must settle before the server is asked again. */
 const SERVER_FILTER_SETTLE_MS = 300
+
+/**
+ * What the figures are when not every event of the actor's is loaded and the
+ * server's totals do not stand in for them (#106): under filters, the matches
+ * loaded; without, the events loaded while the actor's totals are read, or
+ * because they could not be.
+ */
+function partialNote(loaded: number, total: number, entry: 'listed' | 'loading' | 'failed' | null): string {
+  const counted = `Counted in the ${loaded.toLocaleString()} earliest of the ${total.toLocaleString()}`
+  if (entry === 'loading') return `${counted} events, the ones loaded, while the totals over the whole graph are read…`
+  if (entry === 'failed') return `${counted} events, the ones loaded: the totals over the whole graph could not be read.`
+  return `${counted} events that match the filters, the ones loaded.`
+}
 
 export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewProps) {
   const eventsQuery = useEvents({ limit: VIEW_EVENT_LIMIT })
@@ -176,11 +189,21 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
   const summary = capped ? summaryQuery.data : undefined
   // The chosen actor's own entry: its totals over the whole graph, from the
   // summary, or looked up by name when it is not among the most involved.
+  // The entry counts every event, so it stands for the actor's only when no
+  // filter narrows which events are read (link strength, confidence, arc
+  // levels do not), and only when not all of them are loaded: only then is
+  // it asked for by name.
   const listedEntry = capped && selectedActor ? summary?.actors.find((entry) => entry.name === selectedActor) : undefined
-  const entryQuery = useActorEntry(capped && !!summary && !listedEntry, selectedActor)
-  const actorEntry = listedEntry ?? (capped ? entryQuery.data ?? undefined : undefined)
-  // The summary counts every event: with filters, the loaded ones are the figures.
-  const filtersActive = hasActiveFilters(activeFilters)
+  const entryWanted = actorPartial && serverFilter === null
+  const entryQuery = useActorEntry(entryWanted && !!summary && !listedEntry, selectedActor)
+  const actorEntry = entryWanted ? listedEntry ?? entryQuery.data ?? undefined : undefined
+  const entryState: 'listed' | 'loading' | 'failed' | null = !entryWanted
+    ? null
+    : actorEntry
+      ? 'listed'
+      : entryQuery.isError
+        ? 'failed'
+        : 'loading'
 
   // Get all unique actors from events (from the server's summary, past a thousand)
   const availableActors = useMemo(() => {
@@ -294,7 +317,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     // Past a page, not every event is loaded: the totals, sides and span are
     // the server's over the whole graph (#106), and only the partners are
     // counted from what is loaded.
-    if (actorPartial && actorEntry && !filtersActive) {
+    if (actorPartial && actorEntry) {
       return {
         eventCount: actorEntry.events,
         timeSpan: { start: toInstant(actorEntry.first), end: toInstant(actorEntry.last) },
@@ -324,13 +347,11 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
         uniqueTargets,
         uniqueActors
       },
-      ...(actorPartial
-        ? {
-            note: `Counted in the ${actorEvents.length.toLocaleString()} earliest of the ${actorTotal.toLocaleString()} events that match the filters, the ones loaded.`
-          }
-        : {})
+      ...(actorPartial ? { note: partialNote(actorEvents.length, actorTotal, entryState) } : {})
     }
-  }, [selectedActor, actorEvents, actorPartial, actorEntry, filtersActive, actorTotal])
+  }, [selectedActor, actorEvents, actorPartial, actorEntry, entryState, actorTotal])
+  // The header's count: past a page, the actor's events (or matches) by the server's count.
+  const headerCount = actorPartial ? actorTotal : actorStats.eventCount
 
   const handleActorSelect = useCallback((actor: string) => {
     // Choosing the actor that is already selected is not a switch: the
@@ -494,9 +515,10 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             {/* The figures that matter at a glance, in one line; the full
                 statistics follow the timeline (the actor's history comes first). */}
             <div className="font-mono-code text-xs text-ink-muted">
-              {actorStats.eventCount.toLocaleString()} {actorStats.eventCount === 1 ? 'event' : 'events'}
+              {/* Past a page, the actor's events (or its matches) are the server's count, not those loaded. */}
+              {headerCount.toLocaleString()} {headerCount === 1 ? 'event' : 'events'}
               {actorPartial && <> ({actorEvents.length.toLocaleString()} loaded)</>} · {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
-              {actorStats.relationshipMetrics.asTarget} as target
+              {actorStats.relationshipMetrics.asTarget.toLocaleString()} as target
               {actorStats.timeSpan && (
                 <> · {historicalYear(actorStats.timeSpan.start)}–{historicalYear(actorStats.timeSpan.end)}</>
               )}
