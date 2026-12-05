@@ -7,9 +7,10 @@ import {
 } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import { compareInstants, toInstant } from '@althistory/calendar'
-import { apiClient, APIError, type EventSpan } from '@/services/api'
+import { apiClient, APIError, type EventPage, type EventSpan } from '@/services/api'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isTimelinePage, notePatchedEvent, outsideTimelinePages } from '@/services/timelinePages'
+import { eventFilterOfKey, matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { useActiveGraphId, graphKeys } from './useGraphs'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
@@ -62,10 +63,23 @@ export const queryKeys = {
     details: () => [...queryKeys.events.all, 'detail'] as const,
     detail: (graphId: GraphKey, id: string) => [...queryKeys.events.details(), graphPart(graphId), id] as const,
     span: (graphId: GraphKey) => [...queryKeys.events.all, 'span', graphPart(graphId)] as const,
-    /** Pages spread across all of a graph's events past the first page (the timeline's overview, #106). */
-    sample: (graphId: GraphKey) => [...queryKeys.events.all, 'sample', graphPart(graphId)] as const,
-    /** The events of a stretch of time (the timeline's window, #106), by the stretch read. */
-    window: (graphId: GraphKey, stretch: string | null) => [...queryKeys.events.all, 'window', graphPart(graphId), stretch] as const,
+    /**
+     * Pages spread across all of a graph's events past the first page (the
+     * timeline's overview, #106); with a filter (`eventFilterKey`), across
+     * the events it matches, from the first.
+     */
+    sample: (graphId: GraphKey, filter?: string | null) =>
+      filter ? ([...queryKeys.events.all, 'sample', graphPart(graphId), filter] as const) : ([...queryKeys.events.all, 'sample', graphPart(graphId)] as const),
+    /** The events of a stretch of time (the timeline's window, #106), by the stretch read, and the filter, if any. */
+    window: (graphId: GraphKey, stretch: string | null, filter?: string | null) =>
+      filter
+        ? ([...queryKeys.events.all, 'window', graphPart(graphId), stretch, filter] as const)
+        : ([...queryKeys.events.all, 'window', graphPart(graphId), stretch] as const),
+    /** The names of a graph's events, the most involved first (`GET /events/stats/actors`, #106). */
+    actors: (graphId: GraphKey, q?: string) => [...queryKeys.events.all, 'actors', graphPart(graphId), q ?? ''] as const,
+    /** One actor's events, oldest first, a page each, under the filters given (#106). */
+    involving: (graphId: GraphKey, name: string, filter: string | null) =>
+      [...queryKeys.events.all, 'involving', graphPart(graphId), name, filter] as const,
   },
   arcs: {
     all: ['arcs'] as const,
@@ -142,11 +156,37 @@ const between = (event: Event, start: string, end: string) => {
  * The overview with a write applied. `counted`: its total moves with the
  * write (not for a read made after it, whose total already holds it).
  * `heldBefore`: it held the event before the write, so it keeps it.
+ *
+ * A filtered overview (`filter`, #106) holds only events the filter matches:
+ * an event joins it when the write makes it match, and leaves it when the
+ * write makes it stop; its total counts the matches, so it is 'unknown' when
+ * nothing says whether an event it does not hold matched before (`before`:
+ * where another page held it).
  */
-function sampleWith(sample: TimelineSample, change: TimelineEventChange, counted: boolean, heldBefore: boolean): TimelineSample {
+function sampleWith(
+  sample: TimelineSample,
+  change: TimelineEventChange,
+  counted: boolean,
+  heldBefore: boolean,
+  filter: ServerEventFilter | null = null,
+  before?: Event
+): TimelineSample | 'unknown' {
   const id = change.kind === 'delete' ? change.id : change.event.id
   const held = sample.events.some((e) => e.id === id)
   const rest = sample.events.filter((e) => e.id !== id)
+  if (filter) {
+    const after = change.kind === 'delete' ? null : change.event
+    const matchesNow = !!after && matchesEventFilter(after, filter)
+    // Whether its total counted the event before the write: held (a read of a
+    // created event got there first), else never for a new event, else as
+    // its last known copy matched.
+    const matchedBefore =
+      held || heldBefore ? true : change.kind === 'create' ? false : before ? matchesEventFilter(before, filter) : undefined
+    if (counted && matchedBefore === undefined) return 'unknown'
+    const events = matchesNow && after ? [...rest, after] : rest
+    const shift = !counted ? 0 : (matchesNow ? 1 : 0) - (matchedBefore ? 1 : 0)
+    return { events, total: sample.total + shift }
+  }
   const keeps = change.kind !== 'delete' && (held || heldBefore || change.kind === 'create')
   const events = keeps ? [...rest, change.event] : rest
   const shift = !counted ? 0 : change.kind === 'create' && !held ? 1 : change.kind === 'delete' ? -1 : 0
@@ -164,15 +204,18 @@ function windowWith(
   stretch: unknown,
   change: TimelineEventChange,
   before: Event | undefined,
-  counted: boolean
+  counted: boolean,
+  filter: ServerEventFilter | null = null
 ): TimelineWindow | null | 'unknown' {
-  // The key's last part is the stretch read: padded start/end, then the view's.
+  // The key's stretch part is the stretch read: padded start/end, then the view's.
   const [paddedStart, paddedEnd, viewStart, viewEnd] = String(stretch ?? '').split('/')
   if (!paddedStart || !paddedEnd) return null
   const id = change.kind === 'delete' ? change.id : change.event.id
   const after = change.kind === 'delete' ? null : change.event
-  const inStretch = (e: Event | null | undefined) => !!e && between(e, paddedStart, paddedEnd)
-  const inView = (e: Event | null | undefined) => !!e && !!viewStart && !!viewEnd && between(e, viewStart, viewEnd)
+  // A filtered window (#106) holds, and counts, only the events its filter matches.
+  const fits = (e: Event | null | undefined) => !!e && (!filter || matchesEventFilter(e, filter))
+  const inStretch = (e: Event | null | undefined) => fits(e) && between(e!, paddedStart, paddedEnd)
+  const inView = (e: Event | null | undefined) => fits(e) && !!viewStart && !!viewEnd && between(e!, viewStart, viewEnd)
   const heldCopy = window.events.find((e) => e.id === id)
   // Where it was: as held here; else, for a created event, nowhere yet.
   const was = heldCopy ?? (change.kind === 'create' ? null : before)
@@ -223,24 +266,28 @@ export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEv
   if (change.kind !== 'create') {
     for (const query of cache.findAll({ queryKey: queryKeys.events.all })) {
       if (query.queryKey[2] !== graph) continue
-      const data = query.state.data as Event | Event[] | TimelineSample | TimelineWindow | undefined
+      const data = query.state.data as Event | Event[] | TimelineSample | TimelineWindow | { pages: EventPage[] } | undefined
       const list = Array.isArray(data)
         ? data
         : !data || typeof data !== 'object'
           ? undefined
           : 'events' in data
             ? data.events
-            : [data as Event]
+            : 'pages' in data
+              ? data.pages.flatMap((page) => page.events) // an actor's pages (useActorEvents)
+              : [data as Event]
       before = list?.find((e) => e.id === id)
       if (before) break
     }
   }
 
-  /** The page's data with the write applied; undefined when it is unchanged or cannot tell. */
+  /** The page's data with the write applied, under its filter; undefined when it is unchanged or cannot tell. */
   const applied = (key: readonly unknown[], data: unknown, counted: boolean, heldBefore: boolean) => {
     if (!data) return undefined
-    if (key[1] === 'sample') return sampleWith(data as TimelineSample, change, counted, heldBefore)
-    const next = windowWith(data as TimelineWindow, key[3], change, before, counted)
+    const next =
+      key[1] === 'sample'
+        ? sampleWith(data as TimelineSample, change, counted, heldBefore, eventFilterOfKey(key[3]), before)
+        : windowWith(data as TimelineWindow, key[3], change, before, counted, eventFilterOfKey(key[4]))
     return next === null || next === 'unknown' ? undefined : next
   }
 
@@ -249,7 +296,11 @@ export function patchTimelineEvents(queryClient: QueryClient, change: TimelineEv
     const key = query.queryKey
     const data = query.state.data
     const heldBefore = key[1] === 'sample' && !!(data as TimelineSample | undefined)?.events.some((e) => e.id === id)
-    const unknown = key[1] === 'window' && !!data && windowWith(data as TimelineWindow, key[3], change, before, true) === 'unknown'
+    const unknown =
+      !!data &&
+      (key[1] === 'window'
+        ? windowWith(data as TimelineWindow, key[3], change, before, true, eventFilterOfKey(key[4])) === 'unknown'
+        : sampleWith(data as TimelineSample, change, true, heldBefore, eventFilterOfKey(key[3]), before) === 'unknown')
     if (query.state.fetchStatus === 'idle' && !unknown) {
       const next = applied(key, data, true, heldBefore)
       if (next) queryClient.setQueryData(key, next)

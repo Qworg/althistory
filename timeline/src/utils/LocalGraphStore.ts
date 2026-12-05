@@ -1044,6 +1044,34 @@ export class CypherQueryParser {
         continue;
       }
 
+      // Membership: `<variable>.<property> IN $list` (the list filters of
+      // `GET /api/events`, and a read by ids). Cypher's `IN`: the property
+      // equals one of the list's values.
+      const inMatch = trimmedPart.match(/^(\w+)\.(\w+)\s+IN\s+\$(\w+)$/i);
+      if (inMatch) {
+        const [, variable, property, paramName] = inMatch;
+        const list = parameters[paramName];
+        const value = scope.get(variable)?.properties[property] ?? properties[property];
+        if (!Array.isArray(list) || !list.some((item) => item === value)) {
+          return false;
+        }
+        continue;
+      }
+
+      // Text search: `toLower(<variable>.<property>) CONTAINS $text`. As in
+      // Cypher, the parameter is compared as given (the caller lowers it), and
+      // a property that is not text contains nothing.
+      const containsMatch = trimmedPart.match(/^toLower\((\w+)\.(\w+)\)\s+CONTAINS\s+\$(\w+)$/i);
+      if (containsMatch) {
+        const [, variable, property, paramName] = containsMatch;
+        const needle = parameters[paramName];
+        const value = scope.get(variable)?.properties[property] ?? properties[property];
+        if (typeof value !== 'string' || typeof needle !== 'string' || !value.toLowerCase().includes(needle)) {
+          return false;
+        }
+        continue;
+      }
+
       // Handle comparison: <variable>.<property> op <value>
       // Supports: =, !=, <>, <, >, <=, >=
       // Value can be: $param, datetime($param), 'string', "string", number, or

@@ -157,8 +157,113 @@ describe('GET /api/events filters on a real store', () => {
     await request(app).get('/api/events/stats/count').query({ startTime: '312' }).expect(400);
   });
 
-  it('refuses a filter given twice', async () => {
-    await request(app).get('/api/events?actor=Solo&actor=Other').expect(400);
+  it('takes a repeated actor or target as any of them, and echoes the list (#106)', async () => {
+    const actors = await request(app).get('/api/events?actor=Solo&actor=Other&limit=10').expect(200);
+    expect(descriptions(actors.body)).toEqual(['One', 'Two', 'Three', 'Four']);
+    expect(actors.body.filters.actor).toEqual(['Solo', 'Other']);
+
+    // The `actor[]=` some clients write reads the same.
+    const brackets = await request(app).get('/api/events?target[]=T1&target[]=T3').expect(200);
+    expect(descriptions(brackets.body)).toEqual(['One', 'Four']);
+    expect(brackets.body.pagination.total).toBe(2);
+
+    const one = await request(app).get('/api/events?actor=Solo').expect(200);
+    expect(one.body.filters.actor).toBe('Solo');
+  });
+
+  it('finds the events involving a name, on either side (#106)', async () => {
+    const response = await request(app).get('/api/events?involving=T2&involving=Solo').expect(200);
+    expect(descriptions(response.body)).toEqual(['One', 'Two', 'Three']);
+    expect(response.body.pagination.total).toBe(3);
+    expect(response.body.filters.involving).toEqual(['T2', 'Solo']);
+  });
+
+  it('searches the description, the actor and the target, in any case (#106)', async () => {
+    const description = await request(app).get('/api/events').query({ q: 'tHRe' }).expect(200);
+    expect(descriptions(description.body)).toEqual(['Three']);
+    expect(description.body.filters.q).toBe('tHRe');
+
+    const actor = await request(app).get('/api/events').query({ q: 'solo' }).expect(200);
+    expect(descriptions(actor.body)).toEqual(['One']);
+
+    const target = await request(app).get('/api/events').query({ q: ' t3 ' }).expect(200);
+    expect(descriptions(target.body)).toEqual(['Four']);
+
+    // With the other filters, together, and counted the same.
+    const both = await request(app)
+      .get('/api/events')
+      .query({ q: 'o', actor: 'Other', endTime: '1903-06-01' })
+      .expect(200);
+    expect(descriptions(both.body)).toEqual(['Two', 'Three']);
+    const count = await request(app).get('/api/events/stats/count').query({ q: 'o', actor: 'Other' }).expect(200);
+    expect(count.body.data.count).toBe(3);
+
+    const none = await request(app).get('/api/events').query({ q: 'nowhere' }).expect(200);
+    expect(none.body.pagination).toMatchObject({ total: 0, hasMore: false });
+  });
+
+  it('refuses a search or a bound given twice, and a list of more than 100 names', async () => {
+    await request(app).get('/api/events?q=a&q=b').expect(400);
+    await request(app).get('/api/events?startTime=1900-01-01&startTime=1901-01-01').expect(400);
+    const many = Array.from({ length: 101 }, (_, i) => `actor=A${i}`).join('&');
+    const refused = await request(app).get(`/api/events?${many}`).expect(400);
+    expect(refused.body.error.message).toMatch(/at most 100/);
+    await request(app).get('/api/events?actor[name]=x').expect(400);
+  });
+
+  it('lists the names, the most involved first, with their sides and span (#106)', async () => {
+    const response = await request(app).get('/api/events/stats/actors').expect(200);
+    expect(response.body.data.map((a: { name: string }) => a.name)).toEqual(['Other', 'T2', 'Solo', 'T1', 'T3']);
+    expect(response.body.data[0]).toMatchObject({
+      name: 'Other',
+      events: 3,
+      asActor: 3,
+      asTarget: 0,
+      first: '1902-01-01T00:00:00.000Z',
+      last: '1904-01-01T00:00:00.000Z',
+    });
+    expect(response.body.pagination).toMatchObject({ total: 5, hasMore: false });
+
+    const page = await request(app).get('/api/events/stats/actors').query({ limit: 2, offset: 1 }).expect(200);
+    expect(page.body.data.map((a: { name: string }) => a.name)).toEqual(['T2', 'Solo']);
+    expect(page.body.pagination).toMatchObject({ total: 5, hasMore: true });
+
+    const searched = await request(app).get('/api/events/stats/actors').query({ q: 't' }).expect(200);
+    expect(searched.body.data.map((a: { name: string }) => a.name)).toEqual(['Other', 'T2', 'T1', 'T3']);
+  });
+
+  it('trims the names it is given, as stored names are (#106)', async () => {
+    const response = await request(app).get('/api/events').query({ actor: ' Solo ', involving: 'T1 ' }).expect(200);
+    expect(descriptions(response.body)).toEqual(['One']);
+    expect(response.body.filters.actor).toBe('Solo');
+  });
+
+  it('takes a range whose bounds are one instant: the events at it (#106)', async () => {
+    const response = await request(app)
+      .get('/api/events')
+      .query({ startTime: '1902-01-01T00:00:00.000Z', endTime: '1902-01-01T00:00:00.000Z' })
+      .expect(200);
+    expect(response.body.data).toHaveLength(1);
+    expect(response.body.data[0].timestamp).toBe('1902-01-01T00:00:00.000Z');
+    // A range that runs backwards is still refused.
+    await request(app)
+      .get('/api/events')
+      .query({ startTime: '1902-01-02T00:00:00.000Z', endTime: '1902-01-01T00:00:00.000Z' })
+      .expect(400);
+  });
+
+  it('looks up names exactly in /stats/actors, however involved they are (#106)', async () => {
+    const response = await request(app)
+      .get('/api/events/stats/actors')
+      .query({ name: ['T3', 'Solo'], limit: 1 })
+      .expect(200);
+    // Only the exact names (not `Other`, which holds a `t`), the most involved first.
+    expect(response.body.data.map((a: { name: string }) => a.name)).toEqual(['Solo']);
+    expect(response.body.pagination).toMatchObject({ total: 2, hasMore: true });
+    expect(response.body.filters.name).toEqual(['T3', 'Solo']);
+
+    const none = await request(app).get('/api/events/stats/actors').query({ name: 'T' }).expect(200);
+    expect(none.body.data).toEqual([]);
   });
 
   it('counts with the same filters in /stats/count', async () => {

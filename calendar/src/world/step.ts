@@ -106,3 +106,98 @@ export function addCalendarStep(date: Date, calendars: WorldCalendarSet | null, 
   const moved = addCalendarStepIn(calendar, time, step)
   return (moved === null ? null : instantOfAxisTime(moved)) ?? new Date(NaN)
 }
+
+/** A span in a calendar's own units: whole years, then whole months, then whole days. */
+export interface CalendarSpan {
+  years: number
+  months: number
+  days: number
+}
+
+/** A position's month, counted from the calendar's epoch: a festival period counts as the month before it. */
+function monthCount(calendar: CompiledCalendar, position: AxisTime): number {
+  const date = dateAt(calendar, position)
+  const months = calendar.definition.parts.filter((definition) => !definition.intercalary).length
+  const before = calendar.definition.parts.slice(0, date.part + 1).filter((definition) => !definition.intercalary).length
+  return date.year * months + before - 1
+}
+
+/**
+ * How long from `from` to `to` in `calendar`: the most whole months `m` for
+ * which the step of `m` months from `from` is not after `to`, as years and
+ * months, then the whole days left. A world's year is no fixed number of
+ * milliseconds (nor a Gregorian one 365 days), so a span of them is counted
+ * in the calendar, never as `ms / 365 days`. Null when `to` is before `from`.
+ */
+export function calendarSpanIn(calendar: CompiledCalendar, from: AxisTime, to: AxisTime): CalendarSpan | null {
+  if (to < from) return null
+  const perYear = calendar.definition.parts.filter((definition) => !definition.intercalary).length
+  const step = (count: number) => addCalendarStepIn(calendar, from, { unit: 'month', count })
+  const within = (count: number) => {
+    const moved = step(count)
+    return moved !== null && moved <= to
+  }
+  // The months between the two by their fields, then the step's own rule:
+  // a day cut to a short month can make it one fewer.
+  let count = Math.max(0, monthCount(calendar, to) - monthCount(calendar, from))
+  while (count > 0 && !within(count)) count -= 1
+  while (within(count + 1)) count += 1
+  const reached = step(count) ?? from
+  const days = Number((to - reached) / BigInt(calendar.dayMs))
+  const years = Math.floor(count / perYear)
+  return { years, months: count - years * perYear, days }
+}
+
+/**
+ * How long from `start` to `end` in a graph's calendar: the world's primary
+ * calendar when it has world calendars, otherwise the Gregorian one (UTC).
+ * Null for an invalid Date, or when `end` is before `start`.
+ */
+export function calendarSpan(start: Date, end: Date, calendars: WorldCalendarSet | null): CalendarSpan | null {
+  const from = axisOf(start)
+  const to = axisOf(end)
+  if (from === null || to === null) return null
+  return calendarSpanIn(primaryCalendar(calendars), from, to)
+}
+
+/** A graph's calendar, compiled: the world's primary when it has world calendars, otherwise the Gregorian one. */
+export function primaryCalendar(calendars: WorldCalendarSet | null): CompiledCalendar {
+  return calendars ? calendarIn(calendars) : (gregorian ??= compileCalendar(gregorianDefinition({}), 86_400))
+}
+
+/**
+ * How many of `calendar`'s years from `from` to `to`: the most whole years
+ * whose step from `from` is not after `to`, and the part of the next year
+ * (from that step to the one after) that has passed, from 0 up to but not
+ * including 1. For a rate per year in the calendar's own years, which a
+ * world's are, and a Gregorian one's are of 365 or 366 days (never 365.25).
+ * Null when `to` is before `from`.
+ */
+export function elapsedYearsIn(calendar: CompiledCalendar, from: AxisTime, to: AxisTime): { years: number; fraction: number } | null {
+  if (to < from) return null
+  const at = (count: number) => addCalendarStepIn(calendar, from, { unit: 'year', count })
+  const within = (count: number) => {
+    const moved = at(count)
+    return moved !== null && moved <= to
+  }
+  let years = Math.max(0, dateAt(calendar, to).year - dateAt(calendar, from).year)
+  while (years > 0 && !within(years)) years -= 1
+  while (within(years + 1)) years += 1
+  const base = at(years) ?? from
+  const next = at(years + 1)
+  if (next === null || next <= base) return { years, fraction: 0 }
+  return { years, fraction: Math.min(Number(to - base) / Number(next - base), 1 - Number.EPSILON) }
+}
+
+/**
+ * {@link elapsedYearsIn} in a graph's calendar, for two Dates, as one number
+ * (past 2^52 years the part of a year is lost to rounding). Null for an
+ * invalid Date, or when `end` is before `start`.
+ */
+export function elapsedYears(start: Date, end: Date, calendars: WorldCalendarSet | null): number | null {
+  const from = axisOf(start)
+  const to = axisOf(end)
+  if (from === null || to === null) return null
+  const elapsed = elapsedYearsIn(primaryCalendar(calendars), from, to)
+  return elapsed === null ? null : elapsed.years + elapsed.fraction
+}

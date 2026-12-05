@@ -15,6 +15,9 @@ import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { historicalYear, formatEventDate } from '@/utils/historicalTime'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
+import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
+import { useDebounce } from '@/hooks/useDebounce'
+import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 
 export interface ActorPerspectiveViewProps {
   className?: string
@@ -34,26 +37,35 @@ export interface ActorStats {
     uniqueTargets: number
     uniqueActors: number
   }
+  /** Past a page: the events loaded, of which the partners are counted (see ActorStats). */
+  loaded?: { events: number; asActor: number; asTarget: number }
+  note?: string
 }
 
 /** How many actors the opening list shows; the picker holds the rest. */
 const ACTOR_INDEX_LIMIT = 12
+
+/** How long a change to the filters must settle before the server is asked again. */
+const SERVER_FILTER_SETTLE_MS = 300
+
+/**
+ * What the figures are when not every event of the actor's is loaded and the
+ * server's totals do not stand in for them (#106): under filters, the matches
+ * loaded; without, the events loaded while the actor's totals are read, or
+ * because they could not be.
+ */
+function partialNote(loaded: number, total: number, entry: 'listed' | 'loading' | 'failed' | null): string {
+  const counted = `Counted in the ${loaded.toLocaleString()} earliest of the ${total.toLocaleString()}`
+  if (entry === 'loading') return `${counted} events, the ones loaded, while the totals over the whole graph are read…`
+  if (entry === 'failed') return `${counted} events, the ones loaded: the totals over the whole graph could not be read.`
+  return `${counted} events that match the filters, the ones loaded.`
+}
 
 export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewProps) {
   const eventsQuery = useEvents({ limit: VIEW_EVENT_LIMIT })
   const arcsQuery = useArcs()
   const { data: fetchedEvents = [], isLoading: eventsLoading } = eventsQuery
   const { data: fetchedArcs = [], isLoading: arcsLoading } = arcsQuery
-  const loadFailure = eventsQuery.isError
-    ? { what: 'this graph’s events', error: eventsQuery.error }
-    : arcsQuery.isError
-    ? { what: 'this graph’s arcs', error: arcsQuery.error }
-    : null
-  const retryLoad = () => {
-    void eventsQuery.refetch()
-    void arcsQuery.refetch()
-  }
-  const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
   const { activeFilters, sessionData, updateSessionData, selectedEvents, setSelectedEvents, setSelectedArcs } = useGlobalStore(
     useShallow((state) => ({
       activeFilters: state.activeFilters,
@@ -65,22 +77,58 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     }))
   )
 
+  // The actor is in the address (`?actor=<name>`), so the view can be linked
+  // to (the inspectors' actor and target names do), shared and reloaded.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectedActor = searchParams.get('actor') ?? ''
+
+  // Past the list route's thousand, the actors are the server's summary of
+  // every event, and the chosen actor's events are read by its name, under
+  // the filters, a page at a time (#106): not what the first thousand hold.
+  const capped = fetchedEvents.length >= VIEW_EVENT_LIMIT
+  const serverFilterKey = useDebounce(eventFilterKey(serverEventFilter(activeFilters)), SERVER_FILTER_SETTLE_MS)
+  const serverFilter = useMemo(() => eventFilterOfKey(serverFilterKey), [serverFilterKey])
+  const summaryQuery = useActorSummary(capped)
+  const actorPagesQuery = useActorEvents(capped, selectedActor, serverFilter)
+  const actorPages = actorPagesQuery.data?.pages
+  const actorTotal = actorPages?.[actorPages.length - 1]?.total ?? 0
+  const pagedActorEvents = useMemo(() => actorPages?.flatMap((page) => page.events) ?? [], [actorPages])
+  const actorLoading = capped && selectedActor !== '' && actorPagesQuery.isLoading
+  // The actor's events not yet read: there are more than one page.
+  const actorPartial = capped && pagedActorEvents.length < actorTotal
+
+  const loadFailure = eventsQuery.isError
+    ? { what: 'this graph’s events', error: eventsQuery.error }
+    : arcsQuery.isError
+    ? { what: 'this graph’s arcs', error: arcsQuery.error }
+    : capped && summaryQuery.isError
+    ? { what: 'this graph’s actors', error: summaryQuery.error }
+    : capped && actorPagesQuery.isError && !actorPagesQuery.isFetchNextPageError
+    ? { what: `${selectedActor}’s events`, error: actorPagesQuery.error }
+    : null
+  const retryLoad = () => {
+    void eventsQuery.refetch()
+    void arcsQuery.refetch()
+    if (capped) {
+      void summaryQuery.refetch()
+      if (selectedActor) void actorPagesQuery.refetch()
+    }
+  }
+  const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
+
   // Apply the global filters client-side (see filterUtils for why). The actor
   // list is derived from the unfiltered events so filters do not remove the
   // option to select an actor.
+  const sourceEvents = capped ? pagedActorEvents : fetchedEvents
   const allEvents = useMemo(
-    () => filterEvents(fetchedEvents, activeFilters),
-    [fetchedEvents, activeFilters]
+    () => filterEvents(sourceEvents, activeFilters),
+    [sourceEvents, activeFilters]
   )
   const allArcs = useMemo(
     () => filterArcs(fetchedArcs, activeFilters),
     [fetchedArcs, activeFilters]
   )
   
-  // The actor is in the address (`?actor=<name>`), so the view can be linked
-  // to (the inspectors' actor and target names do), shared and reloaded.
-  const [searchParams, setSearchParams] = useSearchParams()
-  const selectedActor = searchParams.get('actor') ?? ''
   const setSelectedActor = useCallback((actor: string) => {
     setSearchParams((params) => {
       if (actor) params.set('actor', actor)
@@ -138,19 +186,50 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
    */
   const [selectionByActor, setSelectionByActor] = useState<Record<string, string>>({})
 
-  // Get all unique actors from events
+  const summary = capped ? summaryQuery.data : undefined
+  // The chosen actor's own entry: its totals over the whole graph, from the
+  // summary, or looked up by name when it is not among the most involved.
+  // The entry counts every event, so it stands for the actor's only when no
+  // filter narrows which events are read (link strength, confidence, arc
+  // levels do not), and only when not all of them are loaded: only then is
+  // it asked for by name.
+  const listedEntry = capped && selectedActor ? summary?.actors.find((entry) => entry.name === selectedActor) : undefined
+  const entryWanted = actorPartial && serverFilter === null
+  const entryQuery = useActorEntry(entryWanted && !!summary && !listedEntry, selectedActor)
+  const actorEntry = entryWanted ? listedEntry ?? entryQuery.data ?? undefined : undefined
+  const entryState: 'listed' | 'loading' | 'failed' | null = !entryWanted
+    ? null
+    : actorEntry
+      ? 'listed'
+      : entryQuery.isError
+        ? 'failed'
+        : 'loading'
+
+  // Get all unique actors from events (from the server's summary, past a thousand)
   const availableActors = useMemo(() => {
     const actorSet = new Set<string>()
-    fetchedEvents.forEach(event => {
-      actorSet.add(event.actor)
-      actorSet.add(event.target)
-    })
+    if (capped) {
+      summary?.actors.forEach((entry) => actorSet.add(entry.name))
+      if (selectedActor) actorSet.add(selectedActor)
+    } else {
+      fetchedEvents.forEach(event => {
+        actorSet.add(event.actor)
+        actorSet.add(event.target)
+      })
+    }
     return Array.from(actorSet).sort()
-  }, [fetchedEvents])
+  }, [capped, summary, selectedActor, fetchedEvents])
 
   // Every actor (or target) with how many events involve it and the years
   // they span, most involved first: what the view lists before one is chosen.
   const actorIndex = useMemo(() => {
+    if (capped) {
+      return (summary?.actors ?? []).map(({ name, events, first, last }) => {
+        const from = eventYear(first)
+        const to = eventYear(last)
+        return { name, count: events, span: from === to ? from : `${from}–${to}` }
+      })
+    }
     // The first and last moments compared exactly: past 2^53 ms a getTime() is a rounded double.
     const byName = new Map<string, { count: number; first: Date; last: Date }>()
     for (const event of fetchedEvents) {
@@ -172,7 +251,9 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
       const to = eventYear(last)
       return { name, count, span: from === to ? from : `${from}–${to}` }
     }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-  }, [fetchedEvents])
+  }, [capped, summary, fetchedEvents])
+  // Every actor, though the index past a thousand holds the most involved only.
+  const actorCount = capped ? summary?.total ?? 0 : actorIndex.length
 
   // Filter events for selected actor
   const actorEvents = useMemo((): ActorEventData[] => {
@@ -232,6 +313,24 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     
     const uniqueTargets = new Set(asActorEvents.map(e => e.target)).size
     const uniqueActors = new Set(asTargetEvents.map(e => e.actor)).size
+
+    // Past a page, not every event is loaded: the totals, sides and span are
+    // the server's over the whole graph (#106), and only the partners are
+    // counted from what is loaded.
+    if (actorPartial && actorEntry) {
+      return {
+        eventCount: actorEntry.events,
+        timeSpan: { start: toInstant(actorEntry.first), end: toInstant(actorEntry.last) },
+        relationshipMetrics: {
+          asActor: actorEntry.asActor,
+          asTarget: actorEntry.asTarget,
+          uniqueTargets,
+          uniqueActors
+        },
+        loaded: { events: actorEvents.length, asActor: asActorEvents.length, asTarget: asTargetEvents.length },
+        note: `Unique targets and actors, and the averages, are counted in the ${actorEvents.length.toLocaleString()} earliest events loaded.`
+      }
+    }
     
     // The actor's events are in order: the first and last are its span, exactly.
     const timeSpan = {
@@ -247,9 +346,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
         asTarget: asTargetEvents.length,
         uniqueTargets,
         uniqueActors
-      }
+      },
+      ...(actorPartial ? { note: partialNote(actorEvents.length, actorTotal, entryState) } : {})
     }
-  }, [selectedActor, actorEvents])
+  }, [selectedActor, actorEvents, actorPartial, actorEntry, entryState, actorTotal])
+  // The header's count: past a page, the actor's events (or matches) by the server's count.
+  const headerCount = actorPartial ? actorTotal : actorStats.eventCount
 
   const handleActorSelect = useCallback((actor: string) => {
     // Choosing the actor that is already selected is not a switch: the
@@ -270,15 +372,17 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     // an event of that actor, unless the selection already is one of its
     // events (selected in another view). Otherwise nothing of its is selected.
     const involves = (event: Event | undefined) => event !== undefined && (event.actor === actor || event.target === actor)
-    const current = selectedEventId ? allEvents.find((event) => event.id === selectedEventId) : undefined
+    // Past a thousand, the events at hand are the last actor's, with the first page.
+    const known = (id: string) => allEvents.find((event) => event.id === id) ?? fetchedEvents.find((event) => event.id === id)
+    const current = selectedEventId ? known(selectedEventId) : undefined
     if (!involves(current)) {
       const rememberedId = selectionByActor[actor]
-      const restored = rememberedId ? allEvents.find((event) => event.id === rememberedId) : undefined
+      const restored = rememberedId ? known(rememberedId) : undefined
       setSelectedEvent(involves(restored) ? restored! : null)
     }
 
     setSelectedActor(actor)
-  }, [selectedActor, selectedEvent, selectedEventId, selectionByActor, allEvents, setSelectedEvent, setSelectedActor])
+  }, [selectedActor, selectedEvent, selectedEventId, selectionByActor, allEvents, fetchedEvents, setSelectedEvent, setSelectedActor])
 
   const handleEventSelect = useCallback((event: Event) => {
     setSelectedEvent(event)
@@ -307,7 +411,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             what={loadFailure.what}
             error={loadFailure.error}
             onRetry={retryLoad}
-            isRetrying={eventsQuery.isFetching || arcsQuery.isFetching}
+            isRetrying={eventsQuery.isFetching || arcsQuery.isFetching || summaryQuery.isFetching || actorPagesQuery.isFetching}
           />
         </div>
       </div>
@@ -391,6 +495,13 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
           onActorSelect={handleActorSelect}
           className="mb-6"
         />
+        {/* The picker holds the summary's first page: say so, and how to reach the rest. */}
+        {capped && actorCount > ACTOR_SUMMARY_LIMIT && (
+          <p className="-mt-4 text-xs text-ink-muted" data-testid="actor-picker-limit">
+            The picker holds the {ACTOR_SUMMARY_LIMIT.toLocaleString()} most involved of the graph’s{' '}
+            {actorCount.toLocaleString()} actors and targets. Any other opens from an event’s actor or target.
+          </p>
+        )}
 
       </div>
 
@@ -404,14 +515,43 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             {/* The figures that matter at a glance, in one line; the full
                 statistics follow the timeline (the actor's history comes first). */}
             <div className="font-mono-code text-xs text-ink-muted">
-              {actorEvents.length} {actorEvents.length === 1 ? 'event' : 'events'} · {actorStats.relationshipMetrics.asActor} as actor ·{' '}
-              {actorStats.relationshipMetrics.asTarget} as target
+              {/* Past a page, the actor's events (or its matches) are the server's count, not those loaded.
+                  The figures after it are the server's too when its totals stand for the actor's;
+                  otherwise they are the loaded events', and say so. */}
+              {headerCount.toLocaleString()} {headerCount === 1 ? 'event' : 'events'}
+              {actorPartial && actorEntry && <> ({actorEvents.length.toLocaleString()} loaded)</>}
+              {actorPartial && !actorEntry ? <> · of the {actorEvents.length.toLocaleString()} loaded: </> : ' · '}
+              {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
+              {actorStats.relationshipMetrics.asTarget.toLocaleString()} as target
               {actorStats.timeSpan && (
                 <> · {historicalYear(actorStats.timeSpan.start)}–{historicalYear(actorStats.timeSpan.end)}</>
               )}
               {' '}· {relevantArcs.length} {relevantArcs.length === 1 ? 'arc' : 'arcs'}
             </div>
           </div>
+
+          {/* Not every event of the actor's is read yet: say so, and read on (#106). */}
+          {actorPartial && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-subtle px-3 py-2 text-xs text-ink-secondary">
+              <p role="status" data-testid="actor-partial-notice">
+                The {pagedActorEvents.length.toLocaleString()} earliest of {selectedActor}’s{' '}
+                {actorTotal.toLocaleString()} events{serverFilter ? ' that match the filters' : ''} are shown on
+                the timeline.
+              </p>
+              <button
+                type="button"
+                onClick={() => void actorPagesQuery.fetchNextPage()}
+                disabled={actorPagesQuery.isFetchingNextPage}
+                className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+              >
+                {actorPagesQuery.isFetchingNextPage
+                  ? 'Loading…'
+                  : actorPagesQuery.isFetchNextPageError
+                    ? 'Loading failed: try again'
+                    : 'Load later events'}
+              </button>
+            </div>
+          )}
 
           <div className="transition-all duration-500 ease-in-out overflow-x-auto">
             <ActorTimeline
@@ -475,8 +615,15 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
         </div>
       )}
 
+      {/* The actor's events are on their way (a graph past a thousand). */}
+      {actorLoading && (
+        <div className="bg-card border border-line rounded-lg shadow-sm p-6" aria-busy="true">
+          <p className="text-ink-secondary">Loading {selectedActor}’s events…</p>
+        </div>
+      )}
+
       {/* Empty state */}
-      {selectedActor && actorEvents.length === 0 && (
+      {selectedActor && actorEvents.length === 0 && !actorLoading && (
         <div className="bg-card border border-line rounded-lg shadow-sm p-6">
           <div className="text-center py-12">
             <div className="text-ink-muted mb-4">
@@ -520,9 +667,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   </li>
                 ))}
               </ul>
-              {actorIndex.length > ACTOR_INDEX_LIMIT && (
+              {actorCount > ACTOR_INDEX_LIMIT && (
                 <p className="mt-3 text-sm text-ink-muted">
-                  And {actorIndex.length - ACTOR_INDEX_LIMIT} more in the actor picker above.
+                  And {(actorCount - ACTOR_INDEX_LIMIT).toLocaleString()} more
+                  {actorCount > ACTOR_SUMMARY_LIMIT
+                    ? `: the actor picker above holds the ${ACTOR_SUMMARY_LIMIT.toLocaleString()} most involved.`
+                    : ' in the actor picker above.'}
                 </p>
               )}
             </>

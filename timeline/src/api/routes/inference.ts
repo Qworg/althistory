@@ -383,12 +383,7 @@ inferenceRoutes.get(
       // (by actor and by target, within the range), not the whole graph.
       const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
       const range = parsedTimeRange ?? {};
-      const byId = new Map<string, Awaited<ReturnType<typeof eventRepository.findMatching>>[number]>();
-      for (const actor of actorSet) {
-        for (const event of await eventRepository.findMatching({ ...range, actor })) byId.set(event.id, event);
-        for (const event of await eventRepository.findMatching({ ...range, target: actor })) byId.set(event.id, event);
-      }
-      const involved = [...byId.values()];
+      const involved = await eventRepository.findMatching({ ...range, involving: [...actorSet] });
 
       // How many events each listed actor takes part in...
       const takesPart = (event: { actor: string; target: string }, actor: string) =>

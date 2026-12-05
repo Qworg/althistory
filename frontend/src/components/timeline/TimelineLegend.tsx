@@ -197,12 +197,14 @@ export const TimelineLegend = memo(function TimelineLegend({
       {coverage && (coverage.window || coverage.loaded < coverage.total) && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">
           {coverage.window
-            ? `The stretch in view holds ${coverage.window.total.toLocaleString()} events; ${coverage.window.loaded.toLocaleString()} of them are drawn, spread evenly across it. ${
+            ? `The stretch in view holds ${coverage.window.total.toLocaleString()} ${coverage.filtered ? 'events that match the filters' : 'events'}; ${coverage.window.loaded.toLocaleString()} of them are drawn, spread evenly across it. ${
                 coverage.window.atMaxZoom
                   ? 'The timeline zooms in no further; the CLI and export include every event.'
                   : 'Zoom in to see more of them.'
               }`
-            : `${coverage.loaded.toLocaleString()} of the graph’s ${coverage.total.toLocaleString()} events are loaded, spread across its history. Zoom in or pan, and the events of the stretch in view load.`}
+            : coverage.filtered
+              ? `${coverage.loaded.toLocaleString()} of the ${coverage.total.toLocaleString()} events that match the filters are loaded, spread across the history. Zoom in or pan, and the matches in view load.`
+              : `${coverage.loaded.toLocaleString()} of the graph’s ${coverage.total.toLocaleString()} events are loaded, spread across its history. Zoom in or pan, and the events of the stretch in view load.`}
         </p>
       )}
     </div>

@@ -30,10 +30,29 @@ import {
 import {
   addGraphCondition,
   causalRelationshipPattern,
+  graphPatternMap as graphNodeMap,
   graphPatternProperty,
   graphPropertyEntry,
   whereClause,
 } from '@/repositories/graphScope';
+import { int } from 'neo4j-driver';
+import { toAxisTime } from '@althistory/calendar';
+import {
+  type CausalGraphPart,
+  causalNeighbourhood,
+  causalOverview,
+  inMemoryNeighbourhoodSource,
+  type NeighbourhoodSource,
+} from './causalNeighbourhood';
+
+/** A count column: an `Integer` from Neo4j, a number from the local store. */
+function readCountValue(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'object' && value !== null && 'toNumber' in value && typeof value.toNumber === 'function') {
+    return (value as { toNumber(): number }).toNumber();
+  }
+  return 0;
+}
 
 const logger = createLogger('CausalService');
 
@@ -980,6 +999,167 @@ export class CausalService {
     } finally {
       await session.close();
     }
+  }
+
+  /**
+   * The events within `depth` links of `focus` (events of this graph), at
+   * most `limit`, with the links between them and what each has outside
+   * (see `causalNeighbourhood`).
+   */
+  async neighbourhood(focus: readonly string[], depth: number, limit: number): Promise<CausalGraphPart> {
+    return causalNeighbourhood(await this.neighbourhoodSource(), focus, depth, limit);
+  }
+
+  /** The `limit` most linked of this graph's `totalEvents` events, with the links between them. */
+  async overview(limit: number, totalEvents: number): Promise<CausalGraphPart> {
+    return causalOverview(await this.neighbourhoodSource(), limit, totalEvents);
+  }
+
+  /** How many links this graph holds between two of its events. */
+  async countLinks(): Promise<number> {
+    if (this.isLocalExecution()) return (await this.linksBetweenEvents()).length;
+    const graphId = this.cloudGraphId();
+    const parameters: GraphParameters = {};
+    const node = graphNodeMap(parameters, graphId);
+    // `cause.id IS NOT NULL` (every event has one) seeks the `(graphId, id)`
+    // index. The hint pins it: unhinted, the planner may read every graph's
+    // links by the relationship `graphId` index and filter them.
+    const seek = graphId === undefined ? '' : ' USING INDEX SEEK cause:Event(graphId, id) WHERE cause.id IS NOT NULL';
+    const session = getDatabaseManager().getNeo4jSession();
+    try {
+      const result = await session.run(
+        `MATCH (cause:Event${node})-[r:CAUSES${node}]->(effect:Event${node})${seek} RETURN count(r) AS total`,
+        parameters
+      );
+      return readCountValue(result.records[0]?.get('total'));
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new DatabaseError('Failed to count causal links', 'countLinks', error as Error);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * How the neighbourhood walk reads this graph: its links in memory in local
+   * mode; in cloud mode one bounded query a step, each starting from a seek of
+   * the `(graphId, id)` index (or, for the overview, `(graphId, timestamp)`).
+   */
+  private async neighbourhoodSource(): Promise<NeighbourhoodSource> {
+    if (this.isLocalExecution()) {
+      const times = new Map<string, Date | null>();
+      const links = await this.linksBetweenEvents(times);
+      const axis = new Map<string, bigint | null>();
+      for (const [id, time] of times) axis.set(id, time === null ? null : toAxisTime(time));
+      return inMemoryNeighbourhoodSource(links, axis);
+    }
+
+    const graphId = this.cloudGraphId();
+    const run = async (query: string, parameters: GraphParameters, operation: string) => {
+      const session = getDatabaseManager().getNeo4jSession();
+      try {
+        return await session.run(query, parameters);
+      } catch (error) {
+        rethrowCancellation(error);
+        throw new DatabaseError(`Failed to read the causal graph (${operation})`, operation, error as Error);
+      } finally {
+        await session.close();
+      }
+    };
+    const scoped = (extra: Record<string, unknown>) => {
+      const parameters: GraphParameters = extra as GraphParameters;
+      return { parameters, node: graphNodeMap(parameters, graphId) };
+    };
+    // Every query starts from a seek of a graph-scoped event index, named by a
+    // hint. Unhinted, the planner may read every graph's links by the
+    // relationship `graphId` index (it does while that index's statistics
+    // are older than its links), which on a large database is the cost a hop
+    // must not have. `SEEK` also rules out a scan of the hinted index.
+    const seekBy = (alias: string, property: 'id' | 'timestamp') =>
+      graphId === undefined ? '' : ` USING INDEX SEEK ${alias}:Event(graphId, ${property})`;
+    const byId = (alias: string) => seekBy(alias, 'id');
+
+    return {
+      async neighbours(frontier, known, max) {
+        if (frontier.length === 0 || max <= 0) return [];
+        const { parameters, node } = scoped({ frontier: [...frontier], known: [...known], max: int(max) });
+        const result = await run(
+          `MATCH (e:Event${node})${byId('e')} WHERE e.id IN $frontier
+           MATCH (e)-[r:CAUSES${node}]-(n:Event${node})
+           WHERE NOT n.id IN $known
+           WITH n.id AS id, max(coalesce(r.weight, 0.5)) AS weight
+           RETURN id, weight
+           ORDER BY weight DESC, id ASC
+           LIMIT $max`,
+          parameters,
+          'neighbours'
+        );
+        return result.records.map((record) => ({
+          id: String(record.get('id')),
+          weight: typeof record.get('weight') === 'number' ? (record.get('weight') as number) : 0.5,
+        }));
+      },
+      async mostLinked(max) {
+        const { parameters, node } = scoped({ max: int(max) });
+        // Both ends are hinted. The `OPTIONAL MATCH` is planned apart from the
+        // first: with only `e` hinted, it may read every graph's links by the
+        // relationship index and keep those that touch `e`. Hinting `n` too
+        // reads this graph's events once, expands their links and joins them to `e`.
+        const scopedSeek = (alias: string, property: 'id' | 'timestamp') =>
+          graphId === undefined ? '' : `${seekBy(alias, property)} WHERE ${alias}.${property} IS NOT NULL`;
+        const result = await run(
+          `MATCH (e:Event${node})${scopedSeek('e', 'timestamp')}
+           OPTIONAL MATCH (e)-[r:CAUSES${node}]-(n:Event${node})${scopedSeek('n', 'id')}
+           WITH e, count(r) AS degree
+           RETURN e.id AS id
+           ORDER BY degree DESC, e.timestamp ASC, e.id ASC
+           LIMIT $max`,
+          parameters,
+          'mostLinked'
+        );
+        return result.records.map((record) => String(record.get('id')));
+      },
+      async linksAmong(ids) {
+        if (ids.length === 0) return [];
+        const { parameters, node } = scoped({ ids: [...ids] });
+        const result = await run(
+          `MATCH (cause:Event${node})${byId('cause')} WHERE cause.id IN $ids
+           MATCH (cause)-[r:CAUSES${node}]->(effect:Event${node})
+           WHERE effect.id IN $ids
+           RETURN r.id AS id, cause.id AS cause_event_id, effect.id AS effect_event_id,
+                  r.weight AS weight, r.confidence AS confidence,
+                  r.evidence AS evidence, r.relationship_type AS relationship_type`,
+          parameters,
+          'linksAmong'
+        );
+        return result.records.map((record) => ({
+          // As `getAllRelationships` names a link from before ids.
+          id:
+            typeof record.get('id') === 'string'
+              ? (record.get('id') as string)
+              : `${record.get('cause_event_id')}->${record.get('effect_event_id')}`,
+          cause_event_id: String(record.get('cause_event_id')),
+          effect_event_id: String(record.get('effect_event_id')),
+          weight: (record.get('weight') as number | null) ?? 0.5,
+          confidence: (record.get('confidence') as number | null) ?? 0.7,
+          evidence: (record.get('evidence') as string | null) || '',
+          relationship_type: (record.get('relationship_type') as string | null) || 'direct',
+        }));
+      },
+      async linksOut(ids) {
+        if (ids.length === 0) return new Map();
+        const { parameters, node } = scoped({ ids: [...ids] });
+        const result = await run(
+          `MATCH (e:Event${node})${byId('e')} WHERE e.id IN $ids
+           MATCH (e)-[r:CAUSES${node}]-(n:Event${node})
+           WHERE NOT n.id IN $ids
+           RETURN e.id AS id, count(r) AS out`,
+          parameters,
+          'linksOut'
+        );
+        return new Map(result.records.map((record) => [String(record.get('id')), readCountValue(record.get('out'))]));
+      },
+    };
   }
 
   /**

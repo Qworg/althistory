@@ -6,6 +6,7 @@ import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds }
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { compareInstants, toInstant } from '@althistory/calendar'
+import type { ServerEventFilter } from './eventFilter'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 import { API_BASE_URL } from './apiBaseUrl'
 
@@ -264,13 +265,47 @@ export interface EventPage {
     total: number
 }
 
-/** What `events.getPage` asks for: the list route's own parameters. */
-export interface EventPageQuery {
+/**
+ * What `events.getPage` asks for: the list route's own parameters, its
+ * filters included (#106). A list is sent as the parameter repeated.
+ */
+export interface EventPageQuery extends ServerEventFilter {
     limit: number
     offset: number
     /** The window's first and last instants, as ISO 8601 (`toISOString`, which an `AxisDate` answers exactly). */
     startTime?: string
     endTime?: string
+}
+
+/** A list parameter as the routes read it: `actor=a&actor=b`, not axios's `actor[]=a`. */
+const REPEATED_PARAMS = { indexes: null } as const
+
+/** A name the graph's events give as actor or target (`GET /events/stats/actors`). */
+export interface ActorSummary {
+    name: string
+    events: number
+    asActor: number
+    asTarget: number
+    /** ISO 8601: the moments of its first and last events. */
+    first: string
+    last: string
+}
+
+/**
+ * A part of the causal graph (`GET /causal/neighbourhood` or `/causal/overview`,
+ * #106): some events, oldest first, the links between them, and, by event, how
+ * many of its links lead to an event left out.
+ */
+export interface CausalGraphPart {
+    events: Event[]
+    relationships: CausalRelationship[]
+    /** A neighbourhood: all within its depth are here. An overview: it is the whole graph. */
+    complete: boolean
+    linksOut: Record<string, number>
+    totals: { events: number; relationships: number }
+    focus?: string[]
+    missing?: string[]
+    depth?: number
 }
 
 /** One page of a list route, as it answers. */
@@ -582,12 +617,14 @@ class APIClient {
          * One page of events, with the route's count of all it would list
          * (`pagination.total`). The timeline reads a window of a graph larger
          * than a page this way (#106): the window's bounds are the route's
-         * `startTime` and `endTime`, which it applies only together.
+         * `startTime` and `endTime`, either alone or both (equal bounds are
+         * one instant), with the query's other filters.
          */
         getPage: async (query: EventPageQuery, options?: GraphScope & { signal?: AbortSignal }): Promise<EventPage> => {
             try {
                 const response: AxiosResponse<{ success: boolean } & ListPage<Event>> = await this.client.get('/events', {
                     params: query,
+                    paramsSerializer: REPEATED_PARAMS,
                     ...scopedTo(options),
                     signal: options?.signal,
                 })
@@ -595,6 +632,31 @@ class APIClient {
                 return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
             } catch (error) {
                 // Called off (the view moved on): React Query drops it.
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /**
+         * The names the graph's events give as actor or target, the most
+         * involved first, and how many there are (#106): the whole graph's,
+         * not only those of the events loaded. `q` keeps the names that hold
+         * it; `name` the names given exactly (one actor's own entry).
+         */
+        getActors: async (
+            query: { limit: number; offset: number; q?: string; name?: string[] },
+            options?: GraphScope & { signal?: AbortSignal }
+        ): Promise<{ actors: ActorSummary[]; total: number }> => {
+            try {
+                const response: AxiosResponse<{ success: boolean } & ListPage<ActorSummary>> = await this.client.get('/events/stats/actors', {
+                    params: query,
+                    paramsSerializer: REPEATED_PARAMS,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                const actors = response.data.data
+                return { actors, total: Math.max(response.data.pagination?.total ?? 0, query.offset + actors.length) }
+            } catch (error) {
                 if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }
@@ -729,7 +791,41 @@ class APIClient {
 
     // Causal operations
     causal = {
-        /** Every causal link of the graph (the route takes no filter). */
+        /** The events within `depth` links of the focus events, at most `limit`, and the links between them (#106). */
+        getNeighbourhood: async (
+            query: { eventIds: string[]; depth?: number; limit?: number },
+            options?: GraphScope & { signal?: AbortSignal }
+        ): Promise<CausalGraphPart> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: CausalGraphPart }> = await this.client.get('/causal/neighbourhood', {
+                    params: { eventId: query.eventIds, depth: query.depth, limit: query.limit },
+                    paramsSerializer: REPEATED_PARAMS,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                return response.data.data
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** The `limit` events with the most links, and the links between them: a large graph with nothing in focus (#106). */
+        getOverview: async (query: { limit?: number }, options?: GraphScope & { signal?: AbortSignal }): Promise<CausalGraphPart> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: CausalGraphPart }> = await this.client.get('/causal/overview', {
+                    params: query,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                return response.data.data
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Every causal link of the graph (the route takes no filter): a large graph's views read a part instead (#106). */
         getRelationships: async (options?: GraphScope): Promise<CausalRelationship[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CausalRelationship[] }> = await this.client.get('/causal/relationships', scopedTo(options))

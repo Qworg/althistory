@@ -46,7 +46,7 @@ describe('EventRepository Unit Tests', () => {
         typeof EventRepository
       >[0];
       await new EventRepository(databaseManager, undefined, undefined, { graphId: 'g' }).findMatching(
-        { actor: 'A' },
+        { actors: ['A'] },
         10,
         20
       );

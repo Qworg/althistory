@@ -606,11 +606,47 @@ first page is the whole result. `total` is the number of entries the filters
 match, so `hasMore` turns false on the last page.
 
 `GET /api/events` (and `GET /api/events/stats/count`) applies every filter it
-is given, together: `actor` and `target` both have to match, and `startTime`
-and `endTime` are inclusive bounds either of which may be given alone
-(`filters.timeRange` echoes the missing one as `null`). A bound that is not
-ISO 8601, a `startTime` not before `endTime`, or a filter given twice
-(`?actor=a&actor=b`) is a `400`.
+is given, together, over the whole graph, and pages what they match oldest
+first:
+
+| Filter | Matches an event when |
+| --- | --- |
+| `actor` | its actor is this name. Repeat it for several (`?actor=a&actor=b`): any of them. |
+| `target` | its target is this name; repeated, any of them. With `actor`, both must match. |
+| `involving` | its actor **or** its target is this name (an actor's own events, on either side); repeated, any of them. |
+| `q` | its description, actor or target holds this text, in any case (`q=treaty` finds "The Treaty of Paris"). |
+| `startTime`, `endTime` | it is at or after, at or before, the instant. Either may be given alone (`filters.timeRange` echoes the missing one as `null`); equal, they are the events at that instant. |
+
+Names are trimmed, as stored names are. "In any case" means both sides are
+lowercased: there is no Unicode case folding, so `q=strasse` does not find
+"Straße". A bound that is not ISO 8601, a `startTime` after `endTime`, `q` or a
+bound given twice, or more than 100 names in one list is a `400`. `filters`
+echoes each list as the name when one was given and the list when several
+were. No index serves `q`: it reads every event of the graph the other filters
+leave, so on a very large graph a search costs a pass over its events (in cloud
+mode a seek of the graph's events by time, then a test of each).
+
+`GET /api/events/stats/actors` lists the names the events give as actor or
+target, the most involved first, each with how many events it is in
+(`events`, `asActor`, `asTarget`) and the moments of its first and last
+(`first`, `last`); `q` keeps the names that hold the text, `name` (repeated
+for several) the names given exactly, which is how to read one actor's own
+entry however far down the list it is, and `limit` (100 by default, at most
+1,000) and `offset` page it. It reads every event of the graph.
+
+For the causal graph, `GET /api/causal/neighbourhood?eventId=…&depth=2&limit=200`
+answers the events within `depth` links (1 to 5) of the focus events
+(`eventId`, repeated for several, at most 50), either way along each link, at
+most `limit` (up to 1,000) of them, nearest first and, a link further out, by
+the strongest link; `GET /api/causal/overview?limit=200` answers the events with
+the most links. Both answer the links between the events they hold,
+`complete` (false when `limit` cut a neighbourhood short, or when an overview
+is not the whole graph), `linksOut` (by event, how many of its links lead to an
+event left out: what an expansion would add), and the graph's `totals`. A
+neighbourhood reads one bounded query a hop, from an index seek by id; the
+overview counts every event's links on each request, which is nothing to
+notice on a graph of thousands but about a second at 50,000 events and 250,000
+links, so a client should keep the answer rather than ask again.
 
 **Exports are the exception**: `GET /api/export` returns the export document
 itself, with no envelope. That is deliberate, so a file written from the

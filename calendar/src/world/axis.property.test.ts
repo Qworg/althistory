@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
 import * as warb from '../test/worldArbitraries'
+import type { WorldCalendarSet } from './definition'
 import { calendarIn, compileCalendar, dateAt, daysBeforeYear, formatWorldFields, gregorianDefinition, gregorianTicks, meanUnitMs, positionOf, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
 
 /** A domain as a timeline shows one: milliseconds to tens of thousands of years wide. */
@@ -199,20 +200,61 @@ describe('a filter bound in a world calendar (Req 15)', () => {
   })
 })
 
+/**
+ * `actual` equals `expected` to within `ulps` units in the last place of
+ * `expected`. A mean is a quotient, rounded, and multiplying it back rounds
+ * again: at 2^51 ms (a long leap cycle of million-second days) one unit in
+ * the last place is 0.5 ms, so an absolute "to the millisecond" can fail on
+ * a result that is as exact as a double holds.
+ */
+function expectWithinUlps(actual: number, expected: number, ulps: number) {
+  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(ulps * Number.EPSILON * Math.abs(expected))
+}
+
 describe('a unit\'s mean length in a world (a rate per its own month or day)', () => {
+  /** The mean, multiplied back, against the exact count; each step rounds once. */
+  function holdsForCycle(set: WorldCalendarSet, year: number) {
+    const calendar = calendarIn(set)
+    expect(meanUnitMs(calendar, 'day')).toBe(calendar.dayMs)
+    expectWithinUlps(meanUnitMs(calendar, 'hour') * calendar.time.hoursPerDay, calendar.dayMs, 2)
+    // A cycle of years starting anywhere holds the cycle's days.
+    const cycleDays = daysBeforeYear(calendar, year + calendar.cycleYears) - daysBeforeYear(calendar, year)
+    expectWithinUlps(meanUnitMs(calendar, 'year') * calendar.cycleYears, cycleDays * calendar.dayMs, 4)
+    expectWithinUlps(meanUnitMs(calendar, 'month') * calendar.definition.parts.length, meanUnitMs(calendar, 'year'), 4)
+    expect(meanUnitMs(calendar, 'week')).toBe((calendar.definition.week?.days.length ?? 7) * calendar.dayMs)
+  }
+
   it('is the world\'s own day, and its year is the days of a leap cycle over its years', () => {
-    fc.assert(
-      fc.property(warb.calendarSet, fc.integer({ min: -2000, max: 2000 }), (set, year) => {
-        const calendar = calendarIn(set)
-        expect(meanUnitMs(calendar, 'day')).toBe(calendar.dayMs)
-        expect(meanUnitMs(calendar, 'hour') * calendar.time.hoursPerDay).toBeCloseTo(calendar.dayMs, 6)
-        // A cycle of years starting anywhere holds the cycle's days.
-        const cycleDays = daysBeforeYear(calendar, year + calendar.cycleYears) - daysBeforeYear(calendar, year)
-        expect(meanUnitMs(calendar, 'year') * calendar.cycleYears).toBeCloseTo(cycleDays * calendar.dayMs, 0)
-        expect(meanUnitMs(calendar, 'month') * calendar.definition.parts.length).toBeCloseTo(meanUnitMs(calendar, 'year'), 0)
-        expect(meanUnitMs(calendar, 'week')).toBe((calendar.definition.week?.days.length ?? 7) * calendar.dayMs)
-      })
-    )
+    fc.assert(fc.property(warb.calendarSet, fc.integer({ min: -2000, max: 2000 }), holdsForCycle))
+  })
+
+  it('holds for a cycle of 8,400 years of million-second days, whose total is past 2^51 ms', () => {
+    // FC_SEED=-1300547377 found this: the mean year times 8,400 came back
+    // 2252421000000000.5 for 2252421000000000, one unit in the last place.
+    const parts = [39, 31, 17, 58, 3, 38, 14, 6, 2, 59].map((days, index) => ({ name: `Q${'abcdefghij'[index]}x`, days }))
+    const set = {
+      version: 2,
+      dayLength: 1_000_000,
+      calendars: [
+        {
+          id: 'world',
+          name: 'The Reckoning',
+          parts,
+          leapRules: [
+            { every: 400, offset: 0, part: 0, days: 1 },
+            { every: 3, offset: 0, part: 0, days: 3 },
+            { every: 7, offset: 0, part: 0, days: 1 },
+          ],
+          epoch: 0,
+          eras: [{ label: '', from: 1 }],
+          notation: {},
+        },
+      ],
+      primary: 'world',
+    } as WorldCalendarSet
+    const calendar = calendarIn(set)
+    expect(calendar.cycleYears * calendar.dayMs * (calendar.cycleDays / calendar.cycleYears)).toBeGreaterThan(2 ** 51)
+    holdsForCycle(set, 0)
   })
 
   it('is the Gregorian mean in the Gregorian calendar: a month of 30.436875 days', () => {

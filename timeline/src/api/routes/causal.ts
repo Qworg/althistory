@@ -12,6 +12,14 @@ import { LINK_TYPE_MESSAGE, checkTextLimits, overTextLimits, readLinkType } from
 import { requestCalendar } from '@/api/worldDates';
 import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import {
+  type CausalGraphPart,
+  DEFAULT_NEIGHBOURHOOD_DEPTH,
+  DEFAULT_NEIGHBOURHOOD_EVENTS,
+  MAX_NEIGHBOURHOOD_DEPTH,
+  MAX_NEIGHBOURHOOD_EVENTS,
+  MAX_NEIGHBOURHOOD_FOCUS,
+} from '@/services/causalNeighbourhood';
+import {
   isSuggestionRating,
   SUGGESTION_FEEDBACK_TEXT_LIMIT,
   SUGGESTION_RATINGS,
@@ -666,6 +674,112 @@ causalRoutes.post(
         },
         requestId: req.requestId,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/** A whole number query parameter from `min` to `max`, `fallback` when absent. */
+function queryWhole(req: Request, name: string, fallback: number, min: number, max: number): number {
+  const raw = req.query[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new ValidationError(`${name} must be a whole number from ${min} to ${max}`, name, raw);
+  }
+  return value;
+}
+
+/** A part of the causal graph as both routes answer it: its events (oldest first) and links, and what it leaves out. */
+async function answerGraphPart(
+  req: Request,
+  res: Response,
+  part: CausalGraphPart,
+  extra: Record<string, unknown>,
+  totals: { events: number; relationships: number }
+) {
+  const eventRepository = await graphScopedEventRepository(req);
+  const events = await eventRepository.findByIds(part.eventIds);
+  res.json({
+    success: true,
+    data: {
+      ...extra,
+      events: events.map((event) => event.toJSON()),
+      relationships: part.links,
+      complete: part.complete,
+      linksOut: part.linksOut,
+      totals,
+    },
+    requestId: req.requestId,
+  });
+}
+
+/**
+ * GET /causal/neighbourhood - The events within `depth` links of the focus
+ * events (`eventId`, once or repeated), either way along each link, at most
+ * `limit` of them, with the links between them (#106).
+ */
+causalRoutes.get(
+  '/neighbourhood',
+  ...entityPermission('read:relationships', 'read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const raw = req.query.eventId;
+      const given = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
+      if (!given.every((id): id is string => typeof id === 'string')) {
+        throw new ValidationError('eventId must be the id of an event, given once or repeated', 'eventId', raw);
+      }
+      const ids = [...new Set(given.filter((id) => id.trim() !== ''))];
+      if (ids.length === 0) throw new ValidationError('Give the focus as eventId, once or repeated', 'eventId', raw);
+      if (ids.length > MAX_NEIGHBOURHOOD_FOCUS) {
+        throw new ValidationError(`eventId takes at most ${MAX_NEIGHBOURHOOD_FOCUS} events`, 'eventId', ids.length);
+      }
+      const depth = queryWhole(req, 'depth', DEFAULT_NEIGHBOURHOOD_DEPTH, 1, MAX_NEIGHBOURHOOD_DEPTH);
+      const limit = queryWhole(req, 'limit', DEFAULT_NEIGHBOURHOOD_EVENTS, 1, MAX_NEIGHBOURHOOD_EVENTS);
+
+      const eventRepository = await graphScopedEventRepository(req);
+      const found = new Set((await eventRepository.findByIds(ids)).map((event) => event.id));
+      const focus = ids.filter((id) => found.has(id));
+      if (focus.length === 0) {
+        throw new NotFoundError(`No event of this graph has the id ${ids.join(', ')}`, 'Event', ids.join(', '));
+      }
+
+      const causalService = await graphScopedCausalService(req);
+      const [part, events, relationships] = await Promise.all([
+        causalService.neighbourhood(focus, depth, limit),
+        eventRepository.count(),
+        causalService.countLinks(),
+      ]);
+      await answerGraphPart(
+        req,
+        res,
+        part,
+        { focus, missing: ids.filter((id) => !found.has(id)), depth, limit },
+        { events, relationships }
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /causal/overview - The `limit` events with the most links (then the
+ * earliest), with the links between them: a large graph's causal graph with
+ * nothing in focus (#106).
+ */
+causalRoutes.get(
+  '/overview',
+  ...entityPermission('read:relationships', 'read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const limit = queryWhole(req, 'limit', DEFAULT_NEIGHBOURHOOD_EVENTS, 1, MAX_NEIGHBOURHOOD_EVENTS);
+      const eventRepository = await graphScopedEventRepository(req);
+      const causalService = await graphScopedCausalService(req);
+      const [events, relationships] = await Promise.all([eventRepository.count(), causalService.countLinks()]);
+      const part = await causalService.overview(limit, events);
+      await answerGraphPart(req, res, part, { limit }, { events, relationships });
     } catch (error) {
       next(error);
     }

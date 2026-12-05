@@ -56,6 +56,15 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
       const list = await engine.listEvents(graphId, { actor: 'Delegates' });
       expect(list).toHaveLength(1);
       expect(list[0].id).toBe(event.id);
+      // A search reads the description, the actor and the target, in any case (#106).
+      expect((await engine.listEvents(graphId, { search: 'PHILADELPHIA' })).map((e) => e.id)).toEqual([event.id]);
+      expect((await engine.listEvents(graphId, { search: 'george' })).map((e) => e.id)).toEqual([event.id]);
+      expect(await engine.listEvents(graphId, { search: 'Boston' })).toEqual([]);
+      // Refused past the length the route refuses, as the remote engine's request would be.
+      await expect(engine.listEvents(graphId, { search: 'x'.repeat(1001) })).rejects.toThrow(
+        /--search is at most 1000 characters/
+      );
+      expect(await engine.listEvents(graphId, { search: 'x'.repeat(1000) })).toEqual([]);
 
       // 5. Delete
       await engine.deleteEvent(graphId, event.id);
