@@ -11,6 +11,7 @@ import {
   emptyGraphState,
   judgeEveryCheck,
   judgeImportPlan,
+  type SearchMeter,
   leftOutMessage,
   planImport,
 } from './importPlan';
@@ -652,14 +653,86 @@ describe('settleable, against every combination of choices (#150)', () => {
       // Every event is one the graph holds, so each has its conflict, kept.
       settle: (kind: string): SettledConflict | undefined => (kind === 'event' ? 'skip' : undefined),
     };
-    const started = performance.now();
     const plan = planImport(input);
-    const planned = performance.now();
-    expect(judgeImportPlan(plan, graph)).toHaveLength(60000);
-    const judged = performance.now();
-    // Measured against the plan of the same document, so a slow machine slows both: here about 0.4 s to judge and
-    // 0.15 s to plan; before, each component's search filtered every link, and judging took about 50 s.
-    expect(judged - planned).toBeLessThan(Math.max(2000, 10 * (planned - started)));
+    const meter: SearchMeter = { spent: 0, gaveUp: 0 };
+    const started = performance.now();
+    expect(judgeImportPlan(plan, graph, meter)).toHaveLength(60000);
+    const judged = performance.now() - started;
+    // The work is deterministic: each pair's search tries 9 combinations of 3 links' work (27), and the budget
+    // holds 3,703 of them; the other 26,297 are marked untried.
+    expect(meter).toEqual({ spent: 3703 * 27, gaveUp: 30000 - 3703 });
+    // And the time stays near it: about 0.4 s here. Before, each search filtered every link (about 100 s).
+    expect(judged).toBeLessThan(3000);
+  });
+
+  it('does not charge a search no choice can change (second review)', () => {
+    // A ring of 100,001 links at one moment among events the graph holds and the document does not give: no
+    // conflict, so no choice; every link is refused, and none is settleable.
+    const size = 100001;
+    const years: Record<string, number> = {};
+    const links: Array<{ id: string; cause: string; effect: string }> = [];
+    for (let i = 0; i < size; i++) {
+      years[`r${i}`] = 1500;
+      links.push({ id: `l${i}`, cause: `r${i}`, effect: `r${(i + 1) % size}` });
+    }
+    const graph = graphOf(years);
+    const meter: SearchMeter = { spent: 0, gaveUp: 0 };
+    const refused = judgeImportPlan(
+      planImport({
+        document: documentOf({}, links),
+        graph,
+        mode: 'merge',
+        graphId: 'g1',
+        settle: every(graph, 'skip'),
+      }),
+      graph,
+      meter
+    );
+    expect(refused).toHaveLength(size);
+    // Before, its one search was charged 100,002 and, past the budget, marked every link settleable.
+    expect(refused.filter((error) => error.settleable)).toEqual([]);
+    expect(meter).toEqual({ spent: 0, gaveUp: 0 });
+  });
+
+  it('searches the cheap refusals before a dear one, so the dear one does not starve them (second review)', () => {
+    // First in the document, a ring of 130 links at one moment through 6 events the graph holds (each a
+    // conflict, 729 combinations) and 124 new ones: 729 x 131 = 95,499 of the budget's 100,000.
+    const years: Record<string, number> = {};
+    const held: Record<string, number> = {};
+    const links: Array<{ id: string; cause: string; effect: string }> = [];
+    for (let i = 0; i < 130; i++) {
+      (i < 6 ? held : years)[`d${i}`] = 1500;
+      links.push({ id: `dl${i}`, cause: `d${i}`, effect: `d${(i + 1) % 130}` });
+    }
+    // Then 4,000 pairs joined both ways at one moment, each of an event the graph holds and a new one: 3
+    // combinations of 3 links' work (9), 36,000 in all. Kept, written over or copied, the held one closes the
+    // cycle still, so none is settleable; but a search starved of budget would mark each.
+    for (let pair = 0; pair < 4000; pair++) {
+      held[`c${pair}a`] = 1500;
+      years[`c${pair}b`] = 1500;
+      links.push({ id: `c${pair}x`, cause: `c${pair}a`, effect: `c${pair}b` });
+      links.push({ id: `c${pair}y`, cause: `c${pair}b`, effect: `c${pair}a` });
+    }
+    const graph = graphOf(held);
+    const meter: SearchMeter = { spent: 0, gaveUp: 0 };
+    const refused = judgeImportPlan(
+      planImport({
+        document: documentOf({ ...held, ...years }, links),
+        graph,
+        mode: 'merge',
+        graphId: 'g1',
+        settle: every(graph, 'overwrite'),
+      }),
+      graph,
+      meter
+    );
+    expect(refused).toHaveLength(130 + 8000);
+    const cheap = refused.filter((error) => /"c\d+[ab]"/.test(error.message));
+    expect(cheap).toHaveLength(8000);
+    // Before, the ring went first and left budget for 500 pairs: the other 3,500 were marked untried.
+    expect(cheap.filter((error) => error.settleable)).toEqual([]);
+    // The ring, too dear for what is left, is the one search given up.
+    expect(meter).toEqual({ spent: 4000 * 9, gaveUp: 1 });
   });
 
   it('does not try the choices of arcs above that give the graph’s arc as it is (first review)', () => {

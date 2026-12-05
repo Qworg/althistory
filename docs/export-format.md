@@ -350,9 +350,11 @@ in either mode.
    are both marked though no one set of choices clears both. The search is
    bounded, and is exact only within its bounds: a refusal whose search would
    try more than 729 combinations of choices (or vary more than 9 arcs), or
-   that is reached after the check has spent its budget (the work of judging
-   100,000 entities, shared by every refusal of one check), is marked without
-   being tried, rather than block an import a choice might allow. A link to an event the import skips (and the graph does not hold)
+   whose search would overrun what is left of its budget (the work of judging
+   100,000 entities, shared by every refusal of one check, which searches
+   the cheapest first), is marked without being tried, rather than block an
+   import a choice might allow. A refusal with no conflict that could change
+   it is never marked, and costs the budget nothing. A link to an event the import skips (and the graph does not hold)
    is left out with a warning (`LINK_LEFT_OUT`); a pressure lets go of such an
    event or arc, with a warning (`PRESSURE_LEFT_OUT`), and is left out if it
    is left naming none of its events, or none of its arcs. An event placed in

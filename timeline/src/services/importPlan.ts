@@ -526,14 +526,31 @@ class Refusals {
  * carries `settleable: true` (see {@link ChoiceSearch}): the import wizard
  * checks before the choices are made, and shows only those as warnings.
  */
-export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState): ImportError[] {
+export function judgeImportPlan(plan: ImportPlan, graph: ImportGraphState, meter?: SearchMeter): ImportError[] {
   const state = causalState(plan, graph);
   const order = orderRefusals(plan, graph, state);
   const refused =
     order.length > 0 ? order : [...cycleRefusals(plan, graph, state), ...hierarchyRefusals(plan, graph, state)];
   if (refused.length === 0) return [];
-  const search = plan.mode === 'merge' ? new ChoiceSearch(plan, graph, state) : undefined;
-  return refused.map(({ error, about }) => (search?.clears(about) ? { ...error, settleable: true } : error));
+  if (plan.mode !== 'merge') return refused.map(({ error }) => error);
+  const search = new ChoiceSearch(plan, graph, state);
+  const settleable = search.clearsEach(refused.map(({ about }) => about));
+  if (meter) {
+    meter.spent = search.spent;
+    meter.gaveUp = search.gaveUp;
+  }
+  return refused.map(({ error }, i) => (settleable[i] ? { ...error, settleable: true } : error));
+}
+
+/**
+ * What the search behind `settleable` did for one judgement: the work it
+ * charged to its budget (at most {@link SEARCH_BUDGET}), and how many
+ * searches it gave up on, past a bound, marking their refusals untried.
+ * Deterministic for a plan, so a test can hold the search to it.
+ */
+export interface SearchMeter {
+  spent: number;
+  gaveUp: number;
 }
 
 /**
@@ -988,6 +1005,9 @@ const copyOf = (id: string): string => `${COPY}${id}`;
  * bounds. Each search charges the budget before it builds its combinations,
  * and the components it searches are bucketed once, so one judgement does
  * work in the size of the document and the graph plus the bounded search.
+ * The searches run cheapest first (see `clearsEach`), so one dear search
+ * does not leave the cheap ones after it untried; and a search with no
+ * conflict to vary answers that the refusal stands, charging nothing.
  * Marking without trying is the
  * safe direction: a refusal wrongly marked settleable lets the wizard pass
  * Validate and the import then refuses with its reasons (an extra step),
@@ -1009,6 +1029,8 @@ class ChoiceSearch {
   private readonly givenArcs = new Map<string, Array<PlannedEntity<ExportedArc>>>();
   private readonly arcOrigins: Map<string, string>;
   private budget = SEARCH_BUDGET;
+  /** How many searches gave up past a bound (see {@link SearchMeter}). */
+  gaveUp = 0;
   /** Each arc's node under a choice. */
   private readonly nodes = new Map<string, ArcNode | null>();
   /** The arc problems' subjects under each assignment that changes an arc. */
@@ -1024,6 +1046,12 @@ class ChoiceSearch {
   private parentsNamed?: Set<string>;
   /** The cycle subjects some choice clears, per component of `possible`. */
   private readonly cycleClears = new Map<number, ReadonlySet<string>>();
+  /** Per component of `possible`, the entities its search varies (see `cycleEntities`). */
+  private readonly cycleVaried = new Map<number, Array<readonly [ConflictKind, string]>>();
+  /** Per component of `possible`, what its search would charge (see `cost`). */
+  private readonly cycleCost = new Map<number, number>();
+  /** Per arc, an estimate of how many arcs are at or above it (see `varyingArcs`). */
+  private above?: ReadonlyMap<string, number>;
 
   constructor(
     private readonly plan: ImportPlan,
@@ -1053,6 +1081,72 @@ class ChoiceSearch {
       else this.givenArcs.set(arc.originalId, [arc]);
     }
     this.arcOrigins = arcOrigins(plan);
+  }
+
+  /** The work charged to the budget so far. */
+  get spent(): number {
+    return SEARCH_BUDGET - this.budget;
+  }
+
+  /**
+   * For each refusal, whether some choice clears it. The searches run
+   * cheapest first (see `cost`), so that one search too dear for what is left
+   * of the budget is marked untried, not every search after it.
+   */
+  clearsEach(refusals: ReadonlyArray<readonly About[]>): boolean[] {
+    const costs = refusals.map((about) => about.reduce((sum, each) => sum + this.cost(each), 0));
+    const order = refusals.map((_, i) => i).sort((one, other) => costs[one]! - costs[other]! || one - other);
+    const clears: boolean[] = [];
+    for (const i of order) clears[i] = this.clears(refusals[i]!);
+    return clears;
+  }
+
+  /**
+   * What searching for a subject would charge the budget: nothing for a check
+   * that is not charged (a link out of order, an event outside its arc, a
+   * link the graph keeps), a search already made or one that is not tried
+   * (no conflict to vary, or past {@link MOST_COMBINATIONS}); else its
+   * combinations times the work of judging each. An estimate for the order
+   * only: an arc's counts each arc above it once per path.
+   */
+  private cost(about: About): number {
+    if (about.check === 'cycle') {
+      const component = this.possibleLinks().component.get(about.event);
+      if (component === undefined || this.cycleClears.has(component)) return 0;
+      // Once per component: each of its refusals asks.
+      let cost = this.cycleCost.get(component);
+      if (cost === undefined) {
+        const { links, kept } = this.possibleLinks().within.get(component)!;
+        cost = this.combinations(this.cycleEntities(component)) * (links.length + kept.length + 1);
+        this.cycleCost.set(component, cost);
+      }
+      return cost;
+    }
+    if (about.check === 'arc') {
+      if (this.conflicted('arc', about.arcs[0]!) && !this.held.arc.has(about.arcs[0]!)) return 0;
+      const varied = this.variedArcs(about.arcs);
+      if (!varied || varied.length === 0) return 0;
+      const combinations = this.combinations(varied.map((id) => ['arc', id] as const));
+      const above = Math.max(...about.arcs.map((id) => this.arcsAbove().get(id) ?? 1));
+      return combinations === 0 ? 0 : above + combinations * (2 * above + 1);
+    }
+    return 0;
+  }
+
+  /** How many combinations a search of these entities tries: 0 when none has a conflict, or past {@link MOST_COMBINATIONS}. */
+  private combinations(entities: ReadonlyArray<readonly [ConflictKind, string]>): number {
+    let count = 1;
+    let open = 0;
+    const seen = new Set<string>();
+    for (const [kind, id] of entities) {
+      const key = `${kind}:${id}`;
+      if (seen.has(key) || !this.conflicted(kind, id)) continue;
+      seen.add(key);
+      open++;
+      count *= this.options(kind, id).length;
+      if (count > MOST_COMBINATIONS) return 0;
+    }
+    return open === 0 ? 0 : count;
   }
 
   /** Whether some choice clears every subject of a refusal (each on its own). */
@@ -1105,6 +1199,8 @@ class ChoiceSearch {
    * Every combination of choices on the conflicts among `entities`; undefined
    * past {@link MOST_COMBINATIONS}, or when judging each (`workEach`) would
    * overrun the budget, which is charged before any combination is made.
+   * None when no entity has a conflict: the only combination is the plan's,
+   * which is refused, so a search that can change nothing charges nothing.
    */
   private assignments(
     entities: ReadonlyArray<readonly [ConflictKind, string]>,
@@ -1112,14 +1208,21 @@ class ChoiceSearch {
   ): Assignment[] | undefined {
     const open = new Map<string, readonly [ConflictKind, string]>();
     for (const [kind, id] of entities) if (this.conflicted(kind, id)) open.set(`${kind}:${id}`, [kind, id]);
+    if (open.size === 0) return [];
     let count = 1;
     for (const [kind, id] of open.values()) count *= this.options(kind, id).length;
-    if (count > MOST_COMBINATIONS) return undefined;
-    if (workEach > 0 && !this.spend(count * workEach)) return undefined;
+    if (count > MOST_COMBINATIONS) return this.giveUp();
+    if (workEach > 0 && !this.spend(count * workEach)) return this.giveUp();
     let all: Array<Map<string, Choice>> = [new Map()];
     for (const [key, [kind, id]] of open)
       all = all.flatMap((assignment) => this.options(kind, id).map((choice) => new Map(assignment).set(key, choice)));
     return all;
+  }
+
+  /** A search past a bound: its refusals are marked without trying. */
+  private giveUp(): undefined {
+    this.gaveUp++;
+    return undefined;
   }
 
   /** Charge a search's work to the budget; false when it would overrun it. */
@@ -1233,15 +1336,16 @@ class ChoiceSearch {
     // A new arc with a conflict, skipped, is not there to be out of place.
     if (this.conflicted('arc', arcs[0]!) && !this.held.arc.has(arcs[0]!)) return true;
     const varied = this.variedArcs(arcs);
-    if (varied === undefined) return true;
+    if (varied === undefined) return this.giveUp() ?? true;
     // Nothing that could move it has a choice: it stands.
     if (varied.length === 0) return false;
     const tries = this.assignments(
       varied.map((id) => ['arc', id] as const),
       1
     );
-    const lineage = tries && this.lineage(arcs);
-    if (!tries || !lineage) return true;
+    if (!tries) return true;
+    const lineage = this.lineage(arcs);
+    if (!lineage) return this.giveUp() ?? true;
     const within = new Set(lineage);
     for (const assignment of tries) {
       // Only a choice that differs from the plan's changes the hierarchy (and with none, the refusal stands).
@@ -1253,7 +1357,8 @@ class ChoiceSearch {
       }
       if (changed.size === 0) continue;
       const problems = this.arcProblems(within, changed);
-      if (problems === undefined || !problems.has(subject)) return true;
+      if (problems === undefined) return this.giveUp() ?? true;
+      if (!problems.has(subject)) return true;
     }
     return false;
   }
@@ -1308,16 +1413,20 @@ class ChoiceSearch {
       else members.set(at, [id]);
     }
     const varying = new Map<string, readonly string[] | null>();
+    const counted = new Map<string, number>();
     for (const at of [...members.keys()].sort((one, other) => one - other)) {
       const group = members.get(at)!;
       let above: Set<string> | null = new Set<string>();
+      let count = group.length;
       for (const id of group)
         for (const parent of this.parentsOf(id)) {
           if (component.get(parent) === at) continue;
+          count = Math.min(count + (counted.get(parent) ?? 1), Number.MAX_SAFE_INTEGER);
           const theirs = varying.get(parent);
           if (theirs === null) above = null;
           else if (above) for (const each of theirs ?? []) above.add(each);
         }
+      for (const id of group) counted.set(id, count);
       if (above) {
         const cyclic = group.length > 1 || group.some((id) => this.parentsOf(id).includes(id));
         const moved = above.size > 0;
@@ -1328,7 +1437,14 @@ class ChoiceSearch {
       for (const id of group) varying.set(id, result);
     }
     this.varying = varying;
+    this.above = counted;
     return varying;
+  }
+
+  /** Per arc, how many arcs are at or above it, counting one once per path to it (an estimate, for `cost`). */
+  private arcsAbove(): ReadonlyMap<string, number> {
+    if (!this.above) this.varyingArcs();
+    return this.above!;
   }
 
   /**
@@ -1502,13 +1618,11 @@ class ChoiceSearch {
     return this.possible;
   }
 
-  /** The cycle subjects in one component that some combination of its choices clears. */
-  private clearableCycles(component: number): ReadonlySet<string> {
+  /** The entities whose choices can change the cycles in one component of `possible`. */
+  private cycleEntities(component: number): ReadonlyArray<readonly [ConflictKind, string]> {
+    const known = this.cycleVaried.get(component);
+    if (known) return known;
     const { events, links, kept } = this.possibleLinks().within.get(component) ?? { events: [], links: [], kept: [] };
-    const subjects = new Set([
-      ...links.map((link) => subjectOf('cycle', 'link', String(link.index))),
-      ...kept.map((link) => subjectOf('cycle', 'kept', link.cause, link.effect)),
-    ]);
     const entities: Array<readonly [ConflictKind, string]> = [];
     for (const id of events) entities.push(['event', id]);
     for (const link of links) entities.push(['relationship', link.originalId]);
@@ -1522,7 +1636,18 @@ class ChoiceSearch {
           ['event', writes.data.effect_event_id]
         );
     }
-    const tries = this.assignments(entities, links.length + kept.length + 1);
+    this.cycleVaried.set(component, entities);
+    return entities;
+  }
+
+  /** The cycle subjects in one component that some combination of its choices clears. */
+  private clearableCycles(component: number): ReadonlySet<string> {
+    const { links, kept } = this.possibleLinks().within.get(component) ?? { links: [], kept: [] };
+    const subjects = new Set([
+      ...links.map((link) => subjectOf('cycle', 'link', String(link.index))),
+      ...kept.map((link) => subjectOf('cycle', 'kept', link.cause, link.effect)),
+    ]);
+    const tries = this.assignments(this.cycleEntities(component), links.length + kept.length + 1);
     if (!tries) return subjects;
     const cleared = new Set<string>();
     for (const assignment of tries) {
