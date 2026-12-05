@@ -7,6 +7,7 @@ import { ViewToolbar } from './ViewToolbar'
 import { useGlobalStore } from '@/stores/globalStore'
 import { resetLiveChangesStore, useLiveChangesStore } from '@/stores/liveChangesStore'
 import { SHORTCUTS, formatCombo } from '@/components/help/shortcuts'
+import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 // Mock the global store
 vi.mock('@/stores/globalStore')
@@ -20,6 +21,13 @@ type GlobalStoreState = ReturnType<typeof useGlobalStore>
  * once, here, instead of with an unchecked assertion at each call site.
  */
 const asStore = (partial: Partial<GlobalStoreState>) => partial as GlobalStoreState
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  answerEmptyGraphContent()
+})
 
 describe('ViewToolbar', () => {
   const mockStore = {

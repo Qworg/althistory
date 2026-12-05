@@ -10,6 +10,7 @@ import { SHORTCUTS, SHORTCUT_SCOPES, LAYOUT_LABELS, formatCombo } from './shortc
 import { GLOSSARY, filterGlossary } from './glossary'
 import { LAYOUT_SHORTCUTS, ACTION_SHORTCUTS } from '@/utils/layoutManagerUtils'
 import { VIEW_SHORTCUT_CONFIGS } from '@/hooks/useViewShortcuts'
+import { answerShellReads } from '@/test/apiStubs'
 
 /** The dialog plus the `?` listener, without the rest of the layout. */
 function HelpHarness() {
@@ -31,6 +32,12 @@ const pressQuestionMark = (target: Element | Document = document.body) =>
 
 const getHelpDialog = () => screen.getByRole('dialog', { name: 'Help & reference' })
 const queryHelpDialog = () => screen.queryByRole('dialog', { name: 'Help & reference' })
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerShellReads()
+})
 
 describe('Help & reference', () => {
   beforeEach(() => {

@@ -16,6 +16,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import type { Arc, Event, FilterState } from '@/types'
 import type { TimelineProps } from '@/components/timeline/Timeline'
 import { timelineContentHeight } from '@/components/timeline/timelineLayout'
+import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 const probe = vi.hoisted(() => ({ props: null as TimelineProps | null }))
 
@@ -99,6 +100,13 @@ function renderView(arcs: Arc[] = [arcAtLevel('a1', 0)]) {
 function canvasHeight(): number | undefined {
   return probe.props?.height
 }
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  answerEmptyGraphContent()
+})
 
 describe('TimelineView layout', () => {
   beforeEach(() => {

@@ -1,9 +1,10 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '../../test/utils'
 import { UserProfileMenu } from './UserProfileMenu'
 import { useHelpStore } from '@/components/help/helpStore'
+import { answerGraphReads } from '@/test/apiStubs'
 
 // The dashboard itself is unit-tested separately; the api-key hooks are mocked
 // so this test can assert the menu -> dashboard mount wiring without a network.
@@ -16,6 +17,12 @@ vi.mock('@/hooks/useApiKeys', () => ({
   useUpdateApiKey: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useApiKeyUsage: () => ({ data: undefined }),
 }))
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+})
 
 describe('UserProfileMenu API key entry point', () => {
   it('opens the API key dashboard from the account menu (Req 20.1)', async () => {
