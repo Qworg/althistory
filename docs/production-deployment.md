@@ -504,7 +504,15 @@ another run, nothing is published to the host, it needs no `.env`, and its
 cleanup (`down -v`) removes only that project. It is safe to run on the deploy
 host, beside the live stack. `--keep` prints the project's name;
 `run-cloud-tests-fast.sh` finds a single kept stack itself, or takes
-`ALTHISTORY_TEST_PROJECT`. It then runs
+`ALTHISTORY_TEST_PROJECT`; it mounts the checkout into a stock `node` image and
+runs as your own user, so nothing it writes there (`timeline/data`, Vitest's
+cache) is left owned by root. (A `timeline/data` that an older version of it
+left owned by root makes the local CLI tests fail with `EACCES`; remove it
+with `docker run --rm -v "$PWD/timeline:/t" node:24-bookworm rm -rf /t/data`.)
+Under rootless Docker, rootless Podman or a daemon with `userns-remap`,
+`--user` maps to a subordinate uid that cannot write the checkout; there, use
+the full `run-cloud-tests.sh`, which copies the code into its image.
+The full script runs
 `vitest --run --config vitest.cloud.config.ts` inside the same toolchain image
 the production build uses. `vitest.cloud.config.ts` lists the suites and runs
 them one file at a time (`fileParallelism: false`) because they share one

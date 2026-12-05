@@ -1604,6 +1604,53 @@ describe('Graph routes (request-level)', () => {
     });
   });
 
+  // A branch's parent is read at its branch point (frontend apiClient.graphs.getEventsAt).
+  describe('a graph at a version (GET /api/graphs/:id/data?version=)', () => {
+    it('answers a version the graph has, and 404 for one it does not', async () => {
+      const versionRef = await container.graphService.commitChanges(
+        sourceGraph.id,
+        { added: [], modified: [], deleted: [] },
+        'import',
+        'a version to read'
+      );
+      const at = (version: string) =>
+        request(app).get(`/api/graphs/${sourceGraph.id}/data`).query({ version }).set('X-API-Key', readKey);
+
+      const found = await at(String(versionRef.version)).expect(200);
+      expect(found.body.success).toBe(true);
+      expect(found.body.data).toHaveProperty('events');
+
+      // Was a 500 INTERNAL_ERROR: the version store threw a plain Error.
+      const missing = await at('999999').expect(404);
+      expect(missing.body.error.code).toBe('NOT_FOUND');
+    });
+
+    it.each(['1.5', '-1', '1e2', '0x1', '+1', 'abc', ''])('refuses version=%j with a 400', async (version) => {
+      const response = await request(app)
+        .get(`/api/graphs/${sourceGraph.id}/data`)
+        .query({ version })
+        .set('X-API-Key', readKey)
+        .expect(400);
+      expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('reads the version of a rollback and of a label as strictly', async () => {
+      // `parseInt` took 1.5 as version 1.
+      const rollback = await request(app)
+        .post(`/api/graphs/${sourceGraph.id}/rollback/1.5`)
+        .set('X-API-Key', writeKey)
+        .expect(400);
+      expect(rollback.body.error.code).toBe('VALIDATION_ERROR');
+      const label = await request(app)
+        .put(`/api/graphs/${sourceGraph.id}/versions/1.5/label`)
+        .send({ label: 'Halfway' })
+        .set('X-API-Key', writeKey)
+        .expect(400);
+      expect(label.body.error.code).toBe('VALIDATION_ERROR');
+      await request(app).post(`/api/graphs/${sourceGraph.id}/rollback/999999`).set('X-API-Key', writeKey).expect(404);
+    });
+  });
+
   describe('activate (frontend apiClient.graphs.switch)', () => {
     it('POST /api/graphs/:id/activate makes the graph active', async () => {
       const target = await container.graphService.createGraph({ name: 'Route Test Activate' });

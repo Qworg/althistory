@@ -216,7 +216,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     requestRequired: true,
     response: 'GraphVersion',
     auth: 'required',
-    responses: { 404: 'The graph or the version does not exist.' },
+    responses: {
+      400: 'The version is not a non-negative integer, or the label is not a string of at most 80 characters.',
+      404: 'The graph or the version does not exist.',
+    },
   },
   'POST /api/graphs/:id/rollback/:version': {
     summary:
@@ -224,6 +227,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       "kept arcs that lie outside their parent's span or could not write an entity (absent when the graph was whole).",
     response: 'Graph',
     auth: 'required',
+    responses: {
+      400: 'The version is not a non-negative integer.',
+      404: 'The graph or the version does not exist.',
+    },
   },
   'POST /api/graphs/:id/branch': {
     summary: 'Branch a graph: copy it at its head, under a new name.',
@@ -252,9 +259,21 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/data': {
-    summary: 'The contents of a graph at its head.',
+    summary: 'The contents of a graph at its head, or at one of its versions.',
     response: 'GraphData',
     auth: 'required',
+    query: [
+      {
+        name: 'version',
+        type: 'integer',
+        description:
+          'The version to read (a non-negative integer, as `GET /api/graphs/:id/versions` lists them); the head when absent.',
+      },
+    ],
+    responses: {
+      400: 'The version is not a non-negative integer.',
+      404: 'The graph or the version does not exist.',
+    },
   },
   'POST /api/graphs/:id/gc': {
     summary: 'Collect the objects no version of a graph refers to any more.',
