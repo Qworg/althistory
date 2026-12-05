@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DirectEngine } from './engine/DirectEngine';
+import { getContainer } from '@/container';
 import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
@@ -84,6 +85,65 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
       await engine.deleteArc(graphId, arc.id);
       const remaining = await engine.listArcs(graphId);
       expect(remaining).toHaveLength(0);
+    });
+  });
+
+  describe('Deleting an event (#81)', () => {
+    it('versions the delete: the event, its links and a pressure’s evidence go from the head', async () => {
+      const e1 = await engine.createEvent(graphId, { description: 'E1', timestamp: '1700-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      const e2 = await engine.createEvent(graphId, { description: 'E2', timestamp: '1701-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      await engine.createCausalLink(graphId, { causeId: e1.id, effectId: e2.id, reasoning: 'E1 led to E2' });
+      const container = getContainer();
+      await container.graphRepository.commitChanges(
+        graphId,
+        {
+          added: [{ type: 'pressure', id: 'pr1', data: { id: 'pr1', description: 'p', confidence_score: 0.5, pressure_type: 'economic', evidence: [], evidence_event_ids: [e1.id, e2.id], affected_arc_ids: [] } }],
+          modified: [],
+          deleted: [],
+        } as never,
+        'import',
+        'A pressure'
+      );
+
+      await engine.deleteEvent(graphId, e1.id);
+
+      const head = await container.graphRepository.checkout(graphId);
+      expect(Object.keys(head.events)).toEqual([e2.id]);
+      expect(Object.keys(head.relationships)).toEqual([]);
+      expect(head.pressures.pr1.evidence_event_ids).toEqual([e2.id]);
+    });
+
+    it('versions a link’s delete, so the head and the export lose it too', async () => {
+      const e1 = await engine.createEvent(graphId, { description: 'E1', timestamp: '1700-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      const e2 = await engine.createEvent(graphId, { description: 'E2', timestamp: '1701-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      await engine.createCausalLink(graphId, { causeId: e1.id, effectId: e2.id, reasoning: 'E1 led to E2' });
+      const container = getContainer();
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).relationships)).toHaveLength(1);
+
+      await engine.deleteCausalLink(graphId, e1.id, e2.id);
+
+      expect(Object.keys((await container.graphRepository.checkout(graphId)).relationships)).toEqual([]);
+    });
+  });
+
+  describe('Re-dating a linked event (#59)', () => {
+    it('refuses a new date that puts a cause after its effect, as link creation does', async () => {
+      const p1 = await engine.createEvent(graphId, { description: 'P1', timestamp: '1600-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      const p2 = await engine.createEvent(graphId, { description: 'P2', timestamp: '1601-01-01T00:00:00Z', actor: 'A', target: 'B' });
+      await engine.createCausalLink(graphId, { causeId: p1.id, effectId: p2.id, reasoning: 'P1 led to P2' });
+
+      await expect(engine.updateEvent(graphId, p1.id, { timestamp: '1915-01-01T00:00:00Z' })).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        message: expect.stringMatching(/Causal paradox detected/),
+      });
+      await expect(engine.updateEvent(graphId, p2.id, { timestamp: '1599-01-01T00:00:00Z' })).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+      });
+      expect((await engine.getEvent(graphId, p1.id)).timestamp).toBe('1600-01-01T00:00:00.000Z');
+
+      // A date that keeps the order, and the same moment, are fine.
+      expect((await engine.updateEvent(graphId, p1.id, { timestamp: '1550-01-01T00:00:00Z' })).timestamp).toBe('1550-01-01T00:00:00.000Z');
+      expect((await engine.updateEvent(graphId, p2.id, { timestamp: '1550-01-01T00:00:00Z' })).timestamp).toBe('1550-01-01T00:00:00.000Z');
     });
   });
 

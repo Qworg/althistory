@@ -274,7 +274,8 @@ export function ImportExecuteStep({
           disabled={isExecuting}
           className="inline-flex items-center px-4 py-2 border border-line text-sm font-medium rounded-md text-ink-secondary bg-card hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:opacity-50"
         >
-          {isSuccess || isFailed ? 'Start Over' : 'Back'}
+          {/* It goes back one step: after a failure, to the choices that made it. */}
+          {isSuccess ? 'Start Over' : 'Back'}
         </button>
 
         {!hasStarted && (

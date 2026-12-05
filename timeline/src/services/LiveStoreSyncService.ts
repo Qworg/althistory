@@ -30,6 +30,19 @@ import type { StoredCausalRelationship } from './CausalService';
 import type { ReplacedReason } from './ChangeFeedService';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
+import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
+import { AppError, LiveStoreRebuildPendingError } from '@/utils/errors';
+import { detachedFromRequest, rethrowCancellation } from '@/utils/requestBudget';
+
+/** How long after a failed retry of a graph's rebuild the next may start. */
+export const RETRY_INTERVAL_MS = 10_000;
+/**
+ * After this many failed rebuilds of a graph in a row, it is no longer retried
+ * on its own: a head that cannot be rebuilt would otherwise be cleared and
+ * written again every `RETRY_INTERVAL_MS` for good. A successful rebuild (a
+ * rollback's or a re-import's) or a restart starts the count again.
+ */
+export const MAX_REBUILD_ATTEMPTS = 5;
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
@@ -55,6 +68,15 @@ export interface LiveStoreSyncConfig {
    * failure here is logged and does not fail the operation that replaced the head.
    */
   onReplaced?(graphId: string, result: MaterializeResult, reason: ReplacedReason): void;
+  /**
+   * Where a rebuild that has begun and not finished is recorded (#87): before
+   * the head is read or the live data cleared, and removed once the head is back in it, so
+   * `resumeInterrupted` can finish one a crash or a refused transaction cut
+   * short. Cloud mode only; local mode's startup repair does this for it.
+   */
+  markers?: LiveRebuildMarkerStore;
+  /** Whether a graph still exists (a marker of a deleted graph is dropped, not rebuilt). */
+  graphExists?(graphId: string): Promise<boolean>;
   logger?: ILogger;
 }
 
@@ -119,6 +141,20 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * What the rebuild does with an entity's write that failed: an entity the
+ * live store refuses for what it holds (a client error: a rule it breaks, an
+ * id it repeats) is skipped and reported, as it always was; anything else --
+ * the database refusing writes, a dropped connection, a cancellation -- fails
+ * the rebuild, so a store that is half written is never taken for a whole
+ * one. Its marker stays, and it is tried again.
+ */
+function skipOrThrow(error: unknown, type: string, id: string): string {
+  rethrowCancellation(error);
+  if (error instanceof AppError && error.statusCode < 500) return reasonOf(error);
+  throw Object.assign(new Error(`Rebuilding the live store failed writing ${type} ${id}: ${reasonOf(error)}`), { cause: error });
+}
+
 export class LiveStoreSyncService {
   private readonly config: LiveStoreSyncConfig;
   private readonly logger: ILogger;
@@ -126,6 +162,18 @@ export class LiveStoreSyncService {
   private readonly inFlight = new Map<string, Promise<MaterializeResult>>();
   /** What the last rebuild of each graph could not write or kept against a rule, until a response takes it. */
   private readonly reports = new Map<string, RebuildReport>();
+  /**
+   * Cloud graphs whose rebuild failed in this process, with the reason it ran
+   * for: their live data may be half cleared, so `ensureLive` rebuilds them
+   * again before a request reads them.
+   */
+  private readonly unfinished = new Map<string, ReplacedReason>();
+  /** The retry under way for a graph, which concurrent requests share. */
+  private readonly retrying = new Map<string, Promise<void>>();
+  /** When each graph's last retry failed: another waits `RETRY_INTERVAL_MS`. */
+  private readonly lastFailure = new Map<string, number>();
+  /** How many rebuilds of each graph have failed in a row (see `MAX_REBUILD_ATTEMPTS`). */
+  private readonly failures = new Map<string, number>();
 
   constructor(config: LiveStoreSyncConfig) {
     this.config = config;
@@ -162,12 +210,118 @@ export class LiveStoreSyncService {
    * still matches the head (#56).
    */
   private async replace(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
-    return deferLiveStoreSaves(async () => {
-      const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
-      const result = await this.rebuild(graphId, reason);
-      if (version !== undefined) await this.config.markSynced?.(graphId, version);
+    try {
+      // Recorded first, before the head is read or anything is deleted, so a
+      // rebuild cut short at any point after this is found and finished
+      // (#87). The version commit lands before `materialize` is called; a
+      // crash in the moment between the two is the one it cannot see.
+      await this.config.markers?.begin(graphId, reason);
+      const result = await deferLiveStoreSaves(async () => {
+        const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
+        const rebuilt = await this.rebuild(graphId, reason);
+        if (version !== undefined) await this.config.markSynced?.(graphId, version);
+        return rebuilt;
+      });
+      this.unfinished.delete(graphId);
+      this.lastFailure.delete(graphId);
+      this.failures.delete(graphId);
       return result;
-    });
+    } catch (error) {
+      // Cloud mode: the graph's live data may now be half cleared. It is not
+      // served as it is: its next request rebuilds it first (`ensureLive`).
+      if (this.config.markers) {
+        this.unfinished.set(graphId, reason);
+        const failures = (this.failures.get(graphId) ?? 0) + 1;
+        this.failures.set(graphId, failures);
+        if (failures === MAX_REBUILD_ATTEMPTS) {
+          this.logger.error(
+            `GRAPH UNAVAILABLE: rebuilding the live store of graph ${graphId} from its head has failed ${failures} times in a row ` +
+              'and is no longer retried. Its requests are refused (503) until it is rolled back or re-imported, or the server restarts.',
+            { graphId, reason, error: reasonOf(error) }
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Before a request reads or writes a graph: if its rebuild failed in this
+   * process (cloud mode), the request is refused at once with a 503 -- the
+   * graph's live data may be half cleared, and is never served as the graph
+   * -- and a rebuild is started in the background, if none is running and
+   * the last failed at least `RETRY_INTERVAL_MS` ago. The rebuild runs on a
+   * budget of its own, not the request's: a large head may take far longer
+   * than a request may wait. After `MAX_REBUILD_ATTEMPTS` failures in a row
+   * no rebuild is started: the request is still refused, with a message that
+   * says a rollback or a re-import will repair the graph. A graph with no
+   * failed rebuild costs a map lookup.
+   */
+  async ensureLive(graphId: string): Promise<void> {
+    const reason = this.unfinished.get(graphId);
+    if (reason === undefined) return;
+    const stopped = (this.failures.get(graphId) ?? 0) >= MAX_REBUILD_ATTEMPTS;
+    if (!stopped) this.retryInBackground(graphId, reason);
+    throw new LiveStoreRebuildPendingError(graphId, stopped);
+  }
+
+  /** The background rebuild of a graph under way, if any (settles, never rejects); for tests and shutdown. */
+  retryOf(graphId: string): Promise<void> | undefined {
+    return this.retrying.get(graphId);
+  }
+
+  private retryInBackground(graphId: string, reason: ReplacedReason): void {
+    if (this.retrying.has(graphId)) return;
+    const failedAt = this.lastFailure.get(graphId);
+    if (failedAt !== undefined && Date.now() - failedAt < RETRY_INTERVAL_MS) return;
+    this.logger.warn('Rebuilding a live store whose last rebuild failed; the graph is refused until it is back', { graphId, reason });
+    const retry = detachedFromRequest(() => this.materialize(graphId, reason)).then(
+      () => {
+        this.logger.info('Rebuilt a live store whose last rebuild had failed; the graph is served again', { graphId });
+      },
+      (error: unknown) => {
+        this.lastFailure.set(graphId, Date.now());
+        this.logger.error('A live-store rebuild failed again; it is tried again on a later request', { graphId, error: reasonOf(error) });
+      }
+    );
+    this.retrying.set(graphId, retry);
+    void retry.then(() => this.retrying.delete(graphId));
+  }
+
+  /**
+   * Finish every rebuild a stopped process left unfinished (#87): its graph's
+   * live data may be half deleted or half written, and the head it was
+   * replacing is already committed. Run at startup, before requests. A graph
+   * that has since been deleted loses its marker; a rebuild that fails again
+   * keeps it, for the next start, is tried again before the graph's next
+   * request (`ensureLive`), and does not stop the others.
+   */
+  async resumeInterrupted(): Promise<{ resumed: string[]; failed: string[] }> {
+    const outcome = { resumed: [] as string[], failed: [] as string[] };
+    const markers = this.config.markers;
+    if (!markers) return outcome;
+    for (const marker of await markers.list()) {
+      try {
+        if (this.config.graphExists && !(await this.config.graphExists(marker.graphId))) {
+          await markers.end(marker.graphId);
+          continue;
+        }
+        this.logger.warn('Finishing a live-store rebuild a stopped process left unfinished', {
+          graphId: marker.graphId,
+          reason: marker.reason,
+          startedAt: marker.startedAt,
+        });
+        await this.materialize(marker.graphId, marker.reason);
+        outcome.resumed.push(marker.graphId);
+      } catch (error) {
+        this.logger.error('Could not finish an interrupted live-store rebuild; it is tried again before the graph is next served, and at the next start', {
+          graphId: marker.graphId,
+          error: reasonOf(error),
+        });
+        outcome.failed.push(marker.graphId);
+      }
+    }
+    return outcome;
   }
 
   private async rebuild(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
@@ -184,6 +338,8 @@ export class LiveStoreSyncService {
       }
     }
     const spans = new Map<string, { name: string; start: Date; end: Date; parent: string | null }>();
+    /** The events written, which a link may join. */
+    const written = new Set<string>();
 
     for (const [id, data] of Object.entries(tree.arcs)) {
       const start = asDate(data.start_time);
@@ -193,6 +349,18 @@ export class LiveStoreSyncService {
         result.skipped.push({ type: 'arc', id, reason: 'missing name, start_time or end_time' });
         continue;
       }
+      // The live store reads an arc's parent from `metadata.parentArcId`; the
+      // head's is its `parent_arc_id` first (as the export reads it). A head
+      // written before the importers recorded the parent there can hold none,
+      // or a stale one, so the live arc records the head's parent: the head
+      // itself, which is history, is left as it is. A top-level arc has no
+      // parent, whatever an older head (or one a rollback brings back) says,
+      // as a write of the head drops it (`consistentParent`).
+      const level = asNumber(data.level, 1);
+      const parent = level === 0 ? null : asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null);
+      const stored = asRecord(data.metadata);
+      const { parentArcId: _recorded, ...rest } = stored ?? {};
+      const metadata = parent ? { ...rest, parentArcId: parent } : stored && 'parentArcId' in stored ? rest : stored;
       try {
         await arcRepository.create({
           id,
@@ -200,13 +368,13 @@ export class LiveStoreSyncService {
           description: asString(data.description),
           start_time: start,
           end_time: end,
-          level: asNumber(data.level, 1),
-          metadata: asRecord(data.metadata),
+          level,
+          metadata,
         }, { validated: true, fromHead: true });
-        spans.set(id, { name, start, end, parent: asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null) });
+        spans.set(id, { name, start, end, parent });
         result.arcs += 1;
       } catch (error) {
-        result.skipped.push({ type: 'arc', id, reason: reasonOf(error) });
+        result.skipped.push({ type: 'arc', id, reason: skipOrThrow(error, 'arc', id) });
       }
     }
 
@@ -231,8 +399,9 @@ export class LiveStoreSyncService {
       try {
         await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) }, { fromHead: true });
         result.events += 1;
+        written.add(id);
       } catch (error) {
-        result.skipped.push({ type: 'event', id, reason: reasonOf(error) });
+        result.skipped.push({ type: 'event', id, reason: skipOrThrow(error, 'event', id) });
       }
     }
 
@@ -241,6 +410,21 @@ export class LiveStoreSyncService {
       const effect = asString(data.effect_event_id);
       if (!cause || !effect) {
         result.skipped.push({ type: 'relationship', id, reason: 'missing cause_event_id or effect_event_id' });
+        continue;
+      }
+      // A link with an end in another graph joins that graph's event, which
+      // the live store does not hold -- even when this graph holds an event
+      // with the same id: written as a link here, it joined the wrong event.
+      const elsewhere = [data.causeGraphId, data.effectGraphId].find((end) => typeof end === 'string' && end !== '' && end !== graphId);
+      if (elsewhere !== undefined) {
+        result.skipped.push({ type: 'relationship', id, reason: `it joins an event of another graph (${String(elsewhere)})` });
+        continue;
+      }
+      // A link to an event the head lacks, or one skipped above, is the data's
+      // fault, not the database's: reported, and not tried.
+      const absent = [cause, effect].find((eventId) => !written.has(eventId));
+      if (absent !== undefined) {
+        result.skipped.push({ type: 'relationship', id, reason: `its event ${absent} is not in the live store` });
         continue;
       }
       const relationship: StoredCausalRelationship = {
@@ -256,11 +440,19 @@ export class LiveStoreSyncService {
         await causalService.restoreCausalLink(relationship);
         result.relationships += 1;
       } catch (error) {
-        result.skipped.push({ type: 'relationship', id, reason: reasonOf(error) });
+        result.skipped.push({ type: 'relationship', id, reason: skipOrThrow(error, 'relationship', id) });
       }
     }
 
     await this.config.invalidateCaches?.();
+
+    // The head is back in the live store. A marker left behind only costs a
+    // second rebuild at the next start, so failing to remove it fails nothing.
+    try {
+      await this.config.markers?.end(graphId);
+    } catch (error) {
+      this.logger.warn('Could not remove a finished live-store rebuild marker', { graphId, error: reasonOf(error) });
+    }
 
     try {
       this.config.onReplaced?.(graphId, result, reason);

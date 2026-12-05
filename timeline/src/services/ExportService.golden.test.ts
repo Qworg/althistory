@@ -34,7 +34,10 @@ const GOLDEN_PLAIN_CHECKSUM = '9c671b40462271772e77288fbe863512d38ab78249653d3eb
 /**
  * That export imported into a new graph and exported again, with the two
  * fields the importer stamps that change on every run (`importedAt`,
- * `sourceGraphId`) taken out before hashing.
+ * `sourceGraphId`) taken out before hashing -- and the parent the importer
+ * now records in an arc's `metadata.parentArcId` (ninth review: the live
+ * store reads the parent from there, so it must agree with the head's
+ * `parent_arc_id`), which the test checks separately.
  */
 const GOLDEN_ROUNDTRIP_DIGEST = '3619cf09c18ea63c9962de5970fcb7997278c0c0e53af87dd76b3a01c96591ab';
 
@@ -122,9 +125,15 @@ describe('the export format, frozen from before deep time', () => {
 
     const again = await exporter.exportGraph({ graphId: result.graphId, scope: 'full', includeProvenance: false });
     expect(again.export.version).toBe('1.0');
+    // Each arc with a parent records it in its metadata too, the same parent.
+    const recorded = again.export.data.arcs.map((arc) => [arc.id, arc.parent_arc_id, (arc.metadata as Record<string, unknown> | undefined)?.parentArcId]);
+    expect(recorded).toEqual(again.export.data.arcs.map((arc) => [arc.id, arc.parent_arc_id, arc.parent_arc_id ?? undefined]));
+    expect(recorded.filter(([, parent]) => parent)).toHaveLength(1);
     const settled = JSON.parse(JSON.stringify(again.export.data), (key, value: unknown) =>
       key === 'importedAt' || key === 'sourceGraphId' ? undefined : value
     );
+    // Apart from that recorded parent, the bytes are the pre-deep-time ones.
+    for (const arc of settled.arcs as Array<{ metadata?: Record<string, unknown> }>) delete arc.metadata?.parentArcId;
     expect(sha256(JSON.stringify(settled))).toBe(GOLDEN_ROUNDTRIP_DIGEST);
   });
 });

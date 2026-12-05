@@ -455,6 +455,99 @@ describe('ImportWizard', () => {
     })
   })
 
+  // J5: the graph holds E at 2000; the document has E at 1900 causing N at
+  // 1950. Kept (skip, the check's default), E comes after N; overwritten or
+  // renamed, it is in order. The resolution is chosen on the Conflicts step,
+  // after the check (fifth review).
+  describe('a cause after its effect only at the dates the graph keeps', () => {
+    // E is in a conflict, so the server marks the refusal as one a choice may settle.
+    const paradox = { path: '$.data.causalRelationships[0]', message: 'Causal paradox: cause event (E) occurs after effect event (N)', code: 'CAUSAL_PARADOX' as const, settleable: true }
+    const underSkip: ImportValidationResult = { ...validValidationResult, valid: false, errors: [paradox] }
+    const conflictOnE: ImportPreview = {
+      ...validPreviewResult,
+      conflicts: [
+        {
+          id: 'conflict-event-E',
+          type: 'duplicate-id',
+          severity: 'error',
+          entityType: 'event',
+          entityId: 'E',
+          incomingEntity: { id: 'E' },
+          suggestedResolution: 'skip',
+          message: 'Event with ID "E" already exists',
+        },
+      ],
+    }
+    const checkMerge = async () => {
+      vi.mocked(mockValidateMutation.mutateAsync).mockImplementation(async ({ mode }) => (mode === 'merge' ? underSkip : validValidationResult))
+      renderComponent({ targetGraphId: 'vael' })
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('radio', { name: 'Merged into this graph' }))
+      await waitFor(() => expect(mockValidateMutation.mutateAsync).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'merge' })))
+    }
+
+    it('is not blocked at Validate, and is imported with Overwrite All', async () => {
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue(conflictOnE)
+      await checkMerge()
+      // Shown, as a warning the chosen resolution may settle; not an error.
+      expect(await screen.findByText(/Causal paradox: cause event \(E\) occurs after effect event \(N\), at the dates the graph keeps/)).toBeInTheDocument()
+      const toPreview = screen.getByRole('button', { name: 'Continue to Preview' })
+      expect(toPreview).toBeEnabled()
+      await user.click(toPreview)
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      await user.click(await screen.findByRole('button', { name: 'Overwrite All' }))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      await waitFor(() =>
+        expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ mode: 'merge', conflictResolution: 'manual', manualResolutions: { 'conflict-event-E': 'overwrite' } })
+        )
+      )
+      expect(await screen.findByText('Import Complete')).toBeInTheDocument()
+    })
+
+    // One entity, two conflicts (an id the graph holds, and a date outside its
+    // arc): the import settles the entity once, so a choice for one row is the
+    // choice for both, and the last one sent cannot silently win (sixth review).
+    it('keeps the choices for two conflicts of one event the same', async () => {
+      const twoOnE: ImportPreview = {
+        ...conflictOnE,
+        conflicts: [
+          ...conflictOnE.conflicts,
+          { ...conflictOnE.conflicts[0]!, id: 'conflict-temporal-event-E', type: 'temporal-violation', message: 'Temporal violation: event "E" timestamp falls outside assigned arc "R" boundaries' },
+        ],
+      }
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue(twoOnE)
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      // The first row's Overwrite, then nothing on the second.
+      const [first] = await screen.findAllByRole('button', { name: /^Overwrite$/ })
+      await user.click(first!)
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      await waitFor(() =>
+        expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ conflictResolution: 'manual', manualResolutions: { 'conflict-event-E': 'overwrite', 'conflict-temporal-event-E': 'overwrite' } })
+        )
+      )
+    })
+
+    it('still blocks on every other problem', async () => {
+      const orphan = { path: '$.data.causalRelationships[0].cause_event_id', message: 'Relationship references non-existent cause event: Q', code: 'ORPHAN_REFERENCE' as const }
+      vi.mocked(mockValidateMutation.mutateAsync).mockImplementation(async ({ mode }) =>
+        mode === 'merge' ? { ...underSkip, errors: [paradox, orphan] } : validValidationResult
+      )
+      renderComponent({ targetGraphId: 'vael' })
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('radio', { name: 'Merged into this graph' }))
+      expect(await screen.findByText(/non-existent cause event: Q/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Continue to Preview' })).toBeDisabled()
+    })
+  })
+
   describe('running the import (#100)', () => {
     const toExecute = async () => {
       fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
@@ -521,6 +614,31 @@ describe('ImportWizard', () => {
           expect((await screen.findAllByText(/Lost track of the import/)).length).toBeGreaterThan(0)
           expect(getJob).toHaveBeenCalledTimes(5)
           expect(screen.getByRole('button', { name: /close import/i })).toBeEnabled()
+        } finally {
+          getJob.mockRestore()
+        }
+      })
+
+      // A job the server refuses (a cause after its effect, found when the
+      // import runs) lists why, as a refused import that is not a job does (sixth review).
+      it('lists why a job was refused', async () => {
+        const errors = Array.from({ length: 22 }, (_, i) => ({ path: `$.data.causalRelationships[${i}]`, message: `Causal paradox: cause event (E${i}) occurs after effect event (N${i})`, code: 'CAUSAL_PARADOX' }))
+        const getJob = vi.spyOn(apiClient.import, 'getJob').mockResolvedValue({
+          id: 'job-1',
+          status: 'failed',
+          progress: 100,
+          error: 'Import refused: $.data.causalRelationships[0]: Causal paradox: cause event (E0) occurs after effect event (N0) (and 21 more)',
+          result: { success: false, errors },
+        } as never)
+        try {
+          await startAsync()
+          const list = await screen.findByRole('list', { name: 'Why the import was refused' })
+          expect(list).toHaveTextContent('$.data.causalRelationships[0]: Causal paradox: cause event (E0) occurs after effect event (N0)')
+          expect(list).toHaveTextContent('$.data.causalRelationships[19]: Causal paradox: cause event (E19)')
+          expect(list).not.toHaveTextContent('E20)')
+          expect(list).toHaveTextContent('and 2 more')
+          // The Back that follows goes one step, to the choices: not "Start Over".
+          expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
         } finally {
           getJob.mockRestore()
         }

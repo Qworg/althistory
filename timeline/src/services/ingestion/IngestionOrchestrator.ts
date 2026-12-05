@@ -35,6 +35,7 @@ import {
 import { ConflictResolution, ImportMode, ImportOptions, ImportResult } from '../ImportService';
 import { newTempId } from './ids';
 import { overTextLimits } from '../../utils/inputLimits';
+import { arcSpanProblem, isArcLevel } from '../../models/Arc';
 import {
   ExtractedArc,
   ExtractedEvent,
@@ -521,11 +522,17 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
     const end = strictTime(arc.end_time, calendar);
     if (start === null || end === null) {
       issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start/end must be valid timestamps'));
-    } else if (start > end) {
-      issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start_time is after end_time'));
+    } else {
+      // The rules the Arc model holds an arc to, as the importer checks them:
+      // refused here, the reviewer can fix it, where the import would fail the job.
+      const problem = arcSpanProblem(start - end);
+      if (problem === 'starts after it ends') issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start_time is after end_time'));
+      if (problem === 'does not last') {
+        issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start_time and end_time are the same instant: an arc must end after it starts'));
+      }
     }
-    if (arc.level < 0) {
-      issues.push(issue(arc.tempId, 'arc', 'error', 'Arc level must be non-negative'));
+    if (!isArcLevel(arc.level)) {
+      issues.push(issue(arc.tempId, 'arc', 'error', 'Arc level must be a non-negative integer'));
     }
     for (const problem of overTextLimits({ ...arc }, ['name', 'description'])) {
       issues.push(issue(arc.tempId, 'arc', 'error', problem));

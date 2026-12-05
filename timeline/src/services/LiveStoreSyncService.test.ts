@@ -6,6 +6,8 @@ import { Container } from '@/container';
 import { LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { AppConfig } from '@/utils/config';
+import { LiveStoreSyncService } from './LiveStoreSyncService';
+import { SilentLogger } from '@/utils/logger';
 
 /**
  * Branch, rollback, merge and import write only a graph's version tree, while
@@ -220,5 +222,71 @@ describe('LiveStoreSyncService (via the container)', () => {
     const head = await container.graphRepository.checkout(branch.id);
     expect(Object.keys(head.events)).toHaveLength(2);
     expect(head.events[first.id]?.description).toBe('The engine is finished, at last');
+  });
+
+  it('skips a row of the head that the models refuse, rather than failing the rebuild (third review)', async () => {
+    const graph = await container.graphService.createGraph({ name: 'Odd head' });
+    const span = (name: string, start: string, end: string) => ({ name, start_time: start, end_time: end, level: 0 });
+    const sync = new LiveStoreSyncService({
+      checkout: async () => ({
+        events: {
+          blank: { description: '   ', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' },
+          fine: { description: 'Fine', actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' },
+        },
+        arcs: {
+          instant: span('Instant', '1700-01-01T00:00:00.000Z', '1700-01-01T00:00:00.000Z'),
+          unnamed: span('  ', '1700-01-01T00:00:00.000Z', '1701-01-01T00:00:00.000Z'),
+          era: span('Era', '1700-01-01T00:00:00.000Z', '1701-01-01T00:00:00.000Z'),
+        },
+        relationships: {},
+        pressures: {},
+      }),
+      scopedRepositories: (graphId) => container.graphScopedRepositories(graphId),
+      clearLiveStore: async () => undefined,
+      logger: new SilentLogger(),
+    });
+
+    const result = await sync.materialize(graph.id, 'rollback');
+
+    expect(result.events).toBe(1);
+    expect(result.arcs).toBe(1);
+    expect(result.skipped.map((entry) => entry.id).sort()).toEqual(['blank', 'instant', 'unnamed']);
+    expect(result.skipped.every((entry) => /validation failed/.test(entry.reason))).toBe(true);
+  });
+
+  it("does not write a link to another graph's event as a link to this graph's event of the same id (fifth review)", async () => {
+    const graph = await container.graphService.createGraph({ name: 'Crossing' });
+    const event = (description: string, timestamp: string) => ({ description, actor: 'A', target: 'B', timestamp });
+    const link = (cause: string, effect: string, extra: Record<string, unknown> = {}) => ({
+      cause_event_id: cause,
+      effect_event_id: effect,
+      weight: 0.5,
+      confidence: 0.5,
+      evidence: 'x',
+      relationship_type: 'direct',
+      ...extra,
+    });
+    const sync = new LiveStoreSyncService({
+      checkout: async () => ({
+        // E here is 2000; the E the crossing link names is another graph's.
+        events: { E: event('E', '2000-01-01T00:00:00.000Z'), N: event('N', '1950-01-01T00:00:00.000Z'), M: event('M', '2010-01-01T00:00:00.000Z') },
+        arcs: {},
+        relationships: {
+          crossing: link('E', 'N', { causeGraphId: 'graph_elsewhere' }),
+          own: link('N', 'M', { effectGraphId: graph.id }),
+        },
+        pressures: {},
+      }),
+      scopedRepositories: (graphId) => container.graphScopedRepositories(graphId),
+      clearLiveStore: async () => undefined,
+      logger: new SilentLogger(),
+    });
+
+    const result = await sync.materialize(graph.id, 'import');
+
+    expect(result.relationships).toBe(1);
+    expect(result.skipped).toEqual([{ type: 'relationship', id: 'crossing', reason: 'it joins an event of another graph (graph_elsewhere)' }]);
+    const links = await (await container.graphScopedRepositories(graph.id)).causalService.getAllRelationships();
+    expect(links.map((l) => `${l.cause_event_id}>${l.effect_event_id}`)).toEqual(['N>M']);
   });
 });

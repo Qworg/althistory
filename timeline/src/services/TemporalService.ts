@@ -16,8 +16,14 @@ export class TemporalService {
   private arcRepository: ArcRepository;
   private cacheManager = getCacheManager();
   private config = loadConfig();
+  /**
+   * The graph the repositories read, which names every cache key (#85): an
+   * unscoped key would serve one graph's range query to another.
+   */
+  private readonly graphId?: string;
 
-  constructor(eventRepository?: EventRepository, arcRepository?: ArcRepository) {
+  constructor(eventRepository?: EventRepository, arcRepository?: ArcRepository, options: { graphId?: string } = {}) {
+    this.graphId = options.graphId;
     // Repositories require a database manager. Only reach for the singleton when
     // the caller did not inject a repository, so constructing the service with
     // both repositories never touches the database.
@@ -65,7 +71,7 @@ export class TemporalService {
    */
   async findOverlappingArcs(timeRange: TimeRange, limit?: number, offset?: number): Promise<Arc[]> {
     const startTime = Date.now();
-    const cacheKey = CacheKeyGenerator.overlappingArcs(timeRange, limit, offset);
+    const cacheKey = CacheKeyGenerator.overlappingArcs(timeRange, limit, offset, this.graphId);
 
     try {
       // Try to get from cache first
@@ -108,7 +114,7 @@ export class TemporalService {
    */
   async findEventsInRange(timeRange: TimeRange, limit?: number, offset?: number): Promise<Event[]> {
     const startTime = Date.now();
-    const cacheKey = CacheKeyGenerator.eventsInRange(timeRange, limit, offset);
+    const cacheKey = CacheKeyGenerator.eventsInRange(timeRange, limit, offset, this.graphId);
 
     try {
       // Try to get from cache first
@@ -155,7 +161,7 @@ export class TemporalService {
    */
   async findEventsByActorAndRange(actor: string, timeRange: TimeRange, limit?: number, offset?: number): Promise<Event[]> {
     const startTime = Date.now();
-    const cacheKey = CacheKeyGenerator.eventsByActorAndRange(actor, timeRange, limit, offset);
+    const cacheKey = CacheKeyGenerator.eventsByActorAndRange(actor, timeRange, limit, offset, this.graphId);
 
     try {
       // Try to get from cache first

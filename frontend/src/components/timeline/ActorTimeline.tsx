@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
-import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks } from '@/utils/timeScale'
+import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks, type InstantScale } from '@/utils/timeScale'
+import { allowedX, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { axisTicks, fitAxis, formatTimeAxisTickSet, getTimeAxisInterval } from '@/utils/d3Calculations'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
@@ -109,6 +110,13 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   const containerRef = useRef<HTMLDivElement>(null)
   const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null)
   const zoomTransformRef = useRef<d3.ZoomTransform>(d3.zoomIdentity)
+  /** d3's transform is being reset to match the view (see setZoomQuietly): the zoom handler ignores it. */
+  const quietZoomRef = useRef(false)
+  /** The extent laid over the plot's pixels in the SVG, that d3's transform rescales (see the zoom effect). */
+  const zoomBaseScaleRef = useRef<InstantScale | null>(null)
+  /** The plot width and left margin d3's transform is in pixels of (see the resize effect). */
+  const transformWidthRef = useRef<number | null>(null)
+  const transformMarginRef = useRef(marginProp.left)
 
   // Calculate original time extent from events (memoized, doesn't change with zoom)
   const originalTimeExtent = useMemo(() => {
@@ -163,13 +171,45 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
       zoomLevel: 1
     }))
     zoomTransformRef.current = d3.zoomIdentity
+    // The identity is the same at any width and margin (see the resize effect).
+    transformWidthRef.current = innerWidth
+    transformMarginRef.current = margin.left
 
-    // Reset the stored zoom transform on the SVG silently (a fresh behaviour
-    // has no listeners), so the next gesture starts from identity.
-    if (svgRef.current) {
-      d3.select(svgRef.current).call(d3.zoom<SVGSVGElement, unknown>().transform, d3.zoomIdentity)
-    }
+    // Reset the stored zoom transform on the SVG quietly, so the next
+    // gesture starts from identity.
+    if (svgRef.current) setZoomQuietly(svgRef.current, d3.zoomIdentity, quietZoomRef)
+    // The width and margin are read, not watched: a resize alone is the next effect's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalTimeExtent])
+
+  // A resize keeps the stretch in view (the visible range is state), and d3
+  // must agree: its transform is in pixels of the old width and margin, so it
+  // is moved to the new ones (its k, a ratio of spans, holds), or the first
+  // gesture after the resize would jump. Where the zoom's limits move it, the
+  // stretch shown follows. As the timeline's (Timeline.tsx).
+  useEffect(() => {
+    const before = transformWidthRef.current
+    const marginBefore = transformMarginRef.current
+    transformWidthRef.current = innerWidth
+    transformMarginRef.current = margin.left
+    const svgEl = svgRef.current
+    if (before === null || !(before > 0) || !(innerWidth > 0) || !svgEl) return
+    if (before === innerWidth && marginBefore === margin.left) return
+    const current = d3.zoomTransform(svgEl) as d3.ZoomTransform | undefined
+    if (!current || (current.x === 0 && current.k === 1)) return
+    const scaled = (plotXOf(current, marginBefore) * innerWidth) / before
+    const x = allowedX(scaled, current.k, innerWidth)
+    const next = zoomTransformAt(x, current.k, margin.left)
+    setZoomQuietly(svgEl, next, quietZoomRef)
+    zoomTransformRef.current = next
+    if (x !== scaled) {
+      const base = instantScale().domain([originalTimeExtent.start, originalTimeExtent.end]).range([0, innerWidth])
+      const [start, end] = rescaleInstantX(d3.zoomIdentity.translate(x, 0).scale(current.k), base).domain()
+      if (start && end) setState((prev) => ({ ...prev, visibleTimeRange: { start, end } }))
+    }
+    // Only a change of width or margin moves it; the extent's own changes are the effect above's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [innerWidth, margin.left])
 
   // Time scale over the visible (zoomed) range
   const timeScale = useMemo(
@@ -443,18 +483,31 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     const svg = d3.select(svgRef.current)
 
     // A base scale from the ORIGINAL extent (not the current visible range),
-    // which prevents compounding zoom.
+    // which prevents compounding zoom. d3 measures the pointer in the SVG's
+    // pixels, so the scale lays the extent where the plot is in the SVG, and
+    // the extents d3 keeps the view inside are the plot's: the wheel and a
+    // pinch zoom about the time under the pointer, and a pan stops at the
+    // extent's ends (#128). In a ref, as the rest of a gesture already under
+    // way goes to the listener it began with.
+    const plotLeft = margin.left
+    const plotRight = margin.left + innerWidth
     const baseTimeScale = instantScale()
       .domain([originalTimeExtent.start, originalTimeExtent.end])
-      .range([0, innerWidth])
+      .range([plotLeft, plotRight])
+    zoomBaseScaleRef.current = baseTimeScale
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.1, 10])
+      // Out to half the extent, as the timeline: past that a view is mostly empty.
+      .scaleExtent([0.5, 10])
+      .extent([[plotLeft, 0], [plotRight, height]])
+      .translateExtent([[plotLeft, 0], [plotRight, height]])
       .on('zoom', (event) => {
+        // A transform reset to match the view already shown (see setZoomQuietly).
+        if (quietZoomRef.current) return
         const { transform } = event
         zoomTransformRef.current = transform
 
-        const newDomain = rescaleInstantX(transform, baseTimeScale).domain()
+        const newDomain = rescaleInstantX(transform, zoomBaseScaleRef.current ?? baseTimeScale).domain()
 
         setState(prev => ({
           ...prev,
@@ -480,7 +533,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalTimeExtent, innerWidth])
+  }, [originalTimeExtent, innerWidth, margin.left, height])
 
   // Keyboard focus survives a zoom. A mark zoomed out of the plot is not
   // drawn, and a focused element that leaves the page drops focus to <body>

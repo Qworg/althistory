@@ -28,6 +28,19 @@ describe('ArcHierarchyPlan', () => {
     expect(p.problems()).toHaveLength(1);
   });
 
+  it('repairs a level already wrong deeper down when an arc above it moves (ninth review)', () => {
+    // Stored A0 -> B2 -> C9 -> D10: B is wrong, and C and D below it.
+    const p = plan(node('X', 0), node('A', 0), node('B', 2, 'A'), node('C', 9, 'B'), node('D', 10, 'C'));
+    p.update('A', { parent_arc_id: 'X', level: 1 });
+    expect(levels(p, 'A', 'B', 'C', 'D')).toEqual([[1, 'X'], [2, 'A'], [3, 'B'], [4, 'C']]);
+    expect(p.problems()).toEqual([]);
+    // Only a middle arc wrong, under arcs already at the right level: A0 -> B1 -> C1 -> D2 -> E3.
+    const q = plan(node('X', 0), node('A', 0), node('B', 1, 'A'), node('C', 1, 'B'), node('D', 2, 'C'), node('E', 3, 'D'));
+    q.update('A', { parent_arc_id: 'X', level: 1 });
+    expect(levels(q, 'B', 'C', 'D', 'E')).toEqual([[2, 'A'], [3, 'B'], [4, 'C'], [5, 'D']]);
+    expect(q.problems()).toEqual([]);
+  });
+
   it('sets a descendant to its parent\'s level + 1, three deep', () => {
     const p = plan(node('A', 0), node('B', 1, 'A'), node('C', 2, 'B'), node('D', 3, 'C'));
     p.update('B', { level: 0 });

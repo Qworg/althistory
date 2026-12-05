@@ -145,15 +145,13 @@ describe('windowing through the real zoom path', () => {
     // Windowing culls off-screen marks; it does not shrink a visible dataset.
     expect(renderedEventCount()).toBe(eventCount)
 
-    // A mild zoom accordingly drops almost nothing: measured 392 of 400. The
-    // eight that go are the ones the anchor scrolls just past the left edge --
-    // d3's zoom extent is the full SVG width while the x scale's range is the
-    // inner plot, so the wheel anchor sits a margin to the right of the plot
-    // centre and the window is not exactly centred on the extent.
+    // A mild zoom accordingly drops almost nothing: the wheel is anchored on
+    // the plot's centre, so the window (two visible spans either side at 2x)
+    // still covers the whole extent.
     const svg = requireSvg()
     wheelZoom(svg, -50, MARGIN_LEFT + INNER_WIDTH / 2)
     expect(zoomScale(svg)).toBeCloseTo(2, 6)
-    expect(renderedEventCount()).toBeGreaterThan(eventCount * 0.95)
+    expect(renderedEventCount()).toBe(eventCount)
 
     // Past that, marks leave the DOM as they leave the viewport.
     zoomToCap(svg, MARGIN_LEFT + INNER_WIDTH / 2)
@@ -179,9 +177,9 @@ describe('windowing through the real zoom path', () => {
     render(<Timeline events={[...cluster, ...recent]} arcs={[]} width={800} height={400} />)
     expect(renderedEventCount()).toBe(2005)
 
-    // Zoom on the sparse end, anchored just inside the right edge of the plot
-    // so the 2024 marks stay visible instead of being scrolled past the extent.
-    zoomToCap(requireSvg(), MARGIN_LEFT + INNER_WIDTH - 40)
+    // Zoom on the sparse end, anchored on the right edge of the plot (the
+    // extent's end), which the wheel keeps in place: the 2024 marks stay in view.
+    zoomToCap(requireSvg(), MARGIN_LEFT + INNER_WIDTH)
 
     expect(renderedEventCount()).toBe(5)
     expect(document.querySelector('[data-event-id="recent-a"]')).toBeInTheDocument()

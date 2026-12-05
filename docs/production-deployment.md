@@ -202,6 +202,56 @@ live stores are saved before each write is answered and are repaired from the
 version head at startup; see the durability notes in
 [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
 
+In cloud mode a rollback, merge, import or branch commits its version and then
+rebuilds the graph's Neo4j data from it: the graph's `Event`, `Arc` and
+`InferredPressure` nodes (every label a graph copy writes) are deleted a label
+at a time, through each label's `(graphId, id)` index, in transactions of 1,000
+nodes (so a large graph stays inside Neo4j's transaction memory), and the head
+is written back. A marker in `/data/live-rebuilds/` is written before the head
+is read and removed once it is back, so a rebuild that a crash or a refused
+transaction cut short is finished when the server next starts, before it takes
+requests. A rebuild fails if the database refuses any of its writes (an
+entity the head holds that breaks a rule is skipped and reported instead). One
+that fails while the server runs, or fails again at startup, leaves its graph
+refused: its requests get a 503 (`LIVE_STORE_REBUILD_PENDING`) at once rather
+than its half-cleared data, and a request starts the rebuild again in the
+background -- one at a time, at most once every 10 seconds, on no request's
+time budget -- until one succeeds. After five failures in a row the server
+stops retrying that graph and logs an error that starts `GRAPH UNAVAILABLE`;
+its requests still get the 503, whose message (and `details.retrying: false`)
+says that rolling the graph back (`POST /api/graphs/:id/rollback/:version`) or
+re-importing it (`POST /api/import`, `mode: "replace"`) repairs it. Either
+writes a new head and rebuilds from it, and a success starts the count again,
+as does a restart. A key that may not use the graph gets its
+403 and starts nothing. The one moment no marker
+covers is between the version commit and the start of the rebuild, in the same
+process: a crash exactly there leaves the graph as it was before the operation,
+behind its head, until it is next rebuilt.
+
+**Indexes.** The startup schema (`timeline/src/utils/schema.ts`,
+`SCHEMA_INDEXES`) is the only list; each index is there because a query uses
+it:
+
+| Index | Serves |
+| --- | --- |
+| `event_graph_timestamp`, `event_graph_actor`, `event_graph_target` | A graph's events by time range and order, by actor, by target. |
+| `arc_graph_level`, `arc_graph_start_time` | A graph's arcs by level, and in order of their start. |
+| `causal_graph`, `causal_id` | A graph's links (the cycle and chain walks filter each hop), and a link by its id (delete, undo). |
+| `pressure_graph_id` | A graph's pressures, when the graph is cleared or copied. |
+| `event_timestamp`, `event_actor`, `event_target`, `arc_timerange`, `arc_level`, `arc_start_time`, `arc_end_time` | The same filters in the whole-database reads (export, import and the CLI's unscoped repositories). |
+
+Event and arc ids are indexed by their `(graphId, id)` uniqueness constraints.
+Neo4j uses a composite index only with a predicate on each of its properties,
+so a graph-scoped query with nothing else to seek on adds one that every
+stored entity meets -- a graph's events in order (`e.timestamp IS NOT NULL`),
+its arcs (`a.level IS NOT NULL`), the counts, the clear and a copy's checks
+(`n.id IS NOT NULL`) -- and seeks its graph's rows instead of scanning every
+graph's. The cloud suite checks those plans.
+Indexes an older release made that no query uses -- the three fulltext indexes
+(description search is `CONTAINS`), the composite event and arc indexes that
+repeated a kept one or each other, and the link-weight and pressure-field ones
+-- are dropped at startup (`RETIRED_INDEXES`), since each costs every write.
+
 ### Container hardening
 
 The `api` container runs as the unprivileged `node` user, with a read-only

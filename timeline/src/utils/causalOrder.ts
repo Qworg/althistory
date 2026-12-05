@@ -63,3 +63,41 @@ export function isSimultaneous(causeTime: CausalTime, effectTime: CausalTime): b
   const effect = toMillis(effectTime);
   return cause !== null && effect !== null && cause === effect;
 }
+
+/** A causal link, by the two events it joins. */
+export interface CausalPair {
+  cause_event_id: string;
+  effect_event_id: string;
+}
+
+/**
+ * The links that a change of dates newly puts out of order (#59): a cause
+ * strictly after its effect at the times `after` gives, where it was not at
+ * the times `before` gives. Every path that re-dates events asks this -- an
+ * event's edit, a batch, an import that overwrites events -- with `after`
+ * the dates the change ends with (the new ones where it gives them, the
+ * stored ones otherwise).
+ *
+ * A link already out of order before the change is left to the validator:
+ * refusing every move of its events would refuse the move that repairs it.
+ * A link from an event to itself orders nothing, and a time that is missing
+ * or unreadable orders nothing either (as {@link isTemporalInversion}).
+ */
+export function newlyInvertedLinks<L extends CausalPair>(
+  links: Iterable<L>,
+  before: (eventId: string) => CausalTime | null | undefined,
+  after: (eventId: string) => CausalTime | null | undefined
+): L[] {
+  const inverted: L[] = [];
+  for (const link of links) {
+    if (link.cause_event_id === link.effect_event_id) continue;
+    const causeAfter = after(link.cause_event_id);
+    const effectAfter = after(link.effect_event_id);
+    if (causeAfter == null || effectAfter == null || !isTemporalInversion(causeAfter, effectAfter)) continue;
+    const causeBefore = before(link.cause_event_id);
+    const effectBefore = before(link.effect_event_id);
+    if (causeBefore != null && effectBefore != null && isTemporalInversion(causeBefore, effectBefore)) continue;
+    inverted.push(link);
+  }
+  return inverted;
+}

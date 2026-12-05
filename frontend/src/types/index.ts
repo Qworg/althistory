@@ -664,12 +664,19 @@ export interface ExportValidationResult {
 // Import Types
 export type ImportMode = 'merge' | 'replace' | 'create-new'
 export type ConflictResolution = 'skip' | 'overwrite' | 'rename'
-export type ImportConflictType = 'duplicate-id' | 'temporal-violation' | 'causal-paradox' | 'orphan-reference' | 'arc-boundary-violation'
+// A cause after its effect is not a conflict to settle: the import refuses it (CAUSAL_PARADOX).
+export type ImportConflictType = 'duplicate-id' | 'temporal-violation' | 'orphan-reference' | 'arc-boundary-violation'
 
 export interface ImportError {
   path: string
   message: string
   code: string
+  /**
+   * The server sets it on a refusal of the graph a merge ends with that a
+   * choice on one of its conflicts could change (it involves an entity with a
+   * conflict: an id the graph holds, or a new arc outside its parent).
+   */
+  settleable?: boolean
 }
 
 export interface ImportWarning {

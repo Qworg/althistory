@@ -37,7 +37,7 @@ import { Arc } from '@/models/Arc';
 import { createLogger, ILogger } from '@/utils/logger';
 import { StoredCausalRelationship } from './CausalService';
 import type { ChangeBody, ChangedEntity, ChangeRecord } from './ChangeFeedService';
-import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatHistoricalDateAt } from '@althistory/calendar';
+import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatHistoricalDateAt, storedCalendarSet } from '@althistory/calendar';
 
 /** A write to a live entity that should be reflected in one named graph's version. */
 export type EntityWriteOperation = 'create' | 'update';
@@ -282,6 +282,25 @@ export interface BatchLiveState {
    * a batch that brings some (an import) hands them over here.
    */
   pressures?: ReadonlyMap<string, Record<string, unknown>>;
+  /**
+   * Links with an end in another graph, by id, whole. The live store does not
+   * hold them (the sync cannot rebuild a link to another graph's event), so a
+   * batch that brings some (an import) hands them over here, as it does
+   * pressures. One with the id of a head link replaces it.
+   */
+  crossGraphLinks?: ReadonlyMap<string, Record<string, unknown>>;
+  /**
+   * Ids of links among `links` that the batch wrote anew in place of the
+   * head's (an import's): each is written as the live store holds it, not laid
+   * over the head's, so a graph id the replaced link had is not kept.
+   */
+  replacedLinks?: ReadonlySet<string>;
+}
+
+/** Whether a head link's end is in another graph than `graphId` (its event is not this graph's). */
+function endElsewhere(link: Record<string, unknown>, end: 'cause' | 'effect', graphId: string): boolean {
+  const named = link[end === 'cause' ? 'causeGraphId' : 'effectGraphId'];
+  return typeof named === 'string' && named !== '' && named !== graphId;
 }
 
 /** A value as stored (JSON), with every object's keys in order, so two spellings of one value compare equal. */
@@ -394,6 +413,20 @@ function overlay(
     const named = recordedParent(projection.metadata);
     const moved = named !== recordedParent(head.metadata) ? named : undefined;
     data.parent_arc_id = consistentParent(head.parent_arc_id, data.level, moved);
+    // A live store rebuilt from a head that records the parent in its field
+    // only records it in the metadata too (LiveStoreSyncService): that is the
+    // same parent, not an edit, so the head keeps its metadata as it was.
+    const projected = projection.metadata;
+    if (
+      named !== undefined &&
+      named === head.parent_arc_id &&
+      recordedParent(head.metadata) === undefined &&
+      projected && typeof projected === 'object'
+    ) {
+      const { parentArcId: _same, ...rest } = projected as Record<string, unknown>;
+      data.metadata = head.metadata === undefined && Object.keys(rest).length === 0 ? undefined : rest;
+      if (data.metadata === undefined) delete data.metadata;
+    }
   }
   if (type === 'relationship') {
     for (const [graphField, eventField] of [['causeGraphId', 'cause_event_id'], ['effectGraphId', 'effect_event_id']] as const) {
@@ -557,26 +590,57 @@ export class GraphWriteVersioningService {
       Object.assign(context, await this.linkEnds(graphId, previous));
     }
 
+    const changes: EntityChanges = { added: [], modified: [], deleted };
+    // A pressure that rests on a deleted event lets go of it (#81).
+    if (type === 'event' || type === 'arc') this.releasePressures(changes, await this.headPressures(graphId));
+
     await this.commit(
       graphId,
-      { added: [], modified: [], deleted },
+      changes,
       'delete',
       describeEntityWrite('delete', type, context)
     );
   }
 
   /**
-   * A pressure that names a deleted arc lets go of it: the export refuses a
-   * pressure whose `affected_arc_ids` names an arc that is not there.
+   * A pressure that names a deleted arc or event lets go of it: the importer
+   * refuses a pressure whose `affected_arc_ids` names an arc, or whose
+   * `evidence_event_ids` names an event, that is not there (#81), so the
+   * graph's own export would no longer import.
    */
   private releasePressures(changes: EntityChanges, pressures: Record<string, Record<string, unknown>>): void {
-    const gone = new Set(changes.deleted.filter((entity) => entity.type === 'arc').map((entity) => entity.id));
-    if (gone.size === 0) return;
-    for (const [id, pressure] of Object.entries(pressures)) {
-      const named = pressure.affected_arc_ids;
-      if (!Array.isArray(named) || !named.some((arcId) => gone.has(String(arcId)))) continue;
-      changes.modified.push({ type: 'pressure', id, data: { ...pressure, affected_arc_ids: named.filter((arcId) => !gone.has(String(arcId))) } });
+    const goneArcs = new Set(changes.deleted.filter((entity) => entity.type === 'arc').map((entity) => entity.id));
+    const goneEvents = new Set(changes.deleted.filter((entity) => entity.type === 'event').map((entity) => entity.id));
+    if (goneArcs.size === 0 && goneEvents.size === 0) return;
+    const names = (value: unknown, gone: Set<string>): value is unknown[] =>
+      Array.isArray(value) && value.some((id) => gone.has(String(id)));
+    // A pressure the same batch writes is released as written, in its own
+    // entry, not from the head's older copy in a second one.
+    const written = new Map(
+      [...changes.added, ...changes.modified]
+        .filter((entry) => entry.type === 'pressure')
+        .map((entry) => [entry.id, entry] as const)
+    );
+    for (const id of new Set([...Object.keys(pressures), ...written.keys()])) {
+      const entry = written.get(id);
+      const pressure = entry ? entry.data : pressures[id]!;
+      const arcs = pressure.affected_arc_ids;
+      const events = pressure.evidence_event_ids;
+      const releasesArc = names(arcs, goneArcs);
+      const releasesEvent = names(events, goneEvents);
+      if (!releasesArc && !releasesEvent) continue;
+      const data = { ...pressure };
+      if (releasesArc) data.affected_arc_ids = arcs.filter((arcId) => !goneArcs.has(String(arcId)));
+      if (releasesEvent) data.evidence_event_ids = events.filter((eventId) => !goneEvents.has(String(eventId)));
+      if (entry) entry.data = data;
+      else changes.modified.push({ type: 'pressure', id, data });
     }
+  }
+
+  /** Every pressure at the head, for `releasePressures`; a read that fails fails the version. */
+  private async headPressures(graphId: string): Promise<Record<string, Record<string, unknown>>> {
+    const ids = await this.graphRepository.getHeadIds?.(graphId, 'pressure');
+    return this.requireHeadEntities(graphId, 'pressure', ids ?? []);
   }
 
   /**
@@ -584,6 +648,15 @@ export class GraphWriteVersioningService {
    * Reads only those arcs, never the whole head. Unless `strict`, it never fails: the
    * caller (the arc hierarchy) treats an unreadable arc as one with no recorded parent.
    */
+  /** The graph's world calendars, for the dates a message names; none when it has none or cannot be read. */
+  async calendarOf(graphId: string): Promise<WorldCalendarSet | undefined> {
+    try {
+      return storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async headArcs(graphId: string, ids: string[], { strict = false }: { strict?: boolean } = {}): Promise<Record<string, Record<string, unknown>>> {
     return strict ? this.requireHeadEntities(graphId, 'arc', ids) : this.headEntities(graphId, 'arc', ids);
   }
@@ -614,11 +687,7 @@ export class GraphWriteVersioningService {
         else if (!sameData(head, data)) changes.modified.push({ type: 'event', id: event.id, data });
       }
       for (const id of edit.deleted) changes.deleted.push({ type: 'arc', id });
-      if (edit.deleted.length > 0) {
-        const ids = await this.graphRepository.getHeadIds?.(graphId, 'pressure');
-        const pressures = await this.requireHeadEntities(graphId, 'pressure', ids ?? []);
-        this.releasePressures(changes, pressures);
-      }
+      if (edit.deleted.length > 0) this.releasePressures(changes, await this.headPressures(graphId));
     } catch (error) {
       this.logger.error(`Could not read the head to version an arc edit in graph ${graphId}`, error);
       if (!options.undoneOnFailure) this.announceNotVersioned(graphId, 'update', 'arc', edit.updated[0]?.id ?? edit.deleted[0] ?? '', {});
@@ -690,6 +759,7 @@ export class GraphWriteVersioningService {
     // A delete needs only the tree entry (`lost` below), and anything else stays
     // lenient: one lost object elsewhere must not fail every batch on the graph.
     const liveLinks = new Set((state.links ?? []).flatMap((pair) => pair.live.map((link) => link.id)));
+    const crossGraphLinks = state.crossGraphLinks ?? new Map<string, Record<string, unknown>>();
     const mustResolve = (type: EntityType, id: string): boolean =>
       type === 'event' ? state.events?.get(id) != null
         : type === 'arc' ? state.arcs?.get(id) != null
@@ -701,7 +771,7 @@ export class GraphWriteVersioningService {
     // writes by id; every link only when it deletes an event or a link (the
     // scans below look for the head's links by their two events, so a batch
     // that deletes an event or a link still reads every link in the graph);
-    // every pressure when it deletes an arc (`releasePressures`).
+    // every pressure when it deletes an arc or an event (`releasePressures`).
     const deletesEvent = [...(state.events ?? [])].some(([, event]) => !event);
     const deletesArc = [...(state.arcs ?? [])].some(([, arc]) => !arc);
     // Known consequence: a head link the live store does not hold can outlive a
@@ -713,8 +783,8 @@ export class GraphWriteVersioningService {
     const selection: TreeSelection = {
       events: [...(state.events?.keys() ?? [])],
       arcs: [...(state.arcs?.keys() ?? [])],
-      relationships: readsAllLinks ? 'all' : [...liveLinks],
-      pressures: deletesArc ? 'all' : [...(state.pressures?.keys() ?? [])],
+      relationships: readsAllLinks ? 'all' : [...liveLinks, ...crossGraphLinks.keys()],
+      pressures: deletesArc || deletesEvent ? 'all' : [...(state.pressures?.keys() ?? [])],
     };
     const options = { strict: mustResolve, missing };
     const head = this.graphRepository.checkoutSelected
@@ -731,8 +801,8 @@ export class GraphWriteVersioningService {
       deleted.add(`${type}:${id}`);
       changes.deleted.push({ type, id });
     };
-    const write = (type: EntityType, id: string, projection: Record<string, unknown>, current: Record<string, unknown> | undefined): void => {
-      const data = { ...overlay(type, current, projection), ...state.versionOnly?.get(`${type}:${id}`) };
+    const write = (type: EntityType, id: string, projection: Record<string, unknown>, current: Record<string, unknown> | undefined, whole = false): void => {
+      const data = { ...(whole ? projection : overlay(type, current, projection)), ...state.versionOnly?.get(`${type}:${id}`) };
       if (type === 'arc') decideParent(data, state.parents?.get(id));
       if (!current) changes.added.push({ type, id, data });
       else if (!sameData(current, data)) changes.modified.push({ type, id, data });
@@ -752,16 +822,24 @@ export class GraphWriteVersioningService {
     const headLinksByPair = new Map<string, string[]>();
     if (readsAllLinks && (state.links ?? []).length > 0) {
       for (const [id, link] of Object.entries(head.relationships)) {
+        // A link to another graph's event is not on this graph's pair of the
+        // same ids (the live store never holds it, so it would always read as gone).
+        if (endElsewhere(link, 'cause', graphId) || endElsewhere(link, 'effect', graphId)) continue;
         const key = `${link.cause_event_id}\u0000${link.effect_event_id}`;
         const ids = headLinksByPair.get(key);
         if (ids) ids.push(id);
         else headLinksByPair.set(key, [id]);
       }
     }
+    // Every link the batch leaves, before any is taken for gone: a head link
+    // that moved to another pair (an import writing over it) is still on its
+    // old pair in the head, and must not be deleted there.
+    for (const id of crossGraphLinks.keys()) liveLinkIds.add(id);
+    for (const pair of state.links ?? []) for (const link of pair.live) liveLinkIds.add(link.id);
+    for (const [id, link] of crossGraphLinks) write('relationship', id, { ...link, id }, head.relationships[id], true);
     for (const pair of state.links ?? []) {
       for (const link of pair.live) {
-        liveLinkIds.add(link.id);
-        write('relationship', link.id, relationshipToVersionData(link), head.relationships[link.id]);
+        write('relationship', link.id, relationshipToVersionData(link), head.relationships[link.id], state.replacedLinks?.has(link.id) === true);
       }
       for (const id of headLinksByPair.get(`${pair.cause_event_id}\u0000${pair.effect_event_id}`) ?? []) {
         if (!liveLinkIds.has(id)) remove('relationship', id);
@@ -777,7 +855,10 @@ export class GraphWriteVersioningService {
     }
     for (const [id, link] of Object.entries(head.relationships)) {
       if (liveLinkIds.has(id)) continue;
-      if (goneEvents.has(String(link.cause_event_id)) || goneEvents.has(String(link.effect_event_id))) remove('relationship', id);
+      // Only an end in this graph went with its event: another graph's event of the same id is still there.
+      const goes = (end: 'cause' | 'effect'): boolean =>
+        !endElsewhere(link, end, graphId) && goneEvents.has(String(link[end === 'cause' ? 'cause_event_id' : 'effect_event_id']));
+      if (goes('cause') || goes('effect')) remove('relationship', id);
     }
 
     this.releasePressures(changes, head.pressures);
@@ -835,8 +916,9 @@ export class GraphWriteVersioningService {
     const data = this.graphRepository.checkoutSelected
       ? await this.graphRepository.checkoutSelected(graphId, { relationships: 'all' })
       : await this.graphRepository.checkout(graphId);
+    // An end in another graph names that graph's event, not this one.
     return Object.entries(data.relationships)
-      .filter(([, rel]) => rel.cause_event_id === eventId || rel.effect_event_id === eventId)
+      .filter(([, rel]) => (rel.cause_event_id === eventId && !endElsewhere(rel, 'cause', graphId)) || (rel.effect_event_id === eventId && !endElsewhere(rel, 'effect', graphId)))
       .map(([id]) => id);
   }
 

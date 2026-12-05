@@ -153,3 +153,20 @@ export function formatISOForDatetimeLocal(isoString: string): string {
 export function getModalTitle(event: Event | null): string {
   return event ? 'Edit Event' : 'Create Event'
 }
+
+/**
+ * The server's refusal of a new date that would put a cause after its effect
+ * (#59), as the date field shows it; null for any other failure.
+ *
+ * `PUT /api/events/:id` refuses such a date as link creation refuses such a
+ * link: a 400 whose details name the link's two events.
+ */
+export function causalOrderRefusal(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null
+  const { status, details, message } = error as { status?: unknown; details?: unknown; message?: unknown }
+  if (status !== 400 || typeof details !== 'object' || details === null) return null
+  const { causeId, effectId } = details as { causeId?: unknown; effectId?: unknown }
+  if (typeof causeId !== 'string' || typeof effectId !== 'string') return null
+  const reason = typeof message === 'string' && message ? ` ${message.replace(/\.$/, '')}.` : ''
+  return `This date would put a cause after its effect.${reason} Choose another date, or remove the link first.`
+}

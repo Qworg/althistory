@@ -850,6 +850,21 @@ export class ExportService {
       }
     }
 
+    // An arc comes with its ancestors: the importer refuses an arc whose
+    // parent is not in the document, so without them a filtered export could
+    // not be imported again (#81).
+    for (const id of Object.keys(result.arcs)) {
+      const seen = new Set<string>([id]);
+      let arc = result.arcs[id] as Record<string, unknown>;
+      for (;;) {
+        const parentId = parentArcIdOf(arc.parent_arc_id, arc.metadata);
+        if (parentId === null || seen.has(parentId) || data.arcs[parentId] === undefined) break;
+        seen.add(parentId);
+        result.arcs[parentId] = data.arcs[parentId];
+        arc = data.arcs[parentId] as Record<string, unknown>;
+      }
+    }
+
     // Keep relationships that reference included events
     const includedEventIds = new Set(Object.keys(result.events));
     for (const [id, rel] of Object.entries(data.relationships)) {
@@ -862,14 +877,21 @@ export class ExportService {
       }
     }
 
-    // Keep pressures that reference included arcs
+    // Keep pressures that reference included arcs, naming only the arcs and
+    // events the document holds: the importer refuses a pressure that names
+    // an arc or an event it does not (#81).
     const includedArcIds = new Set(Object.keys(result.arcs));
     for (const [id, pressure] of Object.entries(data.pressures)) {
       const p = pressure as Record<string, unknown>;
-      const affectedArcs = p.affected_arc_ids as string[] || [];
-      
+      const affectedArcs = Array.isArray(p.affected_arc_ids) ? (p.affected_arc_ids as string[]) : [];
+
       if (affectedArcs.some(arcId => includedArcIds.has(arcId))) {
-        result.pressures[id] = pressure;
+        const evidence = Array.isArray(p.evidence_event_ids) ? (p.evidence_event_ids as string[]) : [];
+        result.pressures[id] = {
+          ...p,
+          affected_arc_ids: affectedArcs.filter((arcId) => includedArcIds.has(arcId)),
+          evidence_event_ids: evidence.filter((eventId) => includedEventIds.has(eventId)),
+        };
       }
     }
 

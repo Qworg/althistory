@@ -9,7 +9,7 @@ import { ExitCode } from './utils/exitCodes';
 import { CausalService } from '@/services/CausalService';
 import { GraphWriteVersioningService } from '@/services/GraphWriteVersioningService';
 import { GraphService } from '@/services/GraphService';
-import { ImportService, withoutOwnGraphIds } from '@/services/ImportService';
+import { ImportService } from '@/services/ImportService';
 import { TEXT_LIMITS } from '@/utils/inputLimits';
 import * as os from 'os';
 
@@ -153,7 +153,7 @@ describe('althistory import (direct)', () => {
       await expect(engine.importGraph(JSON.stringify(numeric))).rejects.toMatchObject({ exitCode: ExitCode.VALIDATION_FAILED, message: expect.stringMatching(/checksum must be a string/) });
     });
 
-    it('takes a link to an event of another graph past the reference check, and says it was not imported', async () => {
+    it('takes a link to an event of another graph past the reference check, and keeps it in the version as the API importer does', async () => {
       const { document } = await source();
       const other = await engine.createGraph('Other graph');
       made.push(other.id);
@@ -163,8 +163,12 @@ describe('althistory import (direct)', () => {
       });
       const result = await engine.importGraph(crossing);
       made.push(result.graphId);
-      expect(result.imported.relationships).toBe(1);
-      expect(result.warnings).toContainEqual(expect.stringMatching(/names an event of another graph \(.+\) and was not imported/));
+      expect(result.imported.relationships).toBe(2);
+      // In the graph's version (and its export) as a link to the other graph's
+      // event; the live store, which holds this graph's events only, lists the local link alone.
+      const reExported = JSON.parse((await engine.exportGraph(result.graphId, 'json')).content!) as ExportDocument;
+      expect(reExported.data.causalRelationships.find((link) => link.id === 'cross-1')).toMatchObject({ cause_event_id: remote.id, causeGraphId: other.id });
+      expect(await engine.listCausalLinks(result.graphId)).toHaveLength(1);
       // A graph that does not exist is refused, by the server's check.
       const missing = edited(document, (d) => {
         d.data.causalRelationships.push({ ...d.data.causalRelationships[0]!, id: 'cross-2', cause_event_id: 'x', causeGraphId: 'no-such-graph' });
@@ -180,9 +184,11 @@ describe('althistory import (direct)', () => {
       await engine.deleteCausalLink(graphId, causeId, effectId);
       const crossing = { data: { events: [], arcs: [], causalRelationships: [{ cause_event_id: causeId, effect_event_id: effectId, causeGraphId: other.id, weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'x' }] } };
       const result = await engine.importGraph(JSON.stringify(crossing), { graphId });
-      expect(result.imported.relationships).toBe(0);
-      expect(result.warnings).toContainEqual(expect.stringMatching(new RegExp(`names an event of another graph \\(${other.id}\\)`)));
+      expect(result.imported.relationships).toBe(1);
+      // Kept as a link from the other graph's event, not as one between this graph's two events.
       expect(await engine.listCausalLinks(graphId)).toEqual([]);
+      const reExported = JSON.parse((await engine.exportGraph(graphId, 'json')).content!) as ExportDocument;
+      expect(reExported.data.causalRelationships).toEqual([expect.objectContaining({ cause_event_id: causeId, effect_event_id: effectId, causeGraphId: other.id })]);
     });
 
     it('checks a link that names the -g graph itself exactly as a link that names no graph', async () => {
@@ -211,13 +217,19 @@ describe('althistory import (direct)', () => {
         // An end in neither the document nor anywhere else: an orphan, as for a link that names no graph.
         const orphan = await service.executeImport(naming((link) => (link.cause_event_id = 'nowhere')) as never, options);
         expect(orphan.errors.map((error) => error.code)).toContain('ORPHAN_REFERENCE');
-        // A cause after its effect: a paradox.
+        // A cause after its effect: a paradox. (Overwriting, so the document's
+        // dates are the ones the import ends with: under `skip` the graph's
+        // events keep theirs, and the link is judged there, as the direct
+        // engine judges it.)
         const paradox = naming(() => undefined);
         paradox.data.events[0]!.timestamp = '1950-01-01T00:00:00.000Z';
-        const refused = await service.executeImport(paradox as never, options);
+        const refused = await service.executeImport(paradox as never, { ...options, conflictResolution: 'overwrite' });
         expect(refused.errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
-        // The route's dry check agrees.
-        expect((await service.validateFormat(withoutOwnGraphIds(paradox, graphId))).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
+        // The route's dry check agrees, under either resolution.
+        const dry = (conflictResolution: 'skip' | 'overwrite') => service.checkImport(paradox, { ...options, conflictResolution });
+        expect((await dry('overwrite')).errors.map((error) => error.code)).toContain('CAUSAL_PARADOX');
+        expect((await dry('skip')).errors).toEqual([]);
+        expect((await service.executeImport(paradox as never, options)).errors).toEqual([]);
       } finally {
         await service.destroy();
       }

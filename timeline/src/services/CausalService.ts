@@ -9,13 +9,36 @@ import { overTextLimits } from '@/utils/inputLimits';
 import { getCacheManager, CacheKeyGenerator } from '@/utils/cache';
 import { CacheInvalidationService } from './CacheInvalidationService';
 import { loadConfig } from '@/utils/config';
-import { isTemporalInversion, isSimultaneous } from '@/utils/causalOrder';
+import { type CausalPair, isTemporalInversion, isSimultaneous, newlyInvertedLinks } from '@/utils/causalOrder';
+import { readInstantValue } from '@/utils/temporal';
+import { createLogger } from '@/utils/logger';
+import {
+  canonicalCycles,
+  type CausalWalkLink,
+  findCausalCycles,
+  MAX_CAUSAL_WALK_RESULTS,
+  MAX_CYCLE_LENGTH,
+  walkCausalChains,
+  withinBounds
+} from './causalWalks';
 import {
   addGraphCondition,
   causalRelationshipPattern,
+  graphPatternProperty,
   graphPropertyEntry,
   whereClause
 } from '@/repositories/graphScope';
+
+const logger = createLogger('CausalService');
+
+/**
+ * The most rows the cloud cycle query reads. Each cycle comes once, but a
+ * path through one event twice is a row too, and dropped: room for both.
+ */
+const CYCLE_ROW_LIMIT = MAX_CAUSAL_WALK_RESULTS * 2 + 1;
+
+/** The most hops a cached chain or cycle answer holds; a bigger one is computed again. */
+const MAX_CACHED_WALK_HOPS = 20_000;
 
 /**
  * Property bag accepted by `LocalGraphStore.updateRelationship` for a CAUSES edge.
@@ -252,7 +275,10 @@ export class CausalService {
    * store, so the query would read another graph's relationships.
    */
   private getSession(): CausalSession {
-    if (this.graphStore) {
+    // Only in local execution: in cloud mode the routes hand in the
+    // graph-context store as an empty placeholder, and running the chain and
+    // cycle queries on it answered every cloud request with nothing (#79).
+    if (this.graphStore && this.isLocalExecution()) {
       return new LocalSession(this.graphStore);
     }
     return getDatabaseManager().getNeo4jSession();
@@ -817,16 +843,49 @@ export class CausalService {
    * Find causal chain starting from an event with configurable depth traversal and caching
    */
   async findCausalChain(startEvent: Event, maxDepth: number): Promise<CausalPath[]> {
+    return (await this.findCausalChainBounded(startEvent, maxDepth)).paths;
+  }
+
+  /**
+   * {@link findCausalChain}, and whether the paths are all of them: a walk
+   * stops at its bounds (`causalWalks`), in local mode and in cloud mode
+   * alike, and `complete` is then false. Only a complete answer of a modest
+   * size is cached.
+   */
+  async findCausalChainBounded(startEvent: Event, maxDepth: number): Promise<{ paths: CausalPath[]; complete: boolean }> {
     if (maxDepth <= 0) {
       throw new ValidationError('Max depth must be greater than 0', 'maxDepth', maxDepth);
     }
 
     const cacheKey = this.scopedCacheKey(CacheKeyGenerator.causalChain(startEvent.id, maxDepth));
-    
+
     // Try to get from cache first
     const cachedResult = await this.cacheManager.get<CausalPath[]>(cacheKey);
     if (cachedResult) {
-      return cachedResult;
+      return { paths: cachedResult, complete: true };
+    }
+
+    // The local store cannot run variable-length Cypher, so local mode walks
+    // the graph's links itself, with the query's semantics (#79).
+    if (this.isLocalExecution()) {
+      const links = await this.linksBetweenEvents();
+      const walked = walkCausalChains(startEvent.id, maxDepth, links);
+      const paths: CausalPath[] = walked.results.map((path) => {
+        const weights = path.links.map((link) => link.weight);
+        return {
+          events: path.events,
+          total_strength: this.calculatePathStrength(weights),
+          relationship_weights: weights,
+          relationships: path.links.map((link) => ({
+            weight: link.weight,
+            evidence: link.evidence,
+            confidence: link.confidence,
+            relationship_type: link.relationship_type
+          })),
+          depth: path.links.length
+        };
+      });
+      return this.cacheWalk(cacheKey, { paths, complete: walked.complete }, paths, (path) => path.depth, 'chain');
     }
 
     const session = this.getSession();
@@ -860,11 +919,12 @@ export class CausalService {
           }] as relationships,
           length(path) as depth
         ORDER BY length(path), reduce(s = 0, rel in rels | s + rel.weight) DESC
+        LIMIT ${MAX_CAUSAL_WALK_RESULTS + 1}
       `;
 
       const result = await session.run(query, parameters);
 
-      const paths: CausalPath[] = result.records.map(record => {
+      const rows: CausalPath[] = result.records.map(record => {
         const eventIds = record.get('eventIds') as string[];
         const weights = record.get('weights') as number[];
         const depth = record.get('depth') as number;
@@ -893,10 +953,9 @@ export class CausalService {
         };
       });
 
-      // Cache the result
-      await this.cacheManager.set(cacheKey, paths);
-
-      return paths;
+      // Bounded as the local walk is: one row past the limit says there are more.
+      const bounded = withinBounds(rows, (path) => path.relationships?.length ?? path.relationship_weights.length);
+      return this.cacheWalk(cacheKey, { paths: bounded.results, complete: bounded.complete }, bounded.results, (path) => path.relationships?.length ?? path.relationship_weights.length, 'chain');
     } catch (error) {
       rethrowCancellation(error);
       throw new DatabaseError(
@@ -924,12 +983,32 @@ export class CausalService {
    * Detect causal cycles that would create temporal paradoxes with caching
    */
   async detectCausalCycles(): Promise<CausalCycle[]> {
+    return (await this.detectCausalCyclesBounded()).cycles;
+  }
+
+  /**
+   * {@link detectCausalCycles}, and whether the cycles are all of them: the
+   * walk is bounded in cycles, in hops, in a cycle's length
+   * ({@link MAX_CYCLE_LENGTH}, in both modes) and in steps, and `complete` is
+   * false when a bound stopped it. Only a complete answer of a modest size is
+   * cached.
+   */
+  async detectCausalCyclesBounded(): Promise<{ cycles: CausalCycle[]; complete: boolean }> {
     const cacheKey = this.scopedCacheKey(CacheKeyGenerator.causalCycles());
-    
+
     // Try to get from cache first
     const cachedResult = await this.cacheManager.get<CausalCycle[]>(cacheKey);
     if (cachedResult) {
-      return cachedResult;
+      return { cycles: cachedResult, complete: true };
+    }
+
+    // Local mode walks the links itself (#79): see `causalWalks`.
+    if (this.isLocalExecution()) {
+      const times = new Map<string, Date | null>();
+      const links = await this.linksBetweenEvents(times);
+      const timeOf = (eventId: string): Date | null => times.get(eventId) ?? null;
+      const walked = findCausalCycles(links, timeOf);
+      return this.cacheWalk(cacheKey, { cycles: walked.results, complete: walked.complete }, walked.results, (cycle) => cycle.relationships.length, 'cycle', 60000);
     }
 
     const session = this.getSession();
@@ -953,8 +1032,14 @@ export class CausalService {
       //
       // The comments are outside the query on purpose: Cypher has no `--`
       // comment syntax, and one would make Neo4j reject the whole query.
+      //
+      // Bounded as the local walk is: no cycle longer than MAX_CYCLE_LENGTH,
+      // each cycle from its smallest event id only (so once, not once per
+      // rotation), and no ORDER BY, so the LIMIT stops the match instead of
+      // sorting every row first. A row past the limit says there are more.
       const query = `
-        MATCH path = ${cycleStart}-${causalRelationshipPattern(graphId, '2..')}->(start)
+        MATCH path = ${cycleStart}-${causalRelationshipPattern(graphId, `2..${MAX_CYCLE_LENGTH}`)}->(start)
+        WHERE all(event IN nodes(path)[1..-1] WHERE event.id > start.id)
         WITH path, relationships(path) as rels, nodes(path) as events
         WITH events, rels,
              [event in events | event.timestamp] as timestamps,
@@ -973,12 +1058,15 @@ export class CausalService {
             THEN severity + 1 
             ELSE severity END
           ) as paradoxSeverity
-        ORDER BY paradoxSeverity DESC
+        LIMIT ${CYCLE_ROW_LIMIT}
       `;
 
       const result = await session.run(query, parameters);
 
-      const cycles: CausalCycle[] = result.records.map(record => {
+      // Each cycle comes once, from its smallest id; `canonicalCycles` drops a
+      // path through one event twice and orders the rest as the local walk
+      // does, so both modes give the same answer (#79).
+      const cycles: CausalCycle[] = canonicalCycles(result.records.map(record => {
         const eventIds = record.get('eventIds') as string[];
         const relationshipData = record.get('relationships') as StoredRelationshipProperties[];
         const paradoxSeverity = record.get('paradoxSeverity') as number;
@@ -995,12 +1083,12 @@ export class CausalService {
           relationships: relationships,
           paradox_severity: paradoxSeverity
         };
-      });
+      }));
 
-      // Cache the result with shorter expiration since cycles are critical
-      await this.cacheManager.set(cacheKey, cycles, 60000); // 1 minute cache
-
-      return cycles;
+      const bounded = withinBounds(cycles, (cycle) => cycle.relationships.length);
+      const complete = bounded.complete && result.records.length < CYCLE_ROW_LIMIT;
+      // A shorter expiry, since cycles are critical.
+      return this.cacheWalk(cacheKey, { cycles: bounded.results, complete }, bounded.results, (cycle) => cycle.relationships.length, 'cycle', 60000);
     } catch (error) {
       rethrowCancellation(error);
       throw new DatabaseError(
@@ -1008,6 +1096,180 @@ export class CausalService {
         'detectCausalCycles',
         error as Error
       );
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * Cache a walk's answer and give it back. Only an answer that is all there
+   * is (a partial one, cached, would be served as whole) and that is small
+   * enough to keep: a cache entry is held in memory, and the local cache
+   * measures it by serialising it.
+   */
+  private async cacheWalk<R extends { complete: boolean }, T>(
+    cacheKey: string,
+    answer: R,
+    items: readonly T[],
+    hopsOf: (item: T) => number,
+    kind: 'chain' | 'cycle',
+    expirationMs?: number
+  ): Promise<R> {
+    if (!answer.complete) {
+      logger.warn(`Causal ${kind} walk stopped at its bound; the answer is partial`, {
+        graphId: this.graphId,
+        found: items.length
+      });
+      return answer;
+    }
+    if (items.reduce((sum, item) => sum + hopsOf(item), 0) <= MAX_CACHED_WALK_HOPS) {
+      await this.cacheManager.set(cacheKey, items, expirationMs);
+    }
+    return answer;
+  }
+
+  /**
+   * The graph's links whose two ends are both events of this graph, as the
+   * cloud queries match them (`(start:Event)-...->(end:Event)`): a link
+   * left to an event the store no longer holds is not a hop. Local mode; it
+   * fills `times` with each event's time when given one.
+   */
+  private async linksBetweenEvents(times?: Map<string, Date | null>): Promise<CausalWalkLink[]> {
+    const events = new Set<string>();
+    for (const node of await this.getLocalGraphStore().getNodesByLabel('Event')) {
+      events.add(node.id);
+      if (!times) continue;
+      const value = node.properties.timestamp;
+      let time: Date | null = null;
+      try {
+        time = value === undefined || value === null ? null : readInstantValue(value, 'timestamp');
+      } catch {
+        // A time that cannot be read orders nothing, as in the cloud query.
+      }
+      times.set(node.id, time);
+    }
+    return (await this.getAllRelationships()).filter(
+      (link) => events.has(link.cause_event_id) && events.has(link.effect_event_id)
+    );
+  }
+
+  /**
+   * Refuse moving `event` to `newTimestamp` when that would put the cause of
+   * one of its links after the effect (#59).
+   *
+   * Link creation refuses such a link; before this, changing a date afterwards
+   * made one with no check at all, and the graph's own export then failed to
+   * import with `CAUSAL_PARADOX`. The rule and the message are link creation's
+   * (`preventTemporalParadox`). Every path that re-dates an event asks this
+   * first: `PUT /api/events/:id`, the batch `update_event` and the CLI's
+   * `event update`.
+   *
+   * Only a link the move would invert counts. One that was inverted before
+   * (imported, or from before this check) is the validator's to report, and
+   * refusing every move of its events would also refuse the move that
+   * repairs it.
+   */
+  async assertRetimingKeepsCausalOrder(event: Event, newTimestamp: Date): Promise<void> {
+    await this.assertRedatingKeepsCausalOrder(new Map([[event.id, newTimestamp]]));
+  }
+
+  /**
+   * {@link assertRetimingKeepsCausalOrder} for several events at once: the
+   * stored links judged at `newTimes` for the events it names and the stored
+   * dates for the rest. Each path that re-dates through the API judges one
+   * event at a time, against the graph as it stands (a batch included, step
+   * by step); the importers judge a document's dates together.
+   */
+  async assertRedatingKeepsCausalOrder(newTimes: ReadonlyMap<string, Date>): Promise<void> {
+    const [first] = await this.findRedatingInversions(newTimes);
+    if (first) {
+      this.preventTemporalParadox({ id: first.cause_event_id, timestamp: first.causeTime }, { id: first.effect_event_id, timestamp: first.effectTime });
+    }
+  }
+
+  /**
+   * The stored links that `newTimes` would newly put out of order, with the
+   * times each would end at (see {@link assertRedatingKeepsCausalOrder}).
+   */
+  async findRedatingInversions(
+    newTimes: ReadonlyMap<string, Date>
+  ): Promise<Array<{ cause_event_id: string; effect_event_id: string; causeTime: Date; effectTime: Date }>> {
+    const key = (link: CausalPair): string => `${link.cause_event_id}\u0000${link.effect_event_id}`;
+    const stored = new Map<string, Date | null>();
+    const links = new Map<string, CausalPair>();
+    for (const eventId of newTimes.keys()) {
+      for (const link of await this.linksWithTimes(eventId)) {
+        stored.set(link.causeId, link.causeTime);
+        stored.set(link.effectId, link.effectTime);
+        // One answer per pair: every link between two events has their times.
+        const pair = { cause_event_id: link.causeId, effect_event_id: link.effectId };
+        links.set(key(pair), pair);
+      }
+    }
+    const after = (id: string): Date | null => newTimes.get(id) ?? stored.get(id) ?? null;
+    return newlyInvertedLinks(links.values(), (id) => stored.get(id), after).map((link) => ({
+      ...link,
+      causeTime: after(link.cause_event_id)!,
+      effectTime: after(link.effect_event_id)!,
+    }));
+  }
+
+  /** Every link to or from an event, with the times of both of its events. */
+  private async linksWithTimes(eventId: string): Promise<Array<{
+    causeId: string;
+    effectId: string;
+    causeTime: Date | null;
+    effectTime: Date | null;
+  }>> {
+    const timeOf = (value: unknown): Date | null => {
+      if (value === undefined || value === null) return null;
+      try {
+        return readInstantValue(value, 'timestamp');
+      } catch {
+        return null;
+      }
+    };
+
+    if (this.isLocalExecution()) {
+      const graphStore = this.getLocalGraphStore();
+      const links = (await graphStore.findRelationshipsByType('CAUSES')).filter(
+        (rel) => rel.startNodeId === eventId || rel.endNodeId === eventId
+      );
+      return Promise.all(links.map(async (rel) => ({
+        causeId: rel.startNodeId,
+        effectId: rel.endNodeId,
+        causeTime: timeOf((await graphStore.getNode(rel.startNodeId))?.properties.timestamp),
+        effectTime: timeOf((await graphStore.getNode(rel.endNodeId))?.properties.timestamp),
+      })));
+    }
+
+    const session = getDatabaseManager().getNeo4jSession();
+    const graphId = this.cloudGraphId();
+    const parameters: Record<string, unknown> = { eventId };
+    const conditions: string[] = [];
+    // The event, its links and the events at their other ends, all in this graph.
+    addGraphCondition(conditions, 'r', graphId, parameters);
+    addGraphCondition(conditions, 'other', graphId, parameters);
+    try {
+      const result = await session.run(
+        `
+          MATCH (e:Event {id: $eventId${graphPatternProperty(parameters, graphId)}})
+          MATCH (e)-[r:CAUSES]-(other:Event)
+          ${whereClause(conditions)}
+          RETURN startNode(r).id AS causeId, endNode(r).id AS effectId,
+                 startNode(r).timestamp AS causeTime, endNode(r).timestamp AS effectTime
+        `,
+        parameters
+      );
+      return result.records.map((record) => ({
+        causeId: String(record.get('causeId')),
+        effectId: String(record.get('effectId')),
+        causeTime: timeOf(record.get('causeTime')),
+        effectTime: timeOf(record.get('effectTime')),
+      }));
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new DatabaseError('Failed to read the links of an event', 'linksWithTimes', error as Error);
     } finally {
       await session.close();
     }
@@ -1051,7 +1313,7 @@ export class CausalService {
    * of the same occurrence. The rule lives in `@/utils/causalOrder`, which
    * every other path uses too.
    */
-  private preventTemporalParadox(cause: Event, effect: Event): void {
+  private preventTemporalParadox(cause: Pick<Event, 'id' | 'timestamp'>, effect: Pick<Event, 'id' | 'timestamp'>): void {
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
       throw new CausalParadoxError(
         `Causal paradox detected: cause event "${cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.id}" at ${effect.timestamp.toISOString()}`,

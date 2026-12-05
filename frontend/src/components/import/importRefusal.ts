@@ -9,7 +9,19 @@ export const MAX_LISTED_IMPORT_ERRORS = 20
  */
 export function refusalErrorsOf(error: unknown): string[] {
   const details = error instanceof APIError ? error.details : undefined
-  const list = typeof details === 'object' && details !== null ? (details as { errors?: unknown }).errors : undefined
+  return listedErrors(typeof details === 'object' && details !== null ? (details as { errors?: unknown }).errors : undefined)
+}
+
+/**
+ * The problems an import job that failed lists (`job.result.errors`, the
+ * same entries a refused import answers with), one line each.
+ */
+export function jobRefusalErrorsOf(job: { result?: unknown }): string[] {
+  const result = job.result
+  return listedErrors(typeof result === 'object' && result !== null ? (result as { errors?: unknown }).errors : undefined)
+}
+
+function listedErrors(list: unknown): string[] {
   if (!Array.isArray(list)) return []
   return list.map((entry) => {
     if (typeof entry !== 'object' || entry === null) return String(entry)

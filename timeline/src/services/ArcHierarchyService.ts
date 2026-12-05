@@ -39,7 +39,7 @@
  * of each, once per request or batch. Never the whole head.
  */
 
-import { compareInstants, toInstant } from '@althistory/calendar';
+import { type WorldCalendarSet, axisOf, compareInstants, formatInWorld, isoOfAxisTime, toInstant } from '@althistory/calendar';
 import type { Arc, CreateArcRequest, UpdateArcRequest } from '@/models/Arc';
 import type { Event } from '@/models/Event';
 import type { ArcRepository } from '@/repositories/ArcRepository';
@@ -117,7 +117,20 @@ function instantOf(value: unknown): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-const iso = (date: Date | undefined): string => (date ? date.toISOString() : '?');
+/**
+ * A moment as a message names it: in a graph with world calendars, in its
+ * calendar first and then in ISO 8601 (as `validate` names it); otherwise in
+ * ISO 8601, exact past a Date's range (pitfall 8).
+ */
+export function momentText(calendar?: WorldCalendarSet): (date: Date | undefined) => string {
+  return (date) => {
+    if (!date) return '?';
+    const at = axisOf(date);
+    if (at === undefined || at === null) return String(date);
+    const iso = isoOfAxisTime(at);
+    return calendar ? `${formatInWorld(calendar, at)} (${iso})` : iso;
+  };
+}
 
 /** One arc step of a batch, as the plan runs it. */
 export type PlanStep =
@@ -148,8 +161,54 @@ export class ArcHierarchyPlan {
   log: string[] = [];
   private tempIds = 0;
 
-  constructor(nodes: ReadonlyMap<string, ArcNode>) {
+  /** Each arc's children, kept as arcs are put and deleted (rebuilding it per move made a run of moves quadratic). */
+  private children = new Map<string, Set<string>>();
+
+  /**
+   * The arcs with an arc somewhere below them whose level is not its parent's
+   * + 1 (stored data can hold one, and an edit can make one). A cascade stops
+   * at a child already at the right level only when the child is not in it,
+   * so a wrong level deeper down is still repaired. Each arc's ancestors are
+   * in it whenever it is: marking stops at the first one already marked, and a
+   * cascade unmarks what it walks, which keeps a run of moves linear.
+   */
+  private badBelow = new Set<string>();
+
+  /** How a message names a moment: in the graph's calendar when it has world calendars. */
+  private readonly when: (date: Date | undefined) => string;
+
+  constructor(nodes: ReadonlyMap<string, ArcNode>, when: (date: Date | undefined) => string = momentText()) {
+    this.when = when;
     this.state = new Map(nodes);
+    for (const node of this.state.values()) if (node) this.adopt(node.id, node.parent);
+    for (const node of this.state.values()) if (node && this.misplaced(node)) this.markFrom(node.parent);
+  }
+
+  /** Whether an arc's level is not its parent's + 1 (false for a top-level arc, or a parent that is gone). */
+  private misplaced(node: ArcNode): boolean {
+    if (node.parent === null) return false;
+    const parent = this.get(node.parent);
+    return parent !== null && node.level !== parent.level + 1;
+  }
+
+  /** Mark `id` and its ancestors as having a misplaced arc below them, up to the first already marked. */
+  private markFrom(id: string | null): void {
+    const seen = new Set<string>();
+    for (let cursor = id; cursor !== null && !this.badBelow.has(cursor) && !seen.has(cursor); cursor = this.get(cursor)?.parent ?? null) {
+      seen.add(cursor);
+      this.badBelow.add(cursor);
+    }
+  }
+
+  private adopt(id: string, parent: string | null): void {
+    if (parent === null) return;
+    const list = this.children.get(parent);
+    if (list) list.add(id);
+    else this.children.set(parent, new Set([id]));
+  }
+
+  private release(id: string, parent: string | null): void {
+    if (parent !== null) this.children.get(parent)?.delete(id);
   }
 
   get(id: string): ArcNode | null {
@@ -170,29 +229,29 @@ export class ArcHierarchyPlan {
   }
 
   private put(node: ArcNode, validate: boolean): void {
+    const before = this.state.get(node.id);
+    if (!before || before.parent !== node.parent) {
+      if (before) this.release(node.id, before.parent);
+      this.adopt(node.id, node.parent);
+    }
     this.state.set(node.id, node);
     this.log.push(node.id);
     if (validate) this.touched.add(node.id);
+    // Its new parent's line holds a misplaced arc if it is one, or has one below it.
+    if (this.misplaced(node) || this.badBelow.has(node.id)) this.markFrom(node.parent);
   }
 
   /** Each arc's children, from the state as it is now. */
-  private index(): Map<string, string[]> {
-    const children = new Map<string, string[]>();
-    for (const node of this.state.values()) {
-      if (!node || node.parent === null) continue;
-      const list = children.get(node.parent);
-      if (list) list.push(node.id);
-      else children.set(node.parent, [node.id]);
-    }
-    return children;
+  private index(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.children;
   }
 
   /** Every arc below `rootId`, by walking its children with a seen-set (stored data may hold a cycle). */
   private descendants(rootId: string, children = this.index()): Set<string> {
     const seen = new Set<string>([rootId]);
     const queue = [rootId];
-    while (queue.length > 0) {
-      for (const childId of children.get(queue.shift()!) ?? []) {
+    for (let next = 0; next < queue.length; next += 1) {
+      for (const childId of children.get(queue[next]!) ?? []) {
         if (seen.has(childId)) continue;
         seen.add(childId);
         queue.push(childId);
@@ -202,23 +261,31 @@ export class ArcHierarchyPlan {
     return seen;
   }
 
-  /** Set every descendant of `rootId` to its parent's level + 1. */
+  /**
+   * Set every descendant of `rootId` to its parent's level + 1. A child
+   * already at that level, with nothing misplaced below it, keeps its subtree
+   * as it is: only what the move changed (or what was already wrong) is
+   * walked, so a run of moves down a deep chain costs what it moves.
+   */
   private cascade(rootId: string): void {
     const children = this.index();
     const seen = new Set<string>([rootId]);
     const queue = [rootId];
-    while (queue.length > 0) {
-      const current = this.get(queue.shift()!);
+    for (let next = 0; next < queue.length; next += 1) {
+      const current = this.get(queue[next]!);
       if (!current) continue;
       for (const childId of children.get(current.id) ?? []) {
         if (seen.has(childId)) continue;
         seen.add(childId);
         const child = this.get(childId);
         if (!child) continue;
+        if (child.level === current.level + 1 && !this.badBelow.has(childId)) continue;
         if (child.level !== current.level + 1) this.put({ ...child, level: current.level + 1 }, true);
         queue.push(childId);
       }
     }
+    // Everything below what it walked now sits at its parent's level + 1.
+    for (const id of queue) this.badBelow.delete(id);
   }
 
   /** A new arc. `id` is its own, or a stand-in when the store will make one. */
@@ -237,8 +304,14 @@ export class ArcHierarchyPlan {
     return id;
   }
 
-  /** An edit of an existing arc. False when the plan holds no such arc. */
-  update(id: string, request: ArcParentRequest): boolean {
+  /**
+   * An edit of an existing arc. False when the plan holds no such arc.
+   *
+   * `asWritten`: the request is the arc as it will be written whole (an
+   * import's overwrite), so a parent it names is its parent even at level 0,
+   * where an edit's level 0 under its current parent promotes it.
+   */
+  update(id: string, request: ArcParentRequest, { asWritten = false }: { asWritten?: boolean } = {}): boolean {
     this.log = [];
     const before = this.get(id);
     if (!before) return false;
@@ -257,7 +330,7 @@ export class ArcHierarchyPlan {
       // edit names a new parent, which is a contradiction `problems` reports.
       level = 0;
       follows = false;
-      if (!(moved && named!.value)) parent = null;
+      if (!((moved || asWritten) && named?.value)) parent = null;
     } else if (requested !== undefined) {
       level = requested;
       follows = false;
@@ -295,11 +368,12 @@ export class ArcHierarchyPlan {
     const node = this.get(id);
     if (!node) return null;
     const children = this.index();
-    const lifted = children.get(id)?.filter((child) => child !== id) ?? [];
+    const lifted = [...(children.get(id) ?? [])].filter((child) => child !== id);
     // A parent that is gone, the arc itself, or one of the arc's own
     // descendants (a stored cycle) leaves the children top level.
     const below = this.descendants(id, children);
     const parent = node.parent !== null && node.parent !== id && !below.has(node.parent) && this.get(node.parent) ? node.parent : null;
+    this.release(id, node.parent);
     this.state.set(id, null);
     this.touched.add(id);
     this.log.push(id);
@@ -330,6 +404,32 @@ export class ArcHierarchyPlan {
     }
   }
 
+  /**
+   * The arcs on a cycle of parents, found in one pass over the arcs (walking
+   * each touched arc's ancestors made a deep chain quadratic).
+   */
+  private onCycles(): Set<string> {
+    const cyclic = new Set<string>();
+    const done = new Set<string>();
+    for (const start of this.state.keys()) {
+      if (done.has(start)) continue;
+      const path: string[] = [];
+      const onPath = new Map<string, number>();
+      let cursor: string | null = start;
+      while (cursor !== null && !done.has(cursor) && this.get(cursor)) {
+        if (onPath.has(cursor)) {
+          for (const id of path.slice(onPath.get(cursor)!)) cyclic.add(id);
+          break;
+        }
+        onPath.set(cursor, path.length);
+        path.push(cursor);
+        cursor = this.get(cursor)!.parent;
+      }
+      for (const id of path) done.add(id);
+    }
+    return cyclic;
+  }
+
   private within(inner: ArcNode, outer: ArcNode): boolean {
     if (!inner.start || !inner.end || !outer.start || !outer.end) return true;
     return compareInstants(inner.start, outer.start) >= 0 && compareInstants(inner.end, outer.end) <= 0;
@@ -340,6 +440,7 @@ export class ArcHierarchyPlan {
     this.settle();
     const problems: HierarchyProblem[] = [];
     const children = this.index();
+    const cyclic = this.onCycles();
     for (const id of this.touched) {
       const node = this.get(id);
       if (!node) continue;
@@ -355,18 +456,8 @@ export class ArcHierarchyPlan {
         if (!parent) {
           problems.push({ id, kind: 'parent', other: node.parent, message: `${label} names parent ${node.parent}, which is not an arc in this graph. Name an existing arc, or set its level to 0.` });
         } else {
-          const seen = new Set<string>();
-          let cursor: ArcNode | null = parent;
-          let descendant = false;
-          while (cursor && !seen.has(cursor.id)) {
-            if (cursor.id === node.id) {
-              descendant = true;
-              break;
-            }
-            seen.add(cursor.id);
-            cursor = cursor.parent === null ? null : this.get(cursor.parent);
-          }
-          if (descendant) {
+          // Its parent is one of its descendants exactly when it is on a cycle of parents.
+          if (cyclic.has(node.id)) {
             problems.push({ id, kind: 'parent', other: parent.id, message: `${label} cannot be placed under "${parent.name}", which is one of its own descendants. Move "${parent.name}" out from under it first, or name another parent.` });
           } else if (node.level === 0) {
             problems.push({ id, kind: 'level', other: parent.id, message: `${label} is at level 0 (the top) but names parent "${parent.name}". Set its level to ${parent.level + 1}, or clear its parent.` });
@@ -386,7 +477,7 @@ export class ArcHierarchyPlan {
               kind: 'time-parent',
               other: parent.id,
               message:
-                `${label} (${iso(node.start)} to ${iso(node.end)}) must lie within its parent "${parent.name}" (${iso(parent.start)} to ${iso(parent.end)}). ` +
+                `${label} (${this.when(node.start)} to ${this.when(node.end)}) must lie within its parent "${parent.name}" (${this.when(parent.start)} to ${this.when(parent.end)}). ` +
                 'Change its dates, or name a parent whose span contains it.',
             });
           }
@@ -400,7 +491,7 @@ export class ArcHierarchyPlan {
             id: childId,
             kind: 'time-child',
             other: id,
-            message: `Arc "${child.name}" (${iso(child.start)} to ${iso(child.end)}) must lie within its parent "${node.name}" (${iso(node.start)} to ${iso(node.end)}).`,
+            message: `Arc "${child.name}" (${this.when(child.start)} to ${this.when(child.end)}) must lie within its parent "${node.name}" (${this.when(node.start)} to ${this.when(node.end)}).`,
           });
         }
       }
@@ -486,8 +577,19 @@ export class ArcHierarchySession {
   constructor(
     private readonly graphId: string,
     private readonly repositories: ArcHierarchyRepositories,
-    private readonly versioning: { headArcs?: (graphId: string, ids: string[], options?: { strict?: boolean }) => Promise<Record<string, Record<string, unknown>>> }
+    private readonly versioning: {
+      headArcs?: (graphId: string, ids: string[], options?: { strict?: boolean }) => Promise<Record<string, Record<string, unknown>>>;
+      calendarOf?: (graphId: string) => Promise<WorldCalendarSet | undefined>;
+    }
   ) {}
+
+  private calendar?: Promise<WorldCalendarSet | undefined>;
+
+  /** How this graph's messages name a moment: in its world calendar, when it has one. */
+  private async when(): Promise<(date: Date | undefined) => string> {
+    this.calendar ??= this.versioning.calendarOf?.(this.graphId) ?? Promise.resolve(undefined);
+    return momentText(await this.calendar);
+  }
 
   /** Read the graph's arcs and their recorded parents, fresh. */
   private async loadNodes(): Promise<Map<string, ArcNode>> {
@@ -552,7 +654,7 @@ export class ArcHierarchySession {
    */
   async preflight(steps: PlanStep[]): Promise<void> {
     const needsBase = await this.needsBase(steps);
-    const dry = new ArcHierarchyPlan(needsBase ? await this.load() : new Map());
+    const dry = new ArcHierarchyPlan(needsBase ? await this.load() : new Map(), await this.when());
     this.planned.clear();
     const queue = (kind: string, id: string, planned: Planned): void => {
       const key = `${kind}:${id}`;
@@ -818,7 +920,7 @@ export class ArcHierarchySession {
 
   /** Containment problems of one arc against its parent and its children, for `validate-hierarchy`. */
   async containment(id: string): Promise<HierarchyProblem[]> {
-    const plan = new ArcHierarchyPlan(await this.loadNodes());
+    const plan = new ArcHierarchyPlan(await this.loadNodes(), await this.when());
     plan.touch(id);
     return plan.problemList().filter((problem) => problem.kind === 'time-parent' || problem.kind === 'time-child');
   }
