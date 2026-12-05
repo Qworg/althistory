@@ -11,6 +11,13 @@ export interface ActorStatsData {
     uniqueTargets: number
     uniqueActors: number
   }
+  /**
+   * Past a page (#106): the events loaded, of which the unique partners (and
+   * the averages over them) are counted, when they are not all of the
+   * actor's; `note` says which figures they are.
+   */
+  loaded?: { events: number; asActor: number; asTarget: number }
+  note?: string
 }
 
 export interface ActorStatsProps {
@@ -110,6 +117,9 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
   const headingId = useId()
   const rate = activityRate(stats)
   const { asActor, asTarget, uniqueTargets, uniqueActors } = stats.relationshipMetrics
+  // The averages divide the events the partners were counted in.
+  const partnerActor = stats.loaded?.asActor ?? asActor
+  const partnerTarget = stats.loaded?.asTarget ?? asTarget
   const actorShare = stats.eventCount > 0 ? (asActor / stats.eventCount) * 100 : 0
   const targetShare = stats.eventCount > 0 ? (asTarget / stats.eventCount) * 100 : 0
 
@@ -118,6 +128,11 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
       <h3 id={headingId} className="font-display text-2xl font-semibold text-ink text-balance">
         Statistics for {actor}
       </h3>
+      {stats.note && (
+        <p className="mt-1 text-xs text-ink-muted" data-testid="actor-stats-note">
+          {stats.note}
+        </p>
+      )}
 
       {/* Headline figures */}
       <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-4 border-y border-line py-4 md:grid-cols-4">
@@ -178,7 +193,7 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ink-secondary">Average per target</dt>
-              <dd className="font-mono-code text-ink">{average(asActor, uniqueTargets)}</dd>
+              <dd className="font-mono-code text-ink">{average(partnerActor, uniqueTargets)}</dd>
             </div>
           </dl>
         </div>
@@ -199,7 +214,7 @@ export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ink-secondary">Average per actor</dt>
-              <dd className="font-mono-code text-ink">{average(asTarget, uniqueActors)}</dd>
+              <dd className="font-mono-code text-ink">{average(partnerTarget, uniqueActors)}</dd>
             </div>
           </dl>
         </div>

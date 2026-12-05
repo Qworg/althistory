@@ -18,6 +18,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import type { Event } from '@/types'
 import type { ActorTimelineProps } from '@/components/timeline/ActorTimeline'
 import type { ActorSelectorProps } from '@/components/actor/ActorSelector'
+import type { ActorStatsProps } from '@/components/actor/ActorStats'
 
 vi.mock('@/services/api')
 vi.mock('@/hooks/useEvents', () => ({ useEvents: vi.fn(), VIEW_EVENT_LIMIT: 1000 }))
@@ -30,7 +31,19 @@ vi.mock('@/components/timeline/ActorTimeline', () => ({
 vi.mock('@/components/actor/ActorSelector', () => ({
   ActorSelector: ({ actors }: ActorSelectorProps) => <div data-testid="actor-picker">{actors.join('|')}</div>,
 }))
-vi.mock('@/components/actor/ActorStats', () => ({ ActorStats: () => null }))
+vi.mock('@/components/actor/ActorStats', () => ({
+  ActorStats: ({ stats }: ActorStatsProps) => (
+    <div data-testid="actor-stats">
+      {[
+        stats.eventCount,
+        stats.relationshipMetrics.asActor,
+        stats.relationshipMetrics.asTarget,
+        stats.timeSpan ? `${stats.timeSpan.start.toISOString()}–${stats.timeSpan.end.toISOString()}` : '',
+        stats.note ?? '',
+      ].join(' | ')}
+    </div>
+  ),
+}))
 
 const DAY = 86_400_000
 // Five thousand events, a day apart; "Late Comer" acts only in 1,200 of them, all after the first thousand.
@@ -111,5 +124,35 @@ describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => 
       )
     )
     await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent).toContain('ev4100'))
+  })
+
+  it('takes the actor’s totals, sides and span from the server, not from the page loaded', async () => {
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() => expect(screen.getByTestId('actor-partial-notice')).toBeInTheDocument())
+    const stats = screen.getByTestId('actor-stats').textContent!.split(' | ')
+    expect(stats.slice(0, 4)).toEqual(['1200', '1200', '0', `${all[3000]!.timestamp}–${all[4199]!.timestamp}`])
+    expect(stats[4]).toMatch(/counted in the 500 earliest events loaded/)
+    expect(screen.getByText(/1,200 events \(500 loaded\)/)).toHaveTextContent('1,200 events (500 loaded) · 1,200 as actor')
+  })
+
+  it('looks up an actor the summary does not list by its exact name', async () => {
+    vi.mocked(apiClient.events.getActors).mockImplementation(async (query) =>
+      query.name
+        ? {
+            actors: [
+              { name: 'Late Comer', events: 1200, asActor: 1150, asTarget: 50, first: all[3000]!.timestamp, last: all[4199]!.timestamp },
+            ],
+            total: 1,
+          }
+        : { actors: [], total: 1800 }
+    )
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() => expect(screen.getByTestId('actor-stats').textContent).toMatch(/^1200 \| 1150 \| 50/))
+    expect(apiClient.events.getActors).toHaveBeenCalledWith(
+      expect.objectContaining({ name: ['Late Comer'], limit: 1 }),
+      expect.anything()
+    )
+    // The picker holds the most involved only, and says so.
+    expect(screen.getByTestId('actor-picker-limit')).toHaveTextContent('1,000 most involved of the graph’s 1,800')
   })
 })

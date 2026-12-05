@@ -99,7 +99,8 @@ const TIME_RANGE = [
 /**
  * The filters of `GET /api/events` and its count: every one given applies,
  * together, and either bound may be given alone. A list filter is the
- * parameter repeated, once for each name (`?actor=a&actor=b`).
+ * parameter repeated, once for each name (`?actor=a&actor=b`), each name
+ * trimmed.
  */
 const EVENT_FILTERS = [
   {
@@ -122,7 +123,8 @@ const EVENT_FILTERS = [
     name: 'q',
     type: 'string',
     description:
-      'Only the events whose description, actor or target holds this text, in any case. No index serves it: it reads every event the other filters leave.',
+      'Only the events whose description, actor or target holds this text, in any case: both are lowercased, with no ' +
+      'Unicode case folding (`strasse` does not find `Straße`). No index serves it: it reads every event the other filters leave.',
   },
   {
     name: 'startTime',
@@ -132,7 +134,8 @@ const EVENT_FILTERS = [
   {
     name: 'endTime',
     type: 'string',
-    description: 'Only the events at or before this instant (ISO 8601). May be given without `startTime`.',
+    description:
+      'Only the events at or before this instant (ISO 8601). May be given without `startTime`; equal to it, the events at that instant.',
   },
 ];
 
@@ -380,7 +383,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
-      { name: 'q', type: 'string', description: 'Only the names that hold this text, in any case.' },
+      { name: 'q', type: 'string', description: 'Only the names that hold this text, in any case (lowercased).' },
+      {
+        name: 'name',
+        type: 'string',
+        description: 'Only this exact name (trimmed): one actor’s own entry. Repeat it for several, up to 100.',
+      },
       { name: 'limit', type: 'integer', description: 'How many names to return (1 to 1000; 100 when not given).' },
       { name: 'offset', type: 'integer', description: 'How many names to skip.' },
     ],
@@ -628,7 +636,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/causal/overview': {
     summary:
       'The events with the most links (then the earliest), at most `limit` of them, with every link between two of ' +
-      'them, and for each how many of its links lead outside: a large graph seen whole. Reads every event of the graph. ' +
+      'them, and for each how many of its links lead outside: a large graph seen whole. Reads every event of the graph ' +
+      'and every link, on each request (about a second at 50,000 events and 250,000 links). ' +
       'Needs `read:events` as well as `read:relationships`.',
     response: 'CausalGraphPart',
     auth: ENTITY_AUTH,

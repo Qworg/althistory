@@ -652,9 +652,11 @@ export class EventRepository {
    * index; the local store has no aggregation, so its events are counted here.
    */
   async actorSummary(
-    options: { limit: number; offset: number; text?: string } = { limit: 100, offset: 0 }
+    options: { limit: number; offset: number; text?: string; names?: readonly string[] } = { limit: 100, offset: 0 }
   ): Promise<{ actors: ActorSummary[]; total: number }> {
     const needle = options.text ? options.text.toLowerCase() : undefined;
+    // Exact names, as an actor's own entry is looked up (#106).
+    const wanted = options.names && options.names.length > 0 ? new Set(options.names) : undefined;
     if (this.databaseManager instanceof LocalDatabaseManager) {
       const byName = new Map<string, ActorSummary>();
       const nodes = await this.databaseManager.getGraphStore().getNodesByLabel('Event');
@@ -667,6 +669,7 @@ export class EventRepository {
         }
         for (const name of new Set([event.actor, event.target])) {
           if (!name || (needle !== undefined && !name.toLowerCase().includes(needle))) continue;
+          if (wanted !== undefined && !wanted.has(name)) continue;
           const entry = byName.get(name) ?? {
             name,
             events: 0,
@@ -694,8 +697,16 @@ export class EventRepository {
       offset: Integer.fromNumber(options.offset),
     };
     const graphMap = graphPatternMap(parameters, this.graphId);
-    const nameFilter = needle !== undefined ? 'WHERE toLower(name) CONTAINS $text' : '';
-    if (needle !== undefined) parameters.text = needle;
+    const nameConditions: string[] = [];
+    if (needle !== undefined) {
+      nameConditions.push('toLower(name) CONTAINS $text');
+      parameters.text = needle;
+    }
+    if (wanted !== undefined) {
+      nameConditions.push('name IN $names');
+      parameters.names = [...wanted];
+    }
+    const nameFilter = nameConditions.length > 0 ? `WHERE ${nameConditions.join(' AND ')}` : '';
     // One row per name an event gives (one for an event whose actor is its target). The hint
     // keeps it to this graph's events: for the `min`/`max` of their times the planner would
     // rather scan the `timestamp` index of every graph's events.

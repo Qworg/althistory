@@ -3,7 +3,9 @@ import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { CAUSAL_QUERY_KEY } from '@/hooks/causalQueryKey'
 import { graphKeys, useActiveGraphId } from '@/hooks/useGraphs'
-import { useCausalGraphPart, CAUSAL_PART_DEPTH, CAUSAL_PART_MAX_ANCHORS } from '@/hooks/useCausalGraphPart'
+import { useCausalGraphPart, useCausalMatches, CAUSAL_PART_DEPTH, CAUSAL_PART_MAX_ANCHORS } from '@/hooks/useCausalGraphPart'
+import { useDebounce } from '@/hooks/useDebounce'
+import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 import type { CausalGraphPart } from '@/services/api'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { CausalGraphComponent } from '@/components/causal-graph'
@@ -76,6 +78,22 @@ type EditModalState = {
   item: Event | CausalRelationship
 } | null
 
+/** How long a change to the filters must settle before the server is asked again. */
+const SERVER_FILTER_SETTLE_MS = 300
+
+/** Nothing drawn yet: one array each, so the memos that read them stay put. */
+const NO_EVENTS: Event[] = []
+const NO_LINKS: CausalRelationship[] = []
+
+/** What a filtered part of a large graph is, in a sentence (#106). */
+function describeMatches(drawn: number, total: number): string {
+  const all = total.toLocaleString()
+  if (drawn >= total) {
+    return `The filters match ${total === 1 ? 'one event' : `${all} events`} across the graph: ${total === 1 ? 'it is' : 'all are'} drawn, with the links between them.`
+  }
+  return `The filters match ${all} events across the graph: the first ${drawn.toLocaleString()} are drawn, with the links between them. Narrow the filters to see others.`
+}
+
 /** What the drawn part of a large graph is, in a sentence (#106). */
 function describePart(part: CausalGraphPart, anchors: number): string {
   const total = part.totals.events.toLocaleString()
@@ -132,27 +150,48 @@ export function CausalGraphView() {
     anchoredGraph.current = graphId
     setAnchors([])
   }, [graphId])
-  const partQuery = useCausalGraphPart(capped, anchors)
-  const part = capped ? partQuery.data : undefined
-  const fetchedEvents = part ? part.events : listedEvents
-  const fetchedRelationships = part ? part.relationships : listedRelationships
-  const partLoading = capped && partQuery.isLoading
+
+  // With filters, a large graph's part is anchored on the server's matches
+  // over the whole graph (the first fifty, as many as a neighbourhood takes),
+  // not on the overview: filtering only the drawn part would hide the rest.
+  const activeFilters = useGlobalStore(state => state.activeFilters)
+  const liveFilterKey = eventFilterKey(serverEventFilter(activeFilters))
+  const serverFilterKey = useDebounce(liveFilterKey, SERVER_FILTER_SETTLE_MS)
+  const serverFilter = useMemo(() => eventFilterOfKey(serverFilterKey), [serverFilterKey])
+  const filteredByServer = capped && serverFilter !== null
+  const matchesQuery = useCausalMatches(filteredByServer, serverFilter)
+  const matches = filteredByServer ? matchesQuery.data : undefined
+  const matchIds = useMemo(() => matches?.events.map((event) => event.id) ?? [], [matches])
+  const partAnchors = filteredByServer ? matchIds : anchors
+  const partQuery = useCausalGraphPart(capped && (!filteredByServer || matchIds.length > 0), partAnchors)
+  // No match anywhere: nothing to draw (and the graph's own part is not one).
+  const part = capped && !(filteredByServer && matches?.total === 0) ? partQuery.data : undefined
+  const fetchedEvents = part ? part.events : capped ? NO_EVENTS : listedEvents
+  const fetchedRelationships = part ? part.relationships : capped ? NO_LINKS : listedRelationships
+  const partLoading = capped && partQuery.isLoading && !(filteredByServer && matches?.total === 0)
+  // The server has yet to answer for the filters as they stand.
+  const searchingServer =
+    capped &&
+    (liveFilterKey !== serverFilterKey ||
+      (filteredByServer && (matchesQuery.isLoading || (matchIds.length > 0 && partQuery.isPlaceholderData))))
 
   // A failed request must not read as an empty graph (see ViewLoadError).
   const loadFailure = eventsQuery.isError
     ? { what: 'this graph’s events', error: eventsQuery.error }
     : relationshipsQuery.isError
     ? { what: 'this graph’s causal links', error: relationshipsQuery.error }
+    : filteredByServer && matchesQuery.isError
+    ? { what: 'the events that match the filters', error: matchesQuery.error }
     : capped && partQuery.isError
     ? { what: 'this part of the causal graph', error: partQuery.error }
     : null
   const retryLoad = () => {
     void eventsQuery.refetch()
+    if (filteredByServer) void matchesQuery.refetch()
     if (capped) void partQuery.refetch()
     else void relationshipsQuery.refetch()
   }
 
-  const activeFilters = useGlobalStore(state => state.activeFilters)
   const clearFilters = useGlobalStore(state => state.clearFilters)
 
   // Apply the global filters client-side (see filterUtils for why).
@@ -166,6 +205,14 @@ export function CausalGraphView() {
   )
 
   const isLoading = eventsLoading || relationshipsLoading || partLoading
+
+  // The links drawn: those whose two events are both shown.
+  const visibleRelationshipCount = useMemo(() => {
+    const shown = new Set(filteredEvents.map((event) => event.id))
+    return filteredRelationships.filter(
+      (relationship) => shown.has(relationship.cause_event_id) && shown.has(relationship.effect_event_id)
+    ).length
+  }, [filteredEvents, filteredRelationships])
   const loadIsSlow = useSlowLoading(isLoading)
 
   // The selected event as the graph holds it now (an edit shows at once), or
@@ -208,7 +255,7 @@ export function CausalGraphView() {
   }, [])
   const showOverview = useCallback(() => setAnchors([]), [])
   const selectedReachesFurther =
-    !!part && !!selectedEventId && !anchors.includes(selectedEventId) &&
+    !!part && !filteredByServer && !!selectedEventId && !anchors.includes(selectedEventId) &&
     (anchors.length === 0 || (part.linksOut[selectedEventId] ?? 0) > 0)
 
   // The selected link as the graph holds it now, by its id: a copy kept from
@@ -425,8 +472,8 @@ export function CausalGraphView() {
           {/* Statistics */}
           <p className="font-mono-code shrink-0 whitespace-nowrap text-xs text-ink-muted">
             {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'} ·{' '}
-            {isLoading ? '…' : filteredRelationships.length}{' '}
-            {filteredRelationships.length === 1 ? 'link' : 'links'}
+            {isLoading ? '…' : visibleRelationshipCount}{' '}
+            {visibleRelationshipCount === 1 ? 'link' : 'links'}
             {part && <> · of {part.totals.events.toLocaleString()}</>}
           </p>
         </div>
@@ -435,7 +482,9 @@ export function CausalGraphView() {
         {part && (
           <div className="mt-3 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
             <p role="status" data-testid="causal-part-notice">
-              {describePart(part, anchors.length)}
+              {filteredByServer && matches
+                ? describeMatches(matchIds.length, matches.total)
+                : describePart(part, anchors.length)}
               {partQuery.isPlaceholderData && ' Loading more…'}
             </p>
             <span className="flex gap-1">
@@ -448,7 +497,7 @@ export function CausalGraphView() {
                   {anchors.length === 0 ? 'Show its neighbourhood' : 'Expand around it'}
                 </button>
               )}
-              {anchors.length > 0 && (
+              {anchors.length > 0 && !filteredByServer && (
                 <button
                   type="button"
                   onClick={showOverview}
@@ -519,10 +568,16 @@ export function CausalGraphView() {
           </div>
         ) : filteredEvents.length === 0 ? (
           <div className="flex items-center justify-center h-full min-h-[400px]">
-            <EmptyGraphState
-              kind={listedEvents.length === 0 ? 'empty' : 'filtered'}
-              onClearFilters={clearFilters}
-            />
+            {searchingServer ? (
+              <p role="status" aria-busy="true" data-testid="causal-searching" className="text-sm text-ink-secondary">
+                Searching the whole graph for events that match the filters…
+              </p>
+            ) : (
+              <EmptyGraphState
+                kind={listedEvents.length === 0 ? 'empty' : 'filtered'}
+                onClearFilters={clearFilters}
+              />
+            )}
           </div>
         ) : (
           <CausalGraphComponent

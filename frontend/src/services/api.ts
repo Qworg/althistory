@@ -641,15 +641,17 @@ class APIClient {
         /**
          * The names the graph's events give as actor or target, the most
          * involved first, and how many there are (#106): the whole graph's,
-         * not only those of the events loaded.
+         * not only those of the events loaded. `q` keeps the names that hold
+         * it; `name` the names given exactly (one actor's own entry).
          */
         getActors: async (
-            query: { limit: number; offset: number; q?: string },
+            query: { limit: number; offset: number; q?: string; name?: string[] },
             options?: GraphScope & { signal?: AbortSignal }
         ): Promise<{ actors: ActorSummary[]; total: number }> => {
             try {
                 const response: AxiosResponse<{ success: boolean } & ListPage<ActorSummary>> = await this.client.get('/events/stats/actors', {
                     params: query,
+                    paramsSerializer: REPEATED_PARAMS,
                     ...scopedTo(options),
                     signal: options?.signal,
                 })
@@ -790,7 +792,6 @@ class APIClient {
 
     // Causal operations
     causal = {
-        /** Every causal link of the graph (the route takes no filter). */
         /** The events within `depth` links of the focus events, at most `limit`, and the links between them (#106). */
         getNeighbourhood: async (
             query: { eventIds: string[]; depth?: number; limit?: number },
@@ -825,6 +826,7 @@ class APIClient {
             }
         },
 
+        /** Every causal link of the graph (the route takes no filter): a large graph's views read a part instead (#106). */
         getRelationships: async (options?: GraphScope): Promise<CausalRelationship[]> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CausalRelationship[] }> = await this.client.get('/causal/relationships', scopedTo(options))

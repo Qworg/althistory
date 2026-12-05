@@ -3,7 +3,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { compareInstants } from '@althistory/calendar';
 import { CreateEventRequest, UpdateEventRequest } from '@/models/Event';
 import type { EventFilter } from '@/repositories/EventRepository';
-import { checkTextLimits } from '@/utils/inputLimits';
+import { checkTextLimits, SEARCH_TEXT_LIMIT } from '@/utils/inputLimits';
 import { ValidationError, NotFoundError, DatabaseError } from '@/utils/errors';
 import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
@@ -58,12 +58,13 @@ function queryBound(query: Request['query'], name: 'startTime' | 'endTime'): Dat
 /** The most names one list filter (`actor`, `target`, `involving`) takes. */
 export const MAX_FILTER_NAMES = 100;
 /** The longest text `q` searches for: as long as an actor or a target may be. */
-export const MAX_SEARCH_TEXT = 1000;
+export const MAX_SEARCH_TEXT = SEARCH_TEXT_LIMIT;
 
 /**
  * A list filter: the parameter given once (one name) or repeated
  * (`?actor=a&actor=b`, or `actor[]=` as some clients write it), each name
- * text. An empty name is dropped, so `?actor=` is no filter.
+ * text. Each is trimmed, as a stored name is; an empty name is dropped, so
+ * `?actor=` is no filter.
  */
 function queryList(query: Request['query'], name: string): string[] | undefined {
   const value = query[name];
@@ -72,7 +73,8 @@ function queryList(query: Request['query'], name: string): string[] | undefined 
   if (!values.every((item): item is string => typeof item === 'string')) {
     throw new ValidationError(`${name} must be text, given once or repeated for each name`, name, value);
   }
-  const names = [...new Set(values.filter((item) => item !== ''))];
+  // Trimmed, as the names are stored.
+  const names = [...new Set(values.map((item) => item.trim()).filter((item) => item !== ''))];
   if (names.length > MAX_FILTER_NAMES) {
     throw new ValidationError(`${name} takes at most ${MAX_FILTER_NAMES} names`, name, names.length);
   }
@@ -106,19 +108,25 @@ function readEventFilter(query: Request['query']): EventFilter {
     ...(targets ? { targets } : {}),
     ...(involving ? { involving } : {}),
     ...(text !== undefined ? { text } : {}),
-    ...readTimeBounds(query),
+    // Bounds are inclusive: equal ones are the events at that instant.
+    ...readTimeBounds(query, { allowEqual: true }),
   };
 }
 
 /**
  * A query's `startTime` and `endTime`, either alone or both, as every route
  * that takes a range in its query reads them: ISO 8601, and a start before
- * the end. A date alone is its first moment, at either end.
+ * the end (or at it, with `allowEqual`: the event list's bounds are
+ * inclusive). A date alone is its first moment, at either end.
  */
-export function readTimeBounds(query: Request['query']): { start?: Date; end?: Date } {
+export function readTimeBounds(
+  query: Request['query'],
+  options: { allowEqual?: boolean } = {}
+): { start?: Date; end?: Date } {
   const start = queryBound(query, 'startTime');
   const end = queryBound(query, 'endTime');
-  if (start && end && compareInstants(start, end) >= 0) {
+  const order = start && end ? compareInstants(start, end) : -1;
+  if (order > 0 || (order === 0 && !options.allowEqual)) {
     throw new ValidationError('startTime must be before endTime', 'timeRange', {
       startTime: query.startTime,
       endTime: query.endTime,
@@ -306,7 +314,8 @@ eventRoutes.get(
 /**
  * GET /events/stats/actors - The names the graph's events give as actor or
  * target, the most involved first: how many events each is in, on which
- * side, and the first and last of them. `q` keeps the names that hold it.
+ * side, and the first and last of them. `q` keeps the names that hold it,
+ * `name` (repeatable) those exactly named: one actor's own entry.
  */
 eventRoutes.get(
   '/stats/actors',
@@ -315,14 +324,20 @@ eventRoutes.get(
     try {
       const { limit, offset } = readPage(req.query, 100);
       const text = querySearch(req.query);
+      const names = queryList(req.query, 'name');
       const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
-      const { actors, total } = await repository.actorSummary({ limit, offset, ...(text ? { text } : {}) });
+      const { actors, total } = await repository.actorSummary({
+        limit,
+        offset,
+        ...(text ? { text } : {}),
+        ...(names ? { names } : {}),
+      });
 
       res.json({
         success: true,
         data: actors,
         pagination: { limit, offset, total, hasMore: offset + limit < total },
-        filters: { q: text ?? null },
+        filters: { q: text ?? null, name: echoList(req.query, 'name') },
         requestId: req.requestId,
       });
     } catch (error) {

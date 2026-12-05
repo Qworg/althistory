@@ -11,13 +11,13 @@ import type { FilterState as PanelFilterState } from './FilterPanel'
 export type { PanelFilterState }
 
 /**
- * The backend `GET /events` route reads `actor`, `target`, `startTime` and
- * `endTime`, and `GET /arcs` reads `level`, `startTime` and `endTime`. The
- * client `EventFilters`/`ArcFilters` types send `start_date`/`end_date`/`search`
- * instead, so a time-range or text filter sent to the API silently no-ops, and
- * multi-select (actors/targets/eventTypes/arcLevels) has no query-parameter
- * equivalent at all. Filtering therefore happens client-side over the fetched
- * collection, which is the only form that can honour every filter the UI exposes.
+ * The filters as the views apply them to what they hold. Up to the list
+ * route's thousand events that is the whole graph. Past it, `GET /events`
+ * applies the search, the actors, the targets and the date range over the
+ * whole graph (services/eventFilter, #106), and the views then apply all of
+ * the filters here to what the server answered: the rest (event types, arc
+ * levels, link weight and confidence) have no query parameter, and only
+ * narrow what is loaded.
  */
 
 /** Inclusive timestamp for a bound of a date range. Missing/invalid bounds are

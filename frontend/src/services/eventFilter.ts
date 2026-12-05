@@ -38,8 +38,9 @@ function boundOf(value: Date | string | null | undefined): string | undefined {
 
 /**
  * The part of the app's filters the event list applies; null when none of
- * them is set. A range whose start is not before its end is left to the
- * views (the route refuses it; the views show nothing for it).
+ * them is set. A range whose start is after its end is left to the views
+ * (the route refuses it; the views show nothing for it); one whose start is
+ * its end is the events at that instant, there as here.
  */
 export function serverEventFilter(filters: FilterState): ServerEventFilter | null {
   const filter: ServerEventFilter = {}
@@ -50,7 +51,7 @@ export function serverEventFilter(filters: FilterState): ServerEventFilter | nul
   if (filters.dateRange) {
     const start = boundOf(filters.dateRange.start)
     const end = boundOf(filters.dateRange.end)
-    if (!(start && end && compareInstants(toInstant(start), toInstant(end)) >= 0)) {
+    if (!(start && end && compareInstants(toInstant(start), toInstant(end)) > 0)) {
       if (start) filter.startTime = start
       if (end) filter.endTime = end
     }

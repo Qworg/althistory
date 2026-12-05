@@ -232,6 +232,26 @@ describe('ActorStats', () => {
       expect(asTargetSection).toHaveTextContent('Average per actor2.0')
     })
 
+    it('averages the partners over the events loaded, when only some are (#106), and says so', () => {
+      renderWithProviders(
+        <ActorStats
+          actor="Alice"
+          stats={{
+            ...mockStatsWithTimeSpan,
+            relationshipMetrics: { asActor: 600, asTarget: 400, uniqueTargets: 3, uniqueActors: 2 },
+            loaded: { events: 10, asActor: 6, asTarget: 4 },
+            note: 'Counted in the 10 events loaded.',
+          }}
+        />
+      )
+      const asActorSection = screen.getByText('As actor').closest('[data-role]')
+      expect(asActorSection).toHaveTextContent('Events600')
+      expect(asActorSection).toHaveTextContent('Average per target2.0')
+      const asTargetSection = screen.getByText('As target').closest('[data-role]')
+      expect(asTargetSection).toHaveTextContent('Average per actor2.0')
+      expect(screen.getByTestId('actor-stats-note')).toHaveTextContent('Counted in the 10 events loaded.')
+    })
+
     it('handles division by zero in averages', () => {
       renderWithProviders(<ActorStats actor="Alice" stats={mockStatsWithoutTimeSpan} />)
       

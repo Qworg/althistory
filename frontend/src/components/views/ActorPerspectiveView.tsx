@@ -11,11 +11,11 @@ import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
-import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
+import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { historicalYear, formatEventDate } from '@/utils/historicalTime'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
-import { useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
+import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useDebounce } from '@/hooks/useDebounce'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 
@@ -37,6 +37,9 @@ export interface ActorStats {
     uniqueTargets: number
     uniqueActors: number
   }
+  /** Past a page: the events loaded, of which the partners are counted (see ActorStats). */
+  loaded?: { events: number; asActor: number; asTarget: number }
+  note?: string
 }
 
 /** How many actors the opening list shows; the picker holds the rest. */
@@ -171,6 +174,13 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
   const [selectionByActor, setSelectionByActor] = useState<Record<string, string>>({})
 
   const summary = capped ? summaryQuery.data : undefined
+  // The chosen actor's own entry: its totals over the whole graph, from the
+  // summary, or looked up by name when it is not among the most involved.
+  const listedEntry = capped && selectedActor ? summary?.actors.find((entry) => entry.name === selectedActor) : undefined
+  const entryQuery = useActorEntry(capped && !!summary && !listedEntry, selectedActor)
+  const actorEntry = listedEntry ?? (capped ? entryQuery.data ?? undefined : undefined)
+  // The summary counts every event: with filters, the loaded ones are the figures.
+  const filtersActive = hasActiveFilters(activeFilters)
 
   // Get all unique actors from events (from the server's summary, past a thousand)
   const availableActors = useMemo(() => {
@@ -280,6 +290,24 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     
     const uniqueTargets = new Set(asActorEvents.map(e => e.target)).size
     const uniqueActors = new Set(asTargetEvents.map(e => e.actor)).size
+
+    // Past a page, not every event is loaded: the totals, sides and span are
+    // the server's over the whole graph (#106), and only the partners are
+    // counted from what is loaded.
+    if (actorPartial && actorEntry && !filtersActive) {
+      return {
+        eventCount: actorEntry.events,
+        timeSpan: { start: toInstant(actorEntry.first), end: toInstant(actorEntry.last) },
+        relationshipMetrics: {
+          asActor: actorEntry.asActor,
+          asTarget: actorEntry.asTarget,
+          uniqueTargets,
+          uniqueActors
+        },
+        loaded: { events: actorEvents.length, asActor: asActorEvents.length, asTarget: asTargetEvents.length },
+        note: `Unique targets and actors, and the averages, are counted in the ${actorEvents.length.toLocaleString()} earliest events loaded.`
+      }
+    }
     
     // The actor's events are in order: the first and last are its span, exactly.
     const timeSpan = {
@@ -295,9 +323,14 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
         asTarget: asTargetEvents.length,
         uniqueTargets,
         uniqueActors
-      }
+      },
+      ...(actorPartial
+        ? {
+            note: `Counted in the ${actorEvents.length.toLocaleString()} earliest of the ${actorTotal.toLocaleString()} events that match the filters, the ones loaded.`
+          }
+        : {})
     }
-  }, [selectedActor, actorEvents])
+  }, [selectedActor, actorEvents, actorPartial, actorEntry, filtersActive, actorTotal])
 
   const handleActorSelect = useCallback((actor: string) => {
     // Choosing the actor that is already selected is not a switch: the
@@ -441,6 +474,13 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
           onActorSelect={handleActorSelect}
           className="mb-6"
         />
+        {/* The picker holds the summary's first page: say so, and how to reach the rest. */}
+        {capped && actorCount > ACTOR_SUMMARY_LIMIT && (
+          <p className="-mt-4 text-xs text-ink-muted" data-testid="actor-picker-limit">
+            The picker holds the {ACTOR_SUMMARY_LIMIT.toLocaleString()} most involved of the graph’s{' '}
+            {actorCount.toLocaleString()} actors and targets. Any other opens from an event’s actor or target.
+          </p>
+        )}
 
       </div>
 
@@ -454,8 +494,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             {/* The figures that matter at a glance, in one line; the full
                 statistics follow the timeline (the actor's history comes first). */}
             <div className="font-mono-code text-xs text-ink-muted">
-              {actorEvents.length} {actorPartial && <>of {actorTotal.toLocaleString()} </>}
-              {(actorPartial ? actorTotal : actorEvents.length) === 1 ? 'event' : 'events'} · {actorStats.relationshipMetrics.asActor} as actor ·{' '}
+              {actorStats.eventCount.toLocaleString()} {actorStats.eventCount === 1 ? 'event' : 'events'}
+              {actorPartial && <> ({actorEvents.length.toLocaleString()} loaded)</>} · {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
               {actorStats.relationshipMetrics.asTarget} as target
               {actorStats.timeSpan && (
                 <> · {historicalYear(actorStats.timeSpan.start)}–{historicalYear(actorStats.timeSpan.end)}</>
@@ -469,8 +509,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-subtle px-3 py-2 text-xs text-ink-secondary">
               <p role="status" data-testid="actor-partial-notice">
                 The {pagedActorEvents.length.toLocaleString()} earliest of {selectedActor}’s{' '}
-                {actorTotal.toLocaleString()} events{serverFilter ? ' that match the filters' : ''} are shown, with
-                the statistics below drawn from them.
+                {actorTotal.toLocaleString()} events{serverFilter ? ' that match the filters' : ''} are shown on
+                the timeline.
               </p>
               <button
                 type="button"

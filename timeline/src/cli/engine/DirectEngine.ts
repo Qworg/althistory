@@ -30,7 +30,7 @@ import { GraphImporter } from '../export/GraphImporter';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, getContainer, Container } from '@/container';
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
-import { overTextLimits } from '@/utils/inputLimits';
+import { overTextLimits, SEARCH_TEXT_LIMIT } from '@/utils/inputLimits';
 
 /** The graph an ingest writes into: the one `-g` named, or a new one it makes once the text is read and checked. */
 interface IngestTarget {
@@ -392,8 +392,13 @@ export class DirectEngine implements IEngine {
     if (filters?.actor) {
       events = events.filter((e) => e.actor.toLowerCase().includes(filters.actor!.toLowerCase()));
     }
-    // As `GET /api/events?q=` searches: the description, the actor or the target, in any case.
-    const needle = filters?.search?.trim().toLowerCase();
+    // As `GET /api/events?q=` searches: the description, the actor or the target, in any case;
+    // and refused past the length the route refuses, so both engines answer alike.
+    const search = filters?.search?.trim();
+    if (search && search.length > SEARCH_TEXT_LIMIT) {
+      throw new ValidationErrorCLI(`--search is at most ${SEARCH_TEXT_LIMIT} characters`);
+    }
+    const needle = search?.toLowerCase();
     if (needle) {
       events = events.filter((e) =>
         [e.description, e.actor, e.target].some((field) => field.toLowerCase().includes(needle))

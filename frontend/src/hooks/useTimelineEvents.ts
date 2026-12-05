@@ -108,15 +108,24 @@ async function pagesAcross(
   if (rest <= 0) return []
   const size = Math.min(rest, Math.max(1, Math.ceil(budget / pages)))
   const offsets = new Set<number>()
-  for (let i = 0; i < pages; i++) {
-    offsets.add(from + (pages === 1 ? 0 : Math.round((i * (rest - size)) / (pages - 1))))
+  if (rest <= size * pages) {
+    // The pages would hold all that is left: read it once, end to end, rather
+    // than in spread pages that overlap.
+    for (let offset = from; offset < total; offset += size) offsets.add(offset)
+  } else {
+    for (let i = 0; i < pages; i++) {
+      offsets.add(from + (pages === 1 ? 0 : Math.round((i * (rest - size)) / (pages - 1))))
+    }
   }
   const read = await Promise.all(
     [...offsets].map((offset) =>
       offset === from && first
         ? first.slice(0, size)
         : apiClient.events
-            .getPage({ limit: size, offset, ...(bounds ?? {}) }, { graphId: graphId ?? undefined, signal })
+            .getPage(
+              { limit: Math.min(size, total - offset), offset, ...(bounds ?? {}) },
+              { graphId: graphId ?? undefined, signal }
+            )
             .then((page) => page.events)
     )
   )
@@ -248,7 +257,9 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
   const sample = capped ? overview.data : undefined
   // The overview's counts, once its own read has answered (not another filter's, kept meanwhile).
   const sampleSettled = sample !== undefined && !overview.isPlaceholderData
-  const beyond = sample !== undefined && sample.total > VIEW_EVENT_LIMIT
+  // Past a page by this filter's own count: while another filter's overview
+  // stands in, it says nothing of how many this one matches.
+  const beyond = sampleSettled && sample.total > VIEW_EVENT_LIMIT
   const beyondRef = useRef(beyond)
   useEffect(() => {
     beyondRef.current = beyond
@@ -381,5 +392,7 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
     filteredByServer: filter !== null,
     /** The server's matches for the filters are on their way (the view shows what is loaded meanwhile). */
     filtering: filter !== null && (overview.isLoading || overview.isPlaceholderData),
+    /** The graph is larger than a page: its filters are the server's, once they settle. */
+    largerThanPage: capped,
   }
 }

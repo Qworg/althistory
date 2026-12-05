@@ -57,6 +57,9 @@ export function fitText(value: string, field: LimitedField): string {
 /** The most characters a counterfactual's prompt may hold, at every door (the route, the CLI, MCP). */
 export const COUNTERFACTUAL_PROMPT_LIMIT = 2_000;
 
+/** The longest text an event search (`GET /events?q=`, the CLI's `--search`) takes: as long as an actor or a target may be. */
+export const SEARCH_TEXT_LIMIT = 1_000;
+
 /** Refuse (400) a request whose text fields are over their limits. */
 export function checkTextLimits(data: unknown, fields: readonly LimitedField[], prefix = ''): void {
   if (typeof data !== 'object' || data === null) return;

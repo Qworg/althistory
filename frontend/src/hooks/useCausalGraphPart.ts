@@ -11,6 +11,7 @@
  */
 import { useQuery } from '@tanstack/react-query'
 import { apiClient, APIError, type CausalGraphPart } from '@/services/api'
+import { eventFilterKey, type ServerEventFilter } from '@/services/eventFilter'
 import { CAUSAL_QUERY_KEY } from './causalQueryKey'
 import { useActiveGraphId } from './useGraphs'
 
@@ -48,6 +49,27 @@ async function readPart(
     }
   }
   return apiClient.causal.getOverview({ limit: CAUSAL_PART_EVENTS }, scope)
+}
+
+/**
+ * The first events the filters match over the whole graph (`GET /events`, as
+ * the timeline asks), as many as a neighbourhood takes for its focus, and how
+ * many match: what a filtered causal graph is anchored on. It lives under the
+ * events' key, so the app's event writes read it again. Asks nothing unless
+ * `enabled` and there is a filter.
+ */
+export function useCausalMatches(enabled: boolean, filter: ServerEventFilter | null) {
+  const graphId = useActiveGraphId()
+  return useQuery({
+    queryKey: ['events', 'causal-matches', graphId ?? '', eventFilterKey(filter)] as const,
+    queryFn: ({ signal }) =>
+      apiClient.events.getPage(
+        { ...(filter ?? {}), limit: CAUSAL_PART_MAX_ANCHORS, offset: 0 },
+        { graphId: graphId ?? undefined, signal }
+      ),
+    enabled: enabled && filter !== null,
+    staleTime: 60 * 1000,
+  })
 }
 
 /** The part anchored on `anchors` (the overview when there are none); asks nothing unless `enabled`. */

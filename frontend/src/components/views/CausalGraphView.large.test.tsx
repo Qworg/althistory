@@ -145,4 +145,44 @@ describe('CausalGraphView on a graph past a thousand events (#106)', () => {
     renderView()
     await waitFor(() => expect(drawn()).toContain('ev4200'))
   })
+
+  describe('with filters', () => {
+    const search = (searchQuery: string) =>
+      useGlobalStore.getState().setFilters({ ...useGlobalStore.getState().activeFilters, searchQuery })
+
+    it('anchors the part on the server’s matches over the whole graph, not the overview', async () => {
+      vi.mocked(apiClient.events.getPage).mockResolvedValue({ events: [event(4100)], total: 1 })
+      search('Event 4100')
+      renderView()
+      // Not in the overview: filtering only what is drawn found nothing here.
+      await waitFor(() => expect(drawn()).toEqual(['ev4100']))
+      expect(apiClient.events.getPage).toHaveBeenCalledWith(
+        expect.objectContaining({ q: 'Event 4100', offset: 0, limit: 50 }),
+        expect.anything()
+      )
+      expect(apiClient.causal.getNeighbourhood).toHaveBeenCalledWith(
+        expect.objectContaining({ eventIds: ['ev4100'] }),
+        expect.anything()
+      )
+      expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('The filters match one event across the graph')
+      // The links of the part lead to events the filter hides: none of them is counted.
+      expect(screen.getByText(/1 event · 0 links/)).toBeInTheDocument()
+    })
+
+    it('says nothing matches only when nothing in the graph does', async () => {
+      vi.mocked(apiClient.events.getPage).mockResolvedValue({ events: [], total: 0 })
+      search('Quokkafest')
+      renderView()
+      expect(await screen.findByTestId('empty-graph-filtered')).toBeInTheDocument()
+      expect(apiClient.causal.getNeighbourhood).not.toHaveBeenCalled()
+    })
+
+    it('says it is searching while the server has not answered', async () => {
+      vi.mocked(apiClient.events.getPage).mockReturnValue(new Promise(() => {}))
+      search('Quokkafest')
+      renderView()
+      expect(await screen.findByTestId('causal-searching')).toBeInTheDocument()
+      expect(screen.queryByTestId('empty-graph-filtered')).toBeNull()
+    })
+  })
 })

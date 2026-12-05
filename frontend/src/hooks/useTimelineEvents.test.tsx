@@ -294,7 +294,34 @@ describe('useTimelineEvents', () => {
     expect(result.current.wantedPending).toBe(false)
   })
 
+  it('reads what is left past the first page once, end to end, when the spread pages would overlap', async () => {
+    serve(makeEvents(1300))
+    const { result } = setup()
+    await waitFor(() => expect(result.current.coverage?.total).toBe(1300))
+    const reads = vi.mocked(apiClient.events.getPage).mock.calls.map(([q]) => q).filter((q) => q.limit > 1)
+    // 300 events past the first thousand: 250 and 50, not four pages of 250 over them.
+    expect(reads.map((q) => [q.offset, q.limit])).toEqual([[1000, 250], [1250, 50]])
+    expect(result.current.coverage).toMatchObject({ total: 1300, loaded: 1300 })
+  })
+
   describe('with filters (#106)', () => {
+    it('asks for no window under a new filter while the last overview stands in for its own', async () => {
+      serve(
+        makeEvents(5000).map((e, i) => (i === 4321 ? { ...e, description: 'The Needle Treaty' } : e))
+      )
+      const { result, rerender } = setup()
+      await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+      view(result, range(1000, 3000))
+      await waitFor(() => expect(windowCalls().length).toBeGreaterThan(1))
+
+      rerender({ id: null, filter: { q: 'needle' } })
+      await waitFor(() => expect(ids(result.current.events).has('ev4321')).toBe(true))
+      await waitFor(() => expect(result.current.filtering).toBe(false))
+      // One match: no window was read for it, not even while the unfiltered overview stood in.
+      expect(windowCalls().filter(([q]) => q.q === 'needle')).toEqual([])
+      expect(result.current.coverage).toBeNull()
+    })
+
     /** Five thousand events; one in two is actor A1's, and one, far past the first thousand, is the needle. */
     const filterable = () =>
       makeEvents(5000).map((e, i) => ({

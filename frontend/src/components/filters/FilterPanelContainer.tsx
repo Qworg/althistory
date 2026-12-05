@@ -11,7 +11,7 @@ import {
 } from './filterUtils'
 import { useEvents, VIEW_EVENT_LIMIT } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
-import { useActorSummary } from '@/hooks/useActorEvents'
+import { useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
@@ -154,6 +154,13 @@ export function FilterPanelContainer() {
           />
         }
       />
+      {/* The lists hold the summary's first page: the search reaches the rest. */}
+      {capped && summary && summary.total > ACTOR_SUMMARY_LIMIT && (
+        <p className="px-4 pb-4 text-xs text-ink-muted" data-testid="filter-names-limit">
+          The actor and target lists hold the {ACTOR_SUMMARY_LIMIT.toLocaleString()} most involved of the graph’s{' '}
+          {summary.total.toLocaleString()} names. The search finds any of them.
+        </p>
+      )}
     </aside>
   )
 }

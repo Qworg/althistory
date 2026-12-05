@@ -151,6 +151,14 @@ describe('server-side search and views in cloud mode (#106)', () => {
       total: 1,
     });
     expect(late.actors[0]!.last.toISOString()).toBe('1900-02-09T00:00:00.000Z');
+
+    // By exact names: one actor's own entry, wherever it ranks.
+    const named = await a.eventRepository.actorSummary({ limit: 10, offset: 0, names: ['Late Comer', 'Actor 3'] });
+    expect(named.actors.map((actor) => [actor.name, actor.events])).toEqual([
+      ['Actor 3', 8],
+      ['Late Comer', 5],
+    ]);
+    expect(named.total).toBe(2);
   });
 
   it('reads neighbourhoods and the overview of one graph, as local mode does', async () => {
@@ -171,6 +179,19 @@ describe('server-side search and views in cloud mode (#106)', () => {
     expect(overview.eventIds).toEqual(['ev-00', 'ev-21', 'ev-22']);
     expect(overview.complete).toBe(false);
     expect(await a.causalService.countLinks()).toBe(16);
+  });
+
+  it('ranks a link stored without a weight at 0.5, as local mode and the links read do', async () => {
+    const { a, events } = await seed();
+    await a.causalService.createCausalLink(events[10]!, events[12]!, { ...relationship, weight: 0.4 });
+    // A link from before weights were kept: none on the relationship.
+    await session.run(
+      `MATCH (x:Event {id: 'ev-10'}), (y:Event {id: 'ev-11', graphId: x.graphId})
+       CREATE (x)-[:CAUSES {graphId: x.graphId, id: 'unweighted'}]->(y)`
+    );
+    const part = await a.causalService.neighbourhood(['ev-10'], 1, 2);
+    expect(part.eventIds).toEqual(['ev-10', 'ev-11']);
+    expect(part.links[0]).toMatchObject({ cause_event_id: 'ev-10', effect_event_id: 'ev-11', weight: 0.5 });
   });
 
   it('starts each new query from an index seek, never a scan of every graph’s events', async () => {

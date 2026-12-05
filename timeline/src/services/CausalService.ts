@@ -1081,7 +1081,7 @@ export class CausalService {
           `MATCH (e:Event${node})${byId('e')} WHERE e.id IN $frontier
            MATCH (e)-[r:CAUSES${node}]-(n:Event${node})
            WHERE NOT n.id IN $known
-           WITH n.id AS id, max(r.weight) AS weight
+           WITH n.id AS id, max(coalesce(r.weight, 0.5)) AS weight
            RETURN id, weight
            ORDER BY weight DESC, id ASC
            LIMIT $max`,
@@ -1090,7 +1090,7 @@ export class CausalService {
         );
         return result.records.map((record) => ({
           id: String(record.get('id')),
-          weight: typeof record.get('weight') === 'number' ? (record.get('weight') as number) : 0,
+          weight: typeof record.get('weight') === 'number' ? (record.get('weight') as number) : 0.5,
         }));
       },
       async mostLinked(max) {

@@ -232,6 +232,40 @@ describe('GET /api/events filters on a real store', () => {
     expect(searched.body.data.map((a: { name: string }) => a.name)).toEqual(['Other', 'T2', 'T1', 'T3']);
   });
 
+  it('trims the names it is given, as stored names are (#106)', async () => {
+    const response = await request(app).get('/api/events').query({ actor: ' Solo ', involving: 'T1 ' }).expect(200);
+    expect(descriptions(response.body)).toEqual(['One']);
+    expect(response.body.filters.actor).toBe('Solo');
+  });
+
+  it('takes a range whose bounds are one instant: the events at it (#106)', async () => {
+    const response = await request(app)
+      .get('/api/events')
+      .query({ startTime: '1902-01-01T00:00:00.000Z', endTime: '1902-01-01T00:00:00.000Z' })
+      .expect(200);
+    expect(response.body.data).toHaveLength(1);
+    expect(response.body.data[0].timestamp).toBe('1902-01-01T00:00:00.000Z');
+    // A range that runs backwards is still refused.
+    await request(app)
+      .get('/api/events')
+      .query({ startTime: '1902-01-02T00:00:00.000Z', endTime: '1902-01-01T00:00:00.000Z' })
+      .expect(400);
+  });
+
+  it('looks up names exactly in /stats/actors, however involved they are (#106)', async () => {
+    const response = await request(app)
+      .get('/api/events/stats/actors')
+      .query({ name: ['T3', 'Solo'], limit: 1 })
+      .expect(200);
+    // Only the exact names (not `Other`, which holds a `t`), the most involved first.
+    expect(response.body.data.map((a: { name: string }) => a.name)).toEqual(['Solo']);
+    expect(response.body.pagination).toMatchObject({ total: 2, hasMore: true });
+    expect(response.body.filters.name).toEqual(['T3', 'Solo']);
+
+    const none = await request(app).get('/api/events/stats/actors').query({ name: 'T' }).expect(200);
+    expect(none.body.data).toEqual([]);
+  });
+
   it('counts with the same filters in /stats/count', async () => {
     const response = await request(app)
       .get('/api/events/stats/count')

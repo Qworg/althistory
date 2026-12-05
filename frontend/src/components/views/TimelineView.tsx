@@ -113,9 +113,14 @@ export function TimelineView() {
   // larger graph the filters are the server's (#106): the search, actors,
   // targets and dates then cover the whole graph, once typing pauses.
   const storeFilters = useGlobalStore((state) => state.activeFilters)
-  const serverFilterKey = useDebounce(eventFilterKey(serverEventFilter(storeFilters)), SERVER_FILTER_SETTLE_MS)
+  const liveFilterKey = eventFilterKey(serverEventFilter(storeFilters))
+  const serverFilterKey = useDebounce(liveFilterKey, SERVER_FILTER_SETTLE_MS)
   const serverFilter = useMemo(() => eventFilterOfKey(serverFilterKey), [serverFilterKey])
   const timelineEvents = useTimelineEvents(linkedEventId ?? selectedEventId, serverFilter)
+  // The server has yet to answer for the filters as they stand: typing has not
+  // paused, or the request is out. Nothing matching then is not an answer.
+  const searchingServer =
+    timelineEvents.largerThanPage && (liveFilterKey !== serverFilterKey || timelineEvents.filtering)
   const eventsQuery = timelineEvents.query
   const arcsQuery = useArcs()
   const fetchedEvents = timelineEvents.events ?? NO_EVENTS
@@ -1079,7 +1084,13 @@ export function TimelineView() {
         {fetchedEvents.length === 0 && fetchedArcs.length === 0 ? (
           <EmptyGraphState kind="empty" />
         ) : events.length === 0 && arcs.length === 0 && filtersActive ? (
-          <EmptyGraphState kind="filtered" onClearFilters={clearFilters} />
+          searchingServer ? (
+            <div className="mx-auto max-w-prose py-12 text-center" role="status" aria-busy="true" data-testid="timeline-searching">
+              <p className="text-sm text-ink-secondary">Searching the whole graph for events that match the filters…</p>
+            </div>
+          ) : (
+            <EmptyGraphState kind="filtered" onClearFilters={clearFilters} />
+          )
         ) : (
         <>
         <div className="mb-2">

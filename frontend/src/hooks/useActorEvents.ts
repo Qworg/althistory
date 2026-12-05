@@ -32,6 +32,27 @@ export function useActorSummary(enabled: boolean) {
 }
 
 /**
+ * One name's own entry in the summary (its events, sides and span over the
+ * whole graph), looked up by the exact name: for an actor past the summary's
+ * first thousand. Null when no event names it. Asks nothing unless `enabled`.
+ */
+export function useActorEntry(enabled: boolean, name: string) {
+  const graphId = useActiveGraphId()
+  return useQuery({
+    queryKey: [...queryKeys.events.all, 'actor', graphId ?? '', name] as const,
+    queryFn: async ({ signal }) => {
+      const { actors } = await apiClient.events.getActors(
+        { limit: 1, offset: 0, name: [name] },
+        { graphId: graphId ?? undefined, signal }
+      )
+      return actors[0] ?? null
+    },
+    enabled: enabled && name !== '',
+    staleTime: 60 * 1000,
+  })
+}
+
+/**
  * The events `name` is the actor or target of, under the filters, oldest
  * first, a page at a time (`fetchNextPage` reads the next); asks nothing
  * unless `enabled` and an actor is named.
