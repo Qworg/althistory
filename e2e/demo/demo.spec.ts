@@ -119,13 +119,37 @@ test('on a desktop with both side panels open, the history opens whole', async (
   await context.close()
 })
 
+/**
+ * The zoom a phone opens at: a touch target (44 px) per event of the extent,
+ * on the plot of the canvas as measured (the canvas less its 56 + 16 px
+ * margins), never past 20x. Not the 800 px placeholder the view renders at
+ * before it has measured its card (#142 review).
+ */
+function touchTargetZoom(eventCount: number, canvasWidth: number): number {
+  return Math.min(20, (eventCount * 44) / (canvasWidth - 72))
+}
+
+test('on a phone, the history opens at a touch target per event', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const phone = await context.newPage()
+  await phone.goto('./?start=main')
+  await expect(phone.getByText(/19 events/).first()).toBeVisible()
+  const view = await settledTimelineView(phone)
+  expect(view.width).toBeLessThan(390)
+  expect(view.k).toBeGreaterThan(1.2)
+  expect(view.k).toBeCloseTo(touchTargetZoom(19, view.width), 2)
+  await context.close()
+})
+
 test('on a phone, a branch opens at its divergence', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   const phone = await context.newPage()
   await phone.goto('./?start=branch')
   await expect(phone.getByText(/21 events/).first()).toBeVisible()
-  // A phone opens zoomed in to about a touch target per event.
-  expect((await settledTimelineView(phone)).k).toBeGreaterThan(1.2)
+  // A touch target per event of the extent: the branch's 21 and the 19 of
+  // the history it came from, drawn as its baseline.
+  const view = await settledTimelineView(phone)
+  expect(view.k).toBeCloseTo(touchTargetZoom(40, view.width), 2)
   // The divergence (12 Jul 1860) is on screen, and the first event (1834) is not.
   const inView = async (label: RegExp) => {
     const box = await phone.locator('g[data-timeline-mark="event"]').evaluateAll(

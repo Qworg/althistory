@@ -324,6 +324,9 @@ export function TimelineView() {
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
   const [dimensions, setDimensions] = useState({ width: 800, height: 240 })
+  // Whether `dimensions.width` is the card's, or still the placeholder above:
+  // the timeline's opening zoom on a phone waits for the card's (#142).
+  const [widthMeasured, setWidthMeasured] = useState(false)
 
   // Sized to its content: the timeline's own layout (arc rows from the top,
   // then three label rows and the event track, plus the divergence band and
@@ -379,6 +382,7 @@ export function TimelineView() {
         const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
         const width = Math.max(280, Math.floor(rect.width - padding))
         setDimensions({ width, height: dynamicHeight })
+        setWidthMeasured(true)
       }
     }
 
@@ -1084,6 +1088,7 @@ export function TimelineView() {
             selectedArcId={selectedArcId}
             onPressureSelect={handlePressureSelect}
             width={dimensions.width}
+            widthMeasured={widthMeasured}
             height={dynamicHeight}
             fitToViewTrigger={sessionData.viewportState.timeline.fitToViewTrigger}
             onEventSelect={handleEventSelect}

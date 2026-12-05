@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import { Timeline } from './Timeline'
+import { DEFAULT_TIMELINE_MARGIN } from './timelineLayout'
 import recordingText from '@/demo/recording.json?raw'
 import type { Arc, Event } from '@/types'
 
@@ -18,6 +19,9 @@ const recording = JSON.parse(recordingText) as {
 const engineAge = recording.entities[recording.mainGraphId]!
 const events = engineAge.events as Event[]
 const arcs = engineAge.arcs as Arc[]
+
+/** The plot's width on a canvas `width` px wide: the canvas less the default margins. */
+const plotWidth = (width: number): number => width - DEFAULT_TIMELINE_MARGIN.left - DEFAULT_TIMELINE_MARGIN.right
 
 const zoomK = (): number => {
   const host = document.querySelector('svg[data-timeline-canvas]') as (SVGSVGElement & { __zoom?: { k: number } }) | null
@@ -65,6 +69,27 @@ describe('the timeline\'s opening zoom', () => {
     device(390)
     render(<Timeline events={events} arcs={arcs} width={390} />)
     expect(zoomK()).toBeGreaterThan(1.2)
+  })
+
+  it('waits on a phone for the measured canvas, not the placeholder width its parent gave first', () => {
+    device(390, true)
+    // TimelineView renders at 800 px until it has measured its card.
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={800} widthMeasured={false} />)
+    expect(zoomK()).toBe(1)
+    rerender(<Timeline events={events} arcs={arcs} width={310} widthMeasured />)
+    // A touch target per event on the 310 px canvas's plot.
+    expect(zoomK()).toBeCloseTo((19 * 44) / plotWidth(310), 2)
+  })
+
+  it('waits for the measured canvas even when the placeholder would have zoomed', () => {
+    device(390, true)
+    // 40 events zoom on the 800 px placeholder too (40 * 44 / 728 > 1.2): that
+    // zoom must not stand for the real canvas's.
+    const many = Array.from({ length: 40 }, (_, i) => ({ ...events[0]!, id: `e${i}`, timestamp: new Date(Date.UTC(1840, 0, 1 + i * 30)).toISOString() }))
+    const { rerender } = render(<Timeline events={many} arcs={[]} width={800} widthMeasured={false} />)
+    expect(zoomK()).toBe(1)
+    rerender(<Timeline events={many} arcs={[]} width={310} widthMeasured />)
+    expect(zoomK()).toBeCloseTo((40 * 44) / plotWidth(310), 2)
   })
 
   it('opens zoomed on a touch screen whose canvas is narrow, at any window width', () => {

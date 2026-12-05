@@ -90,6 +90,13 @@ export interface TimelineProps {
   pressures?: PressureWithContext[]
   width?: number
   /**
+   * Whether `width` is the measured width of the space the canvas has (the
+   * default), or a placeholder its parent gives before it has measured. The
+   * opening zoom on a phone waits for the measured width: run against a
+   * placeholder, it was spent on a canvas the phone never shows (#142).
+   */
+  widthMeasured?: boolean
+  /**
    * Minimum SVG height. The canvas always grows to fit what it draws (arc
    * rows, label rows, the event track, the baseline lane, the axis), so a
    * parent can omit this; see timelineContentHeight() in timelineLayout.ts.
@@ -352,6 +359,7 @@ const Timeline = memo(function Timeline({
   arcs,
   pressures = [],
   width = 1000,
+  widthMeasured = true,
   height,
   margin = DEFAULT_TIMELINE_MARGIN,
   fitToViewTrigger = 0,
@@ -1621,7 +1629,9 @@ const Timeline = memo(function Timeline({
     // divergence, a third of the way in, because that is where it differs from
     // the history it came from; anything else opens at the start.
     const extentKey = `${toAxisTime(originalExtent.start)}-${toAxisTime(originalExtent.end)}-${divergenceTime ?? ''}`
-    if (opensZoomedForTouch() && narrowZoomAppliedRef.current !== extentKey) {
+    // Not before the canvas is measured: once applied (or found not to
+    // apply) for an extent, it is not tried again at the real width.
+    if (widthMeasured && opensZoomedForTouch() && narrowZoomAppliedRef.current !== extentKey) {
       narrowZoomAppliedRef.current = extentKey
       const k = Math.min(MAX_ZOOM, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
       // Not over a view the user zoomed or panned to: one the extent change
@@ -1646,7 +1656,7 @@ const Timeline = memo(function Timeline({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime])
+  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured])
 
   // Pan/zoom keys of the canvas (arrow keys and PageUp/PageDown pan, +/-
   // zoom, 0 resets). Returns whether the key was one of them.

@@ -6,7 +6,7 @@
  * tiles, a chip row and a list, each in a card -- stood taller than it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
 import { TimelineView } from './TimelineView'
@@ -151,5 +151,14 @@ describe('TimelineView layout', () => {
     for (const label of ['Total', 'Visible', 'Avg Confidence', 'Hidden']) {
       expect(screen.queryByText(label, { exact: true })).not.toBeInTheDocument()
     }
+  })
+
+  // #142: on a phone the timeline's opening zoom waits for the measured card;
+  // spent on the 800 px placeholder, it was never tried at the real width.
+  it('says the canvas width is a placeholder until it has measured the card', async () => {
+    renderView()
+    expect(probe.props?.width).toBe(800)
+    expect(probe.props?.widthMeasured).toBe(false)
+    await waitFor(() => expect(probe.props?.widthMeasured).toBe(true))
   })
 })

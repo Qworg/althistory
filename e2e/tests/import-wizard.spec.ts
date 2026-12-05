@@ -192,8 +192,11 @@ function validateAnswer(doc: ExportDocument, request: ImportRequest): { status: 
   }
 }
 
-/** Open the wizard, upload `doc`, choose a merge, and stop at Validate with its warning. */
-async function uploadAndValidateMerge(page: Page, doc: ExportDocument) {
+/**
+ * Open the wizard, upload `doc`, validate it as a merge (with its warning) and
+ * preview it, and stop on the Conflicts step with `conflicts` unresolved.
+ */
+async function toConflicts(page: Page, doc: ExportDocument, conflicts: number) {
   await page.goto('/')
   await expect(page.getByText('3 events · 1 arc')).toBeVisible()
   await page.getByRole('button', { name: 'Bring in history' }).click()
@@ -228,16 +231,22 @@ async function uploadAndValidateMerge(page: Page, doc: ExportDocument) {
   await expect(dialog.getByRole('button', { name: 'Continue to Preview' })).toBeEnabled()
   await dialog.getByRole('button', { name: 'Continue to Preview' }).click()
 
-  // Preview of the merge: two ids the graph already holds.
+  // Preview of the merge: ids the graph already holds.
   await expect(dialog.getByRole('heading', { name: 'Import Preview' })).toBeVisible()
   await expect(dialog.getByRole('radio', { name: /Merge into Current Graph/ })).toBeChecked()
-  await expect(dialog.getByText('There are 2 conflict(s) that need to be resolved before importing.')).toBeVisible()
+  await expect(dialog.getByText(`There are ${conflicts} conflict(s) that need to be resolved before importing.`)).toBeVisible()
   await dialog.getByRole('button', { name: 'Resolve Conflicts' }).click()
 
-  // Conflicts: both must be settled; Overwrite All settles both.
+  // Conflicts: every one must be settled before the import.
   await expect(dialog.getByRole('heading', { name: 'Resolve Conflicts' })).toBeVisible()
-  await expect(dialog.getByText('0 / 2 resolved')).toBeVisible()
+  await expect(dialog.getByText(`0 / ${conflicts} resolved`)).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Continue to Import' })).toBeDisabled()
+  return dialog
+}
+
+/** Open the wizard through to the import step, every conflict overwritten with Overwrite All. */
+async function uploadAndValidateMerge(page: Page, doc: ExportDocument) {
+  const dialog = await toConflicts(page, doc, 2)
   await dialog.getByRole('button', { name: 'Overwrite All' }).click()
   await expect(dialog.getByText('2 / 2 resolved')).toBeVisible()
   await dialog.getByRole('button', { name: 'Continue to Import' }).click()
@@ -370,19 +379,127 @@ test.describe('import wizard', () => {
     await expect(dialog.getByRole('heading', { name: 'Resolve Conflicts' })).toBeVisible()
     await expect(dialog.getByText('2 / 2 resolved')).toBeVisible()
     await expect(dialog.getByRole('button', { name: 'Continue to Import' })).toBeEnabled()
-    // A step starts clean: the refusal was the import step's.
+    // The error was the import step's; its reasons stay as a note on the
+    // choices, until the next attempt.
     await expect(reasons).toHaveCount(0)
+    const note = dialog.getByRole('region', { name: 'Why the last import was refused' })
+    await expect(note).toContainText(summary)
+    await expect(note.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
 
     // Forward again, the next attempt sends the same choices.
     await dialog.getByRole('button', { name: 'Continue to Import' }).click()
     await dialog.getByRole('button', { name: 'Start Import' }).click()
     await expect(dialog.getByRole('heading', { name: 'Import Complete' })).toBeVisible()
+    await expect(note).toHaveCount(0)
 
     const imports = requests.filter((request) => request.method === 'POST' && request.path === '/import')
     expect(imports).toHaveLength(2)
     for (const sent of imports) {
       expect(sent.body).toMatchObject({ mode: 'merge', conflictResolution: 'manual', manualResolutions: OVERWRITE_BOTH })
     }
+    expect(state.unhandled).toEqual([])
+  })
+
+  test('one choice settles every conflict of an entity, and a refused sync import lists why', async ({ page }) => {
+    const state = await installApiStub(page)
+    const doc = exportDocument({ hastings: '1066-08-28T09:00:00.000Z', stamford: '1066-09-25T09:00:00.000Z' })
+    // Hastings raises two conflicts, an id the graph holds and a date outside
+    // its arc; the import settles the entity once, so one choice is both's.
+    const preview = mergePreview(doc)
+    preview.conflicts.splice(1, 0, {
+      id: 'conflict-temporal-event-evt-hastings',
+      type: 'temporal-violation',
+      severity: 'error',
+      entityType: 'event',
+      entityId: 'evt-hastings',
+      existingEntity: { id: 'arc-norman-conquest', name: 'Norman Conquest', start_time: '1066-09-01T00:00:00.000Z', end_time: '1066-12-31T23:59:59.000Z' } as never,
+      incomingEntity: doc.data.events[0]!,
+      suggestedResolution: 'skip',
+      message: 'Temporal violation: event "evt-hastings" timestamp falls outside assigned arc "arc-norman-conquest" boundaries',
+    })
+    const refusal = [
+      {
+        path: '$.data.events[0]',
+        message: 'Event "evt-hastings" (1066-08-28T09:00:00.000Z) falls outside arc "Norman Conquest" (1066-09-01T00:00:00.000Z to 1066-12-31T23:59:59.000Z)',
+        code: 'ARC_HIERARCHY_VIOLATION',
+      },
+      {
+        path: '$.data.causalRelationships[0]',
+        message: 'Causal paradox: cause event (evt-hastings) occurs after effect event (evt-stamford)',
+        code: 'CAUSAL_PARADOX',
+      },
+    ]
+    const message = `The import was refused: ${refusal[0]!.message} (and 1 more)`
+    const requests = await stubImportApi(page, (request) => {
+      if (request.method === 'POST' && request.path === '/import/validate') return validateAnswer(doc, request)
+      if (request.method === 'POST' && request.path === '/import/preview') return { status: 200, body: preview }
+      if (request.method === 'POST' && request.path === '/import') {
+        // A refused sync import (routes/import.ts): the error envelope, its
+        // reasons in `details.errors`, the rest of the result beside it.
+        const { errors: _errors, ...rest } = importResult(false, refusal)
+        void _errors
+        return {
+          status: 400,
+          body: {
+            ...rest,
+            async: false,
+            error: {
+              code: 'IMPORT_REFUSED',
+              message,
+              details: { errors: refusal },
+              timestamp: FIXED_NOW,
+              path: '/api/import',
+              requestId: 'req-e2e-1',
+            },
+          },
+        }
+      }
+      return { status: 404, body: { success: false, error: { code: 'NOT_FOUND', message: `unstubbed ${request.method} ${request.path}` } } }
+    })
+
+    const dialog = await toConflicts(page, doc, 3)
+    /** The choice named `choice` on the conflict row whose message is `text`. */
+    const choose = (text: string, choice: 'Skip' | 'Overwrite' | 'Rename') =>
+      dialog
+        .locator('div')
+        .filter({ has: page.getByText(text, { exact: true }) })
+        .last()
+        .getByRole('button', { name: choice, exact: true })
+
+    // Overwrite on Hastings' id settles its date conflict too.
+    await choose('Event with ID "evt-hastings" already exists', 'Overwrite').click()
+    await expect(dialog.getByText('2 / 3 resolved')).toBeVisible()
+    await choose('Event with ID "evt-stamford" already exists', 'Skip').click()
+    await expect(dialog.getByText('3 / 3 resolved')).toBeVisible()
+    // A change on the date conflict changes the id conflict with it.
+    await choose('Temporal violation: event "evt-hastings" timestamp falls outside assigned arc "arc-norman-conquest" boundaries', 'Rename').click()
+    await dialog.getByRole('button', { name: 'Continue to Import' }).click()
+    await dialog.getByRole('button', { name: 'Start Import' }).click()
+
+    const imports = () => requests.filter((request) => request.method === 'POST' && request.path === '/import')
+    await expect.poll(() => imports().length).toBe(1)
+    expect(imports()[0]!.body).toMatchObject({
+      mode: 'merge',
+      conflictResolution: 'manual',
+      manualResolutions: {
+        'conflict-event-evt-hastings': 'rename',
+        'conflict-temporal-event-evt-hastings': 'rename',
+        'conflict-event-evt-stamford': 'skip',
+      },
+    })
+
+    // Refused at once: the message, and each reason under it.
+    await expect(dialog.getByRole('heading', { name: 'Import Failed' }).first()).toBeVisible()
+    await expect(dialog.getByRole('alert')).toContainText(message)
+    const reasons = dialog.getByRole('list', { name: 'Why the import was refused' })
+    await expect(reasons.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
+
+    // Back to the choices, which are kept, with the reasons as a note.
+    await dialog.getByRole('button', { name: 'Back' }).click()
+    await expect(dialog.getByRole('heading', { name: 'Resolve Conflicts' })).toBeVisible()
+    await expect(dialog.getByText('3 / 3 resolved')).toBeVisible()
+    const note = dialog.getByRole('region', { name: 'Why the last import was refused' })
+    await expect(note.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
     expect(state.unhandled).toEqual([])
   })
 })

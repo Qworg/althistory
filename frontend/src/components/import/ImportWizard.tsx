@@ -81,7 +81,16 @@ export function ImportWizard({
   // FIX #17: Track current async job for cancellation
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
   /** Each problem of a refused import, shown under the error so none is hidden behind the first. */
+  // Belongs to the error on screen: cleared when the step or the mode changes,
+  // so a later, different error never shows this list under it.
   const [refusalErrors, setRefusalErrors] = useState<string[]>([])
+  /**
+   * The last refused import, kept as a note on the step Back leads to (the
+   * choices that made it) until the next attempt, a change of mode or another
+   * file: a step starts clean, which took the reasons away as the user went
+   * back to act on them.
+   */
+  const [lastRefusal, setLastRefusal] = useState<{ message: string; errors: string[] } | null>(null)
   const [isCancelling, setIsCancelling] = useState(false)
   
   // FIX #2: Track polling interval for cleanup
@@ -145,6 +154,8 @@ export function ImportWizard({
     async (data: AlthistoryExport) => {
       dispatch({ type: 'SET_DATA', payload: data })
       dispatch({ type: 'SET_ERROR', payload: null })
+      setRefusalErrors([])
+      setLastRefusal(null)
 
       // Its dates are read as the mode it will be imported in reads them (a
       // new graph's own calendars, or the target's); a change of mode checks
@@ -206,6 +217,8 @@ export function ImportWizard({
       // was not checked and previewed.
       dispatch({ type: 'SET_MODE', payload: mode })
       dispatch({ type: 'SET_ERROR', payload: null })
+      setRefusalErrors([])
+      setLastRefusal(null)
 
       if (!state.data) return
       const seq = ++checkSeq.current
@@ -306,6 +319,7 @@ export function ImportWizard({
     if (!state.data || executingRef.current) return
     executingRef.current = true
     setRefusalErrors([])
+    setLastRefusal(null)
 
     // Clear any existing poll interval
     if (pollIntervalRef.current) {
@@ -375,10 +389,13 @@ export function ImportWizard({
                 dispatch({ type: 'SET_RESULT', payload: job.result as ImportResult })
               } else if (job.status === 'failed') {
                 // A refused import lists why, as a refused sync import does.
-                setRefusalErrors(jobRefusalErrorsOf(job))
+                const reasons = jobRefusalErrorsOf(job)
+                const message = job.error || 'Import failed'
+                setRefusalErrors(reasons)
+                if (reasons.length > 0) setLastRefusal({ message, errors: reasons })
                 dispatch({
                   type: 'SET_ERROR',
-                  payload: job.error || 'Import failed',
+                  payload: message,
                 })
               } else if (job.status === 'cancelled') {
                 dispatch({
@@ -445,10 +462,13 @@ export function ImportWizard({
         pollIntervalRef.current = null
       }
       setExecuteProgress(0)
-      setRefusalErrors(refusalErrorsOf(error))
+      const reasons = refusalErrorsOf(error)
+      const message = error instanceof Error ? error.message : 'Import failed'
+      setRefusalErrors(reasons)
+      if (reasons.length > 0) setLastRefusal({ message, errors: reasons })
       dispatch({
         type: 'SET_ERROR',
-        payload: error instanceof Error ? error.message : 'Import failed',
+        payload: message,
       })
     }
   }, [state.data, state.targetGraphId, state.mode, state.resolutions, executeMutation, pollingIntervalMs])
@@ -463,6 +483,8 @@ export function ImportWizard({
 
   // Handle back navigation
   const handleBack = useCallback(() => {
+    // The error on screen is this step's; a refusal stays as a note (lastRefusal).
+    setRefusalErrors([])
     // Back through the steps the user passes: Conflicts only when the preview
     // found some (Back from Import used to land on an empty Conflicts step).
     const hasConflictStep = (state.preview?.conflicts?.length ?? 0) > 0
@@ -472,6 +494,7 @@ export function ImportWizard({
       // If going back from execute after completion, reset
       if (state.step === 'execute' && state.result) {
         dispatch({ type: 'RESET' })
+        setLastRefusal(null)
         shownMode.current = initialImportState.mode
         checkSeq.current += 1
         return
@@ -593,6 +616,25 @@ export function ImportWizard({
               </ul>
             )}
           </div>
+        )}
+
+        {lastRefusal && (state.step === 'conflicts' || state.step === 'preview') && (
+          <section
+            aria-label="Why the last import was refused"
+            className="rounded-md border border-line bg-subtle p-3 text-sm text-ink-secondary"
+          >
+            <p>
+              <span className="font-medium text-ink">The last import was refused.</span> {lastRefusal.message}
+            </p>
+            <ul className="mt-2 list-disc space-y-0.5 pl-5">
+              {lastRefusal.errors.slice(0, MAX_LISTED_IMPORT_ERRORS).map((line, index) => (
+                <li key={index}>{line}</li>
+              ))}
+              {lastRefusal.errors.length > MAX_LISTED_IMPORT_ERRORS && (
+                <li>and {lastRefusal.errors.length - MAX_LISTED_IMPORT_ERRORS} more</li>
+              )}
+            </ul>
+          </section>
         )}
 
         <div>
