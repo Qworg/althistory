@@ -5,9 +5,11 @@
  * The counters live in this process. `checkLimit` and `recordRequest` only
  * touch the in-memory map; nothing reads Redis on the request path. Once every
  * `persistenceIntervalMs` (30 s by default) the whole map is written to
- * `<dataDir>/rate-limits/limits.json` and, when a Redis client is configured,
+ * `<dataDir>/rate-limits/limits.json` (through a temporary file renamed into
+ * place, so a crash mid-write leaves the previous file whole) and, when a Redis client is configured,
  * to the `althistory:rate-limits:state` key. `initialize` reads one of those
- * back, preferring Redis.
+ * back, preferring Redis. Every `cleanupIntervalMs` (ten minutes) the counters
+ * of keys that have stopped calling are dropped.
  *
  * That makes the state resilient to a restart, but it does **not** make it
  * shared: two replicas each keep their own counters and each overwrite the
@@ -24,6 +26,11 @@ import { RateLimitConfig, RateLimitState } from '../models/ApiKey';
 export interface RateLimitServiceConfig {
   dataDir: string;
   persistenceIntervalMs?: number;
+  /**
+   * How often counters whose windows have all ended (and whose request
+   * history is over a day old) are dropped: ten minutes by default.
+   */
+  cleanupIntervalMs?: number;
   redisClient?: RedisClientType;
 }
 
@@ -117,7 +124,11 @@ export class RateLimitService {
   private readonly persistenceIntervalMs: number;
   private readonly redisClient?: RedisClientType;
   private limits: Map<string, InternalRateLimitState> = new Map();
+  private readonly cleanupIntervalMs: number;
   private persistenceInterval?: NodeJS.Timeout;
+  private cleanupInterval?: NodeJS.Timeout;
+  /** Counts the writes begun, so an older one never renames over a newer. */
+  private writeGeneration = 0;
   private initialized = false;
   private dirty = false;
 
@@ -126,6 +137,7 @@ export class RateLimitService {
     this.limitsDir = path.join(config.dataDir, 'rate-limits');
     this.limitsFilePath = path.join(this.limitsDir, 'limits.json');
     this.persistenceIntervalMs = config.persistenceIntervalMs || 30000; // 30 seconds default
+    this.cleanupIntervalMs = config.cleanupIntervalMs || 10 * 60 * 1000;
     this.redisClient = config.redisClient;
   }
 
@@ -146,6 +158,14 @@ export class RateLimitService {
       this.persistState().catch(console.error);
     }, this.persistenceIntervalMs);
 
+    // Drop the counters of keys that have stopped calling (or were revoked),
+    // so they leave memory and the state file. The timer never keeps the
+    // process alive on its own.
+    this.cleanupInterval = setInterval(() => {
+      this.cleanup();
+    }, this.cleanupIntervalMs);
+    this.cleanupInterval.unref();
+
     this.initialized = true;
   }
 
@@ -156,6 +176,10 @@ export class RateLimitService {
     if (this.persistenceInterval) {
       clearInterval(this.persistenceInterval);
       this.persistenceInterval = undefined;
+    }
+    if (this.cleanupInterval) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = undefined;
     }
 
     // Persist final state synchronously
@@ -485,10 +509,23 @@ export class RateLimitService {
     }
   }
 
+  /**
+   * Where a write goes before it is renamed over the state file, so a crash or
+   * a full disk mid-write leaves the previous file rather than a truncated one
+   * that the next start could not read.
+   */
+  private tempPath(generation: number): string {
+    return `${this.limitsFilePath}.${process.pid}.${generation}.tmp`;
+  }
+
   private async persistState(): Promise<void> {
     if (!this.dirty) return;
 
     const states = Array.from(this.limits.values());
+    const generation = ++this.writeGeneration;
+    // Cleared now, so a request counted while the write is under way marks
+    // the state dirty again for the next tick.
+    this.dirty = false;
 
     if (this.redisClient && this.redisClient.isOpen) {
       try {
@@ -500,18 +537,38 @@ export class RateLimitService {
       }
     }
 
-    await fs.promises.writeFile(this.limitsFilePath, JSON.stringify(states, null, 2), 'utf8');
-    this.dirty = false;
+    const tempPath = this.tempPath(generation);
+    try {
+      await fs.promises.writeFile(tempPath, JSON.stringify(states, null, 2), 'utf8');
+      // A newer write (another tick, or stop()'s final one) has begun since
+      // this one did: let it win rather than put back older counters.
+      if (generation !== this.writeGeneration) {
+        await fs.promises.rm(tempPath, { force: true });
+        return;
+      }
+      await fs.promises.rename(tempPath, this.limitsFilePath);
+    } catch (error) {
+      this.dirty = true;
+      await fs.promises.rm(tempPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private persistStateSync(): void {
     if (!this.dirty) return;
 
+    const tempPath = this.tempPath(++this.writeGeneration);
     try {
       const states = Array.from(this.limits.values());
-      fs.writeFileSync(this.limitsFilePath, JSON.stringify(states, null, 2), 'utf8');
+      fs.writeFileSync(tempPath, JSON.stringify(states, null, 2), 'utf8');
+      fs.renameSync(tempPath, this.limitsFilePath);
       this.dirty = false;
     } catch (err) {
+      try {
+        fs.rmSync(tempPath, { force: true });
+      } catch {
+        // Nothing more to do: the previous state file is still whole.
+      }
       console.error('Failed to persist rate limit state:', err);
     }
   }

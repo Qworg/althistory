@@ -9,6 +9,13 @@ import * as os from 'os';
 import { RateLimitService, RateLimitServiceConfig } from './RateLimitService';
 import { RateLimitConfig } from '../models/ApiKey';
 
+// `fs`'s own exports cannot be spied on, so its synchronous writer is wrapped
+// once here (still the real one unless a test says otherwise).
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync) };
+});
+
 describe('RateLimitService', () => {
   let rateLimitService: RateLimitService;
   let testDir: string;
@@ -392,6 +399,109 @@ describe('RateLimitService', () => {
 
       // State should be gone
       expect(rateLimitService.getState('key-cleanup')).toBeNull();
+    });
+  });
+
+  describe('periodic cleanup (#139)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('drops the counters of keys that stopped calling, on its own timer', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      const service = new RateLimitService({ ...config, cleanupIntervalMs: 5 * 60 * 1000 });
+      await service.initialize();
+      service.recordRequest('key-gone', defaultRateLimit);
+      const now = Date.now();
+      const internal = (service as any).limits.get('key-gone');
+      internal.minute.resetAt = now - 1000;
+      internal.hour.resetAt = now - 1000;
+      internal.day.resetAt = now - 1000;
+      internal.hourly = [{ start: now - 25 * 60 * 60 * 1000, count: 1 }];
+
+      vi.advanceTimersByTime(5 * 60 * 1000);
+
+      expect(service.getState('key-gone')).toBeNull();
+      service.stop();
+    });
+
+    it('does not hold the process open, and stop() clears it', async () => {
+      const service = new RateLimitService(config);
+      await service.initialize();
+      const timer = (service as any).cleanupInterval as NodeJS.Timeout | undefined;
+      expect(timer).toBeDefined();
+      expect(timer!.hasRef()).toBe(false);
+
+      const cleared = vi.spyOn(globalThis, 'clearInterval');
+      service.stop();
+      expect(cleared).toHaveBeenCalledWith(timer);
+    });
+  });
+
+  describe('crash-safe state file (#139)', () => {
+    const limitsFile = () => path.join(testDir, 'rate-limits', 'limits.json');
+    const leftovers = () => fs.readdirSync(path.join(testDir, 'rate-limits')).filter((name) => name !== 'limits.json');
+
+    it('a write that fails part-way leaves the previous file whole (async path)', async () => {
+      rateLimitService.recordRequest('key-before', defaultRateLimit);
+      await (rateLimitService as any).persistState();
+      const before = fs.readFileSync(limitsFile(), 'utf8');
+
+      // The disk fills mid-write: half the JSON lands, then the write fails.
+      const realWriteFile = fs.promises.writeFile;
+      vi.spyOn(fs.promises, 'writeFile').mockImplementation((async (target: fs.PathLike, data: string) => {
+        await realWriteFile(target, data.slice(0, Math.floor(data.length / 2)), 'utf8');
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }) as typeof fs.promises.writeFile);
+
+      rateLimitService.recordRequest('key-after', defaultRateLimit);
+      await expect((rateLimitService as any).persistState()).rejects.toThrow('no space');
+
+      expect(fs.readFileSync(limitsFile(), 'utf8')).toBe(before);
+      expect(() => JSON.parse(fs.readFileSync(limitsFile(), 'utf8'))).not.toThrow();
+      expect(leftovers()).toEqual([]);
+      // still dirty, so the next tick tries again
+      expect((rateLimitService as any).dirty).toBe(true);
+    });
+
+    it('a write that fails part-way leaves the previous file whole (sync path, on stop)', async () => {
+      rateLimitService.recordRequest('key-before', defaultRateLimit);
+      await (rateLimitService as any).persistState();
+      const before = fs.readFileSync(limitsFile(), 'utf8');
+
+      const realWriteFileSync = (await vi.importActual<typeof import('fs')>('fs')).writeFileSync;
+      vi.mocked(fs.writeFileSync).mockImplementationOnce(((target: fs.PathOrFileDescriptor, data: string) => {
+        realWriteFileSync(target, data.slice(0, Math.floor(data.length / 2)), 'utf8');
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }) as typeof fs.writeFileSync);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      rateLimitService.recordRequest('key-after', defaultRateLimit);
+      rateLimitService.stop();
+
+      expect(fs.readFileSync(limitsFile(), 'utf8')).toBe(before);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('an older write that finishes after a newer one does not put back older counters', async () => {
+      rateLimitService.recordRequest('key-race', defaultRateLimit);
+      const realWriteFile = fs.promises.writeFile;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce((async (...args: Parameters<typeof realWriteFile>) => {
+        await held;
+        return realWriteFile(...args);
+      }) as typeof fs.promises.writeFile);
+
+      const slow = (rateLimitService as any).persistState();
+      rateLimitService.recordRequest('key-race', defaultRateLimit);
+      rateLimitService.stop(); // the final, synchronous write
+      release();
+      await slow;
+
+      const saved = JSON.parse(fs.readFileSync(limitsFile(), 'utf8'));
+      expect(saved.find((s: any) => s.keyId === 'key-race').minute.count).toBe(2);
+      expect(leftovers()).toEqual([]);
     });
   });
 
