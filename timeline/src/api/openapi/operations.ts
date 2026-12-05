@@ -98,11 +98,32 @@ const TIME_RANGE = [
 
 /**
  * The filters of `GET /api/events` and its count: every one given applies,
- * together, and either bound may be given alone.
+ * together, and either bound may be given alone. A list filter is the
+ * parameter repeated, once for each name (`?actor=a&actor=b`).
  */
 const EVENT_FILTERS = [
-  { name: 'actor', type: 'string', description: 'Only the events of this actor.' },
-  { name: 'target', type: 'string', description: 'Only the events with this target (with `actor`, both must match).' },
+  {
+    name: 'actor',
+    type: 'string',
+    description: 'Only the events of this actor; repeat it for several (an event of any of them).',
+  },
+  {
+    name: 'target',
+    type: 'string',
+    description: 'Only the events with this target; repeat it for several. With `actor`, both must match.',
+  },
+  {
+    name: 'involving',
+    type: 'string',
+    description:
+      'Only the events whose actor or target is this name (an actor’s own events, on either side); repeat it for several.',
+  },
+  {
+    name: 'q',
+    type: 'string',
+    description:
+      'Only the events whose description, actor or target holds this text, in any case. No index serves it: it reads every event the other filters leave.',
+  },
   {
     name: 'startTime',
     type: 'string',
@@ -114,6 +135,13 @@ const EVENT_FILTERS = [
     description: 'Only the events at or before this instant (ISO 8601). May be given without `startTime`.',
   },
 ];
+
+/** The size of a part of the causal graph (`GET /api/causal/neighbourhood` and `/overview`). */
+const GRAPH_PART_LIMIT = {
+  name: 'limit',
+  type: 'integer',
+  description: 'The most events to answer, from 1 to 1000 (200 when not given).',
+};
 
 export const OPERATIONS: Record<string, OperationSpec> = {
   // --- service -------------------------------------------------------------
@@ -305,7 +333,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [...EVENT_FILTERS, ...LIMIT_OFFSET],
     responses: {
       '400':
-        'A bound that is not ISO 8601, `startTime` not before `endTime`, a filter given twice, or a bad `limit`/`offset`.',
+        'A bound that is not ISO 8601, `startTime` not before `endTime`, `q` or a bound given twice, more than 100 names in one list filter, or a bad `limit`/`offset`.',
     },
   },
   'POST /api/events': {
@@ -342,6 +370,20 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: EVENT_FILTERS,
+  },
+  'GET /api/events/stats/actors': {
+    summary:
+      'The names the events give as actor or target, the most involved first (then by name), with how many events ' +
+      'each is in, on which side, and its first and last. Reads every event of the graph.',
+    response: 'ActorSummary',
+    responseIsList: true,
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      { name: 'q', type: 'string', description: 'Only the names that hold this text, in any case.' },
+      { name: 'limit', type: 'integer', description: 'How many names to return (1 to 1000; 100 when not given).' },
+      { name: 'offset', type: 'integer', description: 'How many names to skip.' },
+    ],
   },
 
   // --- arcs ----------------------------------------------------------------
@@ -561,6 +603,37 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         description: 'Which relationships to look for: `cause`, `effect` or both.',
       },
     ],
+  },
+  'GET /api/causal/neighbourhood': {
+    summary:
+      'The events within `depth` links of the focus events, either way along each link, nearest first (and, a link ' +
+      'further out, those reached by the strongest link first), at most `limit` of them; with every link between two ' +
+      'of them, and for each how many of its links lead outside. Needs `read:events` as well as `read:relationships`.',
+    response: 'CausalGraphPart',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      {
+        name: 'eventId',
+        type: 'string',
+        required: true,
+        description:
+          'A focus event; repeat it for several (at most 50). Ids the graph does not hold are answered in `missing`.',
+      },
+      { name: 'depth', type: 'integer', description: 'How many links out, from 1 to 5 (2 when not given).' },
+      GRAPH_PART_LIMIT,
+    ],
+    responses: { 404: 'No focus id is an event of the graph.' },
+  },
+  'GET /api/causal/overview': {
+    summary:
+      'The events with the most links (then the earliest), at most `limit` of them, with every link between two of ' +
+      'them, and for each how many of its links lead outside: a large graph seen whole. Reads every event of the graph. ' +
+      'Needs `read:events` as well as `read:relationships`.',
+    response: 'CausalGraphPart',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [GRAPH_PART_LIMIT],
   },
   'POST /api/causal/validate': {
     summary: 'Check one proposed causal link for a temporal paradox and for problems with its own fields.',
