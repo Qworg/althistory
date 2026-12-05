@@ -329,8 +329,9 @@ in either mode.
    engines record the parent the arc ends with in its `metadata.parentArcId`
    too (and none for a top-level arc), so the live store, which reads the
    parent from there, agrees with the head. A live store rebuilt from an
-   older head records the head's parent the same way; the head itself is
-   left as it was. Each entity has one conflict at
+   older head records the head's parent the same way, and none for a
+   top-level arc, whatever that head says; the head itself is left as it
+   was. Each entity has one conflict at
    most: an id the graph holds is its `duplicate-id` conflict, and the choice
    made for it is the one applied; an arc the graph does not hold that lies
    outside its parent (as the document gives the parent or as the graph holds

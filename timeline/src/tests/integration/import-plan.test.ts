@@ -748,7 +748,9 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
       id,
       data: { id, name: id, description: id, start_time: Y(parent ? 1100 : 1000), end_time: Y(parent ? 1900 : 2000), level: parent ? 1 : 0, parent_arc_id: parent, ...(metadata ? { metadata } : {}) },
     });
-    const added = [arc('X', null), arc('Z', null), arc('Y', 'X', { parentArcId: 'Z', note: 'kept' }), arc('V', 'X'), arc('R', null, { parentArcId: 'X' })];
+    // R: level 1, no field, its parent in its metadata only.
+    const r = arc('R', null, { parentArcId: 'X' });
+    const added = [arc('X', null), arc('Z', null), arc('Y', 'X', { parentArcId: 'Z', note: 'kept' }), arc('V', 'X'), { ...r, data: { ...r.data, level: 1, start_time: Y(1100), end_time: Y(1900) } }];
     await container.graphRepository.commitChanges(graph.id, { added, modified: [], deleted: [] }, 'import', 'stale');
     // R: no field, so its metadata's parent is its parent (as the export reads it).
     await container.liveStoreSyncService.materialize(graph.id, 'sync');

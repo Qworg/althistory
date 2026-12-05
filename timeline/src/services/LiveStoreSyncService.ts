@@ -353,8 +353,11 @@ export class LiveStoreSyncService {
       // head's is its `parent_arc_id` first (as the export reads it). A head
       // written before the importers recorded the parent there can hold none,
       // or a stale one, so the live arc records the head's parent: the head
-      // itself, which is history, is left as it is.
-      const parent = asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null);
+      // itself, which is history, is left as it is. A top-level arc has no
+      // parent, whatever an older head (or one a rollback brings back) says,
+      // as a write of the head drops it (`consistentParent`).
+      const level = asNumber(data.level, 1);
+      const parent = level === 0 ? null : asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null);
       const stored = asRecord(data.metadata);
       const { parentArcId: _recorded, ...rest } = stored ?? {};
       const metadata = parent ? { ...rest, parentArcId: parent } : stored && 'parentArcId' in stored ? rest : stored;
@@ -365,7 +368,7 @@ export class LiveStoreSyncService {
           description: asString(data.description),
           start_time: start,
           end_time: end,
-          level: asNumber(data.level, 1),
+          level,
           metadata,
         }, { validated: true, fromHead: true });
         spans.set(id, { name, start, end, parent });
