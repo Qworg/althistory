@@ -12,7 +12,8 @@ import { apiClient, type EventPageQuery } from '@/services/api'
 import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
 import type { Event, TimeRange } from '@/types'
 import { useTimelineEvents, SAMPLE_PAGES, CROWDED_PAGES, CROWDED_PAGE_SIZE, WINDOW_SETTLE_MS } from './useTimelineEvents'
-import { useCreateEvent } from './useAPI'
+import { useCreateEvent, useUpdateEvent } from './useAPI'
+import { matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 
 vi.mock('@/services/api')
 vi.mock('@/offline/offlineSync', () => ({
@@ -37,15 +38,11 @@ const makeEvents = (count: number): Event[] =>
     updated_at: '',
   }))
 
-/** The list route over `all`, oldest first: bounds (both included), offset, limit, total. */
+/** The list route over `all`, oldest first: its filters, bounds (both included, either alone), offset, limit, total. */
 function serve(all: Event[]) {
   vi.mocked(apiClient.events.getAll).mockImplementation(async (filters) => all.slice(0, filters?.limit ?? 50))
   vi.mocked(apiClient.events.getPage).mockImplementation(async (query: EventPageQuery) => {
-    const inside = query.startTime && query.endTime
-      ? all.filter((e) =>
-          compareInstants(toInstant(query.startTime!), toInstant(e.timestamp)) <= 0 &&
-          compareInstants(toInstant(e.timestamp), toInstant(query.endTime!)) <= 0)
-      : all
+    const inside = all.filter((e) => matchesEventFilter(e, query))
     return { events: inside.slice(query.offset, query.offset + query.limit), total: inside.length }
   })
   vi.mocked(apiClient.events.getById).mockImplementation(async (id: string) => {
@@ -56,10 +53,13 @@ function serve(all: Event[]) {
 }
 
 let client: QueryClient
-function setup(wanted: string | null = null) {
+function setup(wanted: string | null = null, filter: ServerEventFilter | null = null) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  return renderHook(({ id }: { id: string | null }) => useTimelineEvents(id), { wrapper, initialProps: { id: wanted } })
+  return renderHook(({ id, filter }: { id: string | null; filter: ServerEventFilter | null }) => useTimelineEvents(id, filter), {
+    wrapper,
+    initialProps: { id: wanted, filter },
+  })
 }
 
 const ids = (events: Event[] | undefined) => new Set((events ?? []).map((e) => e.id))
@@ -292,6 +292,88 @@ describe('useTimelineEvents', () => {
     await waitFor(() => expect(ids(result.current.events).has('ev3333')).toBe(true))
     expect(apiClient.events.getById).toHaveBeenCalledWith('ev3333', expect.anything())
     expect(result.current.wantedPending).toBe(false)
+  })
+
+  describe('with filters (#106)', () => {
+    /** Five thousand events; one in two is actor A1's, and one, far past the first thousand, is the needle. */
+    const filterable = () =>
+      makeEvents(5000).map((e, i) => ({
+        ...e,
+        actor: `A${i % 2}`,
+        description: i === 4321 ? 'The Needle Treaty' : e.description,
+      }))
+
+    it('under a thousand events, leaves the filters to the view and asks the server nothing', async () => {
+      serve(makeEvents(40))
+      const { result } = setup(null, { q: 'event 3' })
+      await waitFor(() => expect(result.current.events).toHaveLength(40))
+      expect(result.current.filteredByServer).toBe(false)
+      expect(apiClient.events.getPage).not.toHaveBeenCalled()
+    })
+
+    it('past a thousand, finds by search an event outside the first thousand', async () => {
+      serve(filterable())
+      const { result } = setup(null, { q: 'needle' })
+      await waitFor(() => expect(ids(result.current.events).has('ev4321')).toBe(true))
+      expect(result.current.filteredByServer).toBe(true)
+      // The server was asked with the search, over the whole graph.
+      expect(vi.mocked(apiClient.events.getPage).mock.calls.some(([q]) => q.q === 'needle' && q.offset === 0)).toBe(true)
+      // One match: all of them are loaded, so the legend has nothing to say.
+      expect(result.current.coverage).toBeNull()
+    })
+
+    it('reads the matches past a page as the overview, and counts them as matches', async () => {
+      serve(filterable())
+      const { result } = setup(null, { actor: ['A1'] })
+      await waitFor(() => expect(result.current.coverage).not.toBeNull())
+      expect(result.current.coverage).toEqual({ total: 2500, loaded: expect.any(Number), window: null, filtered: true })
+      const matches = result.current.events!.filter((e) => e.actor === 'A1')
+      expect(result.current.coverage!.loaded).toBe(matches.length)
+      expect(matches.some((e) => Number(e.id.slice(2)) > 4000)).toBe(true)
+      expect(vi.mocked(apiClient.events.getPage).mock.calls.every(([q]) => q.limit === 1 || q.actor?.[0] === 'A1')).toBe(true)
+    })
+
+    it('reads the stretch in view under the filter, inside the filter’s own dates', async () => {
+      serve(filterable())
+      const { result } = setup(null, { actor: ['A1'], startTime: at(1600) })
+      await waitFor(() => expect(result.current.coverage?.filtered).toBe(true))
+      view(result, range(1000, 3000))
+      await waitFor(() => expect(windowCalls().length).toBeGreaterThan(1))
+      for (const [query] of windowCalls().filter(([q]) => q.endTime)) {
+        expect(query.actor).toEqual(['A1'])
+        expect(compareInstants(toInstant(query.startTime!), toInstant(at(1600)))).toBeGreaterThanOrEqual(0)
+      }
+    })
+
+    it('takes a write in place: a match joins the filtered overview, an edit out of the filter leaves it', async () => {
+      const all = filterable()
+      serve(all)
+      client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      const { result } = renderHook(
+        () => ({ timeline: useTimelineEvents(null, { q: 'needle' }), create: useCreateEvent(), update: useUpdateEvent() }),
+        { wrapper }
+      )
+      await waitFor(() => expect(ids(result.current.timeline.events).has('ev4321')).toBe(true))
+      const requests = vi.mocked(apiClient.events.getPage).mock.calls.length
+
+      const made = { ...all[0]!, id: 'made', description: 'Another needle', timestamp: at(4500) }
+      vi.mocked(apiClient.events.create).mockResolvedValue(made)
+      await act(async () => {
+        await result.current.create.mutateAsync({ description: 'Another needle', actor: 'A0', target: 'B', timestamp: at(4500) })
+      })
+      await waitFor(() => expect(ids(result.current.timeline.events).has('made')).toBe(true))
+
+      const renamed = { ...all[4321]!, description: 'The Thread Treaty' }
+      vi.mocked(apiClient.events.update).mockResolvedValue(renamed)
+      await act(async () => {
+        await result.current.update.mutateAsync({ id: 'ev4321', data: { description: 'The Thread Treaty' } })
+      })
+      await waitFor(() => expect(ids(result.current.timeline.events).has('ev4321')).toBe(false))
+      // In place: the filtered overview is not read again.
+      const sampleReads = vi.mocked(apiClient.events.getPage).mock.calls.slice(requests).filter(([q]) => q.q === 'needle')
+      expect(sampleReads).toEqual([])
+    })
   })
 
   it('stops looking for a wanted event the graph does not have', async () => {

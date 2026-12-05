@@ -11,6 +11,8 @@ import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
 import { useTimelineEvents } from '@/hooks/useTimelineEvents'
+import { useDebounce } from '@/hooks/useDebounce'
+import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
 import {
@@ -95,6 +97,9 @@ type EditModalState = {
 /** No events yet: one array, so the memos that read it stay put. */
 const NO_EVENTS: Event[] = []
 
+/** How long typing in the search (or changing a filter) must pause before the server is asked. */
+const SERVER_FILTER_SETTLE_MS = 300
+
 export function TimelineView() {
   // A link can name the event to open on (`?event=<id>`); see the effect below.
   const [searchParams, setSearchParams] = useSearchParams()
@@ -104,8 +109,13 @@ export function TimelineView() {
   // in a larger graph, a sample over the rest and the events of the window in
   // view (useTimelineEvents). The pressures' evidence is joined against these;
   // with the API's default fifty, the evidence of a larger graph was dropped.
-  // A linked or shared selection outside them is fetched by its id.
-  const timelineEvents = useTimelineEvents(linkedEventId ?? selectedEventId)
+  // A linked or shared selection outside them is fetched by its id. In a
+  // larger graph the filters are the server's (#106): the search, actors,
+  // targets and dates then cover the whole graph, once typing pauses.
+  const storeFilters = useGlobalStore((state) => state.activeFilters)
+  const serverFilterKey = useDebounce(eventFilterKey(serverEventFilter(storeFilters)), SERVER_FILTER_SETTLE_MS)
+  const serverFilter = useMemo(() => eventFilterOfKey(serverFilterKey), [serverFilterKey])
+  const timelineEvents = useTimelineEvents(linkedEventId ?? selectedEventId, serverFilter)
   const eventsQuery = timelineEvents.query
   const arcsQuery = useArcs()
   const fetchedEvents = timelineEvents.events ?? NO_EVENTS
@@ -124,8 +134,9 @@ export function TimelineView() {
   const loadIsSlow = useSlowLoading(eventsLoading || arcsLoading)
   const { sessionData, activeFilters, addError, clearFilters } = useGlobalStore(useShallow((state) => ({ sessionData: state.sessionData, activeFilters: state.activeFilters, addError: state.addError, clearFilters: state.clearFilters })))
 
-  // The backend event/arc routes do not accept the UI's filter vocabulary (see
-  // filterUtils), so the active filters are applied to the fetched collections.
+  // The filters are applied to what is drawn: everything, up to a thousand
+  // events; past it, the server's matches with the shared first page (see
+  // useTimelineEvents), of which this keeps the matches.
   const events = useMemo(
     () => filterEvents(fetchedEvents, activeFilters),
     [fetchedEvents, activeFilters]

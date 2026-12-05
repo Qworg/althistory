@@ -26,13 +26,23 @@
  * The app's own event writes patch the overview and windows in place
  * (`patchTimelineEvents`, in useAPI; a created event joins the overview, so
  * it is drawn at any zoom); anything else that invalidates the events
- * refetches them. The route takes no text search and one actor at a
- * time, so the filters still apply to what is loaded, as before.
+ * refetches them.
+ *
+ * With filters (the search, actors, targets or a date range: see
+ * services/eventFilter), a graph past a thousand is filtered by the server,
+ * so they cover the whole graph and not only what is loaded: the overview is
+ * then the first page of the events they match, and pages spread over the
+ * rest of them, and each window holds only matches. Those pages take the
+ * writes in place as the unfiltered ones do, an event joining or leaving
+ * them as the filter matches it. The first page every view shares stays
+ * unfiltered (the view filters what it draws of it). Up to a thousand, the
+ * filters apply to what is loaded, which is then everything.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { addInstantMs, compareInstants, msApart, toInstant } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
+import { eventFilterKey, eventFilterOfKey, matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 import type { Event, TimeRange } from '@/types'
 import { queryKeys } from './useAPI'
 import { useActiveGraphId } from './useGraphs'
@@ -69,10 +79,14 @@ export interface TimelineEventsCoverage {
   loaded: number
   /** The stretch in view, when it holds more events than were read of it: its events, those drawn, and whether the timeline zooms in further. */
   window: { total: number; loaded: number; atMaxZoom: boolean } | null
+  /** The counts are of the events the filters match, not of every event (#106). */
+  filtered?: boolean
 }
 
 type Bounds = { startTime: string; endTime: string }
 const boundsOf = (range: TimeRange): Bounds => ({ startTime: range.start.toISOString(), endTime: range.end.toISOString() })
+/** What a page asks for besides its place: a window's bounds, a filter, or both. */
+type PageParams = ServerEventFilter
 
 /**
  * `pages` pages that together read about `budget` events of `[from, total)`
@@ -82,7 +96,7 @@ const boundsOf = (range: TimeRange): Bounds => ({ startTime: range.start.toISOSt
  */
 async function pagesAcross(
   graphId: string | null,
-  bounds: Bounds | null,
+  bounds: PageParams | null,
   from: number,
   total: number,
   pages: number,
@@ -109,11 +123,34 @@ async function pagesAcross(
   return read.flat()
 }
 
-async function readSample(graphId: string | null, signal: AbortSignal | undefined): Promise<TimelineSample> {
+async function readSample(
+  graphId: string | null,
+  filter: ServerEventFilter | null,
+  signal: AbortSignal | undefined
+): Promise<TimelineSample> {
+  if (filter) {
+    // The first page of the matches (the shared first page is not filtered), then pages over the rest.
+    const head = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...filter }, { graphId: graphId ?? undefined, signal })
+    if (head.total <= head.events.length) return { events: head.events, total: head.total }
+    const rest = await pagesAcross(graphId, filter, VIEW_EVENT_LIMIT, head.total, SAMPLE_PAGES, VIEW_EVENT_LIMIT, signal)
+    return { events: [...head.events, ...rest], total: head.total }
+  }
   const head = await apiClient.events.getPage({ limit: 1, offset: 0 }, { graphId: graphId ?? undefined, signal })
   if (head.total <= VIEW_EVENT_LIMIT) return { events: [], total: head.total }
   const events = await pagesAcross(graphId, null, VIEW_EVENT_LIMIT, head.total, SAMPLE_PAGES, VIEW_EVENT_LIMIT, signal)
   return { events, total: head.total }
+}
+
+/**
+ * `range` as the page bounds of a filtered read: inside the filter's own
+ * date range, when it has one. Null when the two do not meet.
+ */
+function filteredBounds(range: TimeRange, filter: ServerEventFilter | null): PageParams | null {
+  if (!filter) return boundsOf(range)
+  const start = filter.startTime && compareInstants(toInstant(filter.startTime), range.start) > 0 ? toInstant(filter.startTime) : range.start
+  const end = filter.endTime && compareInstants(toInstant(filter.endTime), range.end) < 0 ? toInstant(filter.endTime) : range.end
+  if (compareInstants(start, end) >= 0) return null
+  return { ...filter, ...boundsOf({ start, end }) }
 }
 
 /**
@@ -126,12 +163,16 @@ async function readWindow(
   graphId: string | null,
   padded: TimeRange,
   view: TimeRange,
+  filter: ServerEventFilter | null,
   signal: AbortSignal | undefined
 ): Promise<TimelineWindow> {
   const scope = { graphId: graphId ?? undefined, signal }
-  const around = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...boundsOf(padded) }, scope)
+  const paddedBounds = filteredBounds(padded, filter)
+  if (!paddedBounds) return { events: [], inView: null }
+  const around = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...paddedBounds }, scope)
   if (around.total <= around.events.length) return { events: around.events, inView: null }
-  const bounds = boundsOf(view)
+  const bounds = filteredBounds(view, filter)
+  if (!bounds) return { events: around.events, inView: null }
   const head = await apiClient.events.getPage({ limit: CROWDED_PAGE_SIZE, offset: 0, ...bounds }, scope)
   if (head.total <= head.events.length) return { events: [...around.events, ...head.events], inView: null }
   if (head.total <= VIEW_EVENT_LIMIT) {
@@ -185,19 +226,28 @@ interface WindowRequest {
   atMaxZoom: boolean
 }
 
-export function useTimelineEvents(wantedEventId: string | null) {
+export function useTimelineEvents(wantedEventId: string | null, filters: ServerEventFilter | null = null) {
   const graphId = useActiveGraphId()
   const base = useEvents({ limit: VIEW_EVENT_LIMIT })
   const baseEvents = base.data
   // A full first page: there may be more. The overview says how many.
   const capped = (baseEvents?.length ?? 0) >= VIEW_EVENT_LIMIT
+  // Filtered by the server only past a page: up to it, everything is loaded.
+  const filterKey = capped ? eventFilterKey(filters) : null
+  const filter = useMemo(() => eventFilterOfKey(filterKey), [filterKey])
 
   const overview = useQuery({
-    queryKey: queryKeys.events.sample(graphId),
-    queryFn: ({ signal }) => readSample(graphId, signal),
+    queryKey: queryKeys.events.sample(graphId, filterKey),
+    queryFn: ({ signal }) => readSample(graphId, filter, signal),
     enabled: capped,
+    // Another filter's overview stays drawn while this one's loads (the view
+    // filters it as it filters the first page), within one graph.
+    placeholderData: (previous, previousQuery) =>
+      filterKey && previousQuery?.queryKey[2] === queryKeys.events.sample(graphId)[2] ? previous : undefined,
   })
   const sample = capped ? overview.data : undefined
+  // The overview's counts, once its own read has answered (not another filter's, kept meanwhile).
+  const sampleSettled = sample !== undefined && !overview.isPlaceholderData
   const beyond = sample !== undefined && sample.total > VIEW_EVENT_LIMIT
   const beyondRef = useRef(beyond)
   useEffect(() => {
@@ -221,17 +271,26 @@ export function useTimelineEvents(wantedEventId: string | null) {
     if (settleRef.current !== null) clearTimeout(settleRef.current)
   }, [])
 
+  // Another filter: what was read whole under the last says nothing of this one's.
+  useEffect(() => {
+    fetchedRef.current = null
+  }, [filterKey])
+
   const requestKey = request
     ? [request.padded.start, request.padded.end, request.view.start, request.view.end].map((d) => d.toISOString()).join('/')
     : null
   const windowQuery = useQuery({
-    queryKey: queryKeys.events.window(graphId, requestKey),
-    queryFn: ({ signal }) => readWindow(graphId, request!.padded, request!.view, signal),
+    queryKey: queryKeys.events.window(graphId, requestKey, filterKey),
+    queryFn: ({ signal }) => readWindow(graphId, request!.padded, request!.view, filter, signal),
     enabled: beyond && request !== null,
     gcTime: WINDOW_GC_MS,
-    // The last window stays drawn while the next one loads, within one graph.
+    // The last window stays drawn while the next one loads, within one graph
+    // and under one filter.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2] === queryKeys.events.window(graphId, null)[2] ? previous : undefined,
+      previousQuery?.queryKey[2] === queryKeys.events.window(graphId, null)[2] &&
+      (previousQuery?.queryKey[4] ?? null) === filterKey
+        ? previous
+        : undefined,
   })
   const windowData = beyond && request ? windowQuery.data : undefined
   useEffect(() => {
@@ -284,29 +343,31 @@ export function useTimelineEvents(wantedEventId: string | null) {
   const wantedEvent = wantedMissing ? wanted.data : undefined
 
   const events = useMemo(() => {
-    if (!beyond && !wantedEvent) return baseEvents
+    if (!beyond && !wantedEvent && !(filter && sample?.events.length)) return baseEvents
     const byId = new Map<string, Event>()
     // The shared first page last, so its copy of an event wins.
     for (const list of [sample?.events, windowData?.events, wantedEvent ? [wantedEvent] : undefined, baseEvents]) {
       for (const event of list ?? []) byId.set(event.id, event)
     }
     return byTime(byId.values())
-  }, [beyond, baseEvents, sample, windowData, wantedEvent])
+  }, [beyond, baseEvents, sample, windowData, wantedEvent, filter])
 
   const coverage: TimelineEventsCoverage | null = useMemo(() => {
-    if (!beyond || !sample) return null
+    if (!beyond || !sample || !sampleSettled) return null
+    // Filtered: what is loaded of the matches (the shared first page holds others too).
+    const counted = filter ? (events ?? []).filter((event) => matchesEventFilter(event, filter)) : events ?? []
     let window: TimelineEventsCoverage['window'] = null
     if (windowData?.inView && request) {
       // Every loaded event of the stretch is drawn, not only the window's.
       let drawn = 0
-      for (const event of events ?? []) {
+      for (const event of counted) {
         const at = toInstant(event.timestamp)
         if (compareInstants(request.view.start, at) <= 0 && compareInstants(at, request.view.end) <= 0) drawn++
       }
       window = { total: Math.max(windowData.inView.total, drawn), loaded: drawn, atMaxZoom: request.atMaxZoom }
     }
-    return { total: sample.total, loaded: events?.length ?? 0, window }
-  }, [beyond, sample, events, windowData, request])
+    return { total: sample.total, loaded: counted.length, window, ...(filter ? { filtered: true } : {}) }
+  }, [beyond, sample, sampleSettled, events, windowData, request, filter])
 
   return {
     /** The shared first page's query: its loading, error and refetch are the view's. */
@@ -316,5 +377,9 @@ export function useTimelineEvents(wantedEventId: string | null) {
     onVisibleRangeChange,
     /** The wanted event is still being looked for (its id is not among those loaded yet). */
     wantedPending: wantedMissing && (overview.isLoading || wanted.isFetching),
+    /** The filters are being applied by the server, over the whole graph (a graph past a page). */
+    filteredByServer: filter !== null,
+    /** The server's matches for the filters are on their way (the view shows what is loaded meanwhile). */
+    filtering: filter !== null && (overview.isLoading || overview.isPlaceholderData),
   }
 }
