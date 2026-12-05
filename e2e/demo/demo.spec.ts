@@ -85,11 +85,47 @@ test('a link can switch graphs in a tab that already has edits', async ({ page }
   await expect(page.getByText(COUNTS)).toBeVisible()
 })
 
+/** The timeline's zoom and its canvas's width, once two frames pass without either changing. */
+async function settledTimelineView(page: Page): Promise<{ width: number; k: number }> {
+  const read = () =>
+    page.evaluate(() => {
+      const svg = document.querySelector('svg[data-timeline-canvas]') as (SVGSVGElement & { __zoom?: { k: number } }) | null
+      return { width: svg?.getBoundingClientRect().width ?? 0, k: svg?.__zoom?.k ?? 1 }
+    })
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  let view = await read()
+  await expect.poll(async () => {
+    const before = JSON.stringify(view)
+    await frames()
+    view = await read()
+    return view.width > 0 && before === JSON.stringify(view)
+  }).toBe(true)
+  return view
+}
+
+// #142: the opening zoom is for phones and touch screens. At 1280 px the
+// sidebar and the inspector leave the canvas under 600 px, and The Engine Age
+// opened at 1.685x on a desktop.
+test('on a desktop with both side panels open, the history opens whole', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  await page.goto('./?start=main')
+  await expect(page.getByText(COUNTS)).toBeVisible()
+  await expect(page.locator('g[data-timeline-mark="event"]')).toHaveCount(19)
+  const view = await settledTimelineView(page)
+  // The narrow canvas that used to count as a phone's.
+  expect(view.width).toBeLessThan(600)
+  expect(view.k).toBe(1)
+  await context.close()
+})
+
 test('on a phone, a branch opens at its divergence', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   const phone = await context.newPage()
   await phone.goto('./?start=branch')
   await expect(phone.getByText(/21 events/).first()).toBeVisible()
+  // A phone opens zoomed in to about a touch target per event.
+  expect((await settledTimelineView(phone)).k).toBeGreaterThan(1.2)
   // The divergence (12 Jul 1860) is on screen, and the first event (1834) is not.
   const inView = async (label: RegExp) => {
     const box = await phone.locator('g[data-timeline-mark="event"]').evaluateAll(
@@ -115,7 +151,7 @@ async function expectWheelAnchors(page: Page, markSelector: string): Promise<voi
   const marks = page.locator(markSelector)
   await expect(marks.first()).toBeVisible()
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
-  // The canvas is measured after it mounts, and a narrow one then opens zoomed in: wait for the view to settle.
+  // The canvas is measured after it mounts, and on a phone it then opens zoomed in: wait for the view to settle.
   const view = () =>
     page.evaluate((selector) => {
       const svg = document.querySelector(selector)?.closest('svg') as (SVGSVGElement & { __zoom?: { k: number; x: number } }) | null
