@@ -6,7 +6,7 @@ import { DuplicateNodeIdError, LocalGraphStore, LocalQueryResult, LocalQueryReco
 import { getCacheManager, CacheManager } from './cache';
 import { loadConfig } from './config';
 import { checkpoint, commitSection, currentBudget, raceAbort } from './requestBudget';
-import { isWriteQuery } from './cypherWrites';
+import { commitsInBatches, isWriteQuery } from './cypherWrites';
 
 /**
  * Make a session honour the budget of the request it runs under
@@ -35,6 +35,14 @@ export function cancellableSession(session: Session): Session {
     // QueryResult is what they get here.
     const work = previous.catch(() => undefined).then(async () => {
       checkpoint();
+      if (commitsInBatches(query)) {
+        // `CALL { ... } IN TRANSACTIONS` commits batch by batch in transactions
+        // of its own, which Neo4j refuses inside an explicit one: it runs as
+        // the auto-commit query it must be. Each batch is durable as it lands,
+        // so the request is past its point of no return from here (#87).
+        budget.markCommitted();
+        return plainRun(query, parameters as never, config as never) as unknown as Promise<unknown>;
+      }
       if (!isWriteQuery(query)) {
         // The caller owns the session and closes it; closing it here would
         // break a session that outlives the request.

@@ -3,6 +3,83 @@ import { getDatabaseManager } from './database';
 import { scopeGraphIdConstraints } from './GraphScopedIdConstraintMigration';
 
 /**
+ * Every index cloud mode creates, and the only list (#87 review): the query
+ * each serves is beside it, and `docs/production-deployment.md` lists them.
+ * An index no query uses costs every write and buys nothing, so one that is
+ * no longer used moves to `RETIRED_INDEXES`, which drops it from a database
+ * made by an older release.
+ *
+ * Every cloud read of a graph names it, so the graph-scoped indexes lead with
+ * `graphId`: one range seek instead of every graph's rows and a discard. The
+ * unscoped ones serve the process-wide repositories (export, import and the
+ * CLI) that read the whole database. Event and Arc ids are indexed by their
+ * `(graphId, id)` uniqueness constraints. A composite index is used only with
+ * a predicate on each of its properties: a scoped query with nothing else to
+ * seek on adds an `IS NOT NULL` one every entity meets (`graphIndexSeek`), or
+ * it scans every graph's rows of its label.
+ */
+export const SCHEMA_INDEXES: readonly string[] = [
+  // Events: `findAll`/`findByTimeRange` filter a time range and sort by time;
+  // the actor and target filters are equalities.
+  'CREATE INDEX event_timestamp IF NOT EXISTS FOR (e:Event) ON (e.timestamp)',
+  'CREATE INDEX event_actor IF NOT EXISTS FOR (e:Event) ON (e.actor)',
+  'CREATE INDEX event_target IF NOT EXISTS FOR (e:Event) ON (e.target)',
+  'CREATE INDEX event_graph_timestamp IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.timestamp)',
+  'CREATE INDEX event_graph_actor IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.actor)',
+  'CREATE INDEX event_graph_target IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.target)',
+
+  // Arcs: the overlap filter (`start_time < end AND end_time > start`), the
+  // level filters, and the sorts by start time.
+  'CREATE INDEX arc_timerange IF NOT EXISTS FOR (a:Arc) ON (a.start_time, a.end_time)',
+  'CREATE INDEX arc_level IF NOT EXISTS FOR (a:Arc) ON (a.level)',
+  'CREATE INDEX arc_start_time IF NOT EXISTS FOR (a:Arc) ON (a.start_time)',
+  'CREATE INDEX arc_end_time IF NOT EXISTS FOR (a:Arc) ON (a.end_time)',
+  'CREATE INDEX arc_graph_level IF NOT EXISTS FOR (a:Arc) ON (a.graphId, a.level)',
+  'CREATE INDEX arc_graph_start_time IF NOT EXISTS FOR (a:Arc) ON (a.graphId, a.start_time)',
+
+  // The causal relationship carries its graph too, and the cycle and chain
+  // queries filter the relationship, not only its endpoints.
+  'CREATE INDEX causal_graph IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.graphId)',
+  // A link's own id (#30): delete and undo find it by this.
+  'CREATE INDEX causal_id IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.id)',
+
+  // A graph's pressures, found when the graph is cleared, copied or its copy
+  // counted: the `(graphId, id)` seek the Event and Arc constraints give theirs.
+  'CREATE INDEX pressure_graph_id IF NOT EXISTS FOR (p:InferredPressure) ON (p.graphId, p.id)',
+];
+
+/**
+ * Indexes an older release created that no query uses: dropped at startup.
+ * The fulltext ones were never queried (description search is `CONTAINS`);
+ * the composite ones duplicated a kept index or each other; and no Cypher
+ * filters links by weight or type, or pressures by type or confidence.
+ */
+export const RETIRED_INDEXES: readonly string[] = [
+  'event_temporal_actor',
+  'event_timestamp_actor',
+  'event_timestamp_target',
+  'event_actor_timestamp',
+  'event_target_timestamp',
+  'arc_temporal_compound',
+  'arc_level_temporal',
+  'arc_hierarchy_lookup',
+  'causal_weight_confidence',
+  'causal_relationship_type',
+  'pressure_confidence',
+  'pressure_type',
+  'pressure_confidence_type',
+  'pressure_type_confidence',
+  'event_description_fulltext',
+  'arc_name_description_fulltext',
+  'pressure_description_fulltext',
+];
+
+/** The name a `CREATE INDEX name ...` statement gives its index. */
+export function indexName(statement: string): string {
+  return statement.split(' ')[2]!;
+}
+
+/**
  * Schema creation and management utilities
  */
 export class SchemaManager {
@@ -71,45 +148,16 @@ export class SchemaManager {
   }
 
   /**
-   * Create all database indexes
+   * Drop the indexes no query uses any more, then create every index in
+   * `SCHEMA_INDEXES`. Dropping comes first: a retired index over the same
+   * properties as a kept one under another name would make Neo4j refuse the
+   * kept one as "equivalent", leaving the retired name in its place.
    */
   private async createIndexes(): Promise<void> {
-    const indexes = [
-      // Event indexes for temporal queries
-      'CREATE INDEX event_timestamp IF NOT EXISTS FOR (e:Event) ON (e.timestamp)',
-      'CREATE INDEX event_actor IF NOT EXISTS FOR (e:Event) ON (e.actor)',
-      'CREATE INDEX event_target IF NOT EXISTS FOR (e:Event) ON (e.target)',
-      'CREATE INDEX event_temporal_actor IF NOT EXISTS FOR (e:Event) ON (e.timestamp, e.actor)',
-
-      // Graph-scoped event indexes (#59). Every cloud read of an Event names a
-      // graph, so the graph property leads the index: `(graphId, timestamp)`
-      // answers "this graph's events in order" in one range scan instead of
-      // reading every graph's events and dropping the other graphs afterwards.
-      'CREATE INDEX event_graph_timestamp IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.timestamp)',
-      'CREATE INDEX event_graph_actor IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.actor)',
-
-      // Arc indexes for temporal and hierarchy queries
-      'CREATE INDEX arc_timerange IF NOT EXISTS FOR (a:Arc) ON (a.start_time, a.end_time)',
-      'CREATE INDEX arc_level IF NOT EXISTS FOR (a:Arc) ON (a.level)',
-      'CREATE INDEX arc_temporal_compound IF NOT EXISTS FOR (a:Arc) ON (a.start_time, a.end_time, a.level)',
-      'CREATE INDEX arc_start_time IF NOT EXISTS FOR (a:Arc) ON (a.start_time)',
-      'CREATE INDEX arc_end_time IF NOT EXISTS FOR (a:Arc) ON (a.end_time)',
-
-      // Graph-scoped arc indexes (#59), same reasoning as the event ones.
-      'CREATE INDEX arc_graph_level IF NOT EXISTS FOR (a:Arc) ON (a.graphId, a.level)',
-      'CREATE INDEX arc_graph_start_time IF NOT EXISTS FOR (a:Arc) ON (a.graphId, a.start_time)',
-
-      // The causal relationship carries its graph too, and the cycle and chain
-      // queries filter the relationship, not only its endpoints.
-      'CREATE INDEX causal_graph IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.graphId)',
-
-      // A link's own id (#30): delete and undo find it by this.
-      'CREATE INDEX causal_id IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.id)',
-
-      // InferredPressure indexes
-      'CREATE INDEX pressure_confidence IF NOT EXISTS FOR (p:InferredPressure) ON (p.confidence_score)',
-      'CREATE INDEX pressure_type IF NOT EXISTS FOR (p:InferredPressure) ON (p.pressure_type)'
-    ];
+    for (const name of RETIRED_INDEXES) {
+      await this.session.run(`DROP INDEX ${name} IF EXISTS`);
+    }
+    const indexes = SCHEMA_INDEXES;
 
     for (const index of indexes) {
       try {
@@ -203,20 +251,11 @@ export class SchemaManager {
       // Must list every index `createSchema` creates, or a missing one goes
       // unnoticed: this check is what `database.test.ts` and the health report
       // rely on to say the schema is whole.
-      const expectedIndexes = [
-        'event_timestamp', 'event_actor', 'event_target', 'event_temporal_actor',
-        'event_graph_timestamp', 'event_graph_actor',
-        'arc_timerange', 'arc_level', 'arc_temporal_compound', 'arc_start_time', 'arc_end_time',
-        'arc_graph_level', 'arc_graph_start_time',
-        'causal_graph',
-        'pressure_confidence', 'pressure_type'
-      ];
+      const expectedIndexes = SCHEMA_INDEXES.map(indexName);
       
       result.indexes.expected = expectedIndexes.length;
       result.indexes.found = existingIndexes.length;
-      result.indexes.missing = expectedIndexes.filter(name => 
-        !existingIndexes.some(existing => existing.includes(name))
-      );
+      result.indexes.missing = expectedIndexes.filter(name => !existingIndexes.includes(name));
 
       result.valid = result.constraints.missing.length === 0 && result.indexes.missing.length === 0;
       

@@ -139,8 +139,9 @@ describe('the arc hierarchy', () => {
           expect(response.body.data.movedChildArcs).toEqual(['C']);
           const after = await exported(graphId);
           expect(after).toEqual({ valid: true, errors: [], arcs: { G: [0, null], C: [1, 'G'], D: [2, 'C'], S: [1, 'G'] } });
-          // The live store records the same (an imported arc's parent is in the head only, unless it moved).
-          expect(await live(graphId)).toMatchObject({ C: [1, 'G'], D: [2, kind === 'cli' ? 'C' : null] });
+          // The live store records the same: an imported arc's parent too, since the live
+          // store is built with the parent the head gives it (tenth review).
+          expect(await live(graphId)).toMatchObject({ C: [1, 'G'], D: [2, 'C'] });
         });
 
         it('makes a top-level arc\'s children top level', async () => {
@@ -164,7 +165,7 @@ describe('the arc hierarchy', () => {
             const graphId = await graphOf(kind, tree);
             await transaction(graphId, [{ type: 'delete_arc', data: { id: 'P' } }], atomic).expect(200);
             expect(await exported(graphId)).toEqual({ valid: true, errors: [], arcs: { G: [0, null], C: [1, 'G'], D: [2, 'C'], S: [1, 'G'] } });
-            expect(await live(graphId)).toMatchObject({ C: [1, 'G'], D: [2, kind === 'cli' ? 'C' : null] });
+            expect(await live(graphId)).toMatchObject({ C: [1, 'G'], D: [2, 'C'] });
           }
         });
 

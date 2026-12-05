@@ -161,12 +161,23 @@ export const GRAPH_ID_HEADER = 'X-Graph-Id';
  * `{ error: { message, ... } }` shape.
  */
 export function resolveGraphContext(
-  resolveGraphLookup: GraphLookupResolver = () => getContainer().graphRepository
+  resolveGraphLookup?: GraphLookupResolver,
+  /**
+   * Before the request goes on, bring the graph's live data back if its last
+   * rebuild failed (503 while it still fails). Defaults to the container's
+   * `liveStoreSyncService.ensureLive` with the default lookup, and to nothing
+   * with an injected one.
+   */
+  ensureLive?: (graphId: string) => Promise<void>
 ): RequestHandler {
+  const lookupOf: GraphLookupResolver = resolveGraphLookup ?? (() => getContainer().graphRepository);
+  const ensure =
+    ensureLive ??
+    (resolveGraphLookup ? undefined : (graphId: string) => getContainer().liveStoreSyncService.ensureLive(graphId));
   return (req: Request, _res: Response, next: NextFunction): void => {
     void (async () => {
       try {
-        const lookup = resolveGraphLookup(req);
+        const lookup = lookupOf(req);
         const headerValue = req.get(GRAPH_ID_HEADER);
 
         let graphId: string;
@@ -205,6 +216,12 @@ export function resolveGraphContext(
           graphId = activeGraph.id;
         }
 
+        // Half-cleared live data is never served as the graph (#87). Not for
+        // a key that may not use the graph: the access check after this
+        // middleware refuses it, and it must not start a rebuild, or learn
+        // of one, first. (Authentication runs before this middleware.)
+        const key = (req as Partial<AuthenticatedRequest>).apiKey;
+        if (ensure && (!key || key.canAccessGraph(graphId))) await ensure(graphId);
         req.graphId = graphId;
         next();
       } catch (error) {

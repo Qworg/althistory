@@ -283,6 +283,12 @@ eventRoutes.put('/:id', ...entityPermission('write:events'), async (req: Request
     // states, or none (a day).
     if (newTimestamp && read) updates.metadata = newDateMetadata(updates.metadata, existingEvent.metadata, read);
 
+    // A new date must not put a cause after its effect, as a new link may not (#59).
+    if (newTimestamp && updates.timestamp) {
+      const { causalService } = await req.container.graphScopedRepositories(requireGraphId(req));
+      await causalService.assertRetimingKeepsCausalOrder(existingEvent, updates.timestamp);
+    }
+
     const updatedEvent = await repository.update(id, updates);
     
     if (!updatedEvent) {

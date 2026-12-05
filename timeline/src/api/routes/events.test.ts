@@ -60,7 +60,12 @@ interface MockGraphLookup {
   getActiveGraph: Mock<[], Promise<{ id: string } | null>>;
 }
 let mockGraphLookup: MockGraphLookup;
-let mockGraphScopedRepositories: Mock<[], Promise<{ eventRepository: MockRepository }>>;
+/** The scoped repositories a handler takes; the causal check on a new date passes unless a test says otherwise. */
+interface ScopedStub {
+  eventRepository: MockRepository;
+  causalService: { assertRetimingKeepsCausalOrder: Mock };
+}
+let mockGraphScopedRepositories: Mock<[], Promise<ScopedStub>>;
 
 const app = express();
 app.use(express.json());
@@ -117,12 +122,15 @@ describe('Event API Endpoints', () => {
       getActiveGraph: vi.fn(async (): Promise<{ id: string } | null> => ({ id: 'active-graph' }))
     };
     mockGraphScopedRepositories = vi.fn(
-      async (): Promise<{ eventRepository: MockRepository }> => ({
+      async (): Promise<ScopedStub> => ({
         eventRepository: mockRepository,
+        causalService: { assertRetimingKeepsCausalOrder: vi.fn().mockResolvedValue(undefined) },
       })
     );
     vi.mocked(getContainer).mockReturnValue({
-      graphRepository: mockGraphLookup
+      graphRepository: mockGraphLookup,
+      // No graph here has a failed rebuild to finish before it is served.
+      liveStoreSyncService: { ensureLive: vi.fn().mockResolvedValue(undefined) },
     } as unknown as Container);
   });
 

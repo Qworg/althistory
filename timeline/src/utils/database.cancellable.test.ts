@@ -74,4 +74,22 @@ describe('cancellableSession writes', () => {
     expect(calls).toBe(1);
     expect(marked).not.toHaveBeenCalled();
   });
+
+  it('runs a CALL { ... } IN TRANSACTIONS query as auto-commit, which Neo4j requires, and marks the request committed (#87)', async () => {
+    const marked = vi.spyOn(RequestBudget.prototype, 'markCommitted');
+    const { session, attempts } = fakeSession(async () => {
+      throw new Error("A query with 'CALL { ... } IN TRANSACTIONS' can only be executed in an implicit transaction");
+    });
+    vi.mocked(session.run).mockResolvedValue({ records: [] } as never);
+    const query = 'MATCH (n:Event) WHERE n.graphId = $graphId CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS';
+    const budget = new RequestBudget(60_000, () => undefined);
+    budget.start();
+    const result = await runWithBudget(budget, () => cancellableSession(session).run(query, { graphId: 'g' }));
+    budget.dispose();
+
+    expect(result).toEqual({ records: [] });
+    expect(session.run).toHaveBeenCalledWith(query, { graphId: 'g' }, undefined);
+    expect(attempts()).toBe(0);
+    expect(marked).toHaveBeenCalledTimes(1);
+  });
 });

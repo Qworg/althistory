@@ -2,7 +2,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Session, Integer } from 'neo4j-driver';
 import { TimeRange } from '../models/Event';
 import { getDatabaseManager } from '../utils/database';
+import { GRAPH_SCOPED_LABELS } from '../repositories/graphScope';
 import { runTemporal } from '../utils/temporal';
+
+/** The graph-scoped labels as a Cypher list literal, for a node key. */
+const SCOPED_LABEL_LIST = `[${GRAPH_SCOPED_LABELS.map((label) => `'${label}'`).join(', ')}]`;
 
 /**
  * Result of a graph copy operation
@@ -259,7 +263,7 @@ export class GraphCopyService {
 
       // Validate integrity if requested: against what was selected, not against the whole source
       if (copyConfig.validateIntegrity && result.success) {
-        const integrityReport = await this.validatePartialCopy(result, selected.size, relationshipResult.expectedCount);
+        const integrityReport = await this.validatePartialCopy(result, selected.size, relationshipResult.expectedCount, copyConfig.preserveIds);
         if (!integrityReport.isValid) {
           result.success = false;
           result.errors?.push(...integrityReport.violations);
@@ -330,7 +334,7 @@ export class GraphCopyService {
 
       // Validate integrity if requested: against what was selected, not against the whole source
       if (copyConfig.validateIntegrity && result.success) {
-        const integrityReport = await this.validatePartialCopy(result, selected.size, relationshipResult.expectedCount);
+        const integrityReport = await this.validatePartialCopy(result, selected.size, relationshipResult.expectedCount, copyConfig.preserveIds);
         if (!integrityReport.isValid) {
           result.success = false;
           result.errors?.push(...integrityReport.violations);
@@ -529,13 +533,19 @@ export class GraphCopyService {
   private async validatePartialCopy(
     copyResult: CopyResult,
     expectedNodes: number,
-    expectedRelationships: number
+    expectedRelationships: number,
+    preserveIds = true
   ): Promise<IntegrityReport> {
     const report: IntegrityReport = { isValid: true, missingNodes: [], missingRelationships: [], orphanedRelationships: [], violations: [] };
     try {
-      const labels = ['Event', 'Arc', 'InferredPressure'];
-      const nodeQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId}) RETURN count(n) AS total`).join(' UNION ALL ');
-      const relationshipQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->() RETURN count(r) AS total`).join(' UNION ALL ');
+      const labels = GRAPH_SCOPED_LABELS;
+      // `n.id IS NOT NULL` (every entity that keeps its id has one) seeks each label's `(graphId, id)`
+      // index; without it, a label scan of every graph. A copy that drops ids has nothing to seek on
+      // (its copy markers are gone by now), so it is counted by the label scan: a predicate on `id`
+      // would count none of it.
+      const seek = preserveIds ? ' WHERE n.id IS NOT NULL' : '';
+      const nodeQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})${seek} RETURN count(n) AS total`).join(' UNION ALL ');
+      const relationshipQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->()${seek} RETURN count(r) AS total`).join(' UNION ALL ');
       const sum = async (query: string): Promise<number> => {
         const answer = await this.session.run(query, { graphId: copyResult.targetGraphId });
         return answer.records.reduce((total, record) => total + toNumericCount(record.get('total')), 0);
@@ -700,7 +710,9 @@ export class GraphCopyService {
    * it: a join of two unlabelled `MATCH`es on `_sourceNodeId` was a cartesian product of two
    * all-node scans per relationship, and a copy of a hundred linked events ran out of its time.
    * Only an InferredPressure (it gets a new id) and a copy that drops ids are found by the marker,
-   * and then within one label of the target graph.
+   * and then within one label of the target graph: a pressure's new id seeks its `(graphId, id)`
+   * index, and a copy without ids is joined by the marker alone (a predicate on `id` would find none
+   * of it).
    */
   private targetNodeJoin(variable: 'source' | 'target', preserveIds: boolean): string {
     const byId = (label: string): string => `
@@ -712,7 +724,7 @@ export class GraphCopyService {
         WITH ${variable}
         WITH ${variable} WHERE '${label}' IN labels(${variable})
         MATCH (n:${label} {graphId: $targetGraphId})
-        WHERE n._sourceNodeId = id(${variable})
+        WHERE n._sourceNodeId = id(${variable})${preserveIds ? ' AND n.id IS NOT NULL' : ''}
         RETURN n`;
     const branches = preserveIds
       ? [byId('Event'), byId('Arc'), byMarker('InferredPressure')]
@@ -866,7 +878,7 @@ export class GraphCopyService {
         // InferredPressures (include all for now, could be filtered by related arcs)
         (n:InferredPressure)
       )
-      RETURN head([l IN labels(n) WHERE l IN ['Event', 'Arc', 'InferredPressure']]) + ':' + n.id AS nodeKey
+      RETURN head([l IN labels(n) WHERE l IN ${SCOPED_LABEL_LIST}]) + ':' + n.id AS nodeKey
     `;
 
     const parameters = {
@@ -915,7 +927,7 @@ export class GraphCopyService {
       MATCH (n)
       WHERE (n.graphId = $graphId OR $graphId = 'default')
       AND (${conditions.join(' OR ')})
-      RETURN head([l IN labels(n) WHERE l IN ['Event', 'Arc', 'InferredPressure']]) + ':' + n.id AS nodeKey
+      RETURN head([l IN labels(n) WHERE l IN ${SCOPED_LABEL_LIST}]) + ':' + n.id AS nodeKey
     `;
 
     try {

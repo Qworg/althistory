@@ -440,14 +440,20 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'GET /api/causal/chain/:eventId': {
-    summary: 'The chain of effects that follow an event.',
+    summary:
+      'The chain of effects that follow an event: every path of 1 to `maxDepth` links, shortest first. ' +
+      'The walk is bounded (10,000 paths, 100,000 links in all); `data.complete` is false when it stopped ' +
+      'at a bound, and the paths are then the shortest part of the answer.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [{ name: 'maxDepth', type: 'integer', description: 'How far down the chain to follow.' }],
   },
   'GET /api/causal/cycles': {
-    summary: 'The causal cycles in the graph.',
+    summary:
+      'The causal cycles in the graph of at most 20 links, each once (from its smallest event id), the most ' +
+      'severe first. The search is bounded (10,000 cycles, 100,000 links in all, and a step budget); ' +
+      '`complete` is false when it stopped at a bound, and `pagination.total` then counts the cycles found.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -849,6 +855,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [
       { name: 'targetGraphId', type: 'string', description: "The graph it would go into: its dates are read with that graph's calendars (with mode merge or replace)." },
       { name: 'mode', type: 'string', description: 'merge, replace or create-new (the default: the document is read with its own calendars).' },
+      {
+        name: 'conflictResolution',
+        type: 'string',
+        description:
+          'skip (the default), overwrite, rename or manual, as the import takes it; any other answers 400. The document is checked, planned and judged as that import would be (with mode merge, a link may join an event only the graph holds, and a cause after its effect is judged at the dates the import ends with), so valid says whether it would go in.',
+      },
     ],
     request: 'ExportDocument',
     requestRequired: true,
@@ -857,7 +869,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/validate-incremental': {
-    summary: 'Check that an export document can be imported into a graph that already exists.',
+    summary: 'Check that an export document can be merged into a graph that already exists, as the import with the same conflictResolution would: valid says whether it would go in.',
     request: 'IncrementalValidationRequest',
     requestRequired: true,
     response: 'ValidationReport',
@@ -1154,7 +1166,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'level that does not fit, dates outside the parent\'s span) is a `400` before any step runs, whatever ' +
       'the order of the steps. `delete_arc` lifts the arc\'s children. The arc steps land or fail together: if ' +
       'one fails when carried out, every arc write is put back (atomic or not) and the arc steps that had ' +
-      'succeeded report "not applied: another arc step in this batch failed".',
+      'succeeded report "not applied: another arc step in this batch failed". Causal order is judged step ' +
+      'by step, atomic or not: an `update_event` with a new date is held to the graph as that step finds it, ' +
+      'as `PUT /api/events/:id` is, and fails if it would put a cause after its effect ("Causal paradox ' +
+      'detected"). A cause and its effect that both move later go effect first; both earlier, cause first.',
     request: 'BatchTransactionRequest',
     requestRequired: true,
     response: 'BatchTransactionResult',

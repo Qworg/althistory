@@ -12,6 +12,7 @@ import { DirectEngine } from './engine/DirectEngine';
 import { GraphValidator, ScopedGraphServices } from './validation/GraphValidator';
 import { Event } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
+import { redateInStore } from '@/test/redateInStore';
 import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 interface MockRelationship {
@@ -190,9 +191,10 @@ describe('DirectEngine auto-repair of an inverted causal link', () => {
     });
 
     // The link is written the right way round and the earlier event is then
-    // moved after the later one, which is how a paradox reaches the store.
+    // moved after the later one, which is how a paradox reached the store
+    // before such a move was refused (#59); a graph from then can hold one.
     await engine.createCausalLink(graphId, { reasoning: 'Test evidence', causeId: earlier.id, effectId: later.id });
-    await engine.updateEvent(graphId, earlier.id, { timestamp: '1980-01-01T00:00:00Z' });
+    await redateInStore(graphId, earlier.id, '1980-01-01T00:00:00Z');
 
     const before = await engine.validateGraph(graphId);
     expect(before.valid).toBe(false);
@@ -221,7 +223,8 @@ describe('DirectEngine auto-repair of an inverted causal link', () => {
     const scoped = await (await engine.getContainer()).graphScopedRepositories(graphId);
     const [cause, effect] = [await scoped.eventRepository.findById(earlier.id), await scoped.eventRepository.findById(later.id)];
     await scoped.causalService.createCausalLink(cause!, effect!, { weight: 0.5, confidence: 0.5, evidence, relationship_type: 'direct' }, { storedText: true });
-    await engine.updateEvent(graphId, earlier.id, { timestamp: '1980-01-01T00:00:00Z' });
+    // The engine refuses this date now (#59); a graph from before that check can hold it.
+    await redateInStore(graphId, earlier.id, '1980-01-01T00:00:00Z');
 
     const repaired = await engine.validateGraph(graphId, false, true);
     expect(repaired.valid).toBe(true);

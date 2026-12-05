@@ -103,6 +103,24 @@ function allQueries(recorded: readonly RecordedQuery[]): string {
 }
 
 describe('graph-scoped cloud repositories (#59)', () => {
+  it('counts the rows that findAll lists: one predicate for both (third review)', async () => {
+    const recorded: RecordedQuery[] = [];
+    const events = new EventRepository(cloudManager(recorded), undefined, undefined, { graphId: GRAPH_ID });
+    const arcs = new ArcRepository(cloudManager(recorded), undefined, undefined, undefined, { graphId: GRAPH_ID });
+    const filterOf = (query: string): string | undefined => /MATCH \((?:e:Event|a:Arc) \{graphId: \$graphId\}\)( WHERE \w+\.\w+ IS NOT NULL)?/.exec(query)?.[1];
+
+    await events.findAll();
+    await events.count();
+    await arcs.findAll();
+    await arcs.count();
+
+    const [eventList, eventCount, arcList, arcCount] = recorded.map((entry) => filterOf(entry.query));
+    expect(eventList).toBe(' WHERE e.timestamp IS NOT NULL');
+    expect(eventCount).toBe(eventList);
+    expect(arcList).toBe(' WHERE a.level IS NOT NULL');
+    expect(arcCount).toBe(arcList);
+  });
+
   describe('EventRepository', () => {
     it('filters every read, count, update and delete by graph', async () => {
       const recorded: RecordedQuery[] = [];

@@ -1,5 +1,5 @@
 import { beginCommit } from './requestBudget';
-import { isWriteQuery } from './cypherWrites';
+import { cypherCode, isWriteQuery } from './cypherWrites';
 import { inDateRange, isoOfAxisTime, toAxisTime } from '@althistory/calendar';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -153,12 +153,32 @@ export function readEpochMillis(query: string, parameters: GraphParameters): { q
   return { query: text, parameters: read };
 }
 
+/**
+ * A relationship pattern with a length, read from the query with its strings,
+ * quoted names and comments blanked (`cypherCode`): a `*` straight after the
+ * variable and type list of a `-[` that follows a node (`(a)-[:CAUSES*1..3]->`,
+ * `(a)<-[r:A|:B*]-`, `` (a)-[:`MY TYPE`* {w: {x: 1}} WHERE r.w > 0]-> ``),
+ * or a quantified relationship (`(a)-[:R]->{1,3}`, `-[:R]->+`). A `*` in a
+ * list, a string or a property map is not one.
+ */
+const VARIABLE_LENGTH_RELATIONSHIP = /\)\s*<?-\s*\[[\w\s:|&!%]*\*|\]\s*->?\s*(?:\{\s*\d*\s*(?:,\s*\d*\s*)?\}|\+|\*)\s*\(/;
+
 export class CypherQueryParser {
   /**
    * Parse and execute a simple Cypher query
    */
   static execute(query: string, parameters: GraphParameters, graphData: GraphData): LocalQueryResult {
     const trimmedQuery = query.trim();
+
+    // A variable-length relationship (`-[:CAUSES*1..3]->`) is a pattern this
+    // interpreter has never understood. It used to fall through to the
+    // single-node matcher and answer with no rows, so a causal chain or cycle
+    // query reported success with nothing in it (#79). Refuse it instead: the
+    // next caller that needs one fails loudly and walks the store itself.
+    // Only a relationship's length counts (see `VARIABLE_LENGTH_RELATIONSHIP`).
+    if (VARIABLE_LENGTH_RELATIONSHIP.test(cypherCode(trimmedQuery))) {
+      throw new Error(`Unsupported query pattern (variable-length relationship): ${query}`);
+    }
 
     // Handle CREATE queries
     if (trimmedQuery.startsWith('CREATE')) {

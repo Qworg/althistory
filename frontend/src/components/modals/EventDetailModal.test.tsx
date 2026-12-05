@@ -365,6 +365,30 @@ describe('EventDetailModal', () => {
       })
     })
 
+    it('shows a date refused for its causal links on the date field (#59)', async () => {
+      const user = userEvent.setup()
+      const refusal = Object.assign(
+        new Error('Causal paradox detected: cause event "p1" at 1700-01-01T00:00:00.000Z cannot occur after effect event "p2" at 1601-01-01T00:00:00.000Z'),
+        { status: 400, details: { causeId: 'p1', effectId: 'p2' } }
+      )
+      const onSave = vi.fn().mockRejectedValue(refusal)
+      render(<EventDetailModal {...defaultProps} onSave={onSave} isOpen={true} />)
+
+      await user.type(screen.getByLabelText(/description/i), 'New Event')
+      await user.type(screen.getByLabelText(/actor/i), 'New Actor')
+      await user.type(screen.getByLabelText(/target/i), 'New Target')
+      fireEvent.change(screen.getByLabelText(/^date/i), { target: { value: '2023-01-01T12:00' } })
+      await user.click(screen.getByRole('button', { name: /save/i }))
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/conflicts with one of its causal links/)
+      })
+      const dateField = screen.getByLabelText(/^date/i)
+      expect(dateField).toHaveAttribute('aria-invalid', 'true')
+      expect(document.getElementById('timestamp-error')).toHaveTextContent(/would put a cause after its effect\. Causal paradox detected/)
+      expect(onSave).toHaveBeenCalledTimes(1)
+    })
+
     it('closes modal after successful save', async () => {
       const user = userEvent.setup()
       const onSave = vi.fn().mockResolvedValue(undefined)

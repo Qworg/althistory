@@ -35,11 +35,11 @@ const warningConflict: ImportConflict = {
 
 const anotherErrorConflict: ImportConflict = {
   id: 'conflict-3',
-  type: 'causal-paradox',
+  type: 'duplicate-id',
   entityType: 'relationship',
   entityId: 'rel-1',
   severity: 'error',
-  message: 'Causal relationship creates paradox',
+  message: 'Relationship with ID "rel-1" already exists',
   incomingEntity: {
     id: 'rel-1',
     cause_event_id: 'event-1',

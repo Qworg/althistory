@@ -177,6 +177,10 @@ class Application {
         await this.adoptLegacyCloudData(container);
         // Name the links that predate link ids, once, before any request.
         await runCausalLinkIdMigration(container);
+        // Finish any live-store rebuild a stopped process left half done
+        // (#87): its version head is committed, its live data may be half
+        // deleted. One that fails again is logged and kept for the next start.
+        await container.liveStoreSyncService.resumeInterrupted();
       }
 
       // Setup middleware

@@ -498,7 +498,8 @@ describe("an arc's parent when a subtree moves", () => {
         await put(graphId, 'B', { metadata: { parentArcId: 'G' } }).expect(500);
         expect(await exported(graphId)).toEqual(before);
         const { arcRepository } = await container.graphScopedRepositories(graphId);
-        expect((await arcRepository.findById('B'))?.metadata?.parentArcId).toBe(kind === 'cli' ? 'A' : undefined);
+        // The live store records B's parent for an imported arc too (tenth review).
+        expect((await arcRepository.findById('B'))?.metadata?.parentArcId).toBe('A');
       });
 
       // Sixth review: the parent check (since removed) refused this swap in a
@@ -564,5 +565,23 @@ describe("an arc's parent when a subtree moves", () => {
       expect(Object.keys(tree.relationships)).toEqual([]);
       expect(effect in tree.events).toBe(true);
     });
+  });
+  // Eleventh review: a head from before parents were dropped at level 0 (or one a
+  // rollback brings back) can give a top-level arc a parent. The live store must
+  // not record it, or two edits leave the export a level-0 arc under a parent.
+  it('a top-level arc an older head gives a parent is rebuilt with none, and two edits keep the export importable', async () => {
+    const graphId = await graphOf('imported', [G, ['C', 0, '1200-01-01T00:00:00.000Z', '1800-01-01T00:00:00.000Z', 'G']]);
+    const { arcRepository } = await container.graphScopedRepositories(graphId);
+    expect((await arcRepository.findById('C'))?.metadata?.parentArcId).toBeUndefined();
+    await put(graphId, 'C', { name: 'C1' }).expect(200);
+    await put(graphId, 'C', { description: 'd' }).expect(200);
+    const after = await exported(graphId);
+    expect(after).toMatchObject({ valid: true, errors: [], arcs: { G: [0, null], C: [0, null] } });
+    const head = await container.graphRepository.checkout(graphId);
+    expect((head.arcs.C!.metadata as Record<string, unknown> | undefined)?.parentArcId).toBeUndefined();
+    const document = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false })).export;
+    const again = await new ImportService({ dataDir: testDataDir }).executeImport(document, { mode: 'create-new', conflictResolution: 'skip' });
+    expect(again.errors).toEqual([]);
+    expect(again.success).toBe(true);
   });
 });

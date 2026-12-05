@@ -52,6 +52,13 @@ describe('a 408 saves nothing, in Neo4j', () => {
   let key: string;
   let slow = false;
   let slowReads = false;
+  /**
+   * Run the request's budget out the moment a slowed write is sent, rather
+   * than leave it to the 1 s timer: on a loaded machine the timer can fire
+   * so late that the write has finished (a 200, not the 408 the test is
+   * about). Expired here, the write is always still in flight.
+   */
+  let expireAtSlowWrite = false;
   const exits: number[] = [];
   const saved: Record<string, string | undefined> = {};
   const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -96,8 +103,13 @@ describe('a 408 saves nothing, in Neo4j', () => {
         executeWrite: (work: (tx: { run: (q: string, p?: unknown) => unknown }) => Promise<unknown>, config?: unknown) => Promise<unknown>;
       };
       const isWrite = (query: string): boolean => /\b(CREATE|MERGE|SET|DELETE|REMOVE)\b/.test(query);
-      const slowed = (query: string): string =>
-        (slow && isWrite(query)) || (slowReads && !isWrite(query)) ? `CALL apoc.util.sleep(${SLOW_MS}) ${query}` : query;
+      const slowed = (query: string): string => {
+        if (slow && expireAtSlowWrite && isWrite(query)) {
+          const budget = currentBudget();
+          if (budget) setImmediate(() => budget.expireNow());
+        }
+        return (slow && isWrite(query)) || (slowReads && !isWrite(query)) ? `CALL apoc.util.sleep(${SLOW_MS}) ${query}` : query;
+      };
       // Auto-commit statements too, so the same slowness applies before and after the transactional path.
       const runPlain = session.run.bind(session);
       session.run = (query: string, p?: unknown, c?: unknown) => runPlain(slowed(query), p, c);
@@ -288,12 +300,14 @@ describe('a 408 saves nothing, in Neo4j', () => {
     expect(await evidence()).toEqual({ neo4j: 'first', version: 'first' });
 
     slow = true;
+    expireAtSlowWrite = true;
     const put = await fetch(`${base}/api/causal/link`, {
       method: 'PUT',
       headers: { 'X-API-Key': key, 'X-Graph-Id': graph, 'Content-Type': 'application/json' },
       body: JSON.stringify({ causeEventId: cause, effectEventId: effect, id: linkId, relationship: { evidence: 'second' } }),
     });
     slow = false;
+    expireAtSlowWrite = false;
     expect(put.status).toBe(408);
     await wait(SLOW_MS + 500);
     expect(await evidence()).toEqual({ neo4j: 'first', version: 'first' });

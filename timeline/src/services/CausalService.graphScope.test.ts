@@ -163,8 +163,22 @@ describe('graph-scoped causal queries (#59)', () => {
 
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.query).toContain('(start:Event {graphId: $graphId})');
-    expect(recorded[0]!.query).toContain('[:CAUSES*2.. {graphId: $graphId}]');
+    expect(recorded[0]!.query).toContain('[:CAUSES*2..20 {graphId: $graphId}]');
     expect(recorded[0]!.parameters.graphId).toBe(GRAPH_ID);
+  });
+
+  it('bounds the cloud cycle and chain queries as the local walks are bounded (#79)', async () => {
+    const service = new CausalService({ graphId: GRAPH_ID });
+
+    await service.detectCausalCycles();
+    await service.findCausalChain(event('event-1', '2020-01-01T00:00:00.000Z'), 2);
+
+    const [cycles, chains] = recorded.map((entry) => entry.query);
+    // Each cycle from its smallest id only, no sort before the limit.
+    expect(cycles).toContain('WHERE all(event IN nodes(path)[1..-1] WHERE event.id > start.id)');
+    expect(cycles).toMatch(/LIMIT 20001\s*$/);
+    expect(cycles).not.toContain('ORDER BY');
+    expect(chains).toMatch(/LIMIT 10001\s*$/);
   });
 
   it('walks chains inside its own graph', async () => {
@@ -176,6 +190,18 @@ describe('graph-scoped causal queries (#59)', () => {
     expect(recorded[0]!.query).toContain('(start:Event {id: $startEventId, graphId: $graphId})');
     expect(recorded[0]!.query).toContain('[:CAUSES*1..2 {graphId: $graphId}]');
     expect(recorded[0]!.parameters.graphId).toBe(GRAPH_ID);
+  });
+
+  it('reads a re-dated event’s links inside its own graph (#59)', async () => {
+    const service = new CausalService({ graphId: GRAPH_ID });
+
+    await service.assertRetimingKeepsCausalOrder(event('event-1', '2020-01-01T00:00:00.000Z'), new Date('2021-01-01T00:00:00.000Z'));
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.query).toContain('(e:Event {id: $eventId, graphId: $graphId})');
+    expect(recorded[0]!.query).toContain('r.graphId = $graphId');
+    expect(recorded[0]!.query).toContain('other.graphId = $graphId');
+    expect(recorded[0]!.parameters).toMatchObject({ eventId: 'event-1', graphId: GRAPH_ID });
   });
 
   it('creates a link whose endpoints and edge are its own graph', async () => {
@@ -286,6 +312,10 @@ describe('graph-scoped causal queries (#59)', () => {
       for (const query of causal) {
         expect(query).toContain('graphId');
       }
+      // The chain and cycle queries go to Neo4j, not to the placeholder store,
+      // where they used to find nothing on every cloud request (#79).
+      expect(causal.some((query) => query.includes('[:CAUSES*2..'))).toBe(true);
+      expect(causal.some((query) => query.includes('[:CAUSES*1..2'))).toBe(true);
     } finally {
       await store.shutdown();
     }

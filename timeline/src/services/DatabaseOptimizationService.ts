@@ -1,6 +1,7 @@
 import { getDatabaseManager } from '@/utils/database';
 import { loadConfig } from '@/utils/config';
 import { DatabaseError, PerformanceError } from '@/utils/errors';
+import { SCHEMA_INDEXES } from '@/utils/schema';
 import type { QueryResult, Record as Neo4jRecord } from 'neo4j-driver';
 
 /**
@@ -33,49 +34,16 @@ export class DatabaseOptimizationService {
   private performanceMetrics: QueryPerformanceMetrics[] = [];
 
   /**
-   * Create optimized compound indexes for temporal and causal queries
+   * Create the schema's indexes (`SCHEMA_INDEXES`, the one list; #87 review).
+   * Startup creates them through `initializeSchema`; this is for a caller that
+   * wants them without the constraints, such as the load test. A failure is a
+   * warning.
    */
   async createOptimizedIndexes(): Promise<void> {
     const session = getDatabaseManager().getNeo4jSession();
     
     try {
-      const indexQueries = [
-        // Event indexes for temporal queries
-        'CREATE INDEX event_timestamp_actor IF NOT EXISTS FOR (e:Event) ON (e.timestamp, e.actor)',
-        'CREATE INDEX event_timestamp_target IF NOT EXISTS FOR (e:Event) ON (e.timestamp, e.target)',
-        'CREATE INDEX event_actor_timestamp IF NOT EXISTS FOR (e:Event) ON (e.actor, e.timestamp)',
-        'CREATE INDEX event_target_timestamp IF NOT EXISTS FOR (e:Event) ON (e.target, e.timestamp)',
-        
-        // Arc indexes for temporal range queries
-        'CREATE INDEX arc_temporal_compound IF NOT EXISTS FOR (a:Arc) ON (a.start_time, a.end_time, a.level)',
-        'CREATE INDEX arc_level_temporal IF NOT EXISTS FOR (a:Arc) ON (a.level, a.start_time, a.end_time)',
-        'CREATE INDEX arc_hierarchy_lookup IF NOT EXISTS FOR (a:Arc) ON (a.level, a.start_time)',
-        
-        // Causal relationship indexes
-        'CREATE INDEX causal_weight_confidence IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.weight, r.confidence)',
-        'CREATE INDEX causal_relationship_type IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.relationship_type, r.weight)',
-
-        // Graph-scoped indexes (#59). Cloud mode keeps every graph's rows under
-        // the same labels and relationship type, so each graph-scoped query
-        // filters on `graphId` first; these keep that filter a range scan. The
-        // schema initialiser declares the same set -- this list is the
-        // optimisation entry point, `SchemaManager` is the one `Application`
-        // runs at startup.
-        'CREATE INDEX event_graph_timestamp IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.timestamp)',
-        'CREATE INDEX event_graph_actor IF NOT EXISTS FOR (e:Event) ON (e.graphId, e.actor)',
-        'CREATE INDEX arc_graph_level IF NOT EXISTS FOR (a:Arc) ON (a.graphId, a.level)',
-        'CREATE INDEX arc_graph_start_time IF NOT EXISTS FOR (a:Arc) ON (a.graphId, a.start_time)',
-        'CREATE INDEX causal_graph IF NOT EXISTS FOR ()-[r:CAUSES]-() ON (r.graphId)',
-        
-        // Inference and pressure indexes
-        'CREATE INDEX pressure_confidence_type IF NOT EXISTS FOR (p:InferredPressure) ON (p.confidence_score, p.pressure_type)',
-        'CREATE INDEX pressure_type_confidence IF NOT EXISTS FOR (p:InferredPressure) ON (p.pressure_type, p.confidence_score)',
-        
-        // Full-text search indexes
-        'CREATE FULLTEXT INDEX event_description_fulltext IF NOT EXISTS FOR (e:Event) ON EACH [e.description]',
-        'CREATE FULLTEXT INDEX arc_name_description_fulltext IF NOT EXISTS FOR (a:Arc) ON EACH [a.name, a.description]',
-        'CREATE FULLTEXT INDEX pressure_description_fulltext IF NOT EXISTS FOR (p:InferredPressure) ON EACH [p.description]'
-      ];
+      const indexQueries = SCHEMA_INDEXES;
 
       for (const indexQuery of indexQueries) {
         try {
