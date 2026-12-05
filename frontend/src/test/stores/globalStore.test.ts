@@ -39,7 +39,7 @@ vi.mock('@/utils/persistence', () => {
 
 type GlobalStoreState = ReturnType<typeof useGlobalStore.getState>
 
-/** What the store must not regain (#95): a copy of the graph's events, arcs and links. */
+/** What the store must not regain (#95): a copy of the graph's events, arcs, links and pressures. */
 const DUPLICATE_MEMBERS = [
   'events',
   'causalRelationships',
@@ -56,6 +56,8 @@ const DUPLICATE_MEMBERS = [
   'addArc',
   'updateArc',
   'deleteArc',
+  'inferredPressures',
+  'setInferredPressures',
 ] as const
 
 /**
@@ -64,13 +66,11 @@ const DUPLICATE_MEMBERS = [
  */
 const RESET_STATE: Pick<
   GlobalStoreState,
-  | 'inferredPressures'
   | 'selectedEvents'
   | 'selectedArcs'
   | 'errors'
   | 'loadingOperations'
 > = {
-  inferredPressures: [],
   selectedEvents: [],
   selectedArcs: [],
   errors: [],
@@ -83,7 +83,7 @@ describe('GlobalStore', () => {
     useGlobalStore.setState(RESET_STATE)
   })
 
-  describe("A graph's events, arcs and links (#95)", () => {
+  describe("A graph's events, arcs, links and pressures (#95)", () => {
     // They are the server's, read and kept by React Query (useEvents,
     // useCausalRelationships), which the writes refresh. A second copy here
     // was filled by some writes and read by some views, and the two drifted.

@@ -101,7 +101,6 @@ describe('useCausalPathExploration', () => {
     mockUseGlobalStore.mockReturnValue({
       addError: mockAddError,
       // Add other required store properties with default values
-      inferredPressures: [],
       selectedEvents: [],
       selectedArcs: [],
       activeFilters: {
@@ -177,7 +176,6 @@ describe('useCausalPathExploration', () => {
       loadingOperations: new Set(),
       errors: [],
       // Mock all the action functions
-      setInferredPressures: vi.fn(),
       setSelectedEvents: vi.fn(),
       setSelectedArcs: vi.fn(),
       deselectEvent: vi.fn(),

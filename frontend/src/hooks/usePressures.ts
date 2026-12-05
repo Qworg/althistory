@@ -10,14 +10,9 @@ import {
 } from '@/utils/pressureVisualization'
 
 /**
- * TanStack Query v5 dropped the per-query `onSuccess` callback from `useQuery`
- * options (it survives only on the query cache config), so the callback below is
- * not part of the declared option type any more. It is kept exactly as it was at
- * runtime and typed explicitly, so the call site stays visible until it is
- * migrated to an effect that syncs the store.
- */
-/**
- * Hook for managing pressure data and visualization state
+ * Hook for managing pressure data and visualization state. The pressures are
+ * the inference query's (useInferredPressures); the global store keeps no
+ * copy of them (#95).
  */
 export function usePressures(
   /**

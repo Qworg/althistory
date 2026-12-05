@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
 import {
-  InferredPressure,
   FilterState,
   ViewMode,
   ErrorState,
@@ -13,10 +12,10 @@ import { userPreferencesPersistence, sessionDataPersistence } from '@/utils/pers
 import { mergeSessionRecords, sameJson, SHARED_SESSION_PATHS, withPathsFrom } from '@/utils/sessionMerge'
 
 interface GlobalState {
-  // Data state. A graph's events, arcs and causal links are not here: they
-  // are the server's, read and kept by React Query (useEvents, useArcs,
-  // useCausalRelationships), which the writes refresh or patch (#95).
-  inferredPressures: InferredPressure[]
+  // No graph data: a graph's events, arcs, causal links and inferred
+  // pressures are the server's, read and kept by React Query (useEvents,
+  // useArcs, useCausalRelationships, useInferredPressures), which the writes
+  // refresh or patch (#95).
 
   // UI state
   selectedEvents: string[]
@@ -49,9 +48,6 @@ interface GlobalState {
   // "Syncing" only when a pass is actually running.
   syncInProgress: boolean
   
-  // Data manipulation actions
-  setInferredPressures: (pressures: InferredPressure[]) => void
-
   // Selection actions
   setSelectedEvents: (eventIds: string[]) => void
   setSelectedArcs: (arcIds: string[]) => void
@@ -204,7 +200,6 @@ export const useGlobalStore = create<GlobalState>()(
   devtools(
     (set, get) => ({
       // Initial state
-      inferredPressures: [],
       selectedEvents: [],
       selectedArcs: [],
       activeFilters: initialFilters,
@@ -219,9 +214,6 @@ export const useGlobalStore = create<GlobalState>()(
       pendingMutationCount: 0,
       unscopedMutationCount: 0,
       syncInProgress: false,
-
-      // Data manipulation actions
-      setInferredPressures: (pressures) => set({ inferredPressures: pressures }),
 
       // Selection actions
       setSelectedEvents: (eventIds) => set({ selectedEvents: eventIds }),

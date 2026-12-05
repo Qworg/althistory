@@ -2,7 +2,6 @@ import { renderHook, act } from '@testing-library/react'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { usePressures } from './usePressures'
 import { useInferredPressures } from './useAPI'
-import { useGlobalStore } from '@/stores/globalStore'
 import { usePressureStore } from '@/stores/pressureStore'
 import { DEFAULT_PRESSURE_COLORS } from '@/types/pressure'
 import { InferredPressure } from '@/types'
@@ -11,19 +10,8 @@ import { APIError } from '@/services/api'
 
 // Mock dependencies
 vi.mock('./useAPI')
-vi.mock('@/stores/globalStore')
 
 const mockUseInferredPressures = vi.mocked(useInferredPressures)
-const mockUseGlobalStore = vi.mocked(useGlobalStore)
-
-type GlobalStoreState = ReturnType<typeof useGlobalStore>
-
-/**
- * `mockGlobalStoreState` below only carries the slice `usePressures` reads, so the seam
- * with the automocked `useGlobalStore` (typed against the full real store) is bridged
- * once, here, instead of with an unchecked assertion at each call site.
- */
-const asStore = (partial: Partial<GlobalStoreState>) => partial as GlobalStoreState
 
 type InferredPressuresQueryResult = ReturnType<typeof useInferredPressures>
 
@@ -143,11 +131,6 @@ describe('usePressures', () => {
     }
   ]
 
-  const mockGlobalStoreState = {
-    inferredPressures: mockPressures,
-    setInferredPressures: vi.fn()
-  }
-
   beforeEach(() => {
     vi.clearAllMocks()
 
@@ -171,7 +154,6 @@ describe('usePressures', () => {
       },
     })
 
-    mockUseGlobalStore.mockReturnValue(asStore(mockGlobalStoreState))
     mockUseInferredPressures.mockReturnValue(
       createQueryResult({ kind: 'success', data: mockPressures })
     )
