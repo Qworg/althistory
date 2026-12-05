@@ -7,7 +7,7 @@
  * a local server refuses any it does not answer for.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import type express from 'express';
 import * as fs from 'fs/promises';
@@ -15,7 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { Application } from '@/index';
 import { cleanupContainer } from '@/container';
-import { hostnameOf, isAllowedHost, parseAllowedHosts } from './hostAllowlist';
+import { createHostAllowlist, hostnameOf, isAllowedHost, parseAllowedHosts, patternEntries } from './hostAllowlist';
 
 const ADMIN_KEY = 'ak_host_allowlist_admin_key';
 
@@ -69,6 +69,24 @@ describe('isAllowedHost', () => {
     expect(isAllowedHost('box', listed)).toBe(true);
     expect(isAllowedHost('attacker.example', listed)).toBe(false);
     expect(isAllowedHost('attacker.example', parseAllowedHosts('box,*'))).toBe(true);
+  });
+
+  it('matches listed names exactly: a suffix is not a pattern, and saying one is warned about', () => {
+    const listed = parseAllowedHosts('*.ts.net,.tailnet.ts.net,box.tailnet.ts.net');
+    expect(isAllowedHost('other.tailnet.ts.net', listed)).toBe(false);
+    expect(isAllowedHost('box.tailnet.ts.net', listed)).toBe(true);
+    expect(patternEntries('*.ts.net, .tailnet.ts.net ,box,*')).toEqual(['*.ts.net', '.tailnet.ts.net']);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      createHostAllowlist('*.ts.net,box');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('*.ts.net'));
+      warn.mockClear();
+      createHostAllowlist('box,*');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reads the name out of a Host value', () => {

@@ -227,6 +227,7 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
           copiedNodes: result.copiedNodes,
           copiedRelationships: result.copiedRelationships,
           duration: result.duration,
+          ...(result.skipped ? { skipped: result.skipped } : {}),
         },
       })
     );
@@ -329,11 +330,29 @@ async function copyInto(
       const count = (await eventRepository.count()) + (await arcRepository.count());
       if (count < versionedNodes) {
         const built = await container.liveStoreSyncService.materialize(target.id, 'branch');
-        // A copy that does not hold what its version does is not reported done.
-        if (built.events + built.arcs < versionedNodes) {
-          throw new Error(`built ${built.events + built.arcs} of the ${versionedNodes} events and arcs versioned`);
+        // A copy that holds less than its version does is never reported done in silence. What the
+        // rebuild refused (data the source's history holds but no write accepts, which a branch
+        // also leaves out) is named in the copy's summary; anything else missing fails the copy.
+        const skipped = built.skipped ?? [];
+        const skippedNodes = skipped.filter((entity) => entity.type !== 'relationship').length;
+        if (built.events + built.arcs + skippedNodes < versionedNodes) {
+          throw new Error(
+            `built ${built.events + built.arcs} of the ${versionedNodes} events and arcs versioned` +
+              (skippedNodes > 0 ? ` (${skippedNodes} refused)` : '')
+          );
         }
-        result = { ...result, copiedNodes: built.events + built.arcs, copiedRelationships: built.relationships };
+        if (skipped.length > 0) {
+          console.warn(
+            `[GraphCopy] ${target.id} was built without ${skipped.length} entities of its version:`,
+            skipped
+          );
+        }
+        result = {
+          ...result,
+          copiedNodes: built.events + built.arcs,
+          copiedRelationships: built.relationships,
+          ...(skipped.length > 0 ? { skipped } : {}),
+        };
       }
     } catch (error) {
       result = {

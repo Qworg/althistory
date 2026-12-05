@@ -15,7 +15,9 @@
  *    that needs no DNS cannot be rebound, and a page whose origin is an
  *    address really is on the machine at that address, or
  *  - a name listed in `API_ALLOWED_HOSTS` (comma-separated; `*` turns the check
- *    off), for a server reached by name -- a MagicDNS name, say,
+ *    off), for a server reached by name -- a MagicDNS name, say. A listed name
+ *    is matched exactly: `*.ts.net` or `.ts.net` is not a pattern (a suffix
+ *    would also take in names other people control), and is warned about,
  *
  * whatever the port, and is otherwise refused with `421 Misdirected Request`.
  * A request with no `Host` at all (HTTP/1.0) is answered: a browser always
@@ -42,6 +44,17 @@ export function parseAllowedHosts(value: string | undefined): '*' | string[] {
     .filter((name) => name.length > 0);
   if (names.includes('*')) return '*';
   return names.map((name) => hostnameOf(name) ?? name);
+}
+
+/**
+ * The entries of `API_ALLOWED_HOSTS` written as patterns (`*.example`,
+ * `.example`): names are matched exactly, so these never match anything.
+ */
+export function patternEntries(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '*' && (name.includes('*') || name.startsWith('.')));
 }
 
 /**
@@ -84,6 +97,13 @@ export function isAllowedHost(host: string | undefined, allowed: '*' | string[])
 /** The middleware that refuses requests for any other host, from `API_ALLOWED_HOSTS`. */
 export function createHostAllowlist(configured: string | undefined = process.env.API_ALLOWED_HOSTS): RequestHandler {
   const allowed = parseAllowedHosts(configured);
+  const patterns = patternEntries(configured);
+  if (patterns.length > 0) {
+    console.warn(
+      `API_ALLOWED_HOSTS lists ${patterns.join(', ')}: names are matched exactly, not as patterns, ` +
+        'so list each host name the server is reached by.'
+    );
+  }
   return (req: Request, res: Response, next: NextFunction) => {
     if (isAllowedHost(req.headers.host, allowed)) {
       next();

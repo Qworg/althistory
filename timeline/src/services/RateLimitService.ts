@@ -129,6 +129,12 @@ export class RateLimitService {
   private cleanupInterval?: NodeJS.Timeout;
   /** Counts the writes begun, so an older one never renames over a newer. */
   private writeGeneration = 0;
+  /**
+   * Interval writes begun and not yet ended. Each clears `dirty` when it takes
+   * its snapshot, so `stop()` reads this too: a write still in flight when the
+   * process stops might never land, and the final write must not be skipped.
+   */
+  private writesInFlight = 0;
   private initialized = false;
   private dirty = false;
 
@@ -149,6 +155,10 @@ export class RateLimitService {
 
     // Ensure rate-limits directory exists
     await fs.promises.mkdir(this.limitsDir, { recursive: true });
+
+    // A write cut short by a crash leaves its temporary file behind. Nothing
+    // of this process has written yet, so every one there is such a leftover.
+    await this.removeLeftoverTempFiles();
 
     // Load existing rate limit state from disk
     await this.loadState();
@@ -518,9 +528,28 @@ export class RateLimitService {
     return `${this.limitsFilePath}.${process.pid}.${generation}.tmp`;
   }
 
+  /** Remove the `limits.json.*.tmp` files writes cut short by a crash left behind. */
+  private async removeLeftoverTempFiles(): Promise<void> {
+    const prefix = `${path.basename(this.limitsFilePath)}.`;
+    const names = await fs.promises.readdir(this.limitsDir).catch(() => [] as string[]);
+    await Promise.all(
+      names
+        .filter((name) => name.startsWith(prefix) && name.endsWith('.tmp'))
+        .map((name) => fs.promises.rm(path.join(this.limitsDir, name), { force: true }).catch(() => undefined))
+    );
+  }
+
   private async persistState(): Promise<void> {
     if (!this.dirty) return;
+    this.writesInFlight++;
+    try {
+      await this.writeState();
+    } finally {
+      this.writesInFlight--;
+    }
+  }
 
+  private async writeState(): Promise<void> {
     const states = Array.from(this.limits.values());
     const generation = ++this.writeGeneration;
     // Cleared now, so a request counted while the write is under way marks
@@ -555,7 +584,9 @@ export class RateLimitService {
   }
 
   private persistStateSync(): void {
-    if (!this.dirty) return;
+    // An interval write still in flight cleared `dirty` but may never land
+    // once the process stops: write now, and it bows out (see `writeState`).
+    if (!this.dirty && this.writesInFlight === 0) return;
 
     const tempPath = this.tempPath(++this.writeGeneration);
     try {

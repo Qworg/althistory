@@ -837,6 +837,11 @@ Until the copy completes it is not listed by `GET /api/graphs` (ask for
 target, is a `409`. When the copy completes it becomes `active`, like any
 graph.
 
+A completed copy reports `copiedNodes` and `copiedRelationships`, and
+`skipped` when its graph left out part of what it was copied from: entities the
+source's history holds that no write accepts, each by `type`, `id` and
+`reason`. A copy that is short of anything else fails rather than complete.
+
 A copy that fails is removed, graph and all: its status is `failed`, with a
 plain reason in `error_message`. A copy the server was running when it stopped
 is removed when the server starts again; copy the graph again. A copy that

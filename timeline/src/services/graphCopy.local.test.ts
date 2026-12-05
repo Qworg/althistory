@@ -223,27 +223,55 @@ describe('partial graph copies in local mode', () => {
     expect((await contents(id)).events).toEqual([event.id]);
   });
 
-  it('fails, and keeps nothing, when the copy does not end up holding what it selected', async () => {
-    const source = await makeSource('short source');
-    await addEvent(source, '1910-01-01T00:00:00Z');
-    await addEvent(source, '1920-01-01T00:00:00Z');
-    vi.spyOn(container.liveStoreSyncService, 'materialize').mockResolvedValue({
-      events: 1,
-      arcs: 0,
-      relationships: 0,
-    } as Awaited<ReturnType<typeof container.liveStoreSyncService.materialize>>);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+  type Built = Awaited<ReturnType<typeof container.liveStoreSyncService.materialize>>;
+  const RANGE = { start: '1900-01-01T00:00:00Z', end: '1950-01-01T00:00:00Z' };
 
-    const { id, status } = await copy({
+  for (const copyType of ['time_range', 'full'] as const) {
+    const body = (source: string, name: string) => ({
       sourceGraphId: source,
-      targetName: 'short copy',
-      copyType: 'time_range',
-      timeRange: { start: '1900-01-01T00:00:00Z', end: '1950-01-01T00:00:00Z' },
+      targetName: name,
+      copyType,
+      ...(copyType === 'time_range' ? { timeRange: RANGE } : {}),
     });
 
-    expect(status.status).toBe('failed');
-    expect(await container.graphRepository.exists(id)).toBe(false);
-  });
+    it(`a ${copyType} copy fails, and keeps nothing, when it holds less than its version and nothing says why`, async () => {
+      const source = await makeSource(`short ${copyType} source`);
+      await addEvent(source, '1910-01-01T00:00:00Z');
+      await addEvent(source, '1920-01-01T00:00:00Z');
+      vi.spyOn(container.liveStoreSyncService, 'materialize').mockResolvedValue({
+        events: 1,
+        arcs: 0,
+        relationships: 0,
+        skipped: [],
+      } as Built);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const { id, status } = await copy(body(source, `short ${copyType} copy`));
+
+      expect(status.status).toBe('failed');
+      expect(await container.graphRepository.exists(id)).toBe(false);
+    });
+
+    it(`a ${copyType} copy whose rebuild refused part of its version completes and names what it left out`, async () => {
+      const source = await makeSource(`refused ${copyType} source`);
+      await addEvent(source, '1910-01-01T00:00:00Z');
+      const refused = await addEvent(source, '1920-01-01T00:00:00Z');
+      const skipped = [
+        { type: 'event' as const, id: refused, reason: 'missing description, actor, target or timestamp' },
+      ];
+      vi.spyOn(container.liveStoreSyncService, 'materialize').mockResolvedValue({
+        events: 1,
+        arcs: 0,
+        relationships: 0,
+        skipped,
+      } as Built);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const { status } = await copy(body(source, `refused ${copyType} copy`));
+
+      expect(status).toMatchObject({ status: 'completed', copiedNodes: 1, skipped });
+    });
+  }
 
   it('a partial copy called with no step to record its version fails rather than report an empty success', async () => {
     const source = await makeSource('direct source');

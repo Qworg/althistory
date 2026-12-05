@@ -20,6 +20,11 @@ export interface CopyResult {
   duration: number;
   success: boolean;
   errors?: string[];
+  /**
+   * What the copy's version holds that its live store refused when it was built from the version
+   * (data the source's history holds but no write accepts), with the reason. Reported, not dropped.
+   */
+  skipped?: Array<{ type: 'event' | 'arc' | 'relationship'; id: string; reason: string }>;
 }
 
 /**

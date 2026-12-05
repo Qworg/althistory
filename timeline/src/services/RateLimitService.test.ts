@@ -483,6 +483,41 @@ describe('RateLimitService', () => {
       expect(leftovers()).toEqual([]);
     });
 
+    it('stop() during an interval write still writes the final state itself', async () => {
+      rateLimitService.recordRequest('key-in-flight', defaultRateLimit);
+      const realWriteFile = fs.promises.writeFile;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce((async (...args: Parameters<typeof realWriteFile>) => {
+        await held;
+        return realWriteFile(...args);
+      }) as typeof fs.promises.writeFile);
+
+      // The interval tick takes its snapshot (clearing dirty), and the process stops before it lands.
+      const inFlight = (rateLimitService as any).persistState();
+      rateLimitService.stop();
+
+      const onStop = JSON.parse(fs.readFileSync(limitsFile(), 'utf8'));
+      expect(onStop.map((s: any) => s.keyId)).toEqual(['key-in-flight']);
+      release();
+      await inFlight;
+      expect(JSON.parse(fs.readFileSync(limitsFile(), 'utf8'))).toEqual(onStop);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('removes the temporary files a crash left behind when it starts', async () => {
+      const dir = path.join(testDir, 'rate-limits');
+      fs.writeFileSync(path.join(dir, 'limits.json.4242.7.tmp'), '[{"keyId": "half');
+      fs.writeFileSync(path.join(dir, `limits.json.${process.pid}.1.tmp`), '');
+      fs.writeFileSync(path.join(dir, 'unrelated.tmp'), 'kept');
+
+      const restarted = new RateLimitService(config);
+      await restarted.initialize();
+      restarted.stop();
+
+      expect(fs.readdirSync(dir).sort()).toEqual(['unrelated.tmp']);
+    });
+
     it('an older write that finishes after a newer one does not put back older counters', async () => {
       rateLimitService.recordRequest('key-race', defaultRateLimit);
       const realWriteFile = fs.promises.writeFile;

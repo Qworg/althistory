@@ -348,6 +348,19 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       targetGraphId: { type: 'string' },
       copiedNodes: { type: 'integer' },
       copiedRelationships: { type: 'integer' },
+      skipped: {
+        type: 'array',
+        description:
+          "Present when the copy's live store, built from its version, refused some of it (data the source's history holds but no write accepts): each by type, id and reason. A copy missing anything else fails.",
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['event', 'arc', 'relationship'] },
+            id: { type: 'string' },
+            reason: { type: 'string' },
+          },
+        },
+      },
     },
   },
   GraphVersion: {

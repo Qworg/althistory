@@ -29,6 +29,16 @@ an error. Set `ALTHISTORY_ALLOW_DIRECT=1` to run it anyway, for an app that
 keeps its data somewhere else. Every command, generation included, works
 through the app, so `--direct` is never needed beside one.
 
+A local-mode app answers only `Host` names it knows (the guard against DNS
+rebinding): `localhost`, any IP address, and the names in `API_ALLOWED_HOSTS`.
+So `--url http://127.0.0.1:3000` or `--url http://100.x.y.z:3000` works as it
+is, but an app reached directly by name (`--url http://box.tailnet.ts.net:3000`,
+with `HOST` opened past the loopback) answers `421 UNKNOWN_HOST` until that name
+is in the app's `API_ALLOWED_HOSTS`. Names are matched exactly: `*.ts.net` or
+`.ts.net` is not a pattern. Through the Vite dev server (`--url
+http://<name>:5173`, as `start-local.sh --tailscale` serves it) nothing is
+needed, since its proxy calls the API as `localhost`.
+
 In-process mode opens the data directory as the app does, repairing any live
 store a killed process left behind its version history, under a lock on the
 directory (`.live-store-repair.lock`). If an app is starting on the same
