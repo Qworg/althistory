@@ -102,7 +102,7 @@ and cloud mode (Neo4j and Redis).
 | `ALTHISTORY_CWD` | set by `bin/althistory` | CLI | The directory the caller ran the CLI in; relative paths are read against it. |
 | `TS_NODE_TRANSPILE_ONLY` | `true` (set by `bin/althistory`) | CLI | `false` makes ts-node type-check the CLI as it runs (slower). |
 | **Frontend build** (inlined by Vite; public) | | | |
-| `VITE_API_BASE_URL` | `http://localhost:3000/api`; `/api` in the image and from `start-local.sh` | frontend | Base URL of the API. |
+| `VITE_API_BASE_URL` | `/api`, on the page's own origin (the dev server proxies it to `BACKEND_PROXY_URL`) | frontend | Base URL of the API. Set it only when the API is on another origin. |
 | `VITE_API_URL` | unset | frontend | Host for the live-feed WebSocket, when it is not `VITE_API_BASE_URL`'s (or the page's). |
 | `VITE_API_KEY` | blank: the UI asks each browser for a key | frontend, image build argument | The key the bundled UI sends. **Public** to anyone who loads the page: give it a narrow key, never the admin key. See [api-integration.md](api-integration.md#getting-a-key-into-the-bundled-ui). |
 | `VITE_FEEDBACK_ENABLED` | `true` | frontend, image build argument | `false` leaves feedback out of the build. |

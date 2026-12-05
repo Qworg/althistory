@@ -47,6 +47,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
 import { getTabGraphId } from '@/services/activeGraph'
+import { API_BASE_URL } from '@/services/apiBaseUrl'
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
 import {
@@ -75,7 +76,6 @@ export { HttpMutationError } from './mutationReplay'
 export { QueueStorageError }
 export type { MutationSender, RejectedMutation, ReplayResult }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api'
 
 /**
  * Abort a replayed request that never answers. A hung request would otherwise

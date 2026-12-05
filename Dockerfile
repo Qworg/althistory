@@ -25,7 +25,8 @@ FROM deps AS build
 WORKDIR /app
 COPY . .
 # The SPA is served from the same origin as the reverse proxy, so the client
-# must call the relative /api path rather than the dev server's localhost URL.
+# calls the relative /api path (also the frontend's default; stated here so the
+# image does not depend on it).
 ENV VITE_API_BASE_URL=/api
 # The key the SPA sends with every request. Vite inlines it into the bundle, so
 # it is PUBLIC to anyone who can load the page; pass a key with the narrowest
