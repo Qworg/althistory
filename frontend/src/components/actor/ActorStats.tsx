@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { formatHistoricalDate } from '@/utils/historicalTime'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
-import { calendarSpan, msApart, type WorldCalendarSet } from '@althistory/calendar'
+import { calendarSpan, elapsedYears, meanUnitMs, msApart, primaryCalendar, type WorldCalendarSet } from '@althistory/calendar'
 
 export interface ActorStatsData {
   eventCount: number
@@ -27,7 +27,6 @@ export interface ActorStatsProps {
   className?: string
 }
 
-const DAY_MS = 1000 * 60 * 60 * 24
 
 /**
  * The span in the graph's calendar: its own years, months and days, counted
@@ -72,23 +71,31 @@ function formatRate(rate: number): string {
  * How often the actor appears, in the unit that gives a readable number: per
  * year over a multi-year span, otherwise per day, week or month. A sparse
  * actor used to read "0.001 Events/Day" (with a per-year figure beside it).
+ * The units are the graph's calendar's (#106): its years counted as the span
+ * beside it counts them, its day, week and month their own lengths, not
+ * Earth's 24 hours and 365.25 days.
  */
-function activityRate(stats: ActorStatsData): { value: string; unit: string } | null {
+function activityRate(stats: ActorStatsData, calendars: WorldCalendarSet | null): { value: string; unit: string } | null {
   if (!stats.timeSpan || stats.eventCount === 0) return null
 
-  const diffDays = Math.max(1, Math.floor(msApart(stats.timeSpan.start, stats.timeSpan.end) / DAY_MS))
+  const calendar = primaryCalendar(calendars)
+  const dayMs = meanUnitMs(calendar, 'day')
+  const diffDays = Math.max(1, Math.floor(msApart(stats.timeSpan.start, stats.timeSpan.end) / dayMs))
   const daily = stats.eventCount / diffDays
+  const years = elapsedYears(stats.timeSpan.start, stats.timeSpan.end, calendars) ?? 0
 
-  if (diffDays > 366) {
-    const yearly = stats.eventCount / (diffDays / 365.25)
+  // Past a year and a day: a span of one year reads better per month.
+  if (years > 1 && diffDays * dayMs > meanUnitMs(calendar, 'year') + dayMs) {
+    const yearly = stats.eventCount / years
     // Under one a year, "0.2 events per year" makes the reader do the sum:
     // say "1 event every 4 years" instead.
     if (yearly < 1) return { value: '1', unit: `event every ${Math.round(1 / yearly)} years` }
     return { value: formatRate(yearly), unit: 'events per year' }
   }
+  const weekly = daily * (meanUnitMs(calendar, 'week') / dayMs)
   if (daily >= 1) return { value: formatRate(daily), unit: 'events per day' }
-  if (daily * 7 >= 1) return { value: formatRate(daily * 7), unit: 'events per week' }
-  return { value: formatRate(daily * 30.44), unit: 'events per month' }
+  if (weekly >= 1) return { value: formatRate(weekly), unit: 'events per week' }
+  return { value: formatRate(daily * (meanUnitMs(calendar, 'month') / dayMs)), unit: 'events per month' }
 }
 
 function average(count: number, over: number): string {
@@ -119,7 +126,7 @@ function share(count: number, total: number): string {
 export function ActorStats({ actor, stats, className = '' }: ActorStatsProps) {
   const headingId = useId()
   const calendars = useWorldCalendar()
-  const rate = activityRate(stats)
+  const rate = activityRate(stats, calendars)
   const { asActor, asTarget, uniqueTargets, uniqueActors } = stats.relationshipMetrics
   // The averages divide the events the partners were counted in.
   const partnerActor = stats.loaded?.asActor ?? asActor

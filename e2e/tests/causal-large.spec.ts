@@ -35,6 +35,9 @@ function largeGraph(): { events: TimelineEvent[]; links: Array<{ id: string; cau
     const b = (k * 3 + 1 + (k % 5)) % COUNT
     if (a !== b) links.push({ id: `l${k}`, cause: `ev${a}`, effect: `ev${b}` })
   }
+  // Two pairs of campaigns, all among the first fifty matches, are linked to each other.
+  links.push({ id: 'rome-pair-1', cause: 'ev20', effect: 'ev40' })
+  links.push({ id: 'rome-pair-2', cause: 'ev60', effect: 'ev80' })
   // The needle is linked to two events the search hides.
   links.push({ id: 'needle-in', cause: 'ev100', effect: `ev${NEEDLE}` })
   links.push({ id: 'needle-out', cause: `ev${NEEDLE}`, effect: 'ev101' })
@@ -180,6 +183,8 @@ test.describe('the causal graph of a large graph, filtered (#106)', () => {
     expect(counted.events).toBe(50)
     await expect.poll(async () => (await canvas(page)).labels.length).toBe(counted.events)
     const drawn = await canvas(page)
+    // The links between two matches are drawn and counted; those to a hidden event are neither.
+    expect(counted.links).toBe(2)
     expect(drawn.edges).toBe(counted.links)
     expect(drawn.labels.filter((label) => label.includes('Missing'))).toEqual([])
 

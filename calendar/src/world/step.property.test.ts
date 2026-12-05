@@ -13,6 +13,8 @@ import {
   calendarSpan,
   calendarSpanIn,
   compileCalendar,
+  elapsedYears,
+  elapsedYearsIn,
   dateAt,
   partLengths,
   yearBefore,
@@ -216,5 +218,52 @@ describe('a span in a calendar', () => {
   it("counts a world's years in the world's own calendar", () => {
     const set = legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
     expect(calendarSpan(new Date('1311-07-04T00:00:00.000Z'), new Date('1315-07-04T00:00:00.000Z'), set)?.years).toBe(4)
+  })
+})
+
+describe('years elapsed in a calendar', () => {
+  /** Whole years by the year step, and the part of the next one passed. */
+  function holds(calendar: CompiledCalendar, from: bigint, to: bigint) {
+    const elapsed = elapsedYearsIn(calendar, from, to)
+    expect(elapsed).not.toBeNull()
+    const { years: whole, fraction } = elapsed!
+    expect(Number.isInteger(whole) && whole >= 0).toBe(true)
+    const base = addCalendarStepIn(calendar, from, { unit: 'year', count: whole })
+    expect(base).not.toBeNull()
+    expect(base! <= to).toBe(true)
+    const next = addCalendarStepIn(calendar, from, { unit: 'year', count: whole + 1 })
+    if (next === null) return
+    expect(next > to).toBe(true)
+    expect(fraction).toBeGreaterThanOrEqual(0)
+    expect(fraction).toBeLessThan(1)
+    // The part of the year passed, to within rounding of the quotient.
+    expect(Math.abs(fraction - Number(to - base!) / Number(next - base!))).toBeLessThanOrEqual(Number.EPSILON)
+  }
+
+  it('is the whole years that fit, and the part of the next one, in any world calendar', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: -1e13, max: 1e13 }), fc.integer({ min: 0, max: 1e12 }), (set, ms, apart) => {
+        holds(calendarIn(set), BigInt(ms), BigInt(ms) + BigInt(apart))
+      }),
+      arb.runs(500)
+    )
+  })
+
+  it('is the same rule in the Gregorian calendar, across the whole axis', () => {
+    fc.assert(
+      fc.property(arb.axisTime, arb.axisTime, (a, b) => {
+        const [from, to] = a <= b ? [a, b] : [b, a]
+        holds(gregorianCalendar, from, to)
+      }),
+      arb.runs(1000)
+    )
+  })
+
+  it('counts calendar years, not 365.25 days', () => {
+    const at = (iso: string) => instantOfAxisTime(axisTimeOfIso(iso)!)!
+    expect(elapsedYears(at('2020-01-01T00:00:00.000Z'), at('2024-01-01T00:00:00.000Z'), null)).toBe(4)
+    expect(elapsedYears(at('2023-01-01T00:00:00.000Z'), at('2023-07-02T12:00:00.000Z'), null)).toBeCloseTo(182.5 / 365, 12)
+    expect(elapsedYears(at('-400000-01-01T00:00:00.000Z'), at('+400000-01-01T00:00:00.000Z'), null)).toBe(800000)
+    expect(elapsedYears(new Date(1000), new Date(0), null)).toBeNull()
   })
 })

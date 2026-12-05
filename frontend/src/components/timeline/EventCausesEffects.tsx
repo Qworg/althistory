@@ -11,6 +11,18 @@ export interface EventCausesEffectsProps {
   isLoading?: boolean
   /** `stacked` for a narrow panel: causes over effects, never side by side. */
   layout?: 'columns' | 'stacked'
+  /**
+   * Links whose other end is an event not shown (a filter hides it, or a
+   * large graph's part leaves it out): counted, and said, so that "no
+   * recorded causes" never stands beside a link from one.
+   */
+  hiddenCauses?: number
+  hiddenEffects?: number
+}
+
+/** "2 causes are events not shown." */
+function hiddenLine(count: number, direction: 'cause' | 'effect'): string {
+  return count === 1 ? `1 ${direction} is an event not shown.` : `${count} ${direction}s are events not shown.`
 }
 
 function NeighbourList({
@@ -19,12 +31,14 @@ function NeighbourList({
   empty,
   direction,
   onSelectEvent,
+  hidden = 0,
 }: {
   label: string
   items: CausalNeighbour[]
   empty: string
   direction: 'cause' | 'effect'
   onSelectEvent: (event: Event) => void
+  hidden?: number
 }) {
   const Icon = direction === 'cause' ? ArrowLeftIcon : ArrowRightIcon
   return (
@@ -33,11 +47,11 @@ function NeighbourList({
         {direction === 'cause' && <Icon className="h-4 w-4 text-ink-muted" aria-hidden="true" />}
         {label}
         {direction === 'effect' && <Icon className="h-4 w-4 text-ink-muted" aria-hidden="true" />}
-        <span className="font-mono-code text-xs font-normal text-ink-muted">{items.length}</span>
+        <span className="font-mono-code text-xs font-normal text-ink-muted">{items.length + hidden}</span>
       </h4>
-      {items.length === 0 ? (
+      {items.length === 0 && hidden === 0 ? (
         <p className="mt-1 text-sm text-ink-muted">{empty}</p>
-      ) : (
+      ) : items.length === 0 ? null : (
         // A container query: in a narrow panel (the causal graph's inspector)
         // the type, weight and date go under the description instead of
         // squeezing it into a sliver beside them.
@@ -64,6 +78,7 @@ function NeighbourList({
           ))}
         </ul>
       )}
+      {hidden > 0 && <p className="mt-1 text-sm text-ink-muted">{hiddenLine(hidden, direction)}</p>}
     </div>
   )
 }
@@ -73,7 +88,15 @@ function NeighbourList({
  * links. Each entry selects that event, so a chain can be walked from the
  * inspector without leaving the timeline.
  */
-export function EventCausesEffects({ causes, effects, onSelectEvent, isLoading = false, layout = 'columns' }: EventCausesEffectsProps) {
+export function EventCausesEffects({
+  causes,
+  effects,
+  onSelectEvent,
+  isLoading = false,
+  layout = 'columns',
+  hiddenCauses = 0,
+  hiddenEffects = 0,
+}: EventCausesEffectsProps) {
   if (isLoading) {
     return <p className="text-sm text-ink-muted" role="status">Loading causal links…</p>
   }
@@ -85,6 +108,7 @@ export function EventCausesEffects({ causes, effects, onSelectEvent, isLoading =
         empty="No recorded causes."
         direction="cause"
         onSelectEvent={onSelectEvent}
+        hidden={hiddenCauses}
       />
       <NeighbourList
         label="Effects"
@@ -92,6 +116,7 @@ export function EventCausesEffects({ causes, effects, onSelectEvent, isLoading =
         empty="No recorded effects."
         direction="effect"
         onSelectEvent={onSelectEvent}
+        hidden={hiddenEffects}
       />
     </div>
   )

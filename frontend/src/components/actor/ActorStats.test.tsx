@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/utils'
 import { ActorStats, ActorStatsData } from './ActorStats'
 import { instantOfAxisTime, axisTimeOfIso } from '@althistory/calendar'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
 const mockStatsWithTimeSpan: ActorStatsData = {
   eventCount: 10,
@@ -152,6 +154,30 @@ describe('ActorStats', () => {
       expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('800,000y 5m')
       expect(screen.getByText('Total Events').closest('[data-stat]')).toHaveTextContent('1,234')
       expect(screen.getByText('Actor / Target').closest('[data-stat]')).toHaveTextContent('1,000 / 234')
+    })
+
+    describe('in a world calendar', () => {
+      afterEach(() => useWorldCalendarStore.getState().setCalendar(null))
+      const twenty = (start: Date, end: Date): ActorStatsData => ({
+        eventCount: 20,
+        timeSpan: { start, end },
+        relationshipMetrics: { asActor: 20, asTarget: 0, uniqueTargets: 1, uniqueActors: 0 },
+      })
+
+      it('counts the rate per year in the world’s own years, as the span beside it does', () => {
+        useWorldCalendarStore.getState().setCalendar(VAEL)
+        renderWithProviders(<ActorStats actor="Vael" stats={twenty(vael(1, 0, 1), vael(11, 0, 1))} />)
+        expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('10 years')
+        // In 365.25-day Earth years of 24 hours this was "1.6 events per year".
+        expect(screen.getByText('Activity').closest('[data-stat]')).toHaveTextContent('2.0 events per year')
+      })
+
+      it('counts the rate per day in the world’s own 30-hour days', () => {
+        useWorldCalendarStore.getState().setCalendar(VAEL)
+        renderWithProviders(<ActorStats actor="Vael" stats={twenty(vael(1, 0, 1), vael(1, 0, 11))} />)
+        expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('10 days')
+        expect(screen.getByText('Activity').closest('[data-stat]')).toHaveTextContent('2.0 events per day')
+      })
     })
 
     it('displays "Same day" for same-day events', () => {

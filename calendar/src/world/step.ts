@@ -157,6 +157,47 @@ export function calendarSpan(start: Date, end: Date, calendars: WorldCalendarSet
   const from = axisOf(start)
   const to = axisOf(end)
   if (from === null || to === null) return null
-  const calendar = calendars ? calendarIn(calendars) : (gregorian ??= compileCalendar(gregorianDefinition({}), 86_400))
-  return calendarSpanIn(calendar, from, to)
+  return calendarSpanIn(primaryCalendar(calendars), from, to)
+}
+
+/** A graph's calendar, compiled: the world's primary when it has world calendars, otherwise the Gregorian one. */
+export function primaryCalendar(calendars: WorldCalendarSet | null): CompiledCalendar {
+  return calendars ? calendarIn(calendars) : (gregorian ??= compileCalendar(gregorianDefinition({}), 86_400))
+}
+
+/**
+ * How many of `calendar`'s years from `from` to `to`: the most whole years
+ * whose step from `from` is not after `to`, and the part of the next year
+ * (from that step to the one after) that has passed, from 0 up to but not
+ * including 1. For a rate per year in the calendar's own years, which a
+ * world's are, and a Gregorian one's are of 365 or 366 days (never 365.25).
+ * Null when `to` is before `from`.
+ */
+export function elapsedYearsIn(calendar: CompiledCalendar, from: AxisTime, to: AxisTime): { years: number; fraction: number } | null {
+  if (to < from) return null
+  const at = (count: number) => addCalendarStepIn(calendar, from, { unit: 'year', count })
+  const within = (count: number) => {
+    const moved = at(count)
+    return moved !== null && moved <= to
+  }
+  let years = Math.max(0, dateAt(calendar, to).year - dateAt(calendar, from).year)
+  while (years > 0 && !within(years)) years -= 1
+  while (within(years + 1)) years += 1
+  const base = at(years) ?? from
+  const next = at(years + 1)
+  if (next === null || next <= base) return { years, fraction: 0 }
+  return { years, fraction: Math.min(Number(to - base) / Number(next - base), 1 - Number.EPSILON) }
+}
+
+/**
+ * {@link elapsedYearsIn} in a graph's calendar, for two Dates, as one number
+ * (past 2^52 years the part of a year is lost to rounding). Null for an
+ * invalid Date, or when `end` is before `start`.
+ */
+export function elapsedYears(start: Date, end: Date, calendars: WorldCalendarSet | null): number | null {
+  const from = axisOf(start)
+  const to = axisOf(end)
+  if (from === null || to === null) return null
+  const elapsed = elapsedYearsIn(primaryCalendar(calendars), from, to)
+  return elapsed === null ? null : elapsed.years + elapsed.fraction
 }

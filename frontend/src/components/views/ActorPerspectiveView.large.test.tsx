@@ -149,7 +149,10 @@ describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => 
     useGlobalStore.getState().setFilters({ ...useGlobalStore.getState().activeFilters, searchQuery: 'Event 3' })
     renderView('/actors?actor=Late%20Comer')
     await waitFor(() => expect(screen.getByTestId('actor-partial-notice')).toHaveTextContent('1,000 events that match the filters'))
-    expect(screen.getByText(/1,000 events \(500 loaded\)/)).toBeInTheDocument()
+    // The sides and span after the count are the page's, and say so.
+    expect(screen.getByText(/1,000 events · of the 500 loaded:/)).toHaveTextContent(
+      '1,000 events · of the 500 loaded: 500 as actor · 0 as target'
+    )
     expect(screen.getByTestId('actor-stats').textContent).toMatch(/counted in the 500 earliest of the 1,000 events that match the filters/i)
     // The summary counts every event, so under a filter it is not asked for by name.
     expect(apiClient.events.getActors).not.toHaveBeenCalledWith(expect.objectContaining({ name: expect.anything() }), expect.anything())
@@ -166,6 +169,7 @@ describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => 
     )
     renderView('/actors?actor=Late%20Comer')
     await waitFor(() => expect(screen.getByTestId('actor-stats').textContent).toMatch(/while the totals over the whole graph are read/))
+    expect(screen.getByText(/1,200 events · of the 500 loaded: 500 as actor/)).toBeInTheDocument()
     expect(screen.getByTestId('actor-stats').textContent).not.toMatch(/match the filters/)
 
     fail(new Error('down'))

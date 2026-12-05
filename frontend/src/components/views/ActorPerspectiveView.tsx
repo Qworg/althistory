@@ -515,9 +515,13 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             {/* The figures that matter at a glance, in one line; the full
                 statistics follow the timeline (the actor's history comes first). */}
             <div className="font-mono-code text-xs text-ink-muted">
-              {/* Past a page, the actor's events (or its matches) are the server's count, not those loaded. */}
+              {/* Past a page, the actor's events (or its matches) are the server's count, not those loaded.
+                  The figures after it are the server's too when its totals stand for the actor's;
+                  otherwise they are the loaded events', and say so. */}
               {headerCount.toLocaleString()} {headerCount === 1 ? 'event' : 'events'}
-              {actorPartial && <> ({actorEvents.length.toLocaleString()} loaded)</>} · {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
+              {actorPartial && actorEntry && <> ({actorEvents.length.toLocaleString()} loaded)</>}
+              {actorPartial && !actorEntry ? <> · of the {actorEvents.length.toLocaleString()} loaded: </> : ' · '}
+              {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
               {actorStats.relationshipMetrics.asTarget.toLocaleString()} as target
               {actorStats.timeSpan && (
                 <> · {historicalYear(actorStats.timeSpan.start)}–{historicalYear(actorStats.timeSpan.end)}</>
