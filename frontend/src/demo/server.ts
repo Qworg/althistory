@@ -15,7 +15,9 @@
  *
  * Branching works too: a branch made in the demo copies its parent's live
  * store under a new graph id, and the graph routes (list, active, branches,
- * versions, activate) answer for it alongside the recorded graphs.
+ * versions, activate) answer for it alongside the recorded graphs. A branch's
+ * parent at its branch point (`/graphs/:id/data?version=`) is a version the
+ * demo holds: the recording, or one it made when it forked an edited graph.
  *
  * Anything else needs the server (ingestion, export, import, copying,
  * merging, simulation, keys) and is answered with a 405 that says so, which
@@ -83,6 +85,12 @@ interface DemoState {
   graphs: Record<string, GraphState>
   /** Branches made in the demo, as the graph routes describe them. */
   madeGraphs: Record<string, Json>
+  /**
+   * Versions the demo made, by graph and version number: each holds a graph's
+   * contents as a branch made here found them (`forkVersion`). A tab saved
+   * before these were kept has none.
+   */
+  versions?: Record<string, Record<string, GraphState>>
   nextId: number
 }
 
@@ -111,6 +119,7 @@ function initialState(): DemoState {
     active: startingGraph(),
     graphs: structuredClone(recording.entities),
     madeGraphs: {},
+    versions: {},
     nextId: 1,
   }
 }
@@ -172,6 +181,7 @@ function describe(method: string, path: string): string {
   if (path.startsWith('/graphs/copy')) return 'Copying a graph'
   if (path.includes('/merge')) return 'Merging branches'
   if (path.includes('/rollback')) return 'Restoring a version'
+  if (path.endsWith('/data')) return 'Reading a graph as it stood at an earlier version'
   if (path.includes('simulat')) return 'Simulating forward'
   if (path.startsWith('/causal/suggestions')) return 'Suggesting links'
   if (path.startsWith('/inference')) return 'Running the analysis again'
@@ -292,7 +302,7 @@ function graphs(method: string, path: string, body: Json): Reply | undefined {
     return ok([
       {
         graphId: id,
-        version: 1,
+        version: MADE_GRAPH_VERSION,
         timestamp: graph.createdAt,
         parentVersion: null,
         operation: 'create',
@@ -309,7 +319,11 @@ function graphs(method: string, path: string, body: Json): Reply | undefined {
     if (!parent) return notFound('Graph')
     const now = new Date().toISOString()
     const branchId = newId('graph')
+    // As the server: the fork point is a version of the parent that holds what the branch copies.
+    const branchPoint = forkVersion(id)
     state.graphs[branchId] = structuredClone(state.graphs[id] as GraphState)
+    // Its own first version (the one its version list shows) is that copy.
+    ;(state.versions ??= {})[branchId] = { [MADE_GRAPH_VERSION]: structuredClone(state.graphs[id] as GraphState) }
     state.madeGraphs[branchId] = {
       ...parent,
       id: branchId,
@@ -319,12 +333,104 @@ function graphs(method: string, path: string, body: Json): Reply | undefined {
       updatedAt: now,
       version: 1,
       parentGraphId: id,
-      branchPoint: typeof parent.version === 'number' ? parent.version : 1,
+      branchPoint,
       status: 'active',
     }
     return patchCounts(ok(graphObject(branchId), 201))
   }
   return undefined
+}
+
+/* -------------------------------------------------------------- versions --- */
+
+/** The version a branch made in the demo has, as its version list says. */
+const MADE_GRAPH_VERSION = 1
+
+/** The newest version the recording lists for a recorded graph: what `recording.entities` holds. */
+function recordedHead(id: string): number | null {
+  let head: number | null = null
+  for (const [key, value] of Object.entries(recording.responses)) {
+    if (!key.startsWith(`GET /graphs/${id}/versions`)) continue
+    for (const version of ((value.body as { data?: Array<{ version?: unknown }> } | undefined)?.data ?? [])) {
+      if (typeof version.version === 'number' && (head === null || version.version > head)) head = version.version
+    }
+  }
+  return head
+}
+
+/** A graph's latest version: the recording's newest, or a newer one the demo made. */
+function headVersion(id: string): number | null {
+  const made = Object.keys(state.versions?.[id] ?? {}).map(Number)
+  const recorded = recordedHead(id)
+  const all = recorded === null ? made : [...made, recorded]
+  return all.length > 0 ? Math.max(...all) : null
+}
+
+/** A graph's events, arcs and links at a version, when the demo holds that version. */
+function contentsAt(id: string, version: number): GraphState | undefined {
+  const made = state.versions?.[id]?.[String(version)]
+  if (made) return structuredClone(made)
+  const recorded = recording.entities[id]
+  if (!recorded || version !== recordedHead(id)) return undefined
+  // As the live store was started from it: arcs in the server's shape.
+  const contents = structuredClone(recorded)
+  normalizeArcs(contents)
+  return contents
+}
+
+/**
+ * The version of a graph that a branch made from it now starts from: its
+ * latest, when that is what it holds; otherwise a new version holding the
+ * visitor's edits since (the demo does not version each edit, as the server
+ * does, so it makes the version a fork needs when it forks).
+ */
+function forkVersion(id: string): number {
+  const now = state.graphs[id] as GraphState
+  const head = headVersion(id)
+  const atHead = head === null ? undefined : contentsAt(id, head)
+  if (head !== null && atHead && JSON.stringify(atHead) === JSON.stringify(now)) return head
+  const next = (head ?? -1) + 1
+  ;((state.versions ??= {})[id] ??= {})[String(next)] = structuredClone(now)
+  return next
+}
+
+/**
+ * `GET /graphs/:id/data?version=`: a graph's contents at a version, as the app
+ * reads a branch's parent at its branch point. With no version, the graph as
+ * it stands. The pressures are the ones recorded for the graph (or the
+ * recorded graph a branch made here stands in for), as `/inference` answers.
+ */
+function graphData(method: string, path: string, params: URLSearchParams): Reply | undefined {
+  const match = /^\/graphs\/([^/]+)\/data$/.exec(path)
+  if (!match || method !== 'GET') return undefined
+  const id = decodeURIComponent(match[1] ?? '')
+  if (!state.graphs[id]) return notFound('Graph')
+  const asked = params.get('version')
+  let contents: GraphState | undefined = state.graphs[id]
+  if (asked !== null) {
+    const version = /^\d+$/.test(asked) ? Number(asked) : NaN
+    if (!Number.isSafeInteger(version)) return badRequest('Version must be a non-negative integer')
+    const head = headVersion(id)
+    if (head === null || version > head) return notFound(`Version ${version} of the graph`)
+    contents = contentsAt(id, version)
+    // A version the recording does not hold (one before the newest).
+    if (!contents) return unsupported(method, path)
+  }
+  const recordedPressures = recordedReply('GET', '/inference/pressures', '', recordedAncestor(id))?.body as { data?: unknown[] } | undefined
+  const pressures = recordedPressures?.data ?? []
+  return {
+    status: 200,
+    body: {
+      success: true,
+      data: { events: contents.events, arcs: contents.arcs, relationships: contents.relationships, pressures },
+      counts: {
+        events: contents.events.length,
+        arcs: contents.arcs.length,
+        relationships: contents.relationships.length,
+        pressures: pressures.length,
+      },
+    },
+  }
 }
 
 /* ------------------------------------------------------------ live store --- */
@@ -714,6 +820,7 @@ function route(method: string, path: string, params: URLSearchParams, body: Json
 
   const live =
     graphs(method, path, body) ??
+    graphData(method, path, params) ??
     events(method, path, params, body, graph) ??
     arcs(method, path, params, body, graph) ??
     causal(method, path, params, body, graph)

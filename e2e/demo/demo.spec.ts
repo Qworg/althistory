@@ -252,6 +252,7 @@ test('a link can open the demo on one event, selected', async ({ page }) => {
 })
 
 test('forks the history in the browser', async ({ page }) => {
+  const refused = unanswered(page)
   await page.goto('./')
   await expect(page.getByText(COUNTS)).toBeVisible()
 
@@ -274,6 +275,8 @@ test('forks the history in the browser', async ({ page }) => {
   await create.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('20 events · 4 arcs · 24 links')).toBeVisible()
   await expect(page.getByText(/diverges/).first()).toBeVisible()
+  // It reads the history it came from at its branch point, which the demo holds (#149).
+  expect(refused).toEqual([])
 })
 
 test('switches to the branch', async ({ page }) => {
@@ -283,6 +286,51 @@ test('switches to the branch', async ({ page }) => {
   await page.getByText('Clerks Prevail').first().click()
   await expect(page.getByText('21 events · 4 arcs · 25 links')).toBeVisible()
   await expect(page.getByText(/Branch of\s*The Engine Age/)).toBeVisible()
+})
+
+/**
+ * The demo's answers never reach the network: an API call it cannot answer is
+ * seen in the API client's console log, as "API Error: {… status: 405 …}".
+ */
+function unanswered(page: Page): string[] {
+  const refused: string[] = []
+  page.on('console', (message) => {
+    const text = message.text()
+    if (message.type() === 'error' && text.startsWith('API Error') && /status: 405\b/.test(text)) refused.push(text)
+  })
+  return refused
+}
+
+// #149: a branch reads its parent at its branch point (`GET /graphs/:id/data?version=`).
+test('opening a branch asks nothing the demo cannot answer', async ({ page }) => {
+  const refused = unanswered(page)
+  await page.goto('./?start=branch')
+  await expect(page.getByText('21 events · 4 arcs · 25 links')).toBeVisible()
+  await expect(page.getByText(/Branch of\s*The Engine Age · diverges Jul 12, 1860/)).toBeVisible()
+  // The history it came from, which measures where each of its branches departs.
+  await page.goto('./?start=main')
+  await expect(page.getByText(COUNTS)).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Branches from this history' })).toContainText('diverges Jul 12, 1860')
+  expect(refused).toEqual([])
+})
+
+test('an edit to the history a branch came from does not move where the branch departs', async ({ page }) => {
+  await page.goto('./?start=main')
+  await expect(page.getByText(COUNTS)).toBeVisible()
+  await page.getByRole('button', { name: 'Create Event' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel(/Description/).fill('The engines reach Calcutta')
+  await dialog.getByLabel(/Actor/).fill('East India Company')
+  await dialog.getByLabel(/Target/).fill('Calcutta')
+  await dialog.getByLabel(/^Date/).fill('1845-03-01 09:00')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('20 events · 4 arcs · 24 links')).toBeVisible()
+
+  // Measured against the history as the branch found it, not as it is now (#111): here, and in the branch.
+  await expect(page.getByRole('list', { name: 'Branches from this history' })).toContainText('diverges Jul 12, 1860')
+  await page.goto('./?start=branch')
+  await expect(page.getByText('21 events · 4 arcs · 25 links')).toBeVisible()
+  await expect(page.getByText(/Branch of\s*The Engine Age · diverges Jul 12, 1860/)).toBeVisible()
 })
 
 test('a feature that needs the server says so', async ({ page }) => {

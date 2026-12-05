@@ -132,6 +132,75 @@ describe('demo server', () => {
     expect(parentEvents.data.data).toHaveLength(20)
   })
 
+  // #149: the app reads a branch's parent at its branch point (`api.graphs.getEventsAt`).
+  it("answers a graph's contents at a version: the recorded branch's parent at its branch point", async () => {
+    const { respond } = await load()
+    const branch = (await respond(request('get', '/graphs/graph_clerks_prevail'))).data.data as { parentGraphId: string; branchPoint: number }
+    expect(branch).toMatchObject({ parentGraphId: 'graph_engine_age', branchPoint: 46 })
+    const recordedIds = ((await respond(request('get', '/events', undefined, { 'X-Graph-Id': 'graph_engine_age' }))).data.data as Array<{ id: string }>).map((e) => e.id).sort()
+
+    const at = (graph: string, version: string) => respond({ ...request('get', `/graphs/${graph}/data`), params: { version } })
+    const start = await at('graph_engine_age', '46')
+    expect(start.status).toBe(200)
+    expect((start.data.data.events as Array<{ id: string }>).map((e) => e.id).sort()).toEqual(recordedIds)
+    expect(start.data.data.arcs).toHaveLength(4)
+    expect(start.data.data.relationships).toHaveLength(24)
+    expect(start.data.counts).toMatchObject({ events: 19, arcs: 4, relationships: 24 })
+
+    // An edit to the parent since is not part of where the branch started (#111); the graph as it stands has it.
+    await respond(request('post', '/events', { description: 'A late addition', actor: 'Ada Lovelace', target: 'London', timestamp: '1845-01-01T00:00:00.000Z' }, { 'X-Graph-Id': 'graph_engine_age' }))
+    expect((await at('graph_engine_age', '46')).data.data.events).toHaveLength(19)
+    expect((await respond(request('get', '/graphs/graph_engine_age/data'))).data.data.events).toHaveLength(20)
+
+    // A version before the newest is not in the recording; one past it does not exist; a version is a number.
+    const status = (version: string) => at('graph_engine_age', version).then((r) => r.status, (e: AxiosError) => e.response?.status)
+    expect(await status('45')).toBe(405)
+    expect(await status('47')).toBe(404)
+    expect(await status('-1')).toBe(400)
+    expect(await status('x')).toBe(400)
+  })
+
+  it('forks a branch made here at a version of its parent that holds what the branch copied', async () => {
+    const { respond } = await load()
+    const branchOf = async (graph: string, name: string) =>
+      (await respond(request('post', `/graphs/${graph}/branch`, { name }))).data.data as { id: string; branchPoint: number }
+    const eventsAt = async (graph: string, version: number) =>
+      ((await respond({ ...request('get', `/graphs/${graph}/data`), params: { version } })).data.data.events as Array<{ description: string }>).map((e) => e.description)
+
+    // Unedited, the parent's newest recorded version is where it forks, as the server records it.
+    const first = await branchOf('graph_engine_age', 'First')
+    expect(first.branchPoint).toBe(46)
+
+    // Edited, the parent gets a version holding the edit, and a branch forks there.
+    await respond(request('post', '/events', { description: 'A late addition', actor: 'Ada Lovelace', target: 'London', timestamp: '1845-01-01T00:00:00.000Z' }, { 'X-Graph-Id': 'graph_engine_age' }))
+    const second = await branchOf('graph_engine_age', 'Second')
+    expect(second.branchPoint).toBe(47)
+    expect(await eventsAt('graph_engine_age', 47)).toContain('A late addition')
+    expect(await eventsAt('graph_engine_age', 46)).not.toContain('A late addition')
+    // A later edit changes neither, and a branch with nothing new since forks at the same version.
+    await respond(request('post', '/events', { description: 'Later still', actor: 'x', target: 'y', timestamp: '1846-01-01T00:00:00.000Z' }, { 'X-Graph-Id': 'graph_engine_age' }))
+    expect(await eventsAt('graph_engine_age', 47)).not.toContain('Later still')
+    expect((await branchOf('graph_engine_age', 'Third')).branchPoint).toBe(48)
+    expect((await branchOf('graph_engine_age', 'Fourth')).branchPoint).toBe(48)
+
+    // A branch made here is at its first version, which is what it copied.
+    await respond(request('post', '/events', { description: 'Only in Second', actor: 'x', target: 'y', timestamp: '1847-01-01T00:00:00.000Z' }, { 'X-Graph-Id': second.id }))
+    expect(await eventsAt(second.id, 1)).toContain('A late addition')
+    expect(await eventsAt(second.id, 1)).not.toContain('Only in Second')
+    const nested = await branchOf(second.id, 'Nested')
+    expect(nested.branchPoint).toBe(2)
+    expect(await eventsAt(second.id, 2)).toContain('Only in Second')
+
+    // The versions last for the tab, like the edits.
+    const reloaded = await load()
+    const reread = ((await reloaded.respond({ ...request('get', '/graphs/graph_engine_age/data'), params: { version: 47 } })).data.data.events as Array<{ description: string }>).map((e) => e.description)
+    expect(reread).toContain('A late addition')
+    expect(reread).not.toContain('Later still')
+    // And a tab restored from storage still forks an unedited recorded graph at its newest version.
+    const world = (await reloaded.respond(request('post', '/graphs/graph_vael/branch', { name: 'Restored' }))).data.data as { branchPoint: number }
+    expect(world.branchPoint).toBe(20)
+  })
+
   it('starts on the graph the app last showed', async () => {
     localStorage.setItem('active_graph_id', 'graph_clerks_prevail')
     try {
