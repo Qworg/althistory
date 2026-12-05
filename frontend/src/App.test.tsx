@@ -1,7 +1,14 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from './test/utils'
 import App from './App'
+import { answerShellReads } from '@/test/apiStubs'
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerShellReads()
+})
 
 describe('App', () => {
   it('renders without crashing', () => {

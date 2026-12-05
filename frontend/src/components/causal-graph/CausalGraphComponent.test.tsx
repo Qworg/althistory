@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
-import { render, waitFor, screen, fireEvent, act } from '@testing-library/react'
+import { render as renderBare, waitFor, screen, fireEvent, act } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import type { Core, CytoscapeOptions } from 'cytoscape'
-import { CausalGraphComponent } from './CausalGraphComponent'
+import { CausalGraphComponent, type CausalGraphComponentProps } from './CausalGraphComponent'
 import { useGlobalStore } from '@/stores/globalStore'
 import { Event, CausalRelationship, type CausalGraphSavedLayout } from '@/types'
 import { NO_GRAPH_KEY } from './causalGraphSavedLayouts'
@@ -24,8 +25,6 @@ import { resetLiveChangesStore, useLiveChangesStore } from '@/stores/liveChanges
  * is the back door the tests use to swap the data per test case.
  */
 interface MockStoreState {
-  events: Event[]
-  causalRelationships: CausalRelationship[]
   selectedEvents: string[]
   sessionData: {
     viewportState: {
@@ -37,7 +36,6 @@ interface MockStoreState {
     }
   }
   updateSessionData: ReturnType<typeof vi.fn>
-  addCausalRelationship: ReturnType<typeof vi.fn>
   addError: ReturnType<typeof vi.fn>
 }
 
@@ -54,8 +52,6 @@ vi.mock('cytoscape')
 // Mock the global store with getState support and selector support
 vi.mock('@/stores/globalStore', () => {
   const mockState: MockStoreState = {
-    events: [],
-    causalRelationships: [],
     selectedEvents: [],
     sessionData: {
       viewportState: {
@@ -66,7 +62,6 @@ vi.mock('@/stores/globalStore', () => {
       }
     },
     updateSessionData: vi.fn(),
-    addCausalRelationship: vi.fn(),
     addError: vi.fn()
   }
 
@@ -241,6 +236,33 @@ const mockedCytoscape = vi.mocked(cytoscape) as unknown as Mock<
 // Get reference to the mock state for tests that need to check/modify it
 const getMockStoreState = () => mockUseGlobalStore._mockState
 
+/**
+ * The canvas saves a drawn link through a mutation hook (useCreateCausalLink),
+ * so it renders under a query client: every render here goes through this
+ * one, and `rerender` keeps the client.
+ */
+function render(ui: React.ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return renderBare(ui, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  })
+}
+
+/**
+ * The graph the canvas is given, as its caller passes it (#95: the canvas
+ * reads no events or links from the store). A test swaps the arrays and
+ * re-renders, as a refetch hands the canvas new ones.
+ */
+const graphData: { events: Event[]; causalRelationships: CausalRelationship[] } = {
+  events: [],
+  causalRelationships: []
+}
+
+/** The canvas, given `graphData` as its events and links. */
+function Graph(props: Partial<CausalGraphComponentProps>) {
+  return <CausalGraphComponent events={graphData.events} causalRelationships={graphData.causalRelationships} {...props} />
+}
+
 /** Seeds the open graph's saved arrangement (no graph id is open in these tests). */
 const seedPositions = (positions: Record<string, { x: number; y: number }>, userArranged = false) => {
   getMockStoreState().sessionData.viewportState.causalGraph.causalLayouts = {
@@ -304,14 +326,13 @@ describe('CausalGraphComponent', () => {
     // Set up cytoscape mock to return our instance
     mockedCytoscape.mockReturnValue(mockCy as unknown as Core)
 
-    // Update the mock state with test data
+    // The graph the canvas is given, and a fresh store double
+    graphData.events = mockEvents
+    graphData.causalRelationships = mockCausalRelationships
     const mockState = mockUseGlobalStore._mockState
     if (mockState) {
-      mockState.events = mockEvents
-      mockState.causalRelationships = mockCausalRelationships
       mockState.selectedEvents = []
       mockState.updateSessionData = vi.fn()
-      mockState.addCausalRelationship = vi.fn()
       mockState.addError = vi.fn()
     }
   })
@@ -322,14 +343,14 @@ describe('CausalGraphComponent', () => {
 
   describe('Rendering', () => {
     it('renders the causal graph container', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       const container = document.querySelector('.causal-graph-container')
       expect(container).toBeInTheDocument()
     })
 
     it('initializes Cytoscape and sets up event handlers', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       // Verify Cytoscape was initialized by checking that event handlers were set up
       await waitFor(() => {
@@ -338,7 +359,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('applies custom className', () => {
-      render(<CausalGraphComponent className="custom-class" />)
+      render(<Graph className="custom-class" />)
 
       const container = document.querySelector('.causal-graph-container')
       expect(container).toHaveClass('custom-class')
@@ -347,7 +368,7 @@ describe('CausalGraphComponent', () => {
 
   describe('Node labels', () => {
     it('maps each node label into the base node style', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => expect(mockedCytoscape).toHaveBeenCalled())
       const options = mockedCytoscape.mock.calls[0]?.[0]
@@ -360,7 +381,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('hides labels that would be too small to read rather than drawing them unreadably', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => expect(mockedCytoscape).toHaveBeenCalled())
       const styles = (mockedCytoscape.mock.calls[0]?.[0]?.style ?? []) as Array<{ selector: string; style: Record<string, unknown> }>
@@ -375,14 +396,13 @@ describe('CausalGraphComponent', () => {
     })
 
     it('labels each node with its year over its event description, shortened to fit', async () => {
-      const mockState = getMockStoreState()
-      mockState.events = [
+      graphData.events = [
         { ...mockEvents[0]!, description: 'Babbage completes the Analytical Engine in London' },
         { ...mockEvents[1]!, description: '' }
       ]
-      mockState.causalRelationships = []
+      graphData.causalRelationships = []
 
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalledWith(
@@ -396,7 +416,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('shows the full description, actor → target and UTC date in the hover tooltip', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(getEventHandlers(mockCy, 'mouseover', 'node').length).toBeGreaterThan(0)
@@ -421,7 +441,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('announces the event keyboard navigation moves to, in full', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       const canvas = screen.getByRole('application')
       fireEvent.keyDown(canvas, { key: 'ArrowRight' })
@@ -439,7 +459,7 @@ describe('CausalGraphComponent', () => {
         return 1
       })
       try {
-        render(<CausalGraphComponent />)
+        render(<Graph />)
         await waitFor(() => {
           expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
         })
@@ -471,7 +491,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('refits the graph once a layout has settled', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
@@ -484,7 +504,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('neither saves nor frames what a layout preview leaves (the preview is undone)', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => {
         expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
       })
@@ -522,7 +542,7 @@ describe('CausalGraphComponent', () => {
       })
 
       try {
-        const { unmount } = render(<CausalGraphComponent />)
+        const { unmount } = render(<Graph />)
 
         await waitFor(() => expect(notify).not.toBeNull())
         expect(observed).toContain(screen.getByRole('application'))
@@ -552,7 +572,7 @@ describe('CausalGraphComponent', () => {
 
   describe('Event Handling', () => {
     it('sets up node click handlers', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function))
@@ -560,7 +580,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('sets up edge click handlers', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('tap', 'edge', expect.any(Function))
@@ -568,7 +588,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('sets up node hover handlers', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('mouseover', 'node', expect.any(Function))
@@ -577,7 +597,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('sets up edge hover handlers', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('mouseover', 'edge', expect.any(Function))
@@ -586,7 +606,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('sets up layoutstop handler', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('layoutstop', expect.any(Function))
@@ -595,7 +615,7 @@ describe('CausalGraphComponent', () => {
 
     it('calls onNodeClick when a node is clicked', async () => {
       const onNodeClick = vi.fn()
-      render(<CausalGraphComponent onNodeClick={onNodeClick} />)
+      render(<Graph onNodeClick={onNodeClick} />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function))
@@ -621,7 +641,7 @@ describe('CausalGraphComponent', () => {
 
     it('calls onEdgeClick when an edge is clicked', async () => {
       const onEdgeClick = vi.fn()
-      render(<CausalGraphComponent onEdgeClick={onEdgeClick} />)
+      render(<Graph onEdgeClick={onEdgeClick} />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('tap', 'edge', expect.any(Function))
@@ -645,7 +665,7 @@ describe('CausalGraphComponent', () => {
 
     it('calls onNodeHover when a node is hovered', async () => {
       const onNodeHover = vi.fn()
-      render(<CausalGraphComponent onNodeHover={onNodeHover} />)
+      render(<Graph onNodeHover={onNodeHover} />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('mouseover', 'node', expect.any(Function))
@@ -672,7 +692,7 @@ describe('CausalGraphComponent', () => {
 
     it('calls onEdgeHover when an edge is hovered', async () => {
       const onEdgeHover = vi.fn()
-      render(<CausalGraphComponent onEdgeHover={onEdgeHover} />)
+      render(<Graph onEdgeHover={onEdgeHover} />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('mouseover', 'edge', expect.any(Function))
@@ -713,7 +733,7 @@ describe('CausalGraphComponent', () => {
     it('right-clicking one opens no link menu (Delete on it threw while rendering)', async () => {
       const onRelationshipContextMenu = vi.fn()
       const onRelationshipEdit = vi.fn()
-      render(<CausalGraphComponent onRelationshipContextMenu={onRelationshipContextMenu} />)
+      render(<Graph onRelationshipContextMenu={onRelationshipContextMenu} />)
       await waitFor(() => expect(getEventHandlers(mockCy, 'cxttap', 'edge').length).toBeGreaterThan(0))
 
       getEventHandlers(mockCy, 'cxttap', 'edge').forEach(handler => handler(suggestionEdge))
@@ -724,7 +744,7 @@ describe('CausalGraphComponent', () => {
     it('clicking or hovering one reports no link', async () => {
       const onEdgeClick = vi.fn()
       const onEdgeHover = vi.fn()
-      render(<CausalGraphComponent onEdgeClick={onEdgeClick} onEdgeHover={onEdgeHover} />)
+      render(<Graph onEdgeClick={onEdgeClick} onEdgeHover={onEdgeHover} />)
       await waitFor(() => expect(getEventHandlers(mockCy, 'tap', 'edge').length).toBeGreaterThan(0))
 
       act(() => {
@@ -739,7 +759,7 @@ describe('CausalGraphComponent', () => {
 
   describe('Data Management', () => {
     it('adds nodes and edges to graph', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalled()
@@ -782,7 +802,7 @@ describe('CausalGraphComponent', () => {
       })
 
       it('a selection neither redraws the graph nor refits it (the zoom is the user’s)', async () => {
-        const { rerender } = render(<CausalGraphComponent />)
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         mockCy.add.mockClear()
         mockCy.fit.mockClear()
@@ -791,7 +811,7 @@ describe('CausalGraphComponent', () => {
 
         // Arrow keys select through the store
         getMockStoreState().selectedEvents = ['2']
-        rerender(<CausalGraphComponent />)
+        rerender(<Graph />)
         fireEvent.keyDown(screen.getByRole('application'), { key: 'ArrowRight' })
 
         expect(mockCy.add).not.toHaveBeenCalled()
@@ -801,7 +821,7 @@ describe('CausalGraphComponent', () => {
       })
 
       it('a refetch with a new event adds only that event, beside its cause, and keeps the view', async () => {
-        const { rerender } = render(<CausalGraphComponent />)
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         mockCy.add.mockClear()
         mockCy.fit.mockClear()
@@ -809,9 +829,9 @@ describe('CausalGraphComponent', () => {
         const state = getMockStoreState()
         state.updateSessionData.mockClear()
 
-        state.events = [...mockEvents, event3]
-        state.causalRelationships = [...mockCausalRelationships, link23]
-        rerender(<CausalGraphComponent />)
+        graphData.events = [...mockEvents, event3]
+        graphData.causalRelationships = [...mockCausalRelationships, link23]
+        rerender(<Graph />)
 
         await waitFor(() => expect(mockCy.add).toHaveBeenCalledTimes(1))
         const added = (mockCy.add.mock.calls[0]![0] as Array<{ data: { id: string } }>).map(def => def.data.id)
@@ -844,21 +864,21 @@ describe('CausalGraphComponent', () => {
         }))
 
         const switchGraph = async (first: 'events' | 'links') => {
-          const { rerender } = render(<CausalGraphComponent />)
+          const { rerender } = render(<Graph />)
           await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
           mockCy.layout.mockClear()
           const state = getMockStoreState()
           state.updateSessionData.mockClear()
 
-          if (first === 'events') state.events = other
-          else state.causalRelationships = otherLinks
-          rerender(<CausalGraphComponent />)
+          if (first === 'events') graphData.events = other
+          else graphData.causalRelationships = otherLinks
+          rerender(<Graph />)
           await act(async () => {})
           mockCy.layout.mockClear()
 
-          state.events = other
-          state.causalRelationships = otherLinks
-          rerender(<CausalGraphComponent />)
+          graphData.events = other
+          graphData.causalRelationships = otherLinks
+          rerender(<Graph />)
           await act(async () => {})
           return state
         }
@@ -905,8 +925,8 @@ describe('CausalGraphComponent', () => {
           const state = getMockStoreState()
           original = state.sessionData.viewportState
           state.sessionData.viewportState = { ...original, causalGraph: { layout: original.causalGraph.layout } }
-          state.causalRelationships = []
-          state.events = hand
+          graphData.causalRelationships = []
+          graphData.events = hand
           state.updateSessionData = vi.fn((update: { viewportState?: typeof original }) => {
             if (update.viewportState) state.sessionData.viewportState = update.viewportState
           })
@@ -920,7 +940,7 @@ describe('CausalGraphComponent', () => {
 
         /** The first visit: laid out, and the layout settles (saving its positions). */
         const firstVisit = async () => {
-          const view = render(<CausalGraphComponent />)
+          const view = render(<Graph />)
           await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
           act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler()))
           expect(Object.keys(saved().positions).sort()).toEqual([...handPlaced].sort())
@@ -952,8 +972,8 @@ describe('CausalGraphComponent', () => {
           expect(saved().userArranged).toBe(true)
           mockCy.layout.mockClear()
 
-          getMockStoreState().events = [...hand, ...added]
-          rerender(<CausalGraphComponent />)
+          graphData.events = [...hand, ...added]
+          rerender(<Graph />)
           await act(async () => {})
 
           expect(mockCy.layout).not.toHaveBeenCalled()
@@ -969,8 +989,8 @@ describe('CausalGraphComponent', () => {
           mockCy._mockData.nodes = []
           mockCy._mockData.edges = []
 
-          getMockStoreState().events = [...hand, ...added]
-          render(<CausalGraphComponent />)
+          graphData.events = [...hand, ...added]
+          render(<Graph />)
           await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
           await act(async () => {})
 
@@ -983,8 +1003,8 @@ describe('CausalGraphComponent', () => {
           const { rerender } = await firstVisit()
           mockCy.layout.mockClear()
 
-          getMockStoreState().events = [...hand, ...added]
-          rerender(<CausalGraphComponent />)
+          graphData.events = [...hand, ...added]
+          rerender(<Graph />)
           await act(async () => {})
 
           expect(mockCy.layout).toHaveBeenCalledTimes(1)
@@ -995,8 +1015,8 @@ describe('CausalGraphComponent', () => {
           mockCy.layout.mockClear()
           mockCy.fit.mockClear()
 
-          getMockStoreState().events = [...hand, ...added.slice(0, 3)]
-          rerender(<CausalGraphComponent />)
+          graphData.events = [...hand, ...added.slice(0, 3)]
+          rerender(<Graph />)
           await act(async () => {})
 
           expect(mockCy.layout).not.toHaveBeenCalled()
@@ -1007,8 +1027,8 @@ describe('CausalGraphComponent', () => {
         it('keeps the positions of events a filter hides, through a layout', async () => {
           const { rerender } = await firstVisit()
           await dragH1()
-          getMockStoreState().events = hand.slice(1)
-          rerender(<CausalGraphComponent />)
+          graphData.events = hand.slice(1)
+          rerender(<Graph />)
           await act(async () => {})
 
           act(() => getEventHandlers(mockCy, 'layoutstop').forEach(handler => handler()))
@@ -1023,15 +1043,14 @@ describe('CausalGraphComponent', () => {
           await dragH1()
           mockCy.layout.mockClear()
           // A link to an event not loaded yet: drawn as a placeholder
-          const state = getMockStoreState()
-          state.causalRelationships = [{ ...mockCausalRelationships[0]!, id: 'rel-h1-i1', cause_event_id: 'h1', effect_event_id: 'i1' }]
-          rerender(<CausalGraphComponent />)
+          graphData.causalRelationships = [{ ...mockCausalRelationships[0]!, id: 'rel-h1-i1', cause_event_id: 'h1', effect_event_id: 'i1' }]
+          rerender(<Graph />)
           await act(async () => {})
           expect(saved().positions.i1).toBeUndefined()
 
           // ... then the event itself
-          state.events = [...hand, added[0]!]
-          rerender(<CausalGraphComponent />)
+          graphData.events = [...hand, added[0]!]
+          rerender(<Graph />)
           await act(async () => {})
 
           expect(mockCy.layout).not.toHaveBeenCalled()
@@ -1043,7 +1062,7 @@ describe('CausalGraphComponent', () => {
       it('keeps no positions for a canvas of another graph (the Compare dialog)', async () => {
         const state = getMockStoreState()
         state.updateSessionData.mockClear()
-        render(<CausalGraphComponent readOnly persistPositions={false} />)
+        render(<Graph readOnly persistPositions={false} />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
 
         // Not read: laid out though the events have saved positions
@@ -1056,7 +1075,6 @@ describe('CausalGraphComponent', () => {
       })
 
       it('does not lay out again under a view the user has panned, when a placeholder goes', async () => {
-        const state = getMockStoreState()
         seedPositions({})
         const crossLink: CausalRelationship = {
           ...mockCausalRelationships[0]!,
@@ -1065,8 +1083,8 @@ describe('CausalGraphComponent', () => {
           effect_event_id: 'elsewhere',
           isCrossGraph: true
         }
-        state.causalRelationships = [...mockCausalRelationships, crossLink]
-        const { rerender } = render(<CausalGraphComponent />)
+        graphData.causalRelationships = [...mockCausalRelationships, crossLink]
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
         mockCy.layout.mockClear()
 
@@ -1078,15 +1096,14 @@ describe('CausalGraphComponent', () => {
         gestures.forEach(handler => handler())
 
         // ... then deletes the cross-graph link: its placeholder goes.
-        state.causalRelationships = [...mockCausalRelationships]
-        rerender(<CausalGraphComponent />)
+        graphData.causalRelationships = [...mockCausalRelationships]
+        rerender(<Graph />)
         await act(async () => {})
 
         expect(mockCy.layout).not.toHaveBeenCalled()
       })
 
       it('does not lay out again after focusing an event moved the view, when a placeholder goes', async () => {
-        const state = getMockStoreState()
         seedPositions({})
         const crossLink: CausalRelationship = {
           ...mockCausalRelationships[0]!,
@@ -1095,18 +1112,18 @@ describe('CausalGraphComponent', () => {
           effect_event_id: 'elsewhere',
           isCrossGraph: true
         }
-        state.causalRelationships = [...mockCausalRelationships, crossLink]
-        const { rerender } = render(<CausalGraphComponent />)
+        graphData.causalRelationships = [...mockCausalRelationships, crossLink]
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
         mockCy.layout.mockClear()
 
         // Event 1 is out of view: focusing it pans the view there
         mockCy.extent.mockReturnValue({ x1: 5000, y1: 5000, x2: 5100, y2: 5100, w: 100, h: 100 })
-        rerender(<CausalGraphComponent focusEventId="1" />)
+        rerender(<Graph focusEventId="1" />)
         await waitFor(() => expect(mockCy.animate).toHaveBeenCalled())
 
-        state.causalRelationships = [...mockCausalRelationships]
-        rerender(<CausalGraphComponent focusEventId="1" />)
+        graphData.causalRelationships = [...mockCausalRelationships]
+        rerender(<Graph focusEventId="1" />)
         await act(async () => {})
 
         expect(mockCy.layout).not.toHaveBeenCalled()
@@ -1114,11 +1131,11 @@ describe('CausalGraphComponent', () => {
 
       it('saves no placeholder’s position when a layout settles', async () => {
         const state = getMockStoreState()
-        state.causalRelationships = [
+        graphData.causalRelationships = [
           ...mockCausalRelationships,
           { ...mockCausalRelationships[0]!, id: 'rel-ghost', cause_event_id: '1', effect_event_id: 'ghost' }
         ]
-        render(<CausalGraphComponent />)
+        render(<Graph />)
         await waitFor(() => expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0))
         await waitFor(() => expect(mockCy.getElementById('ghost').length).toBe(1))
         state.updateSessionData.mockClear()
@@ -1130,46 +1147,43 @@ describe('CausalGraphComponent', () => {
       })
 
       it('does not refit when only a link goes, though nothing is in view', async () => {
-        const state = getMockStoreState()
         // Panned off into empty space: both events lie outside the extent (0..100)
         seedPositions({ '1': { x: 400, y: 0 }, '2': { x: 800, y: 0 } })
-        const { rerender } = render(<CausalGraphComponent />)
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         mockCy.fit.mockClear()
 
-        state.causalRelationships = []
-        rerender(<CausalGraphComponent />)
+        graphData.causalRelationships = []
+        rerender(<Graph />)
         await act(async () => {})
 
         expect(mockCy.fit).not.toHaveBeenCalled()
       })
 
       it('frames what is left when a change takes away everything in view', async () => {
-        const { rerender } = render(<CausalGraphComponent />)
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         mockCy.fit.mockClear()
         mockCy.layout.mockClear()
 
         // Event 1 (at the origin, in view) goes; event 2 (at x 400) is
         // outside the visible extent (0..100).
-        const state = getMockStoreState()
-        state.events = [mockEvents[1]!]
-        state.causalRelationships = []
-        rerender(<CausalGraphComponent />)
+        graphData.events = [mockEvents[1]!]
+        graphData.causalRelationships = []
+        rerender(<Graph />)
 
         await waitFor(() => expect(mockCy.fit).toHaveBeenCalledTimes(1))
         expect(mockCy.layout).not.toHaveBeenCalled()
       })
 
       it('keeps the view when what is left is still in it', async () => {
-        const { rerender } = render(<CausalGraphComponent />)
+        const { rerender } = render(<Graph />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         mockCy.fit.mockClear()
 
-        const state = getMockStoreState()
-        state.events = [mockEvents[0]!]
-        state.causalRelationships = []
-        rerender(<CausalGraphComponent />)
+        graphData.events = [mockEvents[0]!]
+        graphData.causalRelationships = []
+        rerender(<Graph />)
         await act(async () => {})
 
         expect(mockCy.fit).not.toHaveBeenCalled()
@@ -1177,7 +1191,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('transforms data correctly for Cytoscape', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalledWith(
@@ -1211,11 +1225,10 @@ describe('CausalGraphComponent', () => {
     })
 
     it('handles empty data gracefully', async () => {
-      const mockState = getMockStoreState()
-      mockState.events = []
-      mockState.causalRelationships = []
+      graphData.events = []
+      graphData.causalRelationships = []
 
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalledWith([])
@@ -1225,7 +1238,7 @@ describe('CausalGraphComponent', () => {
 
   describe('Layout Management', () => {
     it('applies initial layout', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.layout).toHaveBeenCalledWith(
@@ -1235,7 +1248,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('runs layout when applied', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       // Verify layout() was called with correct options
       await waitFor(() => {
@@ -1244,7 +1257,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('saves layout positions when layout stops', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.on).toHaveBeenCalledWith('layoutstop', expect.any(Function))
@@ -1297,7 +1310,7 @@ describe('CausalGraphComponent', () => {
 
     it('only selects a tapped node: it does not open path exploration or suggestions', async () => {
       const onNodeClick = vi.fn()
-      render(<CausalGraphComponent onNodeClick={onNodeClick} />)
+      render(<Graph onNodeClick={onNodeClick} />)
       await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
 
       await tapNode(mockEvents[0]!)
@@ -1310,9 +1323,9 @@ describe('CausalGraphComponent', () => {
     })
 
     it('does not open the tools when the focused event changes', async () => {
-      const { rerender } = render(<CausalGraphComponent />)
+      const { rerender } = render(<Graph />)
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
-      rerender(<CausalGraphComponent focusEventId="1" />)
+      rerender(<Graph focusEventId="1" />)
       await waitFor(() => expect(mockCy.getElementById).toHaveBeenCalledWith('1'))
 
       expect(hookSpies.startExploration).not.toHaveBeenCalled()
@@ -1320,7 +1333,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('marks the tools unavailable, with a reason, until an event is selected', () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       const explore = screen.getByRole('button', { name: 'Explore Paths' })
       expect(explore).toHaveAttribute('aria-disabled', 'true')
       expect(explore).toHaveAttribute('title', expect.stringMatching(/Select an event/))
@@ -1331,7 +1344,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('opens one tool at a time for the tapped event', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
       await tapNode(mockEvents[1]!)
 
@@ -1354,7 +1367,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('lets the reader choose how far Explore Paths follows a chain, and explores again (Req 10.2)', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
       await tapNode(mockEvents[1]!)
       fireEvent.click(screen.getByRole('button', { name: 'Explore Paths' }))
@@ -1402,7 +1415,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('loads the suggestions again when another graph opens with the same event (a branch)', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
       await tapNode(mockEvents[1]!)
       fireEvent.click(screen.getByRole('button', { name: 'Suggest Links' }))
@@ -1464,7 +1477,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('respects enablePathExploration and enableSuggestions', () => {
-      render(<CausalGraphComponent enablePathExploration={false} enableSuggestions={false} />)
+      render(<Graph enablePathExploration={false} enableSuggestions={false} />)
       expect(screen.queryByRole('button', { name: 'Explore Paths' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Suggest Links' })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Draw Link' })).toBeInTheDocument()
@@ -1489,7 +1502,7 @@ describe('CausalGraphComponent', () => {
       const state = getMockStoreState()
       original = state.sessionData.viewportState
       state.sessionData.viewportState = { ...original, causalGraph: { layout: original.causalGraph.layout } }
-      state.causalRelationships = []
+      graphData.causalRelationships = []
       state.updateSessionData = vi.fn((update: { viewportState?: typeof original }) => {
         if (update.viewportState) state.sessionData.viewportState = update.viewportState
       })
@@ -1513,8 +1526,8 @@ describe('CausalGraphComponent', () => {
       mockCy._mockData.edges = []
       mockCy._mockData.eventHandlers.clear()
       mockCy.layout.mockClear()
-      getMockStoreState().events = events
-      const view = render(<CausalGraphComponent />)
+      graphData.events = events
+      const view = render(<Graph />)
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
       await act(async () => {})
       if (settle && mockCy.layout.mock.calls.length > 0) {
@@ -1552,8 +1565,8 @@ describe('CausalGraphComponent', () => {
       // Back to A, and an import into it: placed among the arrangement
       view = await open('graph-a', graphA)
       expect(mockCy.layout).not.toHaveBeenCalled()
-      getMockStoreState().events = [...graphA, ...imported('ai', 6)]
-      view.rerender(<CausalGraphComponent />)
+      graphData.events = [...graphA, ...imported('ai', 6)]
+      view.rerender(<Graph />)
       await act(async () => {})
 
       expect(mockCy.layout).not.toHaveBeenCalled()
@@ -1572,7 +1585,7 @@ describe('CausalGraphComponent', () => {
         mockCy._mockData.edges = []
         mockCy._mockData.eventHandlers.clear()
         mockCy.layout.mockClear()
-        const view = render(<CausalGraphComponent key={graphId} {...data[graphId]!} />)
+        const view = render(<Graph key={graphId} {...data[graphId]!} />)
         await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
         await act(async () => {})
         if (mockCy.layout.mock.calls.length > 0) {
@@ -1594,7 +1607,7 @@ describe('CausalGraphComponent', () => {
 
       // An import into A is placed among the arrangement
       data['graph-a']!.events = [...graphA, ...imported('ai', 6)]
-      view.rerender(<CausalGraphComponent key="graph-a" {...data['graph-a']!} />)
+      view.rerender(<Graph key="graph-a" {...data['graph-a']!} />)
       await act(async () => {})
       expect(mockCy.layout).not.toHaveBeenCalled()
       expect(recordOf('graph-a')?.positions.a0).toEqual({ x: 5000, y: 5000 })
@@ -1608,8 +1621,8 @@ describe('CausalGraphComponent', () => {
       view.unmount()
 
       view = await open('graph-b', graphB)
-      getMockStoreState().events = [...graphB, ...imported('bi', 50)]
-      view.rerender(<CausalGraphComponent />)
+      graphData.events = [...graphB, ...imported('bi', 50)]
+      view.rerender(<Graph />)
       await act(async () => {})
 
       expect(mockCy.layout).toHaveBeenCalledTimes(1)
@@ -1702,17 +1715,17 @@ describe('CausalGraphComponent', () => {
       mockCy._mockData.nodes = []
       mockCy._mockData.eventHandlers.clear()
       mockCy.layout.mockClear()
-      getMockStoreState().events = []
-      view = render(<CausalGraphComponent />)
+      graphData.events = []
+      view = render(<Graph />)
       await act(async () => {})
       // No layout of nothing, whose end would have ended the hand arrangement
       expect(mockCy.layout).not.toHaveBeenCalled()
       expect(recordOf('graph-a')?.userArranged).toBe(true)
 
       // The filter cleared: drawn where it was left, and framed
-      getMockStoreState().events = graphA
+      graphData.events = graphA
       mockCy.fit.mockClear()
-      view.rerender(<CausalGraphComponent />)
+      view.rerender(<Graph />)
       await act(async () => {})
       expect(mockCy.layout).not.toHaveBeenCalled()
       expect(mockCy.fit).toHaveBeenCalled()
@@ -1728,8 +1741,8 @@ describe('CausalGraphComponent', () => {
       act(() => setTabGraphId('graph-a'))
       mockCy._mockData.nodes = []
       mockCy.layout.mockClear()
-      getMockStoreState().events = graphA
-      render(<CausalGraphComponent readOnly persistPositions={false} />)
+      graphData.events = graphA
+      render(<Graph readOnly persistPositions={false} />)
       await waitFor(() => expect(mockCy.layout).toHaveBeenCalled())
 
       expect(mockCy.layout).toHaveBeenCalledWith(expect.objectContaining({ name: 'grid' }))
@@ -1746,7 +1759,7 @@ describe('CausalGraphComponent', () => {
 
     it('steps along the chain once on the canvas, without also moving the selection', async () => {
       const onNodeClick = vi.fn()
-      render(<CausalGraphComponent onNodeClick={onNodeClick} />)
+      render(<Graph onNodeClick={onNodeClick} />)
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
       const canvas = screen.getByRole('application')
       canvas.focus()
@@ -1766,7 +1779,7 @@ describe('CausalGraphComponent', () => {
         <>
           <label>Search <input type="text" /></label>
           <button type="button">Elsewhere</button>
-          <CausalGraphComponent />
+          <Graph />
         </>
       )
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
@@ -1788,7 +1801,7 @@ describe('CausalGraphComponent', () => {
       render(
         <>
           <div role="menu" aria-label="Event actions" />
-          <CausalGraphComponent />
+          <Graph />
         </>
       )
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
@@ -1803,7 +1816,7 @@ describe('CausalGraphComponent', () => {
 
     it('steps the chain after a click on the canvas, which leaves the focus on the page', async () => {
       const user = userEvent.setup()
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
       const canvas = screen.getByRole('application')
       // As Cytoscape does: a press on its canvas is prevented, so the browser
@@ -1823,7 +1836,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('lets Space press a focused button, and toggles auto-advance from the canvas', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
 
       const button = screen.getByRole('button', { name: 'Draw Link' })
@@ -1839,13 +1852,13 @@ describe('CausalGraphComponent', () => {
 
   describe('Focus Event', () => {
     it('focuses on event when focusEventId prop changes, keeping the user’s zoom', async () => {
-      const { rerender } = render(<CausalGraphComponent />)
+      const { rerender } = render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalled()
       })
 
-      rerender(<CausalGraphComponent focusEventId="1" />)
+      rerender(<Graph focusEventId="1" />)
 
       await waitFor(() => {
         expect(mockCy.getElementById).toHaveBeenCalledWith('1')
@@ -1859,7 +1872,7 @@ describe('CausalGraphComponent', () => {
 
   describe('Cleanup', () => {
     it('cleans up Cytoscape instance on unmount', async () => {
-      const { unmount } = render(<CausalGraphComponent />)
+      const { unmount } = render(<Graph />)
 
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalled()
@@ -1873,7 +1886,7 @@ describe('CausalGraphComponent', () => {
 
   describe('Props', () => {
     it('respects maxDepth prop', async () => {
-      render(<CausalGraphComponent maxDepth={5} />)
+      render(<Graph maxDepth={5} />)
 
       const container = document.querySelector('.causal-graph-container')
       expect(container).toBeInTheDocument()
@@ -1883,7 +1896,7 @@ describe('CausalGraphComponent', () => {
       })
     })
 
-    it('uses explicit events and causalRelationships props when provided instead of store', async () => {
+    it('draws exactly the events and links it is given', async () => {
       const propEvents: Event[] = [
         {
           id: 'prop-event-1',
@@ -1997,7 +2010,7 @@ describe('CausalGraphComponent', () => {
       ]
 
       render(
-        <CausalGraphComponent
+        <Graph
           events={events}
           divergenceEventIds={['event-pod']}
         />
@@ -2041,7 +2054,7 @@ describe('CausalGraphComponent', () => {
         { type: 'event', id: '1' },
         { type: 'relationship', id: 'rel1' },
       ])
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockCy.add).toHaveBeenCalled())
 
       // Drawn ringed: what was fresh when the graph was drawn carries the class.
@@ -2075,7 +2088,7 @@ describe('CausalGraphComponent', () => {
 
     it('rings in the dark palette\'s fresh colour in dark mode', async () => {
       document.documentElement.classList.add('dark')
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockedCytoscape).toHaveBeenCalled())
       const sheet = (mockedCytoscape.mock.calls[0]?.[0]?.style ?? []) as Rule[]
       expect(sheet.find((r) => r.selector === 'node.live-new')?.style['border-color']).toBe(GRAPH_PALETTES.dark.freshRing)
@@ -2093,7 +2106,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('draws each relationship type in its own colour and line style', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockedCytoscape).toHaveBeenCalled())
       const sheet = initialSheet()
       const light = GRAPH_PALETTES.light
@@ -2119,7 +2132,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('gives each edge its relationship type to style by', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalledWith(
           expect.arrayContaining([
@@ -2131,13 +2144,13 @@ describe('CausalGraphComponent', () => {
 
     it('starts in the dark palette when the page is dark', async () => {
       document.documentElement.classList.add('dark')
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(mockedCytoscape).toHaveBeenCalled())
       expect(rule(initialSheet(), 'edge')?.['line-color']).toBe(GRAPH_PALETTES.dark.edgeDirect)
     })
 
     it('replaces the whole stylesheet when dark mode or high contrast is switched on', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => expect(screen.queryByText('Initializing causal graph...')).not.toBeInTheDocument())
       mockCy.style.mockClear()
 
@@ -2169,7 +2182,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('keeps a legend that names each type by its line style', () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       const legend = screen.getByRole('note', { name: 'Legend' })
       expect(legend).toHaveTextContent('direct (solid)')
       expect(legend).toHaveTextContent('indirect (dashed)')
@@ -2179,14 +2192,14 @@ describe('CausalGraphComponent', () => {
     })
 
     it('adds divergence points to the legend when there are any', () => {
-      render(<CausalGraphComponent divergenceEventIds={['1']} />)
+      render(<Graph divergenceEventIds={['1']} />)
       expect(screen.getByRole('note', { name: 'Legend' })).toHaveTextContent('Point of divergence')
     })
   })
 
   describe('Using the canvas', () => {
     it('lays the graph out with the shared, tuned force options', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => {
         expect(mockCy.layout).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -2202,7 +2215,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('stretches a force layout to the canvas aspect before fitting it', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => {
         expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
       })
@@ -2225,7 +2238,7 @@ describe('CausalGraphComponent', () => {
     })
 
     it('leaves a layered layout its own shape', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       await waitFor(() => {
         expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
       })
@@ -2243,7 +2256,7 @@ describe('CausalGraphComponent', () => {
 
   describe('the Layout popover', () => {
     it('takes focus when it opens, and closes on Escape or a press outside it', async () => {
-      render(<CausalGraphComponent />)
+      render(<Graph />)
       const trigger = screen.getByRole('button', { name: /^Layout/ })
       const panel = document.getElementById('graph-sidebar')!
 

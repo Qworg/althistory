@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from './test/utils'
 import App from './App'
+import { answerShellReads } from '@/test/apiStubs'
 
 // Which view modules the app imports. A failed import() stays failed in
 // Chromium for the life of the page, so a view fetched in the background
@@ -14,6 +15,12 @@ vi.mock('@/components/views/CausalGraphView', () => {
 vi.mock('@/components/views/ActorPerspectiveView', () => {
   imported.actor += 1
   return { ActorPerspectiveView: () => <p>Actor view</p> }
+})
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerShellReads()
 })
 
 describe('App view chunks', () => {

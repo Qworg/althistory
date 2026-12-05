@@ -8,6 +8,7 @@ import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Event, Arc, FilterState } from '@/types'
 import type { TimelineProps } from '@/components/timeline/Timeline'
+import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 vi.mock('@/hooks/useEvents')
 vi.mock('@/hooks/useArcs')
@@ -115,6 +116,13 @@ const renderView = () => {
     </QueryClientProvider>
   )
 }
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  answerEmptyGraphContent()
+})
 
 describe('TimelineView filtering', () => {
   beforeEach(() => {

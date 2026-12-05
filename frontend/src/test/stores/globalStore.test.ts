@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useGlobalStore } from '@/stores/globalStore'
-import { Event, Arc, CausalRelationship } from '@/types'
 import {
   userPreferencesPersistence,
   sessionDataPersistence,
@@ -40,25 +39,38 @@ vi.mock('@/utils/persistence', () => {
 
 type GlobalStoreState = ReturnType<typeof useGlobalStore.getState>
 
+/** What the store must not regain (#95): a copy of the graph's events, arcs, links and pressures. */
+const DUPLICATE_MEMBERS = [
+  'events',
+  'causalRelationships',
+  'setEvents',
+  'setCausalRelationships',
+  'addEvent',
+  'updateEvent',
+  'deleteEvent',
+  'addCausalRelationship',
+  'updateCausalRelationship',
+  'deleteCausalRelationship',
+  'arcs',
+  'setArcs',
+  'addArc',
+  'updateArc',
+  'deleteArc',
+  'inferredPressures',
+  'setInferredPressures',
+] as const
+
 /**
  * The slice reset before every test. Typing it as a `Pick` of the real store state means a
  * renamed or removed field fails to compile here instead of leaving stale data behind.
  */
 const RESET_STATE: Pick<
   GlobalStoreState,
-  | 'events'
-  | 'arcs'
-  | 'causalRelationships'
-  | 'inferredPressures'
   | 'selectedEvents'
   | 'selectedArcs'
   | 'errors'
   | 'loadingOperations'
 > = {
-  events: [],
-  arcs: [],
-  causalRelationships: [],
-  inferredPressures: [],
   selectedEvents: [],
   selectedArcs: [],
   errors: [],
@@ -71,125 +83,40 @@ describe('GlobalStore', () => {
     useGlobalStore.setState(RESET_STATE)
   })
 
-  describe('Event Management', () => {
-    it('should add an event', () => {
-      const mockEvent: Event = {
-        id: '1',
-        description: 'Test event',
-        actor: 'Test actor',
-        target: 'Test target',
-        timestamp: '2024-01-01T00:00:00Z',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addEvent(mockEvent)
-      
-      const events = useGlobalStore.getState().events
-      expect(events).toHaveLength(1)
-      expect(events[0]).toEqual(mockEvent)
+  describe("A graph's events, arcs, links and pressures (#95)", () => {
+    // They are the server's, read and kept by React Query (useEvents,
+    // useCausalRelationships), which the writes refresh. A second copy here
+    // was filled by some writes and read by some views, and the two drifted.
+    it('holds no copy of them, nor any way to keep one', () => {
+      const members = Object.keys(useGlobalStore.getInitialState())
+      expect(members.filter((member) => (DUPLICATE_MEMBERS as readonly string[]).includes(member))).toEqual([])
+      // And none comes back in the types (this line fails to compile if one does)
+      type Duplicates = Extract<keyof GlobalStoreState, (typeof DUPLICATE_MEMBERS)[number]>
+      const none: [Duplicates] extends [never] ? true : false = true
+      expect(none).toBe(true)
     })
 
-    it('should update an event', () => {
-      const mockEvent: Event = {
-        id: '1',
-        description: 'Test event',
-        actor: 'Test actor',
-        target: 'Test target',
-        timestamp: '2024-01-01T00:00:00Z',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addEvent(mockEvent)
-      useGlobalStore.getState().updateEvent('1', { description: 'Updated event' })
-      
-      const events = useGlobalStore.getState().events
-      expect(events[0]?.description).toBe('Updated event')
+    it('drops a deleted event from the selection, and only it', () => {
+      useGlobalStore.getState().setSelectedEvents(['1', '2'])
+      useGlobalStore.getState().deselectEvent('1')
+      expect(useGlobalStore.getState().selectedEvents).toEqual(['2'])
     })
 
-    it('should delete an event', () => {
-      const mockEvent: Event = {
-        id: '1',
-        description: 'Test event',
-        actor: 'Test actor',
-        target: 'Test target',
-        timestamp: '2024-01-01T00:00:00Z',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addEvent(mockEvent)
-      useGlobalStore.getState().setSelectedEvents(['1'])
-      useGlobalStore.getState().deleteEvent('1')
-      
-      const state = useGlobalStore.getState()
-      expect(state.events).toHaveLength(0)
-      expect(state.selectedEvents).toHaveLength(0)
-    })
-  })
-
-  describe('Arc Management', () => {
-    it('should add an arc', () => {
-      const mockArc: Arc = {
-        id: '1',
-        name: 'Test arc',
-        description: 'Test arc description',
-        start_time: '2024-01-01T00:00:00Z',
-        end_time: '2024-01-02T00:00:00Z',
-        level: 0,
-        parent_arc_id: null,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addArc(mockArc)
-      
-      const arcs = useGlobalStore.getState().arcs
-      expect(arcs).toHaveLength(1)
-      expect(arcs[0]).toEqual(mockArc)
+    it('drops a deleted arc from the selection, and only it', () => {
+      useGlobalStore.getState().setSelectedArcs(['a1', 'a2'])
+      useGlobalStore.getState().deselectArc('a1')
+      expect(useGlobalStore.getState().selectedArcs).toEqual(['a2'])
+      // An arc not selected leaves the selection as it was
+      const before = useGlobalStore.getState().selectedArcs
+      useGlobalStore.getState().deselectArc('a9')
+      expect(useGlobalStore.getState().selectedArcs).toBe(before)
     })
 
-    it('should update an arc', () => {
-      const mockArc: Arc = {
-        id: '1',
-        name: 'Test arc',
-        description: 'Test arc description',
-        start_time: '2024-01-01T00:00:00Z',
-        end_time: '2024-01-02T00:00:00Z',
-        level: 0,
-        parent_arc_id: null,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addArc(mockArc)
-      useGlobalStore.getState().updateArc('1', { name: 'Updated arc' })
-      
-      const arcs = useGlobalStore.getState().arcs
-      expect(arcs[0]?.name).toBe('Updated arc')
-    })
-
-    it('should delete an arc', () => {
-      const mockArc: Arc = {
-        id: '1',
-        name: 'Test arc',
-        description: 'Test arc description',
-        start_time: '2024-01-01T00:00:00Z',
-        end_time: '2024-01-02T00:00:00Z',
-        level: 0,
-        parent_arc_id: null,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addArc(mockArc)
-      useGlobalStore.getState().setSelectedArcs(['1'])
-      useGlobalStore.getState().deleteArc('1')
-      
-      const state = useGlobalStore.getState()
-      expect(state.arcs).toHaveLength(0)
-      expect(state.selectedArcs).toHaveLength(0)
+    it('leaves the selection as it was when the event was not in it', () => {
+      useGlobalStore.getState().setSelectedEvents(['2'])
+      const before = useGlobalStore.getState().selectedEvents
+      useGlobalStore.getState().deselectEvent('1')
+      expect(useGlobalStore.getState().selectedEvents).toBe(before)
     })
   })
 
@@ -308,68 +235,6 @@ describe('GlobalStore', () => {
       expect(dragState.isDragging).toBe(true)
       expect(dragState.dragType).toBe('event')
       expect(dragState.draggedItemId).toBe('1')
-    })
-  })
-
-  describe('Causal Relationship Management', () => {
-    it('should add a causal relationship', () => {
-      const mockRelationship: CausalRelationship = {
-        id: '1',
-        cause_event_id: 'event1',
-        effect_event_id: 'event2',
-        weight: 0.8,
-        evidence: 'Test evidence',
-        confidence: 0.9,
-        relationship_type: 'direct',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addCausalRelationship(mockRelationship)
-      
-      const relationships = useGlobalStore.getState().causalRelationships
-      expect(relationships).toHaveLength(1)
-      expect(relationships[0]).toEqual(mockRelationship)
-    })
-
-    it('should update a causal relationship', () => {
-      const mockRelationship: CausalRelationship = {
-        id: '1',
-        cause_event_id: 'event1',
-        effect_event_id: 'event2',
-        weight: 0.8,
-        evidence: 'Test evidence',
-        confidence: 0.9,
-        relationship_type: 'direct',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addCausalRelationship(mockRelationship)
-      useGlobalStore.getState().updateCausalRelationship('1', { weight: 0.9 })
-      
-      const relationships = useGlobalStore.getState().causalRelationships
-      expect(relationships[0]?.weight).toBe(0.9)
-    })
-
-    it('should delete a causal relationship', () => {
-      const mockRelationship: CausalRelationship = {
-        id: '1',
-        cause_event_id: 'event1',
-        effect_event_id: 'event2',
-        weight: 0.8,
-        evidence: 'Test evidence',
-        confidence: 0.9,
-        relationship_type: 'direct',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      }
-
-      useGlobalStore.getState().addCausalRelationship(mockRelationship)
-      useGlobalStore.getState().deleteCausalRelationship('1')
-      
-      const relationships = useGlobalStore.getState().causalRelationships
-      expect(relationships).toHaveLength(0)
     })
   })
 

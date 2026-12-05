@@ -3,6 +3,13 @@ import { act } from '@testing-library/react'
 import { renderWithProviders, screen } from '@/test/utils'
 import { useGlobalStore } from '@/stores/globalStore'
 import App from './App'
+import { answerShellReads } from '@/test/apiStubs'
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerShellReads()
+})
 
 describe('App error surface wiring', () => {
   beforeEach(() => {

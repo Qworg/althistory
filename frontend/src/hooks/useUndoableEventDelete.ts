@@ -103,7 +103,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       /** An event's name where the graph's events have it, or its id. */
       const nameOf = (id: string): string => {
         if (id === event.id) return `"${event.description}"`
-        // Not the store's `events`: nothing fills it from the server (#95).
+        // The graph's events as the caller read them (the store keeps none, #95)
         const known = graphEvents.find((e) => e.id === id)
         return known ? `"${known.description}"` : id
       }

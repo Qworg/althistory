@@ -27,6 +27,7 @@ import { FeedbackDialog } from './FeedbackDialog'
 import { useFeedbackStore } from './feedbackStore'
 import { captureScreenshot } from './screenshot'
 import { useGlobalStore } from '@/stores/globalStore'
+import { answerGraphReads } from '@/test/apiStubs'
 
 /** After userEvent.setup(), which installs a clipboard of its own. */
 function stubClipboard() {
@@ -63,6 +64,12 @@ beforeEach(() => {
 afterEach(() => {
   delete (globalThis as { ClipboardItem?: unknown }).ClipboardItem
   localStorage.removeItem('active_graph_id')
+})
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
 })
 
 describe('FeedbackDialog, when the server files reports', () => {

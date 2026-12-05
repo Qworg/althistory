@@ -39,9 +39,8 @@ export const GraphCopyModal: React.FC<GraphCopyModalProps> = ({ isOpen, onClose 
   isOpen ? <GraphCopyDialog onClose={onClose} /> : null
 
 const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  // The views read entities through React Query, not the global store (which
-  // nothing fills), so the store's lists made this dialog say "0 events, 0
-  // arcs". Same query and key as the Timeline view, so it is usually cached.
+  // The graph's entities, through React Query (the global store keeps none,
+  // #95). Same query and key as the Timeline view, so it is usually cached.
   const activeFilters = useGlobalStore((state) => state.activeFilters)
   const { data: events = [] } = useEvents({ limit: 1000 })
   // The time range's presets need the whole graph's span, which the list

@@ -3,6 +3,7 @@ import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '../../test/utils'
 import { ViewToolbar } from './ViewToolbar'
+import { answerEmptyGraphContent } from '@/test/apiStubs'
 
 // Entry points added in this phase: the toolbar is where graph data operations
 // (copy, import, export) live, so import/export/version-history hang off it too.
@@ -117,6 +118,12 @@ async function chooseGraphMenuItem(user: ReturnType<typeof userEvent.setup>, nam
   await user.click(screen.getByRole('button', { name: 'Graph' }))
   await user.click(screen.getByRole('menuitem', { name }))
 }
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerEmptyGraphContent()
+})
 
 describe('ViewToolbar graph data operation entry points', () => {
   beforeEach(() => {

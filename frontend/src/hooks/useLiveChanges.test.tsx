@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setTabGraphId } from '@/services/activeGraph'
-import { act, render, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { apiClient } from '@/services/api'
@@ -101,6 +101,9 @@ describe('useLiveChanges', () => {
   })
 
   afterEach(() => {
+    // Unmounted before its doubles go: a reconnect it had scheduled asked the
+    // real API client for a token once the spy was restored.
+    cleanup()
     globalThis.WebSocket = originalWebSocket
     vi.restoreAllMocks()
     resetLiveChangesStore()

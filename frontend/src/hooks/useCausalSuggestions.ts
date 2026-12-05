@@ -4,6 +4,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { APIError, apiClient } from '@/services/api'
 import { useActiveGraphId } from '@/hooks/useGraphs'
+import { useCreateCausalLink } from '@/hooks/useAPI'
 import { isTemporalInversion } from '@/utils/causalOrder'
 import { compareInstants, toInstant } from '@althistory/calendar'
 
@@ -44,9 +45,9 @@ export interface SuggestionStats {
  * The graph the suggestions are about: its events and its links, as the view
  * that shows them already has them (its React Query data).
  *
- * Not the global store's `events` and `causalRelationships`: nothing fills
- * those from the server, so the panel found no event to show and accepting
- * failed with "Referenced events not found" (#95).
+ * Not a copy in the global store: the one it had was never filled from the
+ * server, so the panel found no event to show and accepting failed with
+ * "Referenced events not found". The store holds none now (#95).
  */
 export interface SuggestionGraph {
   events: readonly Event[]
@@ -83,6 +84,8 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
 
   const feedbackCache = useRef<Map<string, SuggestionFeedback>>(new Map())
   const addError = useGlobalStore(state => state.addError)
+  // Accepting saves through the app's mutation, which has the links read again
+  const { mutateAsync: createLink } = useCreateCausalLink()
   const { events, causalRelationships } = graph
 
   // Everything held here is about one graph: the tab's open one. A request is
@@ -324,11 +327,12 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
         relationship_type: suggestion.relationship_type
       }
 
-      const newRelationship = await apiClient.causal.createLink(
-        suggestion.cause_event_id,
-        suggestion.effect_event_id,
-        relationshipData
-      )
+      // Through the app's mutation, which has the graph's links read again
+      const newRelationship = await createLink({
+        causeId: suggestion.cause_event_id,
+        effectId: suggestion.effect_event_id,
+        relationship: relationshipData
+      })
 
       pending.delete(suggestion.id)
       accepted.add(suggestion.id)
@@ -357,7 +361,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
 
       throw err
     }
-  }, [addError])
+  }, [addError, createLink])
 
   /**
    * Send what the person said to the server, to the graph it was said in.

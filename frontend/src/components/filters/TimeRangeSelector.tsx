@@ -20,8 +20,7 @@ interface TimeRangeSelectorProps {
    * The graph's first and last events and how many it holds (`useEventSpan`):
    * the presets and the "available data" line are drawn from them. Without
    * it there are no presets. Not the event list, which stops at a thousand,
-   * so "All events" would have stopped at the thousandth. (They used to come
-   * from the global store, which nothing fills from the server: #95.)
+   * so "All events" would have stopped at the thousandth.
    */
   span?: EventSpan | null
   /** Set when the span could not be read: said, so no presets look like the whole graph. */
