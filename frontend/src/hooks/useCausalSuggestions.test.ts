@@ -68,9 +68,9 @@ function setUp(graph: SuggestionGraph = { events, causalRelationships: [] }) {
 describe('useCausalSuggestions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    // The store's copy of the graph is empty, as it always is (#95): the hook
-    // must not need it.
-    useGlobalStore.setState({ events: [], causalRelationships: [], errors: [] })
+    // The store holds no copy of the graph (#95): the hook reads the one it
+    // is given.
+    useGlobalStore.setState({ errors: [] })
     getSuggestions.mockResolvedValue([suggestion('a', 'b'), suggestion('a', 'c', 0.6)])
     createLink.mockResolvedValue(link)
     sendSuggestionFeedback.mockResolvedValue(undefined)

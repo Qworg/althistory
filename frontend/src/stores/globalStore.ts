@@ -1,9 +1,7 @@
 import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
 import {
-  Event,
   Arc,
-  CausalRelationship,
   InferredPressure,
   FilterState,
   ViewMode,
@@ -16,12 +14,12 @@ import { userPreferencesPersistence, sessionDataPersistence } from '@/utils/pers
 import { mergeSessionRecords, sameJson, SHARED_SESSION_PATHS, withPathsFrom } from '@/utils/sessionMerge'
 
 interface GlobalState {
-  // Data state
-  events: Event[]
+  // Data state. A graph's events and causal links are not here: they are
+  // the server's, read and kept by React Query (useEvents,
+  // useCausalRelationships), which the writes refresh or patch (#95).
   arcs: Arc[]
-  causalRelationships: CausalRelationship[]
   inferredPressures: InferredPressure[]
-  
+
   // UI state
   selectedEvents: string[]
   selectedArcs: string[]
@@ -54,25 +52,19 @@ interface GlobalState {
   syncInProgress: boolean
   
   // Data manipulation actions
-  setEvents: (events: Event[]) => void
   setArcs: (arcs: Arc[]) => void
-  setCausalRelationships: (relationships: CausalRelationship[]) => void
   setInferredPressures: (pressures: InferredPressure[]) => void
-  addEvent: (event: Event) => void
-  updateEvent: (id: string, updates: Partial<Event>) => void
-  deleteEvent: (id: string) => void
   addArc: (arc: Arc) => void
   updateArc: (id: string, updates: Partial<Arc>) => void
   deleteArc: (id: string) => void
-  addCausalRelationship: (relationship: CausalRelationship) => void
-  updateCausalRelationship: (id: string, updates: Partial<CausalRelationship>) => void
-  deleteCausalRelationship: (id: string) => void
-  
+
   // Selection actions
   setSelectedEvents: (eventIds: string[]) => void
   setSelectedArcs: (arcIds: string[]) => void
+  /** Drops an event from the selection (it was deleted). */
+  deselectEvent: (eventId: string) => void
   toggleEventSelection: (eventId: string) => void
-  toggleArcSelection: (arcId: string) => void
+toggleArcSelection: (arcId: string) => void
   clearSelection: () => void
   
   // Filter and view actions
@@ -216,9 +208,7 @@ export const useGlobalStore = create<GlobalState>()(
   devtools(
     (set, get) => ({
       // Initial state
-      events: [],
       arcs: [],
-      causalRelationships: [],
       inferredPressures: [],
       selectedEvents: [],
       selectedArcs: [],
@@ -236,25 +226,8 @@ export const useGlobalStore = create<GlobalState>()(
       syncInProgress: false,
 
       // Data manipulation actions
-      setEvents: (events) => set({ events }),
       setArcs: (arcs) => set({ arcs }),
-      setCausalRelationships: (relationships) => set({ causalRelationships: relationships }),
       setInferredPressures: (pressures) => set({ inferredPressures: pressures }),
-      
-      addEvent: (event) => set((state) => ({ 
-        events: [...state.events, event] 
-      })),
-      
-      updateEvent: (id, updates) => set((state) => ({
-        events: state.events.map(event => 
-          event.id === id ? { ...event, ...updates } : event
-        )
-      })),
-      
-      deleteEvent: (id) => set((state) => ({
-        events: state.events.filter(event => event.id !== id),
-        selectedEvents: state.selectedEvents.filter(eventId => eventId !== id)
-      })),
 
       addArc: (arc) => set((state) => ({ 
         arcs: [...state.arcs, arc] 
@@ -271,23 +244,15 @@ export const useGlobalStore = create<GlobalState>()(
         selectedArcs: state.selectedArcs.filter(arcId => arcId !== id)
       })),
 
-      addCausalRelationship: (relationship) => set((state) => ({ 
-        causalRelationships: [...state.causalRelationships, relationship] 
-      })),
-      
-      updateCausalRelationship: (id, updates) => set((state) => ({
-        causalRelationships: state.causalRelationships.map(rel => 
-          rel.id === id ? { ...rel, ...updates } : rel
-        )
-      })),
-      
-      deleteCausalRelationship: (id) => set((state) => ({
-        causalRelationships: state.causalRelationships.filter(rel => rel.id !== id)
-      })),
-      
       // Selection actions
       setSelectedEvents: (eventIds) => set({ selectedEvents: eventIds }),
       setSelectedArcs: (arcIds) => set({ selectedArcs: arcIds }),
+
+      deselectEvent: (eventId) => set((state) =>
+        state.selectedEvents.includes(eventId)
+          ? { selectedEvents: state.selectedEvents.filter(id => id !== eventId) }
+          : state
+      ),
       
       toggleEventSelection: (eventId) => set((state) => ({
         selectedEvents: state.selectedEvents.includes(eventId)

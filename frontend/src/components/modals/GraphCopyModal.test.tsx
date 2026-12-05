@@ -64,10 +64,10 @@ const mockArcs: Arc[] = [
   }
 ]
 
-// The views read events and arcs through React Query; the store's own lists
-// are never filled, so the store double deliberately leaves them empty.
+// The views read events and arcs through React Query; the store holds no
+// events (#95) and its arcs are never filled, so the store double leaves
+// them empty.
 const mockUseGlobalStore = {
-  events: [],
   arcs: [],
   activeFilters: {
     dateRange: null,

@@ -44,14 +44,13 @@ const mockRelationship: CausalRelationship = {
 }
 
 /**
- * The modal only calls the three relationship/error actions (its events come
- * from `eventPool`), so the store double is partial. The seam with the automocked
+ * The modal only reports errors through the store (its events come from
+ * `eventPool`, and it keeps no copy of the links: its caller reads them
+ * again, #95), so the store double is partial. The seam with the automocked
  * `useGlobalStore` (typed against the full real store) is bridged once, below,
  * with the reason rather than via an unchecked assertion at the call site.
  */
 const mockGlobalStore = {
-  updateCausalRelationship: vi.fn(),
-  deleteCausalRelationship: vi.fn(),
   addError: vi.fn()
 }
 
@@ -66,7 +65,9 @@ describe('CausalRelationshipModal', () => {
   const mockOnDelete = vi.fn()
 
   beforeEach(() => {
-    vi.mocked(useGlobalStore).mockReturnValue(asStore(mockGlobalStore))
+    vi.mocked(useGlobalStore).mockImplementation(
+      ((selector: (state: GlobalStoreState) => unknown) => selector(asStore(mockGlobalStore))) as typeof useGlobalStore
+    )
     vi.mocked(apiClient.causal.updateLink).mockResolvedValue({
       ...mockRelationship,
       weight: 0.6
@@ -294,14 +295,8 @@ describe('CausalRelationshipModal', () => {
       }, 'rel1')
     })
     
-    expect(mockGlobalStore.updateCausalRelationship).toHaveBeenCalledWith('rel1', {
-      weight: 0.6,
-      evidence: 'Strong evidence for this relationship',
-      confidence: 0.9,
-      relationship_type: 'direct'
-    })
-    
-    expect(mockOnSave).toHaveBeenCalled()
+    // The caller is handed the saved link, and reads its links again
+    expect(mockOnSave).toHaveBeenCalledWith({ ...mockRelationship, weight: 0.6 })
     expect(mockOnClose).toHaveBeenCalled()
   })
 
@@ -475,7 +470,6 @@ describe('CausalRelationshipModal', () => {
       expect(apiClient.causal.deleteLink).toHaveBeenCalledWith('event1', 'event2', 'rel1')
     })
     
-    expect(mockGlobalStore.deleteCausalRelationship).toHaveBeenCalledWith('rel1')
     expect(mockOnDelete).toHaveBeenCalledWith('rel1')
     expect(mockOnClose).toHaveBeenCalled()
   })
@@ -499,7 +493,6 @@ describe('CausalRelationshipModal', () => {
     expect(screen.queryByRole('button', { name: 'Delete link' })).not.toBeInTheDocument()
     expect(screen.getByText('Delete Relationship')).toBeInTheDocument()
     expect(apiClient.causal.deleteLink).not.toHaveBeenCalled()
-    expect(mockGlobalStore.deleteCausalRelationship).not.toHaveBeenCalled()
     expect(mockOnDelete).not.toHaveBeenCalled()
     expect(mockOnClose).not.toHaveBeenCalled()
   })

@@ -196,9 +196,9 @@ describe('Causal Graph Integration Tests', () => {
     const testEvents = generateEventSequence(5)
 
     beforeEach(() => {
-      // The store's copy of the graph is empty, as it is in the app (#95): the
-      // panel describes the events it is given.
-      mockUseGlobalStore.mockReturnValue({ events: [], causalRelationships: [], addError: vi.fn() } as unknown as GlobalStoreState)
+      // The store holds no copy of the graph (#95): the panel describes the
+      // events it is given.
+      mockUseGlobalStore.mockReturnValue({ addError: vi.fn() } as unknown as GlobalStoreState)
     })
 
     it('does not render without suggestions', () => {

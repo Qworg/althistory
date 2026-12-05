@@ -23,7 +23,6 @@ const asStore = (partial: Partial<GlobalStoreState>) => partial as GlobalStoreSt
 
 describe('ViewToolbar', () => {
   const mockStore = {
-    events: [],
     arcs: [],
     selectedEvents: [],
     selectedArcs: [],

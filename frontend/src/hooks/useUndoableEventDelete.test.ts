@@ -46,7 +46,7 @@ const link = (id: string, cause: string, effect: string): CausalRelationship => 
 describe('useUndoableEventDelete', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useGlobalStore.setState({ errors: [], events: [] })
+    useGlobalStore.setState({ errors: [] })
     deleteEvent.mockResolvedValue({ delivery: 'sent', value: undefined })
     createEvent.mockResolvedValue({ delivery: 'sent', value: { ...event, id: 'e1-restored' } })
     createLink.mockResolvedValue({})
@@ -96,7 +96,7 @@ describe('useUndoableEventDelete', () => {
     })
 
   it('stops at the first refusal, completes, and names every missing link by both ends and direction', async () => {
-    // The graph's events, as the view's query holds them (#95: the store's copy is never filled).
+    // The graph's events, as the view's query holds them (#95: the store holds none).
     const graphEvents = [
       { ...event, id: 'e2', description: 'Lovelace publishes her notes' },
       { ...event, id: 'e0', description: 'Bank of England opens' },

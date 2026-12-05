@@ -68,11 +68,10 @@ export function refreshGraphContent(queryClient: QueryClient): void {
 export function openGraphInTab(queryClient: QueryClient, graphId: string | null): void {
   setTabGraphId(graphId)
   // Clear selections and store caches to avoid ghost state across graphs
+  // (the graph's events and links are only in its queries, keyed by graph)
   const store = useGlobalStore.getState()
   store.clearSelection()
-  store.setEvents([])
   store.setArcs([])
-  store.setCausalRelationships([])
   // The exploration state belongs to the graph that was open: a pressure
   // selected in the previous graph would otherwise still be selected.
   usePressureStore.getState().resetForGraphSwitch()

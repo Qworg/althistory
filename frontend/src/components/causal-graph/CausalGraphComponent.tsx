@@ -63,14 +63,21 @@ export interface CausalGraphComponentProps {
   canvasMinHeight?: number
   focusEventId?: string
   maxDepth?: number
-  events?: Event[]
-  causalRelationships?: CausalRelationship[]
-  relationships?: CausalRelationship[]
+  /**
+   * The graph's events and links, as the caller read them (the open graph's
+   * queries, or a branch's). The canvas holds no copy of its own (#95).
+   */
+  events: Event[]
+  causalRelationships: CausalRelationship[]
   onNodeClick?: (event: Event) => void
   onNodeHover?: (event: Event | null) => void
   onEdgeClick?: (relationship: CausalRelationship) => void
   onEdgeHover?: (relationship: CausalRelationship | null) => void
   onPathSelect?: (path: CausalPath) => void
+  /**
+   * Called once a link drawn on the canvas is saved: the caller reads its
+   * links again, or the new link is not drawn.
+   */
   onCausalLinkCreate?: (causeEvent: Event, effectEvent: Event) => void
   onRelationshipEdit?: (relationship: CausalRelationship) => void
   onRelationshipContextMenu?: (relationship: CausalRelationship, position: { x: number; y: number }) => void
@@ -153,9 +160,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   canvasMinHeight = 400,
   focusEventId,
   maxDepth = 3,
-  events: propEvents,
-  causalRelationships: propCausalRelationships,
-  relationships: propRelationships,
+  events,
+  causalRelationships,
   onNodeClick,
   onNodeHover,
   onEdgeClick,
@@ -223,11 +229,6 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   // The resolved theme the canvas is drawn with (the legend draws its swatches from it)
   const [graphTheme, setGraphTheme] = useState<GraphCanvasTheme>(() => readGraphCanvasTheme())
   
-  // Use props if provided, otherwise fallback to store
-  const storeEvents = useGlobalStore(state => state.events)
-  const storeCausalRelationships = useGlobalStore(state => state.causalRelationships)
-  const events = propEvents ?? storeEvents
-  const causalRelationships = propCausalRelationships ?? propRelationships ?? storeCausalRelationships
   const selectedEvents = useGlobalStore(state => state.selectedEvents)
   // Read when the elements are built: the selection is applied to the drawn
   // graph by its own effect, so selecting does not rebuild the elements.
@@ -283,7 +284,6 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }
     })
   }, [updateSessionData])
-  const addCausalRelationship = useGlobalStore(state => state.addCausalRelationship)
   const addError = useGlobalStore(state => state.addError)
 
   // Path exploration hook
@@ -462,20 +462,19 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       throw Object.assign(new Error(problem), { reported: true })
     }
 
-    const newRelationship = await apiClient.causal.createLink(
+    await apiClient.causal.createLink(
       causeEvent.id,
       effectEvent.id,
       relationshipData
     )
 
-    // Closed with the link added, in the same render: the form must not
-    // flash "already exists" for the link it has just made.
+    // Closed before the link is read back: the form must not flash "already
+    // exists" for the link it has just made.
     setPendingLink(null)
-    addCausalRelationship(newRelationship)
 
-    // Notify parent component
+    // The caller reads the graph's links again, and the new one is drawn
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [linkProblem, addError, addCausalRelationship, onCausalLinkCreate])
+  }, [linkProblem, addError, onCausalLinkCreate])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return

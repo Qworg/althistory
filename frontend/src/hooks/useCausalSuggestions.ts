@@ -44,9 +44,9 @@ export interface SuggestionStats {
  * The graph the suggestions are about: its events and its links, as the view
  * that shows them already has them (its React Query data).
  *
- * Not the global store's `events` and `causalRelationships`: nothing fills
- * those from the server, so the panel found no event to show and accepting
- * failed with "Referenced events not found" (#95).
+ * Not a copy in the global store: the one it had was never filled from the
+ * server, so the panel found no event to show and accepting failed with
+ * "Referenced events not found". The store holds none now (#95).
  */
 export interface SuggestionGraph {
   events: readonly Event[]

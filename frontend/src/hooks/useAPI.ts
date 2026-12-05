@@ -343,8 +343,7 @@ const writtenGraph = (outcome: object) => (graphOfWrite.has(outcome) ? graphOfWr
 
 export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, CreateEventRequest>) {
   const queryClient = useQueryClient()
-  const addEvent = useGlobalStore(state => state.addEvent)
-  
+
   return useMutation({
     // Offline-aware: an event create made while offline is persisted in the
     // durable queue and replayed on reconnect, instead of being lost. See
@@ -357,14 +356,12 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
         ),
       ),
     onSuccess: (outcome) => {
-      // A queued write has no server entity yet: it must not be pushed into
-      // local state as if the server had accepted it.
+      // A queued write has no server entity yet: it must not be shown as if
+      // the server had accepted it.
       if (outcome.delivery === 'queued') return
 
-      // Update local state
-      addEvent(outcome.value)
-      
-      // Invalidate and refetch related queries
+      // The views read the graph's events from these queries alone (#95):
+      // the timeline's pages take the event in place, the rest read again.
       patchTimelineEvents(queryClient, { kind: 'create', event: outcome.value }, writtenGraph(outcome))
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       // Every write is a new version: refresh the graph's metadata and version head
@@ -377,8 +374,7 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
 
 export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, { id: string; data: UpdateEventRequest }>) {
   const queryClient = useQueryClient()
-  const updateEvent = useGlobalStore(state => state.updateEvent)
-  
+
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateEventRequest }) =>
       sentTo(() =>
@@ -387,13 +383,10 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
           { send: () => apiClient.events.update(id, data) },
         ),
       ),
-    onSuccess: (outcome, { id }) => {
+    onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
 
-      // Update local state
-      updateEvent(id, outcome.value)
-      
-      // Invalidate and refetch related queries
+      // Patch the timeline's pages, read the other event queries again
       patchTimelineEvents(queryClient, { kind: 'update', event: outcome.value }, writtenGraph(outcome))
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
@@ -408,8 +401,8 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
 
 export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, string>) {
   const queryClient = useQueryClient()
-  const deleteEvent = useGlobalStore(state => state.deleteEvent)
-  
+  const deselectEvent = useGlobalStore(state => state.deselectEvent)
+
   return useMutation({
     mutationFn: (id: string) =>
       sentTo(() =>
@@ -421,10 +414,10 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
     onSuccess: (outcome, id) => {
       if (outcome.delivery === 'queued') return
 
-      // Update local state
-      deleteEvent(id)
-      
-      // Invalidate and refetch related queries
+      // A deleted event is selected nowhere
+      deselectEvent(id)
+
+      // Patch the timeline's pages, read the other event queries again
       patchTimelineEvents(queryClient, { kind: 'delete', id }, writtenGraph(outcome))
       queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
@@ -579,16 +572,12 @@ export function useCausalSuggestions(eventId: string, options?: Omit<UseQueryOpt
 
 export function useCreateCausalLink(options?: UseMutationOptions<CausalRelationship, APIError, { causeId: string; effectId: string; relationship: CausalRelationshipData }>) {
   const queryClient = useQueryClient()
-  const addCausalRelationship = useGlobalStore(state => state.addCausalRelationship)
-  
+
   return useMutation({
     mutationFn: ({ causeId, effectId, relationship }: { causeId: string; effectId: string; relationship: CausalRelationshipData }) =>
       apiClient.causal.createLink(causeId, effectId, relationship),
-    onSuccess: (newRelationship) => {
-      // Update local state
-      addCausalRelationship(newRelationship)
-      
-      // Invalidate and refetch related queries
+    onSuccess: () => {
+      // The views read the graph's links from these queries alone (#95)
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
@@ -600,17 +589,12 @@ export function useCreateCausalLink(options?: UseMutationOptions<CausalRelations
 
 export function useUpdateCausalLink(options?: UseMutationOptions<CausalRelationship, APIError, { causeEventId: string; effectEventId: string; data: Partial<CausalRelationshipData>; linkId?: string }>) {
   const queryClient = useQueryClient()
-  const updateCausalRelationship = useGlobalStore(state => state.updateCausalRelationship)
 
   return useMutation({
     mutationFn: ({ causeEventId, effectEventId, data, linkId }: { causeEventId: string; effectEventId: string; data: Partial<CausalRelationshipData>; linkId?: string }) =>
       apiClient.causal.updateLink(causeEventId, effectEventId, data, linkId),
-    onSuccess: (updatedRelationship, { causeEventId, effectEventId, linkId }) => {
-      // Update local state, under the link's own id (two links can join one pair)
-      const id = linkId ?? updatedRelationship.id ?? `${causeEventId}_${effectEventId}`
-      updateCausalRelationship(id, updatedRelationship)
-
-      // Invalidate and refetch related queries
+    onSuccess: () => {
+      // The links are read again
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
@@ -622,17 +606,12 @@ export function useUpdateCausalLink(options?: UseMutationOptions<CausalRelations
 
 export function useDeleteCausalLink(options?: UseMutationOptions<void, APIError, { causeEventId: string; effectEventId: string; linkId?: string }>) {
   const queryClient = useQueryClient()
-  const deleteCausalRelationship = useGlobalStore(state => state.deleteCausalRelationship)
 
   return useMutation({
     mutationFn: ({ causeEventId, effectEventId, linkId }: { causeEventId: string; effectEventId: string; linkId?: string }) =>
       apiClient.causal.deleteLink(causeEventId, effectEventId, linkId),
-    onSuccess: (_, { causeEventId, effectEventId, linkId }) => {
-      // Update local state, under the link's own id (two links can join one pair)
-      const id = linkId ?? `${causeEventId}_${effectEventId}`
-      deleteCausalRelationship(id)
-
-      // Invalidate and refetch related queries
+    onSuccess: () => {
+      // The links are read again
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })

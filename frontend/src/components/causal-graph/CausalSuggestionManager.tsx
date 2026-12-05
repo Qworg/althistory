@@ -24,7 +24,7 @@ export interface CausalSuggestionManagerProps {
   suggestions: SuggestionWithState[]
   /**
    * The graph's events, to describe each end of a suggested link (the view's
-   * query data; the global store's `events` is never filled, #95).
+   * query data; the global store holds no events, #95).
    */
   events: readonly Event[]
   /** May return a promise; a failure is the caller's to report. */

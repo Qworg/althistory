@@ -158,7 +158,6 @@ describe('usePressures', () => {
 
   const mockGlobalStoreState = {
     arcs: mockArcs,
-    events: mockEvents,
     inferredPressures: mockPressures,
     setInferredPressures: vi.fn()
   }

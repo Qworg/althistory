@@ -3,7 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { act } from 'react'
 import type { Core, CytoscapeOptions } from 'cytoscape'
 import userEvent from '@testing-library/user-event'
-import { CausalGraphComponent } from './CausalGraphComponent'
+import { CausalGraphComponent, type CausalGraphComponentProps } from './CausalGraphComponent'
 import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
 import { Event, CausalRelationship } from '@/types'
@@ -20,8 +20,6 @@ import {
  * assert against its action mocks and swap in per-test data through `_mockState`.
  */
 interface MockStoreState {
-  events: Event[]
-  causalRelationships: CausalRelationship[]
   selectedEvents: string[]
   sessionData: {
     viewportState: {
@@ -32,9 +30,6 @@ interface MockStoreState {
     }
   }
   updateSessionData: ReturnType<typeof vi.fn>
-  addCausalRelationship: ReturnType<typeof vi.fn>
-  updateCausalRelationship: ReturnType<typeof vi.fn>
-  deleteCausalRelationship: ReturnType<typeof vi.fn>
   addError: ReturnType<typeof vi.fn>
 }
 
@@ -49,6 +44,21 @@ const mockStoreHook = useGlobalStore as unknown as MockStoreHook
 
 // The assertions below reach for the store double's action mocks by name.
 const mockGlobalStore = mockStoreHook._mockState
+
+/**
+ * The graph the canvas is given, as its caller passes it (#95: the canvas
+ * reads no events or links from the store). A test swaps the arrays and
+ * re-renders, as a refetch hands the canvas new ones.
+ */
+const graphData: { events: Event[]; causalRelationships: CausalRelationship[] } = {
+  events: [],
+  causalRelationships: []
+}
+
+/** The canvas, given `graphData` as its events and links. */
+function Graph(props: Partial<CausalGraphComponentProps>) {
+  return <CausalGraphComponent events={graphData.events} causalRelationships={graphData.causalRelationships} {...props} />
+}
 
 /**
  * `cytoscape` is an overloaded entry point (factory, registry accessor, registry
@@ -66,8 +76,6 @@ vi.mock('@/services/api')
 // Mock the global store with getState support and selector support
 vi.mock('@/stores/globalStore', () => {
   const mockState: MockStoreState = {
-    events: [],
-    causalRelationships: [],
     selectedEvents: [],
     sessionData: {
       viewportState: {
@@ -78,9 +86,6 @@ vi.mock('@/stores/globalStore', () => {
       }
     },
     updateSessionData: vi.fn(),
-    addCausalRelationship: vi.fn(),
-    updateCausalRelationship: vi.fn(),
-    deleteCausalRelationship: vi.fn(),
     addError: vi.fn()
   }
 
@@ -221,16 +226,13 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     // Set up cytoscape mock to return our instance
     mockedCytoscape.mockReturnValue(mockCy as unknown as Core)
 
-    // Update the mock state with test data
+    // The graph the canvas is given, and a fresh store double
+    graphData.events = mockEvents
+    graphData.causalRelationships = mockCausalRelationships
     const mockState = mockStoreHook._mockState
     if (mockState) {
-      mockState.events = mockEvents
-      mockState.causalRelationships = mockCausalRelationships
       mockState.selectedEvents = []
       mockState.updateSessionData = vi.fn()
-      mockState.addCausalRelationship = vi.fn()
-      mockState.updateCausalRelationship = vi.fn()
-      mockState.deleteCausalRelationship = vi.fn()
       mockState.addError = vi.fn()
     }
     vi.mocked(apiClient.causal.createLink).mockResolvedValue({
@@ -256,17 +258,17 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should render causal graph component', () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
     expect(screen.getByText('Draw Link')).toBeInTheDocument()
   })
 
   it('should show draw link button', () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
     expect(screen.getByText('Draw Link')).toBeInTheDocument()
   })
 
   it('should toggle link creation mode when draw link button is clicked', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     const drawLinkButton = screen.getByText('Draw Link')
     await user.click(drawLinkButton)
@@ -279,7 +281,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should handle keyboard shortcut for toggling link creation mode', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // D is Draw Link; Ctrl+C is left to copy.
     await user.keyboard('d')
@@ -290,7 +292,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should cancel link creation with Escape key', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // Start link creation mode
     const drawLinkButton = screen.getByText('Draw Link')
@@ -310,7 +312,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
   it('should call onCausalLinkCreate when causal link is created', async () => {
     const onCausalLinkCreate = vi.fn()
-    render(<CausalGraphComponent onCausalLinkCreate={onCausalLinkCreate} />)
+    render(<Graph onCausalLinkCreate={onCausalLinkCreate} />)
 
     // Wait for event handlers to be set up
     await waitFor(() => {
@@ -378,12 +380,17 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
       )
     })
 
-    expect(mockGlobalStore.addCausalRelationship).toHaveBeenCalled()
+    // The canvas keeps no copy of the link (#95): the form closes, and the
+    // caller is told, to read its links again.
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Create Causal Relationship' })).not.toBeInTheDocument()
+    })
+    expect(onCausalLinkCreate).toHaveBeenCalledTimes(1)
     expect(onCausalLinkCreate).toHaveBeenCalledWith(mockEvents[2], mockEvents[0])
   })
 
   it('should validate temporal ordering when creating causal links', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // Start link creation mode FIRST
     const drawLinkButton = screen.getByText('Draw Link')
@@ -428,7 +435,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should prevent duplicate causal relationships', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // Start link creation mode FIRST
     const drawLinkButton = screen.getByText('Draw Link')
@@ -472,7 +479,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should show relationship tooltip on edge hover', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     await waitFor(() => {
       expect(mockCy.on).toHaveBeenCalledWith('mouseover', 'edge', expect.any(Function))
@@ -506,7 +513,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
   it('should call onRelationshipEdit on right-click', async () => {
     const onRelationshipEdit = vi.fn()
-    render(<CausalGraphComponent onRelationshipEdit={onRelationshipEdit} />)
+    render(<Graph onRelationshipEdit={onRelationshipEdit} />)
 
     await waitFor(() => {
       expect(mockCy.on).toHaveBeenCalledWith('cxttap', 'edge', expect.any(Function))
@@ -528,8 +535,9 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
   it('should handle API errors gracefully', async () => {
     vi.mocked(apiClient.causal.createLink).mockRejectedValue(new Error('Network error'))
+    const onCausalLinkCreate = vi.fn()
 
-    render(<CausalGraphComponent />)
+    render(<Graph onCausalLinkCreate={onCausalLinkCreate} />)
 
     // Start link creation mode FIRST
     const drawLinkButton = screen.getByText('Draw Link')
@@ -576,11 +584,12 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     expect(mockGlobalStore.addError).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
-    expect(mockGlobalStore.addCausalRelationship).not.toHaveBeenCalled()
+    // Nothing was saved, so the caller is not told of a new link
+    expect(onCausalLinkCreate).not.toHaveBeenCalled()
   })
 
   it('says in the form, once, when the pair is linked by someone else while it is open', async () => {
-    const { rerender } = render(<CausalGraphComponent />)
+    const { rerender } = render(<Graph />)
     await user.click(screen.getByText('Draw Link'))
     await waitFor(() => expect(screen.getByText('Cancel Link')).toBeInTheDocument())
     const handlers = getEventHandlers(mockCy, 'tap', 'node')
@@ -593,12 +602,11 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     await user.type(await screen.findByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
 
     // Another writer links event 3 to event 1 (the live feed brings it in).
-    const mockState = mockStoreHook._mockState!
-    mockState.causalRelationships = [
+    graphData.causalRelationships = [
       ...mockCausalRelationships,
       { ...mockCausalRelationships[0]!, id: 'rel-elsewhere', cause_event_id: 'event3', effect_event_id: 'event1' }
     ]
-    rerender(<CausalGraphComponent />)
+    rerender(<Graph />)
 
     const button = screen.getByRole('button', { name: 'Create Relationship' })
     expect(button).toBeDisabled()
@@ -609,7 +617,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should update node highlighting during link creation', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // Start link creation mode FIRST
     const drawLinkButton = screen.getByText('Draw Link')
@@ -640,7 +648,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should cancel link creation on background click', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // Start link creation mode FIRST
     const drawLinkButton = screen.getByText('Draw Link')
@@ -672,7 +680,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   })
 
   it('should not cancel link creation for a background tap in the same turn as entering link mode', async () => {
-    render(<CausalGraphComponent />)
+    render(<Graph />)
 
     // The core background tap handler is registered on mount.
     const allHandlers = getEventHandlers(mockCy, 'tap')
@@ -695,7 +703,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     it('opens the relationship form for the pair, the earlier event as the cause', async () => {
       // Selected later-first: event1 (10:00) then event3 (09:00)
       mockGlobalStore.selectedEvents = ['event1', 'event3']
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       const drawLink = screen.getByRole('button', { name: 'Draw Link' })
       expect(drawLink).toHaveAttribute('title', expect.stringContaining('“Third event” → “First event”'))
@@ -716,9 +724,9 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
       // +300000 is past what a Date holds: the pair must not pass as "never an inversion".
       const deepLate: Event = { ...mockEvents[0]!, id: 'deep-late', description: 'Deep late', timestamp: '+300000-01-01T00:00:00.000Z' }
       const deepEarly: Event = { ...mockEvents[0]!, id: 'deep-early', description: 'Deep early', timestamp: '+299000-01-01T00:00:00.000Z' }
-      mockGlobalStore.events = [...mockEvents, deepLate, deepEarly]
+      graphData.events = [...mockEvents, deepLate, deepEarly]
       mockGlobalStore.selectedEvents = ['deep-late', 'deep-early']
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       const drawLink = screen.getByRole('button', { name: 'Draw Link' })
       expect(drawLink).toHaveAttribute('title', expect.stringContaining('“Deep early” → “Deep late”'))
@@ -726,7 +734,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
     it('says why when the selected pair is already linked, and opens nothing', async () => {
       mockGlobalStore.selectedEvents = ['event2', 'event1']
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await user.click(screen.getByRole('button', { name: 'Draw Link' }))
 
@@ -740,7 +748,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
     it('runs the click mode as usual with one event selected', async () => {
       mockGlobalStore.selectedEvents = ['event1']
-      render(<CausalGraphComponent />)
+      render(<Graph />)
 
       await user.click(screen.getByRole('button', { name: 'Draw Link' }))
       expect(await screen.findByText('Cancel Link')).toBeInTheDocument()
@@ -749,7 +757,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
   describe('read-only (the Compare dialog)', () => {
     it('hides Draw Link, Explore Paths and Suggest Links, and ignores D', async () => {
-      render(<CausalGraphComponent readOnly />)
+      render(<Graph readOnly />)
 
       expect(screen.queryByRole('button', { name: 'Draw Link' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Explore Paths' })).not.toBeInTheDocument()
@@ -764,7 +772,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
     it('opens no edit form on right-click', async () => {
       const onRelationshipEdit = vi.fn()
-      render(<CausalGraphComponent readOnly onRelationshipEdit={onRelationshipEdit} />)
+      render(<Graph readOnly onRelationshipEdit={onRelationshipEdit} />)
       await waitFor(() => {
         expect(getEventHandlers(mockCy, 'cxttap', 'edge').length).toBeGreaterThan(0)
       })
