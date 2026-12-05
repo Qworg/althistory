@@ -22,6 +22,7 @@ import {
 } from '@/api/middleware';
 import { errorBody, requestPath } from '@/api/errorResponse';
 import { createCorsMiddleware } from '@/api/cors';
+import { createHostAllowlist } from '@/api/hostAllowlist';
 
 // Re-exported for callers that imported the adapter from the entrypoint.
 export { asRequestHandler };
@@ -229,6 +230,13 @@ class Application {
     // Behind a reverse proxy, req.ip is the proxy's address unless Express is
     // told to read X-Forwarded-For; the per-IP limits then share one bucket.
     this.app.set('trust proxy', this.config.trustProxy ?? false);
+
+    // A local server answers only localhost, IP addresses and the names in
+    // API_ALLOWED_HOSTS, so a page whose DNS name was rebound to this machine
+    // cannot use its keyless routes: see `api/hostAllowlist.ts`.
+    if (this.config.localExecution.enabled) {
+      this.app.use(createHostAllowlist(process.env.API_ALLOWED_HOSTS));
+    }
 
     // Security middleware
     this.app.use(

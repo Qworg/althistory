@@ -340,6 +340,9 @@ export function TimelineView() {
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
   const [dimensions, setDimensions] = useState({ width: 800, height: 240 })
+  // Whether `dimensions.width` is the card's, or still the placeholder above:
+  // the timeline's opening zoom on a phone waits for the card's (#142).
+  const [widthMeasured, setWidthMeasured] = useState(false)
 
   // Sized to its content: the timeline's own layout (arc rows from the top,
   // then three label rows and the event track, plus the divergence band and
@@ -386,6 +389,10 @@ export function TimelineView() {
   // default, overflowing a narrower card.
   const viewIsLoading = eventsLoading || arcsLoading
   useEffect(() => {
+    // The skeleton replaced the card (a graph switch that loads): the width
+    // held is the last card's, so the opening zoom waits for the next card's
+    // measurement rather than spending itself on a stale width.
+    if (viewIsLoading) setWidthMeasured(false)
     const measureContainer = () => {
       if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect()
@@ -395,13 +402,23 @@ export function TimelineView() {
         const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
         const width = Math.max(280, Math.floor(rect.width - padding))
         setDimensions({ width, height: dynamicHeight })
+        setWidthMeasured(true)
       }
     }
 
     // Measure after a short delay to ensure layout is complete
     const timeoutId = setTimeout(measureContainer, 0)
 
-    // Observe resize
+    // Observe resize. A browser without ResizeObserver (it threw here, and
+    // the view did not render) re-measures when the window resizes instead,
+    // which misses only a card resized by its panels alone.
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measureContainer)
+      return () => {
+        clearTimeout(timeoutId)
+        window.removeEventListener('resize', measureContainer)
+      }
+    }
     const resizeObserver = new ResizeObserver(measureContainer)
     if (containerRef.current) {
       resizeObserver.observe(containerRef.current)
@@ -1106,6 +1123,7 @@ export function TimelineView() {
             selectedArcId={selectedArcId}
             onPressureSelect={handlePressureSelect}
             width={dimensions.width}
+            widthMeasured={widthMeasured}
             height={dynamicHeight}
             fitToViewTrigger={sessionData.viewportState.timeline.fitToViewTrigger}
             onEventSelect={handleEventSelect}

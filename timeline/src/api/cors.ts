@@ -144,8 +144,9 @@ function hostAs(protocol: string, host: string): string | undefined {
  *  4. Otherwise -- no `Origin`, as from curl, the CLI or an agent -- it is
  *     trusted. Those are not pages acting for someone else.
  *
- * Not covered: DNS rebinding, where a hostile name resolves to this machine
- * and the page really is same-origin with it.
+ * Not covered here: DNS rebinding, where a hostile name resolves to this
+ * machine and the page really is same-origin with it. A local server refuses
+ * such a request by its `Host` instead (`hostAllowlist.ts`).
  */
 export function isUntrustedBrowserRequest(
   req: { method: string; get(name: string): string | undefined },

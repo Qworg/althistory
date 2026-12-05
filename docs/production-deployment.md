@@ -351,7 +351,7 @@ to the ids copied, and a link only when both its events were), recorded before t
 live store is written, exactly as a branch records its version. So the copy can be
 edited, rolled back, exported, branched and merged by those ids, and it carries every
 field the source's history does (`sourceRef`, `parent_arc_id`, a link at weight 0, a
-link to another graph's event). Two cases differ:
+link to another graph's event). Where copies differ:
 
 - A source that has live nodes and no head (data that predates versions) is versioned
   from its selected live nodes, so a later edit and rollback of the copy keep them. A
@@ -364,6 +364,18 @@ link to another graph's event). Two cases differ:
   nothing is written twice. A time-range or filtered copy selects from the source's live
   store, so a source whose live store is empty gives an empty partial copy, whatever its
   head holds; only a full copy follows the head.
+- In local mode every graph has a store of its own, which the copy service's own
+  queries do not read. A full copy takes the source's whole head as its version; a
+  time-range or filtered copy selects from the source's live store and takes the head
+  limited to that selection. Either way the copy's live store is then built from its
+  version. A local partial copy copies no inferred pressures (they are not versioned,
+  and inference recomputes them); a cloud time-range copy copies every pressure of the
+  source, and a cloud filtered copy copies them only when the filter names nothing.
+- A copy whose live store is built from its version is checked against it, in either
+  mode. Entities the rebuild refuses (data the source's history holds that no write
+  accepts, which a branch also leaves out) are named in the copy's status as `skipped`,
+  each with its type, id and reason; a copy missing anything else fails and is removed,
+  rather than being reported complete.
 - A partial copy may leave an arc without its parent. Such an arc becomes a top-level
   arc (no parent, level 0, and the arcs copied beneath it follow), in the version and
   in the live copy, so the copy's own export imports. Selection is by label and id

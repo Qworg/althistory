@@ -7,6 +7,7 @@ import { ViewToolbar } from './ViewToolbar'
 import { useGlobalStore } from '@/stores/globalStore'
 import { resetLiveChangesStore, useLiveChangesStore } from '@/stores/liveChangesStore'
 import { SHORTCUTS, formatCombo } from '@/components/help/shortcuts'
+import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 // Mock the global store
 vi.mock('@/stores/globalStore')
@@ -21,10 +22,15 @@ type GlobalStoreState = ReturnType<typeof useGlobalStore>
  */
 const asStore = (partial: Partial<GlobalStoreState>) => partial as GlobalStoreState
 
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  answerEmptyGraphContent()
+})
+
 describe('ViewToolbar', () => {
   const mockStore = {
-    events: [],
-    arcs: [],
     selectedEvents: [],
     selectedArcs: [],
     activeFilters: {
@@ -101,8 +107,8 @@ describe('ViewToolbar', () => {
         start_time: '1066-10-01T00:00:00.000Z', end_time: '1066-11-01T00:00:00.000Z',
         level: 0, parent_arc_id: null, created_at: '', updated_at: '',
       }
-      // The create hook reads the store through a selector (addArc).
-      const store = asStore({ ...mockStore, addArc: vi.fn() })
+      // The toolbar reads the store through selectors.
+      const store = asStore(mockStore)
       mockUseGlobalStore.mockImplementation(((selector?: (state: GlobalStoreState) => unknown) =>
         selector ? selector(store) : store) as typeof useGlobalStore)
       const create = vi.spyOn(apiClient.arcs, 'create').mockResolvedValue(made)

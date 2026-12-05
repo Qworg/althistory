@@ -8,6 +8,7 @@ import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGra
 import { compareInstants, toInstant } from '@althistory/calendar'
 import type { ServerEventFilter } from './eventFilter'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
+import { API_BASE_URL } from './apiBaseUrl'
 
 /** One entity a version added, changed or deleted, by kind and id. */
 export interface VersionEntityRef {
@@ -98,9 +99,6 @@ import {
   MergeConflict,
   MergeAnomaly
 } from '@/types'
-
-// API client configuration
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api'
 
 // Shape of the error bodies the API returns alongside a non-2xx status.
 // `data` is `any` on an AxiosResponse, so it is narrowed to this shape here.

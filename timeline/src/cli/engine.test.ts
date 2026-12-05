@@ -6,16 +6,18 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import express from 'express';
-import type { Server } from 'http';
+import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { ExecutionContext, ALLOW_DIRECT_ENV } from './engine/ExecutionContext';
 import { DirectEngine } from './engine/DirectEngine';
 import { RemoteEngine } from './engine/RemoteEngine';
 import { ExitCode, ValidationErrorCLI, NotFoundErrorCLI } from './utils/exitCodes';
+import { NO_APP_ADDRESS, noApp } from '@/test/noApp';
 
 describe('CLI ExecutionContext and Engine Selection', () => {
   it('instantiates DirectEngine when --direct flag is provided', async () => {
-    const ctx = new ExecutionContext({ direct: true });
+    // Not the default address: an app the developer runs on port 3000 would refuse --direct.
+    const ctx = new ExecutionContext({ direct: true }, noApp);
     const engine = await ctx.getEngine();
     expect(engine.mode).toBe('direct');
     expect(engine).toBeInstanceOf(DirectEngine);
@@ -76,7 +78,7 @@ describe('--direct beside a running app', () => {
   });
 
   it('runs in process when no app answers', async () => {
-    const ctx = new ExecutionContext({ direct: true }, { appAddresses: ['http://127.0.0.1:1'] });
+    const ctx = new ExecutionContext({ direct: true }, { appAddresses: [NO_APP_ADDRESS] });
     expect((await ctx.getEngine()).mode).toBe('direct');
   });
 
@@ -112,30 +114,41 @@ describe('an engine that follows the app (the MCP server)', () => {
     app = undefined;
   });
 
-  /** Where an app will answer, once started: a port is reserved by listening, then released. */
-  async function freeAddress(): Promise<{ port: number; address: string }> {
-    const probe = express().listen(0, '127.0.0.1');
-    await new Promise<void>((resolve) => probe.once('listening', () => resolve()));
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    return { port, address: `http://127.0.0.1:${port}` };
-  }
+  /** Whether the app at the address `freeAddress` gave has started (see `startApp`). */
+  let appStarted = false;
 
-  async function startApp(port: number): Promise<void> {
+  /**
+   * Where an app will answer, once started. The port is held from now on, so
+   * nothing else can take it before the app starts (releasing it and listening
+   * again later raced other test files for it: EADDRINUSE); until `startApp`,
+   * every connection is dropped, which a probe reads as no app.
+   */
+  async function freeAddress(): Promise<{ address: string }> {
+    appStarted = false;
     const stand = express();
     stand.get('/health', (_req, res) => {
       res.status(503).json({ status: 'degraded', services: { graphService: true } });
     });
-    app = stand.listen(port, '127.0.0.1');
+    app = createServer(stand);
+    app.on('connection', (socket) => {
+      if (!appStarted) socket.destroy();
+    });
+    app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => app?.once('listening', () => resolve()));
+    return { address: `http://127.0.0.1:${(app.address() as AddressInfo).port}` };
+  }
+
+  /** The app starts answering at the address `freeAddress` gave. */
+  function startApp(): void {
+    appStarted = true;
   }
 
   it('starts on the files and works through the app once one starts later', async () => {
-    const { port, address } = await freeAddress();
+    const { address } = await freeAddress();
     const ctx = new ExecutionContext({}, { appAddresses: [address], reprobeMs: 0 });
     const engine = await ctx.getFollowingEngine();
     expect(engine.mode).toBe('direct');
-    await startApp(port);
+    startApp();
     // The next call looks again and hands over; the mode follows.
     await engine.getHealth().catch(() => undefined);
     expect(engine.mode).toBe('remote');
@@ -143,21 +156,21 @@ describe('an engine that follows the app (the MCP server)', () => {
   });
 
   it('does not probe on every call while it keeps finding nothing', async () => {
-    const { port, address } = await freeAddress();
+    const { address } = await freeAddress();
     const ctx = new ExecutionContext({}, { appAddresses: [address], reprobeMs: 60_000 });
     const engine = await ctx.getFollowingEngine();
     await engine.getHealth();
-    await startApp(port);
+    startApp();
     await engine.getHealth();
     expect(engine.mode).toBe('direct');
   });
 
   it('refuses writes under --direct once an app starts, rather than becoming a second writer', async () => {
-    const { port, address } = await freeAddress();
+    const { address } = await freeAddress();
     const ctx = new ExecutionContext({ direct: true }, { appAddresses: [address], reprobeMs: 0 });
     const engine = await ctx.getFollowingEngine();
     expect((await engine.getHealth()).executionMode).toBe('direct');
-    await startApp(port);
+    startApp();
     await expect(engine.listGraphs()).rejects.toMatchObject({ code: 'APP_RUNNING' });
   });
 
@@ -177,7 +190,7 @@ describe('an engine that follows the app (the MCP server)', () => {
   }
 
   it('keeps the files as current as its memory, so an app that starts later reads what the agent wrote', async () => {
-    const { port, address } = await freeAddress();
+    const { address } = await freeAddress();
     const ctx = new ExecutionContext({}, { appAddresses: [address], reprobeMs: 60_000, flushMs: 0 });
     const engine = await ctx.getFollowingEngine();
     const graph = await engine.createGraph('Written before the app');
@@ -186,18 +199,18 @@ describe('an engine that follows the app (the MCP server)', () => {
       timestamp: '1800-01-01T00:00:00Z',
     });
     // The app starts and loads the graph from the file now: the event is there.
-    await startApp(port);
+    startApp();
     expect(eventsOnDisk(graph.id)).toContain('Agent event before the app');
     await ctx.shutdown();
   });
 
   it('keeps a write that lands just before the handover', async () => {
-    const { port, address } = await freeAddress();
+    const { address } = await freeAddress();
     const ctx = new ExecutionContext({}, { appAddresses: [address], reprobeMs: 0, flushMs: 0 });
     const engine = await ctx.getFollowingEngine();
     const graph = await engine.createGraph('Handover keeps writes');
     await engine.createEvent(graph.id, { description: 'Written while direct', timestamp: '1801-01-01T00:00:00Z' });
-    await startApp(port);
+    startApp();
     // The app has now read the file; the handover runs on the next call.
     const seenByApp = eventsOnDisk(graph.id);
     await engine.getHealth().catch(() => undefined);
@@ -207,7 +220,7 @@ describe('an engine that follows the app (the MCP server)', () => {
   });
 
   it('waits for a direct call still running before it hands over', async () => {
-    const { port, address } = await freeAddress();
+    const { address } = await freeAddress();
     const ctx = new ExecutionContext({}, { appAddresses: [address], reprobeMs: 0, flushMs: 0 });
     const engine = await ctx.getFollowingEngine();
     const graph = await engine.createGraph('Slow call during handover');
@@ -223,7 +236,7 @@ describe('an engine that follows the app (the MCP server)', () => {
     try {
       const slow = engine.createEvent(graph.id, { description: 'Slow event', timestamp: '1802-01-01T00:00:00Z' });
       await new Promise((resolve) => setTimeout(resolve, 20));
-      await startApp(port);
+      startApp();
       // A second call finds the app and starts the handover; the slow call is still running.
       const next = engine.getHealth().catch(() => undefined);
       await new Promise((resolve) => setTimeout(resolve, 300));

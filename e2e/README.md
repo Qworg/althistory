@@ -16,6 +16,7 @@ Vitest setup.
 | `tests/smoke.spec.ts` | App boots and the timeline renders | The canvas, the `N events · M arcs` count, and each stubbed event's rendered SVG mark (`g[data-timeline-mark="event"]`) with its description in the accessible label |
 | `tests/create-event.spec.ts` | Create an event through the real UI | The modal opens, the typed payload is POSTed, the modal closes, the event list refetches, and the new mark appears on the timeline |
 | `tests/ingestion.spec.ts` | Open the Req 19 ingestion wizard and reach the review table | The wizard opens from the toolbar, `POST /api/ingest/url` is sent, the editable review table renders the extraction, and approving imports the selection (`POST /api/ingest/jobs/:id/approve`) |
+| `tests/import-wizard.spec.ts` | Import an export file through the Req 18 wizard, against an import API stubbed in the spec | Upload, then Validate as a merge: a `settleable` `CAUSAL_PARADOX` is a warning that leaves Continue open, not a blocking error. Preview, Resolve Conflicts with Overwrite All, Start Import and success, with each request's query and body checked. An async job that fails lists every `job.result.errors` entry, and Back returns to the conflicts with the choices kept and the reasons as a note, which the next attempt sends again. One choice settles both conflict rows of one entity, and a sync `400 IMPORT_REFUSED` lists its `details.errors` |
 | `tests/offline.spec.ts` | Go offline | The `offline-indicator` appears with `data-online="false"` while the browser is offline and disappears on reconnect |
 | `tests/offline-shell.spec.ts` | Reload offline after one online visit, with the service worker running; and, offline, a chunk the page cannot load | The timeline renders from the worker's cache, and a dialog never opened before (its own chunk) opens. A chunk the page cannot load offline reloads the page by itself from the worker, after which the dialog opens; if that reload lands on the same failure, Try again waits for a connection (it makes no reload offline within a minute of the last), then reloads and the dialog opens |
 | `tests/chunk-retry.spec.ts` | A dialog's chunk fails to load (route abort), then the network comes back | The failure stays in the dialog's message with the toolbar still there, and Try again (a reload) ends with the wizard open |
@@ -37,6 +38,8 @@ followed by a refetch observes the write.
 - `GET /api/causal/relationships` (the timeline's link band and inspector)
 - `POST /api/ingest/url`, `POST /api/ingest/wikidata`, `POST /api/ingest/text`
 - `POST /api/ingest/jobs/:id/approve`, `DELETE /api/ingest/jobs/:id`
+- `/api/import/**` only in `import-wizard.spec.ts`, which routes it itself
+  (registered after the shared stub, so it answers first)
 - `POST /api/stream/token` (the live feed's token): `503` unless a spec passes
   `streamToken`, so live sync is unavailable everywhere but `live-sync.spec.ts`
 

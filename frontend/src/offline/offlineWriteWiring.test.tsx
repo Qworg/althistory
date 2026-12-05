@@ -10,7 +10,7 @@ import {
   MUTATION_QUEUE_ENTRY_PREFIX,
 } from './mutationQueue'
 import type { OfflineWriteOutcome } from './offlineSync'
-import { useCreateCausalLink, useCreateEvent, useUpdateEvent } from '@/hooks/useAPI'
+import { queryKeys, useCreateCausalLink, useCreateEvent, useUpdateEvent } from '@/hooks/useAPI'
 import { queryClient as appQueryClient } from '@/components/providers/queryClient'
 
 /**
@@ -73,16 +73,19 @@ const createData = {
 
 describe('offline write wiring through the mutation hooks', () => {
   let queryClient: QueryClient
+  // The open graph's event list, as the views read it (no graph is open here)
+  const eventListKey = queryKeys.events.list(null, undefined)
 
   beforeEach(() => {
     localStorage.clear()
     clearMutationQueue()
     vi.clearAllMocks()
     setNavigatorOnline(true)
-    useGlobalStore.setState({ events: [], errors: [], isOnline: true, pendingMutationCount: 0 })
+    useGlobalStore.setState({ errors: [], isOnline: true, pendingMutationCount: 0 })
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     })
+    queryClient.setQueryData(eventListKey, [])
   })
 
   afterEach(() => {
@@ -113,8 +116,9 @@ describe('offline write wiring through the mutation hooks', () => {
     expect(localStorage.getItem(`${MUTATION_QUEUE_ENTRY_PREFIX}${queued[0]?.id}`)).toContain(
       'Offline create',
     )
-    // And it is not reported as accepted: the event is not added to local state.
-    expect(useGlobalStore.getState().events).toHaveLength(0)
+    // And it is not reported as accepted: the views' event list is left as it was.
+    expect(queryClient.getQueryState(eventListKey)?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryData(eventListKey)).toEqual([])
     // The user is told where it went.
     expect(
       useGlobalStore
@@ -133,7 +137,8 @@ describe('offline write wiring through the mutation hooks', () => {
     expect(outcome.delivery).toBe('sent')
     expect(apiClient.events.create).toHaveBeenCalledWith(createData)
     expect(readMutationQueue()).toHaveLength(0)
-    await waitFor(() => expect(useGlobalStore.getState().events).toHaveLength(1))
+    // The views' event list is read again, and so takes in the new event
+    await waitFor(() => expect(queryClient.getQueryState(eventListKey)?.isInvalidated).toBe(true))
   })
 
   it('queues an event update against the same entity key it will be replayed with', async () => {

@@ -1,4 +1,4 @@
-import { expect, vi } from 'vitest'
+import { expect } from 'vitest'
 import {
   createMockCytoscape,
   triggerCytoscapeEvent,
@@ -6,7 +6,7 @@ import {
   createMockEdgeEvent,
   type MockCytoscape
 } from '../__mocks__/cytoscape'
-import { Event, CausalRelationship, SessionData } from '@/types'
+import { Event, CausalRelationship } from '@/types'
 
 /**
  * Handler list recorded by the mock, taken from the mock's own types so this
@@ -15,14 +15,6 @@ import { Event, CausalRelationship, SessionData } from '@/types'
 type RecordedEventHandlers = NonNullable<
   ReturnType<MockCytoscape['_mockData']['eventHandlers']['get']>
 >
-
-/** Store slice accepted by {@link createMockStoreState}. */
-export interface MockStoreStateOverrides {
-  events: Event[]
-  causalRelationships: CausalRelationship[]
-  selectedEvents: string[]
-  sessionData: Pick<SessionData['viewportState'], 'causalGraph'>
-}
 
 /**
  * Sets up a complete Cytoscape mock with realistic test data
@@ -218,31 +210,6 @@ export function createMockRelationships(events: Event[]): CausalRelationship[] {
   }
 
   return relationships
-}
-
-/**
- * Creates a mock store state for Cytoscape-related tests
- */
-export function createMockStoreState(overrides: Partial<MockStoreStateOverrides> = {}) {
-  const events = overrides.events || createMockEvents()
-  const relationships = overrides.causalRelationships || createMockRelationships(events)
-
-  return {
-    events,
-    causalRelationships: relationships,
-    selectedEvents: overrides.selectedEvents || [],
-    sessionData: overrides.sessionData || {
-      viewportState: {
-        causalGraph: {
-          layout: 'cose',
-          nodePositions: {}
-        }
-      }
-    },
-    updateSessionData: vi.fn(),
-    addCausalRelationship: vi.fn(),
-    addError: vi.fn()
-  }
 }
 
 /**

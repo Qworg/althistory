@@ -348,6 +348,58 @@ describe('ImportWizard', () => {
       expect(items[19]).toHaveTextContent('$.data.events[19]: description is required (19)')
       expect(items[20]).toHaveTextContent('and 5 more')
     })
+
+    // Review of #143: a step starts clean, so Back took the reasons away just
+    // as the user went back to act on them; and the list stayed under a later,
+    // different error.
+    const refuseOnce = async () => {
+      const { APIError: RealAPIError } = await vi.importActual<typeof import('@/services/api')>('@/services/api')
+      const errors = [
+        { path: '$.data.events[0]', code: 'ARC_HIERARCHY_VIOLATION', message: 'Event "e1" falls outside arc "Early"' },
+        { path: '$.data.causalRelationships[0]', code: 'CAUSAL_PARADOX', message: 'Causal paradox: cause event (e1) occurs after effect event (e2)' },
+      ]
+      vi.mocked(mockExecuteMutation.mutateAsync).mockRejectedValueOnce(
+        new RealAPIError('The import was refused: Event "e1" falls outside arc "Early" (and 1 more)', 400, 'IMPORT_REFUSED', { errors })
+      )
+      renderComponent()
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      await screen.findByRole('list', { name: 'Why the import was refused' })
+      await user.click(screen.getByRole('button', { name: 'Back' }))
+    }
+    const note = () => screen.queryByRole('region', { name: 'Why the last import was refused' })
+
+    it('keeps the reasons as a note on the step Back leads to, until the next attempt', async () => {
+      await refuseOnce()
+      expect(screen.getByText('Import Preview')).toBeInTheDocument()
+      // Focus goes to the note, inside the dialog, not to <body> with the Back button that left.
+      expect(note()).toHaveFocus()
+      expect(note()).toHaveTextContent('$.data.events[0]: Event "e1" falls outside arc "Early"')
+      expect(note()).toHaveTextContent('$.data.causalRelationships[0]: Causal paradox')
+      // The list that belonged to the error on the import step is not repeated.
+      expect(screen.queryByRole('list', { name: 'Why the import was refused' })).not.toBeInTheDocument()
+
+      // The next attempt fails differently: neither the old list nor the note stays.
+      vi.mocked(mockExecuteMutation.mutateAsync).mockRejectedValueOnce(new Error('server busy'))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(screen.getByRole('button', { name: /^(Start|Retry) Import$/ }))
+      expect((await screen.findAllByText('server busy')).length).toBeGreaterThan(0)
+      expect(screen.queryByRole('list', { name: 'Why the import was refused' })).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Back' }))
+      expect(screen.getByText('Import Preview')).toBeInTheDocument()
+      expect(note()).not.toBeInTheDocument()
+    })
+
+    it('drops the note when the mode changes', async () => {
+      await refuseOnce()
+      expect(note()).toBeInTheDocument()
+      await user.click(screen.getByRole('radio', { name: /Create New Graph/ }))
+      await user.click(screen.getByRole('radio', { name: /Merge into Current Graph/ }))
+      await waitFor(() => expect(note()).not.toBeInTheDocument())
+    })
   })
 
   describe('Integration Flow', () => {
@@ -545,6 +597,37 @@ describe('ImportWizard', () => {
       await user.click(await screen.findByRole('radio', { name: 'Merged into this graph' }))
       expect(await screen.findByText(/non-existent cause event: Q/)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Continue to Preview' })).toBeDisabled()
+    })
+  })
+
+  // Review of #143: a step's controls leave with it, the button just pressed
+  // among them, and focus fell to <body>, outside the aria-modal dialog.
+  describe('focus across steps', () => {
+    it('moves to each new step\'s heading, inside the dialog', async () => {
+      renderComponent()
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      const validation = await screen.findByRole('heading', { name: 'Validation Results' })
+      expect(validation).toHaveFocus()
+
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      expect(await screen.findByRole('heading', { name: 'Import Preview' })).toHaveFocus()
+
+      await user.click(screen.getByRole('button', { name: 'Back' }))
+      expect(await screen.findByRole('heading', { name: 'Validation Results' })).toHaveFocus()
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+    })
+
+    it('moves to the import step\'s heading when the import finishes and its button leaves', async () => {
+      vi.mocked(mockExecuteMutation.mutateAsync).mockResolvedValueOnce({ ...successfulImportResult, async: false } as never)
+      renderComponent()
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      const done = await screen.findByRole('heading', { name: 'Import Complete' })
+      await waitFor(() => expect(done).toHaveFocus())
     })
   })
 

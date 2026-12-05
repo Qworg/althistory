@@ -5,6 +5,7 @@ import { MCP_TOOLS, STORED_DATE_NOTE } from './mcp/toolDefinitions';
 import { timestampRule } from '../services/llm/prompts';
 import { formatDateEntry } from '@althistory/calendar';
 import { runCLI } from './index';
+import { noApp } from '@/test/noApp';
 import { ExitCode } from './utils/exitCodes';
 
 describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
@@ -347,7 +348,7 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
   describe('CLI Schema Command', () => {
     it('outputs the JSON schema of the commands', async () => {
       const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-      const exitCode = await runCLI(['node', 'althistory', 'schema', '--direct', '--json']);
+      const exitCode = await runCLI(['node', 'althistory', 'schema', '--direct', '--json'], noApp);
       expect(exitCode).toBe(ExitCode.SUCCESS);
       expect(stdoutSpy).toHaveBeenCalled();
       const output = stdoutSpy.mock.calls.map((c) => c[0].toString()).join('');
@@ -359,7 +360,7 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
 
     it('outputs the MCP tool schemas when --mcp is specified', async () => {
       const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-      const exitCode = await runCLI(['node', 'althistory', 'schema', '--mcp', '--direct', '--json']);
+      const exitCode = await runCLI(['node', 'althistory', 'schema', '--mcp', '--direct', '--json'], noApp);
       expect(exitCode).toBe(ExitCode.SUCCESS);
       expect(stdoutSpy).toHaveBeenCalled();
       const output = stdoutSpy.mock.calls.map((c) => c[0].toString()).join('');
@@ -370,15 +371,10 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
 
     it('outputs specific tool schema when --tool is specified', async () => {
       const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-      const exitCode = await runCLI([
-        'node',
-        'althistory',
-        'schema',
-        '--tool',
-        'althistory_validate_graph',
-        '--direct',
-        '--json',
-      ]);
+      const exitCode = await runCLI(
+        ['node', 'althistory', 'schema', '--tool', 'althistory_validate_graph', '--direct', '--json'],
+        noApp
+      );
       expect(exitCode).toBe(ExitCode.SUCCESS);
       expect(stdoutSpy).toHaveBeenCalled();
       const output = stdoutSpy.mock.calls.map((c) => c[0].toString()).join('');
@@ -389,15 +385,10 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
 
     it('returns NOT_FOUND exit code on unknown tool in schema command', async () => {
       const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-      const exitCode = await runCLI([
-        'node',
-        'althistory',
-        'schema',
-        '--tool',
-        'nonexistent_tool',
-        '--direct',
-        '--json',
-      ]);
+      const exitCode = await runCLI(
+        ['node', 'althistory', 'schema', '--tool', 'nonexistent_tool', '--direct', '--json'],
+        noApp
+      );
       expect(exitCode).toBe(ExitCode.NOT_FOUND);
       stdoutSpy.mockRestore();
     });

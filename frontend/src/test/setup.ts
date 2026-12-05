@@ -1,4 +1,6 @@
-import { afterEach, vi } from 'vitest'
+// First: the API client copies axios's defaults when it is created (networkGuard.ts).
+import { takeUnmockedRequests } from './networkGuard'
+import { afterAll, afterEach, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 // Registers the jest-dom matchers on Vitest's `expect` and augments the
 // `Assertion` / `AsymmetricMatchersContaining` interfaces with their types
@@ -42,4 +44,22 @@ afterEach(() => {
   cleanup()
   // The tab's open graph is held in memory; the next test reads the remembered one afresh.
   resetTabGraphForTests()
+  failOnUnmockedRequests()
 })
+
+// One sent after a file's last test (a retry, a timer) fails the file.
+afterAll(() => failOnUnmockedRequests())
+
+/**
+ * A test must not reach a server (networkGuard.ts): what one answered, or
+ * whether one ran at all, decided what it saw. Mock the API client, or call
+ * the answers in `@/test/apiStubs`.
+ */
+function failOnUnmockedRequests(): void {
+  const unmocked = takeUnmockedRequests()
+  if (unmocked.length === 0) return
+  throw new Error(
+    `This test sent ${unmocked.length} request(s) no mock answered: ${unmocked.join(', ')}. ` +
+      'Mock the API client, or answer them with the helpers in src/test/apiStubs.ts.'
+  )
+}

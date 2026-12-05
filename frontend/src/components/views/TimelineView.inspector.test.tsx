@@ -17,6 +17,7 @@ import type { Arc, CausalRelationship, Event, FilterState, Graph } from '@/types
 import type { TimelineProps } from '@/components/timeline/Timeline'
 import type { BranchComparisonModalProps } from '@/components/branch/BranchComparisonModal'
 import { formatHistoricalDate } from '@/utils/historicalTime'
+import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 const mocks = vi.hoisted(() => ({
   timelineProps: { current: null as Record<string, unknown> | null },
@@ -168,6 +169,13 @@ function select(ev: Event) {
     timelineProps().onEventSelect?.(ev)
   })
 }
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  answerEmptyGraphContent()
+})
 
 describe('TimelineView: the selected event and why it is there', () => {
   beforeEach(() => {

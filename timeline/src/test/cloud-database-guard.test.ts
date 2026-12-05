@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { cloudTargets, judgeCloudDatabase, refusalMessage } from './cloud-database-guard';
-import { resolveCloudTargets } from './cloud-database-guard.global';
+import { resolveCloudTargets, runGuarded, stoppedRunBanner } from './cloud-database-guard.global';
 
 // Issue #60: the cloud suites wiped whatever database they were pointed at,
 // production included. The guard lets them run only on an empty database or
@@ -117,5 +117,42 @@ describe('resolveCloudTargets', () => {
     const targets = resolveCloudTargets(path.join(dir, '.env'), path.join(dir, '.env.local')).map((t) => t.uri);
 
     expect(targets).toContain('bolt://dev-box:7687');
+  });
+});
+
+// Under vitest 3 a global setup that throws runs no file, and the report then
+// says "No test files found" beside the error: a stopped run must say plainly
+// that the guard stopped it, and still fail with the guard's own error.
+describe('runGuarded', () => {
+  it('prints the banner and rethrows the same error when the guard stops the run', async () => {
+    const refusal = new Error('Refusing to run the cloud suites against bolt://prod:7687');
+    const written: string[] = [];
+
+    await expect(
+      runGuarded(
+        async () => {
+          throw refusal;
+        },
+        (text) => written.push(text)
+      )
+    ).rejects.toBe(refusal);
+
+    expect(written).toEqual([stoppedRunBanner(refusal)]);
+    expect(written[0]).toContain('no test ran');
+    expect(written[0]).toContain('scripts/run-cloud-tests.sh');
+    expect(written[0]).toContain('Reason: Refusing to run the cloud suites against bolt://prod:7687');
+  });
+
+  it('prints nothing and passes the teardown through when the guard lets the run go', async () => {
+    const teardown = async (): Promise<void> => {};
+    const written: string[] = [];
+
+    await expect(
+      runGuarded(
+        async () => teardown,
+        (text) => written.push(text)
+      )
+    ).resolves.toBe(teardown);
+    expect(written).toEqual([]);
   });
 });

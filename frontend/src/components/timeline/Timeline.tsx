@@ -90,6 +90,13 @@ export interface TimelineProps {
   pressures?: PressureWithContext[]
   width?: number
   /**
+   * Whether `width` is the measured width of the space the canvas has (the
+   * default), or a placeholder its parent gives before it has measured. The
+   * opening zoom on a phone waits for the measured width: run against a
+   * placeholder, it was spent on a canvas the phone never shows (#142).
+   */
+  widthMeasured?: boolean
+  /**
    * Minimum SVG height. The canvas always grows to fit what it draws (arc
    * rows, label rows, the event track, the baseline lane, the axis), so a
    * parent can omit this; see timelineContentHeight() in timelineLayout.ts.
@@ -189,10 +196,22 @@ function resizedBounds(arc: Arc, edge: ArcResizeEdge, timestamp: Date): { start:
   return resizedArcBounds(arc.start_time, arc.end_time, edge, timestamp)
 }
 
-/** Below this canvas width the timeline opens zoomed in rather than fitted. */
-const NARROW_CANVAS_PX = 600
-/** The spacing per event that zoom aims for on a narrow canvas: a touch target. */
+/**
+ * Below this viewport width the device is a phone, and the timeline opens
+ * zoomed in rather than fitted (#108). It is the window's width, not the
+ * canvas's: on a desktop, side panels can leave the canvas as narrow as a
+ * phone's, and a mouse can point at marks that close together (#142).
+ */
+const PHONE_VIEWPORT_PX = 640
+/** The spacing per event that the opening zoom aims for: a touch target. */
 const TOUCH_SPACING_PX = 44
+
+/** A phone-sized window, or a primary pointer that is a finger: the devices the opening zoom is for. */
+function opensZoomedForTouch(): boolean {
+  if (typeof window === 'undefined') return false
+  if (window.innerWidth < PHONE_VIEWPORT_PX) return true
+  return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+}
 
 /** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 3
@@ -340,6 +359,7 @@ const Timeline = memo(function Timeline({
   arcs,
   pressures = [],
   width = 1000,
+  widthMeasured = true,
   height,
   margin = DEFAULT_TIMELINE_MARGIN,
   fitToViewTrigger = 0,
@@ -473,7 +493,8 @@ const Timeline = memo(function Timeline({
   // The clip's top: the plot's, or (no arcs, no band) the margin the plate rises into.
   const clipTop = layout.plateTopLimit < 0 ? layout.plateTopLimit - 2 : 0
 
-  // Narrow canvases open zoomed in (see the zoom effect); applied once per extent.
+  // On a phone or a touch screen the timeline opens zoomed in (see the zoom
+  // effect); applied once per extent.
   const narrowZoomAppliedRef = useRef<string | null>(null)
   const domainEventCount = domainEvents.length
 
@@ -1600,13 +1621,17 @@ const Timeline = memo(function Timeline({
     svg.on('dblclick.zoom', null)
 
     // A phone fitted the whole history into ~300px: nineteen marks in 230px,
-    // overlapping, too close to tap. On a narrow canvas open zoomed in to about
-    // a touch target per event, once per extent; panning reaches the rest and
-    // Fit to View still shows it all. A branch opens on its point of
+    // overlapping, too close to tap. On a phone or a touch screen open zoomed
+    // in to about a touch target per event, once per extent; panning reaches
+    // the rest and Fit to View still shows it all. A desktop opens on the
+    // whole extent however narrow its panels leave the canvas, because a
+    // mouse needs no touch targets (#142). A branch opens on its point of
     // divergence, a third of the way in, because that is where it differs from
     // the history it came from; anything else opens at the start.
     const extentKey = `${toAxisTime(originalExtent.start)}-${toAxisTime(originalExtent.end)}-${divergenceTime ?? ''}`
-    if (innerWidth < NARROW_CANVAS_PX && narrowZoomAppliedRef.current !== extentKey) {
+    // Not before the canvas is measured: once applied (or found not to
+    // apply) for an extent, it is not tried again at the real width.
+    if (widthMeasured && opensZoomedForTouch() && narrowZoomAppliedRef.current !== extentKey) {
       narrowZoomAppliedRef.current = extentKey
       const k = Math.min(MAX_ZOOM, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
       // Not over a view the user zoomed or panned to: one the extent change
@@ -1631,7 +1656,7 @@ const Timeline = memo(function Timeline({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime])
+  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured])
 
   // Pan/zoom keys of the canvas (arrow keys and PageUp/PageDown pan, +/-
   // zoom, 0 resets). Returns whether the key was one of them.

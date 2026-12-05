@@ -14,6 +14,7 @@ import { WorldCalendarBoundary } from '@/components/layout/WorldCalendarBoundary
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL } from '@/test/fixtures/worldCalendars'
 import { formatHistoricalEnd, formatHistoricalTimestamp } from '@/utils/historicalTime'
+import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 /**
  * Behavioural coverage for the direct-manipulation handlers TimelineView hands
@@ -154,6 +155,13 @@ function currentTimelineProps(): TimelineProps {
   if (!props) throw new Error('Timeline has not rendered')
   return props
 }
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  answerEmptyGraphContent()
+})
 
 describe('TimelineView direct-manipulation handlers', () => {
   beforeEach(() => {

@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runCLI } from './index';
+import { noApp } from '@/test/noApp';
 import { readInputText } from './utils/inputText';
 
 /** Run the CLI and return what it wrote to stdout, parsed as JSON. */
@@ -22,7 +23,7 @@ async function runCli(args: string[]): Promise<{ code: number; stdout: string }>
     return true;
   });
   try {
-    const code = await runCLI(['node', 'althistory', ...args]);
+    const code = await runCLI(['node', 'althistory', ...args], noApp);
     return { code, stdout: written.join('') };
   } finally {
     spy.mockRestore();

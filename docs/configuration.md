@@ -47,6 +47,7 @@ and cloud mode (Neo4j and Redis).
 | `NODE_ENV` | `development` | API, CLI | `development`: the API answers CORS for the Vite dev server's origins when `CORS_ORIGIN` is blank. `production`: JSON logs, an auto-generated admin key is masked in the log and written to a file instead, and `LOCAL_DEV_AUTH_BYPASS` is refused. `test` (the test setup sets it): cloud settings fall back to defaults instead of being required, and the bypass is ignored. |
 | `PORT` | `3000` | API | HTTP port. |
 | `HOST` | `127.0.0.1` in local mode, `0.0.0.0` in cloud mode | API | Interface the server listens on. |
+| `API_ALLOWED_HOSTS` | blank | API, local mode | Host names, comma-separated, a local server answers besides `localhost` and IP addresses (`*` for any). A request whose `Host` names anything else is refused with `421`, so a page whose DNS name is rebound to this machine cannot use its keyless routes. Ports are ignored; names match exactly (`*.ts.net` or `.ts.net` is not a pattern, and is warned about at startup). List the names the server is reached by directly, such as a reverse proxy's site address that keeps `Host`; the Vite dev proxy, including under `start-local.sh --tailscale`, needs none. |
 | `TRUST_PROXY` | `false` | API | Express `trust proxy`: `true`, a hop count such as `1`, or a list of trusted addresses or subnets. Set it only when every request arrives through that proxy, or a client can choose its own address with `X-Forwarded-For`. Compose sets `1`; `start-local.sh --tailscale` sets `loopback`. |
 | `CORS_ORIGIN` | blank: under `NODE_ENV=development` (the default), the Vite dev server's `http://localhost:5173` and `http://127.0.0.1:5173`; otherwise none, so no CORS headers | API | Browser origins, comma-separated (`*` for any), that may call the API from another origin. A listed origin may also send requests without a key where keys are optional. See [api-integration.md](api-integration.md#authenticating). |
 | `LOG_LEVEL` | `info` | API, CLI | `debug`, `info`, `warn` or `error`. |
@@ -102,7 +103,7 @@ and cloud mode (Neo4j and Redis).
 | `ALTHISTORY_CWD` | set by `bin/althistory` | CLI | The directory the caller ran the CLI in; relative paths are read against it. |
 | `TS_NODE_TRANSPILE_ONLY` | `true` (set by `bin/althistory`) | CLI | `false` makes ts-node type-check the CLI as it runs (slower). |
 | **Frontend build** (inlined by Vite; public) | | | |
-| `VITE_API_BASE_URL` | `http://localhost:3000/api`; `/api` in the image and from `start-local.sh` | frontend | Base URL of the API. |
+| `VITE_API_BASE_URL` | `/api`, on the page's own origin (the dev server proxies it to `BACKEND_PROXY_URL`) | frontend | Base URL of the API. Set it only when the API is on another origin. |
 | `VITE_API_URL` | unset | frontend | Host for the live-feed WebSocket, when it is not `VITE_API_BASE_URL`'s (or the page's). |
 | `VITE_API_KEY` | blank: the UI asks each browser for a key | frontend, image build argument | The key the bundled UI sends. **Public** to anyone who loads the page: give it a narrow key, never the admin key. See [api-integration.md](api-integration.md#getting-a-key-into-the-bundled-ui). |
 | `VITE_FEEDBACK_ENABLED` | `true` | frontend, image build argument | `false` leaves feedback out of the build. |

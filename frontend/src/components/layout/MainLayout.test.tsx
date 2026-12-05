@@ -7,6 +7,7 @@ import { renderWithProviders } from '../../test/utils'
 import { MainLayout } from './MainLayout'
 import { useGlobalStore } from '@/stores/globalStore'
 import { setTabGraphId } from '@/services/activeGraph'
+import { answerShellReads } from '@/test/apiStubs'
 
 // Mock window.innerWidth for responsive tests
 const mockInnerWidth = (width: number) => {
@@ -24,6 +25,9 @@ const renderWithRouter = (component: React.ReactElement) => {
 
 describe('MainLayout', () => {
   beforeEach(() => {
+    // What a server would say to the shell's background reads: never a real
+    // one, whose answer (say, no active graph) hid the view these tests check.
+    answerShellReads()
     // Reset to desktop size
     mockInnerWidth(1200)
     // Mock addEventListener and removeEventListener

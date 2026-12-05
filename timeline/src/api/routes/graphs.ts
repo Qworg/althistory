@@ -114,6 +114,7 @@ function toCopyResponse(target: { id: string; name: string; createdAt: string },
     copiedNodes?: number;
     copiedRelationships?: number;
     duration?: number;
+    skipped?: Array<{ type: string; id: string; reason: string }>;
   };
   const status =
     job.status === 'completed'
@@ -139,6 +140,8 @@ function toCopyResponse(target: { id: string; name: string; createdAt: string },
     ...(summary.copiedNodes !== undefined ? { copiedNodes: summary.copiedNodes } : {}),
     ...(summary.copiedRelationships !== undefined ? { copiedRelationships: summary.copiedRelationships } : {}),
     ...(summary.duration !== undefined ? { duration: summary.duration } : {}),
+    // What the copy's version holds that its live store refused, by id and reason.
+    ...(summary.skipped && summary.skipped.length > 0 ? { skipped: summary.skipped } : {}),
   };
 }
 

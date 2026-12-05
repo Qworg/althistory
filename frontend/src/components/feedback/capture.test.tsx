@@ -11,11 +11,20 @@ import { useFeedbackShortcut } from './useFeedbackShortcut'
 import { clearDiagnostics, recordApiFailure } from './diagnostics'
 import { useGlobalStore } from '@/stores/globalStore'
 import { setTabGraphId } from '@/services/activeGraph'
+import { answerGraphReads, answerFeedbackConfig } from '@/test/apiStubs'
 
 // A capture left running by one test would hold up the next (captures run one
 // at a time): closing cancels it, as Escape does in the app.
 afterEach(() => {
   useFeedbackStore.getState().closeFeedback()
+})
+
+// The requests the app makes in the background are answered here, not by
+// whatever server happens to be running (see src/test/apiStubs.ts).
+beforeEach(() => {
+  answerGraphReads()
+  // On, as the tests that open the dialog seed it
+  answerFeedbackConfig({ enabled: true, serverFiling: false, repo: 'o/r' })
 })
 
 describe('captureContext', () => {

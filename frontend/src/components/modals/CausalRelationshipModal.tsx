@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { CausalRelationship, Event, CausalRelationshipData } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
-import { useShallow } from 'zustand/react/shallow'
 import { apiClient } from '@/services/api'
+import { reportApiError } from '@/services/rateLimitNotice'
 import { formatEventDate } from '@/utils/historicalTime'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Portal } from '@/components/ui/Portal'
@@ -12,6 +12,10 @@ export interface CausalRelationshipModalProps {
   relationship: CausalRelationship | null
   isOpen: boolean
   onClose: () => void
+  /**
+   * Called once an edit or a removal is saved. The modal keeps no copy of
+   * the links (#95): the caller reads them again, or the change is not shown.
+   */
   onSave?: (relationship: CausalRelationship) => void
   onCreate?: (causeId: string, effectId: string, data: CausalRelationshipData) => Promise<void>
   onDelete?: (relationshipId: string) => void
@@ -21,9 +25,9 @@ export interface CausalRelationshipModalProps {
   /**
    * The events to resolve the cause and effect ids against: the caller's graph
    * data (the view's query, or a counterfactual branch's events in the
-   * comparison view). Required: the global store's `events` it used to fall
-   * back on is never filled from the server, so both ends read "Unknown
-   * Event" (#95).
+   * comparison view). Required: the global store holds no events (#95); the
+   * copy it once fell back on was never filled from the server, so both ends
+   * read "Unknown Event".
    */
   eventPool: readonly Event[]
   availableGraphs?: Array<{ id: string; name: string }>
@@ -65,11 +69,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   const [causeEvent, setCauseEvent] = useState<Event | null>(null)
   const [effectEvent, setEffectEvent] = useState<Event | null>(null)
 
-  const {
-    updateCausalRelationship,
-    deleteCausalRelationship,
-    addError
-  } = useGlobalStore(useShallow((state) => ({ updateCausalRelationship: state.updateCausalRelationship, deleteCausalRelationship: state.deleteCausalRelationship, addError: state.addError })))
+  const addError = useGlobalStore((state) => state.addError)
 
   const findEvent = React.useCallback(
     (id: string) => eventPool.find(e => e.id === id),
@@ -211,10 +211,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           relationship.id
         )
 
-        // Update global state
-        updateCausalRelationship(relationship.id, payload)
-
-        // Notify parent
+        // The caller reads its links again
         onSave?.(updatedRelationship)
 
         onClose()
@@ -224,10 +221,9 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       // linked) is not reported a second time as a generic one.
       if ((error as { reported?: boolean } | null)?.reported) return
       console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship:`, error)
-      addError({
-        message: `Failed to ${isCreateMode ? 'create' : 'update'} causal relationship`,
-        type: 'network'
-      })
+      // The server's reason (a 409 or a 400 says why), under the heading its
+      // status calls for: not every refusal is a network error.
+      reportApiError(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship`, error, 'network', addError)
     } finally {
       setIsLoading(false)
     }
@@ -248,10 +244,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       // Delete via API
       await apiClient.causal.deleteLink(relationship.cause_event_id, relationship.effect_event_id, relationship.id)
       
-      // Update global state
-      deleteCausalRelationship(relationship.id)
-      
-      // Notify parent
+      // The caller reads its links again
       setConfirmingDelete(false)
       onDelete?.(relationship.id)
       
@@ -259,10 +252,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     } catch (error) {
       console.error('Failed to delete causal relationship:', error)
       setConfirmingDelete(false)
-      addError({
-        message: 'Failed to delete causal relationship',
-        type: 'network'
-      })
+      reportApiError('Failed to delete causal relationship', error, 'network', addError)
     } finally {
       setIsLoading(false)
     }
