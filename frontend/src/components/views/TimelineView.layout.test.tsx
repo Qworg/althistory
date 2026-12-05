@@ -17,11 +17,12 @@ import type { Arc, Event, FilterState } from '@/types'
 import type { TimelineProps } from '@/components/timeline/Timeline'
 import { timelineContentHeight } from '@/components/timeline/timelineLayout'
 
-const probe = vi.hoisted(() => ({ props: null as TimelineProps | null }))
+const probe = vi.hoisted(() => ({ props: null as TimelineProps | null, history: [] as TimelineProps[] }))
 
 vi.mock('@/components/timeline/Timeline', () => ({
   Timeline: (props: TimelineProps) => {
     probe.props = props
+    probe.history.push(props)
     return <div data-testid="timeline" />
   },
 }))
@@ -83,17 +84,23 @@ function setWindowHeight(height: number) {
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: height })
 }
 
+function setLoaded(arcs: Arc[], isLoading = false) {
+  vi.mocked(useEvents).mockReturnValue({ data: isLoading ? undefined : events, isLoading, error: null } as EventsQuery)
+  vi.mocked(useArcs).mockReturnValue({ data: isLoading ? undefined : arcs, isLoading, error: null } as ArcsQuery)
+}
+
 function renderView(arcs: Arc[] = [arcAtLevel('a1', 0)]) {
-  vi.mocked(useEvents).mockReturnValue({ data: events, isLoading: false, error: null } as EventsQuery)
-  vi.mocked(useArcs).mockReturnValue({ data: arcs, isLoading: false, error: null } as ArcsQuery)
+  setLoaded(arcs)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <TimelineView />
       </BrowserRouter>
     </QueryClientProvider>
   )
+  const result = render(tree())
+  return { ...result, rerenderView: () => result.rerender(tree()) }
 }
 
 function canvasHeight(): number | undefined {
@@ -103,6 +110,7 @@ function canvasHeight(): number | undefined {
 describe('TimelineView layout', () => {
   beforeEach(() => {
     probe.props = null
+    probe.history = []
     useGlobalStore.setState({ errors: [], activeFilters: { ...filters }, selectedEvents: [], selectedArcs: [] })
   })
 
@@ -160,5 +168,36 @@ describe('TimelineView layout', () => {
     expect(probe.props?.width).toBe(800)
     expect(probe.props?.widthMeasured).toBe(false)
     await waitFor(() => expect(probe.props?.widthMeasured).toBe(true))
+  })
+
+  it('waits for a new measurement after the skeleton replaced the card (a graph switch)', async () => {
+    const arcs = [arcAtLevel('a1', 0)]
+    const { rerenderView } = renderView(arcs)
+    await waitFor(() => expect(probe.props?.widthMeasured).toBe(true))
+
+    setLoaded(arcs, true)
+    rerenderView()
+    probe.history = []
+    setLoaded(arcs)
+    rerenderView()
+    // The card is new: its first render does not claim the last card's width as measured.
+    expect(probe.history[0]?.widthMeasured).toBe(false)
+    await waitFor(() => expect(probe.props?.widthMeasured).toBe(true))
+  })
+
+  it('renders and measures the card where the browser has no ResizeObserver', async () => {
+    const original = globalThis.ResizeObserver
+    // @ts-expect-error -- a browser without it
+    delete globalThis.ResizeObserver
+    try {
+      renderView()
+      expect(screen.getByTestId('timeline')).toBeInTheDocument()
+      await waitFor(() => expect(probe.props?.widthMeasured).toBe(true))
+      const before = probe.history.length
+      window.dispatchEvent(new Event('resize'))
+      await waitFor(() => expect(probe.history.length).toBeGreaterThan(before))
+    } finally {
+      globalThis.ResizeObserver = original
+    }
   })
 })

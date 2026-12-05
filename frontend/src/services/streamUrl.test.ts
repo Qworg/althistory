@@ -33,6 +33,12 @@ describe('streamUrlFor', () => {
     )
   })
 
+  it('takes the scheme of an absolute API base URL, not the page\'s', () => {
+    const httpPage = { protocol: 'http:', host: 'localhost:5173', href: 'http://localhost:5173/' }
+    expect(streamUrlFor('t', { apiBaseUrl: 'https://api.example.test/api', page: httpPage })).toBe('wss://api.example.test/api/ws/stream?token=t')
+    expect(streamUrlFor('t', { apiBaseUrl: 'http://localhost:3000/api', page })).toBe('ws://localhost:3000/api/ws/stream?token=t')
+  })
+
   it('uses ws on a page served over http', () => {
     expect(
       streamUrlFor('t', { apiBaseUrl: '/api', page: { protocol: 'http:', host: 'localhost:5173', href: 'http://localhost:5173/' } })

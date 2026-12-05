@@ -373,6 +373,10 @@ export function TimelineView() {
   // default, overflowing a narrower card.
   const viewIsLoading = eventsLoading || arcsLoading
   useEffect(() => {
+    // The skeleton replaced the card (a graph switch that loads): the width
+    // held is the last card's, so the opening zoom waits for the next card's
+    // measurement rather than spending itself on a stale width.
+    if (viewIsLoading) setWidthMeasured(false)
     const measureContainer = () => {
       if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect()
@@ -389,7 +393,16 @@ export function TimelineView() {
     // Measure after a short delay to ensure layout is complete
     const timeoutId = setTimeout(measureContainer, 0)
 
-    // Observe resize
+    // Observe resize. A browser without ResizeObserver (it threw here, and
+    // the view did not render) re-measures when the window resizes instead,
+    // which misses only a card resized by its panels alone.
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measureContainer)
+      return () => {
+        clearTimeout(timeoutId)
+        window.removeEventListener('resize', measureContainer)
+      }
+    }
     const resizeObserver = new ResizeObserver(measureContainer)
     if (containerRef.current) {
       resizeObserver.observe(containerRef.current)

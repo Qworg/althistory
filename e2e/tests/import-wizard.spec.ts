@@ -384,6 +384,8 @@ test.describe('import wizard', () => {
     await expect(reasons).toHaveCount(0)
     const note = dialog.getByRole('region', { name: 'Why the last import was refused' })
     await expect(note).toContainText(summary)
+    // Focus went to the note, inside the dialog, not to <body> with the Back button.
+    await expect(note).toBeFocused()
     await expect(note.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
 
     // Forward again, the next attempt sends the same choices.
@@ -500,6 +502,7 @@ test.describe('import wizard', () => {
     await expect(dialog.getByText('3 / 3 resolved')).toBeVisible()
     const note = dialog.getByRole('region', { name: 'Why the last import was refused' })
     await expect(note.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
+    await expect(note).toBeFocused()
     expect(state.unhandled).toEqual([])
   })
 })

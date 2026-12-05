@@ -540,6 +540,27 @@ export function ImportWizard({
   // earlier attempt left on screen (a retry's job ran with the last error up).
   const isBusy = executeMutation.isPending || currentJobId !== null
 
+  // Each step replaces the last one's controls, the button just pressed among
+  // them, and focus fell to <body>, outside the dialog. On a change of step
+  // (or of what the import step shows) it moves to the new step's heading, or
+  // to the note of the last refusal when one is shown, which is what the user
+  // came back to act on.
+  const stepRef = useRef<HTMLDivElement>(null)
+  const noteRef = useRef<HTMLElement>(null)
+  const executePhase =
+    state.step !== 'execute' ? '' : state.result ? 'done' : isBusy ? 'running' : state.error ? 'failed' : 'ready'
+  const focusKey = `${state.step}:${executePhase}`
+  const shownFocusKey = useRef(focusKey)
+  useEffect(() => {
+    if (shownFocusKey.current === focusKey) return
+    shownFocusKey.current = focusKey
+    const target: HTMLElement | null =
+      noteRef.current ?? stepRef.current?.querySelector<HTMLElement>('h2, h3') ?? stepRef.current
+    if (!target) return
+    if (!target.hasAttribute('tabindex')) target.tabIndex = -1
+    target.focus()
+  }, [focusKey])
+
   return (
     <ModalBase
       isOpen={isOpen}
@@ -620,6 +641,8 @@ export function ImportWizard({
 
         {lastRefusal && (state.step === 'conflicts' || state.step === 'preview') && (
           <section
+            ref={noteRef}
+            tabIndex={-1}
             aria-label="Why the last import was refused"
             className="rounded-md border border-line bg-subtle p-3 text-sm text-ink-secondary"
           >
@@ -637,7 +660,7 @@ export function ImportWizard({
           </section>
         )}
 
-        <div>
+        <div ref={stepRef} tabIndex={-1} className="focus:outline-none">
           {state.step === 'upload' && (
             <ImportUploadStep
               onUpload={handleUpload}

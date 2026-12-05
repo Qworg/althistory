@@ -13,14 +13,18 @@ export interface PageLocation {
  * Its path is the API base URL's, so a base under a prefix
  * (`VITE_API_BASE_URL=/prefix/api`) keeps the prefix. Its host is the one
  * `VITE_API_URL` names, else the API base URL's when that is absolute, else
- * the page's.
+ * the page's. Its scheme is `wss` for an https base and `ws` for an http one;
+ * a relative base takes the page's.
  */
 export function streamUrlFor(
   token: string,
   { apiBaseUrl, apiUrl, page }: { apiBaseUrl: string; apiUrl?: string; page: PageLocation }
 ): string {
-  const wsProtocol = page.protocol === 'https:' ? 'wss:' : 'ws:'
   const base = new URL(apiBaseUrl, page.href)
+  // An absolute base names its own scheme (an https API from an http page, or
+  // the other way about); a relative one is on the page's.
+  const absolute = /^[a-z][a-z\d+.-]*:/i.test(apiBaseUrl)
+  const wsProtocol = (absolute ? base.protocol : page.protocol) === 'https:' ? 'wss:' : 'ws:'
   let host = base.host
   if (apiUrl) {
     try {
