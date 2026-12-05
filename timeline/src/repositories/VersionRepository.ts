@@ -13,6 +13,7 @@ import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
+import { NotFoundError } from '@/utils/errors';
 import {
   ContentObject,
   TreeObject,
@@ -582,7 +583,7 @@ export class VersionRepository {
   async checkout(graphId: string, version: number, options: ResolveOptions = {}): Promise<ResolvedGraphData> {
     const versionRef = await this.getVersionRef(graphId, version);
     if (!versionRef) {
-      throw new Error(`Version ${version} not found for graph ${graphId}`);
+      throw new NotFoundError(`Version ${version} not found for graph ${graphId}`, 'Version', String(version));
     }
 
     const tree = await this.getTree(graphId, versionRef.treeHash);
@@ -602,7 +603,7 @@ export class VersionRepository {
   ): Promise<ResolvedGraphData> {
     const versionRef = await this.getVersionRef(graphId, version);
     if (!versionRef) {
-      throw new Error(`Version ${version} not found for graph ${graphId}`);
+      throw new NotFoundError(`Version ${version} not found for graph ${graphId}`, 'Version', String(version));
     }
     const tree = await this.getTree(graphId, versionRef.treeHash);
     return this.resolveTree(graphId, tree, options, selection);
@@ -762,7 +763,7 @@ export class VersionRepository {
   async rollback(graphId: string, targetVersion: number, userId?: string): Promise<VersionRef> {
     const targetVersionRef = await this.getVersionRef(graphId, targetVersion);
     if (!targetVersionRef) {
-      throw new Error(`Version ${targetVersion} not found`);
+      throw new NotFoundError(`Version ${targetVersion} not found`, 'Version', String(targetVersion));
     }
 
     const currentTree = await this.getCurrentTree(graphId);

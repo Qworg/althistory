@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { VersionRepository, EntityChanges } from './VersionRepository';
 import { ContentObject, TreeObject, VersionRef, PackFile } from '../models/Graph';
+import { NotFoundError } from '../utils/errors';
 
 // Mock the fs module
 vi.mock('fs', () => ({
@@ -454,11 +455,14 @@ describe('VersionRepository Unit Tests', () => {
       expect(result.events['e1'].description).toBe('Test event');
     });
 
-    it('should throw error for non-existent version', async () => {
+    it('should throw a not-found error for non-existent version', async () => {
       vi.mocked(fs.promises.readFile).mockRejectedValue(new Error('ENOENT'));
       vi.mocked(fs.promises.readdir).mockResolvedValue([]);
 
+      // A NotFoundError, so a route answers 404, not 500.
+      await expect(repository.checkout('graph-1', 999)).rejects.toThrow(NotFoundError);
       await expect(repository.checkout('graph-1', 999)).rejects.toThrow('Version 999 not found');
+      await expect(repository.checkoutSelected('graph-1', 999, { events: 'all' })).rejects.toThrow(NotFoundError);
     });
 
     it('should resolve all entity types in tree', async () => {
@@ -655,6 +659,7 @@ describe('VersionRepository Unit Tests', () => {
       vi.mocked(fs.promises.readFile).mockRejectedValue(new Error('ENOENT'));
       vi.mocked(fs.promises.readdir).mockResolvedValue([]);
 
+      await expect(repository.rollback('graph-1', 999)).rejects.toThrow(NotFoundError);
       await expect(repository.rollback('graph-1', 999)).rejects.toThrow('Version 999 not found');
     });
   });
