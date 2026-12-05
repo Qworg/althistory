@@ -1,7 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/utils'
 import { ActorStats, ActorStatsData } from './ActorStats'
+import { instantOfAxisTime, axisTimeOfIso } from '@althistory/calendar'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
 const mockStatsWithTimeSpan: ActorStatsData = {
   eventCount: 10,
@@ -117,9 +120,9 @@ describe('ActorStats', () => {
     it('displays formatted duration for month-long span', () => {
       renderWithProviders(<ActorStats actor="Alice" stats={mockStatsWithTimeSpan} />)
 
-      // The duration for Jan 1-31 is 30 days = 1 month (no remaining days, so shows "1 month")
+      // Jan 1 to the end of Jan 31 is a second short of a calendar month: 30 whole days
       const timeSpanSection = screen.getByText('Time Span').closest('[data-stat]')
-      expect(timeSpanSection).toHaveTextContent('1 month')
+      expect(timeSpanSection).toHaveTextContent('30 days')
       // Date formatting may vary by timezone, just check it contains the dates
       expect(timeSpanSection).toHaveTextContent(/Jan \d+, 2024/)
     })
@@ -132,6 +135,49 @@ describe('ActorStats', () => {
       // Over a multi-year span the rate is per year, with no per-day figure beside it
       expect(screen.getByText('Activity').closest('[data-stat]')).toHaveTextContent('13 events per year')
       expect(screen.queryByText(/per day/i)).not.toBeInTheDocument()
+    })
+
+    it('counts years by the calendar, not as 365 days, and groups large figures (#106)', () => {
+      const deep = (iso: string) => instantOfAxisTime(axisTimeOfIso(iso)!)!
+      renderWithProviders(
+        <ActorStats
+          actor="Rome"
+          stats={{
+            eventCount: 1234,
+            timeSpan: { start: deep('-400000-01-01T00:00:00.000Z'), end: deep('+400000-06-01T00:00:00.000Z') },
+            relationshipMetrics: { asActor: 1000, asTarget: 234, uniqueTargets: 7, uniqueActors: 7 },
+          }}
+        />
+      )
+
+      // As 365-day years this read "800531y 11m".
+      expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('800,000y 5m')
+      expect(screen.getByText('Total Events').closest('[data-stat]')).toHaveTextContent('1,234')
+      expect(screen.getByText('Actor / Target').closest('[data-stat]')).toHaveTextContent('1,000 / 234')
+    })
+
+    describe('in a world calendar', () => {
+      afterEach(() => useWorldCalendarStore.getState().setCalendar(null))
+      const twenty = (start: Date, end: Date): ActorStatsData => ({
+        eventCount: 20,
+        timeSpan: { start, end },
+        relationshipMetrics: { asActor: 20, asTarget: 0, uniqueTargets: 1, uniqueActors: 0 },
+      })
+
+      it('counts the rate per year in the world’s own years, as the span beside it does', () => {
+        useWorldCalendarStore.getState().setCalendar(VAEL)
+        renderWithProviders(<ActorStats actor="Vael" stats={twenty(vael(1, 0, 1), vael(11, 0, 1))} />)
+        expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('10 years')
+        // In 365.25-day Earth years of 24 hours this was "1.6 events per year".
+        expect(screen.getByText('Activity').closest('[data-stat]')).toHaveTextContent('2.0 events per year')
+      })
+
+      it('counts the rate per day in the world’s own 30-hour days', () => {
+        useWorldCalendarStore.getState().setCalendar(VAEL)
+        renderWithProviders(<ActorStats actor="Vael" stats={twenty(vael(1, 0, 1), vael(1, 0, 11))} />)
+        expect(screen.getByText('Time Span').closest('[data-stat]')).toHaveTextContent('10 days')
+        expect(screen.getByText('Activity').closest('[data-stat]')).toHaveTextContent('2.0 events per day')
+      })
     })
 
     it('displays "Same day" for same-day events', () => {
@@ -230,6 +276,26 @@ describe('ActorStats', () => {
       expect(asTargetSection).toHaveTextContent('Events4')
       expect(asTargetSection).toHaveTextContent('Unique actors2')
       expect(asTargetSection).toHaveTextContent('Average per actor2.0')
+    })
+
+    it('averages the partners over the events loaded, when only some are (#106), and says so', () => {
+      renderWithProviders(
+        <ActorStats
+          actor="Alice"
+          stats={{
+            ...mockStatsWithTimeSpan,
+            relationshipMetrics: { asActor: 600, asTarget: 400, uniqueTargets: 3, uniqueActors: 2 },
+            loaded: { events: 10, asActor: 6, asTarget: 4 },
+            note: 'Counted in the 10 events loaded.',
+          }}
+        />
+      )
+      const asActorSection = screen.getByText('As actor').closest('[data-role]')
+      expect(asActorSection).toHaveTextContent('Events600')
+      expect(asActorSection).toHaveTextContent('Average per target2.0')
+      const asTargetSection = screen.getByText('As target').closest('[data-role]')
+      expect(asTargetSection).toHaveTextContent('Average per actor2.0')
+      expect(screen.getByTestId('actor-stats-note')).toHaveTextContent('Counted in the 10 events loaded.')
     })
 
     it('handles division by zero in averages', () => {
@@ -373,11 +439,11 @@ describe('ActorStats', () => {
       // Numbers appear in multiple places (role distribution and detail sections)
       // Check Total Events section
       const totalEventsSection = screen.getByText('Total Events').closest('[data-stat]')
-      expect(totalEventsSection).toHaveTextContent('9999')
+      expect(totalEventsSection).toHaveTextContent('9,999')
 
       // Check role distribution section
       const roleSection = screen.getByText('Actor / Target').closest('[data-stat]')
-      expect(roleSection).toHaveTextContent('5000 / 4999')
+      expect(roleSection).toHaveTextContent('5,000 / 4,999')
     })
   })
 })

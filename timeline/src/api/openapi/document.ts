@@ -1242,6 +1242,56 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       relationships: { type: 'object' },
     },
   },
+  ActorSummary: {
+    type: 'object',
+    description: 'A name the graph’s events give as actor or target.',
+    properties: {
+      name: { type: 'string' },
+      events: { type: 'integer', description: 'The events it is the actor or the target of (once each).' },
+      asActor: { type: 'integer' },
+      asTarget: { type: 'integer' },
+      first: { type: 'string', format: 'date-time', description: 'The moment of its first event.' },
+      last: { type: 'string', format: 'date-time', description: 'The moment of its last event.' },
+    },
+    required: ['name', 'events', 'asActor', 'asTarget', 'first', 'last'],
+  },
+  CausalGraphPart: {
+    type: 'object',
+    description: 'A part of a causal graph: some of its events, oldest first, and every link between two of them.',
+    properties: {
+      events: { type: 'array', items: { $ref: '#/components/schemas/Event' } },
+      relationships: { type: 'array', items: { $ref: '#/components/schemas/CausalRelationship' } },
+      focus: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'A neighbourhood: the focus events the graph holds.',
+      },
+      missing: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'A neighbourhood: the focus ids no event of the graph has.',
+      },
+      depth: { type: 'integer' },
+      limit: { type: 'integer' },
+      complete: {
+        type: 'boolean',
+        description:
+          'A neighbourhood: every event within `depth` links of the focus is here (false when `limit` cut it short). ' +
+          'An overview: every event of the graph is here.',
+      },
+      linksOut: {
+        type: 'object',
+        additionalProperties: { type: 'integer' },
+        description: 'By event id, how many of its links lead to an event not here (events with none are left out).',
+      },
+      totals: {
+        type: 'object',
+        properties: { events: { type: 'integer' }, relationships: { type: 'integer' } },
+        description: 'How many events and links the whole graph holds.',
+      },
+    },
+    required: ['events', 'relationships', 'complete', 'linksOut', 'totals'],
+  },
   ApiKeyList: {
     type: 'object',
     properties: {

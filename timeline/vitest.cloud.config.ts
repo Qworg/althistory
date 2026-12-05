@@ -43,6 +43,8 @@ export default defineConfig({
       'src/tests/integration/cloud-startup-migration.test.ts',
       // A 408 saves nothing (issue 44): the timed-out write is rolled back in Neo4j.
       'src/tests/integration/cloud-request-timeout.test.ts',
+      // #106: search, list filters, actor summary and causal neighbourhoods in Neo4j, with their plans.
+      'src/tests/integration/cloud-search-views.test.ts',
     ],
     // These suites share one Neo4j instance and each deletes every node with
     // its label in its own hooks, so running the files concurrently makes them

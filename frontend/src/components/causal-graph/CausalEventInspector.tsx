@@ -50,6 +50,18 @@ export const CausalEventInspector = memo(function CausalEventInspector({
     () => (event ? causesAndEffects(event.id, relationships, events) : { causes: [], effects: [] }),
     [event, relationships, events]
   )
+  // Its links to events not shown, which its links list names as such.
+  const hidden = useMemo(() => {
+    if (!event) return { causes: 0, effects: 0 }
+    const shown = new Set(events.map((e) => e.id))
+    let causes = 0
+    let effects = 0
+    for (const r of relationships) {
+      if (r.effect_event_id === event.id && !shown.has(r.cause_event_id)) causes += 1
+      else if (r.cause_event_id === event.id && !shown.has(r.effect_event_id)) effects += 1
+    }
+    return { causes, effects }
+  }, [event, events, relationships])
   const reach = useMemo(() => {
     if (!event) return 0
     const links = relationships.map((r) => ({
@@ -173,6 +185,8 @@ export const CausalEventInspector = memo(function CausalEventInspector({
         onSelectEvent={onSelectEvent}
         isLoading={isLoading}
         layout="stacked"
+        hiddenCauses={hidden.causes}
+        hiddenEffects={hidden.effects}
       />
       {(onEditLink || onDeleteLink) && ownLinks.length > 0 && (
         <section aria-labelledby="causal-inspector-links">

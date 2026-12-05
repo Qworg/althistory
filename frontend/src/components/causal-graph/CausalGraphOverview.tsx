@@ -182,8 +182,12 @@ export function CausalGraphOverview({
       position: nodePositions[event.id] || { x: 0, y: 0 }
     }))
 
-    // Add edges (simplified)
-    const overviewEdges = causalRelationships.map(relationship => ({
+    // Add edges (simplified): only those between two nodes the map holds, as
+    // cytoscape refuses an edge to a node it lacks and the whole view fails.
+    const held = new Set(events.map(event => event.id))
+    const overviewEdges = causalRelationships
+      .filter(relationship => held.has(relationship.cause_event_id) && held.has(relationship.effect_event_id))
+      .map(relationship => ({
       data: {
         id: relationship.id,
         source: relationship.cause_event_id,

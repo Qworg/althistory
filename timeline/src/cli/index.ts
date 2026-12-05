@@ -415,6 +415,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .description('List events in a graph with optional filtering')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .option('-a, --actor <actor>', 'Filter events by actor name')
+    .option('-s, --search <text>', 'Only the events whose description, actor or target holds this text (any case)')
     .option('--from <date>', "Filter events on or after a date (ISO 8601, a year first, or the world's notation)")
     .option('--to <date>', 'Filter events on or before a date (its last moment, without a time)')
     .action(async (cmdOpts?: Record<string, unknown>) => {
@@ -425,6 +426,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const engine = await ctx.getEngine();
         const events = await engine.listEvents(String(cmdOpts?.graphId), {
           actor: cmdOpts?.actor as string | undefined,
+          search: cmdOpts?.search as string | undefined,
           from: cmdOpts?.from as string | undefined,
           to: cmdOpts?.to as string | undefined,
         });

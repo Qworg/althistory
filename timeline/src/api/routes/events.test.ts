@@ -296,6 +296,8 @@ describe('Event API Endpoints', () => {
         filters: {
           actor: null,
           target: null,
+          involving: null,
+          q: null,
           timeRange: null,
         },
         requestId: 'test-request-id',
@@ -313,8 +315,8 @@ describe('Event API Endpoints', () => {
 
       expect(response.body.data).toHaveLength(1);
       expect(response.body.filters.actor).toBe('Actor 1');
-      expect(mockRepository.findMatching).toHaveBeenCalledWith({ actor: 'Actor 1' }, 50, 0);
-      expect(mockRepository.countMatching).toHaveBeenCalledWith({ actor: 'Actor 1' });
+      expect(mockRepository.findMatching).toHaveBeenCalledWith({ actors: ['Actor 1'] }, 50, 0);
+      expect(mockRepository.countMatching).toHaveBeenCalledWith({ actors: ['Actor 1'] });
     });
 
     it('should filter events by target', async () => {
@@ -325,9 +327,9 @@ describe('Event API Endpoints', () => {
 
       expect(response.body.data).toHaveLength(1);
       expect(response.body.filters.target).toBe('Target 2');
-      expect(mockRepository.findMatching).toHaveBeenCalledWith({ target: 'Target 2' }, 50, 0);
+      expect(mockRepository.findMatching).toHaveBeenCalledWith({ targets: ['Target 2'] }, 50, 0);
       // The total is the target's own count, not the graph's (#77).
-      expect(mockRepository.countMatching).toHaveBeenCalledWith({ target: 'Target 2' });
+      expect(mockRepository.countMatching).toHaveBeenCalledWith({ targets: ['Target 2'] });
       expect(response.body.pagination).toMatchObject({ total: 1, hasMore: false });
     });
 
@@ -356,7 +358,7 @@ describe('Event API Endpoints', () => {
 
       expect(response.body.data).toHaveLength(1);
       const filter = {
-        actor: 'Actor 1',
+        actors: ['Actor 1'],
         start: new Date('2023-01-01T00:00:00Z'),
         end: new Date('2023-01-02T00:00:00Z'),
       };
@@ -603,6 +605,8 @@ describe('Event API Endpoints', () => {
         filters: {
           actor: null,
           target: null,
+          involving: null,
+          q: null,
           timeRange: null,
         },
         requestId: 'test-request-id',
@@ -622,12 +626,14 @@ describe('Event API Endpoints', () => {
         filters: {
           actor: 'Test Actor',
           target: null,
+          involving: null,
+          q: null,
           timeRange: null,
         },
         requestId: 'test-request-id',
       });
 
-      expect(mockRepository.countMatching).toHaveBeenCalledWith({ actor: 'Test Actor' });
+      expect(mockRepository.countMatching).toHaveBeenCalledWith({ actors: ['Test Actor'] });
     });
 
     it('should get count by time range', async () => {
@@ -643,6 +649,8 @@ describe('Event API Endpoints', () => {
         filters: {
           actor: null,
           target: null,
+          involving: null,
+          q: null,
           timeRange: {
             startTime: '2023-01-01T00:00:00Z',
             endTime: '2023-01-02T00:00:00Z',

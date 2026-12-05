@@ -1,4 +1,5 @@
 import { rethrowCancellation } from '@/utils/requestBudget';
+import { compareInstants } from '@althistory/calendar';
 import { Session, Integer } from 'neo4j-driver';
 import { Event, CreateEventRequest, UpdateEventRequest, TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
@@ -167,13 +168,31 @@ function isEventCacheInvalidation(value: unknown): value is EventCacheInvalidati
 
 /**
  * The filters `GET /api/events` combines: each field given narrows the match,
- * and either time bound may be given alone (both inclusive).
+ * and either time bound may be given alone (both inclusive). A list matches
+ * an event that has any of its names; an empty list is no filter.
  */
 export interface EventFilter {
-  actor?: string;
-  target?: string;
+  /** The event's actor is one of these. */
+  actors?: readonly string[];
+  /** The event's target is one of these. */
+  targets?: readonly string[];
+  /** The event's actor or its target is one of these: an actor's own events, whichever side it is on. */
+  involving?: readonly string[];
+  /** Text the description, the actor or the target holds, in any case. */
+  text?: string;
   start?: Date;
   end?: Date;
+}
+
+/** One name of a graph's events, as {@link EventRepository.actorSummary} lists it. */
+export interface ActorSummary {
+  name: string;
+  /** The events it is the actor or the target of (once for an event that names it twice). */
+  events: number;
+  asActor: number;
+  asTarget: number;
+  first: Date;
+  last: Date;
 }
 
 /**
@@ -501,13 +520,29 @@ export class EventRepository {
    */
   private matchingClause(filter: EventFilter, parameters: Record<string, unknown>): string {
     const conditions: string[] = [];
-    if (filter.actor !== undefined) {
-      parameters.actor = filter.actor;
-      conditions.push('e.actor = $actor');
+    // Each list is a parameter (never text in the query), matched with `IN`:
+    // in Neo4j a seek of the `(graphId, actor)` or `(graphId, target)` index
+    // for each name.
+    if (filter.actors !== undefined && filter.actors.length > 0) {
+      parameters.actors = [...filter.actors];
+      conditions.push('e.actor IN $actors');
     }
-    if (filter.target !== undefined) {
-      parameters.target = filter.target;
-      conditions.push('e.target = $target');
+    if (filter.targets !== undefined && filter.targets.length > 0) {
+      parameters.targets = [...filter.targets];
+      conditions.push('e.target IN $targets');
+    }
+    if (filter.involving !== undefined && filter.involving.length > 0) {
+      parameters.involving = [...filter.involving];
+      conditions.push('(e.actor IN $involving OR e.target IN $involving)');
+    }
+    // Case-insensitive: both sides lowered, the text here and each field in
+    // the query. No index serves `CONTAINS`, so this reads every event the
+    // other conditions leave (a graph's events, at most), as a scan.
+    if (filter.text !== undefined && filter.text !== '') {
+      parameters.text = filter.text.toLowerCase();
+      conditions.push(
+        '(toLower(e.description) CONTAINS $text OR toLower(e.actor) CONTAINS $text OR toLower(e.target) CONTAINS $text)'
+      );
     }
     if (filter.start !== undefined) {
       parameters.startTime = filter.start.toISOString();
@@ -517,9 +552,31 @@ export class EventRepository {
       parameters.endTime = filter.end.toISOString();
       conditions.push('e.timestamp <= datetime($endTime)');
     }
+    // A scoped query with no bound gives the `(graphId, timestamp)` index a
+    // predicate to seek with (see `graphIndexSeek`); without one, Neo4j reads
+    // every graph's events and keeps this one's.
+    if (this.graphId !== undefined && filter.start === undefined && filter.end === undefined) {
+      conditions.push('e.timestamp IS NOT NULL');
+    }
     const graphMap = graphPatternMap(parameters, this.graphId);
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
-    return `MATCH (e:Event${graphMap})${where}`;
+    return `MATCH (e:Event${graphMap})${this.matchingSeek(filter)}${where}`;
+  }
+
+  /**
+   * The graph-scoped index {@link matchingClause} seeks, as a hint: the
+   * `(graphId, actor)` or `(graphId, target)` index for a list of names
+   * (both, as a union, for `involving`), else `(graphId, timestamp)`. Unhinted,
+   * the planner may scan one of these indexes across every graph while its
+   * statistics are older than its events; `SEEK` rules that out.
+   */
+  private matchingSeek(filter: EventFilter): string {
+    if (this.graphId === undefined) return '';
+    const seek = (property: string) => ` USING INDEX SEEK e:Event(graphId, ${property})`;
+    if (filter.actors !== undefined && filter.actors.length > 0) return seek('actor');
+    if (filter.targets !== undefined && filter.targets.length > 0) return seek('target');
+    if (filter.involving !== undefined && filter.involving.length > 0) return seek('actor') + seek('target');
+    return seek('timestamp');
   }
 
   /**
@@ -568,6 +625,147 @@ export class EventRepository {
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to count events: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * The events with these ids that the graph holds, oldest first; an id it
+   * does not hold is left out. In Neo4j a seek of the `(graphId, id)`
+   * constraint's index for each id.
+   */
+  async findByIds(ids: readonly string[]): Promise<Event[]> {
+    if (ids.length === 0) return [];
+    const parameters: Record<string, unknown> = { ids: [...new Set(ids)] };
+    const graphMap = graphPatternMap(parameters, this.graphId);
+    const seek = this.graphId === undefined ? '' : ' USING INDEX SEEK e:Event(graphId, id)';
+    const query = `
+      MATCH (e:Event${graphMap})${seek} WHERE e.id IN $ids
+      RETURN e
+      ORDER BY e.timestamp ASC, e.id ASC
+    `;
+
+    const session = this.getSession();
+    try {
+      const result = await runTemporal(session, query, parameters);
+      return result.records.map((record) => this.mapRecordToEvent(record));
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to find events by id: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * The names the graph's events give as actor or target, the most involved
+   * first (then by name), with how many events each is in, on which side, and
+   * the first and last of them; `text`, when given, keeps the names that hold
+   * it, in any case. A page of them, and how many there are.
+   *
+   * Every event of the graph is read: no index answers a count per name. In
+   * Neo4j that is one aggregation over the graph's `(graphId, timestamp)`
+   * index; the local store has no aggregation, so its events are counted here.
+   */
+  async actorSummary(
+    options: { limit: number; offset: number; text?: string; names?: readonly string[] } = { limit: 100, offset: 0 }
+  ): Promise<{ actors: ActorSummary[]; total: number }> {
+    const needle = options.text ? options.text.toLowerCase() : undefined;
+    // Exact names, as an actor's own entry is looked up (#106).
+    const wanted = options.names && options.names.length > 0 ? new Set(options.names) : undefined;
+    if (this.databaseManager instanceof LocalDatabaseManager) {
+      const byName = new Map<string, ActorSummary>();
+      const nodes = await this.databaseManager.getGraphStore().getNodesByLabel('Event');
+      for (const node of nodes) {
+        let event: Event;
+        try {
+          event = this.mapRecordToEvent({ get: () => node, has: () => true });
+        } catch {
+          continue; // A node that is not a readable event is no one's.
+        }
+        for (const name of new Set([event.actor, event.target])) {
+          if (!name || (needle !== undefined && !name.toLowerCase().includes(needle))) continue;
+          if (wanted !== undefined && !wanted.has(name)) continue;
+          const entry = byName.get(name) ?? {
+            name,
+            events: 0,
+            asActor: 0,
+            asTarget: 0,
+            first: event.timestamp,
+            last: event.timestamp,
+          };
+          entry.events += 1;
+          if (event.actor === name) entry.asActor += 1;
+          if (event.target === name) entry.asTarget += 1;
+          if (compareInstants(event.timestamp, entry.first) < 0) entry.first = event.timestamp;
+          if (compareInstants(event.timestamp, entry.last) > 0) entry.last = event.timestamp;
+          byName.set(name, entry);
+        }
+      }
+      const sorted = [...byName.values()].sort(
+        (a, b) => b.events - a.events || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      );
+      return { actors: sorted.slice(options.offset, options.offset + options.limit), total: sorted.length };
+    }
+
+    const parameters: Record<string, unknown> = {
+      limit: Integer.fromNumber(options.limit),
+      offset: Integer.fromNumber(options.offset),
+    };
+    const graphMap = graphPatternMap(parameters, this.graphId);
+    const nameConditions: string[] = [];
+    if (needle !== undefined) {
+      nameConditions.push('toLower(name) CONTAINS $text');
+      parameters.text = needle;
+    }
+    if (wanted !== undefined) {
+      nameConditions.push('name IN $names');
+      parameters.names = [...wanted];
+    }
+    const nameFilter = nameConditions.length > 0 ? `WHERE ${nameConditions.join(' AND ')}` : '';
+    // One row per name an event gives (one for an event whose actor is its target). The hint
+    // keeps it to this graph's events: for the `min`/`max` of their times the planner would
+    // rather scan the `timestamp` index of every graph's events.
+    const byTime = this.graphId === undefined ? '' : ' USING INDEX SEEK e:Event(graphId, timestamp)';
+    const names = `
+      MATCH (e:Event${graphMap})${byTime}${graphIndexSeek('e', 'timestamp', this.graphId)}
+      UNWIND (CASE WHEN e.actor = e.target THEN [e.actor] ELSE [e.actor, e.target] END) AS name
+      WITH e, name ${nameFilter}
+    `;
+    const pageQuery = `
+      ${names}
+      WITH name, count(e) AS events,
+           sum(CASE WHEN e.actor = name THEN 1 ELSE 0 END) AS asActor,
+           sum(CASE WHEN e.target = name THEN 1 ELSE 0 END) AS asTarget,
+           min(e.timestamp) AS first, max(e.timestamp) AS last
+      RETURN name, events, asActor, asTarget, first, last
+      ORDER BY events DESC, name ASC
+      SKIP $offset LIMIT $limit
+    `;
+    const countQuery = `
+      ${names}
+      RETURN count(DISTINCT name) AS total
+    `;
+
+    const session = this.getSession();
+    try {
+      const page = await runTemporal(session, pageQuery, parameters);
+      const counted = await runTemporal(session, countQuery, parameters);
+      return {
+        actors: page.records.map((record) => ({
+          name: readString(readField(record, 'name'), 'name'),
+          events: readNumber(readField(record, 'events'), 'events'),
+          asActor: readNumber(readField(record, 'asActor'), 'asActor'),
+          asTarget: readNumber(readField(record, 'asTarget'), 'asTarget'),
+          first: readDate(readField(record, 'first'), 'first'),
+          last: readDate(readField(record, 'last'), 'last'),
+        })),
+        total: readCount(counted, 'total'),
+      };
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to summarise the actors: ${error}`);
     } finally {
       await session.close();
     }

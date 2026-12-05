@@ -2,7 +2,11 @@ import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { CAUSAL_QUERY_KEY } from '@/hooks/causalQueryKey'
-import { graphKeys } from '@/hooks/useGraphs'
+import { graphKeys, useActiveGraphId } from '@/hooks/useGraphs'
+import { useCausalGraphPart, useCausalMatches, CAUSAL_PART_DEPTH, CAUSAL_PART_MAX_ANCHORS } from '@/hooks/useCausalGraphPart'
+import { useDebounce } from '@/hooks/useDebounce'
+import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
+import type { CausalGraphPart } from '@/services/api'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { CausalGraphComponent } from '@/components/causal-graph'
 import { Event, CausalRelationship } from '@/types'
@@ -74,6 +78,41 @@ type EditModalState = {
   item: Event | CausalRelationship
 } | null
 
+/** How long a change to the filters must settle before the server is asked again. */
+const SERVER_FILTER_SETTLE_MS = 300
+
+/** Nothing drawn yet: one array each, so the memos that read them stay put. */
+const NO_EVENTS: Event[] = []
+const NO_LINKS: CausalRelationship[] = []
+
+/**
+ * What a filtered part of a large graph is, in a sentence (#106): `drawn`
+ * is the matches drawn (the neighbourhood of the first `anchors` holds
+ * others besides), of `total` across the graph.
+ */
+function describeMatches(drawn: number, anchors: number, total: number): string {
+  const all = total.toLocaleString()
+  if (drawn >= total) {
+    return `The filters match ${total === 1 ? 'one event' : `${all} events`} across the graph: ${total === 1 ? 'it is' : 'all are'} drawn, with the links between them.`
+  }
+  const around = anchors < drawn ? `, around the first ${anchors.toLocaleString()},` : ''
+  return `The filters match ${all} events across the graph: ${drawn.toLocaleString()} of them are drawn${around} with the links between them. Narrow the filters to see others.`
+}
+
+/** What the drawn part of a large graph is, in a sentence (#106). */
+function describePart(part: CausalGraphPart, anchors: number): string {
+  const total = part.totals.events.toLocaleString()
+  const drawn = part.events.length.toLocaleString()
+  const beyond = Object.values(part.linksOut).filter((n) => n > 0).length
+  const reach = beyond === 0 ? '' : ` ${beyond.toLocaleString()} of them ${beyond === 1 ? 'has links' : 'have links'} to events not drawn.`
+  if (anchors === 0) {
+    return `The graph is too large to draw whole: these are the ${drawn} most-linked of its ${total} events, and the links between them.${reach} Select an event and show its neighbourhood to follow its causes and effects.`
+  }
+  const around = anchors === 1 ? 'the event shown' : `the ${anchors} events shown`
+  const cut = part.complete ? '' : ', as many as fit'
+  return `Showing ${drawn} of the graph’s ${total} events: those within ${CAUSAL_PART_DEPTH} links of ${around}${cut}.${reach}`
+}
+
 export function CausalGraphView() {
   // The selected event is the app's (the store's selectedEvents), shared with
   // the timeline and the actor view; a selected link is this view's own.
@@ -91,23 +130,73 @@ export function CausalGraphView() {
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState>(null)
   const [editModal, setEditModal] = useState<EditModalState>(null)
 
-  // Fetch events and causal relationships
+  // Fetch events and causal relationships. A graph past the list route's
+  // thousand is drawn a part at a time instead (#106): the neighbourhood of
+  // the events the view is anchored on, or an overview when it is anchored on
+  // none; its links are read with the part, not all of them.
   const eventsQuery = useEvents({ limit: VIEW_EVENT_LIMIT })
-  const relationshipsQuery = useCausalRelationships()
-  const { data: fetchedEvents = [], isLoading: eventsLoading } = eventsQuery
-  const { data: fetchedRelationships = [], isLoading: relationshipsLoading } = relationshipsQuery
+  const capped = (eventsQuery.data?.length ?? 0) >= VIEW_EVENT_LIMIT
+  const relationshipsQuery = useCausalRelationships({ enabled: eventsQuery.isSuccess && !capped })
+  const { data: listedEvents = [], isLoading: eventsLoading } = eventsQuery
+  const { data: listedRelationships = [], isLoading: relationshipsLoading } = relationshipsQuery
+
+  // Anchored on the event a link names or the selection the view opens with,
+  // if any: from the timeline, it may be far outside the overview.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const linkedEventId = searchParams.get('event')
+  const [anchors, setAnchors] = useState<string[]>(() => {
+    const opening = linkedEventId ?? selectedEventId
+    return opening ? [opening] : []
+  })
+  const graphId = useActiveGraphId()
+  const anchoredGraph = useRef(graphId)
+  useEffect(() => {
+    if (anchoredGraph.current === graphId) return
+    anchoredGraph.current = graphId
+    setAnchors([])
+  }, [graphId])
+
+  // With filters, a large graph's part is anchored on the server's matches
+  // over the whole graph (the first fifty, as many as a neighbourhood takes),
+  // not on the overview: filtering only the drawn part would hide the rest.
+  const activeFilters = useGlobalStore(state => state.activeFilters)
+  const liveFilterKey = eventFilterKey(serverEventFilter(activeFilters))
+  const serverFilterKey = useDebounce(liveFilterKey, SERVER_FILTER_SETTLE_MS)
+  const serverFilter = useMemo(() => eventFilterOfKey(serverFilterKey), [serverFilterKey])
+  const filteredByServer = capped && serverFilter !== null
+  const matchesQuery = useCausalMatches(filteredByServer, serverFilter)
+  const matches = filteredByServer ? matchesQuery.data : undefined
+  const matchIds = useMemo(() => matches?.events.map((event) => event.id) ?? [], [matches])
+  const partAnchors = filteredByServer ? matchIds : anchors
+  const partQuery = useCausalGraphPart(capped && (!filteredByServer || matchIds.length > 0), partAnchors)
+  // No match anywhere: nothing to draw (and the graph's own part is not one).
+  const part = capped && !(filteredByServer && matches?.total === 0) ? partQuery.data : undefined
+  const fetchedEvents = part ? part.events : capped ? NO_EVENTS : listedEvents
+  const fetchedRelationships = part ? part.relationships : capped ? NO_LINKS : listedRelationships
+  const partLoading = capped && partQuery.isLoading && !(filteredByServer && matches?.total === 0)
+  // The server has yet to answer for the filters as they stand.
+  const searchingServer =
+    capped &&
+    (liveFilterKey !== serverFilterKey ||
+      (filteredByServer && (matchesQuery.isLoading || (matchIds.length > 0 && partQuery.isPlaceholderData))))
+
   // A failed request must not read as an empty graph (see ViewLoadError).
   const loadFailure = eventsQuery.isError
     ? { what: 'this graph’s events', error: eventsQuery.error }
     : relationshipsQuery.isError
     ? { what: 'this graph’s causal links', error: relationshipsQuery.error }
+    : filteredByServer && matchesQuery.isError
+    ? { what: 'the events that match the filters', error: matchesQuery.error }
+    : capped && partQuery.isError
+    ? { what: 'this part of the causal graph', error: partQuery.error }
     : null
   const retryLoad = () => {
     void eventsQuery.refetch()
-    void relationshipsQuery.refetch()
+    if (filteredByServer) void matchesQuery.refetch()
+    if (capped) void partQuery.refetch()
+    else void relationshipsQuery.refetch()
   }
 
-  const activeFilters = useGlobalStore(state => state.activeFilters)
   const clearFilters = useGlobalStore(state => state.clearFilters)
 
   // Apply the global filters client-side (see filterUtils for why).
@@ -120,7 +209,18 @@ export function CausalGraphView() {
     [fetchedRelationships, activeFilters]
   )
 
-  const isLoading = eventsLoading || relationshipsLoading
+  const isLoading = eventsLoading || relationshipsLoading || partLoading
+
+  // The links drawn: those whose two events are both shown. The canvas is
+  // given these alone: a link to an event a filter hides was drawn as a
+  // "Missing" node, and from the minimap's size up made cytoscape throw.
+  const drawnRelationships = useMemo(() => {
+    const shown = new Set(filteredEvents.map((event) => event.id))
+    return filteredRelationships.filter(
+      (relationship) => shown.has(relationship.cause_event_id) && shown.has(relationship.effect_event_id)
+    )
+  }, [filteredEvents, filteredRelationships])
+  const visibleRelationshipCount = drawnRelationships.length
   const loadIsSlow = useSlowLoading(isLoading)
 
   // The selected event as the graph holds it now (an edit shows at once), or
@@ -133,14 +233,20 @@ export function CausalGraphView() {
 
   // A link can name the event to open on (`?event=<id>`), as on the timeline.
   // It is selected once the events have loaded, and the parameter dropped.
-  const [searchParams, setSearchParams] = useSearchParams()
-  const linkedEventId = searchParams.get('event')
   useEffect(() => {
     if (!linkedEventId || eventsLoading) return
-    const linked = fetchedEvents.find((e) => e.id === linkedEventId)
-    if (linked) {
-      setSelectedEvent(linked)
+    if (capped) {
+      // Past a thousand, by its id: its neighbourhood is drawn around it.
+      setSelectedEvents([linkedEventId])
+      setSelectedArcs([])
       setSelectedRelationship(null)
+      setAnchors([linkedEventId])
+    } else {
+      const linked = fetchedEvents.find((e) => e.id === linkedEventId)
+      if (linked) {
+        setSelectedEvent(linked)
+        setSelectedRelationship(null)
+      }
     }
     setSearchParams(
       (params) => {
@@ -149,7 +255,16 @@ export function CausalGraphView() {
       },
       { replace: true }
     )
-  }, [linkedEventId, eventsLoading, fetchedEvents, setSelectedEvent, setSearchParams])
+  }, [linkedEventId, eventsLoading, capped, fetchedEvents, setSelectedEvent, setSelectedEvents, setSelectedArcs, setSearchParams])
+
+  // Expand on demand: anchor on the selected event too (or only, from the overview).
+  const showNeighbourhood = useCallback((eventId: string) => {
+    setAnchors((current) => (current.includes(eventId) ? current : [...current, eventId].slice(-CAUSAL_PART_MAX_ANCHORS)))
+  }, [])
+  const showOverview = useCallback(() => setAnchors([]), [])
+  const selectedReachesFurther =
+    !!part && !filteredByServer && !!selectedEventId && !anchors.includes(selectedEventId) &&
+    (anchors.length === 0 || (part.linksOut[selectedEventId] ?? 0) > 0)
 
   // The selected link as the graph holds it now, by its id: a copy kept from
   // the click went stale once the link was edited, and editing it again from
@@ -157,8 +272,8 @@ export function CausalGraphView() {
   // for the selected event).
   const selectedRelationshipNow = useMemo(
     () =>
-      selectedRelationship ? filteredRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
-    [selectedRelationship, filteredRelationships]
+      selectedRelationship ? drawnRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
+    [selectedRelationship, drawnRelationships]
   )
 
   // Mutation hooks
@@ -366,10 +481,45 @@ export function CausalGraphView() {
           {/* Statistics */}
           <p className="font-mono-code shrink-0 whitespace-nowrap text-xs text-ink-muted">
             {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'} ·{' '}
-            {isLoading ? '…' : filteredRelationships.length}{' '}
-            {filteredRelationships.length === 1 ? 'link' : 'links'}
+            {isLoading ? '…' : visibleRelationshipCount}{' '}
+            {visibleRelationshipCount === 1 ? 'link' : 'links'}
+            {part && <> · of {part.totals.events.toLocaleString()}</>}
           </p>
         </div>
+
+        {/* A large graph is drawn a part at a time: say which, and how to see more (#106). */}
+        {part && (
+          <div className="mt-3 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
+            <p role="status" data-testid="causal-part-notice">
+              {liveFilterKey !== serverFilterKey
+                ? 'Updating the part drawn for the filters as they now stand…'
+                : filteredByServer && matches
+                ? describeMatches(filteredEvents.length, matchIds.length, matches.total)
+                : describePart(part, anchors.length)}
+              {partQuery.isPlaceholderData && ' Loading more…'}
+            </p>
+            <span className="flex gap-1">
+              {selectedReachesFurther && selectedEventId && (
+                <button
+                  type="button"
+                  onClick={() => showNeighbourhood(selectedEventId)}
+                  className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                >
+                  {anchors.length === 0 ? 'Show its neighbourhood' : 'Expand around it'}
+                </button>
+              )}
+              {anchors.length > 0 && !filteredByServer && (
+                <button
+                  type="button"
+                  onClick={showOverview}
+                  className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                >
+                  Show the overview
+                </button>
+              )}
+            </span>
+          </div>
+        )}
 
         {/* A selected link (a selected event is described in the inspector) */}
         {selectedRelationshipNow && (
@@ -417,7 +567,7 @@ export function CausalGraphView() {
             what={loadFailure.what}
             error={loadFailure.error}
             onRetry={retryLoad}
-            isRetrying={eventsQuery.isFetching || relationshipsQuery.isFetching}
+            isRetrying={eventsQuery.isFetching || relationshipsQuery.isFetching || partQuery.isFetching}
           />
         ) : isLoading ? (
           <div className="flex items-center justify-center h-full min-h-[400px]" aria-busy="true">
@@ -429,16 +579,22 @@ export function CausalGraphView() {
           </div>
         ) : filteredEvents.length === 0 ? (
           <div className="flex items-center justify-center h-full min-h-[400px]">
-            <EmptyGraphState
-              kind={fetchedEvents.length === 0 ? 'empty' : 'filtered'}
-              onClearFilters={clearFilters}
-            />
+            {searchingServer ? (
+              <p role="status" aria-busy="true" data-testid="causal-searching" className="text-sm text-ink-secondary">
+                Searching the whole graph for events that match the filters…
+              </p>
+            ) : (
+              <EmptyGraphState
+                kind={listedEvents.length === 0 ? 'empty' : 'filtered'}
+                onClearFilters={clearFilters}
+              />
+            )}
           </div>
         ) : (
           <CausalGraphComponent
             canvasClassName={GRAPH_CANVAS_HEIGHT}
             events={filteredEvents}
-            causalRelationships={filteredRelationships}
+            causalRelationships={drawnRelationships}
             focusEventId={selectedEventNow?.id}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
@@ -462,6 +618,7 @@ export function CausalGraphView() {
             <CausalEventInspector
               event={selectedEventNow}
               events={filteredEvents}
+              // Its own links, those to an event not shown too (it names them so).
               relationships={filteredRelationships}
               onSelectEvent={handleNodeClick}
               onEdit={handleInspectorEdit}
