@@ -114,14 +114,54 @@ async function record(target: CloudTarget): Promise<void> {
   });
 }
 
-export default async function setup(): Promise<() => Promise<void>> {
-  const targets = resolveCloudTargets();
-  for (const target of targets) {
-    await guard(target);
+/**
+ * What a stopped run prints before vitest's own report. When a global setup
+ * throws, vitest runs no file and reports "No test files found" beside the
+ * error, which reads as a wrong `include` rather than a refused database.
+ */
+export function stoppedRunBanner(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  const rule = '='.repeat(78);
+  return [
+    '',
+    rule,
+    'The cloud database guard stopped this run: no test ran.',
+    '',
+    'The test files were found; vitest reports "No test files found" below only',
+    'because the run stopped before any file started. These suites need a',
+    'throwaway Neo4j and Redis: run them with scripts/run-cloud-tests.sh, which',
+    'starts its own, or point NEO4J_URI/REDIS_HOST at an empty instance.',
+    '',
+    `Reason: ${reason}`,
+    rule,
+    '',
+    '',
+  ].join('\n');
+}
+
+/** Run `work`; if it throws, print the banner to stderr and rethrow the same error. Exported for its test. */
+export async function runGuarded<T>(
+  work: () => Promise<T>,
+  write: (text: string) => void = (text) => process.stderr.write(text)
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    write(stoppedRunBanner(error));
+    throw error;
   }
-  return async () => {
+}
+
+export default async function setup(): Promise<() => Promise<void>> {
+  return runGuarded(async () => {
+    const targets = resolveCloudTargets();
     for (const target of targets) {
-      await record(target);
+      await guard(target);
     }
-  };
+    return async () => {
+      for (const target of targets) {
+        await record(target);
+      }
+    };
+  });
 }
