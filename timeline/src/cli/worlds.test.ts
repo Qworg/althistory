@@ -20,6 +20,7 @@ import { MCP_TOOLS } from './mcp/toolDefinitions';
 import { MCP_PROMPTS, renderPrompt } from './mcp/prompts';
 import { TimelineGenerator } from './generator/TimelineGenerator';
 import { runCLI } from './index';
+import { noApp } from '@/test/noApp';
 import { ExitCode } from './utils/exitCodes';
 import { ExecutionContext, isAlthistoryHealth } from './engine/ExecutionContext';
 import axios from 'axios';
@@ -71,7 +72,7 @@ async function cli(args: string[]): Promise<{ code: number; body: any }> {
     return true;
   });
   try {
-    const code = await runCLI(['node', 'althistory', ...args]);
+    const code = await runCLI(['node', 'althistory', ...args], noApp);
     return { code, body: JSON.parse(out) };
   } finally {
     spy.mockRestore();

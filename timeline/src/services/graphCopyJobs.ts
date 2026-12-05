@@ -227,6 +227,7 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
           copiedNodes: result.copiedNodes,
           copiedRelationships: result.copiedRelationships,
           duration: result.duration,
+          ...(result.skipped ? { skipped: result.skipped } : {}),
         },
       })
     );
@@ -321,13 +322,37 @@ async function copyInto(
   // in part) cannot be copied node by node into a copy that matches: when the copy wrote fewer events
   // and arcs than its version holds (pressures do not count), its live store is built from the version
   // just recorded, as a branch's is. `materialize` clears the target first, so nothing is written twice.
+  // In local mode every copy takes this path: the copy service writes no live nodes there (each graph
+  // has its own store), it selects the nodes and the version records them.
   if (result.success && versionedNodes > 0 && !state.cancelRequested) {
     try {
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(target.id);
       const count = (await eventRepository.count()) + (await arcRepository.count());
       if (count < versionedNodes) {
         const built = await container.liveStoreSyncService.materialize(target.id, 'branch');
-        result = { ...result, copiedNodes: built.events + built.arcs, copiedRelationships: built.relationships };
+        // A copy that holds less than its version does is never reported done in silence. What the
+        // rebuild refused (data the source's history holds but no write accepts, which a branch
+        // also leaves out) is named in the copy's summary; anything else missing fails the copy.
+        const skipped = built.skipped ?? [];
+        const skippedNodes = skipped.filter((entity) => entity.type !== 'relationship').length;
+        if (built.events + built.arcs + skippedNodes < versionedNodes) {
+          throw new Error(
+            `built ${built.events + built.arcs} of the ${versionedNodes} events and arcs versioned` +
+              (skippedNodes > 0 ? ` (${skippedNodes} refused)` : '')
+          );
+        }
+        if (skipped.length > 0) {
+          console.warn(
+            `[GraphCopy] ${target.id} was built without ${skipped.length} entities of its version:`,
+            skipped
+          );
+        }
+        result = {
+          ...result,
+          copiedNodes: built.events + built.arcs,
+          copiedRelationships: built.relationships,
+          ...(skipped.length > 0 ? { skipped } : {}),
+        };
       }
     } catch (error) {
       result = {

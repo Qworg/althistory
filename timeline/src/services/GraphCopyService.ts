@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Session, Integer } from 'neo4j-driver';
+import { compareInstants } from '@althistory/calendar';
 import { TimeRange } from '../models/Event';
 import { getDatabaseManager } from '../utils/database';
 import { GRAPH_SCOPED_LABELS } from '../repositories/graphScope';
@@ -19,6 +20,11 @@ export interface CopyResult {
   duration: number;
   success: boolean;
   errors?: string[];
+  /**
+   * What the copy's version holds that its live store refused when it was built from the version
+   * (data the source's history holds but no write accepts), with the reason. Reported, not dropped.
+   */
+  skipped?: Array<{ type: 'event' | 'arc' | 'relationship'; id: string; reason: string }>;
 }
 
 /**
@@ -88,6 +94,31 @@ export interface CopyConfig {
   beforeCopy?: (selected: ReadonlySet<string> | null) => Promise<CopyPlan | void>;
 }
 
+/**
+ * A graph's own live store, read through its repositories: what a partial copy selects from in
+ * local mode, where every graph has a store of its own and the global session reads none of them.
+ */
+export type LiveRepositories = (graphId: string) => Promise<{
+  eventRepository: {
+    findAll(): Promise<ReadonlyArray<{ id: string; actor: string; target: string; timestamp: Date }>>;
+  };
+  arcRepository: { findAll(): Promise<ReadonlyArray<{ id: string; start_time: Date; end_time: Date; level: number }>> };
+}>;
+
+export interface GraphCopyServiceOptions {
+  /**
+   * Set in local mode. A time-range or filtered copy then selects its events and arcs from the
+   * source graph's own store, and is written from the version `beforeCopy` records (the copy job
+   * then builds the copy's live store from it, as a full copy's is in local mode).
+   */
+  liveRepositories?: LiveRepositories;
+}
+
+/** Whether `instant` lies in `[start, end]`, by the exact axis time (deep time included). */
+function withinRange(instant: Date, range: TimeRange): boolean {
+  return compareInstants(instant, range.start) >= 0 && compareInstants(instant, range.end) <= 0;
+}
+
 function toNumericCount(val: unknown): number {
   if (val === null || val === undefined) {
     return 0;
@@ -122,9 +153,11 @@ export class GraphCopyService {
    */
   private readonly operation = new AsyncLocalStorage<Session>();
   private readonly DEFAULT_BATCH_SIZE = 1000;
+  private readonly liveRepositories?: LiveRepositories;
 
-  constructor(session?: Session) {
+  constructor(session?: Session, options: GraphCopyServiceOptions = {}) {
     this.injected = session;
+    this.liveRepositories = options.liveRepositories;
   }
 
   private get session(): Session {
@@ -249,6 +282,28 @@ export class GraphCopyService {
       errors: [],
     };
 
+    if (this.liveRepositories) {
+      const live = this.liveRepositories;
+      return this.copyLiveSelection(result, copyConfig, startTime, 'Time range copy', async () => {
+        const { eventRepository, arcRepository } = await live(sourceGraphId);
+        const [events, arcs] = await Promise.all([eventRepository.findAll(), arcRepository.findAll()]);
+        return [
+          // Events within the range, its ends included
+          ...events.filter((event) => withinRange(event.timestamp, timeRange)).map((event) => `Event:${event.id}`),
+          // Arcs that overlap it
+          ...arcs
+            .filter(
+              (arc) =>
+                arc.start_time instanceof Date &&
+                arc.end_time instanceof Date &&
+                compareInstants(arc.start_time, timeRange.end) < 0 &&
+                compareInstants(arc.end_time, timeRange.start) > 0
+            )
+            .map((arc) => `Arc:${arc.id}`),
+        ];
+      });
+    }
+
     try {
       // Get nodes that intersect with the time range
       const nodeIds = await this.getNodesInTimeRange(sourceGraphId, timeRange);
@@ -335,6 +390,25 @@ export class GraphCopyService {
       errors: [],
     };
 
+    if (this.liveRepositories) {
+      const live = this.liveRepositories;
+      return this.copyLiveSelection(result, copyConfig, startTime, 'Entity filter copy', async () => {
+        const { eventRepository, arcRepository } = await live(sourceGraphId);
+        const [events, arcs] = await Promise.all([eventRepository.findAll(), arcRepository.findAll()]);
+        // As `getNodesMatchingFilter` selects: any one condition is enough, and none selects everything.
+        const actors = filter.actors?.length ? new Set(filter.actors) : null;
+        const targets = filter.targets?.length ? new Set(filter.targets) : null;
+        const levels = filter.arcLevels?.length ? new Set(filter.arcLevels) : null;
+        const all = !actors && !targets && !levels;
+        return [
+          ...events
+            .filter((event) => all || actors?.has(event.actor) || targets?.has(event.target))
+            .map((event) => `Event:${event.id}`),
+          ...arcs.filter((arc) => all || levels?.has(arc.level)).map((arc) => `Arc:${arc.id}`),
+        ];
+      });
+    }
+
     try {
       // Get nodes that match the entity filter
       const nodeIds = await this.getNodesMatchingFilter(sourceGraphId, filter);
@@ -382,6 +456,34 @@ export class GraphCopyService {
       result.errors?.push(`Entity filter copy operation failed: ${error}`);
       return result;
     }
+  }
+
+  /**
+   * A partial copy in local mode: select from the source's own store and hand the selection to
+   * `beforeCopy`, which records the copy's version; the copy job builds the live copy from that
+   * version and checks it holds what was selected. Without a `beforeCopy` nothing could be written,
+   * so the copy fails rather than report an empty success.
+   */
+  private async copyLiveSelection(
+    result: CopyResult,
+    config: CopyConfig,
+    startTime: number,
+    what: string,
+    select: () => Promise<string[]>
+  ): Promise<CopyResult> {
+    try {
+      if (!config.beforeCopy) {
+        throw new Error('in local mode a partial copy is written from its version, and no beforeCopy step was given');
+      }
+      const selected = new Set(await select());
+      await config.beforeCopy(selected);
+      result.success = true;
+    } catch (error) {
+      result.success = false;
+      result.errors?.push(`${what} operation failed: ${error}`);
+    }
+    result.duration = Date.now() - startTime;
+    return result;
   }
 
   /**

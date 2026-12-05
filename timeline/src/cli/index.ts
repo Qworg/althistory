@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
-import { ExecutionContext } from './engine/ExecutionContext';
+import { ExecutionContext, type ExecutionContextOptions } from './engine/ExecutionContext';
 import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
@@ -63,8 +63,18 @@ function graphIdArgument(positional: string | undefined, cmdOpts: Record<string,
   return graphId;
 }
 
-export function createProgram(): Command {
+/**
+ * How the CLI's commands look for the running app. `appAddresses` replaces
+ * the default probe (`DEFAULT_APP_ADDRESSES`); a test gives an address no app
+ * answers, so an app the developer has running on port 3000 cannot change
+ * which engine a command runs on.
+ */
+export type CLIOptions = Pick<ExecutionContextOptions, 'appAddresses'>;
+
+export function createProgram(cliOptions: CLIOptions = {}): Command {
   const program = new Command();
+  const context = (opts: GlobalCLIOptions, extra: ExecutionContextOptions = {}): ExecutionContext =>
+    new ExecutionContext(opts, { ...cliOptions, ...extra });
 
   program
     .name('althistory')
@@ -98,7 +108,7 @@ export function createProgram(): Command {
     .description('Check system health and execution mode')
     .action(async () => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -120,7 +130,7 @@ export function createProgram(): Command {
     .description('List all available graphs')
     .action(async () => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -162,7 +172,7 @@ export function createProgram(): Command {
         }
       ) => {
         const opts = program.opts<GlobalCLIOptions>();
-        const ctx = new ExecutionContext(opts);
+        const ctx = context(opts);
         const start = Date.now();
         try {
           const calendar = calendarFrom(withCalendarFile(cmdOpts));
@@ -185,7 +195,7 @@ export function createProgram(): Command {
     .description('Get metadata and statistics for a graph')
     .action(async (id: string) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -205,7 +215,7 @@ export function createProgram(): Command {
     .description('Branch an existing history graph')
     .action(async (id: string, name: string) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -226,7 +236,7 @@ export function createProgram(): Command {
     .option('--strategy <strategy>', 'Conflict resolution strategy: keep-source or keep-target', 'keep-source')
     .action(async (sourceId: string, targetId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -246,7 +256,7 @@ export function createProgram(): Command {
     .description('Compute entity diff between two history graphs')
     .action(async (sourceId: string, targetId: string) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -265,7 +275,7 @@ export function createProgram(): Command {
     .description('Roll back graph to a previous version')
     .action(async (id: string, version: string) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -310,7 +320,7 @@ export function createProgram(): Command {
         }
       ) => {
         const opts = program.opts<GlobalCLIOptions>();
-        const ctx = new ExecutionContext(opts);
+        const ctx = context(opts);
         const start = Date.now();
         try {
           const calendar = calendarFrom(withCalendarFile(cmdOpts));
@@ -340,7 +350,7 @@ export function createProgram(): Command {
     .description('Permanently delete a graph and its timeline contents')
     .action(async (id: string) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -373,7 +383,7 @@ export function createProgram(): Command {
     .option('--importance <val>', 'Significance weighting (0 to 1)', '1')
     .action(async (inlineDesc?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -409,7 +419,7 @@ export function createProgram(): Command {
     .option('--to <date>', 'Filter events on or before a date (its last moment, without a time)')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -436,7 +446,7 @@ export function createProgram(): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .action(async (id: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -466,7 +476,7 @@ export function createProgram(): Command {
     .option('--target <target>', 'New target')
     .action(async (id: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -494,7 +504,7 @@ export function createProgram(): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .action(async (id: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -528,7 +538,7 @@ export function createProgram(): Command {
     .option('-p, --parent <parentArcId>', 'Parent arc ID for hierarchical nesting')
     .action(async (name: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -557,7 +567,7 @@ export function createProgram(): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -580,7 +590,7 @@ export function createProgram(): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .action(async (id: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -603,7 +613,7 @@ export function createProgram(): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .action(async (id: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -625,7 +635,7 @@ export function createProgram(): Command {
     .requiredOption('-a, --arc <arcId>', 'Arc the event belongs to')
     .action(async (eventId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -661,7 +671,7 @@ export function createProgram(): Command {
     .option('-r, --reasoning <text>', 'The same as --evidence')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const evidence = readLinkEvidence(cmdOpts?.evidence) ?? readLinkEvidence(cmdOpts?.reasoning);
@@ -694,7 +704,7 @@ export function createProgram(): Command {
     .requiredOption('-e, --effect <eventId>', 'Effect event ID')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -720,7 +730,7 @@ export function createProgram(): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -743,7 +753,7 @@ export function createProgram(): Command {
     .requiredOption('--to <eventId>', 'Target effect event ID')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -781,7 +791,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview extraction without saving to graph')
     .action(async (inlineText?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const text = await readInputText({
@@ -855,7 +865,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview extraction without saving to graph')
     .action(async (url: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -904,7 +914,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview extraction without saving to graph')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -982,7 +992,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview generated timeline without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -1045,7 +1055,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview divergent branch without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -1099,7 +1109,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview expansion without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -1153,7 +1163,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'Preview simulation without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         // Whole numbers, at least 1, refused here in either engine ("abc" or
@@ -1230,7 +1240,7 @@ export function createProgram(): Command {
     .option('--auto-repair', 'Automatically repair detected issues')
     .action(async (positional: string | undefined, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const graphId = graphIdArgument(positional, cmdOpts);
@@ -1260,7 +1270,7 @@ export function createProgram(): Command {
     .option('-o, --output <path>', 'Output file path')
     .action(async (positional: string | undefined, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const graphId = graphIdArgument(positional, cmdOpts);
@@ -1308,7 +1318,7 @@ export function createProgram(): Command {
     .option('-g, --graph-id <id>', 'Target graph ID')
     .action(async (source: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
-      const ctx = new ExecutionContext(opts);
+      const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
@@ -1342,7 +1352,7 @@ export function createProgram(): Command {
     .action(async () => {
       const opts = program.opts<GlobalCLIOptions>();
       // An agent working through the app: its changes are announced as an agent's.
-      const ctx = new ExecutionContext(opts, { client: 'mcp' });
+      const ctx = context(opts, { client: 'mcp' });
       // Decided again at each call: the client often starts this server before the app.
       const engine = await ctx.getFollowingEngine();
       const server = new McpServer(engine);
@@ -1477,17 +1487,17 @@ export function asCLIError(err: unknown): CLIError {
 }
 
 /** The mode an error happened in: the engine's, or the one the command would have run in. */
-async function modeOfError(program: Command): Promise<'direct' | 'remote'> {
+async function modeOfError(program: Command, cliOptions: CLIOptions): Promise<'direct' | 'remote'> {
   if (ExecutionContext.lastMode) return ExecutionContext.lastMode;
   try {
-    return await new ExecutionContext(program.opts<GlobalCLIOptions>()).plannedMode();
+    return await new ExecutionContext(program.opts<GlobalCLIOptions>(), cliOptions).plannedMode();
   } catch {
     return 'direct';
   }
 }
 
-export async function runCLI(args: string[] = process.argv): Promise<number> {
-  const program = createProgram();
+export async function runCLI(args: string[] = process.argv, cliOptions: CLIOptions = {}): Promise<number> {
+  const program = createProgram(cliOptions);
   ExecutionContext.lastMode = undefined;
 
   try {
@@ -1500,7 +1510,12 @@ export async function runCLI(args: string[] = process.argv): Promise<number> {
     const cliErr = asCLIError(err);
 
     if (isJson) {
-      const formatted = formatErrorJson(cliErr.message, cliErr.code, await modeOfError(program), cliErr.details);
+      const formatted = formatErrorJson(
+        cliErr.message,
+        cliErr.code,
+        await modeOfError(program, cliOptions),
+        cliErr.details
+      );
       process.stdout.write(formatted + '\n');
     } else {
       logger.error(`${cliErr.code}: ${cliErr.message}`);

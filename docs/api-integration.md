@@ -89,8 +89,12 @@ admin key in for such a request either. What that means in practice:
   `X-Forwarded-Host`, and Caddy (the compose web image) keeps `Host`. A proxy
   that rewrites `Host` -- nginx with `proxy_set_header Host $host` drops the
   port -- must also send `X-Forwarded-Host` with the host the browser used.
-- **Not covered:** DNS rebinding (a hostile name that resolves to this
-  machine).
+- **DNS rebinding** (a hostile name that resolves to this machine, so the
+  page really is same-origin with the server) is answered by `Host`, not by
+  this check: in local mode the server answers only `localhost`, IP addresses
+  and the names in `API_ALLOWED_HOSTS`, and refuses any other `Host` with
+  `421` (code `UNKNOWN_HOST`). Cloud mode does not check `Host`; it requires
+  keys.
 
 Where a key is required, send it either way:
 
@@ -647,6 +651,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `KEY_INVALID` | `401` | A key was sent and refused: revoked, expired or unknown ("Invalid or expired API key"). |
 | `PERMISSION_DENIED` | `403` | The key lacks the permission the route needs. |
 | `GRAPH_ACCESS_DENIED` | `403` | The key may not touch that graph. |
+| `UNKNOWN_HOST` | `421` | A local server was asked for under a host name it does not answer (see `API_ALLOWED_HOSTS`). |
 | `NOT_FOUND` | `404` | The entity, graph or job does not exist (`KEY_NOT_FOUND`, `IMPORT_JOB_NOT_FOUND` for those). |
 | `CAUSAL_PARADOX`, `TEMPORAL_CONSTRAINT` | `400` | A link whose cause follows its effect; a date outside what its arc allows. |
 | `IMPORT_IN_PROGRESS`, `IDEMPOTENCY_CONFLICT` | `409` | An import is already running for that graph; that idempotency key is in use. |
@@ -831,6 +836,11 @@ Until the copy completes it is not listed by `GET /api/graphs` (ask for
 `X-Graph-Id`, as a copy's, a merge's or a branch's source, or as an import's
 target, is a `409`. When the copy completes it becomes `active`, like any
 graph.
+
+A completed copy reports `copiedNodes` and `copiedRelationships`, and
+`skipped` when its graph left out part of what it was copied from: entities the
+source's history holds that no write accepts, each by `type`, `id` and
+`reason`. A copy that is short of anything else fails rather than complete.
 
 A copy that fails is removed, graph and all: its status is `failed`, with a
 plain reason in `error_message`. A copy the server was running when it stopped

@@ -6,6 +6,7 @@ import { GraphValidator, ScopedGraphServices } from './validation/GraphValidator
 import { Event } from '@/models';
 import { ExitCode } from './utils/exitCodes';
 import { runCLI } from './index';
+import { noApp } from '@/test/noApp';
 import { redateInStore } from '@/test/redateInStore';
 
 describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
@@ -640,7 +641,7 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       await engine.createCausalLink(testGraphId, { reasoning: 'Test evidence', causeId: e1.id, effectId: e2.id });
       await redateInStore(testGraphId, e1.id, '2030-01-01T00:00:00.000Z');
 
-      const exitCode = await runCLI(['node', 'althistory', 'validate', testGraphId, '--direct', '--json']);
+      const exitCode = await runCLI(['node', 'althistory', 'validate', testGraphId, '--direct', '--json'], noApp);
 
       expect(exitCode).toBe(ExitCode.VALIDATION_FAILED);
     });
@@ -669,11 +670,11 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         '--json',
       ];
 
-      expect(await runCLI([...base])).toBe(ExitCode.VALIDATION_FAILED);
-      expect(await runCLI([...base, '--evidence', '   '])).toBe(ExitCode.VALIDATION_FAILED);
+      expect(await runCLI([...base], noApp)).toBe(ExitCode.VALIDATION_FAILED);
+      expect(await runCLI([...base, '--evidence', '   '], noApp)).toBe(ExitCode.VALIDATION_FAILED);
       expect(await engine.listCausalLinks(testGraphId)).toEqual([]);
 
-      expect(await runCLI([...base, '--evidence', 'The treaty says so'])).toBe(ExitCode.SUCCESS);
+      expect(await runCLI([...base, '--evidence', 'The treaty says so'], noApp)).toBe(ExitCode.SUCCESS);
       expect((await engine.listCausalLinks(testGraphId)).map((l) => l.reasoning)).toEqual(['The treaty says so']);
     });
 
@@ -688,7 +689,7 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         return true;
       });
       try {
-        const code = await runCLI(['node', 'althistory', ...args]);
+        const code = await runCLI(['node', 'althistory', ...args], noApp);
         return { code, body: JSON.parse(out) };
       } finally {
         spy.mockRestore();
@@ -842,16 +843,10 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
     });
 
     it('executes export command via CLI runner to stdout', async () => {
-      const exitCode = await runCLI([
-        'node',
-        'althistory',
-        'export',
-        testGraphId,
-        '--format',
-        'json',
-        '--direct',
-        '--json',
-      ]);
+      const exitCode = await runCLI(
+        ['node', 'althistory', 'export', testGraphId, '--format', 'json', '--direct', '--json'],
+        noApp
+      );
 
       expect(exitCode).toBe(ExitCode.SUCCESS);
     });

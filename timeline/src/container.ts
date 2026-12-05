@@ -257,7 +257,14 @@ export class Container implements ServiceContainer {
     if (!this._graphCopyService) {
       // Each copy opens, and closes, its own session: one held for the life
       // of the process is lost the first time a request using it is cancelled.
-      this._graphCopyService = new GraphCopyService();
+      // In local mode each graph has its own store, which the global session
+      // does not read: a partial copy selects from the source's own.
+      this._graphCopyService = new GraphCopyService(
+        undefined,
+        this.databaseManager instanceof LocalDatabaseManager
+          ? { liveRepositories: (graphId) => this.graphScopedRepositories(graphId) }
+          : {}
+      );
     }
     return this._graphCopyService;
   }

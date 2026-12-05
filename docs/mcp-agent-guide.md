@@ -373,5 +373,6 @@ When running the Althistory daemon across a Tailnet:
    ```bash
    althistory --url http://100.x.y.z:5173 --api-key <their-key> graph list
    ```
+   Through the UI's proxy, the MagicDNS name works too (`--url http://box.tailnet.ts.net:5173`). A local-mode backend reached directly rather than through the proxy (with `HOST` opened past the loopback) answers only `localhost`, IP addresses and the names in `API_ALLOWED_HOSTS`, and refuses any other `Host` with `421 UNKNOWN_HOST` (the guard against DNS rebinding): list each name agents use there, exactly, since `*.ts.net` or `.ts.net` is not a pattern.
 4. Remote web browsers on your Tailnet access the interactive D3/Cytoscape visualizer at `http://100.x.y.z:5173` (or its MagicDNS name).
 5. This is Vite's development server: run it only on a tailnet whose devices you trust, and keep Vite current (`npm audit`), since a dev-server file-read flaw reaches every device that can reach the port. Its "open in editor" link answers only loopback clients, and in this mode Vite listens only on the Tailscale address, so every browser, the developer's own included, connects from a non-loopback address: the link works for no one. To serve agents or people you do not fully trust, deploy the built app instead (`docs/production-deployment.md`, with its Tailscale overlay).
