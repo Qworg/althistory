@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { CausalRelationship, Event, CausalRelationshipData } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
+import { reportApiError } from '@/services/rateLimitNotice'
 import { formatEventDate } from '@/utils/historicalTime'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Portal } from '@/components/ui/Portal'
@@ -220,10 +221,9 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       // linked) is not reported a second time as a generic one.
       if ((error as { reported?: boolean } | null)?.reported) return
       console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship:`, error)
-      addError({
-        message: `Failed to ${isCreateMode ? 'create' : 'update'} causal relationship`,
-        type: 'network'
-      })
+      // The server's reason (a 409 or a 400 says why), under the heading its
+      // status calls for: not every refusal is a network error.
+      reportApiError(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship`, error, 'network', addError)
     } finally {
       setIsLoading(false)
     }
@@ -252,10 +252,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     } catch (error) {
       console.error('Failed to delete causal relationship:', error)
       setConfirmingDelete(false)
-      addError({
-        message: 'Failed to delete causal relationship',
-        type: 'network'
-      })
+      reportApiError('Failed to delete causal relationship', error, 'network', addError)
     } finally {
       setIsLoading(false)
     }

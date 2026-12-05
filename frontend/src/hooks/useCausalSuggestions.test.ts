@@ -269,8 +269,6 @@ describe('useCausalSuggestions', () => {
     })
     expect(createLink).toHaveBeenCalledTimes(1)
 
-    // The mutation sends the request a tick after it starts
-    await waitFor(() => expect(createLink).toHaveBeenCalledTimes(1))
     await act(async () => {
       finish(link)
       await accepting

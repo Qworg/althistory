@@ -555,8 +555,13 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     expect(onRelationshipEdit).toHaveBeenCalledWith(mockCausalRelationships[0])
   })
 
-  it('should handle API errors gracefully', async () => {
-    vi.mocked(apiClient.causal.createLink).mockRejectedValue(new Error('Network error'))
+  // The server's reason is shown, under the heading its status calls for
+  it.each([
+    ['a network failure', new Error('Network error'), 'network'],
+    ['a 409', Object.assign(new Error('Causal relationship already exists between these events'), { status: 409 }), 'request'],
+    ['a 400', Object.assign(new Error('Evidence is too long'), { status: 400 }), 'validation'],
+  ] as const)('reports %s with the reason the server gave, once, and keeps the form', async (_name, failure, type) => {
+    vi.mocked(apiClient.causal.createLink).mockRejectedValue(failure)
     const onCausalLinkCreate = vi.fn()
 
     render(<Graph onCausalLinkCreate={onCausalLinkCreate} />)
@@ -597,8 +602,8 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
     await waitFor(() => {
       expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-        message: 'Failed to create causal relationship',
-        type: 'network'
+        message: `Failed to create causal relationship: ${failure.message}`,
+        type
       })
     })
     // Reported once, and the form stays open with what the user typed, so

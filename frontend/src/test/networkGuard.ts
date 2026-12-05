@@ -8,7 +8,8 @@
  * the test failed or passed by what happened to run on the machine.
  *
  * Every way out of jsdom is replaced: the axios adapter the API client is
- * created with, `fetch` and `WebSocket`. A request that reaches one is
+ * created with, `fetch`, `XMLHttpRequest` (axios's own adapter under jsdom,
+ * so a fresh axios instance is caught too) and `WebSocket`. A request that reaches one is
  * refused at once, as a network error, and recorded; the setup's `afterEach`
  * fails the test that made it. A test that means to send something mocks the
  * client (`vi.mock('@/services/api')`), stubs `fetch` or supplies a socket.
@@ -37,6 +38,75 @@ function refuseFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Resp
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   record(`${(init?.method ?? 'GET').toUpperCase()} ${url} (fetch)`)
   return Promise.reject(new TypeError('Failed to fetch (unmocked request in a test)'))
+}
+
+/**
+ * A request that never connects: once sent, it ends as a network error does
+ * (readyState 4, status 0, then `error` and `loadend`).
+ */
+class RefusedXMLHttpRequest extends EventTarget {
+  static readonly UNSENT = 0
+  static readonly OPENED = 1
+  static readonly HEADERS_RECEIVED = 2
+  static readonly LOADING = 3
+  static readonly DONE = 4
+  readonly UNSENT = 0
+  readonly OPENED = 1
+  readonly HEADERS_RECEIVED = 2
+  readonly LOADING = 3
+  readonly DONE = 4
+  readyState = RefusedXMLHttpRequest.UNSENT
+  status = 0
+  statusText = ''
+  response: unknown = null
+  responseText = ''
+  responseType: XMLHttpRequestResponseType = ''
+  responseURL = ''
+  responseXML = null
+  timeout = 0
+  withCredentials = false
+  readonly upload = new EventTarget()
+  onreadystatechange: ((event: Event) => void) | null = null
+  onloadstart: ((event: ProgressEvent) => void) | null = null
+  onprogress: ((event: ProgressEvent) => void) | null = null
+  onload: ((event: ProgressEvent) => void) | null = null
+  onerror: ((event: ProgressEvent) => void) | null = null
+  onabort: ((event: ProgressEvent) => void) | null = null
+  ontimeout: ((event: ProgressEvent) => void) | null = null
+  onloadend: ((event: ProgressEvent) => void) | null = null
+  private method = 'GET'
+  private url = ''
+
+  open(method: string, url: string | URL): void {
+    this.method = method.toUpperCase()
+    this.url = String(url)
+    this.readyState = RefusedXMLHttpRequest.OPENED
+  }
+
+  send(): void {
+    record(`${this.method} ${this.url} (xhr)`)
+    setTimeout(() => {
+      this.readyState = RefusedXMLHttpRequest.DONE
+      const change = new Event('readystatechange')
+      this.onreadystatechange?.(change)
+      this.dispatchEvent(change)
+      for (const type of ['error', 'loadend'] as const) {
+        const event = new ProgressEvent(type)
+        this[`on${type}`]?.(event)
+        this.dispatchEvent(event)
+      }
+    }, 0)
+  }
+
+  abort(): void {}
+  setRequestHeader(): void {}
+  overrideMimeType(): void {}
+  getResponseHeader(): string | null {
+    return null
+  }
+  getAllResponseHeaders(): string {
+    return ''
+  }
 }
 
 /** A socket that never connects: it closes, as one to a closed port does. */
@@ -83,6 +153,7 @@ class RefusedWebSocket extends EventTarget {
 export function installNetworkGuard(): void {
   axios.defaults.adapter = refuseAxios
   globalThis.fetch = refuseFetch as typeof fetch
+  globalThis.XMLHttpRequest = RefusedXMLHttpRequest as unknown as typeof XMLHttpRequest
   globalThis.WebSocket = RefusedWebSocket as unknown as typeof WebSocket
 }
 
