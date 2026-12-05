@@ -13,6 +13,7 @@ import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { apiClient, type EventPage, type EventPageQuery } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
+import { answerEmptyGraphContent, answerGraphReads } from '@/test/apiStubs'
 import type { Event, FilterState } from '@/types'
 import type { TimelineProps } from '@/components/timeline/Timeline'
 
@@ -58,6 +59,9 @@ describe('TimelineView searching a graph past a thousand events (#106)', () => {
   let getPage: MockInstance<typeof apiClient.events.getPage>
 
   beforeEach(() => {
+    // The background reads (the graph, its pressures) answered, not sent.
+    answerGraphReads()
+    answerEmptyGraphContent()
     useGlobalStore.setState({ activeFilters: { ...filters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue({ data: all.slice(0, 1000), isLoading: false, error: null } as never)
     vi.mocked(useArcs).mockReturnValue({ data: [], isLoading: false, error: null } as never)
