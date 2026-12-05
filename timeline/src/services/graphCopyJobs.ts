@@ -321,12 +321,18 @@ async function copyInto(
   // in part) cannot be copied node by node into a copy that matches: when the copy wrote fewer events
   // and arcs than its version holds (pressures do not count), its live store is built from the version
   // just recorded, as a branch's is. `materialize` clears the target first, so nothing is written twice.
+  // In local mode every copy takes this path: the copy service writes no live nodes there (each graph
+  // has its own store), it selects the nodes and the version records them.
   if (result.success && versionedNodes > 0 && !state.cancelRequested) {
     try {
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(target.id);
       const count = (await eventRepository.count()) + (await arcRepository.count());
       if (count < versionedNodes) {
         const built = await container.liveStoreSyncService.materialize(target.id, 'branch');
+        // A copy that does not hold what its version does is not reported done.
+        if (built.events + built.arcs < versionedNodes) {
+          throw new Error(`built ${built.events + built.arcs} of the ${versionedNodes} events and arcs versioned`);
+        }
         result = { ...result, copiedNodes: built.events + built.arcs, copiedRelationships: built.relationships };
       }
     } catch (error) {

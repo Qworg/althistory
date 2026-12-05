@@ -364,6 +364,11 @@ link to another graph's event). Two cases differ:
   nothing is written twice. A time-range or filtered copy selects from the source's live
   store, so a source whose live store is empty gives an empty partial copy, whatever its
   head holds; only a full copy follows the head.
+- In local mode every graph has a store of its own: a copy (full or partial) selects
+  from the source's store, records the selection as the copy's version, and builds the
+  copy's store from that version. In either mode, a copy whose store is built from its
+  version and then holds fewer events and arcs than the version does fails, and is
+  removed, rather than being reported complete.
 - A partial copy may leave an arc without its parent. Such an arc becomes a top-level
   arc (no parent, level 0, and the arcs copied beneath it follow), in the version and
   in the live copy, so the copy's own export imports. Selection is by label and id
