@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { type WorldCalendarSet, formatInWorld, toAxisTime } from '@althistory/calendar';
 import type { AlthistoryExport } from './ExportService';
+import { type ImportError, ImportService } from './ImportService';
 import {
   type ImportGraphState,
   type SettledConflict,
@@ -264,9 +268,10 @@ describe('planImport and judgeImportPlan', () => {
       return document;
     };
 
-    it('marks as settleable only a refusal that involves an entity the graph holds', () => {
+    it('marks a refusal settleable only when a choice the conflict step offers clears it', () => {
       const graph: ImportGraphState = { ...graphOf({ G: 1050 }), arcs: [arcRecord({ id: 'K', from: 1000, to: 1100 })] };
-      // A new arc N (1000 to 1100) with a new event in it at 1500: no choice changes that.
+      // A new arc N (1000 to 1100) with a new event in it at 1500: the service raises no conflict for either
+      // (an event is checked against the arcs the graph holds), so no choice changes that.
       const fresh = planImport({
         document: withArcs(documentOf({ E: 1500 }), [{ id: 'N', from: 1000, to: 1100 }], { E: 'N' }),
         graph,
@@ -277,28 +282,34 @@ describe('planImport and judgeImportPlan', () => {
       const [refusal] = judgeImportPlan(fresh, graph);
       expect(refusal).toMatchObject({ code: 'ARC_HIERARCHY_VIOLATION', path: '$.data.events[0].timestamp' });
       expect(refusal!.settleable).toBeUndefined();
-      // The same event in the graph's arc K, which the document gives wider: overwriting K settles it.
+      // The same event in the graph's arc K, which the document gives too. The service raises a conflict for K
+      // (an id the graph holds) and one for E (outside K as the graph holds it). Kept (skip), E is not written and
+      // nothing is refused; here K is kept and E written.
+      const conflictsOfKAndE = (kind: string, id: string): SettledConflict | undefined =>
+        kind === 'arc' ? 'skip' : kind === 'event' && id === 'E' ? 'overwrite' : undefined;
+      // Given wider, overwriting K settles it.
       const held = planImport({
         document: withArcs(documentOf({ E: 1500 }), [{ id: 'K', from: 1000, to: 1600 }], { E: 'K' }),
         graph,
         mode: 'merge',
         graphId: 'g1',
-        settle: (kind) => (kind === 'arc' ? 'skip' : undefined),
+        settle: conflictsOfKAndE,
       });
       expect(judgeImportPlan(held, graph)).toEqual([
         expect.objectContaining({ code: 'ARC_HIERARCHY_VIOLATION', settleable: true }),
       ]);
-      // Given with the span the graph holds, K is too narrow whatever is chosen: kept, written over or copied (#150).
+      // Given with the span the graph holds, K is too narrow kept, written over or copied; leaving E out (its own
+      // conflict's skip) still settles it (#150).
       const narrow = planImport({
         document: withArcs(documentOf({ E: 1500 }), [{ id: 'K', from: 1000, to: 1100 }], { E: 'K' }),
         graph,
         mode: 'merge',
         graphId: 'g1',
-        settle: (kind) => (kind === 'arc' ? 'skip' : undefined),
+        settle: conflictsOfKAndE,
       });
-      const [unsettled] = judgeImportPlan(narrow, graph);
-      expect(unsettled).toMatchObject({ code: 'ARC_HIERARCHY_VIOLATION', path: '$.data.events[0].timestamp' });
-      expect(unsettled!.settleable).toBeUndefined();
+      expect(judgeImportPlan(narrow, graph)).toEqual([
+        expect.objectContaining({ code: 'ARC_HIERARCHY_VIOLATION', settleable: true }),
+      ]);
       // A paradox among new events only stands whatever is chosen.
       const paradox = planImport({
         document: documentOf({ A: 1900, B: 1800 }, [{ id: 'l', cause: 'A', effect: 'B' }]),
@@ -446,10 +457,10 @@ describe('settleable, against every combination of choices (#150)', () => {
       };
     };
 
-    const graphArcIds = some(['a0', 'a1', 'a2'], 3);
+    const graphArcIds = some(['a0', 'a1', 'a2', 'a3'], 4);
     const graphLevels = new Map<string, number>();
     const graphArcs = graphArcIds.map((id, i) => arcRow(id, graphArcIds.slice(0, i), graphLevels));
-    const arcPool = ['a0', 'a1', 'a2', 'b0', 'b1'];
+    const arcPool = ['a0', 'a1', 'a2', 'a3', 'b0', 'b1'];
     const graphEventIds = some(['g0', 'g1', 'g2', 'g3'], 4);
     const graph: ImportGraphState = {
       ...emptyGraphState(),
@@ -472,7 +483,11 @@ describe('settleable, against every combination of choices (#150)', () => {
     const documentEvents = some(['g0', 'g1', 'g2', 'g3', 'n0', 'n1', 'n2'], 5);
     const documentArcIds = some(arcPool, 3);
     const documentLevels = new Map(graphLevels);
-    const documentArcs = documentArcIds.map((id) => arcRow(id, arcPool, documentLevels));
+    // Now and then an arc given just as the graph holds it (a re-import), which no choice on it moves.
+    const documentArcs = documentArcIds.map((id) => {
+      const held = graphArcs.find((arc) => arc.id === id);
+      return held && next() < 0.35 ? { ...held } : arcRow(id, arcPool, documentLevels);
+    });
     const ends = [...new Set([...documentEvents, ...graphEventIds])];
     const linkIds = some(['l0', 'l1', 'l2', 'l3', 'm0', 'm1', 'm2'], 4);
     const document = documentOf(
@@ -519,7 +534,7 @@ describe('settleable, against every combination of choices (#150)', () => {
   };
 
   /** Each refusal of the check, and whether some combination of choices clears it. */
-  function verdicts(c: Case): Array<{ settleable: boolean; clearable: boolean; message: string }> {
+  function verdicts(c: Case): Array<{ error: ImportError; settleable: boolean; clearable: boolean; message: string }> {
     const plan = planWith(c, c.base);
     const refused = judgeImportPlan(plan, c.graph);
     if (refused.length === 0) return [];
@@ -536,6 +551,7 @@ describe('settleable, against every combination of choices (#150)', () => {
       if (clearable.every(Boolean)) break;
     }
     return refused.map((error, i) => ({
+      error,
       settleable: error.settleable === true,
       clearable: clearable[i]!,
       message: `${error.path}: ${error.message}`,
@@ -561,6 +577,132 @@ describe('settleable, against every combination of choices (#150)', () => {
     // The generator reaches both kinds, in numbers.
     expect(settleable).toBeGreaterThan(50);
     expect(refusals - settleable).toBeGreaterThan(50);
+  });
+
+  it('holds through the service: for documents its checks let through, with the conflicts it raises', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'settleable-'));
+    try {
+      const service = new ImportService({ dataDir });
+      let graph = emptyGraphState();
+      // The graph the import goes into, as the service would read it from the store.
+      (service as unknown as { loadExistingGraph: () => Promise<ImportGraphState> }).loadExistingGraph = async () =>
+        graph;
+      const holds = (kind: string, id: string): boolean =>
+        (kind === 'event' ? graph.events : kind === 'arc' ? graph.arcs : graph.relationships).some(
+          (entity) => entity.id === id
+        );
+      const said = (list: Array<{ path: string; message: string }>): string =>
+        list.map((error) => `${error.path}\u0000${error.message}`).join('\n');
+      let judged = 0;
+      let settleable = 0;
+      const wrong: string[] = [];
+      for (let seed = 1; judged < 300 && seed < 20000; seed++) {
+        const c = caseOf(seed);
+        graph = c.graph;
+        // The wizard's check: a merge, every conflict kept.
+        const checked = await service.checkImport(structuredClone(c.document), {
+          mode: 'merge',
+          graphId: 'g1',
+          conflictResolution: 'skip',
+        });
+        if (checked.valid) continue;
+        // The Conflicts step's choices: one per entity the service raises a conflict for.
+        const conflicts = new Map<string, SettledConflict[]>();
+        for (const conflict of checked.conflicts)
+          if (conflict.entityType !== 'pressure')
+            conflicts.set(
+              `${conflict.entityType}:${conflict.entityId}`,
+              holds(conflict.entityType, conflict.entityId) ? ['skip', 'overwrite', 'rename'] : ['skip', 'overwrite']
+            );
+        if (combinations(conflicts).length > 243) continue;
+        const served: Case = { ...c, conflicts, base: new Map([...conflicts.keys()].map((key) => [key, 'skip'])) };
+        const verdict = verdicts(served);
+        // Only a document refused by the judgement, not by the format or date checks before it.
+        if (said(verdict.map((each) => each.error)) !== said(checked.errors)) continue;
+        judged++;
+        checked.errors.forEach((error, i) => {
+          if (error.settleable === true) settleable++;
+          if ((error.settleable === true) !== verdict[i]!.clearable)
+            wrong.push(`seed ${seed}: ${error.settleable ? 'marked' : 'not marked'}, ${error.path}: ${error.message}`);
+        });
+      }
+      expect(wrong).toEqual([]);
+      expect(judged).toBe(300);
+      expect(settleable).toBeGreaterThan(20);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('judges 30,000 cycles at one moment in time that grows with the document, not with its square (first review)', () => {
+    // 30,000 pairs of events the graph holds, each pair joined both ways at one moment: 60,000 cycle refusals.
+    const years: Record<string, number> = {};
+    const links: Array<{ id: string; cause: string; effect: string }> = [];
+    for (let pair = 0; pair < 30000; pair++) {
+      years[`p${pair}a`] = years[`p${pair}b`] = 1500;
+      links.push({ id: `p${pair}x`, cause: `p${pair}a`, effect: `p${pair}b` });
+      links.push({ id: `p${pair}y`, cause: `p${pair}b`, effect: `p${pair}a` });
+    }
+    const graph = graphOf(years);
+    const input = {
+      document: documentOf(years, links),
+      graph,
+      mode: 'merge' as const,
+      graphId: 'g1',
+      // Every event is one the graph holds, so each has its conflict, kept.
+      settle: (kind: string): SettledConflict | undefined => (kind === 'event' ? 'skip' : undefined),
+    };
+    const started = performance.now();
+    const plan = planImport(input);
+    const planned = performance.now();
+    expect(judgeImportPlan(plan, graph)).toHaveLength(60000);
+    const judged = performance.now();
+    // Measured against the plan of the same document, so a slow machine slows both: here about 0.4 s to judge and
+    // 0.15 s to plan; before, each component's search filtered every link, and judging took about 50 s.
+    expect(judged - planned).toBeLessThan(Math.max(2000, 10 * (planned - started)));
+  });
+
+  it('does not try the choices of arcs above that give the graph’s arc as it is (first review)', () => {
+    // A chain of 200 arcs; the document gives 9 of them as the graph holds them (each a conflict) and 50 new
+    // arcs at level 0 under the bottom one. Nothing a choice does to the chain moves them: none is settleable.
+    const graph: ImportGraphState = {
+      ...emptyGraphState(),
+      arcs: Array.from({ length: 200 }, (_, i) => ({
+        id: `a${i}`,
+        name: `a${i}`,
+        start_time: Y(1000),
+        end_time: Y(2000),
+        level: i,
+        parent_arc_id: i === 0 ? null : `a${i - 1}`,
+      })),
+    };
+    const given = (id: string, parent: string | null, level: number) => ({
+      id,
+      name: id,
+      description: id,
+      start_time: Y(1000),
+      end_time: Y(2000),
+      level,
+      parent_arc_id: parent,
+    });
+    const document = documentOf({});
+    (document.data as unknown as { arcs: unknown[] }).arcs = [
+      ...Array.from({ length: 9 }, (_, i) => given(`a${i * 20}`, i === 0 ? null : `a${i * 20 - 1}`, i * 20)),
+      ...Array.from({ length: 50 }, (_, j) => given(`leaf${j}`, 'a199', 0)),
+    ];
+    const refused = judgeImportPlan(
+      planImport({
+        document,
+        graph,
+        mode: 'merge',
+        graphId: 'g1',
+        settle: (kind, id) => (kind === 'arc' && id.startsWith('a') ? 'skip' : undefined),
+      }),
+      graph
+    );
+    expect(refused).toHaveLength(50);
+    // Before, nine conflicts above (3^9 combinations, past what a search tries) marked each settleable.
+    expect(refused.filter((error) => error.settleable)).toEqual([]);
   });
 
   it('past the combinations it tries, marks a refusal settleable rather than block one a choice might settle', () => {

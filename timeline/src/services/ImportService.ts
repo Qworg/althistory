@@ -90,8 +90,10 @@ export interface ImportError {
   /**
    * Set on a refusal of the graph a merge ends with that some combination of
    * choices on its conflicts clears (see `ChoiceSearch` in `importPlan.ts`).
-   * The wizard checks before the choices are made, and shows only these as
-   * warnings.
+   * Exact within the search's bounds -- at most 729 combinations (and 9
+   * arcs varied) for one refusal, and a budget of 100,000 entities judged for
+   * the whole check -- and set without trying past them. The wizard checks
+   * before the choices are made, and shows only these as warnings.
    */
   settleable?: boolean;
 }

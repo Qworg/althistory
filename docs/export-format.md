@@ -341,15 +341,18 @@ in either mode.
    some choice on the conflicts clears carries `settleable: true`: the check
    tries the other choices (`skip`, `overwrite`, `rename`, one per entity) on
    the entities with a conflict that can change it -- an id the graph holds,
-   or a new event or arc outside its arc or parent -- and marks it only when a
+   or a new event or arc outside its arc or parent -- and marks it when a
    combination of them leaves the import without it (the same link out of
    order, the same cycle link, the same arc out of place or out of span, the
    same event outside the same arc). The import wizard, which checks before
    the choices are made, shows only those as warnings and still blocks the
    rest. Each refusal is judged on its own, so two that need opposite choices
-   are both marked though no one set of choices clears both; and a check past
-   the combinations it tries (more than 729 for one refusal) marks it rather
-   than block an import a choice might allow. A link to an event the import skips (and the graph does not hold)
+   are both marked though no one set of choices clears both. The search is
+   bounded, and is exact only within its bounds: a refusal whose search would
+   try more than 729 combinations of choices (or vary more than 9 arcs), or
+   that is reached after the check has spent its budget (the work of judging
+   100,000 entities, shared by every refusal of one check), is marked without
+   being tried, rather than block an import a choice might allow. A link to an event the import skips (and the graph does not hold)
    is left out with a warning (`LINK_LEFT_OUT`); a pressure lets go of such an
    event or arc, with a warning (`PRESSURE_LEFT_OUT`), and is left out if it
    is left naming none of its events, or none of its arcs. An event placed in

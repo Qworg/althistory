@@ -923,6 +923,12 @@ function cycleRefusals(plan: ImportPlan, graph: ImportGraphState, { final, redat
 }
 
 type Choice = SettledConflict;
+/** One component of the links that could join events at one moment: its events, and its links. */
+interface PossibleComponent {
+  readonly events: string[];
+  readonly links: PlannedLink[];
+  readonly kept: Array<{ id: string; cause: string; effect: string }>;
+}
 /** A choice for some of the conflicts (`kind:id`); every other entity is as the plan settled it. */
 type Assignment = ReadonlyMap<string, Choice>;
 type ConflictKind = 'event' | 'arc' | 'relationship';
@@ -935,6 +941,8 @@ type ConflictKind = 'event' | 'arc' | 'relationship';
  */
 const MOST_COMBINATIONS = 729;
 const SEARCH_BUDGET = 100_000;
+/** How many arcs' choices one arc's search varies at most (each offers two at least, and 2^10 is past 729). */
+const MOST_VARIED = 9;
 
 /** The id a search gives an entity's renamed copy (a plan gives it a fresh one). */
 const COPY = '\u0000copy\u0000';
@@ -956,7 +964,8 @@ const copyOf = (id: string): string => `${COPY}${id}`;
  * same arc out of place or out of its parent's span, the same event outside
  * the same arc.
  *
- * Each check is tried on only the entities that can change it, and exactly:
+ * Each check is tried on only the entities that can change it, exactly within
+ * the bounds below:
  * - a link out of order: the link's own choice and its two events' (at most
  *   27 combinations, each judged on its own);
  * - an event outside its arc: the event's choice and the arc's (at most 9);
@@ -966,12 +975,20 @@ const copyOf = (id: string): string => `${COPY}${id}`;
  * - an arc out of place or out of span: the two arcs' choices and those of
  *   every arc above either, as the graph or the document places it (the
  *   level each follows, the cycle it is on and its parent all come from
- *   above), each combination judged by building the hierarchy again;
+ *   above), each combination judged by building the hierarchy again -- but
+ *   not an arc above that the document gives as the graph holds it, with no
+ *   arc of the document under it and nothing tried above it, which no choice
+ *   moves (see `fixedArc`);
  * - a link of the graph's out of order at a date the import writes over:
  *   always (keeping the graph's event keeps its date).
  *
- * Past {@link MOST_COMBINATIONS} for one search, or {@link SEARCH_BUDGET} for
- * all of them, a refusal is marked settleable without trying. That is the
+ * Past {@link MOST_COMBINATIONS} for one search (or {@link MOST_VARIED} arcs
+ * for an arc's), or {@link SEARCH_BUDGET} for all of them, a refusal is
+ * marked settleable without trying, so the flag is exact only within these
+ * bounds. Each search charges the budget before it builds its combinations,
+ * and the components it searches are bucketed once, so one judgement does
+ * work in the size of the document and the graph plus the bounded search.
+ * Marking without trying is the
  * safe direction: a refusal wrongly marked settleable lets the wizard pass
  * Validate and the import then refuses with its reasons (an extra step),
  * while one wrongly marked unsettleable blocks an import some choices allow.
@@ -999,10 +1016,12 @@ class ChoiceSearch {
   /** The links that could join events at one moment under some choice, and their components. */
   private possible?: {
     component: Map<string, number>;
-    members: Map<number, string[]>;
-    links: PlannedLink[];
-    kept: Array<{ id: string; cause: string; effect: string }>;
+    /** Per component: its events, and the links with both ends in it. */
+    within: Map<number, PossibleComponent>;
   };
+  /** Per arc, the arcs at or above it whose choice is tried (see `varyingArcs`). */
+  private varying?: ReadonlyMap<string, readonly string[] | null>;
+  private parentsNamed?: Set<string>;
   /** The cycle subjects some choice clears, per component of `possible`. */
   private readonly cycleClears = new Map<number, ReadonlySet<string>>();
 
@@ -1082,13 +1101,21 @@ class ChoiceSearch {
     return chosen === 'rename' && !this.held[kind].has(id) ? 'overwrite' : chosen;
   }
 
-  /** Every combination of choices on the conflicts among `entities`; undefined past {@link MOST_COMBINATIONS}. */
-  private assignments(entities: ReadonlyArray<readonly [ConflictKind, string]>): Assignment[] | undefined {
+  /**
+   * Every combination of choices on the conflicts among `entities`; undefined
+   * past {@link MOST_COMBINATIONS}, or when judging each (`workEach`) would
+   * overrun the budget, which is charged before any combination is made.
+   */
+  private assignments(
+    entities: ReadonlyArray<readonly [ConflictKind, string]>,
+    workEach = 0
+  ): Assignment[] | undefined {
     const open = new Map<string, readonly [ConflictKind, string]>();
     for (const [kind, id] of entities) if (this.conflicted(kind, id)) open.set(`${kind}:${id}`, [kind, id]);
     let count = 1;
     for (const [kind, id] of open.values()) count *= this.options(kind, id).length;
     if (count > MOST_COMBINATIONS) return undefined;
+    if (workEach > 0 && !this.spend(count * workEach)) return undefined;
     let all: Array<Map<string, Choice>> = [new Map()];
     for (const [key, [kind, id]] of open)
       all = all.flatMap((assignment) => this.options(kind, id).map((choice) => new Map(assignment).set(key, choice)));
@@ -1205,9 +1232,16 @@ class ChoiceSearch {
   private clearsArc(arcs: readonly string[], subject: string): boolean {
     // A new arc with a conflict, skipped, is not there to be out of place.
     if (this.conflicted('arc', arcs[0]!) && !this.held.arc.has(arcs[0]!)) return true;
-    const lineage = this.lineage(arcs);
-    const tries = lineage && this.assignments(lineage.map((id) => ['arc', id] as const));
-    if (!lineage || !tries) return true;
+    const varied = this.variedArcs(arcs);
+    if (varied === undefined) return true;
+    // Nothing that could move it has a choice: it stands.
+    if (varied.length === 0) return false;
+    const tries = this.assignments(
+      varied.map((id) => ['arc', id] as const),
+      1
+    );
+    const lineage = tries && this.lineage(arcs);
+    if (!tries || !lineage) return true;
     const within = new Set(lineage);
     for (const assignment of tries) {
       // Only a choice that differs from the plan's changes the hierarchy (and with none, the refusal stands).
@@ -1224,26 +1258,133 @@ class ChoiceSearch {
     return false;
   }
 
+  /** The parents an arc names: the graph's, and the document's. */
+  private parentsOf(id: string): string[] {
+    const stored = this.storedArcs.get(id);
+    const given = this.arcs.get(id)?.data as unknown as Record<string, unknown> | undefined;
+    const parents: string[] = [];
+    for (const parent of [stored ? parentOf(stored) : null, given ? parentOf(given) : null])
+      if (parent !== null && !parents.includes(parent)) parents.push(parent);
+    return parents;
+  }
+
+  /**
+   * The arcs whose choice is tried for a problem of these arcs: them, if they
+   * have a conflict, and every arc above them with a conflict that is not
+   * fixed (see `fixedArc`). Undefined when there are more than a search tries.
+   */
+  private variedArcs(arcs: readonly string[]): string[] | undefined {
+    const varying = this.varyingArcs();
+    const varied = new Set<string>();
+    for (const id of arcs) {
+      if (this.conflicted('arc', id)) varied.add(id);
+      const above = varying.get(id);
+      if (above === null) return undefined;
+      for (const each of above ?? []) varied.add(each);
+    }
+    return varied.size > MOST_VARIED ? undefined : [...varied];
+  }
+
+  /**
+   * For each arc, the arcs at or above it, as the graph or the document places
+   * each, whose choice could move it (null past {@link MOST_VARIED}). Worked
+   * out once, over the components of the parent links (a cycle of parents is
+   * one, and varies every conflict on it), parents before children, so that a
+   * wide tree under a deep chain costs its arcs, not its arcs times its depth.
+   */
+  private varyingArcs(): ReadonlyMap<string, readonly string[] | null> {
+    if (this.varying) return this.varying;
+    const ids = new Set<string>([...this.storedArcs.keys(), ...this.arcs.keys()]);
+    const edges: Array<{ from: string; to: string }> = [];
+    for (const id of ids) for (const parent of this.parentsOf(id)) edges.push({ from: id, to: parent });
+    const component = stronglyConnected(successors(edges));
+    // Tarjan's numbers a component after every component it reaches: parents come first.
+    const members = new Map<number, string[]>();
+    let lone = component.size;
+    for (const id of new Set([...ids, ...component.keys()])) {
+      const at = component.get(id) ?? lone++;
+      const list = members.get(at);
+      if (list) list.push(id);
+      else members.set(at, [id]);
+    }
+    const varying = new Map<string, readonly string[] | null>();
+    for (const at of [...members.keys()].sort((one, other) => one - other)) {
+      const group = members.get(at)!;
+      let above: Set<string> | null = new Set<string>();
+      for (const id of group)
+        for (const parent of this.parentsOf(id)) {
+          if (component.get(parent) === at) continue;
+          const theirs = varying.get(parent);
+          if (theirs === null) above = null;
+          else if (above) for (const each of theirs ?? []) above.add(each);
+        }
+      if (above) {
+        const cyclic = group.length > 1 || group.some((id) => this.parentsOf(id).includes(id));
+        const moved = above.size > 0;
+        for (const id of group)
+          if (this.conflicted('arc', id) && (cyclic || moved || !this.fixedArc(id))) above.add(id);
+      }
+      const result = above === null || above.size > MOST_VARIED ? null : [...above];
+      for (const id of group) varying.set(id, result);
+    }
+    this.varying = varying;
+    return varying;
+  }
+
+  /**
+   * Whether every choice on an arc leaves the hierarchy below it as it is: the
+   * document gives the arc as the graph holds it (its parent, its span, and
+   * its level or none), so writing it over changes nothing; and no arc of the
+   * document names it as its parent, so a copy of it has nothing under it.
+   * (The caller also asks that nothing above it be tried.)
+   */
+  private fixedArc(id: string): boolean {
+    const stored = this.storedArcs.get(id);
+    const given = this.arcs.get(id);
+    if (!stored || !given || this.namedParents().has(id)) return false;
+    const data = given.data as unknown as Record<string, unknown>;
+    const level = typeof stored.level === 'number' ? stored.level : 0;
+    if (typeof data.level === 'number' && data.level !== level) return false;
+    if (parentOf(data) !== parentOf(stored)) return false;
+    const same = (written: unknown, held: unknown): boolean => {
+      if (written === undefined || written === null) return true;
+      const [one, other] = [instantOf(written), instantOf(held)];
+      return !!one && !!other && compareInstants(one, other) === 0;
+    };
+    return same(data.start_time, stored.start_time) && same(data.end_time, stored.end_time);
+  }
+
+  /** Every arc an arc of the document names as its parent. */
+  private namedParents(): ReadonlySet<string> {
+    if (!this.parentsNamed) {
+      this.parentsNamed = new Set<string>();
+      for (const arc of this.plan.arcs) {
+        const parent = parentOf(arc.data as unknown as Record<string, unknown>);
+        if (parent !== null) this.parentsNamed.add(parent);
+      }
+    }
+    return this.parentsNamed;
+  }
+
   /**
    * These arcs and every arc above them, as the graph or the document places
-   * each. What the hierarchy says of an arc -- its parent, its level (which
-   * may follow its parent's, or move with an arc above it), whether it is on
-   * a cycle of parents, its span and its parent's -- comes from these alone.
-   * Undefined past the budget, or once it holds more conflicts than a search
-   * tries (each offers two choices at least).
+   * each: the hierarchy a search builds again. For a document that passes the
+   * format check (`ImportService.validateFormat`), what the hierarchy says of
+   * an arc -- its parent, its level (which may follow its parent's, or move
+   * with an arc above it), whether it is on a cycle of parents, its span and
+   * its parent's -- comes from these alone. An arc below can matter only when
+   * the document creates an arc before the parent it names at a level that
+   * does not follow it (`ArcHierarchyPlan.markFrom` then marks a parent that
+   * does not exist yet), which the format check refuses. Undefined past the
+   * budget.
    */
   private lineage(ids: readonly string[]): string[] | undefined {
     const seen = new Set(ids);
     const queue = [...ids];
-    let conflicts = 0;
     for (let next = 0; next < queue.length; next++) {
-      const id = queue[next]!;
       if (!this.spend(1)) return undefined;
-      if (this.conflicted('arc', id) && 2 ** ++conflicts > MOST_COMBINATIONS) return undefined;
-      const stored = this.storedArcs.get(id);
-      const given = this.arcs.get(id)?.data as unknown as Record<string, unknown> | undefined;
-      for (const parent of [stored ? parentOf(stored) : null, given ? parentOf(given) : null]) {
-        if (parent === null || seen.has(parent)) continue;
+      for (const parent of this.parentsOf(queue[next]!)) {
+        if (seen.has(parent)) continue;
         seen.add(parent);
         queue.push(parent);
       }
@@ -1341,29 +1482,35 @@ class ChoiceSearch {
         ...kept.map((link) => ({ from: link.cause, to: link.effect })),
       ])
     );
-    const members = new Map<number, string[]>();
-    for (const [id, at] of component) {
-      const list = members.get(at);
-      if (list) list.push(id);
-      else members.set(at, [id]);
+    // Bucketed once, so each component's search reads only its own (a filter per component was quadratic).
+    const within = new Map<number, PossibleComponent>();
+    const bucket = (at: number): PossibleComponent => {
+      let found = within.get(at);
+      if (!found) within.set(at, (found = { events: [], links: [], kept: [] }));
+      return found;
+    };
+    for (const [id, at] of component) bucket(at).events.push(id);
+    for (const link of links) {
+      const at = component.get(link.data.cause_event_id);
+      if (at !== undefined && at === component.get(link.data.effect_event_id)) bucket(at).links.push(link);
     }
-    this.possible = { component, members, links, kept };
+    for (const link of kept) {
+      const at = component.get(link.cause);
+      if (at !== undefined && at === component.get(link.effect)) bucket(at).kept.push(link);
+    }
+    this.possible = { component, within };
     return this.possible;
   }
 
   /** The cycle subjects in one component that some combination of its choices clears. */
   private clearableCycles(component: number): ReadonlySet<string> {
-    const possible = this.possibleLinks();
-    const inside = (cause: string, effect: string): boolean =>
-      possible.component.get(cause) === component && possible.component.get(effect) === component;
-    const links = possible.links.filter((link) => inside(link.data.cause_event_id, link.data.effect_event_id));
-    const kept = possible.kept.filter((link) => inside(link.cause, link.effect));
+    const { events, links, kept } = this.possibleLinks().within.get(component) ?? { events: [], links: [], kept: [] };
     const subjects = new Set([
       ...links.map((link) => subjectOf('cycle', 'link', String(link.index))),
       ...kept.map((link) => subjectOf('cycle', 'kept', link.cause, link.effect)),
     ]);
     const entities: Array<readonly [ConflictKind, string]> = [];
-    for (const id of possible.members.get(component) ?? []) entities.push(['event', id]);
+    for (const id of events) entities.push(['event', id]);
     for (const link of links) entities.push(['relationship', link.originalId]);
     for (const link of kept) {
       // The document's link of the same id: overwriting it takes the graph's away, unless its end is left out.
@@ -1375,8 +1522,8 @@ class ChoiceSearch {
           ['event', writes.data.effect_event_id]
         );
     }
-    const tries = this.assignments(entities);
-    if (!tries || !this.spend(tries.length * (links.length + kept.length + 1))) return subjects;
+    const tries = this.assignments(entities, links.length + kept.length + 1);
+    if (!tries) return subjects;
     const cleared = new Set<string>();
     for (const assignment of tries) {
       const closing = this.cyclesUnder(assignment, links, kept);
