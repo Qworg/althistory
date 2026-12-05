@@ -34,7 +34,7 @@ describe('AuthService', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    
+
     // Cleanup test directory
     try {
       await fs.promises.rm(testDir, { recursive: true, force: true });
@@ -149,7 +149,9 @@ describe('AuthService', () => {
       const key = await service.createApiKey({ name: 'Other client', permissions: ['read:events'] });
 
       await service.authenticate('ak_forged_xxxxxxxxxx', { client: '203.0.113.9' });
-      expect((await service.authenticate('ak_forged_yyyyyyyyyy', { client: '203.0.113.9' })).retryAfterSeconds).toBeDefined();
+      expect(
+        (await service.authenticate('ak_forged_yyyyyyyyyy', { client: '203.0.113.9' })).retryAfterSeconds
+      ).toBeDefined();
 
       expect((await service.authenticate(key.key, { client: '198.51.100.1' })).authenticated).toBe(true);
 
@@ -177,11 +179,15 @@ describe('AuthService', () => {
         Array.from({ length: 5 }, (_, n) => service.createApiKey({ name: `Burst ${n}`, permissions: ['read:events'] }))
       );
 
-      const same = await Promise.all(Array.from({ length: 25 }, () => service.authenticate(keys[0].key, { client: '203.0.113.11' })));
+      const same = await Promise.all(
+        Array.from({ length: 25 }, () => service.authenticate(keys[0].key, { client: '203.0.113.11' }))
+      );
       expect(same.every((result) => result.authenticated)).toBe(true);
 
       const different = await Promise.all(
-        Array.from({ length: 25 }, (_, i) => service.authenticate(keys[i % keys.length].key, { client: '203.0.113.12' }))
+        Array.from({ length: 25 }, (_, i) =>
+          service.authenticate(keys[i % keys.length].key, { client: '203.0.113.12' })
+        )
       );
       expect(different.every((result) => result.authenticated)).toBe(true);
     });
@@ -191,15 +197,21 @@ describe('AuthService', () => {
       for (let i = 0; i < 2; i++) {
         await service.authenticate(`ak_nosuchprefix_${i}`, { client: '203.0.113.13' });
       }
-      expect((await service.authenticate('ak_nosuchprefix_x', { client: '203.0.113.13' })).retryAfterSeconds).toBeDefined();
+      expect(
+        (await service.authenticate('ak_nosuchprefix_x', { client: '203.0.113.13' })).retryAfterSeconds
+      ).toBeDefined();
     });
 
     it('counts IPv6 addresses by their /64', async () => {
       const service = await throttledService(1);
       await service.authenticate('ak_forged_xxxxxxxxxx', { client: '2001:db8:0:0::1' });
 
-      expect((await service.authenticate('ak_forged_yyyyyyyyyy', { client: '2001:db8::ffff:2' })).retryAfterSeconds).toBeDefined();
-      expect((await service.authenticate('ak_forged_zzzzzzzzzz', { client: '2001:db8:0:1::1' })).retryAfterSeconds).toBeUndefined();
+      expect(
+        (await service.authenticate('ak_forged_yyyyyyyyyy', { client: '2001:db8::ffff:2' })).retryAfterSeconds
+      ).toBeDefined();
+      expect(
+        (await service.authenticate('ak_forged_zzzzzzzzzz', { client: '2001:db8:0:1::1' })).retryAfterSeconds
+      ).toBeUndefined();
     });
 
     it('does not throttle a caller that names no client', async () => {

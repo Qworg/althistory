@@ -93,10 +93,10 @@ function contextLines(context?: ExtractionContext): string {
  */
 export function timestampRule(calendar: WorldCalendarSet | undefined): string {
   return calendar
-    ? "a timestamp written as the world writes a date (the calendar is described in the context), never converted to an ISO date"
+    ? 'a timestamp written as the world writes a date (the calendar is described in the context), never converted to an ISO date'
     : 'an ISO-8601 timestamp (a year before 0000 or after 9999 is written with a sign and six digits, as +300000-01-01 or -499999-03-15, ' +
-      'and a history may run for hundreds of thousands of years; ISO years are astronomical, so 0000 is 1 BCE, -000043 is 44 BCE and ' +
-      '-499999 is 500,000 BCE: for a source that says "500,000 BCE" write -499999)';
+        'and a history may run for hundreds of thousands of years; ISO years are astronomical, so 0000 is 1 BCE, -000043 is 44 BCE and ' +
+        '-499999 is 500,000 BCE: for a source that says "500,000 BCE" write -499999)';
 }
 
 /** The extraction schema, its timestamp described as `timestampRule` says. */
@@ -111,17 +111,17 @@ export function extractionResponseSchema(calendar?: WorldCalendarSet): Record<st
         ...events,
         items: {
           ...item,
-          properties: { ...item.properties, timestamp: { type: 'string', description: "The date in the world's own notation" } },
+          properties: {
+            ...item.properties,
+            timestamp: { type: 'string', description: "The date in the world's own notation" },
+          },
         },
       },
     },
   };
 }
 
-export function buildEventExtractionPrompt(
-  text: string,
-  context?: ExtractionContext
-): LLMExtractionPrompt {
+export function buildEventExtractionPrompt(text: string, context?: ExtractionContext): LLMExtractionPrompt {
   const contextSection = contextLines(context);
   return {
     systemPrompt:
@@ -130,17 +130,13 @@ export function buildEventExtractionPrompt(
       'Use the actor as the entity performing the action and the target as the entity affected. ' +
       'If a field is not stated, use an empty string rather than inventing a value. ' +
       'Set confidence between 0 and 1 reflecting how explicit the source text is.',
-    userPrompt:
-      `${contextSection ? `Context:\n${contextSection}\n\n` : ''}Extract events from the following text:\n\n${text}`,
+    userPrompt: `${contextSection ? `Context:\n${contextSection}\n\n` : ''}Extract events from the following text:\n\n${text}`,
     responseFormat: 'json',
     schema: extractionResponseSchema(context?.calendar),
   };
 }
 
-export function buildRelationshipPrompt(
-  events: ExtractedEvent[],
-  context?: ExtractionContext
-): LLMExtractionPrompt {
+export function buildRelationshipPrompt(events: ExtractedEvent[], context?: ExtractionContext): LLMExtractionPrompt {
   // Each event's date as the graph writes it: in a world, its own notation at
   // the precision it was given, not the ISO instant it is stored as.
   const calendar = context?.calendar;
@@ -155,8 +151,7 @@ export function buildRelationshipPrompt(
       'You identify causal relationships between historical events. ' +
       'Return only JSON matching the schema. Refer to events by their numeric index. ' +
       'Only report a relationship when the supplied text or commonly accepted history supports it.',
-    userPrompt:
-      `${contextSection ? `Context:\n${contextSection}\n\n` : ''}Events:\n${indexed}\n\nReturn causal links between these events.`,
+    userPrompt: `${contextSection ? `Context:\n${contextSection}\n\n` : ''}Events:\n${indexed}\n\nReturn causal links between these events.`,
     responseFormat: 'json',
     schema: RELATIONSHIP_RESPONSE_SCHEMA,
   };

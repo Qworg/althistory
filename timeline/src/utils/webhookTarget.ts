@@ -112,10 +112,7 @@ function isPrivateHostname(hostname: string): boolean {
  * Returning the checked value (rather than letting the caller re-read the raw
  * property) keeps the request on the URL that was actually validated.
  */
-export function assertWebhookTarget(
-  rawUrl: string,
-  policy: WebhookTargetPolicy = {}
-): string {
+export function assertWebhookTarget(rawUrl: string, policy: WebhookTargetPolicy = {}): string {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -124,19 +121,11 @@ export function assertWebhookTarget(
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new ValidationError(
-      `Webhook URL scheme must be http or https, got ${parsed.protocol}`,
-      'webhook',
-      rawUrl
-    );
+    throw new ValidationError(`Webhook URL scheme must be http or https, got ${parsed.protocol}`, 'webhook', rawUrl);
   }
 
   if (parsed.username !== '' || parsed.password !== '') {
-    throw new ValidationError(
-      'Webhook URL must not contain embedded credentials',
-      'webhook',
-      rawUrl
-    );
+    throw new ValidationError('Webhook URL must not contain embedded credentials', 'webhook', rawUrl);
   }
 
   if (parsed.hostname === '') {
@@ -144,11 +133,7 @@ export function assertWebhookTarget(
   }
 
   if (!policy.allowPrivateHosts && isPrivateHostname(parsed.hostname)) {
-    throw new ValidationError(
-      `Refusing webhook to private or loopback address: ${parsed.hostname}`,
-      'webhook',
-      rawUrl
-    );
+    throw new ValidationError(`Refusing webhook to private or loopback address: ${parsed.hostname}`, 'webhook', rawUrl);
   }
 
   return parsed.toString();

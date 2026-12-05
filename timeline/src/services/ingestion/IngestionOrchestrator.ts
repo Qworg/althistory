@@ -195,11 +195,7 @@ export class IngestionOrchestrator {
   }
 
   /** Extract, validate and store a result for review. */
-  async ingest(
-    request: IngestionRequest,
-    context?: ExtractionContext,
-    ownerKeyId?: string
-  ): Promise<IngestionPreview> {
+  async ingest(request: IngestionRequest, context?: ExtractionContext, ownerKeyId?: string): Promise<IngestionPreview> {
     const jobId = this.idFactory();
     const createdAt = this.now().toISOString();
     const emptyExtraction: ExtractionResult = {
@@ -255,10 +251,7 @@ export class IngestionOrchestrator {
     return { jobId: job.id, status: 'review', extraction, validationIssues };
   }
 
-  private async runExtractor(
-    request: IngestionRequest,
-    context?: ExtractionContext
-  ): Promise<ExtractionResult> {
+  private async runExtractor(request: IngestionRequest, context?: ExtractionContext): Promise<ExtractionResult> {
     switch (request.source) {
       case 'wikipedia':
         return this.extractors.wikipedia.extract(request.wikipedia, context);
@@ -313,9 +306,7 @@ export class IngestionOrchestrator {
   ): Promise<ImportResult> {
     const job = this.requireJob(jobId, ownerKeyId);
     if (job.status !== 'review') {
-      throw new IngestionJobStateError(
-        `Ingestion job ${job.id} is not awaiting review (status: ${job.status})`
-      );
+      throw new IngestionJobStateError(`Ingestion job ${job.id} is not awaiting review (status: ${job.status})`);
     }
     const calendar = target ? target.calendar : job.calendar;
     const selected = selectForImport(job.extraction, request, calendar);
@@ -371,9 +362,7 @@ export function selectForImport(
   const edits = request.edits ?? {};
   const events = extraction.events
     .map((event) => mergeEvent(event, edits[event.tempId], calendar))
-    .filter((event) =>
-      hasApproved(request.approvedEventIds, event.tempId, event.selected)
-    );
+    .filter((event) => hasApproved(request.approvedEventIds, event.tempId, event.selected));
   const eventIds = new Set(events.map((event) => event.tempId));
 
   const arcs = extraction.arcs
@@ -383,18 +372,14 @@ export function selectForImport(
   const relationships = extraction.relationships
     .filter((relationship) => eventIds.has(relationship.causeEventTempId))
     .filter((relationship) => eventIds.has(relationship.effectEventTempId))
-    .filter((relationship) =>
-      hasApproved(request.approvedRelationshipIds, relationship.tempId, relationship.selected)
-    );
+    .filter((relationship) => hasApproved(request.approvedRelationshipIds, relationship.tempId, relationship.selected));
 
   return {
     events,
     arcs,
     relationships,
     sources: extraction.sources,
-    overallConfidence: events.length > 0
-      ? events.reduce((sum, event) => sum + event.confidence, 0) / events.length
-      : 0,
+    overallConfidence: events.length > 0 ? events.reduce((sum, event) => sum + event.confidence, 0) / events.length : 0,
   };
 }
 
@@ -438,7 +423,11 @@ function strictTime(text: string, calendar?: WorldCalendarSet): bigint | null {
   return read ? read.time : null;
 }
 
-function mergeEvent(event: ExtractedEvent, edit: ExtractedEdit | undefined, calendar?: WorldCalendarSet): ExtractedEvent {
+function mergeEvent(
+  event: ExtractedEvent,
+  edit: ExtractedEdit | undefined,
+  calendar?: WorldCalendarSet
+): ExtractedEvent {
   if (!edit) return event;
   return {
     ...event,
@@ -458,8 +447,14 @@ function mergeArc(arc: ExtractedArc, edit: ExtractedEdit | undefined, calendar?:
     ...arc,
     name: typeof edit.name === 'string' ? edit.name : arc.name,
     description: typeof edit.description === 'string' ? edit.description : arc.description,
-    start_time: typeof edit.start_time === 'string' ? (readWorldTimestamp(calendar, edit.start_time)?.iso ?? edit.start_time) : arc.start_time,
-    end_time: typeof edit.end_time === 'string' ? (readWorldTimestamp(calendar, edit.end_time, 'end')?.iso ?? edit.end_time) : arc.end_time,
+    start_time:
+      typeof edit.start_time === 'string'
+        ? (readWorldTimestamp(calendar, edit.start_time)?.iso ?? edit.start_time)
+        : arc.start_time,
+    end_time:
+      typeof edit.end_time === 'string'
+        ? (readWorldTimestamp(calendar, edit.end_time, 'end')?.iso ?? edit.end_time)
+        : arc.end_time,
     level: typeof edit.level === 'number' ? edit.level : arc.level,
     confidence: typeof edit.confidence === 'number' ? edit.confidence : arc.confidence,
     selected: typeof edit.selected === 'boolean' ? edit.selected : arc.selected,
@@ -526,9 +521,17 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
       // The rules the Arc model holds an arc to, as the importer checks them:
       // refused here, the reviewer can fix it, where the import would fail the job.
       const problem = arcSpanProblem(start - end);
-      if (problem === 'starts after it ends') issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start_time is after end_time'));
+      if (problem === 'starts after it ends')
+        issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start_time is after end_time'));
       if (problem === 'does not last') {
-        issues.push(issue(arc.tempId, 'arc', 'error', 'Arc start_time and end_time are the same instant: an arc must end after it starts'));
+        issues.push(
+          issue(
+            arc.tempId,
+            'arc',
+            'error',
+            'Arc start_time and end_time are the same instant: an arc must end after it starts'
+          )
+        );
       }
     }
     if (!isArcLevel(arc.level)) {
@@ -541,10 +544,14 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
 
   for (const relationship of extraction.relationships) {
     if (!eventIds.has(relationship.causeEventTempId)) {
-      issues.push(issue(relationship.tempId, 'relationship', 'error', 'Relationship cause event is not part of the extraction'));
+      issues.push(
+        issue(relationship.tempId, 'relationship', 'error', 'Relationship cause event is not part of the extraction')
+      );
     }
     if (!eventIds.has(relationship.effectEventTempId)) {
-      issues.push(issue(relationship.tempId, 'relationship', 'error', 'Relationship effect event is not part of the extraction'));
+      issues.push(
+        issue(relationship.tempId, 'relationship', 'error', 'Relationship effect event is not part of the extraction')
+      );
     }
     if (relationship.confidence < 0 || relationship.confidence > 1) {
       issues.push(issue(relationship.tempId, 'relationship', 'warning', 'Relationship confidence is outside 0..1'));
@@ -575,10 +582,7 @@ export interface ExportConversionOptions {
 }
 
 /** Convert a reviewed extraction into the export shape `ImportService` accepts. */
-export function toAlthistoryExport(
-  extraction: ExtractionResult,
-  options: ExportConversionOptions
-): AlthistoryExport {
+export function toAlthistoryExport(extraction: ExtractionResult, options: ExportConversionOptions): AlthistoryExport {
   const exportedAt = options.now().toISOString();
 
   const events: ExportedEvent[] = extraction.events.map((event) => ({

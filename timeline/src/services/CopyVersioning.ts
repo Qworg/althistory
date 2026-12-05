@@ -43,9 +43,12 @@ export async function versionCopyFromHead(
   const changes: EntityChanges = { added: [], modified: [], deleted: [] };
 
   const arcs = Object.entries(head.arcs).filter(([id]) => keep('Arc', id));
-  const placements = selected === null ? new Map() : arcPlacementsOfCopy(
-    arcs.map(([id, data]) => ({ id, parent: headParent(data), level: Number(data.level) || 0 }))
-  );
+  const placements =
+    selected === null
+      ? new Map()
+      : arcPlacementsOfCopy(
+          arcs.map(([id, data]) => ({ id, parent: headParent(data), level: Number(data.level) || 0 }))
+        );
 
   for (const [id, data] of Object.entries(head.events)) {
     if (keep('Event', id)) changes.added.push({ type: 'event', id, data });
@@ -97,7 +100,9 @@ async function versionFromLiveNodes(
   const events = allEvents.filter((event) => keep('Event', event.id));
   const arcs = allArcs.filter((arc) => keep('Arc', arc.id));
   const links = allLinks.filter(
-    (link) => selected === null || (selected.has(`Event:${link.cause_event_id}`) && selected.has(`Event:${link.effect_event_id}`))
+    (link) =>
+      selected === null ||
+      (selected.has(`Event:${link.cause_event_id}`) && selected.has(`Event:${link.effect_event_id}`))
   );
   if (events.length + arcs.length + links.length === 0) return {};
 
@@ -105,7 +110,10 @@ async function versionFromLiveNodes(
     const parent = arc.metadata?.parentArcId;
     return typeof parent === 'string' ? parent : null;
   };
-  const placements = selected === null ? new Map() : arcPlacementsOfCopy(arcs.map((arc) => ({ id: arc.id, parent: parentOf(arc), level: arc.level })));
+  const placements =
+    selected === null
+      ? new Map()
+      : arcPlacementsOfCopy(arcs.map((arc) => ({ id: arc.id, parent: parentOf(arc), level: arc.level })));
   for (const arc of arcs) {
     const placement = placements.get(arc.id);
     if (!placement) continue;
@@ -116,10 +124,17 @@ async function versionFromLiveNodes(
     (arc as { metadata?: Record<string, unknown> }).metadata = placed.metadata;
   }
 
-  const pairs = new Map<string, { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }>();
+  const pairs = new Map<
+    string,
+    { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }
+  >();
   for (const link of links) {
     const key = `${link.cause_event_id}\u0000${link.effect_event_id}`;
-    const pair = pairs.get(key) ?? { cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id, live: [] };
+    const pair = pairs.get(key) ?? {
+      cause_event_id: link.cause_event_id,
+      effect_event_id: link.effect_event_id,
+      live: [],
+    };
     pair.live.push(link as StoredCausalRelationship);
     pairs.set(key, pair);
   }
@@ -130,7 +145,9 @@ async function versionFromLiveNodes(
       events: new Map(events.map((event) => [event.id, event])),
       arcs: new Map(arcs.map((arc) => [arc.id, arc])),
       links: [...pairs.values()],
-      parents: new Map(arcs.map((arc) => [arc.id, placements.has(arc.id) ? placements.get(arc.id).parent : parentOf(arc)] as const)),
+      parents: new Map(
+        arcs.map((arc) => [arc.id, placements.has(arc.id) ? placements.get(arc.id).parent : parentOf(arc)] as const)
+      ),
     },
     [],
     { announceIfNotVersioned: false, summary: `Copied from ${sourceName}` }

@@ -7,15 +7,18 @@ export interface McpToolDefinition {
   description: string;
   inputSchema: {
     type: 'object';
-    properties: Record<string, {
-      type: string;
-      description: string;
-      enum?: string[];
-      default?: unknown;
-      items?: { type: string };
-      minItems?: number;
-      maxItems?: number;
-    }>;
+    properties: Record<
+      string,
+      {
+        type: string;
+        description: string;
+        enum?: string[];
+        default?: unknown;
+        items?: { type: string };
+        minItems?: number;
+        maxItems?: number;
+      }
+    >;
     required?: string[];
   };
 }
@@ -43,7 +46,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_create_graph',
     description:
-      'Create an empty history graph to write into, optionally with an invented world\'s calendar: either a simple one (the Gregorian calendar with the world\'s own year count and month names), or calendars of any shape (`calendar`)',
+      "Create an empty history graph to write into, optionally with an invented world's calendar: either a simple one (the Gregorian calendar with the world's own year count and month names), or calendars of any shape (`calendar`)",
     inputSchema: {
       type: 'object',
       properties: {
@@ -57,22 +60,25 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         epochYear: {
           type: 'number',
-          description: "For an invented world: the stored year that is the world's year 1 (e.g. 1000, or -199999 for 200,000 BCE: years are astronomical, so 0 is 1 BCE). Any year the timeline holds, about 285 million either way. The world's year N is then stored as year N + epochYear - 1.",
+          description:
+            "For an invented world: the stored year that is the world's year 1 (e.g. 1000, or -199999 for 200,000 BCE: years are astronomical, so 0 is 1 BCE). Any year the timeline holds, about 285 million either way. The world's year N is then stored as year N + epochYear - 1.",
         },
         eraLabel: {
           type: 'string',
-          description: 'Written after a world year, as in "312 AR". Without one, years read "Year 312". Needs epochYear.',
+          description:
+            'Written after a world year, as in "312 AR". Without one, years read "Year 312". Needs epochYear.',
         },
         calendarName: {
           type: 'string',
-          description: "What the world's calendar is called, e.g. \"the Reckoning of the Rising\". Needs epochYear.",
+          description: 'What the world\'s calendar is called, e.g. "the Reckoning of the Rising". Needs epochYear.',
         },
         monthNames: {
           type: 'array',
           items: { type: 'string' },
           minItems: 12,
           maxItems: 12,
-          description: "The world's twelve month names, January's first, so March 4 reads e.g. \"Thaw 4\". The months keep their stored lengths. Needs epochYear.",
+          description:
+            'The world\'s twelve month names, January\'s first, so March 4 reads e.g. "Thaw 4". The months keep their stored lengths. Needs epochYear.',
         },
         calendar: {
           type: 'object',
@@ -96,22 +102,25 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         epochYear: {
           type: 'number',
-          description: "For an invented world: the stored year that is the world's year 1 (e.g. 1000, or -199999 for 200,000 BCE: years are astronomical, so 0 is 1 BCE). Any year the timeline holds, about 285 million either way. The world's year N is then stored as year N + epochYear - 1.",
+          description:
+            "For an invented world: the stored year that is the world's year 1 (e.g. 1000, or -199999 for 200,000 BCE: years are astronomical, so 0 is 1 BCE). Any year the timeline holds, about 285 million either way. The world's year N is then stored as year N + epochYear - 1.",
         },
         eraLabel: {
           type: 'string',
-          description: 'Written after a world year, as in "312 AR". Without one, years read "Year 312". Needs epochYear.',
+          description:
+            'Written after a world year, as in "312 AR". Without one, years read "Year 312". Needs epochYear.',
         },
         calendarName: {
           type: 'string',
-          description: "What the world's calendar is called, e.g. \"the Reckoning of the Rising\". Needs epochYear.",
+          description: 'What the world\'s calendar is called, e.g. "the Reckoning of the Rising". Needs epochYear.',
         },
         monthNames: {
           type: 'array',
           items: { type: 'string' },
           minItems: 12,
           maxItems: 12,
-          description: "The world's twelve month names, January's first, so March 4 reads e.g. \"Thaw 4\". The months keep their stored lengths. Needs epochYear.",
+          description:
+            'The world\'s twelve month names, January\'s first, so March 4 reads e.g. "Thaw 4". The months keep their stored lengths. Needs epochYear.',
         },
         calendar: {
           type: 'object',
@@ -129,7 +138,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'althistory_create_event',
-    description: 'Add an event to a graph: what happened, when, who did it and to whom, and optionally the arc (age or period) it belongs to',
+    description:
+      'Add an event to a graph: what happened, when, who did it and to whom, and optionally the arc (age or period) it belongs to',
     inputSchema: {
       type: 'object',
       properties: {
@@ -163,7 +173,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'althistory_create_arc',
-    description: 'Add an arc to a graph: an age, era, reign or campaign that holds events. An arc can sit inside another.',
+    description:
+      'Add an arc to a graph: an age, era, reign or campaign that holds events. An arc can sit inside another.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -262,7 +273,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'althistory_ingest_text',
-    description: 'Extract historical events, chronological narrative arcs, and causal connections from unstructured text',
+    description:
+      'Extract historical events, chronological narrative arcs, and causal connections from unstructured text',
     inputSchema: {
       type: 'object',
       properties: {
@@ -309,11 +321,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         premise: {
           type: 'string',
-          description: 'For an alternate history: the what-if (e.g., "The Spanish Armada conquers England in 1588"). Needs divergencePoint.',
+          description:
+            'For an alternate history: the what-if (e.g., "The Spanish Armada conquers England in 1588"). Needs divergencePoint.',
         },
         divergencePoint: {
           type: 'string',
-          description: 'For an alternate history: the historical pivot where history diverges from what really happened. Needs premise.',
+          description:
+            'For an alternate history: the historical pivot where history diverges from what really happened. Needs premise.',
         },
         world: {
           type: 'string',
@@ -322,7 +336,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         epochYear: {
           type: 'number',
-          description: "For an invented world: the stored year that is the world's year 1 (e.g. 1000, or -199999 for 200,000 BCE: years are astronomical, so 0 is 1 BCE). Any year the timeline holds, about 285 million either way. The world's year N is then stored as year N + epochYear - 1.",
+          description:
+            "For an invented world: the stored year that is the world's year 1 (e.g. 1000, or -199999 for 200,000 BCE: years are astronomical, so 0 is 1 BCE). Any year the timeline holds, about 285 million either way. The world's year N is then stored as year N + epochYear - 1.",
         },
         eraLabel: {
           type: 'string',
@@ -330,27 +345,30 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         calendarName: {
           type: 'string',
-          description: "What the world's calendar is called, e.g. \"the Reckoning of the Rising\". With world.",
+          description: 'What the world\'s calendar is called, e.g. "the Reckoning of the Rising". With world.',
         },
         monthNames: {
           type: 'array',
           items: { type: 'string' },
           minItems: 12,
           maxItems: 12,
-          description: "The world's twelve month names, January's first, so March 4 reads e.g. \"Thaw 4\". The months keep their stored lengths. With world.",
+          description:
+            'The world\'s twelve month names, January\'s first, so March 4 reads e.g. "Thaw 4". The months keep their stored lengths. With world.',
         },
         calendar: {
           type: 'object',
           description:
-            "For an invented world, instead of the simple fields above: its own calendars, of any shape (the set althistory_create_graph takes; see docs/specs/world-calendars.md). With world.",
+            'For an invented world, instead of the simple fields above: its own calendars, of any shape (the set althistory_create_graph takes; see docs/specs/world-calendars.md). With world.',
         },
         startDate: {
           type: 'string',
-          description: "Where the timeline starts: ISO 8601 (or year first for an alternate history: \"44 BCE\"), or for an invented world a date in its calendar (\"Thaw 1, 300 AR\")",
+          description:
+            'Where the timeline starts: ISO 8601 (or year first for an alternate history: "44 BCE"), or for an invented world a date in its calendar ("Thaw 1, 300 AR")',
         },
         endDate: {
           type: 'string',
-          description: "Where the timeline ends, the last moment of the day, month or year it names: ISO 8601 (or year first for an alternate history), or for an invented world a date in its calendar (an invented world defaults to 300 years after the start)",
+          description:
+            'Where the timeline ends, the last moment of the day, month or year it names: ISO 8601 (or year first for an alternate history), or for an invented world a date in its calendar (an invented world defaults to 300 years after the start)',
         },
         eventCount: {
           type: 'number',
@@ -426,7 +444,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         timeAdvanceMonths: {
           type: 'number',
-          description: "Whole months advanced per hop, in the graph's own calendar (a world's months when it has world calendars). Default: one year of that calendar",
+          description:
+            "Whole months advanced per hop, in the graph's own calendar (a world's months when it has world calendars). Default: one year of that calendar",
         },
         anchorEventId: {
           type: 'string',
@@ -479,7 +498,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'althistory_validate_graph',
-    description: 'Validate temporal boundaries, arc containment, causal consistency, and cycle-free DAG rules, with self-healing auto-repair',
+    description:
+      'Validate temporal boundaries, arc containment, causal consistency, and cycle-free DAG rules, with self-healing auto-repair',
     inputSchema: {
       type: 'object',
       properties: {
@@ -504,7 +524,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_export_context',
     description:
-      'Read a whole graph back: Markdown tables of arcs, events and causal links with their ids (dated in the world\'s calendar when the graph has one), JSON, or Graphviz DOT',
+      "Read a whole graph back: Markdown tables of arcs, events and causal links with their ids (dated in the world's calendar when the graph has one), JSON, or Graphviz DOT",
     inputSchema: {
       type: 'object',
       properties: {

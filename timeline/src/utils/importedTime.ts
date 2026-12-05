@@ -7,7 +7,15 @@
  * that starts with a digit and is not such a date is refused.
  */
 
-import { type WorldCalendarSet, type AxisTime, isoOfAxisTime, readWorldTimestamp, toAxisTime, withDatePrecision, toInstant } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  type AxisTime,
+  isoOfAxisTime,
+  readWorldTimestamp,
+  toAxisTime,
+  withDatePrecision,
+  toInstant,
+} from '@althistory/calendar';
 
 export interface ImportedTime {
   iso: string;

@@ -135,7 +135,9 @@ const PROGRESS_STEP = 5;
 const writes = new Map<string, Promise<void>>();
 
 function write(container: Pick<CopyContainer, 'jobRepository'>, job: AsyncJob): Promise<void> {
-  const next = (writes.get(job.id) ?? Promise.resolve()).then(() => container.jobRepository.update(job)).then(() => undefined);
+  const next = (writes.get(job.id) ?? Promise.resolve())
+    .then(() => container.jobRepository.update(job))
+    .then(() => undefined);
   const settled = next.catch(() => undefined);
   writes.set(job.id, settled);
   void settled.then(() => {
@@ -272,7 +274,12 @@ async function failCopy(container: CopyContainer, job: AsyncJob, targetGraphId: 
 }
 
 /** The copy itself: what the route used to do inside the request. */
-async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: AsyncJob, state: CopyRun): Promise<CopyResult> {
+async function copyInto(
+  container: CopyContainer,
+  plan: CopyRequestPlan,
+  job: AsyncJob,
+  state: CopyRun
+): Promise<CopyResult> {
   const { sourceGraphId, sourceName, target, copyType, range, filter } = plan;
   const copyService = container.graphCopyService;
   // A cancel stops the copy where it checks: before it writes anything, and after each batch.
@@ -323,7 +330,11 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
         result = { ...result, copiedNodes: built.events + built.arcs, copiedRelationships: built.relationships };
       }
     } catch (error) {
-      result = { ...result, success: false, errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`] };
+      result = {
+        ...result,
+        success: false,
+        errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`],
+      };
     }
   }
   // A full copy keeps the events' ids, so the suggestions rejected in the
@@ -349,7 +360,13 @@ async function copyInto(container: CopyContainer, plan: CopyRequestPlan, job: As
  */
 async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJob) => void): Promise<void> {
   if (stopping) return;
-  const before = { status: job.status, progress: job.progress, completedAt: job.completedAt, result: job.result, error: job.error };
+  const before = {
+    status: job.status,
+    progress: job.progress,
+    completedAt: job.completedAt,
+    result: job.result,
+    error: job.error,
+  };
   end(job);
   for (let attempt = 1; ; attempt++) {
     try {
@@ -394,7 +411,10 @@ export async function discardCopy(
 }
 
 /** The latest copy job that made `targetGraphId`, or null when there is none (an older copy, or one cleaned up). */
-export async function findCopyJob(container: Pick<CopyContainer, 'jobRepository'>, targetGraphId: string): Promise<AsyncJob | null> {
+export async function findCopyJob(
+  container: Pick<CopyContainer, 'jobRepository'>,
+  targetGraphId: string
+): Promise<AsyncJob | null> {
   const jobs = await container.jobRepository.findAll({ type: 'copy' });
   const made = jobs.filter((job) => (job.parameters as CopyJobParams).targetGraphId === targetGraphId);
   if (made.length === 0) return null;
@@ -413,7 +433,9 @@ export async function recoverInterruptedCopies(
   const jobs = (await container.jobRepository.findAll({ type: 'copy' })).filter((job) => !running.has(job.id));
   const unfinished = jobs.filter((job) => job.status === 'pending' || job.status === 'processing');
   const unremoved = jobs.filter(
-    (job) => (job.status === 'failed' || job.status === 'cancelled') && (job.result?.summary as CopyOutcome | undefined)?.removed === false
+    (job) =>
+      (job.status === 'failed' || job.status === 'cancelled') &&
+      (job.result?.summary as CopyOutcome | undefined)?.removed === false
   );
   // Recorded as completed, or left for the next start: not removed.
   const kept: AsyncJob[] = [];
@@ -422,8 +444,14 @@ export async function recoverInterruptedCopies(
     // Made `active` only once the copy completed: a graph no longer `copying`
     // finished (the user may have archived or deleted it since), and only its
     // end went unrecorded (the disk was full). It is kept, and so said.
-    const graph = madeCopying && targetGraphId ? await container.graphRepository.findById(targetGraphId).catch(() => null) : null;
-    if (madeCopying && targetGraphId && !graph && (await container.graphRepository.exists(targetGraphId).catch(() => true))) {
+    const graph =
+      madeCopying && targetGraphId ? await container.graphRepository.findById(targetGraphId).catch(() => null) : null;
+    if (
+      madeCopying &&
+      targetGraphId &&
+      !graph &&
+      (await container.graphRepository.exists(targetGraphId).catch(() => true))
+    ) {
       // Listed, but its record could not be read: whether it finished is not
       // known, so it is neither kept as finished nor removed. The next start looks again.
       kept.push(job);
@@ -436,7 +464,9 @@ export async function recoverInterruptedCopies(
       job.complete({ summary: { sourceGraphId, targetGraphId } });
       await container.jobRepository.update(job);
       kept.push(job);
-      console.warn(`Recorded copy ${targetGraphId} as completed: it finished, but its end was not recorded (job ${job.id})`);
+      console.warn(
+        `Recorded copy ${targetGraphId} as completed: it finished, but its end was not recorded (job ${job.id})`
+      );
     }
   }
   const stranded = unfinished.filter((job) => !kept.includes(job));
@@ -449,7 +479,9 @@ export async function recoverInterruptedCopies(
     }
     job.result = { summary: { removed } };
     await container.jobRepository.update(job);
-    console.warn(`Removed copy ${targetGraphId} left unfinished or half removed (job ${job.id})${removed ? '' : '; some of it could not be removed yet'}`);
+    console.warn(
+      `Removed copy ${targetGraphId} left unfinished or half removed (job ${job.id})${removed ? '' : '; some of it could not be removed yet'}`
+    );
   }
   // A graph still marked as filling that no copy here is filling (its job was
   // lost, or never recorded): it can never complete, and nothing would list

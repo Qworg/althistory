@@ -31,7 +31,8 @@ import { ValidationError } from '@/utils/errors';
 function eventTime(value: unknown, calendar: WorldCalendarSet | undefined): Date {
   const at = bodyInstant(value, calendar);
   if (Number.isNaN(at.getTime())) {
-    const reason = typeof value === 'string' ? unreadDateReason(calendar, value) : 'a date is text or milliseconds since 1970.';
+    const reason =
+      typeof value === 'string' ? unreadDateReason(calendar, value) : 'a date is text or milliseconds since 1970.';
     throw new ValidationError(`An event's timestamp: ${reason}`, 'timestamp', value);
   }
   return at;
@@ -122,11 +123,7 @@ suggestRoutes.post(
       // response body.
       // `truncated`: the graph is dense enough that the scan stopped at its
       // pair budget, so better suggestions may lie among the pairs it skipped.
-      const { suggestions, truncated } = req.container.inferenceService.rankRelationships(
-        events,
-        options,
-        calendar
-      );
+      const { suggestions, truncated } = req.container.inferenceService.rankRelationships(events, options, calendar);
 
       res.json({ suggestions, truncated });
     } catch (error) {
@@ -226,23 +223,24 @@ suggestRoutes.post(
     try {
       // Read from the graph this request is scoped to. The scoped repository
       // is bound to that graph's store, so the read cannot leak across graphs.
-      const { eventRepository, causalService } = await req.container.graphScopedRepositories(
-        requireGraphId(req)
-      );
+      const { eventRepository, causalService } = await req.container.graphScopedRepositories(requireGraphId(req));
       const events = await eventRepository.findAll();
 
       // Get all causal relationships by checking causal chains
       const relationships: CausalRelationshipRef[] = [];
-      
+
       // Use findCausalChain to get relationships
-      const eventEntities = events.map(e => new Event({
-        id: e.id,
-        description: e.description,
-        actor: e.actor,
-        target: e.target,
-        timestamp: eventTime(e.timestamp, calendar),
-      }));
-      
+      const eventEntities = events.map(
+        (e) =>
+          new Event({
+            id: e.id,
+            description: e.description,
+            actor: e.actor,
+            target: e.target,
+            timestamp: eventTime(e.timestamp, calendar),
+          })
+      );
+
       for (const event of eventEntities) {
         try {
           const chains = await causalService.findCausalChain(event, 1);
@@ -261,7 +259,7 @@ suggestRoutes.post(
       }
 
       // Convert events to the format expected by the completeness analysis
-      const eventsForAnalysis: CompletenessEvent[] = events.map(e => ({
+      const eventsForAnalysis: CompletenessEvent[] = events.map((e) => ({
         id: e.id,
         description: e.description,
         actor: e.actor,
@@ -308,13 +306,15 @@ suggestRoutes.post(
 
       // Get events from request or from graph
       if (request.events && request.events.length > 0) {
-        events = (request.events as Array<{
-          id: string;
-          description: string;
-          actor: string;
-          target: string;
-          timestamp: string;
-        }>).map(
+        events = (
+          request.events as Array<{
+            id: string;
+            description: string;
+            actor: string;
+            target: string;
+            timestamp: string;
+          }>
+        ).map(
           (e) =>
             new Event({
               id: e.id,

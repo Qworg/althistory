@@ -30,11 +30,7 @@ describe('validateJsonRequest', () => {
   });
 
   it('still refuses a body that is not JSON', async () => {
-    const response = await request(app())
-      .post('/action')
-      .set('Content-Type', 'text/plain')
-      .send('hello')
-      .expect(400);
+    const response = await request(app()).post('/action').set('Content-Type', 'text/plain').send('hello').expect(400);
     expect(response.body.error.message).toBe('Content-Type must be application/json');
   });
 });

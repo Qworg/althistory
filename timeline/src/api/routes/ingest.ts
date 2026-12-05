@@ -36,7 +36,12 @@ import {
   asyncHandler,
   GRAPH_ID_HEADER,
 } from '../middleware';
-import { type GraphCalendar, type WorldCalendarSet, calendarSetInstructions, storedCalendarSet } from '@althistory/calendar';
+import {
+  type GraphCalendar,
+  type WorldCalendarSet,
+  calendarSetInstructions,
+  storedCalendarSet,
+} from '@althistory/calendar';
 import { ValidationError, NotFoundError, UpstreamServiceError } from '../../utils/errors';
 import { readTimeRange } from '../../services/ingestion/timeRange';
 import { ImportService } from '../../services/ImportService';
@@ -115,14 +120,16 @@ async function repositoryCalendar(graphId: string): Promise<WorldCalendarSet | u
   return graph?.calendar;
 }
 
-
 /**
  * The extraction context for text bound for a graph: the caller's, plus the
  * graph's world calendars, so the model writes dates in the world's notation
  * ("Thaw 4, 312 AR") and they are read with those calendars. A graph without
  * a calendar leaves the context as it was.
  */
-function withCalendar(context: ExtractionContext | undefined, calendar: WorldCalendarSet | undefined): ExtractionContext | undefined {
+function withCalendar(
+  context: ExtractionContext | undefined,
+  calendar: WorldCalendarSet | undefined
+): ExtractionContext | undefined {
   if (!calendar) return context;
   const calendarLine = calendarSetInstructions(calendar);
   const instructions = context?.instructions ? `${calendarLine}\n${context.instructions}` : calendarLine;
@@ -170,7 +177,11 @@ function parseExtractionContext(value: unknown, calendar?: WorldCalendarSet): Ex
   if (value.defaultTimeRange !== undefined && value.defaultTimeRange !== null) {
     const range = parseTimeRange(value.defaultTimeRange);
     if (!range) {
-      throw new ValidationError('context.defaultTimeRange must be { start, end }, two dates as text', 'context.defaultTimeRange', value.defaultTimeRange);
+      throw new ValidationError(
+        'context.defaultTimeRange must be { start, end }, two dates as text',
+        'context.defaultTimeRange',
+        value.defaultTimeRange
+      );
     }
     readTimeRange(range, calendar);
     context.defaultTimeRange = range;
@@ -295,10 +306,7 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
     // One paced client for the whole router, so its spacing and backoff hold
     // across concurrent ingestions, not just within one crawl.
     const httpClient = config.httpClient ?? new PoliteHttpClient(new FetchHttpClient());
-    const llmClient =
-      config.llmClient !== undefined
-        ? config.llmClient
-        : createLLMClient(config.llm);
+    const llmClient = config.llmClient !== undefined ? config.llmClient : createLLMClient(config.llm);
     const importService = new ImportService({ dataDir: config.dataDir, onHeadReplaced: config.onHeadReplaced });
     // The extractor registry. See the disclosure at the top of
     // `services/ingestion/index.ts` before assuming a source does more than it
@@ -402,10 +410,7 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
       const body = isRecord(req.body) ? req.body : {};
       const queryType = body.queryType;
       if (queryType !== 'historical-events' && queryType !== 'person-timeline' && queryType !== 'custom') {
-        throw new ValidationError(
-          'queryType must be "historical-events", "person-timeline" or "custom"',
-          'queryType'
-        );
+        throw new ValidationError('queryType must be "historical-events", "person-timeline" or "custom"', 'queryType');
       }
       const input: WikidataExtractionInput = {
         queryType,
@@ -415,11 +420,7 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
       };
       const context = await contextFor(req, body.context);
       const preview = await withUpstreamErrors('Wikidata', () =>
-        orchestrator.ingest(
-          { source: 'wikidata', wikidata: input },
-          context,
-          ownerKeyId(req)
-        )
+        orchestrator.ingest({ source: 'wikidata', wikidata: input }, context, ownerKeyId(req))
       );
       res.status(200).json(preview);
     })

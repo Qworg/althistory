@@ -11,7 +11,20 @@ const VAEL: WorldCalendarSet = {
       id: 'reckoning',
       name: 'the Reckoning of the Rising',
       parts: [
-        ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
+        ...[
+          'Lowtide',
+          'Greywater',
+          'Thaw',
+          'Seedtide',
+          'Brightwater',
+          'Highsun',
+          'Saltreap',
+          'Panfire',
+          'Gale',
+          'Ebb',
+          'Wrack',
+          'Longnight',
+        ].map((name) => ({ name, days: 30 })),
         { name: 'The Drowned Days', days: 5, intercalary: true },
       ],
       epoch: 0,
@@ -54,7 +67,9 @@ describe('a span in a graph with world calendars', () => {
     const start = readWorldTimestamp(VAEL, 'Thaw 4, 312 AR')!.iso;
     const end = readWorldTimestamp(VAEL, 'Gale 9, 312 AR')!.iso;
     expect(formatHistoricalSpan(start, end, VAEL)).toMatch(/^from Thaw 4, 312 AR.* to Gale 9, 312 AR/);
-    expect(formatHistoricalSpan(start, end, VAEL)).not.toMatch(/CE|BCE|\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/);
+    expect(formatHistoricalSpan(start, end, VAEL)).not.toMatch(
+      /CE|BCE|\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/
+    );
   });
 });
 

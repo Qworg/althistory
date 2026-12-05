@@ -1,4 +1,11 @@
-import { type WorldCalendarSet, adoptableCalendarSet, instantOfAxisTime, sameCalendarSet, storedCalendarSet, unreadDateReason } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  adoptableCalendarSet,
+  instantOfAxisTime,
+  sameCalendarSet,
+  storedCalendarSet,
+  unreadDateReason,
+} from '@althistory/calendar';
 import { type ImportedTime, importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { ServiceContainer } from '@/container';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
@@ -43,7 +50,9 @@ function eventRequest(evtData: Record<string, unknown>): { description: string; 
 function linkRequest(relData: Record<string, unknown>): { link: CausalRelationship; placeholder: boolean } {
   const evidence = importedEvidence(relData.evidence);
   const type: CausalRelationshipType =
-    relData.relationship_type === 'indirect' || relData.relationship_type === 'contributory' ? relData.relationship_type : 'direct';
+    relData.relationship_type === 'indirect' || relData.relationship_type === 'contributory'
+      ? relData.relationship_type
+      : 'direct';
   return {
     link: {
       weight: typeof relData.weight === 'number' ? relData.weight : 0.8,
@@ -61,7 +70,11 @@ function linkRequest(relData: Record<string, unknown>): { link: CausalRelationsh
  * link's id, and the strategy settles it as it settles any link the graph
  * already holds. One the graph has no link for keeps no id (it gets a fresh one).
  */
-function withAdoptedLinkIds(document: AlthistoryExport, graph: ImportGraphState, graphId: string | undefined): AlthistoryExport {
+function withAdoptedLinkIds(
+  document: AlthistoryExport,
+  graph: ImportGraphState,
+  graphId: string | undefined
+): AlthistoryExport {
   const links = document.data?.causalRelationships;
   if (!Array.isArray(links) || !links.some((link) => link && !link.id)) return document;
   const elsewhere = (named: unknown): boolean => typeof named === 'string' && named !== '' && named !== graphId;
@@ -72,7 +85,9 @@ function withAdoptedLinkIds(document: AlthistoryExport, graph: ImportGraphState,
     const key = pairKey(link.cause_event_id, link.effect_event_id);
     if (!byPair.has(key)) byPair.set(key, link.id);
   }
-  const taken = new Set(links.map((link) => link?.id).filter((id): id is string => typeof id === 'string' && id !== ''));
+  const taken = new Set(
+    links.map((link) => link?.id).filter((id): id is string => typeof id === 'string' && id !== '')
+  );
   const adopted = links.map((link) => {
     if (!link || link.id || link.causeGraphId || link.effectGraphId) return link;
     const id = byPair.get(pairKey(link.cause_event_id, link.effect_event_id));
@@ -108,7 +123,9 @@ export class GraphImporter {
       throw new ValidationErrorCLI('Import content must be valid JSON');
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new ValidationErrorCLI('Import content must be an export document (a JSON object with version, metadata and data)');
+      throw new ValidationErrorCLI(
+        'Import content must be an export document (a JSON object with version, metadata and data)'
+      );
     }
 
     const strategy = options?.strategy || 'skip';
@@ -126,10 +143,22 @@ export class GraphImporter {
       (section) => dataObj[section] !== undefined && dataObj[section] !== null && !Array.isArray(dataObj[section])
     );
     if (notLists.length > 0) {
-      throw importRefusal(notLists.map((section) => ({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' })));
+      throw importRefusal(
+        notLists.map((section) => ({
+          path: `$.data.${section}`,
+          message: `${section} must be an array`,
+          code: 'INVALID_TYPE',
+        }))
+      );
     }
-    if (metadataObj !== undefined && metadataObj !== null && (typeof metadataObj !== 'object' || Array.isArray(metadataObj))) {
-      throw importRefusal([{ path: '$.metadata', message: 'Metadata section must be an object', code: 'INVALID_TYPE' }]);
+    if (
+      metadataObj !== undefined &&
+      metadataObj !== null &&
+      (typeof metadataObj !== 'object' || Array.isArray(metadataObj))
+    ) {
+      throw importRefusal([
+        { path: '$.metadata', message: 'Metadata section must be an object', code: 'INVALID_TYPE' },
+      ]);
     }
 
     const events = (dataObj.events as Array<Record<string, unknown>> | undefined) || [];
@@ -160,7 +189,9 @@ export class GraphImporter {
       if (local.effectGraphId === existingTarget.id) delete local.effectGraphId;
       return local;
     });
-    const calendar = existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? undefined) : importedCalendar(metadataObj);
+    const calendar = existingTarget
+      ? (storedCalendarSet(existingTarget.calendar) ?? undefined)
+      : importedCalendar(metadataObj);
     const warnings: string[] = [];
     const own = importedCalendar(metadataObj);
     if (existingTarget && own && !sameCalendarSet(own, calendar ?? null)) {
@@ -179,14 +210,28 @@ export class GraphImporter {
     // (An entity without an id is skipped below, so its dates are not read.)
     const arcTimes = new Map(
       arcs.flatMap((arc, index) =>
-        arc.id ? [[arc, { start: readTime(arc.start_time, 'start', `arcs[${index}].start_time`), end: readTime(arc.end_time, 'end', `arcs[${index}].end_time`) }] as const] : []
+        arc.id
+          ? [
+              [
+                arc,
+                {
+                  start: readTime(arc.start_time, 'start', `arcs[${index}].start_time`),
+                  end: readTime(arc.end_time, 'end', `arcs[${index}].end_time`),
+                },
+              ] as const,
+            ]
+          : []
       )
     );
     const eventTimes = new Map(
-      events.flatMap((event, index) => (event.id ? [[event, readTime(event.timestamp, 'start', `events[${index}].timestamp`)] as const] : []))
+      events.flatMap((event, index) =>
+        event.id ? [[event, readTime(event.timestamp, 'start', `events[${index}].timestamp`)] as const] : []
+      )
     );
     if (problems.length > 0) {
-      throw new ValidationErrorCLI(`Import refused: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? `; and ${problems.length - 5} more` : ''}`);
+      throw new ValidationErrorCLI(
+        `Import refused: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? `; and ${problems.length - 5} more` : ''}`
+      );
     }
     const service = new ImportService({ dataDir: container.config.localExecution.dataDirectory });
 
@@ -196,7 +241,10 @@ export class GraphImporter {
     // share one id namespace in the live store, so an arc and an event with the
     // same id are the same mistake.
     const listed = new Map<string, Array<{ kind: 'arc' | 'event'; position: string }>>();
-    for (const [kind, list] of [['arc', arcs], ['event', events]] as const) {
+    for (const [kind, list] of [
+      ['arc', arcs],
+      ['event', events],
+    ] as const) {
       list.forEach((entity, index) => {
         const id = String(entity.id || '');
         if (!id) return;
@@ -220,7 +268,9 @@ export class GraphImporter {
       }
     }
     if (repeated.length > 0) {
-      throw new ValidationErrorCLI(`Import refused: ${repeated.slice(0, 5).join('; ')}${repeated.length > 5 ? `; and ${repeated.length - 5} more` : ''}. Each id may be listed once.`);
+      throw new ValidationErrorCLI(
+        `Import refused: ${repeated.slice(0, 5).join('; ')}${repeated.length > 5 ? `; and ${repeated.length - 5} more` : ''}. Each id may be listed once.`
+      );
     }
 
     // The server importer's own checks (ImportService.validateFormat, then its
@@ -244,9 +294,16 @@ export class GraphImporter {
     if (carriesChecksum && typeof checksum !== 'string') {
       refusals.push({ path: '$.metadata.checksum', message: 'checksum must be a string', code: 'INVALID_TYPE' });
     } else if (carriesChecksum && (!parsed.data || typeof parsed.data !== 'object')) {
-      refusals.push({ path: '$.data', message: 'A document with a checksum must have a data section for it to cover', code: 'MISSING_FIELD' });
+      refusals.push({
+        path: '$.data',
+        message: 'A document with a checksum must have a data section for it to cover',
+        code: 'MISSING_FIELD',
+      });
     } else if (carriesChecksum) {
-      const checksumError = service.validateChecksum({ metadata: metadataObj as unknown as ExportMetadata, data: parsed.data });
+      const checksumError = service.validateChecksum({
+        metadata: metadataObj as unknown as ExportMetadata,
+        data: parsed.data,
+      });
       if (checksumError) refusals.push(checksumError);
     }
     if (refusals.length > 0) throw importRefusal(refusals);
@@ -265,9 +322,15 @@ export class GraphImporter {
     // the document makes into the graph is checked as the API importer checks
     // it, whatever the live store has drifted to.
     const graph = existingTarget ? await service.graphState(existingTarget.id) : emptyGraphState();
-    const headIds = { event: new Set(graph.events.map((entity) => entity.id)), arc: new Set(graph.arcs.map((entity) => entity.id)) };
+    const headIds = {
+      event: new Set(graph.events.map((entity) => entity.id)),
+      arc: new Set(graph.arcs.map((entity) => entity.id)),
+    };
     const inTarget = async (kind: 'event' | 'arc', id: string): Promise<boolean> => headIds[kind].has(id);
-    const validation = await service.validateFormat(asRead, existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined);
+    const validation = await service.validateFormat(
+      asRead,
+      existingTarget ? (storedCalendarSet(existingTarget.calendar) ?? null) : undefined
+    );
     const fragment = parsed.version === undefined;
     // What the server's check warns of, as the daemon reports it in remote
     // mode -- except what this importer says in words of its own (a calendar
@@ -277,7 +340,12 @@ export class GraphImporter {
     // export carries: a checksum, provenance, or (when it adds only arcs, say)
     // events.
     for (const warning of validation.warnings) {
-      if (warning.code === 'CALENDAR_MISMATCH' || warning.code === 'MISSING_EVIDENCE' || warning.code === 'MISSING_CHECKSUM') continue;
+      if (
+        warning.code === 'CALENDAR_MISMATCH' ||
+        warning.code === 'MISSING_EVIDENCE' ||
+        warning.code === 'MISSING_CHECKSUM'
+      )
+        continue;
       if (fragment && (warning.code === 'MISSING_PROVENANCE' || warning.code === 'EMPTY_COLLECTION')) continue;
       warnings.push(warning.message);
     }
@@ -287,21 +355,32 @@ export class GraphImporter {
     }
     // A fragment may leave a metadata field out; one it gives must be right.
     const metadataField = (path: string): unknown =>
-      path === '$.metadata' ? metadataObj : (metadataObj as Record<string, unknown> | undefined)?.[path.slice('$.metadata.'.length)];
+      path === '$.metadata'
+        ? metadataObj
+        : (metadataObj as Record<string, unknown> | undefined)?.[path.slice('$.metadata.'.length)];
     for (const error of validation.errors) {
       if (fragment && error.path === '$.version') continue;
-      if (fragment && error.path.startsWith('$.metadata') && error.code === 'MISSING_FIELD' && (metadataField(error.path) === undefined || metadataField(error.path) === null)) continue;
+      if (
+        fragment &&
+        error.path.startsWith('$.metadata') &&
+        error.code === 'MISSING_FIELD' &&
+        (metadataField(error.path) === undefined || metadataField(error.path) === null)
+      )
+        continue;
       // A link's order is judged once, on the plan of what is written (below).
       if (error.code === 'CAUSAL_PARADOX' && /^\$\.data\.causalRelationships\[\d+\]$/.test(error.path)) continue;
       // The CLI keys a link by its events and gives one without an id a fresh id, so a fragment's link may leave its id out.
-      if (fragment && error.code === 'MISSING_FIELD' && /^\$\.data\.causalRelationships\[\d+\]\.id$/.test(error.path)) continue;
+      if (fragment && error.code === 'MISSING_FIELD' && /^\$\.data\.causalRelationships\[\d+\]\.id$/.test(error.path))
+        continue;
       if (error.code === 'ORPHAN_REFERENCE') {
         const link = /^\$\.data\.causalRelationships\[(\d+)\]\.(cause|effect)_event_id$/.exec(error.path);
         if (link && (await inTarget('event', String(rels[Number(link[1])]?.[`${link[2]}_event_id`])))) continue;
         const parent = /^\$\.data\.arcs\[(\d+)\]\.parent_arc_id$/.exec(error.path);
         if (parent && (await inTarget('arc', String(arcsAsRead[Number(parent[1])]?.parent_arc_id)))) continue;
         // A pressure's event or arc, as a link's: in the document or the -g graph.
-        const named = /^\$\.data\.inferredPressures\[(\d+)\]\.(evidence_event_ids|affected_arc_ids)\[(\d+)\]$/.exec(error.path);
+        const named = /^\$\.data\.inferredPressures\[(\d+)\]\.(evidence_event_ids|affected_arc_ids)\[(\d+)\]$/.exec(
+          error.path
+        );
         if (named) {
           const list = pressures[Number(named[1])]?.[named[2]!];
           const id = Array.isArray(list) ? list[Number(named[3])] : undefined;
@@ -315,7 +394,10 @@ export class GraphImporter {
       graphId: existingTarget?.id,
       mode: existingTarget ? 'merge' : 'create-new',
     });
-    const documentErrors = [...service.validateTemporalConstraints(readDocument), ...(await service.validateCrossGraphReferences(readDocument))];
+    const documentErrors = [
+      ...service.validateTemporalConstraints(readDocument),
+      ...(await service.validateCrossGraphReferences(readDocument)),
+    ];
     if (documentErrors.length > 0) throw importRefusal(documentErrors);
 
     // The plan of what is written, made by the API importer's own planner
@@ -334,14 +416,18 @@ export class GraphImporter {
       const otherKind: string[] = [];
       arcs.forEach((arcData, index) => {
         const id = String(arcData.id || '');
-        if (id && graphEvents.has(id)) otherKind.push(`arc id "${id}" (arcs[${index}]) is already used by an event in the graph`);
+        if (id && graphEvents.has(id))
+          otherKind.push(`arc id "${id}" (arcs[${index}]) is already used by an event in the graph`);
       });
       events.forEach((evtData, index) => {
         const id = String(evtData.id || '');
-        if (id && graphArcs.has(id)) otherKind.push(`event id "${id}" (events[${index}]) is already used by an arc in the graph`);
+        if (id && graphArcs.has(id))
+          otherKind.push(`event id "${id}" (events[${index}]) is already used by an arc in the graph`);
       });
       if (otherKind.length > 0) {
-        throw new ValidationErrorCLI(`Import refused: ${otherKind.slice(0, 5).join('; ')}${otherKind.length > 5 ? `; and ${otherKind.length - 5} more` : ''}`);
+        throw new ValidationErrorCLI(
+          `Import refused: ${otherKind.slice(0, 5).join('; ')}${otherKind.length > 5 ? `; and ${otherKind.length - 5} more` : ''}`
+        );
       }
     }
     const planned = await service.planDocument(
@@ -382,7 +468,9 @@ export class GraphImporter {
       }
       if (createdGraphId) {
         await container.graphService.removeGraph(createdGraphId).catch((error: unknown) => {
-          left.push(`the graph ${createdGraphId} this import made was left behind: ${error instanceof Error ? error.message : String(error)}`);
+          left.push(
+            `the graph ${createdGraphId} this import made was left behind: ${error instanceof Error ? error.message : String(error)}`
+          );
         });
       }
       return left;
@@ -410,7 +498,15 @@ export class GraphImporter {
     if (rebuilt) warnings.push(...rebuilt);
 
     try {
-      return await this.write(targetGraphId, container, strategy, plan, graph, { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts }, undo);
+      return await this.write(
+        targetGraphId,
+        container,
+        strategy,
+        plan,
+        graph,
+        { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts },
+        undo
+      );
     } catch (error) {
       const left = [...((error as { notUndone?: string[] }).notUndone ?? []), ...(await rollBack())];
       if (left.length === 0 && !rebuilt) throw error;
@@ -420,7 +516,9 @@ export class GraphImporter {
         ...(rebuilt ? [`${rebuilt[0]} That rebuild is kept: the live store now matches the head`] : []),
       ];
       const message = parts.join('. ');
-      throw error instanceof CLIError ? new CLIError(message, error.exitCode, error.code, error.details) : new CLIError(message);
+      throw error instanceof CLIError
+        ? new CLIError(message, error.exitCode, error.code, error.details)
+        : new CLIError(message);
     }
   }
 
@@ -429,12 +527,18 @@ export class GraphImporter {
    * the head it lacks. Returns what to say of it (the rebuild first, then what
    * it reported, as the API returns `rebuild`), or undefined when it was not needed.
    */
-  private async catchUpLiveStore(graphId: string, container: ServiceContainer, plan: ImportPlan, graph: ImportGraphState): Promise<string[] | undefined> {
+  private async catchUpLiveStore(
+    graphId: string,
+    container: ServiceContainer,
+    plan: ImportPlan,
+    graph: ImportGraphState
+  ): Promise<string[] | undefined> {
     if (plan.mode !== 'merge') return undefined;
     const scoped = await container.graphScopedRepositories(graphId);
     const headArcs = new Set(graph.arcs.map((arc) => arc.id));
     const headEvents = new Set(graph.events.map((event) => event.id));
-    const written = (list: ReadonlyArray<{ action: string; id: string }>): Set<string> => new Set(list.filter((entity) => entity.action !== 'skip').map((entity) => entity.id));
+    const written = (list: ReadonlyArray<{ action: string; id: string }>): Set<string> =>
+      new Set(list.filter((entity) => entity.action !== 'skip').map((entity) => entity.id));
     const writtenArcs = written(plan.arcs);
     const writtenEvents = written(plan.events);
     const arcsNeeded = new Set<string>();
@@ -447,12 +551,15 @@ export class GraphImporter {
     const eventsNeeded = new Set<string>();
     for (const link of plan.links) {
       if (link.action === 'skip') continue;
-      if (!link.data.causeGraphId && headEvents.has(link.cause) && !writtenEvents.has(link.cause)) eventsNeeded.add(link.cause);
-      if (!link.data.effectGraphId && headEvents.has(link.effect) && !writtenEvents.has(link.effect)) eventsNeeded.add(link.effect);
+      if (!link.data.causeGraphId && headEvents.has(link.cause) && !writtenEvents.has(link.cause))
+        eventsNeeded.add(link.cause);
+      if (!link.data.effectGraphId && headEvents.has(link.effect) && !writtenEvents.has(link.effect))
+        eventsNeeded.add(link.effect);
     }
     let lacking: string | undefined;
     for (const id of arcsNeeded) if (!lacking && !(await scoped.arcRepository.findById(id))) lacking = `the arc ${id}`;
-    for (const id of eventsNeeded) if (!lacking && !(await scoped.eventRepository.findById(id))) lacking = `the event ${id}`;
+    for (const id of eventsNeeded)
+      if (!lacking && !(await scoped.eventRepository.findById(id))) lacking = `the event ${id}`;
     if (!lacking) return undefined;
     // A report an earlier rebuild left that nobody collected is not this one's.
     container.liveStoreSyncService.takeReport(graphId);
@@ -460,7 +567,9 @@ export class GraphImporter {
     const report = container.liveStoreSyncService.takeReport(graphId);
     return [
       `The live store had drifted from the graph's head (it lacked ${lacking}, which the import builds on), so it was rebuilt from the head before the import; anything only the live store held is gone.`,
-      ...(report?.skipped ?? result.skipped).map((entry) => `The rebuild could not write ${entry.type} ${entry.id}: ${entry.reason}`),
+      ...(report?.skipped ?? result.skipped).map(
+        (entry) => `The rebuild could not write ${entry.type} ${entry.id}: ${entry.reason}`
+      ),
       ...(report?.warnings ?? result.warnings ?? []),
     ];
   }
@@ -492,7 +601,8 @@ export class GraphImporter {
     // by `type:id`, laid over the version this import records.
     const versionOnly = new Map<string, Record<string, unknown>>();
     const keepSource = (type: 'event' | 'arc' | 'relationship', id: string, data: Record<string, unknown>): void => {
-      if (typeof data.sourceRef === 'string' && data.sourceRef !== '') versionOnly.set(`${type}:${id}`, { sourceRef: data.sourceRef });
+      if (typeof data.sourceRef === 'string' && data.sourceRef !== '')
+        versionOnly.set(`${type}:${id}`, { sourceRef: data.sourceRef });
     };
 
     // What the import wrote, to record as one version once it is done.
@@ -517,7 +627,9 @@ export class GraphImporter {
     // the field when it names one, else the metadata's), and recorded as the
     // plan ends it, or not at all for a top-level arc.
     const arcMetadata = (arcData: Record<string, unknown>): Record<string, unknown> => {
-      const [read] = (withRecordedParents({ data: { arcs: [arcData] } }) as { data: { arcs: Array<Record<string, unknown>> } }).data.arcs;
+      const [read] = (
+        withRecordedParents({ data: { arcs: [arcData] } }) as { data: { arcs: Array<Record<string, unknown>> } }
+      ).data.arcs;
       const { parentArcId: _given, ...metadata } = (arcData.metadata as Record<string, unknown> | undefined) || {};
       const named = read?.parent_arc_id;
       if (typeof named === 'string' && named !== '') metadata.parentArcId = plan.finalId('arc', named);
@@ -540,7 +652,8 @@ export class GraphImporter {
       level: number;
       metadata: Record<string, unknown>;
     };
-    const arcOps: Array<{ kind: 'create' | 'update'; id: string; request: ArcRequest; data: Record<string, unknown> }> = [];
+    const arcOps: Array<{ kind: 'create' | 'update'; id: string; request: ArcRequest; data: Record<string, unknown> }> =
+      [];
     for (const planned of plan.arcs) {
       const arcData = arcs[planned.index];
       if (!arcData || !planned.originalId) continue;
@@ -567,7 +680,14 @@ export class GraphImporter {
     // as the API's does; this is the arc session's own check on the live
     // store, kept as an assertion (it reads only the arcs).
     try {
-      await hierarchy.preflight(arcOps.map((op): PlanStep => (op.kind === 'create' ? { kind: 'create', data: { id: op.id, ...op.request } } : { kind: 'update', id: op.id, data: op.request })));
+      await hierarchy.preflight(
+        arcOps.map(
+          (op): PlanStep =>
+            op.kind === 'create'
+              ? { kind: 'create', data: { id: op.id, ...op.request } }
+              : { kind: 'update', id: op.id, data: op.request }
+        )
+      );
     } catch (error) {
       if (error instanceof ValidationError) throw new ValidationErrorCLI(`Import refused: ${error.message}`);
       throw error;
@@ -578,7 +698,8 @@ export class GraphImporter {
       run: async () => {
         // The session puts back what it can and names what it could not.
         const failures = await hierarchy.undo();
-        if (failures.length > 0) throw new Error(failures.map((failure) => `arc ${failure.id}: ${failure.error}`).join('; '));
+        if (failures.length > 0)
+          throw new Error(failures.map((failure) => `arc ${failure.id}: ${failure.error}`).join('; '));
       },
     });
     for (const op of arcOps) {
@@ -622,8 +743,13 @@ export class GraphImporter {
         }
       }
       if (typeof meta.arcId === 'string') meta.arcId = plan.finalId('arc', meta.arcId);
-      if (Array.isArray(meta.arc_ids)) meta.arc_ids = meta.arc_ids.map((arcId) => (typeof arcId === 'string' ? plan.finalId('arc', arcId) : arcId));
-      const fields = { ...eventRequest(evtData), timestamp: instantOfAxisTime(time.time) ?? new Date(NaN), metadata: meta };
+      if (Array.isArray(meta.arc_ids))
+        meta.arc_ids = meta.arc_ids.map((arcId) => (typeof arcId === 'string' ? plan.finalId('arc', arcId) : arcId));
+      const fields = {
+        ...eventRequest(evtData),
+        timestamp: instantOfAxisTime(time.time) ?? new Date(NaN),
+        metadata: meta,
+      };
 
       // Under the plan's id, whatever the live store holds: an event it holds
       // (one the version does not, or the one overwritten) is updated, one it
@@ -631,19 +757,25 @@ export class GraphImporter {
       // version does.
       const before = await scoped.eventRepository.findById(id);
       if (before) {
-        undo.push({ what: `event ${id} (to put back as it was)`, run: async () => {
-          await scoped.eventRepository.update(id, {
-            description: before.description,
-            timestamp: before.timestamp,
-            actor: before.actor,
-            target: before.target,
-            metadata: before.metadata,
-          });
-        } });
+        undo.push({
+          what: `event ${id} (to put back as it was)`,
+          run: async () => {
+            await scoped.eventRepository.update(id, {
+              description: before.description,
+              timestamp: before.timestamp,
+              actor: before.actor,
+              target: before.target,
+              metadata: before.metadata,
+            });
+          },
+        });
         await scoped.eventRepository.update(id, fields);
         wrote('event', id, 'update');
       } else {
-        undo.push({ what: `event ${id} (to delete)`, run: () => scoped.eventRepository.delete(id).then(() => undefined) });
+        undo.push({
+          what: `event ${id} (to delete)`,
+          run: () => scoped.eventRepository.delete(id).then(() => undefined),
+        });
         await scoped.eventRepository.create({ id, ...fields });
         wrote('event', id, 'create');
       }
@@ -657,7 +789,9 @@ export class GraphImporter {
     // (a renamed event's copy). One that the plan writes over replaces the
     // graph's link of that id, whatever that one joined -- one to another
     // graph's event too, which only the version holds.
-    const liveLinks = new Map(((await scoped.causalService.getAllRelationships()) as StoredCausalRelationship[]).map((link) => [link.id, link]));
+    const liveLinks = new Map(
+      ((await scoped.causalService.getAllRelationships()) as StoredCausalRelationship[]).map((link) => [link.id, link])
+    );
     // Links the export holds without evidence (an old export): kept, with a
     // placeholder, and counted in one warning rather than failing the import.
     let linksWithoutEvidence = 0;
@@ -697,7 +831,11 @@ export class GraphImporter {
         // it is written to the version alone, as the API importer writes it.
         const id = planned.id || `link_${randomUUID()}`;
         await deleteOld();
-        if (old) undo.push({ what: `the link ${old.cause_event_id} -> ${old.effect_event_id} (to put back as it was)`, run: () => scoped.causalService.restoreCausalLink(old).then(() => undefined) });
+        if (old)
+          undo.push({
+            what: `the link ${old.cause_event_id} -> ${old.effect_event_id} (to put back as it was)`,
+            run: () => scoped.causalService.restoreCausalLink(old).then(() => undefined),
+          });
         crossGraphLinks.set(id, {
           id,
           cause_event_id: causeId,
@@ -721,7 +859,9 @@ export class GraphImporter {
       if (!causeEvent || !effectEvent) {
         // The plan found both events in the document or the graph, so this
         // one went missing while the import ran.
-        throw new CLIError(`The link ${causeId} -> ${effectId} could not be imported: its ${!causeEvent ? 'cause' : 'effect'} event is not in the graph`);
+        throw new CLIError(
+          `The link ${causeId} -> ${effectId} could not be imported: its ${!causeEvent ? 'cause' : 'effect'} event is not in the graph`
+        );
       }
       await deleteOld();
       // A link the service refuses (a cycle among events at one moment, say)
@@ -730,12 +870,18 @@ export class GraphImporter {
       try {
         // The plan's id; a link without one (a fragment's) gets a fresh one.
         const id = planned.id !== '' ? planned.id : undefined;
-        created = await scoped.causalService.createCausalLink(causeEvent, effectEvent, replacement, { storedText: true, id });
+        created = await scoped.causalService.createCausalLink(causeEvent, effectEvent, replacement, {
+          storedText: true,
+          id,
+        });
       } catch (error) {
         const notUndone: string[] = [];
         await putBack(notUndone);
         const reason = error instanceof Error ? error.message : String(error);
-        throw Object.assign(new ValidationErrorCLI(`Import refused: the link ${causeId} -> ${effectId} cannot be written: ${reason}`), { notUndone });
+        throw Object.assign(
+          new ValidationErrorCLI(`Import refused: the link ${causeId} -> ${effectId} cannot be written: ${reason}`),
+          { notUndone }
+        );
       }
       liveLinks.set(created.id, created);
       undo.push(
@@ -747,7 +893,10 @@ export class GraphImporter {
                 await scoped.causalService.restoreCausalLink(old);
               },
             }
-          : { what: `the link ${causeId} -> ${effectId} (to delete)`, run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined) }
+          : {
+              what: `the link ${causeId} -> ${effectId} (to delete)`,
+              run: () => scoped.causalService.deleteCausalLinkById(created).then(() => undefined),
+            }
       );
       if (planned.action === 'overwrite' || old) {
         // It replaces the graph's link whole: one that joined another graph's event leaves no graph id behind.
@@ -756,7 +905,11 @@ export class GraphImporter {
       }
       keepSource('relationship', created.id, relData);
       wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
-      steps.push({ operation: planned.action === 'overwrite' ? 'update' : 'create', type: 'relationship', id: `${causeId}_${effectId}` });
+      steps.push({
+        operation: planned.action === 'overwrite' ? 'update' : 'create',
+        type: 'relationship',
+        id: `${causeId}_${effectId}`,
+      });
       imported.relationships++;
       if (placeholder) linksWithoutEvidence++;
     }
@@ -766,7 +919,8 @@ export class GraphImporter {
     // events and arcs as it ends them (a renamed one's copy; one the import
     // leaves out is taken out of it).
     const pressureWrites = new Map<string, Record<string, unknown>>();
-    const ids = (value: unknown, kind: 'event' | 'arc'): string[] => (Array.isArray(value) ? value.map((id) => plan.finalId(kind, String(id))) : []);
+    const ids = (value: unknown, kind: 'event' | 'arc'): string[] =>
+      Array.isArray(value) ? value.map((id) => plan.finalId(kind, String(id))) : [];
     for (const planned of plan.pressures) {
       if (!pressures[planned.index] || !planned.originalId) continue;
       if (planned.action === 'skip') {
@@ -817,7 +971,9 @@ export class GraphImporter {
         const all = (await scoped.causalService.getAllRelationships()) as StoredCausalRelationship[];
         state.links = [...wroteLinks.values()].map((pair) => ({
           ...pair,
-          live: all.filter((link) => link.cause_event_id === pair.cause_event_id && link.effect_event_id === pair.effect_event_id),
+          live: all.filter(
+            (link) => link.cause_event_id === pair.cause_event_id && link.effect_event_id === pair.effect_event_id
+          ),
         }));
       }
       await container.graphWriteVersioningService.recordBatch(targetGraphId, state, steps);

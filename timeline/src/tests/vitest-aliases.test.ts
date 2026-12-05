@@ -13,7 +13,9 @@ describe('the vitest configs', () => {
   const tsconfig = fs.readFileSync(path.resolve(__dirname, '../../tsconfig.json'), 'utf8');
   // The bare (non-wildcard) path keys, such as `@althistory/calendar`; the
   // `@/...` wildcards are all covered by the `@` alias.
-  const bare = [...tsconfig.matchAll(/"([^"*]+)":\s*\[/g)].map((match) => match[1]).filter((key) => key.startsWith('@') && !key.startsWith('@/'));
+  const bare = [...tsconfig.matchAll(/"([^"*]+)":\s*\[/g)]
+    .map((match) => match[1])
+    .filter((key) => key.startsWith('@') && !key.startsWith('@/'));
 
   it('alias every bare path tsconfig maps', () => {
     expect(bare).toContain('@althistory/calendar');

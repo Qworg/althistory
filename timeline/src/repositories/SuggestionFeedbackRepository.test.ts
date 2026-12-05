@@ -44,17 +44,31 @@ describe('SuggestionFeedbackRepository', () => {
 
   it('takes back only the rejection, keeping the rating and the comments; `all` forgets the pair', async () => {
     const repository = new SuggestionFeedbackRepository({ dataDir });
-    await repository.record('g', { causeEventId: 'a', effectEventId: 'b', rating: 'needs_improvement', comment: 'Close' });
+    await repository.record('g', {
+      causeEventId: 'a',
+      effectEventId: 'b',
+      rating: 'needs_improvement',
+      comment: 'Close',
+    });
     await repository.record('g', { causeEventId: 'a', effectEventId: 'b', rejected: true });
 
     const undone = await repository.remove('g', 'a', 'b');
     expect(undone.changed).toBe(true);
     expect(undone.remaining).toEqual([
-      expect.objectContaining({ causeEventId: 'a', effectEventId: 'b', rejected: false, rating: 'needs_improvement', comment: 'Close' }),
+      expect.objectContaining({
+        causeEventId: 'a',
+        effectEventId: 'b',
+        rejected: false,
+        rating: 'needs_improvement',
+        comment: 'Close',
+      }),
     ]);
     expect((await repository.rejectedPairs('g'))('a', 'b')).toBe(false);
     // Nothing more to take back, but the rating is still there.
-    expect(await repository.remove('g', 'a', 'b')).toMatchObject({ changed: false, remaining: [expect.objectContaining({ rating: 'needs_improvement' })] });
+    expect(await repository.remove('g', 'a', 'b')).toMatchObject({
+      changed: false,
+      remaining: [expect.objectContaining({ rating: 'needs_improvement' })],
+    });
 
     expect(await repository.remove('g', 'a', 'b', 'all')).toEqual({ changed: true, remaining: [] });
     expect(await repository.list('g')).toEqual([]);
@@ -78,15 +92,19 @@ describe('SuggestionFeedbackRepository', () => {
     const repository = new SuggestionFeedbackRepository({ dataDir, maxRecords: 2 });
     await repository.record('g', { causeEventId: 'a', effectEventId: 'b', rejected: true });
     await repository.record('g', { causeEventId: 'a', effectEventId: 'c', rating: 'helpful' });
-    await expect(repository.record('g', { causeEventId: 'b', effectEventId: 'c', rejected: true })).rejects.toBeInstanceOf(
-      SuggestionFeedbackFullError
-    );
-    await expect(repository.record('g', { causeEventId: 'a', effectEventId: 'c', rejected: true })).resolves.toMatchObject({
+    await expect(
+      repository.record('g', { causeEventId: 'b', effectEventId: 'c', rejected: true })
+    ).rejects.toBeInstanceOf(SuggestionFeedbackFullError);
+    await expect(
+      repository.record('g', { causeEventId: 'a', effectEventId: 'c', rejected: true })
+    ).resolves.toMatchObject({
       rejected: true,
       rating: 'helpful',
     });
     // Another graph has its own room.
-    await expect(repository.record('h', { causeEventId: 'b', effectEventId: 'c', rejected: true })).resolves.toBeDefined();
+    await expect(
+      repository.record('h', { causeEventId: 'b', effectEventId: 'c', rejected: true })
+    ).resolves.toBeDefined();
   });
 
   it.each([['not json'], ['{}'], ['[]'], ['{"records":"x"}'], ['null']])(
@@ -116,7 +134,11 @@ describe('SuggestionFeedbackRepository', () => {
     expect(reads).toHaveBeenCalledTimes(1);
 
     // Another repository (or a copy) writes it.
-    await new SuggestionFeedbackRepository({ dataDir }).record('g', { causeEventId: 'c', effectEventId: 'd', rejected: true });
+    await new SuggestionFeedbackRepository({ dataDir }).record('g', {
+      causeEventId: 'c',
+      effectEventId: 'd',
+      rejected: true,
+    });
     expect((await repository.rejectedPairs('g'))('c', 'd')).toBe(true);
   });
 
@@ -130,7 +152,11 @@ describe('SuggestionFeedbackRepository', () => {
 
     await new SuggestionFeedbackRepository({ dataDir }).remove('g', 'a', 'b');
     expect((await repository.rejectedPairs('g'))('a', 'b')).toBe(false);
-    await new SuggestionFeedbackRepository({ dataDir }).record('h', { causeEventId: 'c', effectEventId: 'd', rejected: true });
+    await new SuggestionFeedbackRepository({ dataDir }).record('h', {
+      causeEventId: 'c',
+      effectEventId: 'd',
+      rejected: true,
+    });
     await copySuggestionFeedback(dataDir, 'h', 'g');
     expect((await repository.rejectedPairs('g'))('c', 'd')).toBe(true);
   });
@@ -138,13 +164,19 @@ describe('SuggestionFeedbackRepository', () => {
   it('keeps no longer a text than the limit, whoever calls it', async () => {
     const repository = new SuggestionFeedbackRepository({ dataDir });
     const long = 'x'.repeat(SUGGESTION_FEEDBACK_TEXT_LIMIT + 1);
-    await expect(repository.record('g', { causeEventId: 'a', effectEventId: 'b', comment: long })).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      repository.record('g', { causeEventId: 'a', effectEventId: 'b', comment: long })
+    ).rejects.toBeInstanceOf(ValidationError);
     await expect(
       repository.record('g', { causeEventId: 'a', effectEventId: 'b', improvementSuggestion: long })
     ).rejects.toBeInstanceOf(ValidationError);
     expect(await repository.list('g')).toEqual([]);
     await expect(
-      repository.record('g', { causeEventId: 'a', effectEventId: 'b', comment: 'x'.repeat(SUGGESTION_FEEDBACK_TEXT_LIMIT) })
+      repository.record('g', {
+        causeEventId: 'a',
+        effectEventId: 'b',
+        comment: 'x'.repeat(SUGGESTION_FEEDBACK_TEXT_LIMIT),
+      })
     ).resolves.toBeDefined();
   });
 
@@ -169,12 +201,16 @@ describe('SuggestionFeedbackRepository', () => {
     await fs.writeFile(`${fileOf('gx')}.corrupt-2026-01-01T00-00-00-000Z`, 'another graph');
 
     // Two writes queued, then the graph removed before they run.
-    const first = expect(repository.record('g', { causeEventId: 'c', effectEventId: 'd', rejected: true })).rejects.toBeInstanceOf(NotFoundError);
+    const first = expect(
+      repository.record('g', { causeEventId: 'c', effectEventId: 'd', rejected: true })
+    ).rejects.toBeInstanceOf(NotFoundError);
     const second = expect(repository.remove('g', 'a', 'b')).rejects.toBeInstanceOf(NotFoundError);
     await removeSuggestionFeedback(dataDir, 'g');
     await first;
     await second;
-    await expect(repository.record('g', { causeEventId: 'e', effectEventId: 'f', rejected: true })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      repository.record('g', { causeEventId: 'e', effectEventId: 'f', rejected: true })
+    ).rejects.toBeInstanceOf(NotFoundError);
 
     expect((await fs.readdir(directory())).sort()).toEqual(['gx.json.corrupt-2026-01-01T00-00-00-000Z']);
     // Nor does a copy into it bring it back.

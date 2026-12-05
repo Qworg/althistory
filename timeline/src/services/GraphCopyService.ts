@@ -98,7 +98,11 @@ function toNumericCount(val: unknown): number {
   if (typeof val === 'bigint') {
     return Number(val);
   }
-  if (typeof val === 'object' && 'toNumber' in val && typeof (val as { toNumber: () => number }).toNumber === 'function') {
+  if (
+    typeof val === 'object' &&
+    'toNumber' in val &&
+    typeof (val as { toNumber: () => number }).toNumber === 'function'
+  ) {
     return (val as { toNumber: () => number }).toNumber();
   }
   const parsed = Number(val);
@@ -148,7 +152,7 @@ export class GraphCopyService {
   }
 
   private async runCopyFullGraph(
-    sourceGraphId: string, 
+    sourceGraphId: string,
     targetGraphId: string,
     config: Partial<CopyConfig> = {}
   ): Promise<CopyResult> {
@@ -158,7 +162,7 @@ export class GraphCopyService {
       progressCallback: config.progressCallback,
       preserveIds: config.preserveIds ?? true,
       validateIntegrity: config.validateIntegrity ?? true,
-      beforeCopy: config.beforeCopy
+      beforeCopy: config.beforeCopy,
     };
 
     const result: CopyResult = {
@@ -168,14 +172,14 @@ export class GraphCopyService {
       copiedRelationships: 0,
       duration: 0,
       success: false,
-      errors: []
+      errors: [],
     };
 
     try {
       // Get total counts for progress tracking
       const totalCounts = await this.getTotalCounts(sourceGraphId);
       await copyConfig.beforeCopy?.(null);
-      
+
       // Copy nodes in batches
       const nodeResult = await this.copyAllNodes(sourceGraphId, targetGraphId, copyConfig, totalCounts);
       result.copiedNodes = nodeResult.copiedCount;
@@ -211,13 +215,18 @@ export class GraphCopyService {
   /**
    * Copy subset of graph by time range
    */
-  copyByTimeRange(sourceGraphId: string, timeRange: TimeRange, targetGraphId: string, config: Partial<CopyConfig> = {}): Promise<CopyResult> {
+  copyByTimeRange(
+    sourceGraphId: string,
+    timeRange: TimeRange,
+    targetGraphId: string,
+    config: Partial<CopyConfig> = {}
+  ): Promise<CopyResult> {
     return this.withSession(() => this.runCopyByTimeRange(sourceGraphId, timeRange, targetGraphId, config));
   }
 
   private async runCopyByTimeRange(
-    sourceGraphId: string, 
-    timeRange: TimeRange, 
+    sourceGraphId: string,
+    timeRange: TimeRange,
     targetGraphId: string,
     config: Partial<CopyConfig> = {}
   ): Promise<CopyResult> {
@@ -227,7 +236,7 @@ export class GraphCopyService {
       progressCallback: config.progressCallback,
       preserveIds: config.preserveIds ?? true,
       validateIntegrity: config.validateIntegrity ?? true,
-      beforeCopy: config.beforeCopy
+      beforeCopy: config.beforeCopy,
     };
 
     const result: CopyResult = {
@@ -237,7 +246,7 @@ export class GraphCopyService {
       copiedRelationships: 0,
       duration: 0,
       success: false,
-      errors: []
+      errors: [],
     };
 
     try {
@@ -245,7 +254,7 @@ export class GraphCopyService {
       const nodeIds = await this.getNodesInTimeRange(sourceGraphId, timeRange);
       const selected = new Set(nodeIds.filter((id): id is string => typeof id === 'string'));
       const plan = await copyConfig.beforeCopy?.(selected);
-      
+
       // Copy filtered nodes in batches
       const nodeResult = await this.copyFilteredNodes(sourceGraphId, targetGraphId, nodeIds, copyConfig);
       result.copiedNodes = nodeResult.copiedCount;
@@ -253,7 +262,12 @@ export class GraphCopyService {
       await this.applyArcPlan(targetGraphId, plan, copyConfig, result);
 
       // Copy relationships that connect the copied nodes
-      const relationshipResult = await this.copyFilteredRelationships(sourceGraphId, targetGraphId, nodeIds, copyConfig);
+      const relationshipResult = await this.copyFilteredRelationships(
+        sourceGraphId,
+        targetGraphId,
+        nodeIds,
+        copyConfig
+      );
       result.copiedRelationships = relationshipResult.copiedCount;
       result.errors?.push(...(relationshipResult.errors || []));
       await this.dropSourceMarkers(targetGraphId, result);
@@ -263,7 +277,12 @@ export class GraphCopyService {
 
       // Validate integrity if requested: against what was selected, not against the whole source
       if (copyConfig.validateIntegrity && result.success) {
-        const integrityReport = await this.validatePartialCopy(result, selected.size, relationshipResult.expectedCount, copyConfig.preserveIds);
+        const integrityReport = await this.validatePartialCopy(
+          result,
+          selected.size,
+          relationshipResult.expectedCount,
+          copyConfig.preserveIds
+        );
         if (!integrityReport.isValid) {
           result.success = false;
           result.errors?.push(...integrityReport.violations);
@@ -282,13 +301,18 @@ export class GraphCopyService {
   /**
    * Copy subset of graph by entity filter
    */
-  copyByEntityFilter(sourceGraphId: string, filter: EntityFilter, targetGraphId: string, config: Partial<CopyConfig> = {}): Promise<CopyResult> {
+  copyByEntityFilter(
+    sourceGraphId: string,
+    filter: EntityFilter,
+    targetGraphId: string,
+    config: Partial<CopyConfig> = {}
+  ): Promise<CopyResult> {
     return this.withSession(() => this.runCopyByEntityFilter(sourceGraphId, filter, targetGraphId, config));
   }
 
   private async runCopyByEntityFilter(
-    sourceGraphId: string, 
-    filter: EntityFilter, 
+    sourceGraphId: string,
+    filter: EntityFilter,
     targetGraphId: string,
     config: Partial<CopyConfig> = {}
   ): Promise<CopyResult> {
@@ -298,7 +322,7 @@ export class GraphCopyService {
       progressCallback: config.progressCallback,
       preserveIds: config.preserveIds ?? true,
       validateIntegrity: config.validateIntegrity ?? true,
-      beforeCopy: config.beforeCopy
+      beforeCopy: config.beforeCopy,
     };
 
     const result: CopyResult = {
@@ -308,7 +332,7 @@ export class GraphCopyService {
       copiedRelationships: 0,
       duration: 0,
       success: false,
-      errors: []
+      errors: [],
     };
 
     try {
@@ -316,7 +340,7 @@ export class GraphCopyService {
       const nodeIds = await this.getNodesMatchingFilter(sourceGraphId, filter);
       const selected = new Set(nodeIds.filter((id): id is string => typeof id === 'string'));
       const plan = await copyConfig.beforeCopy?.(selected);
-      
+
       // Copy filtered nodes in batches
       const nodeResult = await this.copyFilteredNodes(sourceGraphId, targetGraphId, nodeIds, copyConfig);
       result.copiedNodes = nodeResult.copiedCount;
@@ -324,7 +348,12 @@ export class GraphCopyService {
       await this.applyArcPlan(targetGraphId, plan, copyConfig, result);
 
       // Copy relationships that connect the copied nodes
-      const relationshipResult = await this.copyFilteredRelationships(sourceGraphId, targetGraphId, nodeIds, copyConfig);
+      const relationshipResult = await this.copyFilteredRelationships(
+        sourceGraphId,
+        targetGraphId,
+        nodeIds,
+        copyConfig
+      );
       result.copiedRelationships = relationshipResult.copiedCount;
       result.errors?.push(...(relationshipResult.errors || []));
       await this.dropSourceMarkers(targetGraphId, result);
@@ -334,7 +363,12 @@ export class GraphCopyService {
 
       // Validate integrity if requested: against what was selected, not against the whole source
       if (copyConfig.validateIntegrity && result.success) {
-        const integrityReport = await this.validatePartialCopy(result, selected.size, relationshipResult.expectedCount, copyConfig.preserveIds);
+        const integrityReport = await this.validatePartialCopy(
+          result,
+          selected.size,
+          relationshipResult.expectedCount,
+          copyConfig.preserveIds
+        );
         if (!integrityReport.isValid) {
           result.success = false;
           result.errors?.push(...integrityReport.violations);
@@ -363,7 +397,7 @@ export class GraphCopyService {
       missingNodes: [],
       missingRelationships: [],
       orphanedRelationships: [],
-      violations: []
+      violations: [],
     };
 
     try {
@@ -402,9 +436,9 @@ export class GraphCopyService {
       // Compile violations summary
       if (!report.isValid) {
         report.violations = [
-          ...report.missingNodes.map(msg => `Missing nodes: ${msg}`),
-          ...report.missingRelationships.map(msg => `Missing relationships: ${msg}`),
-          ...report.orphanedRelationships.map(msg => `Orphaned relationship: ${msg}`)
+          ...report.missingNodes.map((msg) => `Missing nodes: ${msg}`),
+          ...report.missingRelationships.map((msg) => `Missing relationships: ${msg}`),
+          ...report.orphanedRelationships.map((msg) => `Orphaned relationship: ${msg}`),
         ];
       }
 
@@ -439,7 +473,7 @@ export class GraphCopyService {
 
       return {
         nodes: toNumericCount(nodeResult.records[0]?.get('totalNodes')),
-        relationships: toNumericCount(relResult.records[0]?.get('totalRelationships'))
+        relationships: toNumericCount(relResult.records[0]?.get('totalRelationships')),
       };
     } catch (error) {
       throw new Error(`Failed to get total counts: ${error}`);
@@ -462,9 +496,15 @@ export class GraphCopyService {
 
     while (offset < totalCounts.nodes) {
       try {
-        const batchResult = await this.copyNodeBatch(sourceGraphId, targetGraphId, config.batchSize, offset, config.preserveIds);
+        const batchResult = await this.copyNodeBatch(
+          sourceGraphId,
+          targetGraphId,
+          config.batchSize,
+          offset,
+          config.preserveIds
+        );
         copiedCount += batchResult.copiedCount;
-        
+
         if (batchResult.errors.length > 0) {
           errors.push(...batchResult.errors);
         }
@@ -479,7 +519,7 @@ export class GraphCopyService {
             copiedRelationships: 0,
             currentBatch,
             totalBatches,
-            percentage: Math.round((copiedCount / totalCounts.nodes) * 50) // 50% for nodes
+            percentage: Math.round((copiedCount / totalCounts.nodes) * 50), // 50% for nodes
           });
         }
 
@@ -507,7 +547,7 @@ export class GraphCopyService {
     const rows = [...plan.arcs].map(([id, placement]) => ({
       id,
       parent: placement.parent,
-      level: Integer.fromNumber(placement.level)
+      level: Integer.fromNumber(placement.level),
     }));
     try {
       await this.session.run(
@@ -536,7 +576,13 @@ export class GraphCopyService {
     expectedRelationships: number,
     preserveIds = true
   ): Promise<IntegrityReport> {
-    const report: IntegrityReport = { isValid: true, missingNodes: [], missingRelationships: [], orphanedRelationships: [], violations: [] };
+    const report: IntegrityReport = {
+      isValid: true,
+      missingNodes: [],
+      missingRelationships: [],
+      orphanedRelationships: [],
+      violations: [],
+    };
     try {
       const labels = GRAPH_SCOPED_LABELS;
       // `n.id IS NOT NULL` (every entity that keeps its id has one) seeks each label's `(graphId, id)`
@@ -544,8 +590,12 @@ export class GraphCopyService {
       // (its copy markers are gone by now), so it is counted by the label scan: a predicate on `id`
       // would count none of it.
       const seek = preserveIds ? ' WHERE n.id IS NOT NULL' : '';
-      const nodeQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})${seek} RETURN count(n) AS total`).join(' UNION ALL ');
-      const relationshipQuery = labels.map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->()${seek} RETURN count(r) AS total`).join(' UNION ALL ');
+      const nodeQuery = labels
+        .map((label) => `MATCH (n:${label} {graphId: $graphId})${seek} RETURN count(n) AS total`)
+        .join(' UNION ALL ');
+      const relationshipQuery = labels
+        .map((label) => `MATCH (n:${label} {graphId: $graphId})-[r]->()${seek} RETURN count(r) AS total`)
+        .join(' UNION ALL ');
       const sum = async (query: string): Promise<number> => {
         const answer = await this.session.run(query, { graphId: copyResult.targetGraphId });
         return answer.records.reduce((total, record) => total + toNumericCount(record.get('total')), 0);
@@ -553,15 +603,17 @@ export class GraphCopyService {
       const nodes = await sum(nodeQuery);
       if (nodes !== expectedNodes) report.missingNodes.push(`selected ${expectedNodes}, found ${nodes}`);
       const relationships = await sum(relationshipQuery);
-      if (relationships !== expectedRelationships) report.missingRelationships.push(`selected ${expectedRelationships}, found ${relationships}`);
+      if (relationships !== expectedRelationships)
+        report.missingRelationships.push(`selected ${expectedRelationships}, found ${relationships}`);
       const orphans = await this.findOrphanedRelationships(copyResult.targetGraphId);
       if (orphans.length > 0) report.orphanedRelationships = orphans;
-      report.isValid = report.missingNodes.length === 0 && report.missingRelationships.length === 0 && orphans.length === 0;
+      report.isValid =
+        report.missingNodes.length === 0 && report.missingRelationships.length === 0 && orphans.length === 0;
       if (!report.isValid) {
         report.violations = [
           ...report.missingNodes.map((msg) => `Missing nodes: ${msg}`),
           ...report.missingRelationships.map((msg) => `Missing relationships: ${msg}`),
-          ...report.orphanedRelationships.map((msg) => `Orphaned relationship: ${msg}`)
+          ...report.orphanedRelationships.map((msg) => `Orphaned relationship: ${msg}`),
         ];
       }
       return report;
@@ -609,15 +661,21 @@ export class GraphCopyService {
         copiedRelationships: 0,
         currentBatch: 1,
         totalBatches: 1,
-        percentage: 100
+        percentage: 100,
       });
     }
 
     while (offset < totalCounts.relationships) {
       try {
-        const batchResult = await this.copyRelationshipBatch(sourceGraphId, targetGraphId, config.batchSize, offset, config.preserveIds);
+        const batchResult = await this.copyRelationshipBatch(
+          sourceGraphId,
+          targetGraphId,
+          config.batchSize,
+          offset,
+          config.preserveIds
+        );
         copiedCount += batchResult.copiedCount;
-        
+
         if (batchResult.errors.length > 0) {
           errors.push(...batchResult.errors);
         }
@@ -632,7 +690,7 @@ export class GraphCopyService {
             copiedRelationships: copiedCount,
             currentBatch,
             totalBatches,
-            percentage: 50 + Math.round((copiedCount / totalCounts.relationships) * 50) // 50% + relationships
+            percentage: 50 + Math.round((copiedCount / totalCounts.relationships) * 50), // 50% + relationships
           });
         }
 
@@ -691,7 +749,7 @@ export class GraphCopyService {
       targetGraphId,
       batchSize: Integer.fromNumber(batchSize),
       offset: Integer.fromNumber(offset),
-      preserveIds
+      preserveIds,
     };
 
     try {
@@ -772,7 +830,7 @@ export class GraphCopyService {
       sourceGraphId,
       targetGraphId,
       batchSize: Integer.fromNumber(batchSize),
-      offset: Integer.fromNumber(offset)
+      offset: Integer.fromNumber(offset),
     };
 
     try {
@@ -799,13 +857,13 @@ export class GraphCopyService {
     try {
       const result = await this.session.run(query, { graphId });
       const counts: Record<string, number> = {};
-      
+
       for (const record of result.records) {
         const label = record.get('label');
         const count = record.get('count');
         counts[label] = toNumericCount(count);
       }
-      
+
       return counts;
     } catch (error) {
       throw new Error(`Failed to get node counts: ${error}`);
@@ -826,13 +884,13 @@ export class GraphCopyService {
     try {
       const result = await this.session.run(query, { graphId });
       const counts: Record<string, number> = {};
-      
+
       for (const record of result.records) {
         const relType = record.get('relType');
         const count = record.get('count');
         counts[relType] = toNumericCount(count);
       }
-      
+
       return counts;
     } catch (error) {
       throw new Error(`Failed to get relationship counts: ${error}`);
@@ -854,7 +912,7 @@ export class GraphCopyService {
 
     try {
       const result = await this.session.run(query, { graphId });
-      return result.records.map(record => record.get('orphan'));
+      return result.records.map((record) => record.get('orphan'));
     } catch (error) {
       throw new Error(`Failed to find orphaned relationships: ${error}`);
     }
@@ -884,12 +942,12 @@ export class GraphCopyService {
     const parameters = {
       graphId,
       startTime: timeRange.start.toISOString(),
-      endTime: timeRange.end.toISOString()
+      endTime: timeRange.end.toISOString(),
     };
 
     try {
       const result = await runTemporal(this.session, query, parameters);
-      return result.records.map(record => record.get('nodeKey'));
+      return result.records.map((record) => record.get('nodeKey'));
     } catch (error) {
       throw new Error(`Failed to get nodes in time range: ${error}`);
     }
@@ -932,7 +990,7 @@ export class GraphCopyService {
 
     try {
       const result = await runTemporal(this.session, query, parameters);
-      return result.records.map(record => record.get('nodeKey'));
+      return result.records.map((record) => record.get('nodeKey'));
     } catch (error) {
       throw new Error(`Failed to get nodes matching filter: ${error}`);
     }
@@ -955,9 +1013,14 @@ export class GraphCopyService {
     while (offset < nodeIds.length) {
       try {
         const batchNodeIds = nodeIds.slice(offset, offset + config.batchSize);
-        const batchResult = await this.copyNodeBatchByIds(sourceGraphId, targetGraphId, batchNodeIds, config.preserveIds);
+        const batchResult = await this.copyNodeBatchByIds(
+          sourceGraphId,
+          targetGraphId,
+          batchNodeIds,
+          config.preserveIds
+        );
         copiedCount += batchResult.copiedCount;
-        
+
         if (batchResult.errors.length > 0) {
           errors.push(...batchResult.errors);
         }
@@ -972,7 +1035,7 @@ export class GraphCopyService {
             copiedRelationships: 0,
             currentBatch,
             totalBatches,
-            percentage: Math.round((copiedCount / nodeIds.length) * 50) // 50% for nodes
+            percentage: Math.round((copiedCount / nodeIds.length) * 50), // 50% for nodes
           });
         }
 
@@ -998,7 +1061,7 @@ export class GraphCopyService {
     const errors: string[] = [];
     let copiedCount = 0;
     let offset = 0;
-    
+
     // Get relationships between the filtered nodes
     const relationshipIds = await this.getRelationshipsBetweenNodes(sourceGraphId, nodeIds);
     const totalBatches = Math.ceil(relationshipIds.length / config.batchSize);
@@ -1011,16 +1074,21 @@ export class GraphCopyService {
         copiedRelationships: 0,
         currentBatch: 1,
         totalBatches: 1,
-        percentage: 100
+        percentage: 100,
       });
     }
 
     while (offset < relationshipIds.length) {
       try {
         const batchRelIds = relationshipIds.slice(offset, offset + config.batchSize);
-        const batchResult = await this.copyRelationshipBatchByIds(sourceGraphId, targetGraphId, batchRelIds, config.preserveIds);
+        const batchResult = await this.copyRelationshipBatchByIds(
+          sourceGraphId,
+          targetGraphId,
+          batchRelIds,
+          config.preserveIds
+        );
         copiedCount += batchResult.copiedCount;
-        
+
         if (batchResult.errors.length > 0) {
           errors.push(...batchResult.errors);
         }
@@ -1035,7 +1103,7 @@ export class GraphCopyService {
             copiedRelationships: copiedCount,
             currentBatch,
             totalBatches,
-            percentage: 50 + Math.round((copiedCount / relationshipIds.length) * 50) // 50% + relationships
+            percentage: 50 + Math.round((copiedCount / relationshipIds.length) * 50), // 50% + relationships
           });
         }
 
@@ -1089,7 +1157,7 @@ export class GraphCopyService {
       sourceGraphId,
       targetGraphId,
       nodeIds,
-      preserveIds
+      preserveIds,
     };
 
     try {
@@ -1116,7 +1184,7 @@ export class GraphCopyService {
 
     try {
       const result = await this.session.run(query, { graphId, nodeIds });
-      return result.records.map(record => record.get('relId').toString());
+      return result.records.map((record) => record.get('relId').toString());
     } catch (error) {
       throw new Error(`Failed to get relationships between nodes: ${error}`);
     }
@@ -1153,7 +1221,7 @@ export class GraphCopyService {
     const parameters = {
       sourceGraphId,
       targetGraphId,
-      relationshipIds: relationshipIds.map(id => parseInt(id))
+      relationshipIds: relationshipIds.map((id) => parseInt(id)),
     };
 
     try {

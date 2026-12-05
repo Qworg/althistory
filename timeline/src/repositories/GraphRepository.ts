@@ -19,7 +19,13 @@ import {
   MergeParent,
   EntityType,
 } from '../models/Graph';
-import { VersionRepository, EntityChanges, ResolvedGraphData, ResolveOptions, TreeSelection } from './VersionRepository';
+import {
+  VersionRepository,
+  EntityChanges,
+  ResolvedGraphData,
+  ResolveOptions,
+  TreeSelection,
+} from './VersionRepository';
 import { removeSuggestionFeedback } from './SuggestionFeedbackRepository';
 
 export interface GraphRepositoryConfig {
@@ -76,7 +82,7 @@ export class GraphRepository {
     // The first durable step is the point of no return (see requestBudget.ts).
     beginCommit();
     const graph = new Graph(data);
-    
+
     // Initialize version storage for this graph
     await this.versionRepository.initializeGraph(graph.id);
 
@@ -144,13 +150,13 @@ export class GraphRepository {
       }
       try {
         const metadata = await this.loadGraphMetadata(graphId);
-        
+
         // Filter by status if specified. A copy still filling is listed only
         // when asked for by its status: it cannot be opened yet (#47).
         if (status ? metadata.status !== status : metadata.status === 'copying') {
           continue;
         }
-        
+
         // What the list shows is what a graph read by id shows: the calendar
         // as far as it checks out, never the stored text a newer rule refuses
         // (an open text-direction control would reorder the graph's card).
@@ -164,9 +170,7 @@ export class GraphRepository {
     }
 
     // Sort by updatedAt descending
-    graphs.sort((a, b) => 
-      new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-    );
+    graphs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
     const total = graphs.length;
     const paginated = graphs.slice(offset, offset + limit);
@@ -242,7 +246,7 @@ export class GraphRepository {
     // Remove from index
     let wasActive = false;
     await this.mutateIndex((index) => {
-      index.graphs = index.graphs.filter(gid => gid !== id);
+      index.graphs = index.graphs.filter((gid) => gid !== id);
       if (index.activeGraphId === id) {
         wasActive = true;
         index.activeGraphId = null;
@@ -306,11 +310,7 @@ export class GraphRepository {
   /**
    * Get version history for a graph
    */
-  async getVersionHistory(
-    graphId: string,
-    limit = 50,
-    offset = 0
-  ): Promise<{ versions: VersionRef[]; total: number }> {
+  async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
     return this.versionRepository.getVersionHistory(graphId, limit, offset);
   }
 
@@ -397,13 +397,7 @@ export class GraphRepository {
             mergeParent,
             expectedParentVersion
           )
-        : await this.versionRepository.commit(
-            graphId,
-            changes,
-            operation,
-            description,
-            userId
-          );
+        : await this.versionRepository.commit(graphId, changes, operation, description, userId);
 
     // Update graph metadata. The version is recorded by now, so the metadata
     // is part of the same write: a timeout that arrives meanwhile waits for it
@@ -424,7 +418,9 @@ export class GraphRepository {
     const run = (metadataQueues.get(key) ?? Promise.resolve()).then(async () => {
       if (!(await this.findById(graphId))) return;
       const latest = await this.versionRepository.getLatestVersion(graphId);
-      const reckoned = (latest ? await this.advanceMetadata(graphId, latest.treeHash, known) : undefined) ?? (await this.recount(graphId));
+      const reckoned =
+        (latest ? await this.advanceMetadata(graphId, latest.treeHash, known) : undefined) ??
+        (await this.recount(graphId));
       await this.storeMetadata(graphId, reckoned);
     });
     const settled = run.catch(() => undefined);
@@ -457,13 +453,16 @@ export class GraphRepository {
       // Not kept: under overlapping commits this can lag the head a commit has just stored.
       const after = await this.versionRepository.getTree(graphId, headTree, { keep: false });
       const before =
-        known?.hash === kept.headTree ? known.tree : await this.versionRepository.getTree(graphId, kept.headTree, { keep: false });
+        known?.hash === kept.headTree
+          ? known.tree
+          : await this.versionRepository.getTree(graphId, kept.headTree, { keep: false });
       // A summary of every event its tree names, or none to start from; each
       // unread event one that tree names, with the object it could not read.
       if (kept.events !== Object.keys(before.events).length) return undefined;
       for (const id of Object.keys(kept.unread)) if (own(before.events, id) !== own(kept.unread, id)) return undefined;
       const changed = new Set<string>();
-      for (const id of Object.keys(before.events)) if (own(before.events, id) !== own(after.events, id)) changed.add(id);
+      for (const id of Object.keys(before.events))
+        if (own(before.events, id) !== own(after.events, id)) changed.add(id);
       for (const id of Object.keys(after.events)) if (own(before.events, id) !== own(after.events, id)) changed.add(id);
       // The unread events this commit left alone, read again: one that could not be read for a moment is read now.
       const retried = Object.keys(kept.unread).filter((id) => !changed.has(id));
@@ -534,7 +533,9 @@ export class GraphRepository {
   ): Promise<ResolvedGraphData> {
     // Options are forwarded only when given, so a plain checkout keeps its two-argument call.
     const read = (at: number): Promise<ResolvedGraphData> =>
-      options.strict || options.missing ? this.versionRepository.checkout(graphId, at, options) : this.versionRepository.checkout(graphId, at);
+      options.strict || options.missing
+        ? this.versionRepository.checkout(graphId, at, options)
+        : this.versionRepository.checkout(graphId, at);
     if (version !== undefined) {
       return read(version);
     }
@@ -558,25 +559,27 @@ export class GraphRepository {
    * resolves them (same `strict` and `missing` rules) and nothing else: the
    * objects read, and the time taken, follow the selection, not the graph.
    */
-  async checkoutSelected(graphId: string, selection: TreeSelection, options: ResolveOptions = {}): Promise<ResolvedGraphData> {
+  async checkoutSelected(
+    graphId: string,
+    selection: TreeSelection,
+    options: ResolveOptions = {}
+  ): Promise<ResolvedGraphData> {
     const latest = await this.versionRepository.getLatestVersion(graphId);
     if (!latest) return { events: {}, arcs: {}, relationships: {}, pressures: {} };
     return this.versionRepository.checkoutSelected(graphId, latest.version, selection, options);
   }
 
   /** How many entities of each kind the head names (no objects are read). */
-  async getHeadCounts(graphId: string): Promise<{ events: number; arcs: number; relationships: number; pressures: number }> {
+  async getHeadCounts(
+    graphId: string
+  ): Promise<{ events: number; arcs: number; relationships: number; pressures: number }> {
     return this.versionRepository.getHeadCounts(graphId);
   }
 
   /**
    * Branch a graph
    */
-  async branch(
-    sourceGraphId: string,
-    name: string,
-    description?: string
-  ): Promise<Graph> {
+  async branch(sourceGraphId: string, name: string, description?: string): Promise<Graph> {
     const source = await this.findById(sourceGraphId);
     if (!source) {
       throw new Error(`Source graph not found: ${sourceGraphId}`);
@@ -593,7 +596,7 @@ export class GraphRepository {
     // Create new graph with branch metadata. `null` means the source had no
     // versions, i.e. there is no fork point to recover.
     const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null);
-    
+
     // Initialize version storage
     await this.versionRepository.initializeGraph(branchGraph.id);
 
@@ -623,12 +626,7 @@ export class GraphRepository {
 
     // Commit the initial state
     if (changes.added.length > 0) {
-      await this.versionRepository.commit(
-        branchGraph.id,
-        changes,
-        'branch',
-        `Branched from ${source.name}`
-      );
+      await this.versionRepository.commit(branchGraph.id, changes, 'branch', `Branched from ${source.name}`);
     }
 
     // Save graph metadata
@@ -746,7 +744,7 @@ export class GraphRepository {
     beginCommit();
     const graphDir = path.join(this.dataDir, 'graphs', graph.id);
     await fs.promises.mkdir(graphDir, { recursive: true });
-    
+
     const metadataPath = this.getGraphMetadataPath(graph.id);
     // As stored: a calendar field a newer rule refuses is kept on disk, not dropped by an unrelated edit.
     // Atomically: a reader that caught the file half written reported the graph missing (#45).
@@ -774,7 +772,8 @@ export class GraphRepository {
       // Only `saveIndex` writes the index, atomically, so an unreadable one was
       // damaged by hand or by the disk; a change on top of it would replace
       // the list with that one change.
-      if (strict) throw new Error(`The graph index ${this.graphsIndexPath} cannot be read: ${(error as Error).message}`);
+      if (strict)
+        throw new Error(`The graph index ${this.graphsIndexPath} cannot be read: ${(error as Error).message}`);
       return { graphs: [], activeGraphId: null };
     }
   }
@@ -783,7 +782,6 @@ export class GraphRepository {
   private async saveIndex(index: GraphIndex): Promise<void> {
     await writeFileAtomically(this.graphsIndexPath, JSON.stringify(index, null, 2));
   }
-
 
   /**
    * Read, change and write the index as one step. Two graphs created at once
@@ -804,7 +802,10 @@ export class GraphRepository {
       await this.saveIndex(index);
     });
     // A failed change must not block the ones queued after it.
-    indexQueues.set(key, run.catch(() => undefined));
+    indexQueues.set(
+      key,
+      run.catch(() => undefined)
+    );
     return run;
   }
 }
@@ -983,7 +984,6 @@ function isMissingFile(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
-
 
 /** The queue of changes to each index file, shared by every repository in the process. */
 const indexQueues = new Map<string, Promise<unknown>>();

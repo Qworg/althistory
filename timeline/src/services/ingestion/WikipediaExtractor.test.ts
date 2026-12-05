@@ -124,9 +124,7 @@ describe('parseWikipediaPagePayload', () => {
   });
 
   it('surfaces a MediaWiki error object', () => {
-    expect(() => parseWikipediaPagePayload({ error: { code: 'missingtitle' } }, 'X')).toThrow(
-      /missingtitle/
-    );
+    expect(() => parseWikipediaPagePayload({ error: { code: 'missingtitle' } }, 'X')).toThrow(/missingtitle/);
   });
 });
 
@@ -180,9 +178,7 @@ describe('renderWikiTemplates', () => {
   it('renders date templates from their year|month|day arguments', () => {
     expect(renderWikiTemplates('{{Birth date|1879|3|14}}', 'infobox')).toBe('14 March 1879');
     expect(renderWikiTemplates('{{Start date|1066|10|14|df=y}}', 'infobox')).toBe('14 October 1066');
-    expect(renderWikiTemplates('{{Death date and age|1955|4|18|1879|3|14}}', 'infobox')).toBe(
-      '18 April 1955'
-    );
+    expect(renderWikiTemplates('{{Death date and age|1955|4|18|1879|3|14}}', 'infobox')).toBe('18 April 1955');
   });
 
   it('renders a date inside a formatting wrapper', () => {
@@ -242,9 +238,7 @@ describe('WikipediaExtractor', () => {
       'Hailesaltede, near Hastings, Sussex, England (today Battle, East Sussex, England)'
     );
 
-    const proseEvent = result.events.find((event) =>
-      event.description.includes('was fought on 14 October 1066')
-    );
+    const proseEvent = result.events.find((event) => event.description.includes('was fought on 14 October 1066'));
     expect(proseEvent).toBeDefined();
     expect(proseEvent?.source.type).toBe('wikipedia');
     expect(proseEvent?.actor).toBe('Battle of Hastings');
@@ -268,19 +262,14 @@ describe('WikipediaExtractor', () => {
       'Ada Lovelace — Birth Date: 10 December 1815',
       'Ada Lovelace — Death Date: 27 November 1852',
     ]);
-    expect(infoboxEvents.map((event) => event.timestamp)).toEqual([
-      '1815-12-10T00:00:00Z',
-      '1852-11-27T00:00:00Z',
-    ]);
+    expect(infoboxEvents.map((event) => event.timestamp)).toEqual(['1815-12-10T00:00:00Z', '1852-11-27T00:00:00Z']);
     // The recorded prose carries the same dates, so a prose event is expected
     // alongside the two infobox ones.
     expect(result.events.length).toBeGreaterThan(infoboxEvents.length);
   });
 
   it('parses the nested templates in the real infobox without truncating its fields', () => {
-    const fields = parseTemplateFields(
-      extractTemplates(wikipediaFixture.parse.wikitext, 'Infobox')[0]
-    );
+    const fields = parseTemplateFields(extractTemplates(wikipediaFixture.parse.wikitext, 'Infobox')[0]);
 
     expect(fields.date).toBe('14 October 1066');
     expect(fields.combatant1).toBe('[[Duchy of Normandy]]');

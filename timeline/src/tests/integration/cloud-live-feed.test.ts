@@ -142,7 +142,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     const headers: Record<string, string> = { 'X-API-Key': key, 'Content-Type': 'application/json' };
     if (graph) headers['X-Graph-Id'] = graph;
-    const response = await fetch(`${base}${url}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const response = await fetch(`${base}${url}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   }
   /** A copy runs as a job (#47): its status, polled until it is no longer in progress, or its error. */
@@ -155,7 +159,6 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     }
     throw new Error(`copy ${copyId} did not finish`);
   }
-
 
   async function token(key: string, graph: string, mode?: 'feed'): Promise<{ status: number; token?: string }> {
     const res = await http('POST', '/api/stream/token', key, graph, mode ? { mode } : {});
@@ -232,10 +235,33 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     graphsMade.push(graphA, graphB);
 
     const rateLimit = { requestsPerMinute: 1000, requestsPerHour: 10000, requestsPerDay: 100000, concurrentStreams: 8 };
-    const everything: Permission[] = ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'];
-    agentKey = (await container.authService.createApiKey({ name: 'Cloud agent', permissions: everything, rateLimit })).key;
-    graphAKey = (await container.authService.createApiKey({ name: 'Graph A only', permissions: everything, allowedGraphs: [graphA], rateLimit })).key;
-    generateKey = (await container.authService.createApiKey({ name: 'Cloud generator', permissions: ['generate', 'read:events', 'read:graphs'], rateLimit })).key;
+    const everything: Permission[] = [
+      'read:events',
+      'write:events',
+      'read:arcs',
+      'write:arcs',
+      'read:relationships',
+      'write:relationships',
+      'read:graphs',
+      'write:graphs',
+    ];
+    agentKey = (await container.authService.createApiKey({ name: 'Cloud agent', permissions: everything, rateLimit }))
+      .key;
+    graphAKey = (
+      await container.authService.createApiKey({
+        name: 'Graph A only',
+        permissions: everything,
+        allowedGraphs: [graphA],
+        rateLimit,
+      })
+    ).key;
+    generateKey = (
+      await container.authService.createApiKey({
+        name: 'Cloud generator',
+        permissions: ['generate', 'read:events', 'read:graphs'],
+        rateLimit,
+      })
+    ).key;
 
     await app.start();
   });
@@ -299,15 +325,30 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const res = await http('POST', '/api/batch/events', agentKey, graphA, {
         graphId: graphA,
         events: [
-          { description: 'First flood', actor: 'The Tide', target: 'Harbour League', timestamp: '1210-03-01T00:00:00.000Z' },
-          { description: 'Second flood', actor: 'The Tide', target: 'Harbour League', timestamp: '1220-03-01T00:00:00.000Z' },
+          {
+            description: 'First flood',
+            actor: 'The Tide',
+            target: 'Harbour League',
+            timestamp: '1210-03-01T00:00:00.000Z',
+          },
+          {
+            description: 'Second flood',
+            actor: 'The Tide',
+            target: 'Harbour League',
+            timestamp: '1220-03-01T00:00:00.000Z',
+          },
         ],
       });
       expect(res.status).toBe(201);
       const created = res.body.created as string[];
 
       const change = await client.nextOf('change');
-      expect(change).toMatchObject({ kind: 'entities', operation: 'create', graphId: graphA, summary: 'Added 2 events in a batch' });
+      expect(change).toMatchObject({
+        kind: 'entities',
+        operation: 'create',
+        graphId: graphA,
+        summary: 'Added 2 events in a batch',
+      });
       expect((change.entities as Array<{ id: string }>).map((entity) => entity.id).sort()).toEqual([...created].sort());
       for (const id of created) expect(await neo4jGraphOf('Event', id)).toBe(graphA);
       const head = await container.graphRepository.checkout(graphA);
@@ -315,18 +356,38 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     });
 
     it('never lets a create take the place of an arc, nor loses an arc deleted and made again in one batch, in Neo4j', async () => {
-      const arc = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0, ...extra });
+      const arc = (id: string, extra: Record<string, unknown> = {}) => ({
+        id,
+        name: id,
+        start_time: '1800-01-01T00:00:00.000Z',
+        end_time: '1900-01-01T00:00:00.000Z',
+        level: 0,
+        ...extra,
+      });
       await http('POST', '/api/arcs', agentKey, graphA, arc('keep-me')).then((res) => expect(res.status).toBe(201));
       const before = (await container.graphRepository.checkout(graphA)).arcs['keep-me'];
       const failing = { type: 'update_event', data: { id: 'no-such-event', description: 'x' } };
 
       // A create naming an arc that is there is refused, and the arc is as it was.
-      expect((await http('POST', '/api/arcs', agentKey, graphA, arc('keep-me', { name: 'clobbered' }))).status).toBe(400);
-      expect((await http('POST', '/api/batch/transaction', agentKey, graphA, { graphId: graphA, operations: [{ type: 'create_arc', data: arc('keep-me', { name: 'clobbered' }) }] })).status).toBe(400);
+      expect((await http('POST', '/api/arcs', agentKey, graphA, arc('keep-me', { name: 'clobbered' }))).status).toBe(
+        400
+      );
+      expect(
+        (
+          await http('POST', '/api/batch/transaction', agentKey, graphA, {
+            graphId: graphA,
+            operations: [{ type: 'create_arc', data: arc('keep-me', { name: 'clobbered' }) }],
+          })
+        ).status
+      ).toBe(400);
       // Deleted and made again in one batch that then fails: refused before anything is written.
       const refused = await http('POST', '/api/batch/transaction', agentKey, graphA, {
         graphId: graphA,
-        operations: [{ type: 'delete_arc', data: { id: 'keep-me' } }, { type: 'create_arc', data: arc('keep-me', { name: 'again' }) }, failing],
+        operations: [
+          { type: 'delete_arc', data: { id: 'keep-me' } },
+          { type: 'create_arc', data: arc('keep-me', { name: 'again' }) },
+          failing,
+        ],
       });
       expect(refused.status).toBe(400);
       const { arcRepository } = await container.graphScopedRepositories(graphA);
@@ -334,13 +395,22 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect((await container.graphRepository.checkout(graphA)).arcs['keep-me']).toEqual(before);
     });
 
-    it('takes a create of an arc id another graph holds, in both doors, and leaves that graph\'s arc alone (#35)', async () => {
-      const arc = (id: string, name: string) => ({ id, name, start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0 });
+    it("takes a create of an arc id another graph holds, in both doors, and leaves that graph's arc alone (#35)", async () => {
+      const arc = (id: string, name: string) => ({
+        id,
+        name,
+        start_time: '1800-01-01T00:00:00.000Z',
+        end_time: '1900-01-01T00:00:00.000Z',
+        level: 0,
+      });
       // An id is unique within a graph: a branch holds its parent's ids, so graph B may take what graph A has.
       expect((await http('POST', '/api/arcs', agentKey, graphA, arc('held-elsewhere', 'in A'))).status).toBe(201);
       expect((await http('POST', '/api/arcs', agentKey, graphB, arc('held-elsewhere', 'in B'))).status).toBe(201);
       expect((await http('POST', '/api/arcs', agentKey, graphA, arc('held-by-batch', 'in A'))).status).toBe(201);
-      const batch = await http('POST', '/api/batch/transaction', agentKey, graphB, { graphId: graphB, operations: [{ type: 'create_arc', data: arc('held-by-batch', 'in B') }] });
+      const batch = await http('POST', '/api/batch/transaction', agentKey, graphB, {
+        graphId: graphB,
+        operations: [{ type: 'create_arc', data: arc('held-by-batch', 'in B') }],
+      });
       expect(batch.status).toBe(200);
       const inA = await container.graphScopedRepositories(graphA);
       const inB = await container.graphScopedRepositories(graphB);
@@ -355,35 +425,66 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect(JSON.stringify(again.body)).not.toMatch(/Neo4jError|Node\(\d+\)/);
     });
 
-    it('copies a graph under the source\'s ids, with a version of its own that rollback, export and a branch read (#35)', async () => {
+    it("copies a graph under the source's ids, with a version of its own that rollback, export and a branch read (#35)", async () => {
       const made = await http('POST', '/api/graphs', agentKey, undefined, { name: 'Copy source' });
       const source = ((made.body.data ?? made.body) as { id: string }).id;
       graphsMade.push(source);
-      const arc = (await http('POST', '/api/arcs', agentKey, source, { name: 'The Age', start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0 })).body.data as { id: string };
+      const arc = (
+        await http('POST', '/api/arcs', agentKey, source, {
+          name: 'The Age',
+          start_time: '1800-01-01T00:00:00.000Z',
+          end_time: '1900-01-01T00:00:00.000Z',
+          level: 0,
+        })
+      ).body.data as { id: string };
       const event = (id: string, description: string, timestamp: string) =>
-        http('POST', '/api/events', agentKey, source, { id, description, actor: 'A', target: 'B', timestamp }).then((res) => (res.body.data as { id: string }).id);
+        http('POST', '/api/events', agentKey, source, { id, description, actor: 'A', target: 'B', timestamp }).then(
+          (res) => (res.body.data as { id: string }).id
+        );
       const first = await event('copy-event-1', 'First', '1810-01-01T00:00:00.000Z');
       const second = await event('copy-event-2', 'Second', '1820-01-01T00:00:00.000Z');
-      expect((await http('POST', '/api/causal/link', agentKey, source, { causeEventId: first, effectEventId: second, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' } })).status).toBe(201);
+      expect(
+        (
+          await http('POST', '/api/causal/link', agentKey, source, {
+            causeEventId: first,
+            effectEventId: second,
+            relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Seen' },
+          })
+        ).status
+      ).toBe(201);
 
-      const copied = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: 'Copy target' });
+      const copied = await http('POST', '/api/graphs/copy', agentKey, undefined, {
+        sourceGraphId: source,
+        targetName: 'Copy target',
+      });
       expect(copied.status).toBe(202);
-      const target = ((copied.body.data as { id: string }).id);
+      const target = (copied.body.data as { id: string }).id;
       graphsMade.push(target);
       expect(await copyFinished(target)).toBe('completed');
 
       // The copy's entities answer to the source's ids.
       expect((await http('GET', `/api/events/${first}`, agentKey, target)).status).toBe(200);
       expect((await http('GET', `/api/arcs/${arc.id}`, agentKey, target)).status).toBe(200);
-      expect((await http('PUT', `/api/events/${first}`, agentKey, target, { description: 'Edited in the copy' })).status).toBe(200);
-      expect((await http('PUT', `/api/arcs/${arc.id}`, agentKey, target, { name: 'Renamed in the copy' })).status).toBe(200);
-      expect(((await http('GET', `/api/events/${first}`, agentKey, source)).body.data as { description: string }).description).toBe('First');
-      expect(((await http('GET', `/api/arcs/${arc.id}`, agentKey, source)).body.data as { name: string }).name).toBe('The Age');
+      expect(
+        (await http('PUT', `/api/events/${first}`, agentKey, target, { description: 'Edited in the copy' })).status
+      ).toBe(200);
+      expect((await http('PUT', `/api/arcs/${arc.id}`, agentKey, target, { name: 'Renamed in the copy' })).status).toBe(
+        200
+      );
+      expect(
+        ((await http('GET', `/api/events/${first}`, agentKey, source)).body.data as { description: string }).description
+      ).toBe('First');
+      expect(((await http('GET', `/api/arcs/${arc.id}`, agentKey, source)).body.data as { name: string }).name).toBe(
+        'The Age'
+      );
 
       // No marker of the copy is left on its nodes.
       const session = getDatabaseManager().getNeo4jSession();
       try {
-        const marked = await session.run('MATCH (n) WHERE n.graphId = $target AND n._sourceNodeId IS NOT NULL RETURN count(n) AS marked', { target });
+        const marked = await session.run(
+          'MATCH (n) WHERE n.graphId = $target AND n._sourceNodeId IS NOT NULL RETURN count(n) AS marked',
+          { target }
+        );
         expect(Number(marked.records[0]?.get('marked'))).toBe(0);
       } finally {
         await session.close();
@@ -394,7 +495,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect(Object.keys(head.events).sort()).toEqual([first, second].sort());
       expect(Object.keys(head.arcs)).toEqual([arc.id]);
       expect(Object.keys(head.relationships)).toHaveLength(1);
-      const exported = await container.exportService.exportGraph({ graphId: target, scope: 'full', includeProvenance: false });
+      const exported = await container.exportService.exportGraph({
+        graphId: target,
+        scope: 'full',
+        includeProvenance: false,
+      });
       expect(exported.export.data.events.map((e: { id: string }) => e.id).sort()).toEqual([first, second].sort());
       expect(exported.export.data.arcs.map((a: { id: string }) => a.id)).toEqual([arc.id]);
       const branched = await container.graphService.branchGraph(target, { name: 'Branch of the copy' } as never);
@@ -418,13 +523,52 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const graphId = (await container.graphService.createGraph({ name })).id;
       graphsMade.push(graphId);
       const event = (id: string, description: string, year: number, extra: Record<string, unknown> = {}) => ({
-        type: 'event' as const, id, data: { id, description, actor: 'A', target: 'B', timestamp: `${year}-01-01T00:00:00.000Z`, metadata: {}, ...extra },
+        type: 'event' as const,
+        id,
+        data: {
+          id,
+          description,
+          actor: 'A',
+          target: 'B',
+          timestamp: `${year}-01-01T00:00:00.000Z`,
+          metadata: {},
+          ...extra,
+        },
       });
       const arc = (id: string, label: string, level: number, parent: string | null, from: number, to: number) => ({
-        type: 'arc' as const, id, data: { id, name: label, description: label, start_time: `${from}-01-01T00:00:00.000Z`, end_time: `${to}-01-01T00:00:00.000Z`, level, parent_arc_id: parent, metadata: {}, sourceRef: `doc:${id}` },
+        type: 'arc' as const,
+        id,
+        data: {
+          id,
+          name: label,
+          description: label,
+          start_time: `${from}-01-01T00:00:00.000Z`,
+          end_time: `${to}-01-01T00:00:00.000Z`,
+          level,
+          parent_arc_id: parent,
+          metadata: {},
+          sourceRef: `doc:${id}`,
+        },
       });
-      const link = (id: string, cause: string, effect: string, weight: number, extra: Record<string, unknown> = {}) => ({
-        type: 'relationship' as const, id, data: { id, cause_event_id: cause, effect_event_id: effect, weight, confidence: weight, evidence: 'Seen', relationship_type: 'direct', ...extra },
+      const link = (
+        id: string,
+        cause: string,
+        effect: string,
+        weight: number,
+        extra: Record<string, unknown> = {}
+      ) => ({
+        type: 'relationship' as const,
+        id,
+        data: {
+          id,
+          cause_event_id: cause,
+          effect_event_id: effect,
+          weight,
+          confidence: weight,
+          evidence: 'Seen',
+          relationship_type: 'direct',
+          ...extra,
+        },
       });
       await container.graphRepository.commitChanges(
         graphId,
@@ -450,8 +594,16 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     }
 
     /** What an export holds of a graph, in a fixed order. */
-    async function exportedContents(graphId: string): Promise<{ events: Array<Record<string, unknown>>; arcs: Array<Record<string, unknown>>; links: Array<Record<string, unknown>> }> {
-      const { export: doc } = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
+    async function exportedContents(graphId: string): Promise<{
+      events: Array<Record<string, unknown>>;
+      arcs: Array<Record<string, unknown>>;
+      links: Array<Record<string, unknown>>;
+    }> {
+      const { export: doc } = await container.exportService.exportGraph({
+        graphId,
+        scope: 'full',
+        includeProvenance: false,
+      });
       const byId = <T extends { id: string }>(rows: T[]): T[] => [...rows].sort((a, b) => a.id.localeCompare(b.id));
       return {
         events: byId(doc.data.events) as unknown as Array<Record<string, unknown>>,
@@ -463,13 +615,22 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     async function liveContents(graphId: string): Promise<unknown> {
       const { eventRepository, arcRepository, causalService } = await container.graphScopedRepositories(graphId);
       const byId = <T extends { id: string }>(rows: T[]): T[] => [...rows].sort((a, b) => a.id.localeCompare(b.id));
-      return JSON.parse(JSON.stringify({ events: byId(await eventRepository.findAll()), arcs: byId(await arcRepository.findAll()), links: byId(await causalService.getAllRelationships()) }));
+      return JSON.parse(
+        JSON.stringify({
+          events: byId(await eventRepository.findAll()),
+          arcs: byId(await arcRepository.findAll()),
+          links: byId(await causalService.getAllRelationships()),
+        })
+      );
     }
 
     async function markersIn(graphId: string): Promise<number> {
       const session = getDatabaseManager().getNeo4jSession();
       try {
-        const rows = await session.run('MATCH (n) WHERE n.graphId = $graphId AND n._sourceNodeId IS NOT NULL RETURN count(n) AS marked', { graphId });
+        const rows = await session.run(
+          'MATCH (n) WHERE n.graphId = $graphId AND n._sourceNodeId IS NOT NULL RETURN count(n) AS marked',
+          { graphId }
+        );
         return Number(rows.records[0]?.get('marked'));
       } finally {
         await session.close();
@@ -477,7 +638,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     }
 
     async function copyOf(source: string, name: string, body: Record<string, unknown> = {}): Promise<string> {
-      const res = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: name, ...body });
+      const res = await http('POST', '/api/graphs/copy', agentKey, undefined, {
+        sourceGraphId: source,
+        targetName: name,
+        ...body,
+      });
       expect(res.status).toBe(202);
       const data = res.body.data as { id: string };
       graphsMade.push(data.id);
@@ -494,7 +659,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const fromCopy = await exportedContents(copy);
       expect(fromCopy).toEqual(await exportedContents(branch));
       expect(fromCopy.events.find((e) => e.id === 'imp-ev-1')).toMatchObject({ sourceRef: 'wiki:First' });
-      expect(fromCopy.links.find((l) => l.id === 'imp-link-zero')).toMatchObject({ weight: 0, confidence: 0, sourceRef: 'wiki:Link' });
+      expect(fromCopy.links.find((l) => l.id === 'imp-link-zero')).toMatchObject({
+        weight: 0,
+        confidence: 0,
+        sourceRef: 'wiki:Link',
+      });
       expect(fromCopy.links.find((l) => l.id === 'imp-link-cross')?.causeGraphId).toBe('some-other-graph');
       expect(fromCopy.arcs.find((a) => a.id === 'imp-arc-inner')?.parent_arc_id).toBe('imp-arc-outer');
 
@@ -506,14 +675,21 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect(await exportedContents(copy)).toEqual(fromCopy);
 
       // And an unedited copy has nothing to conflict with.
-      const merged = await http('POST', `/api/graphs/${source}/merge`, agentKey, source, { sourceGraphId: copy, conflictResolution: 'manual', dryRun: true });
+      const merged = await http('POST', `/api/graphs/${source}/merge`, agentKey, source, {
+        sourceGraphId: copy,
+        conflictResolution: 'manual',
+        dryRun: true,
+      });
       expect(merged.status).toBe(200);
       expect(merged.body.conflicts).toEqual([]);
     });
 
     it('copies only the time range it names, keeps ids, and leaves no marker (#35)', async () => {
       const source = await importedSource('Range source');
-      const copy = await copyOf(source, 'Range copy', { copyType: 'time_range', timeRange: { start: '1755-01-01T00:00:00.000Z', end: '1775-01-01T00:00:00.000Z' } });
+      const copy = await copyOf(source, 'Range copy', {
+        copyType: 'time_range',
+        timeRange: { start: '1755-01-01T00:00:00.000Z', end: '1775-01-01T00:00:00.000Z' },
+      });
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(copy);
       expect((await eventRepository.findAll()).map((e) => e.id).sort()).toEqual(['imp-ev-1', 'imp-ev-2']);
       // The arcs that overlap the range: the outer and the inner arc both do.
@@ -530,7 +706,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     it('copies only the events a filter names, keeps ids, and leaves no marker (#35)', async () => {
       const source = await importedSource('Filter source');
-      await (await container.graphScopedRepositories(source)).eventRepository.update('imp-ev-3', { actor: 'Someone else' });
+      await (
+        await container.graphScopedRepositories(source)
+      ).eventRepository.update('imp-ev-3', { actor: 'Someone else' });
       const copy = await copyOf(source, 'Filter copy', { copyType: 'filtered', filter: { actors: ['A'] } });
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(copy);
       expect((await eventRepository.findAll()).map((e) => e.id).sort()).toEqual(['imp-ev-1', 'imp-ev-2']);
@@ -558,17 +736,25 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         { copyType: 'time_range', timeRange: { start: '1755-01-01T00:00:00.000Z', end: '1775-01-01T00:00:00.000Z' } },
         { copyType: 'filtered', filter: { actors: ['A'] } },
       ]) {
-        const spy = vi.spyOn(container.graphRepository, 'commitChanges').mockRejectedValueOnce(new Error('the version store is down'));
+        const spy = vi
+          .spyOn(container.graphRepository, 'commitChanges')
+          .mockRejectedValueOnce(new Error('the version store is down'));
         const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort();
         const holdingBefore = await holding();
-        const res = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: 'Unversionable copy', ...body });
+        const res = await http('POST', '/api/graphs/copy', agentKey, undefined, {
+          sourceGraphId: source,
+          targetName: 'Unversionable copy',
+          ...body,
+        });
         // The copy runs as a job (#47): it fails there, and its status says so.
         expect(res.status).toBe(202);
         const ended = await copyFinished((res.body.data as { id: string }).id);
         spy.mockRestore();
         // Removed, and nothing written before the version was refused.
         expect(ended).toContain('removed');
-        expect((await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort()).toEqual(before);
+        expect((await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort()).toEqual(
+          before
+        );
         expect(await holding()).toEqual(holdingBefore);
       }
     });
@@ -578,12 +764,24 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       graphsMade.push(source);
       const copy = await copyOf(source, 'Empty copy');
       expect((await http('GET', `/api/graphs/${copy}`, agentKey, copy)).status).toBe(200);
-      expect((await http('POST', '/api/events', agentKey, copy, { description: 'First', actor: 'A', target: 'B', timestamp: '1800-01-01T00:00:00.000Z' })).status).toBe(201);
+      expect(
+        (
+          await http('POST', '/api/events', agentKey, copy, {
+            description: 'First',
+            actor: 'A',
+            target: 'B',
+            timestamp: '1800-01-01T00:00:00.000Z',
+          })
+        ).status
+      ).toBe(201);
     });
 
     it('makes a filtered copy whose export imports, because an arc whose parent was left out is a top-level arc (#35)', async () => {
       const source = await importedSource('Hierarchy source');
-      const copy = await copyOf(source, 'Hierarchy copy', { copyType: 'filtered', filter: { actors: ['A'], arcLevels: [1] } });
+      const copy = await copyOf(source, 'Hierarchy copy', {
+        copyType: 'filtered',
+        filter: { actors: ['A'], arcLevels: [1] },
+      });
 
       const head = await container.graphRepository.checkout(copy);
       expect(head.arcs['imp-arc-inner']).toMatchObject({ parent_arc_id: null, level: 0 });
@@ -591,7 +789,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect(live?.level).toBe(0);
       expect(live?.metadata?.parentArcId).toBeUndefined();
 
-      const { export: doc } = await container.exportService.exportGraph({ graphId: copy, scope: 'full', includeProvenance: false });
+      const { export: doc } = await container.exportService.exportGraph({
+        graphId: copy,
+        scope: 'full',
+        includeProvenance: false,
+      });
       const importer = new ImportService({ dataDir });
       const imported = await importer.executeImport(doc, { mode: 'create-new', conflictResolution: 'skip' });
       graphsMade.push(imported.graphId);
@@ -604,14 +806,28 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       graphsMade.push(source);
       // Live nodes that were never versioned: what data adopted at startup looks like.
       const repos = await container.graphScopedRepositories(source);
-      const first = await repos.eventRepository.create({ description: 'Live one', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1810, 0, 1)) });
-      const second = await repos.eventRepository.create({ description: 'Live two', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1820, 0, 1)) });
+      const first = await repos.eventRepository.create({
+        description: 'Live one',
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(Date.UTC(1810, 0, 1)),
+      });
+      const second = await repos.eventRepository.create({
+        description: 'Live two',
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(Date.UTC(1820, 0, 1)),
+      });
       expect(await container.graphRepository.getLatestVersion(source)).toBeNull();
 
       const copy = await copyOf(source, 'Unversioned copy');
-      expect(Object.keys((await container.graphRepository.checkout(copy)).events).sort()).toEqual([first.id, second.id].sort());
+      expect(Object.keys((await container.graphRepository.checkout(copy)).events).sort()).toEqual(
+        [first.id, second.id].sort()
+      );
 
-      expect((await http('PUT', `/api/events/${first.id}`, agentKey, copy, { description: 'Edited' })).status).toBe(200);
+      expect((await http('PUT', `/api/events/${first.id}`, agentKey, copy, { description: 'Edited' })).status).toBe(
+        200
+      );
       const latest = (await container.graphRepository.getLatestVersion(copy))?.version as number;
       expect((await http('POST', `/api/graphs/${copy}/rollback/${latest}`, agentKey, copy)).status).toBe(200);
       const { eventRepository } = await container.graphScopedRepositories(copy);
@@ -624,24 +840,43 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const { arcRepository, eventRepository } = await container.graphScopedRepositories(source);
       const arc = (id: string, level: number, parent: string | null, from: number, to: number) =>
         arcRepository.create(
-          { id, name: id, description: id, start_time: new Date(Date.UTC(from, 0, 1)), end_time: new Date(Date.UTC(to, 0, 1)), level, metadata: parent ? { parentArcId: parent } : {} },
+          {
+            id,
+            name: id,
+            description: id,
+            start_time: new Date(Date.UTC(from, 0, 1)),
+            end_time: new Date(Date.UTC(to, 0, 1)),
+            level,
+            metadata: parent ? { parentArcId: parent } : {},
+          },
           { validated: true }
         );
       await arc('hier-r', 0, null, 1700, 1900);
       await arc('hier-a', 1, 'hier-r', 1710, 1890);
       await arc('hier-b', 2, 'hier-a', 1720, 1880);
       await arc('hier-c', 3, 'hier-b', 1730, 1870);
-      await eventRepository.create({ id: 'hier-w1', description: 'W1', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1800, 0, 1)) });
+      await eventRepository.create({
+        id: 'hier-w1',
+        description: 'W1',
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(Date.UTC(1800, 0, 1)),
+      });
       expect(await container.graphRepository.getLatestVersion(source)).toBeNull();
 
       // Levels 2 and 3 only: B's parent A was left out.
-      const copy = await copyOf(source, 'Unversioned hierarchy copy', { copyType: 'filtered', filter: { arcLevels: [2, 3] } });
+      const copy = await copyOf(source, 'Unversioned hierarchy copy', {
+        copyType: 'filtered',
+        filter: { arcLevels: [2, 3] },
+      });
 
       const danglingIn = async (): Promise<string[]> => {
         const { arcRepository: arcs } = await container.graphScopedRepositories(copy);
         const live = await arcs.findAll();
         const ids = new Set(live.map((a) => a.id));
-        return live.filter((a) => typeof a.metadata?.parentArcId === 'string' && !ids.has(a.metadata.parentArcId as string)).map((a) => a.id);
+        return live
+          .filter((a) => typeof a.metadata?.parentArcId === 'string' && !ids.has(a.metadata.parentArcId as string))
+          .map((a) => a.id);
       };
       const head = await container.graphRepository.checkout(copy);
       expect(head.arcs['hier-b']?.level).toBe(0);
@@ -650,8 +885,15 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect(head.arcs['hier-c']).toMatchObject({ parent_arc_id: 'hier-b', level: 1 });
       expect(await danglingIn()).toEqual([]);
 
-      const { export: doc } = await container.exportService.exportGraph({ graphId: copy, scope: 'full', includeProvenance: false });
-      const imported = await new ImportService({ dataDir }).executeImport(doc, { mode: 'create-new', conflictResolution: 'skip' });
+      const { export: doc } = await container.exportService.exportGraph({
+        graphId: copy,
+        scope: 'full',
+        includeProvenance: false,
+      });
+      const imported = await new ImportService({ dataDir }).executeImport(doc, {
+        mode: 'create-new',
+        conflictResolution: 'skip',
+      });
       graphsMade.push(imported.graphId);
       expect(imported.errors).toEqual([]);
       expect(imported.success).toBe(true);
@@ -670,8 +912,30 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         source,
         {
           added: [
-            { type: 'event', id: 'head-ev-1', data: { id: 'head-ev-1', description: 'Only in the head', actor: 'A', target: 'B', timestamp: '1800-01-01T00:00:00.000Z', metadata: {} } },
-            { type: 'event', id: 'head-ev-2', data: { id: 'head-ev-2', description: 'Also only there', actor: 'A', target: 'B', timestamp: '1801-01-01T00:00:00.000Z', metadata: {} } },
+            {
+              type: 'event',
+              id: 'head-ev-1',
+              data: {
+                id: 'head-ev-1',
+                description: 'Only in the head',
+                actor: 'A',
+                target: 'B',
+                timestamp: '1800-01-01T00:00:00.000Z',
+                metadata: {},
+              },
+            },
+            {
+              type: 'event',
+              id: 'head-ev-2',
+              data: {
+                id: 'head-ev-2',
+                description: 'Also only there',
+                actor: 'A',
+                target: 'B',
+                timestamp: '1801-01-01T00:00:00.000Z',
+                metadata: {},
+              },
+            },
           ],
           modified: [],
           deleted: [],
@@ -686,7 +950,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
       const { eventRepository } = await container.graphScopedRepositories(copy);
       expect((await eventRepository.findAll()).map((e) => e.id).sort()).toEqual(['head-ev-1', 'head-ev-2']);
-      expect(Object.keys((await container.graphRepository.checkout(copy)).events).sort()).toEqual(['head-ev-1', 'head-ev-2']);
+      expect(Object.keys((await container.graphRepository.checkout(copy)).events).sort()).toEqual([
+        'head-ev-1',
+        'head-ev-2',
+      ]);
     });
 
     it('copies an event and an arc that share an id, in a time range and by a filter (#35)', async () => {
@@ -696,8 +963,32 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         source,
         {
           added: [
-            { type: 'event', id: 'W2', data: { id: 'W2', description: 'An event named W2', actor: 'A', target: 'B', timestamp: '1760-01-01T00:00:00.000Z', metadata: {} } },
-            { type: 'arc', id: 'W2', data: { id: 'W2', name: 'An arc named W2', description: 'W2', start_time: '1750-01-01T00:00:00.000Z', end_time: '1850-01-01T00:00:00.000Z', level: 1, parent_arc_id: null, metadata: {} } },
+            {
+              type: 'event',
+              id: 'W2',
+              data: {
+                id: 'W2',
+                description: 'An event named W2',
+                actor: 'A',
+                target: 'B',
+                timestamp: '1760-01-01T00:00:00.000Z',
+                metadata: {},
+              },
+            },
+            {
+              type: 'arc',
+              id: 'W2',
+              data: {
+                id: 'W2',
+                name: 'An arc named W2',
+                description: 'W2',
+                start_time: '1750-01-01T00:00:00.000Z',
+                end_time: '1850-01-01T00:00:00.000Z',
+                level: 1,
+                parent_arc_id: null,
+                metadata: {},
+              },
+            },
           ],
           modified: [],
           deleted: [],
@@ -729,7 +1020,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       } finally {
         await session.close();
       }
-      const copy = await copyOf(source, 'Empty metadata copy', { copyType: 'filtered', filter: { actors: ['A'], arcLevels: [1] } });
+      const copy = await copyOf(source, 'Empty metadata copy', {
+        copyType: 'filtered',
+        filter: { actors: ['A'], arcLevels: [1] },
+      });
       const placed = await (await container.graphScopedRepositories(copy)).arcRepository.findById('imp-arc-inner');
       expect(placed?.level).toBe(0);
     });
@@ -739,25 +1033,66 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const graphId = (await container.graphService.createGraph({ name })).id;
       graphsMade.push(graphId);
       const added = [
-        { type: 'event' as const, id: 'ho-ev-1', data: { id: 'ho-ev-1', description: 'One', actor: 'A', target: 'B', timestamp: '1800-01-01T00:00:00.000Z', metadata: {} } },
-        { type: 'event' as const, id: 'ho-ev-2', data: { id: 'ho-ev-2', description: 'Two', actor: 'A', target: 'B', timestamp: '1801-01-01T00:00:00.000Z', metadata: {} } },
+        {
+          type: 'event' as const,
+          id: 'ho-ev-1',
+          data: {
+            id: 'ho-ev-1',
+            description: 'One',
+            actor: 'A',
+            target: 'B',
+            timestamp: '1800-01-01T00:00:00.000Z',
+            metadata: {},
+          },
+        },
+        {
+          type: 'event' as const,
+          id: 'ho-ev-2',
+          data: {
+            id: 'ho-ev-2',
+            description: 'Two',
+            actor: 'A',
+            target: 'B',
+            timestamp: '1801-01-01T00:00:00.000Z',
+            metadata: {},
+          },
+        },
         ...arcs.map((id, i) => ({
           type: 'arc' as const,
           id,
-          data: { id, name: id, description: id, start_time: `${1700 + i * 10}-01-01T00:00:00.000Z`, end_time: `${1705 + i * 10}-01-01T00:00:00.000Z`, level: 0, parent_arc_id: null, metadata: {} },
+          data: {
+            id,
+            name: id,
+            description: id,
+            start_time: `${1700 + i * 10}-01-01T00:00:00.000Z`,
+            end_time: `${1705 + i * 10}-01-01T00:00:00.000Z`,
+            level: 0,
+            parent_arc_id: null,
+            metadata: {},
+          },
         })),
       ];
-      await container.graphRepository.commitChanges(graphId, { added, modified: [], deleted: [] }, 'import', 'Imported');
+      await container.graphRepository.commitChanges(
+        graphId,
+        { added, modified: [], deleted: [] },
+        'import',
+        'Imported'
+      );
       return graphId;
     }
 
     /** The ids a graph's version and its live store hold, by label. */
-    async function idsByLabel(graphId: string): Promise<{ head: { events: string[]; arcs: string[] }; live: { events: string[]; arcs: string[] } }> {
+    async function idsByLabel(
+      graphId: string
+    ): Promise<{ head: { events: string[]; arcs: string[] }; live: { events: string[]; arcs: string[] } }> {
       const head = await container.graphRepository.checkout(graphId);
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(graphId);
       return {
         head: { events: Object.keys(head.events).sort(), arcs: Object.keys(head.arcs).sort() },
-        live: { events: (await eventRepository.findAll()).map((e) => e.id).sort(), arcs: (await arcRepository.findAll()).map((a) => a.id).sort() },
+        live: {
+          events: (await eventRepository.findAll()).map((e) => e.id).sort(),
+          arcs: (await arcRepository.findAll()).map((a) => a.id).sort(),
+        },
       };
     }
 
@@ -765,7 +1100,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const source = await headOnlySource('Pressure-only source');
       const session = getDatabaseManager().getNeo4jSession();
       try {
-        await session.run("CREATE (:InferredPressure {id: 'pressure-only', graphId: $source, description: 'p', confidence_score: 0.5, pressure_type: 'economic'})", { source });
+        await session.run(
+          "CREATE (:InferredPressure {id: 'pressure-only', graphId: $source, description: 'p', confidence_score: 0.5, pressure_type: 'economic'})",
+          { source }
+        );
       } finally {
         await session.close();
       }
@@ -782,7 +1120,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       await container.liveStoreSyncService.materialize(source, 'import');
       const session = getDatabaseManager().getNeo4jSession();
       try {
-        await session.run("MATCH (a:Arc {graphId: $source}) WHERE a.id IN ['ho-arc-2', 'ho-arc-3'] DETACH DELETE a", { source });
+        await session.run("MATCH (a:Arc {graphId: $source}) WHERE a.id IN ['ho-arc-2', 'ho-arc-3'] DETACH DELETE a", {
+          source,
+        });
       } finally {
         await session.close();
       }
@@ -797,10 +1137,15 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     it('discards the copy when its live store cannot be built from its version (#35)', async () => {
       const source = await headOnlySource('Unbuildable source');
-      const spy = vi.spyOn(container.liveStoreSyncService, 'materialize').mockRejectedValueOnce(new Error('the live store is down'));
+      const spy = vi
+        .spyOn(container.liveStoreSyncService, 'materialize')
+        .mockRejectedValueOnce(new Error('the live store is down'));
       const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.map((g) => g.id).sort();
 
-      const res = await http('POST', '/api/graphs/copy', agentKey, undefined, { sourceGraphId: source, targetName: 'Unbuildable copy' });
+      const res = await http('POST', '/api/graphs/copy', agentKey, undefined, {
+        sourceGraphId: source,
+        targetName: 'Unbuildable copy',
+      });
       expect(res.status).toBe(202);
       const ended = await copyFinished((res.body.data as { id: string }).id);
       spy.mockRestore();
@@ -822,8 +1167,32 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         versioned,
         {
           added: [
-            { type: 'event', id: 'W2', data: { id: 'W2', description: 'An event named W2', actor: 'A', target: 'B', timestamp: '1760-01-01T00:00:00.000Z', metadata: {} } },
-            { type: 'arc', id: 'W2', data: { id: 'W2', name: 'An arc named W2', description: 'W2', start_time: '1750-01-01T00:00:00.000Z', end_time: '1850-01-01T00:00:00.000Z', level: 1, parent_arc_id: null, metadata: {} } },
+            {
+              type: 'event',
+              id: 'W2',
+              data: {
+                id: 'W2',
+                description: 'An event named W2',
+                actor: 'A',
+                target: 'B',
+                timestamp: '1760-01-01T00:00:00.000Z',
+                metadata: {},
+              },
+            },
+            {
+              type: 'arc',
+              id: 'W2',
+              data: {
+                id: 'W2',
+                name: 'An arc named W2',
+                description: 'W2',
+                start_time: '1750-01-01T00:00:00.000Z',
+                end_time: '1850-01-01T00:00:00.000Z',
+                level: 1,
+                parent_arc_id: null,
+                metadata: {},
+              },
+            },
           ],
           modified: [],
           deleted: [],
@@ -837,7 +1206,13 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const unversioned = (await container.graphService.createGraph({ name: 'Shared id, unversioned' })).id;
       graphsMade.push(unversioned);
       const live = await container.graphScopedRepositories(unversioned);
-      await live.eventRepository.create({ id: 'W2', description: 'An event named W2', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1760, 0, 1)) });
+      await live.eventRepository.create({
+        id: 'W2',
+        description: 'An event named W2',
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(Date.UTC(1760, 0, 1)),
+      });
       // A create of an arc with the event's id is refused now (#58); a graph
       // written before that can still hold both. The arc is written as such a
       // graph holds it, straight into Neo4j, past the create's refusal.
@@ -866,7 +1241,12 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     it('versions a batch of links under the id a single link gets in Neo4j, and a transaction that removes it', async () => {
       const add = async (description: string, timestamp: string): Promise<string> => {
-        const res = await http('POST', '/api/events', agentKey, graphA, { description, actor: 'A', target: 'B', timestamp });
+        const res = await http('POST', '/api/events', agentKey, graphA, {
+          description,
+          actor: 'A',
+          target: 'B',
+          timestamp,
+        });
         expect(res.status).toBe(201);
         return (res.body.data as { id: string }).id;
       };
@@ -891,7 +1271,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const links = (): Promise<Record<string, Record<string, unknown>>> =>
         container.graphRepository.checkout(graphA).then((head) => head.relationships);
       const ofPair = (all: Record<string, Record<string, unknown>>, a: string, b: string): string[] =>
-        Object.entries(all).filter(([, link]) => link.cause_event_id === a && link.effect_event_id === b).map(([id]) => id);
+        Object.entries(all)
+          .filter(([, link]) => link.cause_event_id === a && link.effect_event_id === b)
+          .map(([id]) => id);
       const before = await links();
       // Each link carries an id of its own in Neo4j, the single route's and
       // the batch's alike; it is not the pair of its events (#30).
@@ -920,11 +1302,20 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     describe('links between the same pair of events (#30)', () => {
       const addEvent = async (description: string, timestamp: string): Promise<string> => {
-        const res = await http('POST', '/api/events', agentKey, graphA, { description, actor: 'A', target: 'B', timestamp });
+        const res = await http('POST', '/api/events', agentKey, graphA, {
+          description,
+          actor: 'A',
+          target: 'B',
+          timestamp,
+        });
         expect(res.status).toBe(201);
         return (res.body.data as { id: string }).id;
       };
-      const link = (cause: string, effect: string, evidence: string): Promise<{ status: number; body: Record<string, unknown> }> =>
+      const link = (
+        cause: string,
+        effect: string,
+        evidence: string
+      ): Promise<{ status: number; body: Record<string, unknown> }> =>
         http('POST', '/api/causal/link', agentKey, graphA, {
           causeEventId: cause,
           effectEventId: effect,
@@ -932,7 +1323,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         });
       const headLinks = async (cause: string, effect: string): Promise<Array<[string, Record<string, unknown>]>> => {
         const head = await container.graphRepository.checkout(graphA);
-        return Object.entries(head.relationships).filter(([, l]) => l.cause_event_id === cause && l.effect_event_id === effect);
+        return Object.entries(head.relationships).filter(
+          ([, l]) => l.cause_event_id === cause && l.effect_event_id === effect
+        );
       };
       const neo4jLinks = async (cause: string, effect: string): Promise<Array<{ id: unknown; evidence: unknown }>> => {
         const session = getDatabaseManager().getNeo4jSession();
@@ -946,7 +1339,8 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
           await session.close();
         }
       };
-      const changeIds = (change: Message): string[] => (change.entities as Array<{ id: string }>).map((entity) => entity.id);
+      const changeIds = (change: Message): string[] =>
+        (change.entities as Array<{ id: string }>).map((entity) => entity.id);
 
       it('gives two links on one pair, from the single route and from a batch, ids of their own', async () => {
         const cause = await addEvent('Pair cause', '1300-01-01T00:00:00.000Z');
@@ -967,7 +1361,8 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         // Three announcements, three different ids: a watcher can tell them apart.
         const announced = [first, second, third].map((change) => changeIds(change)[0]);
         expect(new Set(announced).size).toBe(3);
-        for (const change of [first, second, third]) expect(change).toMatchObject({ operation: 'create', entities: [{ type: 'relationship' }] });
+        for (const change of [first, second, third])
+          expect(change).toMatchObject({ operation: 'create', entities: [{ type: 'relationship' }] });
 
         // The version store holds all three, under those ids.
         const versioned = await headLinks(cause, effect);
@@ -980,7 +1375,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
         // The read route returns them too.
         const read = await http('GET', '/api/causal/relationships', agentKey, graphA);
-        const ids = (read.body.data as Array<{ id: string; cause_event_id: string }>).filter((l) => l.cause_event_id === cause).map((l) => l.id);
+        const ids = (read.body.data as Array<{ id: string; cause_event_id: string }>)
+          .filter((l) => l.cause_event_id === cause)
+          .map((l) => l.id);
         expect(ids.sort()).toEqual([...announced].sort());
       });
 
@@ -995,9 +1392,15 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         }
 
         // The route names a link by its events and takes the oldest, as the local store does.
-        const removed = await http('DELETE', '/api/causal/link', agentKey, graphA, { causeEventId: cause, effectEventId: effect });
+        const removed = await http('DELETE', '/api/causal/link', agentKey, graphA, {
+          causeEventId: cause,
+          effectEventId: effect,
+        });
         expect(removed.status).toBe(200);
-        expect(await client.nextOf('change')).toMatchObject({ operation: 'delete', entities: [{ type: 'relationship', id: ids[0] }] });
+        expect(await client.nextOf('change')).toMatchObject({
+          operation: 'delete',
+          entities: [{ type: 'relationship', id: ids[0] }],
+        });
         expect((await headLinks(cause, effect)).map(([id]) => id).sort()).toEqual([ids[1], ids[2]].sort());
         expect((await neo4jLinks(cause, effect)).map((l) => l.evidence)).toEqual(['two', 'three']);
 
@@ -1007,7 +1410,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
           operations: [{ type: 'delete_relationship', data: { cause_event_id: cause, effect_event_id: effect } }],
         });
         expect(tx.status).toBe(200);
-        expect(await client.nextOf('change')).toMatchObject({ operation: 'delete', entities: [{ type: 'relationship', id: ids[1] }] });
+        expect(await client.nextOf('change')).toMatchObject({
+          operation: 'delete',
+          entities: [{ type: 'relationship', id: ids[1] }],
+        });
         expect((await headLinks(cause, effect)).map(([id]) => id)).toEqual([ids[2]]);
         expect((await neo4jLinks(cause, effect)).map((l) => l.id)).toEqual([ids[2]]);
       });
@@ -1018,8 +1424,14 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         const tx = await http('POST', '/api/batch/transaction', agentKey, graphA, {
           graphId: graphA,
           operations: [
-            { type: 'create_relationship', data: { cause_event_id: cause, effect_event_id: effect, evidence: 'tx one' } },
-            { type: 'create_relationship', data: { cause_event_id: cause, effect_event_id: effect, evidence: 'tx two' } },
+            {
+              type: 'create_relationship',
+              data: { cause_event_id: cause, effect_event_id: effect, evidence: 'tx one' },
+            },
+            {
+              type: 'create_relationship',
+              data: { cause_event_id: cause, effect_event_id: effect, evidence: 'tx two' },
+            },
           ],
         });
         expect(tx.status).toBe(200);
@@ -1042,18 +1454,29 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
           await session.close();
         }
       };
-      const migrate = (): Promise<CausalLinkIdMigrationResult> => runCausalLinkIdMigration(container, { log: () => undefined });
+      const migrate = (): Promise<CausalLinkIdMigrationResult> =>
+        runCausalLinkIdMigration(container, { log: () => undefined });
       /** What main versioned for a cloud link: the pair as its id. */
       const versionAsMainDid = (cause: string, effect: string, evidence: string): Promise<void> =>
         container.graphWriteVersioningService.recordRelationship(
           graphA,
-          { id: `${cause}->${effect}`, cause_event_id: cause, effect_event_id: effect, weight: 0.4, confidence: 0.6, evidence, relationship_type: 'direct' },
+          {
+            id: `${cause}->${effect}`,
+            cause_event_id: cause,
+            effect_event_id: effect,
+            weight: 0.4,
+            confidence: 0.6,
+            evidence,
+            relationship_type: 'direct',
+          },
           'create'
         );
       const liveLinks = async (cause: string): Promise<Array<{ id: string; evidence: string }>> => {
         const res = await http('GET', '/api/causal/relationships', agentKey, graphA);
         expect(res.status).toBe(200);
-        return (res.body.data as Array<{ id: string; evidence: string; cause_event_id: string }>).filter((l) => l.cause_event_id === cause);
+        return (res.body.data as Array<{ id: string; evidence: string; cause_event_id: string }>).filter(
+          (l) => l.cause_event_id === cause
+        );
       };
 
       it('names an upgraded link as the version history knew it, so an edit, a delete and a rollback stay consistent', async () => {
@@ -1078,7 +1501,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         expect((await headLinks(cause, effect)).map(([id, l]) => [id, l.evidence])).toEqual([[pairId, 'REVISED']]);
 
         // A delete removes it from the head.
-        const removed = await http('DELETE', '/api/causal/link', agentKey, graphA, { causeEventId: cause, effectEventId: effect });
+        const removed = await http('DELETE', '/api/causal/link', agentKey, graphA, {
+          causeEventId: cause,
+          effectEventId: effect,
+        });
         expect(removed.status).toBe(200);
         expect(removed.body.data).toMatchObject({ id: pairId });
         expect(await headLinks(cause, effect)).toEqual([]);
@@ -1086,7 +1512,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         // Rolling back to the head does not bring it back.
         const versions = await http('GET', `/api/graphs/${graphA}/versions`, agentKey, graphA);
         const latest = Math.max(...(versions.body.data as Array<{ version: number }>).map((v) => v.version));
-        expect((await http('POST', `/api/graphs/${graphA}/rollback/${latest}`, agentKey, graphA)).status).toBeLessThan(300);
+        expect((await http('POST', `/api/graphs/${graphA}/rollback/${latest}`, agentKey, graphA)).status).toBeLessThan(
+          300
+        );
         expect(await liveLinks(cause)).toEqual([]);
         expect(await neo4jLinks(cause, effect)).toEqual([]);
         expect(await headLinks(cause, effect)).toEqual([]);
@@ -1112,10 +1540,17 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
         // Nothing lost: the head holds each live link under its own id, with its own evidence.
         const head = await headLinks(cause, effect);
-        expect(Object.fromEntries(head.map(([id, l]) => [id, l.evidence]))).toEqual({ [pairId]: 'YOUNGER', [idOf('ELDER')]: 'ELDER' });
+        expect(Object.fromEntries(head.map(([id, l]) => [id, l.evidence]))).toEqual({
+          [pairId]: 'YOUNGER',
+          [idOf('ELDER')]: 'ELDER',
+        });
 
         // Each can be named by id; deleting one leaves the other, live and versioned.
-        const removed = await http('DELETE', '/api/causal/link', agentKey, graphA, { causeEventId: cause, effectEventId: effect, id: idOf('ELDER') });
+        const removed = await http('DELETE', '/api/causal/link', agentKey, graphA, {
+          causeEventId: cause,
+          effectEventId: effect,
+          id: idOf('ELDER'),
+        });
         expect(removed.status).toBe(200);
         expect((await neo4jLinks(cause, effect)).map((l) => l.evidence)).toEqual(['YOUNGER']);
         expect((await headLinks(cause, effect)).map(([id]) => id)).toEqual([pairId]);
@@ -1128,7 +1563,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
           relationship: { evidence: 'YOUNGER, revised' },
         });
         expect(put.status).toBe(200);
-        expect((await headLinks(cause, effect)).map(([id, l]) => [id, l.evidence])).toEqual([[pairId, 'YOUNGER, revised']]);
+        expect((await headLinks(cause, effect)).map(([id, l]) => [id, l.evidence])).toEqual([
+          [pairId, 'YOUNGER, revised'],
+        ]);
       });
 
       it('changes and removes the named link of a pair, and only it (cloud)', async () => {
@@ -1147,12 +1584,20 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         expect(put.status).toBe(200);
         expect((await neo4jLinks(cause, effect)).map((l) => l.evidence)).toEqual(['first', 'second, revised']);
 
-        const del = await http('DELETE', '/api/causal/link', agentKey, graphA, { causeEventId: cause, effectEventId: effect, id: second!.id });
+        const del = await http('DELETE', '/api/causal/link', agentKey, graphA, {
+          causeEventId: cause,
+          effectEventId: effect,
+          id: second!.id,
+        });
         expect(del.status).toBe(200);
         expect((await neo4jLinks(cause, effect)).map((l) => l.id)).toEqual([first!.id]);
         expect((await headLinks(cause, effect)).map(([id]) => id)).toEqual([first!.id]);
 
-        const missing = await http('DELETE', '/api/causal/link', agentKey, graphA, { causeEventId: cause, effectEventId: effect, id: second!.id });
+        const missing = await http('DELETE', '/api/causal/link', agentKey, graphA, {
+          causeEventId: cause,
+          effectEventId: effect,
+          id: second!.id,
+        });
         expect(missing.status).toBe(404);
       });
 
@@ -1163,12 +1608,16 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         await legacyEdge(cause, effect, 'B', '2021-01-01T00:00:00Z');
         await migrate();
         const idsBefore = (await neo4jLinks(cause, effect)).map((l) => l.id);
-        const versionsBefore = ((await http('GET', `/api/graphs/${graphA}/versions`, agentKey, graphA)).body.data as unknown[]).length;
+        const versionsBefore = (
+          (await http('GET', `/api/graphs/${graphA}/versions`, agentKey, graphA)).body.data as unknown[]
+        ).length;
 
         expect(await migrate()).toEqual({ named: 0, adopted: 0, reconciledGraphs: 0, failedGraphs: 0 });
 
         expect((await neo4jLinks(cause, effect)).map((l) => l.id)).toEqual(idsBefore);
-        expect(((await http('GET', `/api/graphs/${graphA}/versions`, agentKey, graphA)).body.data as unknown[]).length).toBe(versionsBefore);
+        expect(
+          ((await http('GET', `/api/graphs/${graphA}/versions`, agentKey, graphA)).body.data as unknown[]).length
+        ).toBe(versionsBefore);
       });
 
       it('returns stable ids to concurrent reads, and a read does not write', async () => {
@@ -1201,7 +1650,12 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     it("undoes only the link a failed batch made, never the user's older link between the same events", async () => {
       const add = async (description: string, timestamp: string): Promise<string> => {
-        const res = await http('POST', '/api/events', agentKey, graphA, { description, actor: 'A', target: 'B', timestamp });
+        const res = await http('POST', '/api/events', agentKey, graphA, {
+          description,
+          actor: 'A',
+          target: 'B',
+          timestamp,
+        });
         expect(res.status).toBe(201);
         return (res.body.data as { id: string }).id;
       };
@@ -1243,7 +1697,9 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         await session.close();
       }
       const head = await container.graphRepository.checkout(graphA);
-      const between = Object.values(head.relationships).filter((link) => link.cause_event_id === a && link.effect_event_id === b);
+      const between = Object.values(head.relationships).filter(
+        (link) => link.cause_event_id === a && link.effect_event_id === b
+      );
       expect(between.map((link) => link.evidence)).toEqual(['ORIGINAL']);
     });
 
@@ -1252,13 +1708,20 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
     // so it deleted the second link twice and left the first behind.
     it('undoes both links of one pair when a link batch cannot be versioned', async () => {
       const add = async (description: string, timestamp: string): Promise<string> => {
-        const res = await http('POST', '/api/events', agentKey, graphA, { description, actor: 'A', target: 'B', timestamp });
+        const res = await http('POST', '/api/events', agentKey, graphA, {
+          description,
+          actor: 'A',
+          target: 'B',
+          timestamp,
+        });
         expect(res.status).toBe(201);
         return (res.body.data as { id: string }).id;
       };
       const a = await add('Dup A', '1270-01-01T00:00:00.000Z');
       const b = await add('Dup B', '1271-01-01T00:00:00.000Z');
-      const commit = vi.spyOn(container.graphRepository, 'commitChanges').mockRejectedValueOnce(new Error('version store is down'));
+      const commit = vi
+        .spyOn(container.graphRepository, 'commitChanges')
+        .mockRejectedValueOnce(new Error('version store is down'));
       let status: number;
       try {
         status = (
@@ -1277,7 +1740,10 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
       const session = getDatabaseManager().getNeo4jSession();
       try {
-        const edges = await session.run('MATCH (:Event {id: $a})-[r:CAUSES]->(:Event {id: $b}) RETURN r.evidence AS evidence', { a, b });
+        const edges = await session.run(
+          'MATCH (:Event {id: $a})-[r:CAUSES]->(:Event {id: $b}) RETURN r.evidence AS evidence',
+          { a, b }
+        );
         expect(edges.records.map((record) => record.get('evidence'))).toEqual([]);
       } finally {
         await session.close();
@@ -1286,18 +1752,27 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       expect(Object.values(head.relationships).filter((link) => link.cause_event_id === a)).toEqual([]);
     });
 
-    it('does not deliver another graph\'s writes', async () => {
+    it("does not deliver another graph's writes", async () => {
       const client = await watcher(agentKey, graphA);
       const elsewhere = await http('POST', '/api/events', agentKey, graphB, {
-        description: 'In graph B', actor: 'B', target: 'B', timestamp: '1300-01-01T00:00:00.000Z',
+        description: 'In graph B',
+        actor: 'B',
+        target: 'B',
+        timestamp: '1300-01-01T00:00:00.000Z',
       });
       expect(elsewhere.status).toBe(201);
       const marker = await http('POST', '/api/events', agentKey, graphA, {
-        description: 'In graph A', actor: 'A', target: 'A', timestamp: '1300-01-01T00:00:00.000Z',
+        description: 'In graph A',
+        actor: 'A',
+        target: 'A',
+        timestamp: '1300-01-01T00:00:00.000Z',
       });
       const change = await client.nextOf('change');
       // The first change it hears is graph A's, though graph B's was written first.
-      expect(change).toMatchObject({ graphId: graphA, entities: [{ type: 'event', id: (marker.body.data as { id: string }).id }] });
+      expect(change).toMatchObject({
+        graphId: graphA,
+        entities: [{ type: 'event', id: (marker.body.data as { id: string }).id }],
+      });
     });
   });
 
@@ -1318,7 +1793,13 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         type: 'event',
         requestId: 'over-the-socket',
         // A graph named in the message is not the scope; the token's graph is.
-        data: { description: 'Written over the stream', actor: 'Stream', target: 'Graph', timestamp: '1400-01-01T00:00:00.000Z', graphId: graphB },
+        data: {
+          description: 'Written over the stream',
+          actor: 'Stream',
+          target: 'Graph',
+          timestamp: '1400-01-01T00:00:00.000Z',
+          graphId: graphB,
+        },
       });
       const ack = await client.nextOf('ack');
       expect(ack).toMatchObject({ requestId: 'over-the-socket', success: true });
@@ -1379,9 +1860,11 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
       const heard: Array<{ type: string; id: string }> = [];
       while (heard.filter((entity) => entity.type === 'event').length < 2) {
         const change = await client.nextOf('change');
-        if (change.kind === 'entities' && change.operation === 'create') heard.push(...(change.entities as Array<{ type: string; id: string }>));
+        if (change.kind === 'entities' && change.operation === 'create')
+          heard.push(...(change.entities as Array<{ type: string; id: string }>));
       }
-      for (const entity of heard.filter((e) => e.type === 'event')) expect(await neo4jGraphOf('Event', entity.id)).toBe(graphA);
+      for (const entity of heard.filter((e) => e.type === 'event'))
+        expect(await neo4jGraphOf('Event', entity.id)).toBe(graphA);
     });
   });
 });

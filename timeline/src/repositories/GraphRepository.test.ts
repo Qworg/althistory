@@ -1,6 +1,6 @@
 /**
  * GraphRepository Unit Tests
- * 
+ *
  * Tests for multi-graph management with Git-like versioning
  */
 
@@ -48,9 +48,18 @@ const mockGc = vi.fn().mockResolvedValue({ removedObjects: 0, freedBytes: 0 });
 // A selected checkout and a version's tree, as the data `mockCheckout` gives describes them.
 const mockCheckoutSelected = vi.fn((...args: unknown[]) => mockCheckout(...args));
 const mockGetTree = vi.fn(async () => {
-  const data = (await mockCheckout()) as Record<'events' | 'arcs' | 'relationships' | 'pressures', Record<string, unknown>>;
-  const entries = (entities: Record<string, unknown>) => Object.fromEntries(Object.keys(entities).map((id) => [id, `hash-${id}`]));
-  return { events: entries(data.events), arcs: entries(data.arcs), relationships: entries(data.relationships), pressures: entries(data.pressures) };
+  const data = (await mockCheckout()) as Record<
+    'events' | 'arcs' | 'relationships' | 'pressures',
+    Record<string, unknown>
+  >;
+  const entries = (entities: Record<string, unknown>) =>
+    Object.fromEntries(Object.keys(entities).map((id) => [id, `hash-${id}`]));
+  return {
+    events: entries(data.events),
+    arcs: entries(data.arcs),
+    relationships: entries(data.relationships),
+    pressures: entries(data.pressures),
+  };
 });
 
 // Mock VersionRepository
@@ -86,7 +95,7 @@ describe('GraphRepository Unit Tests', () => {
     vi.mocked(fs.promises.rm).mockClear().mockResolvedValue(undefined);
     vi.mocked(fs.promises.readdir).mockClear();
     vi.mocked(fs.promises.stat).mockClear();
-    
+
     // Reset version repository mocks with default implementations
     mockInitializeGraph.mockClear().mockResolvedValue(undefined);
     mockDeleteGraph.mockClear().mockResolvedValue(undefined);
@@ -102,7 +111,7 @@ describe('GraphRepository Unit Tests', () => {
       pressures: {},
     });
     mockGc.mockClear().mockResolvedValue({ removedObjects: 0, freedBytes: 0 });
-    
+
     repository = new GraphRepository({ dataDir: testDataDir });
   });
 
@@ -146,10 +155,7 @@ describe('GraphRepository Unit Tests', () => {
 
       await repository.initialize();
 
-      expect(fs.promises.mkdir).toHaveBeenCalledWith(
-        path.join(testDataDir, 'graphs'),
-        { recursive: true }
-      );
+      expect(fs.promises.mkdir).toHaveBeenCalledWith(path.join(testDataDir, 'graphs'), { recursive: true });
     });
 
     it('should create index file if it does not exist', async () => {
@@ -175,9 +181,7 @@ describe('GraphRepository Unit Tests', () => {
 
       // writeFile should not be called for index
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const indexWriteCall = writeCalls.find(call => 
-        (call[0] as string).includes('index.json')
-      );
+      const indexWriteCall = writeCalls.find((call) => (call[0] as string).includes('index.json'));
       expect(indexWriteCall).toBeUndefined();
     });
   });
@@ -229,9 +233,7 @@ describe('GraphRepository Unit Tests', () => {
       const graph = await repository.create({ name: 'First Graph' });
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const indexCall = writeCalls.find(call =>
-        (call[0] as string).includes('index.json')
-      );
+      const indexCall = writeCalls.find((call) => (call[0] as string).includes('index.json'));
       expect(indexCall).toBeDefined();
       const indexContent = JSON.parse(indexCall![1] as string);
       expect(indexContent.activeGraphId).toBe(graph.id);
@@ -245,9 +247,7 @@ describe('GraphRepository Unit Tests', () => {
       await repository.create({ name: 'Second Graph' });
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const indexCall = writeCalls.find(call =>
-        (call[0] as string).includes('index.json')
-      );
+      const indexCall = writeCalls.find((call) => (call[0] as string).includes('index.json'));
       const indexContent = JSON.parse(indexCall![1] as string);
       expect(indexContent.activeGraphId).toBe(existingGraphId);
     });
@@ -496,7 +496,11 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('writes a stored calendar back as it was on a rename, though it shows only what checks out', async () => {
-      const calendar = { epochYear: 1000, eraLabel: 'AR', monthNames: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L, M'] };
+      const calendar = {
+        epochYear: 1000,
+        eraLabel: 'AR',
+        monthNames: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L, M'],
+      };
       const graphData = {
         id: 'test-id',
         name: 'Vael',
@@ -512,7 +516,10 @@ describe('GraphRepository Unit Tests', () => {
       const result = await repository.update('test-id', { name: 'Vael, renamed' });
 
       expect(result?.calendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }));
-      const written = vi.mocked(fs.promises.writeFile).mock.calls.map(([, body]) => String(body)).find((body) => body.includes('Vael, renamed'));
+      const written = vi
+        .mocked(fs.promises.writeFile)
+        .mock.calls.map(([, body]) => String(body))
+        .find((body) => body.includes('Vael, renamed'));
       expect(JSON.parse(written!).calendar).toEqual(calendar);
     });
 
@@ -571,7 +578,7 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
@@ -602,8 +609,8 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
       // A small disk: files as last written (atomically: written, then renamed into place).
-      const disk = new Map<string, string>()
-      const indexPath = (name: string) => name.endsWith('index.json')
+      const disk = new Map<string, string>();
+      const indexPath = (name: string) => name.endsWith('index.json');
       const initialIndex = { graphs: ['test-id', 'copying-id', 'other-id'], activeGraphId: 'test-id' };
       vi.mocked(fs.promises.readFile).mockImplementation(async (file) => {
         const name = String(file);
@@ -646,7 +653,7 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
@@ -677,7 +684,7 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
@@ -685,9 +692,7 @@ describe('GraphRepository Unit Tests', () => {
       await repository.hardDelete('test-id');
 
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const indexCall = writeCalls.find(call =>
-        (call[0] as string).includes('index.json')
-      );
+      const indexCall = writeCalls.find((call) => (call[0] as string).includes('index.json'));
       const indexContent = JSON.parse(indexCall![1] as string);
       expect(indexContent.graphs).not.toContain('test-id');
     });
@@ -705,7 +710,7 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
@@ -714,9 +719,7 @@ describe('GraphRepository Unit Tests', () => {
 
       expect(result).toBe(true);
       const writeCalls = vi.mocked(fs.promises.writeFile).mock.calls;
-      const indexCall = writeCalls.find(call =>
-        (call[0] as string).includes('index.json')
-      );
+      const indexCall = writeCalls.find((call) => (call[0] as string).includes('index.json'));
       const indexContent = JSON.parse(indexCall![1] as string);
       expect(indexContent.activeGraphId).toBe('test-id');
     });
@@ -757,7 +760,7 @@ describe('GraphRepository Unit Tests', () => {
         status: 'active',
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(indexData))
         .mockResolvedValueOnce(JSON.stringify(graphData));
@@ -789,7 +792,7 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 10, arcCount: 5, relationshipCount: 2, pressureCount: 1 },
       };
       const indexData = { graphs: ['source-id'], activeGraphId: 'source-id' };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(sourceGraphData))
         .mockResolvedValueOnce(JSON.stringify(indexData))
@@ -829,9 +832,7 @@ describe('GraphRepository Unit Tests', () => {
     it('should throw error if source graph not found', async () => {
       vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
 
-      await expect(
-        repository.branch('non-existent', 'Branch Name')
-      ).rejects.toThrow('Source graph not found');
+      await expect(repository.branch('non-existent', 'Branch Name')).rejects.toThrow('Source graph not found');
     });
 
     it('should copy current state from source', async () => {
@@ -845,7 +846,7 @@ describe('GraphRepository Unit Tests', () => {
         metadata: { eventCount: 1, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
       const indexData = { graphs: ['source-id'], activeGraphId: 'source-id' };
-      
+
       vi.mocked(fs.promises.readFile)
         .mockResolvedValueOnce(JSON.stringify(sourceGraphData))
         .mockResolvedValueOnce(JSON.stringify(indexData))
@@ -864,7 +865,7 @@ describe('GraphRepository Unit Tests', () => {
       } as VersionRef);
 
       mockCheckout.mockResolvedValue({
-        events: { 'event1': { id: 'event1', description: 'Test' } },
+        events: { event1: { id: 'event1', description: 'Test' } },
         arcs: {},
         relationships: {},
         pressures: {},
@@ -899,7 +900,7 @@ describe('GraphRepository Unit Tests', () => {
         status: 'active',
         metadata: { eventCount: 0, arcCount: 0, relationshipCount: 0, pressureCount: 0 },
       };
-      
+
       vi.mocked(fs.promises.readFile).mockResolvedValue(JSON.stringify(graphData));
 
       mockCommit.mockResolvedValue({
@@ -921,13 +922,7 @@ describe('GraphRepository Unit Tests', () => {
       const result = await repository.commitChanges('test-id', changes, 'create', 'Added event');
 
       expect(result.version).toBe(1);
-      expect(mockCommit).toHaveBeenCalledWith(
-        'test-id',
-        changes,
-        'create',
-        'Added event',
-        undefined
-      );
+      expect(mockCommit).toHaveBeenCalledWith('test-id', changes, 'create', 'Added event', undefined);
     });
 
     it('should checkout latest version by default', async () => {

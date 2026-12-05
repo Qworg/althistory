@@ -27,9 +27,7 @@ function extractErrorMessage(payload: unknown): string | undefined {
  * `URLSearchParams` would stringify them for a record.
  */
 function toSearchParams(params: QueryParams): URLSearchParams {
-  return new URLSearchParams(
-    Object.entries(params).map(([key, value]) => [key, String(value)])
-  );
+  return new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
 }
 
 /**
@@ -49,12 +47,9 @@ export class ApiService {
   /**
    * Make HTTP request with error handling
    */
-  private async request<T>(
-    endpoint: string,
-    options: RequestInit = {}
-  ): Promise<T> {
+  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
-    
+
     const config: RequestInit = {
       ...options,
       headers: {
@@ -65,7 +60,7 @@ export class ApiService {
 
     try {
       const response = await fetch(url, config);
-      
+
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         throw new ApiError(
@@ -80,12 +75,8 @@ export class ApiService {
       if (error instanceof ApiError) {
         throw error;
       }
-      
-      throw new ApiError(
-        error instanceof Error ? error.message : 'Network error',
-        0,
-        { originalError: error }
-      );
+
+      throw new ApiError(error instanceof Error ? error.message : 'Network error', 0, { originalError: error });
     }
   }
 
@@ -152,22 +143,12 @@ export class ApiService {
     return this.delete(`/events/${id}`);
   }
 
-  async getEventCount(params?: {
-    actor?: string;
-    startTime?: string;
-    endTime?: string;
-  }) {
+  async getEventCount(params?: { actor?: string; startTime?: string; endTime?: string }) {
     return this.get('/events/stats/count', params);
   }
 
   // Arc API methods (placeholder for future implementation)
-  async getArcs(params?: {
-    level?: number;
-    startTime?: string;
-    endTime?: string;
-    limit?: number;
-    offset?: number;
-  }) {
+  async getArcs(params?: { level?: number; startTime?: string; endTime?: string; limit?: number; offset?: number }) {
     return this.get('/arcs', params);
   }
 
@@ -188,12 +169,7 @@ export class ApiService {
   }
 
   // Causal relationship API methods (placeholder for future implementation)
-  async getCausalRelationships(params?: {
-    eventId?: string;
-    minWeight?: number;
-    limit?: number;
-    offset?: number;
-  }) {
+  async getCausalRelationships(params?: { eventId?: string; minWeight?: number; limit?: number; offset?: number }) {
     return this.get('/causal/relationships', params);
   }
 
@@ -201,10 +177,13 @@ export class ApiService {
     return this.post('/causal/relationships', relationshipData);
   }
 
-  async getCausalChain(eventId: string, params?: {
-    maxDepth?: number;
-    direction?: 'forward' | 'backward' | 'both';
-  }) {
+  async getCausalChain(
+    eventId: string,
+    params?: {
+      maxDepth?: number;
+      direction?: 'forward' | 'backward' | 'both';
+    }
+  ) {
     return this.get(`/events/${eventId}/causal-chain`, params);
   }
 

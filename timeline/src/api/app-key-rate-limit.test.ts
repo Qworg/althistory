@@ -85,7 +85,7 @@ describe('the app key and rate limits', () => {
     expect(old?.rateLimitExempt).toBe(false);
   });
 
-  it('does not exempt a different key stored under the configured key\'s prefix', async () => {
+  it("does not exempt a different key stored under the configured key's prefix", async () => {
     // Same first 11 characters, different secret: the prefix alone must not
     // grant the exemption; the hash comparison does.
     const impostor = APP_KEY.slice(0, 11) + 'z'.repeat(30);

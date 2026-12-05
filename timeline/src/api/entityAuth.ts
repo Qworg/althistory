@@ -80,7 +80,10 @@ export function entityOperationAuth(): 'required' | 'optional' {
  * (#71) -- a key narrowed for an agent narrowed nothing.
  */
 function refuseUnacceptedKey(req: Request, res: Response, next: NextFunction): void {
-  if (extractApiKeyFromRequest(req) !== undefined && !(req as Request & { isAuthenticated?: boolean }).isAuthenticated) {
+  if (
+    extractApiKeyFromRequest(req) !== undefined &&
+    !(req as Request & { isAuthenticated?: boolean }).isAuthenticated
+  ) {
     sendError(req, res, 401, 'KEY_INVALID', 'Invalid or expired API key');
     return;
   }
@@ -148,11 +151,7 @@ export function mountEntityAccessGuard(router: Router): void {
     return;
   }
 
-  router.use(
-    asRequestHandler(authenticate),
-    asRequestHandler(requireAuth),
-    asRequestHandler(rateLimit())
-  );
+  router.use(asRequestHandler(authenticate), asRequestHandler(requireAuth), asRequestHandler(rateLimit()));
 }
 
 /**
@@ -173,9 +172,7 @@ export function entityPermission(...permissions: Permission[]): RequestHandler[]
     // authenticated key. A route that reaches here has forgotten to say what
     // it needs; refuse the mount at startup, where a developer sees it,
     // rather than quietly letting a read-only key write.
-    throw new Error(
-      'entityPermission() needs at least one permission: a route with none would accept any valid key'
-    );
+    throw new Error('entityPermission() needs at least one permission: a route with none would accept any valid key');
   }
 
   const check = asRequestHandler(authorize(...permissions));

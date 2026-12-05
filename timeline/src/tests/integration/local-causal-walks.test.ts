@@ -103,10 +103,7 @@ describe('local causal chains and cycles (#79, #85)', () => {
     expect(paths[1].total_strength).toBeCloseTo(Math.sqrt(0.8 * 0.5), 10);
 
     // maxDepth bounds the walk.
-    const shallow = await request(app)
-      .get(`/api/causal/chain/${w1}?maxDepth=1`)
-      .set('X-Graph-Id', graphId)
-      .expect(200);
+    const shallow = await request(app).get(`/api/causal/chain/${w1}?maxDepth=1`).set('X-Graph-Id', graphId).expect(200);
     expect(shallow.body.data.causalPaths.map((p: { events: string[] }) => p.events)).toEqual([[w1, w2]]);
   });
 
@@ -145,11 +142,15 @@ describe('local causal chains and cycles (#79, #85)', () => {
     await link(b, c);
 
     const chain = async () =>
-      (await request(app).get(`/api/causal/chain/${a}?maxDepth=3`).set('X-Graph-Id', graphId).expect(200)).body.data
-        .causalPaths.map((p: { events: string[] }) => p.events);
+      (
+        await request(app).get(`/api/causal/chain/${a}?maxDepth=3`).set('X-Graph-Id', graphId).expect(200)
+      ).body.data.causalPaths.map((p: { events: string[] }) => p.events);
 
     // Asked once, the answer is cached.
-    expect(await chain()).toEqual([[a, b], [a, b, c]]);
+    expect(await chain()).toEqual([
+      [a, b],
+      [a, b, c],
+    ]);
 
     await request(app).delete(`/api/events/${b}`).set('X-Graph-Id', graphId).expect(200);
 
@@ -173,7 +174,8 @@ describe('local causal chains and cycles (#79, #85)', () => {
     });
 
     const severityOf = async () => {
-      const cycles = (await request(app).get('/api/causal/cycles?limit=100').set('X-Graph-Id', graphId).expect(200)).body.data;
+      const cycles = (await request(app).get('/api/causal/cycles?limit=100').set('X-Graph-Id', graphId).expect(200))
+        .body.data;
       return cycles.find((cycle: { events: string[] }) => cycle.events.includes(d1))?.paradox_severity;
     };
     expect(await severityOf()).toBe(1);
@@ -216,7 +218,9 @@ describe('local causal chains and cycles (#79, #85)', () => {
         'MATCH (n:Event) // (a)-[:CAUSES*]->(b)\nRETURN n',
         'MATCH (n:Event {weight: 2}) RETURN n.weight * 2 AS twice',
       ]) {
-        await store.executeQuery(query, {}).catch((error: Error) => expect(error.message).not.toMatch(/variable-length/));
+        await store
+          .executeQuery(query, {})
+          .catch((error: Error) => expect(error.message).not.toMatch(/variable-length/));
       }
     } finally {
       await store.shutdown();
@@ -227,10 +231,19 @@ describe('local causal chains and cycles (#79, #85)', () => {
     const store = new LocalGraphStore({ dataFile: path.join(testDataDir, 'ends-probe.json') });
     try {
       const at = (year: number) => new Date(Date.UTC(year, 0, 1)).toISOString();
-      for (const [id, year] of [['E1', 1600], ['E2', 1601]] as const) {
+      for (const [id, year] of [
+        ['E1', 1600],
+        ['E2', 1601],
+      ] as const) {
         await store.createNode(['Event'], { id, description: id, actor: 'A', target: 'B', timestamp: at(year) });
       }
-      await store.createNode(['Arc'], { id: 'X', name: 'Not an event', start_time: at(1500), end_time: at(1700), level: 0 });
+      await store.createNode(['Arc'], {
+        id: 'X',
+        name: 'Not an event',
+        start_time: at(1500),
+        end_time: at(1700),
+        level: 0,
+      });
       const props = { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' };
       await store.createRelationship('E1', 'E2', 'CAUSES', props, 'l1');
       await store.createRelationship('E1', 'X', 'CAUSES', props, 'l2');
@@ -252,12 +265,21 @@ describe('local causal chains and cycles (#79, #85)', () => {
       // 10,000 cycles, every one of them simultaneous.
       const ids = Array.from({ length: 9 }, (_, i) => `K${i}`);
       for (const id of ids) {
-        await store.createNode(['Event'], { id, description: id, actor: 'A', target: 'B', timestamp: '1700-01-01T00:00:00.000Z' });
+        await store.createNode(['Event'], {
+          id,
+          description: id,
+          actor: 'A',
+          target: 'B',
+          timestamp: '1700-01-01T00:00:00.000Z',
+        });
       }
       const props = { weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' };
-      for (const from of ids) for (const to of ids) if (from !== to) await store.createRelationship(from, to, 'CAUSES', props, `${from}-${to}`);
+      for (const from of ids)
+        for (const to of ids)
+          if (from !== to) await store.createRelationship(from, to, 'CAUSES', props, `${from}-${to}`);
       const service = new CausalService({ graphStore: store, graphId: 'bound-probe' });
-      const cache = (service as unknown as { cacheManager: { set: (...args: unknown[]) => Promise<void> } }).cacheManager;
+      const cache = (service as unknown as { cacheManager: { set: (...args: unknown[]) => Promise<void> } })
+        .cacheManager;
       const set = vi.spyOn(cache, 'set');
 
       const first = await service.detectCausalCyclesBounded();

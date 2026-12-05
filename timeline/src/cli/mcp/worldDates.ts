@@ -1,4 +1,11 @@
-import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatDateEntry, parseIsoInstant, toAxisTime } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  dateCalendarOf,
+  datePrecisionOf,
+  formatDateEntry,
+  parseIsoInstant,
+  toAxisTime,
+} from '@althistory/calendar';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -22,7 +29,13 @@ export function withWorldDates(output: unknown, calendar: WorldCalendarSet): unk
   }
   const metadata = isRecord(output.metadata) ? output.metadata : undefined;
   if (isIso(output.timestamp)) {
-    result.worldDate = formatDateEntry(output.timestamp, datePrecisionOf(metadata), calendar, 'start', dateCalendarOf(metadata));
+    result.worldDate = formatDateEntry(
+      output.timestamp,
+      datePrecisionOf(metadata),
+      calendar,
+      'start',
+      dateCalendarOf(metadata)
+    );
   }
   if (isIso(output.startTime)) result.worldStart = formatDateEntry(output.startTime, 'day', calendar, 'start');
   if (isIso(output.endTime)) result.worldEnd = formatDateEntry(output.endTime, 'day', calendar, 'end');

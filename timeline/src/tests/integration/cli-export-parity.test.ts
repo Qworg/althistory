@@ -43,8 +43,21 @@ describe('the CLI export, direct and remote (#90)', () => {
     const key = (
       await container.authService.createApiKey({
         name: 'Parity',
-        permissions: ['read:graphs', 'write:graphs', 'read:events', 'read:arcs', 'read:relationships', 'export', 'import'],
-        rateLimit: { requestsPerMinute: 100000, requestsPerHour: 1000000, requestsPerDay: 10000000, batchSizeLimit: 1000 },
+        permissions: [
+          'read:graphs',
+          'write:graphs',
+          'read:events',
+          'read:arcs',
+          'read:relationships',
+          'export',
+          'import',
+        ],
+        rateLimit: {
+          requestsPerMinute: 100000,
+          requestsPerHour: 1000000,
+          requestsPerDay: 10000000,
+          batchSizeLimit: 1000,
+        },
       })
     ).key;
     // Loaded now, not with the imports: `routes.ts` reads its data directory
@@ -78,22 +91,96 @@ describe('the CLI export, direct and remote (#90)', () => {
     const created = await importer.executeImport(
       {
         version: '1.0',
-        metadata: { graphId: 'source', graphName: 'Parity', description: 'Both engines', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 0, checksum: '' },
+        metadata: {
+          graphId: 'source',
+          graphName: 'Parity',
+          description: 'Both engines',
+          exportedAt: new Date().toISOString(),
+          sourceVersion: '1.0.0',
+          graphVersion: 0,
+          checksum: '',
+        },
         data: {
           events: [
-            { id: 'e1', description: 'Cause | with a pipe', actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z', metadata: { arcId: 'a1' }, sourceRef: 'https://example.com/e1' },
-            { id: 'e2', description: 'Effect', actor: 'B', target: 'C', timestamp: '1901-01-01T00:00:00.000Z', metadata: { arcId: 'a1' } },
-            { id: 'e3', description: 'A reef forms', actor: 'Coral', target: 'Sea', timestamp: '-200000000-01-01T00:00:00.001Z' },
+            {
+              id: 'e1',
+              description: 'Cause | with a pipe',
+              actor: 'A',
+              target: 'B',
+              timestamp: '1900-01-01T00:00:00.000Z',
+              metadata: { arcId: 'a1' },
+              sourceRef: 'https://example.com/e1',
+            },
+            {
+              id: 'e2',
+              description: 'Effect',
+              actor: 'B',
+              target: 'C',
+              timestamp: '1901-01-01T00:00:00.000Z',
+              metadata: { arcId: 'a1' },
+            },
+            {
+              id: 'e3',
+              description: 'A reef forms',
+              actor: 'Coral',
+              target: 'Sea',
+              timestamp: '-200000000-01-01T00:00:00.001Z',
+            },
           ],
           arcs: [
-            { id: 'a1', name: 'An arc', description: 'Span', start_time: '1899-01-01T00:00:00.000Z', end_time: '1902-01-01T00:00:00.000Z', level: 0, parent_arc_id: null, sourceRef: 'https://example.com/a1' },
-            { id: 'a2', name: 'A nested arc', description: 'Inside', start_time: '1900-01-01T00:00:00.000Z', end_time: '1901-06-01T00:00:00.000Z', level: 1, parent_arc_id: 'a1', metadata: { theme: 'nested' } },
+            {
+              id: 'a1',
+              name: 'An arc',
+              description: 'Span',
+              start_time: '1899-01-01T00:00:00.000Z',
+              end_time: '1902-01-01T00:00:00.000Z',
+              level: 0,
+              parent_arc_id: null,
+              sourceRef: 'https://example.com/a1',
+            },
+            {
+              id: 'a2',
+              name: 'A nested arc',
+              description: 'Inside',
+              start_time: '1900-01-01T00:00:00.000Z',
+              end_time: '1901-06-01T00:00:00.000Z',
+              level: 1,
+              parent_arc_id: 'a1',
+              metadata: { theme: 'nested' },
+            },
           ],
           causalRelationships: [
-            { id: 'rel-1', cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.7, evidence: 'Seen', confidence: 0.8, relationship_type: 'direct', sourceRef: 'https://example.com/rel' },
-            { id: 'rel-x', cause_event_id: 'far', effect_event_id: 'e2', weight: 0.5, evidence: 'Afar', confidence: 0.5, relationship_type: 'indirect', causeGraphId: other.id },
+            {
+              id: 'rel-1',
+              cause_event_id: 'e1',
+              effect_event_id: 'e2',
+              weight: 0.7,
+              evidence: 'Seen',
+              confidence: 0.8,
+              relationship_type: 'direct',
+              sourceRef: 'https://example.com/rel',
+            },
+            {
+              id: 'rel-x',
+              cause_event_id: 'far',
+              effect_event_id: 'e2',
+              weight: 0.5,
+              evidence: 'Afar',
+              confidence: 0.5,
+              relationship_type: 'indirect',
+              causeGraphId: other.id,
+            },
           ],
-          inferredPressures: [{ id: 'p1', description: 'Pressure', confidence_score: 0.6, pressure_type: 'social', evidence_event_ids: ['e1'], affected_arc_ids: ['a1'] }],
+          inferredPressures: [
+            {
+              id: 'p1',
+              description: 'Pressure',
+              confidence_score: 0.6,
+              pressure_type: 'social',
+              evidence_event_ids: ['e1'],
+              affected_arc_ids: ['a1'],
+            },
+          ],
         },
       } as AlthistoryExport,
       { mode: 'create-new', conflictResolution: 'skip' }
@@ -133,7 +220,9 @@ describe('the CLI export, direct and remote (#90)', () => {
   it('renders the other formats the same from either engine', async () => {
     for (const format of ['markdown', 'dot', 'graphml'] as const) {
       const strip = (text: string): string => text.replace(/\*\*Exported:\*\* [^|]*\|/, '');
-      expect(strip((await direct.exportGraph(graphId, format)).content!)).toBe(strip((await remote.exportGraph(graphId, format)).content!));
+      expect(strip((await direct.exportGraph(graphId, format)).content!)).toBe(
+        strip((await remote.exportGraph(graphId, format)).content!)
+      );
     }
   });
 
@@ -165,7 +254,8 @@ describe('the CLI export, direct and remote (#90)', () => {
   it("shows the server check's warnings in either engine, a missing checksum among them", async () => {
     const document = JSON.parse((await direct.exportGraph(graphId, 'json')).content!) as AlthistoryExport;
     const unchecked = JSON.stringify({ ...document, metadata: { ...document.metadata, checksum: '' } });
-    const missing = 'The document carries no checksum, so its data could not be verified against the export it came from';
+    const missing =
+      'The document carries no checksum, so its data could not be verified against the export it came from';
     const fromDirect = await direct.importGraph(unchecked);
     const fromRemote = await remote.importGraph(unchecked);
     expect(fromRemote.warnings).toContain(missing);

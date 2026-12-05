@@ -167,8 +167,6 @@ export function describeMergedEntityProblems(
   entityId: string,
   problems: MergedEntityProblem[]
 ): string {
-  const details = problems
-    .map((problem) => `${problem.field} ${problem.message}`)
-    .join('; ');
+  const details = problems.map((problem) => `${problem.field} ${problem.message}`).join('; ');
   return `The merged ${entityType} '${entityId}' is not usable: ${details}`;
 }

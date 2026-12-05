@@ -29,7 +29,15 @@ import type { CopyResult as GraphCopyServiceResult } from '@/services/GraphCopyS
 import { AddressInfo } from 'net';
 import { RemoteEngine } from '@/cli/engine/RemoteEngine';
 import { ImportService } from '@/services/ImportService';
-import { findCopyJob, recoverInterruptedCopies, requestCopyCancel, resumeCopies, runningCopies, startCopyJob, stopCopies } from '@/services/graphCopyJobs';
+import {
+  findCopyJob,
+  recoverInterruptedCopies,
+  requestCopyCancel,
+  resumeCopies,
+  runningCopies,
+  startCopyJob,
+  stopCopies,
+} from '@/services/graphCopyJobs';
 import { RequestBudget, checkpoint, runWithBudget } from '@/utils/requestBudget';
 
 describe('Graph routes (request-level)', () => {
@@ -108,7 +116,11 @@ describe('Graph routes (request-level)', () => {
     });
 
     it('refuses a name or description that is not text with a 400, not a 500 (#86)', async () => {
-      for (const body of [{ name: 'Typed', description: 5 }, { name: 5 }, { name: 'Typed', description: { text: 'x' } }]) {
+      for (const body of [
+        { name: 'Typed', description: 5 },
+        { name: 5 },
+        { name: 'Typed', description: { text: 'x' } },
+      ]) {
         const response = await request(app).post('/api/graphs').set('X-API-Key', writeKey).send(body).expect(400);
         expect(response.body.error.code).toBe('VALIDATION_ERROR');
       }
@@ -120,10 +132,7 @@ describe('Graph routes (request-level)', () => {
     });
 
     it('allows a read with a read-only key', async () => {
-      const response = await request(app)
-        .get('/api/graphs')
-        .set('X-API-Key', readKey)
-        .expect(200);
+      const response = await request(app).get('/api/graphs').set('X-API-Key', readKey).expect(200);
       expect(Array.isArray(response.body.data)).toBe(true);
     });
   });
@@ -222,7 +231,10 @@ describe('Graph routes (request-level)', () => {
             id: 'reckoning',
             name: 'the Reckoning of the Rising',
             parts: [
-              ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun'].map((name) => ({ name, days: 30 })),
+              ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun'].map((name) => ({
+                name,
+                days: 30,
+              })),
               { name: "Midyear's Day", days: 1, intercalary: true },
               ...['Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
               { name: 'The Drowned Days', days: 4, intercalary: true },
@@ -240,17 +252,27 @@ describe('Graph routes (request-level)', () => {
           permissions: ['read:graphs', 'write:graphs', 'read:events', 'write:events', 'read:arcs', 'write:arcs'],
         })
       ).key;
-      const created = await request(app).post('/api/graphs').set('X-API-Key', key).send({ name: 'Vael', calendar: vael }).expect(201);
+      const created = await request(app)
+        .post('/api/graphs')
+        .set('X-API-Key', key)
+        .send({ name: 'Vael', calendar: vael })
+        .expect(201);
       const graphId = created.body.data.id;
       expect(created.body.data.calendar.calendars[0].parts).toHaveLength(14);
 
       const set = storedCalendarSet(created.body.data.calendar)!;
-      const shown = (timestamp: string, precision: 'day' | 'month' | 'year' = 'day') => formatInWorld(set, Date.parse(timestamp), precision);
+      const shown = (timestamp: string, precision: 'day' | 'month' | 'year' = 'day') =>
+        formatInWorld(set, Date.parse(timestamp), precision);
       const post = (path: string, body: Record<string, unknown>, status = 201) =>
         request(app).post(path).set('X-API-Key', key).set('X-Graph-Id', graphId).send(body).expect(status);
 
       // Text in the world's notation, and fields: the same day both ways.
-      const byText = await post('/api/events', { description: 'The Tide War', actor: 'Tide-folk', target: 'Salt-kings', timestamp: 'Greywater 4, 312 AR, 13:50' });
+      const byText = await post('/api/events', {
+        description: 'The Tide War',
+        actor: 'Tide-folk',
+        target: 'Salt-kings',
+        timestamp: 'Greywater 4, 312 AR, 13:50',
+      });
       expect(shown(byText.body.data.timestamp)).toBe('Greywater 4, 312 AR, 13:50');
       const byFields = await post('/api/events', {
         description: 'The truce',
@@ -261,20 +283,48 @@ describe('Graph routes (request-level)', () => {
       expect(shown(byFields.body.data.timestamp)).toBe('Greywater 4, 312 AR');
 
       // A festival, and a month alone, which records its precision.
-      const festival = await post('/api/events', { description: 'Midyear', actor: 'All', target: 'All', timestamp: "Midyear's Day, 312 AR" });
+      const festival = await post('/api/events', {
+        description: 'Midyear',
+        actor: 'All',
+        target: 'All',
+        timestamp: "Midyear's Day, 312 AR",
+      });
       expect(shown(festival.body.data.timestamp)).toBe("Midyear's Day, 312 AR");
-      const month = await post('/api/events', { description: 'Some time in Thaw', actor: 'A', target: 'B', timestamp: 'Thaw 312 AR' });
+      const month = await post('/api/events', {
+        description: 'Some time in Thaw',
+        actor: 'A',
+        target: 'B',
+        timestamp: 'Thaw 312 AR',
+      });
       expect(month.body.data.metadata.datePrecision).toBe('month');
       expect(shown(month.body.data.timestamp, 'month')).toBe('Thaw 312 AR');
 
       // A day the month does not have, and the leap day of a year without one, are refused.
-      const refused = await post('/api/events', { description: 'x', actor: 'A', target: 'B', timestamp: 'Greywater 31, 312 AR' }, 400);
+      const refused = await post(
+        '/api/events',
+        { description: 'x', actor: 'A', target: 'B', timestamp: 'Greywater 31, 312 AR' },
+        400
+      );
       expect(refused.body.error.message).toContain('Greywater has 30 days');
-      await post('/api/events', { description: 'x', actor: 'A', target: 'B', timestamp: 'The Drowned Days 5, 313 AR' }, 400);
-      await post('/api/events', { description: 'Leap', actor: 'A', target: 'B', timestamp: 'The Drowned Days 5, 312 AR' });
+      await post(
+        '/api/events',
+        { description: 'x', actor: 'A', target: 'B', timestamp: 'The Drowned Days 5, 313 AR' },
+        400
+      );
+      await post('/api/events', {
+        description: 'Leap',
+        actor: 'A',
+        target: 'B',
+        timestamp: 'The Drowned Days 5, 312 AR',
+      });
 
       // An arc ending in a month ends at that month's last moment.
-      const arc = await post('/api/arcs', { name: 'The war years', start_time: 'Lowtide 312 AR', end_time: 'Longnight 312 AR', level: 0 });
+      const arc = await post('/api/arcs', {
+        name: 'The war years',
+        start_time: 'Lowtide 312 AR',
+        end_time: 'Longnight 312 AR',
+        level: 0,
+      });
       expect(shown(arc.body.data.start_time)).toBe('Lowtide 1, 312 AR');
       expect(shown(arc.body.data.end_time)).toBe('Longnight 30, 312 AR, 19:99');
 
@@ -295,7 +345,10 @@ describe('Graph routes (request-level)', () => {
       const toIso = await put(month.body.data.id, { timestamp: '2400-01-01T00:00:00Z' });
       expect(toIso.body.data.metadata.datePrecision).toBeUndefined();
       // Unless the request says what it is (the app sends ISO with the precision it read).
-      const stated = await put(month.body.data.id, { timestamp: '2400-01-01T00:00:00Z', metadata: { datePrecision: 'month' } });
+      const stated = await put(month.body.data.id, {
+        timestamp: '2400-01-01T00:00:00Z',
+        metadata: { datePrecision: 'month' },
+      });
       expect(stated.body.data.metadata.datePrecision).toBe('month');
 
       // A batch reads its dates the same way.
@@ -305,20 +358,47 @@ describe('Graph routes (request-level)', () => {
         .set('X-Graph-Id', graphId)
         .send({ graphId, events: [{ description: 'Batched', actor: 'A', target: 'B', timestamp: 'Thaw 312 AR' }] });
       expect(batch.status).toBeLessThan(300);
-      const batched = await request(app).get(`/api/events/${batch.body.data?.created?.[0] ?? batch.body.created?.[0]}`).set('X-API-Key', key).set('X-Graph-Id', graphId).expect(200);
+      const batched = await request(app)
+        .get(`/api/events/${batch.body.data?.created?.[0] ?? batch.body.created?.[0]}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .expect(200);
       expect(shown(batched.body.data.timestamp, 'month')).toBe('Thaw 312 AR');
       expect(batched.body.data.metadata.datePrecision).toBe('month');
 
       // A batch update with a new date keeps the event's other metadata, and replaces its precision.
-      const kept = await post('/api/events', { description: 'Kept', actor: 'A', target: 'B', timestamp: 'Thaw 4, 312 AR', metadata: { arcId: 'arc-1', confidence: 0.9 } });
+      const kept = await post('/api/events', {
+        description: 'Kept',
+        actor: 'A',
+        target: 'B',
+        timestamp: 'Thaw 4, 312 AR',
+        metadata: { arcId: 'arc-1', confidence: 0.9 },
+      });
       const step = (data: Record<string, unknown>) =>
-        request(app).post('/api/batch/transaction').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, operations: [{ type: 'update_event', data: { id: kept.body.data.id, ...data } }] });
+        request(app)
+          .post('/api/batch/transaction')
+          .set('X-API-Key', key)
+          .set('X-Graph-Id', graphId)
+          .send({ graphId, operations: [{ type: 'update_event', data: { id: kept.body.data.id, ...data } }] });
       const monthStep = await step({ timestamp: 'Thaw 312 AR' });
       expect(monthStep.status, JSON.stringify(monthStep.body)).toBeLessThan(300);
-      const afterMonth = await request(app).get(`/api/events/${kept.body.data.id}`).set('X-API-Key', key).set('X-Graph-Id', graphId).expect(200);
-      expect(afterMonth.body.data.metadata).toMatchObject({ arcId: 'arc-1', confidence: 0.9, datePrecision: 'month', dateCalendar: 'reckoning' });
+      const afterMonth = await request(app)
+        .get(`/api/events/${kept.body.data.id}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .expect(200);
+      expect(afterMonth.body.data.metadata).toMatchObject({
+        arcId: 'arc-1',
+        confidence: 0.9,
+        datePrecision: 'month',
+        dateCalendar: 'reckoning',
+      });
       expect((await step({ timestamp: 'Thaw 4, 312 AR' })).status).toBeLessThan(300);
-      const afterDay = await request(app).get(`/api/events/${kept.body.data.id}`).set('X-API-Key', key).set('X-Graph-Id', graphId).expect(200);
+      const afterDay = await request(app)
+        .get(`/api/events/${kept.body.data.id}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .expect(200);
       expect(afterDay.body.data.metadata).toMatchObject({ arcId: 'arc-1', confidence: 0.9 });
       expect(afterDay.body.data.metadata.datePrecision).toBeUndefined();
 
@@ -327,10 +407,14 @@ describe('Graph routes (request-level)', () => {
         .post('/api/batch/events')
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
-        .send({ graphId, validation: 'lenient', events: [
-          { description: 'Good', actor: 'A', target: 'B', timestamp: 'Thaw 5, 312 AR' },
-          { description: 'Bad', actor: 'A', target: 'B', timestamp: 'Year 312' },
-        ] });
+        .send({
+          graphId,
+          validation: 'lenient',
+          events: [
+            { description: 'Good', actor: 'A', target: 'B', timestamp: 'Thaw 5, 312 AR' },
+            { description: 'Bad', actor: 'A', target: 'B', timestamp: 'Year 312' },
+          ],
+        });
       expect(lenient.status).toBeLessThan(300);
       const lenientBody = lenient.body.data ?? lenient.body;
       expect(lenientBody.created).toHaveLength(1);
@@ -339,19 +423,38 @@ describe('Graph routes (request-level)', () => {
       // A remote CLI with a key for events but not the graph sends world text
       // as written, and the server reads it with the graph's calendars.
       const eventsOnly = (
-        await container.authService.createApiKey({ name: 'Events only', permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs'] })
+        await container.authService.createApiKey({
+          name: 'Events only',
+          permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs'],
+        })
       ).key;
       const server = app.listen(0);
       try {
         const { port } = server.address() as AddressInfo;
         const remote = new RemoteEngine(`http://127.0.0.1:${port}`, eventsOnly);
-        const day = await remote.createEvent(graphId, { description: 'Remote', actor: 'A', target: 'B', timestamp: 'Thaw 4, 312 AR' });
+        const day = await remote.createEvent(graphId, {
+          description: 'Remote',
+          actor: 'A',
+          target: 'B',
+          timestamp: 'Thaw 4, 312 AR',
+        });
         expect(shown(day.timestamp)).toBe('Thaw 4, 312 AR');
-        const inMonth = await remote.createEvent(graphId, { description: 'Remote month', actor: 'A', target: 'B', timestamp: 'Thaw 312 AR' });
+        const inMonth = await remote.createEvent(graphId, {
+          description: 'Remote month',
+          actor: 'A',
+          target: 'B',
+          timestamp: 'Thaw 312 AR',
+        });
         expect(inMonth.metadata?.datePrecision).toBe('month');
-        const remoteArc = await remote.createArc(graphId, { name: 'Remote arc', startTime: 'Thaw 312 AR', endTime: 'Thaw 312 AR' });
+        const remoteArc = await remote.createArc(graphId, {
+          name: 'Remote arc',
+          startTime: 'Thaw 312 AR',
+          endTime: 'Thaw 312 AR',
+        });
         expect(shown(remoteArc.endTime)).toBe('Thaw 30, 312 AR, 19:99');
-        await expect(remote.createEvent(graphId, { description: 'x', actor: 'A', target: 'B', timestamp: 'Year 312' })).rejects.toThrow(/not a date/);
+        await expect(
+          remote.createEvent(graphId, { description: 'x', actor: 'A', target: 'B', timestamp: 'Year 312' })
+        ).rejects.toThrow(/not a date/);
       } finally {
         server.close();
       }
@@ -393,14 +496,28 @@ describe('Graph routes (request-level)', () => {
 
     it('answers a bad PUT with 400, and leaves deleting to DELETE (#86)', async () => {
       const graph = await container.graphService.createGraph({ name: 'Kept As It Was' });
-      for (const body of [{ status: 'bogus' }, { status: 'deleted' }, { name: '   ' }, { name: 'x'.repeat(256) }, { name: 7 }]) {
-        const response = await request(app).put(`/api/graphs/${graph.id}`).set('X-API-Key', writeKey).send(body).expect(400);
+      for (const body of [
+        { status: 'bogus' },
+        { status: 'deleted' },
+        { name: '   ' },
+        { name: 'x'.repeat(256) },
+        { name: 7 },
+      ]) {
+        const response = await request(app)
+          .put(`/api/graphs/${graph.id}`)
+          .set('X-API-Key', writeKey)
+          .send(body)
+          .expect(400);
         expect(response.body.error.message).not.toBe('Internal server error');
       }
       const after = await container.graphService.getGraph(graph.id);
       expect(after).toMatchObject({ name: 'Kept As It Was', status: 'active' });
 
-      await request(app).post('/api/graphs').set('X-API-Key', writeKey).send({ name: 'y'.repeat(256) }).expect(400);
+      await request(app)
+        .post('/api/graphs')
+        .set('X-API-Key', writeKey)
+        .send({ name: 'y'.repeat(256) })
+        .expect(400);
     });
 
     it('carries the calendar to a branch and to a copy, which are the same world', async () => {
@@ -479,7 +596,11 @@ describe('Graph routes (request-level)', () => {
         // requires evidence, so the engine supplies the same default.
         const cause = await engine.createEvent(made.id, { description: 'Cause', timestamp: '1001-01-01T00:00:00Z' });
         const effect = await engine.createEvent(made.id, { description: 'Effect', timestamp: '1002-01-01T00:00:00Z' });
-        const link = await engine.createCausalLink(made.id, { causeId: cause.id, effectId: effect.id, reasoning: 'Seen' });
+        const link = await engine.createCausalLink(made.id, {
+          causeId: cause.id,
+          effectId: effect.id,
+          reasoning: 'Seen',
+        });
         expect(link.reasoning).toBe('Seen');
       } finally {
         await new Promise((resolve) => server.close(resolve));
@@ -547,7 +668,10 @@ describe('Graph routes (request-level)', () => {
 
       const importService = new ImportService({ dataDir: testDataDir });
       await importService.initialize();
-      const restored = await importService.executeImport(exported.body, { mode: 'create-new', conflictResolution: 'skip' });
+      const restored = await importService.executeImport(exported.body, {
+        mode: 'create-new',
+        conflictResolution: 'skip',
+      });
       expect(restored.success).toBe(true);
       expect((await container.graphService.getGraph(restored.graphId)).calendar).toEqual(legacyCalendarSet(calendar));
 
@@ -582,7 +706,9 @@ describe('Graph routes (request-level)', () => {
     const copyArgs = { beforeCopy: expect.any(Function), progressCallback: expect.any(Function) };
     let statusKey: string;
     beforeAll(async () => {
-      statusKey = (await container.authService.createApiKey({ name: 'Copy status polls', permissions: ['read:graphs'] })).key;
+      statusKey = (
+        await container.authService.createApiKey({ name: 'Copy status polls', permissions: ['read:graphs'] })
+      ).key;
     });
 
     it('POST /api/graphs/copy creates a copy and returns a completed copy result', async () => {
@@ -595,9 +721,7 @@ describe('Graph routes (request-level)', () => {
         success: true,
         errors: [],
       };
-      const copySpy = vi
-        .spyOn(container.graphCopyService, 'copyFullGraph')
-        .mockResolvedValue(copyResult);
+      const copySpy = vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValue(copyResult);
 
       const response = await request(app)
         .post('/api/graphs/copy')
@@ -606,9 +730,19 @@ describe('Graph routes (request-level)', () => {
         .expect(202);
 
       const targetId = response.body.data.id;
-      expect(response.body.data).toMatchObject({ status: 'in_progress', targetGraphId: targetId, jobId: expect.any(String) });
+      expect(response.body.data).toMatchObject({
+        status: 'in_progress',
+        targetGraphId: targetId,
+        jobId: expect.any(String),
+      });
       const done = await settled(targetId);
-      expect(done.body.data).toMatchObject({ id: targetId, status: 'completed', progress: 100, copiedNodes: 2, copiedRelationships: 1 });
+      expect(done.body.data).toMatchObject({
+        id: targetId,
+        status: 'completed',
+        progress: 100,
+        copiedNodes: 2,
+        copiedRelationships: 1,
+      });
       // The job hands the service the step that records the copy's first version.
       expect(copySpy).toHaveBeenCalledWith(sourceGraph.id, targetId, copyArgs);
       // The target graph really exists, so GET /graphs/copy/:id can resolve it.
@@ -626,9 +760,7 @@ describe('Graph routes (request-level)', () => {
         success: true,
         errors: [],
       };
-      const rangeSpy = vi
-        .spyOn(container.graphCopyService, 'copyByTimeRange')
-        .mockResolvedValue(copyResult);
+      const rangeSpy = vi.spyOn(container.graphCopyService, 'copyByTimeRange').mockResolvedValue(copyResult);
 
       const response = await request(app)
         .post('/api/graphs/copy')
@@ -662,9 +794,7 @@ describe('Graph routes (request-level)', () => {
         success: true,
         errors: [],
       };
-      const filterSpy = vi
-        .spyOn(container.graphCopyService, 'copyByEntityFilter')
-        .mockResolvedValue(copyResult);
+      const filterSpy = vi.spyOn(container.graphCopyService, 'copyByEntityFilter').mockResolvedValue(copyResult);
 
       const response = await request(app)
         .post('/api/graphs/copy')
@@ -687,7 +817,11 @@ describe('Graph routes (request-level)', () => {
 
     it('POST /api/graphs/copy refuses a filtered copy without a filter, and makes no graph', async () => {
       const before = (await container.graphService.listGraphs({ limit: 1000 })).graphs.length;
-      await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'No filter', copyType: 'filtered' }).expect(400);
+      await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'No filter', copyType: 'filtered' })
+        .expect(400);
       expect((await container.graphService.listGraphs({ limit: 1000 })).graphs.length).toBe(before);
     });
 
@@ -702,15 +836,26 @@ describe('Graph routes (request-level)', () => {
         success: false,
         errors: ['Node batch copy failed'],
       });
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Failing Copy' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'Failing Copy' })
+        .expect(202);
       const failed = await settled(started.body.data.id);
       expect(failed.body.data.status).toBe('failed');
       // A plain reason: the store's own words are for the server log.
       expect(failed.body.data.error_message).not.toContain('Node batch copy failed');
       expect(failed.body.data.error_message).toContain('removed');
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockRejectedValueOnce(new Error('the store is down'));
-      const thrown = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Throwing Copy' }).expect(202);
-      expect((await settled(thrown.body.data.id)).body.data).toMatchObject({ status: 'failed', error_message: expect.stringContaining('removed') });
+      const thrown = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'Throwing Copy' })
+        .expect(202);
+      expect((await settled(thrown.body.data.id)).body.data).toMatchObject({
+        status: 'failed',
+        error_message: expect.stringContaining('removed'),
+      });
       const after = (await container.graphService.listGraphs({ limit: 1000 })).graphs;
       expect(after.map((g) => g.id).sort()).toEqual(before);
     });
@@ -724,11 +869,24 @@ describe('Graph routes (request-level)', () => {
         // Both would throw under the request's spent budget.
         checkpoint();
         await config?.beforeCopy?.(null);
-        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+        return {
+          sourceGraphId: source,
+          targetGraphId: target,
+          copiedNodes: 0,
+          copiedRelationships: 0,
+          duration: 1,
+          success: true,
+          errors: [],
+        };
       });
       const target = await container.graphService.createGraph({ name: 'Outlives its request' }, { copying: true });
       const job = await runWithBudget(budget, () =>
-        startCopyJob(container, { sourceGraphId: sourceGraph.id, sourceName: sourceGraph.name, target, copyType: 'full' })
+        startCopyJob(container, {
+          sourceGraphId: sourceGraph.id,
+          sourceName: sourceGraph.name,
+          target,
+          copyType: 'full',
+        })
       );
       budget.expireNow();
       release();
@@ -752,14 +910,29 @@ describe('Graph routes (request-level)', () => {
       const held = new Promise<void>((resolve) => (release = resolve));
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target) => {
         await held;
-        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+        return {
+          sourceGraphId: source,
+          targetGraphId: target,
+          copiedNodes: 0,
+          copiedRelationships: 0,
+          duration: 1,
+          success: true,
+          errors: [],
+        };
       });
-      const live = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Still copying' }).expect(202);
+      const live = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'Still copying' })
+        .expect(202);
 
       expect(await recoverInterruptedCopies(container)).toBe(1);
       await expect(container.graphService.getGraph(stranded.id)).rejects.toThrow();
       const status = await request(app).get(`/api/graphs/copy/${stranded.id}`).set('X-API-Key', readKey).expect(200);
-      expect(status.body.data).toMatchObject({ status: 'failed', error_message: expect.stringContaining('server stopped') });
+      expect(status.body.data).toMatchObject({
+        status: 'failed',
+        error_message: expect.stringContaining('server stopped'),
+      });
 
       release();
       expect((await settled(live.body.data.id)).body.data.status).toBe('completed');
@@ -770,9 +943,21 @@ describe('Graph routes (request-level)', () => {
       const held = new Promise<void>((resolve) => (release = resolve));
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target) => {
         await held;
-        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+        return {
+          sourceGraphId: source,
+          targetGraphId: target,
+          copiedNodes: 0,
+          copiedRelationships: 0,
+          duration: 1,
+          success: true,
+          errors: [],
+        };
       });
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Cut short' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'Cut short' })
+        .expect(202);
       const id = started.body.data.id;
       stopCopies();
       try {
@@ -785,13 +970,20 @@ describe('Graph routes (request-level)', () => {
       }
       expect(await recoverInterruptedCopies(container)).toBe(1);
       await expect(container.graphService.getGraph(id)).rejects.toThrow();
-      expect((await settled(id)).body.data).toMatchObject({ status: 'failed', error_message: expect.stringContaining('server stopped') });
+      expect((await settled(id)).body.data).toMatchObject({
+        status: 'failed',
+        error_message: expect.stringContaining('server stopped'),
+      });
     });
 
     it('keeps a failed copy whose removal did not finish for the next start to remove (#47)', async () => {
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockRejectedValueOnce(new Error('the store is down'));
       vi.spyOn(container.graphService, 'removeGraph').mockRejectedValueOnce(new Error('the store is still down'));
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Hard to remove' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'Hard to remove' })
+        .expect(202);
       const id = started.body.data.id;
       expect((await settled(id)).body.data.status).toBe('failed');
       // Not removed yet: the graph is still there, still marked as filling, and its job says so.
@@ -812,9 +1004,21 @@ describe('Graph routes (request-level)', () => {
       const held = new Promise<void>((resolve) => (release = resolve));
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target) => {
         await held;
-        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+        return {
+          sourceGraphId: source,
+          targetGraphId: target,
+          copiedNodes: 0,
+          copiedRelationships: 0,
+          duration: 1,
+          success: true,
+          errors: [],
+        };
       });
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Unrecorded end' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', writeKey)
+        .send({ targetName: 'Unrecorded end' })
+        .expect(202);
       const update = vi.spyOn(container.jobRepository, 'update').mockRejectedValue(new Error('the disk is full'));
       try {
         release();
@@ -828,9 +1032,15 @@ describe('Graph routes (request-level)', () => {
 
     it('records whether the graph went when a copy cannot even be started, so the next start can finish removing it (#47)', async () => {
       const update = vi.spyOn(container.jobRepository, 'update').mockRejectedValue(new Error('the disk is full'));
-      const remove = vi.spyOn(container.graphService, 'removeGraph').mockRejectedValueOnce(new Error('the store is down'));
+      const remove = vi
+        .spyOn(container.graphService, 'removeGraph')
+        .mockRejectedValueOnce(new Error('the store is down'));
       try {
-        await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ targetName: 'Never started' }).expect(500);
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', writeKey)
+          .send({ targetName: 'Never started' })
+          .expect(500);
       } finally {
         update.mockRestore();
         remove.mockRestore();
@@ -850,15 +1060,33 @@ describe('Graph routes (request-level)', () => {
     it('lets a key limited to some graphs follow a copy it started, and no other key so limited (#47)', async () => {
       const allowed = await container.graphService.createGraph({ name: 'Copy scope source' });
       const own = (
-        await container.authService.createApiKey({ name: 'Copy scope own', permissions: ['read:graphs', 'write:graphs'], allowedGraphs: [allowed.id] })
+        await container.authService.createApiKey({
+          name: 'Copy scope own',
+          permissions: ['read:graphs', 'write:graphs'],
+          allowedGraphs: [allowed.id],
+        })
       ).key;
       const other = (
-        await container.authService.createApiKey({ name: 'Copy scope other', permissions: ['read:graphs', 'write:graphs'], allowedGraphs: [allowed.id] })
+        await container.authService.createApiKey({
+          name: 'Copy scope other',
+          permissions: ['read:graphs', 'write:graphs'],
+          allowedGraphs: [allowed.id],
+        })
       ).key;
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
-        sourceGraphId: allowed.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+        sourceGraphId: allowed.id,
+        targetGraphId: 'x',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
       });
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', own).send({ sourceGraphId: allowed.id, targetName: 'Scoped copy' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', own)
+        .send({ sourceGraphId: allowed.id, targetName: 'Scoped copy' })
+        .expect(202);
       const id = started.body.data.id;
       await Promise.all(runningCopies());
       const status = await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200);
@@ -870,29 +1098,61 @@ describe('Graph routes (request-level)', () => {
     let copyWriteKey: string;
     let copyReadKey: string;
     beforeAll(async () => {
-      copyWriteKey = (await container.authService.createApiKey({ name: 'Copy tests write', permissions: ['read:graphs', 'write:graphs', 'export'] })).key;
-      copyReadKey = (await container.authService.createApiKey({ name: 'Copy tests read', permissions: ['read:graphs'] })).key;
+      copyWriteKey = (
+        await container.authService.createApiKey({
+          name: 'Copy tests write',
+          permissions: ['read:graphs', 'write:graphs', 'export'],
+        })
+      ).key;
+      copyReadKey = (
+        await container.authService.createApiKey({ name: 'Copy tests read', permissions: ['read:graphs'] })
+      ).key;
     });
 
     /** A copy held mid-way: `release` lets it run on; `progress` reports a batch, as the service does after each one. */
     const holdCopy = () => {
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
-      const spy = vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (source, target, config) => {
-        await config?.beforeCopy?.(null);
-        await held;
-        config?.progressCallback?.({ totalNodes: 2, copiedNodes: 1, totalRelationships: 0, copiedRelationships: 0, currentBatch: 1, totalBatches: 2, percentage: 50 });
-        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 2, copiedRelationships: 0, duration: 1, success: true, errors: [] };
-      });
+      const spy = vi
+        .spyOn(container.graphCopyService, 'copyFullGraph')
+        .mockImplementationOnce(async (source, target, config) => {
+          await config?.beforeCopy?.(null);
+          await held;
+          config?.progressCallback?.({
+            totalNodes: 2,
+            copiedNodes: 1,
+            totalRelationships: 0,
+            copiedRelationships: 0,
+            currentBatch: 1,
+            totalBatches: 2,
+            percentage: 50,
+          });
+          return {
+            sourceGraphId: source,
+            targetGraphId: target,
+            copiedNodes: 2,
+            copiedRelationships: 0,
+            duration: 1,
+            success: true,
+            errors: [],
+          };
+        });
       return { release, spy };
     };
 
     it('keeps a copy out of the graph list, and out of reach, until it completes (#47)', async () => {
       const { release } = holdCopy();
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Still filling' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', copyWriteKey)
+        .send({ targetName: 'Still filling' })
+        .expect(202);
       const id = started.body.data.id;
 
-      const listed = async () => (await request(app).get('/api/graphs').set('X-API-Key', copyReadKey).expect(200)).body.data.map((g: IGraph) => g.id);
+      const listed = async () =>
+        (await request(app).get('/api/graphs').set('X-API-Key', copyReadKey).expect(200)).body.data.map(
+          (g: IGraph) => g.id
+        );
       expect(await listed()).not.toContain(id);
       // Every door to it is a 409 while it fills: by id, by X-Graph-Id, and as a copy's or a merge's source (an import's target: import.test.ts).
       const refused = [
@@ -902,9 +1162,18 @@ describe('Graph routes (request-level)', () => {
         await request(app).put(`/api/graphs/${id}`).set('X-API-Key', copyWriteKey).send({ status: 'active' }),
         await request(app).delete(`/api/graphs/${id}`).set('X-API-Key', copyWriteKey),
         await request(app).post(`/api/graphs/${id}/activate`).set('X-API-Key', copyWriteKey),
-        await request(app).post(`/api/graphs/${id}/branch`).set('X-API-Key', copyWriteKey).send({ name: 'Branch of a filling copy' }),
-        await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ sourceGraphId: id, targetName: 'Copy of a filling copy' }),
-        await request(app).post(`/api/graphs/${sourceGraph.id}/merge`).set('X-API-Key', copyWriteKey).send({ sourceGraphId: id, conflictResolution: 'keep-target', dryRun: true }),
+        await request(app)
+          .post(`/api/graphs/${id}/branch`)
+          .set('X-API-Key', copyWriteKey)
+          .send({ name: 'Branch of a filling copy' }),
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ sourceGraphId: id, targetName: 'Copy of a filling copy' }),
+        await request(app)
+          .post(`/api/graphs/${sourceGraph.id}/merge`)
+          .set('X-API-Key', copyWriteKey)
+          .send({ sourceGraphId: id, conflictResolution: 'keep-target', dryRun: true }),
         await request(app).get('/api/events').set('X-API-Key', copyWriteKey).set('X-Graph-Id', id),
       ];
       expect(refused.map((res) => res.status)).toEqual(refused.map(() => 409));
@@ -916,15 +1185,24 @@ describe('Graph routes (request-level)', () => {
       await Promise.all(runningCopies());
       expect((await settled(id)).body.data.status).toBe('completed');
       expect(await listed()).toContain(id);
-      expect((await request(app).get(`/api/graphs/${id}`).set('X-API-Key', copyReadKey).expect(200)).body.data.status).toBe('active');
+      expect(
+        (await request(app).get(`/api/graphs/${id}`).set('X-API-Key', copyReadKey).expect(200)).body.data.status
+      ).toBe('active');
     });
 
     it('cancels a running copy: it stops at its next batch, its graph is removed, and it reads cancelled (#47)', async () => {
       const { release } = holdCopy();
-      const started = await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'To be cancelled' }).expect(202);
+      const started = await request(app)
+        .post('/api/graphs/copy')
+        .set('X-API-Key', copyWriteKey)
+        .send({ targetName: 'To be cancelled' })
+        .expect(202);
       const id = started.body.data.id;
 
-      const cancel = await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', copyWriteKey).expect(202);
+      const cancel = await request(app)
+        .post(`/api/graphs/copy/${id}/cancel`)
+        .set('X-API-Key', copyWriteKey)
+        .expect(202);
       expect(cancel.body.data).toMatchObject({ status: 'in_progress', cancelling: true });
       const polled = await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', copyReadKey).expect(200);
       expect(polled.body.data).toMatchObject({ status: 'in_progress', cancelling: true });
@@ -953,11 +1231,33 @@ describe('Graph routes (request-level)', () => {
           await config?.beforeCopy?.(null);
           versioned = true;
         } catch (error) {
-          return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: false, errors: [String(error)] };
+          return {
+            sourceGraphId: source,
+            targetGraphId: target,
+            copiedNodes: 0,
+            copiedRelationships: 0,
+            duration: 1,
+            success: false,
+            errors: [String(error)],
+          };
         }
-        return { sourceGraphId: source, targetGraphId: target, copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [] };
+        return {
+          sourceGraphId: source,
+          targetGraphId: target,
+          copiedNodes: 0,
+          copiedRelationships: 0,
+          duration: 1,
+          success: true,
+          errors: [],
+        };
       });
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Cancelled early' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Cancelled early' })
+          .expect(202)
+      ).body.data.id;
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', copyWriteKey).expect(202);
       release();
       await Promise.all(runningCopies());
@@ -967,11 +1267,26 @@ describe('Graph routes (request-level)', () => {
 
     it('refuses to cancel a copy that has completed, and one it does not know (#47)', async () => {
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
-        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+        sourceGraphId: sourceGraph.id,
+        targetGraphId: 'x',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
       });
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Done before the cancel' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Done before the cancel' })
+          .expect(202)
+      ).body.data.id;
       await Promise.all(runningCopies());
-      const refused = await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', copyWriteKey).expect(409);
+      const refused = await request(app)
+        .post(`/api/graphs/copy/${id}/cancel`)
+        .set('X-API-Key', copyWriteKey)
+        .expect(409);
       expect(refused.body.data.status).toBe('completed');
       expect((await container.graphService.getGraph(id)).status).toBe('active');
       await request(app).post('/api/graphs/copy/graph_never_made/cancel').set('X-API-Key', copyWriteKey).expect(404);
@@ -982,21 +1297,41 @@ describe('Graph routes (request-level)', () => {
     it('lets a key limited to some graphs cancel a copy it started, and no other key so limited (#47)', async () => {
       const allowed = await container.graphService.createGraph({ name: 'Cancel scope source' });
       const create = async (name: string) =>
-        (await container.authService.createApiKey({ name, permissions: ['read:graphs', 'write:graphs'], allowedGraphs: [allowed.id] })).key;
+        (
+          await container.authService.createApiKey({
+            name,
+            permissions: ['read:graphs', 'write:graphs'],
+            allowedGraphs: [allowed.id],
+          })
+        ).key;
       const own = await create('Cancel scope own');
       const other = await create('Cancel scope other');
       const { release } = holdCopy();
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', own).send({ sourceGraphId: allowed.id, targetName: 'Scoped cancel' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', own)
+          .send({ sourceGraphId: allowed.id, targetName: 'Scoped cancel' })
+          .expect(202)
+      ).body.data.id;
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', other).expect(403);
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', own).expect(202);
       release();
       await Promise.all(runningCopies());
-      expect((await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200)).body.data.status).toBe('cancelled');
+      expect(
+        (await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200)).body.data.status
+      ).toBe('cancelled');
     });
 
     it('never makes a copy still filling the active graph, even when the active graph is deleted mid-copy (#47)', async () => {
       const { release } = holdCopy();
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Filling while the source goes' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Filling while the source goes' })
+          .expect(202)
+      ).body.data.id;
       const original = await container.graphService.getActiveGraph();
       try {
         await container.graphService.deleteGraph(original!.id);
@@ -1016,10 +1351,22 @@ describe('Graph routes (request-level)', () => {
 
     it('records, on start, a copy that finished but whose end was not written as completed, and keeps it (#47)', async () => {
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
-        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+        sourceGraphId: sourceGraph.id,
+        targetGraphId: 'x',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
       });
       const update = vi.spyOn(container.jobRepository, 'update');
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Unrecorded but done' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Unrecorded but done' })
+          .expect(202)
+      ).body.data.id;
       // Every write after the start fails: the copy finishes, its end is not recorded.
       update.mockRejectedValue(new Error('the disk is full'));
       try {
@@ -1037,10 +1384,22 @@ describe('Graph routes (request-level)', () => {
 
     it('keeps, on start, a finished copy the user archived before its end was recorded (#47)', async () => {
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
-        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+        sourceGraphId: sourceGraph.id,
+        targetGraphId: 'x',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
       });
       const update = vi.spyOn(container.jobRepository, 'update');
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Archived before recorded' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Archived before recorded' })
+          .expect(202)
+      ).body.data.id;
       update.mockRejectedValue(new Error('the disk is full'));
       try {
         await Promise.all(runningCopies());
@@ -1056,10 +1415,22 @@ describe('Graph routes (request-level)', () => {
 
     it('neither keeps nor removes, on start, a copy whose graph record cannot be read (#47)', async () => {
       vi.spyOn(container.graphCopyService, 'copyFullGraph').mockResolvedValueOnce({
-        sourceGraphId: sourceGraph.id, targetGraphId: 'x', copiedNodes: 0, copiedRelationships: 0, duration: 1, success: true, errors: [],
+        sourceGraphId: sourceGraph.id,
+        targetGraphId: 'x',
+        copiedNodes: 0,
+        copiedRelationships: 0,
+        duration: 1,
+        success: true,
+        errors: [],
       });
       const update = vi.spyOn(container.jobRepository, 'update');
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Unreadable for a moment' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Unreadable for a moment' })
+          .expect(202)
+      ).body.data.id;
       update.mockRejectedValue(new Error('the disk is full'));
       try {
         await Promise.all(runningCopies());
@@ -1067,7 +1438,9 @@ describe('Graph routes (request-level)', () => {
         update.mockRestore();
       }
       const findById = container.graphRepository.findById.bind(container.graphRepository);
-      const read = vi.spyOn(container.graphRepository, 'findById').mockImplementation(async (graphId) => (graphId === id ? null : findById(graphId)));
+      const read = vi
+        .spyOn(container.graphRepository, 'findById')
+        .mockImplementation(async (graphId) => (graphId === id ? null : findById(graphId)));
       try {
         await recoverInterruptedCopies(container);
       } finally {
@@ -1082,15 +1455,27 @@ describe('Graph routes (request-level)', () => {
 
     it('keeps a cancelled copy cancelled when the next start finishes removing it (#47)', async () => {
       const { release } = holdCopy();
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Cancelled, hard to remove' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Cancelled, hard to remove' })
+          .expect(202)
+      ).body.data.id;
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', copyWriteKey).expect(202);
       vi.spyOn(container.graphService, 'removeGraph').mockRejectedValueOnce(new Error('the store is down'));
       release();
       await Promise.all(runningCopies());
-      expect((await findCopyJob(container, id))).toMatchObject({ status: 'cancelled', result: { summary: { removed: false } } });
+      expect(await findCopyJob(container, id)).toMatchObject({
+        status: 'cancelled',
+        result: { summary: { removed: false } },
+      });
 
       await recoverInterruptedCopies(container);
-      expect((await findCopyJob(container, id))).toMatchObject({ status: 'cancelled', result: { summary: { removed: true } } });
+      expect(await findCopyJob(container, id)).toMatchObject({
+        status: 'cancelled',
+        result: { summary: { removed: true } },
+      });
       expect(await container.graphRepository.findById(id)).toBeNull();
     });
 
@@ -1103,7 +1488,13 @@ describe('Graph routes (request-level)', () => {
         await held;
         return remove(graphId);
       });
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Failing' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Failing' })
+          .expect(202)
+      ).body.data.id;
       await new Promise((resolve) => setTimeout(resolve, 20));
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', copyWriteKey).expect(409);
       release();
@@ -1113,7 +1504,12 @@ describe('Graph routes (request-level)', () => {
 
     it('cancels a copy run by the real copy service, which catches what a batch throws (#47)', async () => {
       const target = await container.graphService.createGraph({ name: 'Cancelled for real' }, { copying: true });
-      const job = await startCopyJob(container, { sourceGraphId: sourceGraph.id, sourceName: sourceGraph.name, target, copyType: 'full' });
+      const job = await startCopyJob(container, {
+        sourceGraphId: sourceGraph.id,
+        sourceName: sourceGraph.name,
+        target,
+        copyType: 'full',
+      });
       expect(requestCopyCancel(job.id)).toBe('cancelling');
       await Promise.all(runningCopies());
       expect((await findCopyJob(container, target.id))?.status).toBe('cancelled');
@@ -1134,9 +1530,15 @@ describe('Graph routes (request-level)', () => {
       expect(await recoverInterruptedCopies(container)).toBe(0);
     });
 
-    it('does not let the export job routes cancel or show a copy\'s job (#47)', async () => {
+    it("does not let the export job routes cancel or show a copy's job (#47)", async () => {
       const { release } = holdCopy();
-      const id = (await request(app).post('/api/graphs/copy').set('X-API-Key', copyWriteKey).send({ targetName: 'Not an export' }).expect(202)).body.data.id;
+      const id = (
+        await request(app)
+          .post('/api/graphs/copy')
+          .set('X-API-Key', copyWriteKey)
+          .send({ targetName: 'Not an export' })
+          .expect(202)
+      ).body.data.id;
       const job = await findCopyJob(container, id);
       await request(app).get(`/api/export/jobs/${job!.id}`).set('X-API-Key', copyWriteKey).expect(404);
       await request(app).delete(`/api/export/jobs/${job!.id}`).set('X-API-Key', copyWriteKey).expect(404);
@@ -1146,20 +1548,13 @@ describe('Graph routes (request-level)', () => {
     });
 
     it('POST /api/graphs/copy rejects a copy without a target name', async () => {
-      await request(app)
-        .post('/api/graphs/copy')
-        .set('X-API-Key', writeKey)
-        .send({ copyType: 'full' })
-        .expect(400);
+      await request(app).post('/api/graphs/copy').set('X-API-Key', writeKey).send({ copyType: 'full' }).expect(400);
     });
 
     it('GET /api/graphs/copy/:copyId reports the copy as completed', async () => {
       const target = await container.graphService.createGraph({ name: 'Route Test Copy Status' });
 
-      const response = await request(app)
-        .get(`/api/graphs/copy/${target.id}`)
-        .set('X-API-Key', readKey)
-        .expect(200);
+      const response = await request(app).get(`/api/graphs/copy/${target.id}`).set('X-API-Key', readKey).expect(200);
 
       expect(response.body.data).toMatchObject({
         id: target.id,
@@ -1186,10 +1581,7 @@ describe('Graph routes (request-level)', () => {
     });
 
     it('GET /api/graphs/:id/branches returns 404 for an unknown graph', async () => {
-      await request(app)
-        .get('/api/graphs/does-not-exist/branches')
-        .set('X-API-Key', readKey)
-        .expect(404);
+      await request(app).get('/api/graphs/does-not-exist/branches').set('X-API-Key', readKey).expect(404);
     });
   });
 
@@ -1216,10 +1608,7 @@ describe('Graph routes (request-level)', () => {
     it('POST /api/graphs/:id/activate makes the graph active', async () => {
       const target = await container.graphService.createGraph({ name: 'Route Test Activate' });
 
-      await request(app)
-        .post(`/api/graphs/${target.id}/activate`)
-        .set('X-API-Key', writeKey)
-        .expect(200);
+      await request(app).post(`/api/graphs/${target.id}/activate`).set('X-API-Key', writeKey).expect(200);
 
       const active = await container.graphService.getActiveGraph();
       expect(active?.id).toBe(target.id);
@@ -1271,18 +1660,12 @@ describe('Graph routes (request-level)', () => {
     });
 
     it('rejects a key without the export permission with 403', async () => {
-      const response = await request(app)
-        .get('/api/export/stats')
-        .set('X-API-Key', readKey)
-        .expect(403);
+      const response = await request(app).get('/api/export/stats').set('X-API-Key', readKey).expect(403);
       expect(response.body.error.message).toContain('export');
     });
 
     it('allows an export request with the export permission', async () => {
-      const response = await request(app)
-        .get('/api/export/stats')
-        .set('X-API-Key', writeKey)
-        .expect(200);
+      const response = await request(app).get('/api/export/stats').set('X-API-Key', writeKey).expect(200);
       expect(response.body.success).toBe(true);
     });
   });

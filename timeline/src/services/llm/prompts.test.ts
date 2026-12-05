@@ -7,7 +7,18 @@ const VAEL: WorldCalendarSet = {
   version: 2,
   dayLength: 86_400,
   primary: 'reckoning',
-  calendars: [{ id: 'reckoning', name: 'the Reckoning', parts: [{ name: 'Thaw', days: 30 }, { name: 'Gale', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+  calendars: [
+    {
+      id: 'reckoning',
+      name: 'the Reckoning',
+      parts: [
+        { name: 'Thaw', days: 30 },
+        { name: 'Gale', days: 30 },
+      ],
+      epoch: 0,
+      eras: [{ label: 'AR', from: 1 }],
+    },
+  ],
 };
 
 describe('what the model is told about dates', () => {
@@ -25,12 +36,22 @@ describe('what the model is told about dates', () => {
 
   it("lists a world's events in its notation, at their precision, when asked for causes", () => {
     const thaw = readWorldTimestamp(VAEL, 'Thaw 312 AR')!;
-    const event = { tempId: 'e', description: 'The river rose', timestamp: thaw.iso, datePrecision: 'month' } as ExtractedEvent;
-    expect(buildRelationshipPrompt([event], { calendar: VAEL }).userPrompt).toContain('0: The river rose (Thaw 312 AR)');
+    const event = {
+      tempId: 'e',
+      description: 'The river rose',
+      timestamp: thaw.iso,
+      datePrecision: 'month',
+    } as ExtractedEvent;
+    expect(buildRelationshipPrompt([event], { calendar: VAEL }).userPrompt).toContain(
+      '0: The river rose (Thaw 312 AR)'
+    );
   });
 
   it("reads a world's default time range by the one rule, and shows text it cannot read as written", () => {
-    const prompt = buildEventExtractionPrompt('text', { calendar: VAEL, defaultTimeRange: { start: 'Thaw 312 AR', end: 'whenever' } });
+    const prompt = buildEventExtractionPrompt('text', {
+      calendar: VAEL,
+      defaultTimeRange: { start: 'Thaw 312 AR', end: 'whenever' },
+    });
     expect(prompt.userPrompt).toContain('Default time range: Thaw 312 AR to whenever');
   });
 });

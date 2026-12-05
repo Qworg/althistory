@@ -50,11 +50,7 @@ describe('adoptLegacyGraphStore', () => {
     await store.shutdown();
   }
 
-  async function seedPerGraphStore(
-    graphId: string,
-    nodeId: string,
-    description: string
-  ): Promise<void> {
+  async function seedPerGraphStore(graphId: string, nodeId: string, description: string): Promise<void> {
     const store = new LocalGraphStore({ dataFile: perGraphPath(graphId) });
     await store.createNode(['Event'], { id: nodeId, description });
     await store.save();

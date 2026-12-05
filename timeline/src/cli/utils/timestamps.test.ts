@@ -12,7 +12,20 @@ const VAEL: WorldCalendarSet = {
       id: 'reckoning',
       name: 'the Reckoning of the Rising',
       parts: [
-        ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
+        ...[
+          'Lowtide',
+          'Greywater',
+          'Thaw',
+          'Seedtide',
+          'Brightwater',
+          'Highsun',
+          'Saltreap',
+          'Panfire',
+          'Gale',
+          'Ebb',
+          'Wrack',
+          'Longnight',
+        ].map((name) => ({ name, days: 30 })),
         { name: 'The Drowned Days', days: 5, intercalary: true },
       ],
       epoch: 0,
@@ -27,13 +40,25 @@ const before = (iso: string) => new Date(Date.parse(iso) - 1).toISOString();
 
 describe('a date an agent gives', () => {
   it("reads the world's notation, with the precision it states", () => {
-    expect(readAgentTimestamp('Thaw 4, 312 AR', VAEL)).toEqual({ iso: at(312, 2, 4), precision: 'day', calendar: 'reckoning' });
-    expect(readAgentTimestamp('Thaw 312 AR', VAEL)).toEqual({ iso: at(312, 2, 1), precision: 'month', calendar: 'reckoning' });
-    expect(readAgentTimestamp('312 AR', VAEL)).toEqual({ iso: at(312, 0, 1), precision: 'year', calendar: 'reckoning' });
+    expect(readAgentTimestamp('Thaw 4, 312 AR', VAEL)).toEqual({
+      iso: at(312, 2, 4),
+      precision: 'day',
+      calendar: 'reckoning',
+    });
+    expect(readAgentTimestamp('Thaw 312 AR', VAEL)).toEqual({
+      iso: at(312, 2, 1),
+      precision: 'month',
+      calendar: 'reckoning',
+    });
+    expect(readAgentTimestamp('312 AR', VAEL)).toEqual({
+      iso: at(312, 0, 1),
+      precision: 'year',
+      calendar: 'reckoning',
+    });
     expect(readAgentTimestamp('1843-11-20', VAEL)).toEqual({ iso: '1843-11-20T00:00:00.000Z', precision: 'day' });
   });
 
-  it("reads an end without a time as the last moment of what it names, as the API does", () => {
+  it('reads an end without a time as the last moment of what it names, as the API does', () => {
     expect(readAgentTimestamp('Thaw 4, 312 AR', VAEL, 'end').iso).toBe(before(at(312, 2, 5)));
     expect(readAgentTimestamp('Thaw 312 AR', VAEL, 'end').iso).toBe(before(at(312, 3, 1)));
     expect(readAgentTimestamp('312 AR', VAEL, 'end').iso).toBe(before(at(313, 0, 1)));

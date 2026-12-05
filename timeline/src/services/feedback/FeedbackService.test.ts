@@ -24,7 +24,9 @@ function config(overrides: Partial<FeedbackConfig> = {}): FeedbackConfig {
 }
 
 /** A fake GitHub: answers by "METHOD path", records every call. */
-function fakeGitHub(routes: Record<string, (body: any) => { status: number; json?: unknown; headers?: Record<string, string> }>) {
+function fakeGitHub(
+  routes: Record<string, (body: any) => { status: number; json?: unknown; headers?: Record<string, string> }>
+) {
   const calls: Array<{ method: string; path: string; body: any; headers: Record<string, string> }> = [];
   const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
     const path = url.replace('https://api.github.com', '');
@@ -46,7 +48,9 @@ function fakeGitHub(routes: Record<string, (body: any) => { status: number; json
 
 describe('neutralizeGitHubReferences', () => {
   it('stops mentions and issue references without changing what the text reads', () => {
-    const out = neutralizeGitHubReferences('ping @octocat and @org/team about #12, other/repo#3, GH-4 and https://github.com/a/b/issues/9');
+    const out = neutralizeGitHubReferences(
+      'ping @octocat and @org/team about #12, other/repo#3, GH-4 and https://github.com/a/b/issues/9'
+    );
     expect(out).toBe(
       `ping @${ZWSP}octocat and @${ZWSP}org/team about #${ZWSP}12, other/repo#${ZWSP}3, GH-${ZWSP}4 and https://github.com/a/b/issues/${ZWSP}9`
     );
@@ -165,7 +169,11 @@ describe('readFeedbackConfig', () => {
   });
 
   it('reads labels and limits, ignoring nonsense numbers', () => {
-    const cfg = readFeedbackConfig({ FEEDBACK_LABELS: 'feedback, from-app,,', FEEDBACK_RATE_PER_CLIENT: '2', FEEDBACK_RATE_GLOBAL: '-1' });
+    const cfg = readFeedbackConfig({
+      FEEDBACK_LABELS: 'feedback, from-app,,',
+      FEEDBACK_RATE_PER_CLIENT: '2',
+      FEEDBACK_RATE_GLOBAL: '-1',
+    });
     expect(cfg.labels).toEqual(['feedback', 'from-app']);
     expect(cfg.perClient.max).toBe(2);
     expect(cfg.global.max).toBe(30);
@@ -213,7 +221,10 @@ describe('FeedbackRateLimiter', () => {
 });
 
 describe('FeedbackService.file', () => {
-  const issueCreated = () => ({ status: 201, json: { number: 50, html_url: 'https://github.com/owner/repo/issues/50' } });
+  const issueCreated = () => ({
+    status: 201,
+    json: { number: 50, html_url: 'https://github.com/owner/repo/issues/50' },
+  });
   const defaultBranchMain = () => ({ status: 200, json: { default_branch: 'main' } });
 
   it('files the issue with the kind label, the configured labels and a neutralised body', async () => {
@@ -264,7 +275,9 @@ describe('FeedbackService.file', () => {
     let branchExists = false;
     const github = fakeGitHub({
       'PUT /repos/owner/repo/contents/*': () =>
-        branchExists ? { status: 201, json: {} } : { status: 404, json: { message: 'Branch feedback-screenshots not found' } },
+        branchExists
+          ? { status: 201, json: {} }
+          : { status: 404, json: { message: 'Branch feedback-screenshots not found' } },
       'GET /repos/owner/repo/git/ref/heads/main': () => ({ status: 200, json: { object: { sha: 'abc123' } } }),
       'GET /repos/owner/repo': () => ({ status: 200, json: { default_branch: 'main' } }),
       'POST /repos/owner/repo/git/refs': () => {
@@ -338,26 +351,72 @@ describe('FeedbackService.file', () => {
 });
 
 describe('first review: what got through', () => {
-  const issueCreated = () => ({ status: 201, json: { number: 50, html_url: 'https://github.com/owner/repo/issues/50' } });
+  const issueCreated = () => ({
+    status: 201,
+    json: { number: 50, html_url: 'https://github.com/owner/repo/issues/50' },
+  });
 
   it.each([
     ['a mention right after a code span', '`x`@octocat', `\`x\`@${ZWSP}octocat`],
     ['a mention after emphasis', '_a_@octocat', `_a_@${ZWSP}octocat`],
-    ['a reference without its semicolon in an HTML block', '<div>&amp@octocat</div>', `<div>&${ZWSP}amp@${ZWSP}octocat</div>`],
+    [
+      'a reference without its semicolon in an HTML block',
+      '<div>&amp@octocat</div>',
+      `<div>&${ZWSP}amp@${ZWSP}octocat</div>`,
+    ],
     ['&#x40;', '&#x40;octocat', `&${ZWSP}#x40;octocat`],
     ['&commat;', '&commat;octocat', `&${ZWSP}commat;octocat`],
     ['a digit written as a reference', '#&#x31;', `#&${ZWSP}#x31;`],
     ['a slash written as a reference', 'github.com/o/r/pull&#x2F;1', `github.com/o/r/pull&${ZWSP}#x2F;1`],
     ['a reference that builds another', '&&&#35;x23;x40;octocat', `&${ZWSP}&${ZWSP}&${ZWSP}#${ZWSP}35;x23;x40;octocat`],
-    ['a commit reference', 'o/r@7fd1a60 and github.com/o/r/commit/7fd1a60', `o/r@${ZWSP}7fd1a60 and github.com/o/r/commit/${ZWSP}7fd1a60`],
+    [
+      'a commit reference',
+      'o/r@7fd1a60 and github.com/o/r/commit/7fd1a60',
+      `o/r@${ZWSP}7fd1a60 and github.com/o/r/commit/${ZWSP}7fd1a60`,
+    ],
   ])('neutralises %s', (_name, input, expected) => {
     expect(neutralizeGitHubReferences(input)).toBe(expected);
   });
 
   /** A small seeded generator: strings built from the pieces references are made of. */
   function randomTexts(count: number, seed = 49): string[] {
-    const pieces = ['@', '#', '&', ';', 'x', '4', '0', '2', '3', '1', '9', '_', '`', '*', '<', '>', '/', 'div', 'issues/', 'pull/',
-      'GH-', 'gh-', 'amp', 'commat', 'num', '#x', '#6', 'octocat', 'a', ' ', '\n', '-', '.', 'é', '\\'];
+    const pieces = [
+      '@',
+      '#',
+      '&',
+      ';',
+      'x',
+      '4',
+      '0',
+      '2',
+      '3',
+      '1',
+      '9',
+      '_',
+      '`',
+      '*',
+      '<',
+      '>',
+      '/',
+      'div',
+      'issues/',
+      'pull/',
+      'GH-',
+      'gh-',
+      'amp',
+      'commat',
+      'num',
+      '#x',
+      '#6',
+      'octocat',
+      'a',
+      ' ',
+      '\n',
+      '-',
+      '.',
+      'é',
+      '\\',
+    ];
     let state = seed;
     const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
     return Array.from({ length: count }, () =>
@@ -391,7 +450,9 @@ describe('first review: what got through', () => {
   it('measures the title and body as they will be filed', () => {
     expect(() => readFeedbackReport({ kind: 'bug', title: '&'.repeat(200) })).toThrow(/too many @, # and &/);
     expect(() => readFeedbackReport({ kind: 'bug', title: 'x'.repeat(201) })).toThrow(/title is longer/);
-    expect(() => readFeedbackReport({ kind: 'bug', title: 'x', body: '&'.repeat(40_000) })).toThrow(/too many @, # and &/);
+    expect(() => readFeedbackReport({ kind: 'bug', title: 'x', body: '&'.repeat(40_000) })).toThrow(
+      /too many @, # and &/
+    );
     expect(readFeedbackReport({ kind: 'bug', title: 'see #1', body: '@a' })).toMatchObject({
       title: `see #${ZWSP}1`,
       body: `@${ZWSP}a`,
@@ -436,7 +497,9 @@ describe('first review: what got through', () => {
     const service = new FeedbackService(config({ apiBase: 'https://api.github.com' }), github.fetchImpl);
     await service.file({ kind: 'bug', title: 'x', body: '', screenshot: { bytes: PNG, type: 'png' } });
     await service.file({ kind: 'bug', title: 'y', body: '', screenshot: { bytes: PNG, type: 'png' } });
-    expect(github.calls.at(-1)!.body.body).toContain('(https://ghe.example/owner/repo/blob/feedback-screenshots/feedback/a.png?raw=true)');
+    expect(github.calls.at(-1)!.body.body).toContain(
+      '(https://ghe.example/owner/repo/blob/feedback-screenshots/feedback/a.png?raw=true)'
+    );
     expect(github.calls.filter((c) => c.path === '/repos/owner/repo')).toHaveLength(1);
   });
 
@@ -444,7 +507,8 @@ describe('first review: what got through', () => {
     let puts = 0;
     const github = fakeGitHub({
       'GET /repos/owner/repo': () => ({ status: 200, json: { default_branch: 'main' } }),
-      'PUT /repos/owner/repo/contents/*': () => (++puts === 1 ? { status: 409, json: { message: 'conflict' } } : { status: 201, json: {} }),
+      'PUT /repos/owner/repo/contents/*': () =>
+        ++puts === 1 ? { status: 409, json: { message: 'conflict' } } : { status: 201, json: {} },
       'POST /repos/owner/repo/issues': issueCreated,
     });
     const issue = await new FeedbackService(config(), github.fetchImpl).file({
@@ -458,12 +522,18 @@ describe('first review: what got through', () => {
   });
 
   it.each([
-    ['times out', async () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))],
+    [
+      'times out',
+      async () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+    ],
     ['answers 502', async () => new Response('{}', { status: 502 })],
     ['answers 201 with no readable body', async () => new Response('not json', { status: 201 })],
     ['answers 201 without the issue', async () => new Response('{}', { status: 201 })],
   ])('says the issue may have been filed when GitHub %s', async (_name, answer) => {
-    const service = new FeedbackService(config(), answer as unknown as (url: string, init: RequestInit) => Promise<Response>);
+    const service = new FeedbackService(
+      config(),
+      answer as unknown as (url: string, init: RequestInit) => Promise<Response>
+    );
     const error = await service.file({ kind: 'bug', title: 'x', body: '' }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(FeedbackMaybeFiledError);
   });
@@ -501,7 +571,10 @@ describe('first review: what got through', () => {
 
 describe('second review: every way GitHub limits a token', () => {
   const refuse = async (headers: Record<string, string>, status = 403): Promise<UpstreamServiceError> => {
-    const service = new FeedbackService(config(), async () => new Response(JSON.stringify({ message: 'limited' }), { status, headers }));
+    const service = new FeedbackService(
+      config(),
+      async () => new Response(JSON.stringify({ message: 'limited' }), { status, headers })
+    );
     try {
       await service.file({ kind: 'bug', title: 'x', body: '' });
     } catch (error) {
@@ -546,7 +619,9 @@ describe('the app’s copy of the rule', () => {
         .map((line) => line.trim().replace(/;$/, ''));
     };
     const server = rule(readFileSync(resolve(__dirname, 'FeedbackService.ts'), 'utf8'));
-    const app = rule(readFileSync(resolve(__dirname, '../../../../frontend/src/components/feedback/issueBody.ts'), 'utf8'));
+    const app = rule(
+      readFileSync(resolve(__dirname, '../../../../frontend/src/components/feedback/issueBody.ts'), 'utf8')
+    );
     expect(server).toHaveLength(5);
     expect(app).toEqual(server);
   });

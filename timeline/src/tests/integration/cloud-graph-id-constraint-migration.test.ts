@@ -18,7 +18,10 @@ const GRAPH_A = `${TAG}_a`;
 const GRAPH_B = `${TAG}_b`;
 
 describe('the graph-scoped id constraint migration (#35)', () => {
-  const neo = async <T = Record<string, unknown>>(query: string, parameters: Record<string, unknown> = {}): Promise<T[]> => {
+  const neo = async <T = Record<string, unknown>>(
+    query: string,
+    parameters: Record<string, unknown> = {}
+  ): Promise<T[]> => {
     const session: Session = getDatabaseManager().getNeo4jSession();
     try {
       const result = await session.run(query, parameters);
@@ -29,7 +32,11 @@ describe('the graph-scoped id constraint migration (#35)', () => {
   };
 
   const migrate = () =>
-    migrateGraphScopedIdConstraints({ openSession: () => getDatabaseManager().getNeo4jSession(), log: () => undefined, warn: () => undefined });
+    migrateGraphScopedIdConstraints({
+      openSession: () => getDatabaseManager().getNeo4jSession(),
+      log: () => undefined,
+      warn: () => undefined,
+    });
 
   /** The id constraints, by what they constrain. */
   const idConstraints = async (): Promise<string[]> =>
@@ -58,7 +65,10 @@ describe('the graph-scoped id constraint migration (#35)', () => {
   };
 
   const clean = async (): Promise<void> => {
-    await neo('MATCH (n) WHERE n.graphId IN $ids OR n.id STARTS WITH $tag DETACH DELETE n', { ids: [GRAPH_A, GRAPH_B], tag: TAG });
+    await neo('MATCH (n) WHERE n.graphId IN $ids OR n.id STARTS WITH $tag DETACH DELETE n', {
+      ids: [GRAPH_A, GRAPH_B],
+      tag: TAG,
+    });
   };
 
   beforeAll(async () => {
@@ -88,19 +98,31 @@ describe('the graph-scoped id constraint migration (#35)', () => {
     );
     expect(await idConstraints()).toEqual(['Arc(id)', 'Event(id)']);
     // The old constraint is what refuses the same id in a second graph.
-    await expect(neo('CREATE (:Event {id: $id, graphId: $b})', { id: `${TAG}_e1`, b: GRAPH_B })).rejects.toThrow(/already exists/);
+    await expect(neo('CREATE (:Event {id: $id, graphId: $b})', { id: `${TAG}_e1`, b: GRAPH_B })).rejects.toThrow(
+      /already exists/
+    );
 
     const result = await migrate();
 
     expect(result.created.sort()).toEqual(['arc_graph_id', 'event_graph_id']);
     expect(result.dropped.sort()).toEqual(['arc_id', 'event_id']);
     expect(await idConstraints()).toEqual(both);
-    const kept = await neo<{ n: number }>('MATCH (n) WHERE n.graphId IN $ids RETURN count(n) AS n', { ids: [GRAPH_A, GRAPH_B] });
+    const kept = await neo<{ n: number }>('MATCH (n) WHERE n.graphId IN $ids RETURN count(n) AS n', {
+      ids: [GRAPH_A, GRAPH_B],
+    });
     expect(Number(kept[0]?.n)).toBe(4);
     // Same id in the other graph now; the same id twice in one graph is still refused.
-    await neo('CREATE (:Event {id: $id, graphId: $b}), (:Arc {id: $arc, graphId: $b})', { id: `${TAG}_e1`, arc: `${TAG}_r1`, b: GRAPH_B });
-    await expect(neo('CREATE (:Event {id: $id, graphId: $a})', { id: `${TAG}_e1`, a: GRAPH_A })).rejects.toThrow(/already exists/);
-    await expect(neo('CREATE (:Arc {id: $id, graphId: $a})', { id: `${TAG}_r1`, a: GRAPH_A })).rejects.toThrow(/already exists/);
+    await neo('CREATE (:Event {id: $id, graphId: $b}), (:Arc {id: $arc, graphId: $b})', {
+      id: `${TAG}_e1`,
+      arc: `${TAG}_r1`,
+      b: GRAPH_B,
+    });
+    await expect(neo('CREATE (:Event {id: $id, graphId: $a})', { id: `${TAG}_e1`, a: GRAPH_A })).rejects.toThrow(
+      /already exists/
+    );
+    await expect(neo('CREATE (:Arc {id: $id, graphId: $a})', { id: `${TAG}_r1`, a: GRAPH_A })).rejects.toThrow(
+      /already exists/
+    );
   });
 
   it('is a no-op on a database that is already migrated, and on a fresh one', async () => {
@@ -147,12 +169,17 @@ describe('the graph-scoped id constraint migration (#35)', () => {
     expect(result.unattributed.events).toBeGreaterThanOrEqual(1);
     expect(result.unattributed.arcs).toBeGreaterThanOrEqual(1);
     expect(await idConstraints()).toEqual(both);
-    expect(await neo('MATCH (n {id: $e}) RETURN n.graphId AS graphId', { e: `${TAG}_legacy_e` })).toEqual([{ graphId: null }]);
+    expect(await neo('MATCH (n {id: $e}) RETURN n.graphId AS graphId', { e: `${TAG}_legacy_e` })).toEqual([
+      { graphId: null },
+    ]);
   });
 
   it('names the pair at startup, from the schema step too, when a graph already holds an id twice', async () => {
     await dropIdConstraints();
-    await neo('CREATE (:Event {id: $id, graphId: $a}), (:Event {id: $id, graphId: $a})', { id: `${TAG}_dup2`, a: GRAPH_A });
+    await neo('CREATE (:Event {id: $id, graphId: $a}), (:Event {id: $id, graphId: $a})', {
+      id: `${TAG}_dup2`,
+      a: GRAPH_A,
+    });
     // `initializeSchema` is what the process runs first: the driver's "ConstraintCreationFailed" must not be all it says.
     await expect(initializeSchema()).rejects.toThrow(new RegExp(`${GRAPH_A}/${TAG}_dup2`));
     expect((await idConstraints()).includes('Event(graphId,id)')).toBe(false);
@@ -160,7 +187,10 @@ describe('the graph-scoped id constraint migration (#35)', () => {
 
   it('refuses, and creates nothing, when a graph already holds an id twice', async () => {
     await dropIdConstraints();
-    await neo('CREATE (:Event {id: $id, graphId: $a}), (:Event {id: $id, graphId: $a})', { id: `${TAG}_dup`, a: GRAPH_A });
+    await neo('CREATE (:Event {id: $id, graphId: $a}), (:Event {id: $id, graphId: $a})', {
+      id: `${TAG}_dup`,
+      a: GRAPH_A,
+    });
     await expect(migrate()).rejects.toThrow(new RegExp(`${GRAPH_A}/${TAG}_dup`));
     expect((await idConstraints()).includes('Event(graphId,id)')).toBe(false);
   });

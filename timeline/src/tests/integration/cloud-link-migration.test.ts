@@ -38,7 +38,10 @@ describe('the cloud link id migration (#30)', () => {
   let testDataDir: string;
   const graphs: string[] = [];
 
-  const neo = async <T = Record<string, unknown>>(query: string, parameters: Record<string, unknown> = {}): Promise<T[]> => {
+  const neo = async <T = Record<string, unknown>>(
+    query: string,
+    parameters: Record<string, unknown> = {}
+  ): Promise<T[]> => {
     const session: Session = getDatabaseManager().getNeo4jSession();
     try {
       const result = await session.run(query, parameters);
@@ -52,7 +55,10 @@ describe('the cloud link id migration (#30)', () => {
     testDataDir = path.join(os.tmpdir(), `cloud-link-migration-${process.pid}-${Date.now()}`);
     await fs.mkdir(testDataDir, { recursive: true });
     const base = loadConfig();
-    const config: AppConfig = { ...base, localExecution: { ...base.localExecution, dataDirectory: testDataDir, backupEnabled: false } };
+    const config: AppConfig = {
+      ...base,
+      localExecution: { ...base.localExecution, dataDirectory: testDataDir, backupEnabled: false },
+    };
     const databaseManager = initializeDatabaseManager(config.database);
     await databaseManager.initializeNeo4j();
     await initializeSchema();
@@ -63,7 +69,9 @@ describe('the cloud link id migration (#30)', () => {
   afterEach(async () => {
     // Every suite owns the instance while it runs: leave no id-less edge for the next test's migration.
     // In batches: a graph of 300,000 links does not fit one transaction on a 1 GB heap.
-    await neo('MATCH (n) WHERE n.graphId IN $ids CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS', { ids: graphs.splice(0) });
+    await neo('MATCH (n) WHERE n.graphId IN $ids CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS', {
+      ids: graphs.splice(0),
+    });
   });
 
   afterAll(async () => {
@@ -80,13 +88,24 @@ describe('the cloud link id migration (#30)', () => {
   /** An event in the live store and in the head. */
   const addEvent = async (graphId: string, label: string, year: number): Promise<string> => {
     const { eventRepository } = await container.graphScopedRepositories(graphId);
-    const event = await eventRepository.create({ description: label, actor: 'A', target: 'B', timestamp: new Date(Date.UTC(year, 0, 1)) });
+    const event = await eventRepository.create({
+      description: label,
+      actor: 'A',
+      target: 'B',
+      timestamp: new Date(Date.UTC(year, 0, 1)),
+    });
     await container.graphWriteVersioningService.recordEvent(graphId, event, 'create');
     return event.id;
   };
 
   /** An edge as `main` wrote it: no id. `createdAt: null` leaves the property off. */
-  const idlessEdge = (graphId: string, cause: string, effect: string, evidence: string | null, createdAt: string | null): Promise<unknown> =>
+  const idlessEdge = (
+    graphId: string,
+    cause: string,
+    effect: string,
+    evidence: string | null,
+    createdAt: string | null
+  ): Promise<unknown> =>
     neo(
       `MATCH (c:Event {id: $cause, graphId: $graphId}), (e:Event {id: $effect, graphId: $graphId})
        CREATE (c)-[r:CAUSES {weight: 0.4, confidence: 0.6, relationship_type: 'direct', graphId: $graphId}]->(e)
@@ -99,12 +118,22 @@ describe('the cloud link id migration (#30)', () => {
   const headEntry = (graphId: string, id: string, cause: string, effect: string, evidence: string): Promise<void> =>
     container.graphWriteVersioningService.recordRelationship(
       graphId,
-      { id, cause_event_id: cause, effect_event_id: effect, weight: 0.4, confidence: 0.6, evidence, relationship_type: 'direct' },
+      {
+        id,
+        cause_event_id: cause,
+        effect_event_id: effect,
+        weight: 0.4,
+        confidence: 0.6,
+        evidence,
+        relationship_type: 'direct',
+      },
       'create'
     );
 
   const edges = (cause: string): Promise<Array<{ id: string | null; evidence: string | null }>> =>
-    neo(`MATCH (:Event {id: $cause})-[r:CAUSES]->() RETURN r.id AS id, r.evidence AS evidence ORDER BY r.evidence`, { cause });
+    neo(`MATCH (:Event {id: $cause})-[r:CAUSES]->() RETURN r.id AS id, r.evidence AS evidence ORDER BY r.evidence`, {
+      cause,
+    });
 
   const headOf = async (graphId: string, cause: string): Promise<Record<string, string>> =>
     Object.fromEntries(
@@ -113,13 +142,17 @@ describe('the cloud link id migration (#30)', () => {
         .map(([id, link]) => [id, String(link.evidence)])
     );
 
-  const versionOf = async (graphId: string): Promise<number> => (await container.graphRepository.getLatestVersion(graphId))!.version;
+  const versionOf = async (graphId: string): Promise<number> =>
+    (await container.graphRepository.getLatestVersion(graphId))!.version;
 
   const migrate = (overrides: Partial<CausalLinkIdMigrationOptions> = {}): Promise<CausalLinkIdMigrationResult> =>
     runCausalLinkIdMigration(container, { log: () => undefined, warn: () => undefined, ...overrides });
 
   const liveLinks = async (graphId: string): Promise<Array<{ id: string; evidence: string }>> =>
-    (await (await container.graphScopedRepositories(graphId)).causalService.getAllRelationships()).map((l) => ({ id: l.id, evidence: l.evidence }));
+    (await (await container.graphScopedRepositories(graphId)).causalService.getAllRelationships()).map((l) => ({
+      id: l.id,
+      evidence: l.evidence,
+    }));
 
   /** A session whose naming statement throws: the process was stopped after the head was written. */
   const stoppedBeforeNaming = (): (() => MigrationSession) => () => {
@@ -207,7 +240,10 @@ describe('the cloud link id migration (#30)', () => {
     const named = await edges(c);
     expect(named.find((l) => l.evidence === 'EARLIER')!.id).toBe(`${c}->${e}`);
     expect(named.find((l) => l.evidence === 'LATER')!.id).toMatch(/^link_[0-9a-f]{24}$/);
-    expect(await headOf(g, c)).toEqual({ [`${c}->${e}`]: 'EARLIER', [named.find((l) => l.evidence === 'LATER')!.id!]: 'LATER' });
+    expect(await headOf(g, c)).toEqual({
+      [`${c}->${e}`]: 'EARLIER',
+      [named.find((l) => l.evidence === 'LATER')!.id!]: 'LATER',
+    });
   });
 
   it('stores a legacy edge with no evidence as the placeholder, in the head and on the edge', async () => {
@@ -232,7 +268,13 @@ describe('the cloud link id migration (#30)', () => {
     await idlessEdge(g, c, e, 'B', '2021-01-01T00:00:00Z');
     await headEntry(g, `${c}->${e}`, c, e, 'B');
 
-    const failed = await migrate({ versioning: { recordBatch: async () => { throw new Error('ENOSPC: simulated version store failure'); } } });
+    const failed = await migrate({
+      versioning: {
+        recordBatch: async () => {
+          throw new Error('ENOSPC: simulated version store failure');
+        },
+      },
+    });
 
     // Not named: a naming that outran its head is what lost a link on rollback.
     expect(failed.failedGraphs).toBeGreaterThanOrEqual(1);
@@ -338,7 +380,16 @@ describe('the cloud link id migration (#30)', () => {
           {
             type: 'relationship',
             id: 'rel_cross',
-            data: { id: 'rel_cross', cause_event_id: 'remote-event', effect_event_id: e, weight: 0.5, confidence: 0.5, evidence: 'ABROAD', relationship_type: 'direct', causeGraphId: 'another-graph' },
+            data: {
+              id: 'rel_cross',
+              cause_event_id: 'remote-event',
+              effect_event_id: e,
+              weight: 0.5,
+              confidence: 0.5,
+              evidence: 'ABROAD',
+              relationship_type: 'direct',
+              causeGraphId: 'another-graph',
+            },
           },
         ],
         modified: [],
@@ -354,7 +405,9 @@ describe('the cloud link id migration (#30)', () => {
     const head = (await container.graphRepository.checkout(g)).relationships;
     expect(Object.keys(head).sort()).toEqual([`${c}->${e}`, 'rel_cross'].sort());
     expect(await versionOf(g)).toBe(before + 1);
-    expect((await container.graphRepository.getLatestVersion(g))!.description).toMatch(/removed 1 link the graph no longer holds/);
+    expect((await container.graphRepository.getLatestVersion(g))!.description).toMatch(
+      /removed 1 link the graph no longer holds/
+    );
   });
 
   it('never overwrites an id that was set after the plan (the r.id IS NULL guard)', async () => {
@@ -368,7 +421,10 @@ describe('the cloud link id migration (#30)', () => {
         run: async (query, parameters) => {
           if (query.includes('SET r.id = row.id')) {
             // Somebody names the edge between the plan and the write.
-            await session.run('MATCH (:Event {id: $c})-[r:CAUSES]->() SET r.id = $preset', { c, preset: 'preset-by-another' });
+            await session.run('MATCH (:Event {id: $c})-[r:CAUSES]->() SET r.id = $preset', {
+              c,
+              preset: 'preset-by-another',
+            });
           }
           return session.run(query, parameters);
         },
@@ -396,7 +452,8 @@ describe('the cloud link id migration (#30)', () => {
       const session = getDatabaseManager().getNeo4jSession();
       return {
         run: (query, parameters) => {
-          if (query.includes('SET r.id = row.id')) statements.push((parameters!.rows as Array<{ element: string }>).map((row) => row.element));
+          if (query.includes('SET r.id = row.id'))
+            statements.push((parameters!.rows as Array<{ element: string }>).map((row) => row.element));
           return session.run(query, parameters);
         },
         close: () => session.close(),
@@ -408,7 +465,10 @@ describe('the cloud link id migration (#30)', () => {
 
     expect(statements.length).toBeGreaterThan(1);
     const pairOf = new Map<string, string>();
-    for (const row of await neo<{ element: string; cause: string }>(`MATCH (c:Event)-[r:CAUSES]->() WHERE c.id IN $causes RETURN elementId(r) AS element, c.id AS cause`, { causes })) {
+    for (const row of await neo<{ element: string; cause: string }>(
+      `MATCH (c:Event)-[r:CAUSES]->() WHERE c.id IN $causes RETURN elementId(r) AS element, c.id AS cause`,
+      { causes }
+    )) {
       pairOf.set(row.element, row.cause);
     }
     for (const statement of statements) {
@@ -446,7 +506,10 @@ describe('the cloud link id migration (#30)', () => {
     const seed = async (graphId: string, tag: string, pairs: number, twins: number): Promise<void> => {
       // A test names its own ids so it never meets another's (they are unique per graph, and its graph is its own).
       // ... and starts from none of its own left by an interrupted run.
-      await neo("MATCH (n:Event) WHERE n.id STARTS WITH $t CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS", { t: tag });
+      await neo(
+        'MATCH (n:Event) WHERE n.id STARTS WITH $t CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 5000 ROWS',
+        { t: tag }
+      );
       await neo(
         `UNWIND range(0, $n - 1) AS i CALL { WITH i
            CREATE (:Event {id: $t + 'c' + i, graphId: $g, description: 'c', actor: 'A', target: 'B', timestamp: datetime('1900-01-01T00:00:00Z')})
@@ -484,52 +547,70 @@ describe('the cloud link id migration (#30)', () => {
           relationship_type: 'direct',
         },
       }));
-      await container.graphRepository.commitChanges(graphId, { added, modified: [], deleted: [] }, 'create', 'seed head as main left it');
+      await container.graphRepository.commitChanges(
+        graphId,
+        { added, modified: [], deleted: [] },
+        'create',
+        'seed head as main left it'
+      );
     };
 
-    it(`names ${SINGLES} id-less edges (one per pair) at startup`, async () => {
-      const g = await newGraph('Scale singles');
-      let t = Date.now();
-      await seed(g, 'sa', SINGLES, 0);
-      console.log(`[scale] seeded ${SINGLES} edges and their head in ${Date.now() - t} ms`);
-      t = Date.now();
-      const messages: string[] = [];
-      const result = await migrate({ log: (m) => messages.push(m) });
-      const ms = Date.now() - t;
-      console.log(`[scale] named ${result.named} single-link pairs in ${ms} ms (${messages.length} progress lines)\n${messages.filter((m) => !/named \d+ of/.test(m)).join('\n')}`);
-      expect(result.named).toBe(SINGLES);
-      expect(result.failedGraphs).toBe(0);
-      expect(result.reconciledGraphs).toBe(0); // the head already agreed: no version for 300k pairs
-      const [count] = await neo<{ n: unknown; named: unknown }>(
-        `MATCH ()-[r:CAUSES {graphId: $g}]->() RETURN count(r) AS n, count(r.id) AS named`,
-        { g }
-      );
-      expect(Number(count!.n)).toBe(SINGLES);
-      expect(Number(count!.named)).toBe(SINGLES);
-      expect(messages.some((m) => /named \d+ of \d+/.test(m))).toBe(true);
-      // A second start is one cheap read.
-      t = Date.now();
-      expect((await migrate()).named).toBe(0);
-      console.log(`[scale] a start with nothing to name: ${Date.now() - t} ms`);
-    }, SCALE_TIMEOUT_MS);
+    it(
+      `names ${SINGLES} id-less edges (one per pair) at startup`,
+      async () => {
+        const g = await newGraph('Scale singles');
+        let t = Date.now();
+        await seed(g, 'sa', SINGLES, 0);
+        console.log(`[scale] seeded ${SINGLES} edges and their head in ${Date.now() - t} ms`);
+        t = Date.now();
+        const messages: string[] = [];
+        const result = await migrate({ log: (m) => messages.push(m) });
+        const ms = Date.now() - t;
+        console.log(
+          `[scale] named ${result.named} single-link pairs in ${ms} ms (${messages.length} progress lines)\n${messages.filter((m) => !/named \d+ of/.test(m)).join('\n')}`
+        );
+        expect(result.named).toBe(SINGLES);
+        expect(result.failedGraphs).toBe(0);
+        expect(result.reconciledGraphs).toBe(0); // the head already agreed: no version for 300k pairs
+        const [count] = await neo<{ n: unknown; named: unknown }>(
+          `MATCH ()-[r:CAUSES {graphId: $g}]->() RETURN count(r) AS n, count(r.id) AS named`,
+          { g }
+        );
+        expect(Number(count!.n)).toBe(SINGLES);
+        expect(Number(count!.named)).toBe(SINGLES);
+        expect(messages.some((m) => /named \d+ of \d+/.test(m))).toBe(true);
+        // A second start is one cheap read.
+        t = Date.now();
+        expect((await migrate()).named).toBe(0);
+        console.log(`[scale] a start with nothing to name: ${Date.now() - t} ms`);
+      },
+      SCALE_TIMEOUT_MS
+    );
 
-    it(`names ${PAIRS} pairs of two links each, and writes their head as one version`, async () => {
-      const g = await newGraph('Scale pairs');
-      let t = Date.now();
-      await seed(g, 'sb', PAIRS, PAIRS);
-      console.log(`[scale] seeded ${PAIRS * 2} edges in ${PAIRS} pairs in ${Date.now() - t} ms`);
-      const before = await versionOf(g);
-      t = Date.now();
-      const result = await migrate();
-      const ms = Date.now() - t;
-      console.log(`[scale] named ${result.named} links in ${PAIRS} two-link pairs in ${ms} ms`);
-      expect(result.named).toBe(PAIRS * 2);
-      expect(result.reconciledGraphs).toBe(1);
-      expect(await versionOf(g)).toBe(before + 1);
-      const head = (await container.graphRepository.checkout(g)).relationships;
-      expect(Object.keys(head)).toHaveLength(PAIRS * 2);
-      const [count] = await neo<{ n: unknown }>(`MATCH ()-[r:CAUSES {graphId: $g}]->() WHERE r.id IS NOT NULL RETURN count(r) AS n`, { g });
-      expect(Number(count!.n)).toBe(PAIRS * 2);
-    }, SCALE_TIMEOUT_MS);
+    it(
+      `names ${PAIRS} pairs of two links each, and writes their head as one version`,
+      async () => {
+        const g = await newGraph('Scale pairs');
+        let t = Date.now();
+        await seed(g, 'sb', PAIRS, PAIRS);
+        console.log(`[scale] seeded ${PAIRS * 2} edges in ${PAIRS} pairs in ${Date.now() - t} ms`);
+        const before = await versionOf(g);
+        t = Date.now();
+        const result = await migrate();
+        const ms = Date.now() - t;
+        console.log(`[scale] named ${result.named} links in ${PAIRS} two-link pairs in ${ms} ms`);
+        expect(result.named).toBe(PAIRS * 2);
+        expect(result.reconciledGraphs).toBe(1);
+        expect(await versionOf(g)).toBe(before + 1);
+        const head = (await container.graphRepository.checkout(g)).relationships;
+        expect(Object.keys(head)).toHaveLength(PAIRS * 2);
+        const [count] = await neo<{ n: unknown }>(
+          `MATCH ()-[r:CAUSES {graphId: $g}]->() WHERE r.id IS NOT NULL RETURN count(r) AS n`,
+          { g }
+        );
+        expect(Number(count!.n)).toBe(PAIRS * 2);
+      },
+      SCALE_TIMEOUT_MS
+    );
   });
 });

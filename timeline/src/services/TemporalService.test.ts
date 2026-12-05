@@ -31,14 +31,14 @@ describe('TemporalService', () => {
         description: 'Test event',
         actor: 'Test actor',
         target: 'Test target',
-        timestamp: new Date('2023-06-15T12:00:00Z')
+        timestamp: new Date('2023-06-15T12:00:00Z'),
       });
 
       const arc = new Arc({
         name: 'Test arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       // Act & Assert
@@ -53,14 +53,14 @@ describe('TemporalService', () => {
         description: 'Test event',
         actor: 'Test actor',
         target: 'Test target',
-        timestamp
+        timestamp,
       });
 
       const arc = new Arc({
         name: 'Test arc',
         start_time: timestamp,
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       // Act & Assert
@@ -75,14 +75,14 @@ describe('TemporalService', () => {
         description: 'Test event',
         actor: 'Test actor',
         target: 'Test target',
-        timestamp
+        timestamp,
       });
 
       const arc = new Arc({
         name: 'Test arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: timestamp,
-        level: 0
+        level: 0,
       });
 
       // Act & Assert
@@ -96,20 +96,19 @@ describe('TemporalService', () => {
         description: 'Test event',
         actor: 'Test actor',
         target: 'Test target',
-        timestamp: new Date('2023-05-31T23:59:59Z')
+        timestamp: new Date('2023-05-31T23:59:59Z'),
       });
 
       const arc = new Arc({
         name: 'Test arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       // Act & Assert
-      expect(() => temporalService.validateEventInArc(event, arc))
-        .toThrow(TemporalConstraintError);
-      
+      expect(() => temporalService.validateEventInArc(event, arc)).toThrow(TemporalConstraintError);
+
       try {
         temporalService.validateEventInArc(event, arc);
       } catch (error) {
@@ -120,7 +119,7 @@ describe('TemporalService', () => {
         expect(temporalError.eventTime).toEqual(event.timestamp);
         expect(temporalError.arcBounds).toEqual({
           start: arc.start_time,
-          end: arc.end_time
+          end: arc.end_time,
         });
       }
     });
@@ -131,20 +130,19 @@ describe('TemporalService', () => {
         description: 'Test event',
         actor: 'Test actor',
         target: 'Test target',
-        timestamp: new Date('2023-07-01T00:00:01Z')
+        timestamp: new Date('2023-07-01T00:00:01Z'),
       });
 
       const arc = new Arc({
         name: 'Test arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       // Act & Assert
-      expect(() => temporalService.validateEventInArc(event, arc))
-        .toThrow(TemporalConstraintError);
-      
+      expect(() => temporalService.validateEventInArc(event, arc)).toThrow(TemporalConstraintError);
+
       try {
         temporalService.validateEventInArc(event, arc);
       } catch (error) {
@@ -164,14 +162,14 @@ describe('TemporalService', () => {
         name: 'Parent arc',
         start_time: new Date('2023-01-01T00:00:00Z'),
         end_time: new Date('2023-12-31T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       const childArc = new Arc({
         name: 'Child arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 1
+        level: 1,
       });
 
       // Act & Assert
@@ -183,19 +181,19 @@ describe('TemporalService', () => {
       // Arrange
       const startTime = new Date('2023-06-01T00:00:00Z');
       const endTime = new Date('2023-06-30T23:59:59Z');
-      
+
       const parentArc = new Arc({
         name: 'Parent arc',
         start_time: startTime,
         end_time: endTime,
-        level: 0
+        level: 0,
       });
 
       const childArc = new Arc({
         name: 'Child arc',
         start_time: startTime,
         end_time: endTime,
-        level: 1
+        level: 1,
       });
 
       // Act & Assert
@@ -209,20 +207,19 @@ describe('TemporalService', () => {
         name: 'Parent arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       const childArc = new Arc({
         name: 'Child arc',
         start_time: new Date('2023-05-31T23:59:59Z'),
         end_time: new Date('2023-06-15T12:00:00Z'),
-        level: 1
+        level: 1,
       });
 
       // Act & Assert
-      expect(() => temporalService.validateArcNesting(parentArc, childArc))
-        .toThrow(TemporalConstraintError);
-      
+      expect(() => temporalService.validateArcNesting(parentArc, childArc)).toThrow(TemporalConstraintError);
+
       try {
         temporalService.validateArcNesting(parentArc, childArc);
       } catch (error) {
@@ -239,20 +236,19 @@ describe('TemporalService', () => {
         name: 'Parent arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       const childArc = new Arc({
         name: 'Child arc',
         start_time: new Date('2023-06-15T12:00:00Z'),
         end_time: new Date('2023-07-01T00:00:01Z'),
-        level: 1
+        level: 1,
       });
 
       // Act & Assert
-      expect(() => temporalService.validateArcNesting(parentArc, childArc))
-        .toThrow(TemporalConstraintError);
-      
+      expect(() => temporalService.validateArcNesting(parentArc, childArc)).toThrow(TemporalConstraintError);
+
       try {
         temporalService.validateArcNesting(parentArc, childArc);
       } catch (error) {
@@ -261,7 +257,7 @@ describe('TemporalService', () => {
         expect(temporalError.message).toContain('extends beyond parent arc');
         expect(temporalError.arcBounds).toEqual({
           start: parentArc.start_time,
-          end: parentArc.end_time
+          end: parentArc.end_time,
         });
       }
     });
@@ -272,19 +268,18 @@ describe('TemporalService', () => {
         name: 'Parent arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       const childArc = new Arc({
         name: 'Child arc',
         start_time: new Date('2023-05-31T23:59:59Z'),
         end_time: new Date('2023-07-01T00:00:01Z'),
-        level: 1
+        level: 1,
       });
 
       // Act & Assert
-      expect(() => temporalService.validateArcNesting(parentArc, childArc))
-        .toThrow(TemporalConstraintError);
+      expect(() => temporalService.validateArcNesting(parentArc, childArc)).toThrow(TemporalConstraintError);
     });
   });
 
@@ -295,14 +290,14 @@ describe('TemporalService', () => {
         description: 'Cause event',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp: new Date('2023-06-01T10:00:00Z')
+        timestamp: new Date('2023-06-01T10:00:00Z'),
       });
 
       const effectEvent = new Event({
         description: 'Effect event',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp: new Date('2023-06-01T11:00:00Z')
+        timestamp: new Date('2023-06-01T11:00:00Z'),
       });
 
       // Act & Assert
@@ -317,21 +312,20 @@ describe('TemporalService', () => {
         description: 'Cause event',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp
+        timestamp,
       });
 
       const effectEvent = new Event({
         description: 'Effect event',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp
+        timestamp,
       });
 
       // Act & Assert
       // The rule the whole project uses: a cause may not follow its effect,
       // but it may happen at the same moment.
-      expect(() => temporalService.preventTemporalParadox(causeEvent, effectEvent))
-        .not.toThrow();
+      expect(() => temporalService.preventTemporalParadox(causeEvent, effectEvent)).not.toThrow();
     });
 
     it('should throw TemporalConstraintError when cause event occurs after effect event', () => {
@@ -340,20 +334,19 @@ describe('TemporalService', () => {
         description: 'Cause event',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp: new Date('2023-06-01T11:00:00Z')
+        timestamp: new Date('2023-06-01T11:00:00Z'),
       });
 
       const effectEvent = new Event({
         description: 'Effect event',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp: new Date('2023-06-01T10:00:00Z')
+        timestamp: new Date('2023-06-01T10:00:00Z'),
       });
 
       // Act & Assert
-      expect(() => temporalService.preventTemporalParadox(causeEvent, effectEvent))
-        .toThrow(TemporalConstraintError);
-      
+      expect(() => temporalService.preventTemporalParadox(causeEvent, effectEvent)).toThrow(TemporalConstraintError);
+
       try {
         temporalService.preventTemporalParadox(causeEvent, effectEvent);
       } catch (error) {
@@ -365,7 +358,7 @@ describe('TemporalService', () => {
         expect(temporalError.eventTime).toEqual(causeEvent.timestamp);
         expect(temporalError.arcBounds).toEqual({
           start: effectEvent.timestamp,
-          end: effectEvent.timestamp
+          end: effectEvent.timestamp,
         });
       }
     });
@@ -376,14 +369,14 @@ describe('TemporalService', () => {
         description: 'Cause event',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp: new Date('2023-06-01T10:00:00.001Z')
+        timestamp: new Date('2023-06-01T10:00:00.001Z'),
       });
 
       const effectEvent = new Event({
         description: 'Effect event',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp: new Date('2023-06-01T10:00:00.002Z')
+        timestamp: new Date('2023-06-01T10:00:00.002Z'),
       });
 
       // Act & Assert
@@ -397,7 +390,7 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-06-01T00:00:00Z'),
-        end: new Date('2023-06-30T23:59:59Z')
+        end: new Date('2023-06-30T23:59:59Z'),
       };
 
       const mockArcs = [
@@ -405,14 +398,14 @@ describe('TemporalService', () => {
           name: 'Arc 1',
           start_time: new Date('2023-05-15T00:00:00Z'),
           end_time: new Date('2023-06-15T23:59:59Z'),
-          level: 0
+          level: 0,
         }),
         new Arc({
           name: 'Arc 2',
           start_time: new Date('2023-06-10T00:00:00Z'),
           end_time: new Date('2023-07-10T23:59:59Z'),
-          level: 1
-        })
+          level: 1,
+        }),
       ];
 
       vi.mocked(mockArcRepository.findOverlappingArcs).mockResolvedValue(mockArcs);
@@ -431,7 +424,7 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-06-01T00:00:00Z'),
-        end: new Date('2023-06-30T23:59:59Z')
+        end: new Date('2023-06-30T23:59:59Z'),
       };
 
       vi.mocked(mockArcRepository.findOverlappingArcs).mockResolvedValue([]);
@@ -447,7 +440,7 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-06-01T00:00:00Z'),
-        end: new Date('2023-06-30T23:59:59Z')
+        end: new Date('2023-06-30T23:59:59Z'),
       };
 
       // Clear cache first to ensure we hit the database
@@ -455,12 +448,11 @@ describe('TemporalService', () => {
 
       // Mock a slow query that takes longer than the timeout
       vi.mocked(mockArcRepository.findOverlappingArcs).mockImplementation(
-        () => new Promise(resolve => setTimeout(() => resolve([]), 3000))
+        () => new Promise((resolve) => setTimeout(() => resolve([]), 3000))
       );
 
       // Act & Assert
-      await expect(temporalService.findOverlappingArcs(timeRange))
-        .rejects.toThrow(PerformanceError);
+      await expect(temporalService.findOverlappingArcs(timeRange)).rejects.toThrow(PerformanceError);
     });
   });
 
@@ -469,7 +461,7 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-06-01T00:00:00Z'),
-        end: new Date('2023-06-30T23:59:59Z')
+        end: new Date('2023-06-30T23:59:59Z'),
       };
 
       const mockEvents = [
@@ -477,14 +469,14 @@ describe('TemporalService', () => {
           description: 'Event 1',
           actor: 'Actor A',
           target: 'Target A',
-          timestamp: new Date('2023-06-05T10:00:00Z')
+          timestamp: new Date('2023-06-05T10:00:00Z'),
         }),
         new Event({
           description: 'Event 2',
           actor: 'Actor B',
           target: 'Target B',
-          timestamp: new Date('2023-06-15T14:30:00Z')
-        })
+          timestamp: new Date('2023-06-15T14:30:00Z'),
+        }),
       ];
 
       vi.mocked(mockEventRepository.findByTimeRange).mockResolvedValue(mockEvents);
@@ -503,7 +495,7 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-06-01T00:00:00Z'),
-        end: new Date('2023-06-30T23:59:59Z')
+        end: new Date('2023-06-30T23:59:59Z'),
       };
 
       vi.mocked(mockEventRepository.findByTimeRange).mockResolvedValue([]);
@@ -519,7 +511,7 @@ describe('TemporalService', () => {
       // Arrange - use a unique time range to avoid cache interference
       const timeRange: TimeRange = {
         start: new Date('2024-06-01T00:00:00Z'),
-        end: new Date('2024-06-30T23:59:59Z')
+        end: new Date('2024-06-30T23:59:59Z'),
       };
 
       // Clear cache first to ensure we hit the database
@@ -538,8 +530,7 @@ describe('TemporalService', () => {
 
       try {
         // Act & Assert
-        await expect(temporalService.findEventsInRange(timeRange))
-          .rejects.toThrow(PerformanceError);
+        await expect(temporalService.findEventsInRange(timeRange)).rejects.toThrow(PerformanceError);
       } finally {
         // Restore Date.now
         vi.spyOn(Date, 'now').mockRestore();
@@ -550,7 +541,7 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-07-01T00:00:00Z'), // Different time range to avoid cache
-        end: new Date('2023-07-31T23:59:59Z')
+        end: new Date('2023-07-31T23:59:59Z'),
       };
 
       // Clear cache first
@@ -572,7 +563,7 @@ describe('TemporalService', () => {
       const actor = 'Napoleon Bonaparte';
       const timeRange: TimeRange = {
         start: new Date('1804-01-01T00:00:00Z'),
-        end: new Date('1815-12-31T23:59:59Z')
+        end: new Date('1815-12-31T23:59:59Z'),
       };
 
       const mockEvents = [
@@ -580,14 +571,14 @@ describe('TemporalService', () => {
           description: 'Coronation as Emperor',
           actor,
           target: 'French Empire',
-          timestamp: new Date('1804-12-02T10:00:00Z')
+          timestamp: new Date('1804-12-02T10:00:00Z'),
         }),
         new Event({
           description: 'Battle of Austerlitz',
           actor,
           target: 'Coalition Forces',
-          timestamp: new Date('1805-12-02T14:00:00Z')
-        })
+          timestamp: new Date('1805-12-02T14:00:00Z'),
+        }),
       ];
 
       vi.mocked(mockEventRepository.findByActorAndTimeRange).mockResolvedValue(mockEvents);
@@ -607,7 +598,7 @@ describe('TemporalService', () => {
       const actor = 'Julius Caesar';
       const timeRange: TimeRange = {
         start: new Date('1800-01-01T00:00:00Z'), // Use modern dates to avoid BC date issues
-        end: new Date('1850-12-31T23:59:59Z')
+        end: new Date('1850-12-31T23:59:59Z'),
       };
 
       vi.mocked(mockEventRepository.findByActorAndTimeRange).mockResolvedValue([]);
@@ -644,31 +635,30 @@ describe('TemporalService', () => {
         description: 'Event 1',
         actor: 'Actor A',
         target: 'Target A',
-        timestamp
+        timestamp,
       });
 
       const event2 = new Event({
         description: 'Event 2',
         actor: 'Actor B',
         target: 'Target B',
-        timestamp
+        timestamp,
       });
 
       const arc = new Arc({
         name: 'Test arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       // Act & Assert
       // Event in arc should work
       expect(temporalService.validateEventInArc(event1, arc)).toBe(true);
-      
+
       // A causal relationship at the same moment is allowed: the cause and
       // the effect can be part of the same occurrence.
-      expect(() => temporalService.preventTemporalParadox(event1, event2))
-        .not.toThrow();
+      expect(() => temporalService.preventTemporalParadox(event1, event2)).not.toThrow();
     });
 
     it('should handle complex nested arc validation scenarios', () => {
@@ -677,21 +667,21 @@ describe('TemporalService', () => {
         name: 'Grandparent arc',
         start_time: new Date('2023-01-01T00:00:00Z'),
         end_time: new Date('2023-12-31T23:59:59Z'),
-        level: 0
+        level: 0,
       });
 
       const parentArc = new Arc({
         name: 'Parent arc',
         start_time: new Date('2023-06-01T00:00:00Z'),
         end_time: new Date('2023-08-31T23:59:59Z'),
-        level: 1
+        level: 1,
       });
 
       const childArc = new Arc({
         name: 'Child arc',
         start_time: new Date('2023-06-15T00:00:00Z'),
         end_time: new Date('2023-06-30T23:59:59Z'),
-        level: 2
+        level: 2,
       });
 
       // Act & Assert
@@ -704,38 +694,47 @@ describe('TemporalService', () => {
       // Arrange
       const timeRange: TimeRange = {
         start: new Date('2023-06-01T00:00:00Z'),
-        end: new Date('2023-06-30T23:59:59Z')
+        end: new Date('2023-06-30T23:59:59Z'),
       };
 
       vi.mocked(mockEventRepository.findByTimeRange).mockRejectedValue(new Error('Database connection failed'));
 
       // Act & Assert
-      await expect(temporalService.findEventsInRange(timeRange))
-        .rejects.toThrow('Failed to find events in range');
+      await expect(temporalService.findEventsInRange(timeRange)).rejects.toThrow('Failed to find events in range');
     });
   });
   describe('graph-scoped cache keys (#85)', () => {
-    it('does not serve one graph\'s cached range query to another', async () => {
+    it("does not serve one graph's cached range query to another", async () => {
       const range: TimeRange = { start: new Date('2023-01-01T00:00:00Z'), end: new Date('2023-12-31T00:00:00Z') };
-      const eventIn = (description: string) => new Event({
-        description,
-        actor: 'Actor',
-        target: 'Target',
-        timestamp: new Date('2023-06-01T00:00:00Z')
-      });
-      const repositoryFor = (events: Event[]) => ({
-        findByTimeRange: vi.fn().mockResolvedValue(events),
-        findByActorAndTimeRange: vi.fn().mockResolvedValue(events),
-      }) as unknown as EventRepository;
+      const eventIn = (description: string) =>
+        new Event({
+          description,
+          actor: 'Actor',
+          target: 'Target',
+          timestamp: new Date('2023-06-01T00:00:00Z'),
+        });
+      const repositoryFor = (events: Event[]) =>
+        ({
+          findByTimeRange: vi.fn().mockResolvedValue(events),
+          findByActorAndTimeRange: vi.fn().mockResolvedValue(events),
+        }) as unknown as EventRepository;
       const arcs = { findOverlappingArcs: vi.fn().mockResolvedValue([]) } as unknown as ArcRepository;
 
-      const graphA = new TemporalService(repositoryFor([eventIn('in graph A')]), arcs, { graphId: `cache-a-${Date.now()}` });
-      const graphB = new TemporalService(repositoryFor([eventIn('in graph B')]), arcs, { graphId: `cache-b-${Date.now()}` });
+      const graphA = new TemporalService(repositoryFor([eventIn('in graph A')]), arcs, {
+        graphId: `cache-a-${Date.now()}`,
+      });
+      const graphB = new TemporalService(repositoryFor([eventIn('in graph B')]), arcs, {
+        graphId: `cache-b-${Date.now()}`,
+      });
 
       expect((await graphA.findEventsInRange(range)).map((e) => e.description)).toEqual(['in graph A']);
       expect((await graphB.findEventsInRange(range)).map((e) => e.description)).toEqual(['in graph B']);
-      expect((await graphA.findEventsByActorAndRange('Actor', range)).map((e) => e.description)).toEqual(['in graph A']);
-      expect((await graphB.findEventsByActorAndRange('Actor', range)).map((e) => e.description)).toEqual(['in graph B']);
+      expect((await graphA.findEventsByActorAndRange('Actor', range)).map((e) => e.description)).toEqual([
+        'in graph A',
+      ]);
+      expect((await graphB.findEventsByActorAndRange('Actor', range)).map((e) => e.description)).toEqual([
+        'in graph B',
+      ]);
     });
   });
 });

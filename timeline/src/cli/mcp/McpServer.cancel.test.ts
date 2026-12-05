@@ -29,16 +29,26 @@ describe('MCP cancellation', () => {
   it('aborts the call named by notifications/cancelled, and only that one', async () => {
     const first: { signal?: AbortSignal } = {};
     const server = new McpServer(engineThatRunsUntilAborted(first));
-    const running = server.handleMessage(call(7, 'althistory_generate_timeline', { premise: 'A tide that never turns' }));
+    const running = server.handleMessage(
+      call(7, 'althistory_generate_timeline', { premise: 'A tide that never turns' })
+    );
     await new Promise((resolve) => setImmediate(resolve));
     expect(first.signal).toBeDefined();
     expect(first.signal?.aborted).toBe(false);
 
     // Another call's id changes nothing.
-    expect(await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 8 } }))).toBeNull();
+    expect(
+      await server.handleMessage(
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 8 } })
+      )
+    ).toBeNull();
     expect(first.signal?.aborted).toBe(false);
 
-    expect(await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } }))).toBeNull();
+    expect(
+      await server.handleMessage(
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } })
+      )
+    ).toBeNull();
     expect(first.signal?.aborted).toBe(true);
     // The client gave up on the call: the MCP spec says not to answer it.
     expect(await running).toBeNull();
@@ -56,7 +66,9 @@ describe('MCP cancellation', () => {
       })
     );
     await new Promise((resolve) => setImmediate(resolve));
-    await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } }));
+    await server.handleMessage(
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } })
+    );
     expect(seen.signal?.aborted).toBe(true);
     await running;
   });
@@ -65,7 +77,9 @@ describe('MCP cancellation', () => {
     const server = new McpServer({ listGraphs: async () => [] } as unknown as IEngine);
     await server.handleMessage(call(1, 'althistory_list_graphs', {}));
     expect(
-      await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }))
+      await server.handleMessage(
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } })
+      )
     ).toBeNull();
   });
 });

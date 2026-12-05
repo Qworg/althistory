@@ -65,14 +65,31 @@ export interface IEngine {
   deleteGraph(id: string): Promise<void>;
 
   // Event CRUD
-  createEvent(graphId: string, data: { description: string; timestamp: string; actor?: string; target?: string; importance?: number; metadata?: Record<string, unknown> }): Promise<EventDto>;
+  createEvent(
+    graphId: string,
+    data: {
+      description: string;
+      timestamp: string;
+      actor?: string;
+      target?: string;
+      importance?: number;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<EventDto>;
   listEvents(graphId: string, filters?: { actor?: string; from?: string; to?: string }): Promise<EventDto[]>;
   getEvent(graphId: string, eventId: string): Promise<EventDto>;
-  updateEvent(graphId: string, eventId: string, data: Partial<{ description: string; timestamp: string; actor?: string; target?: string }>): Promise<EventDto>;
+  updateEvent(
+    graphId: string,
+    eventId: string,
+    data: Partial<{ description: string; timestamp: string; actor?: string; target?: string }>
+  ): Promise<EventDto>;
   deleteEvent(graphId: string, eventId: string): Promise<void>;
 
   // Arc CRUD
-  createArc(graphId: string, data: { name: string; startTime: string; endTime: string; description?: string; parentArcId?: string }): Promise<ArcDto>;
+  createArc(
+    graphId: string,
+    data: { name: string; startTime: string; endTime: string; description?: string; parentArcId?: string }
+  ): Promise<ArcDto>;
   listArcs(graphId: string): Promise<ArcDto[]>;
   getArc(graphId: string, arcId: string): Promise<ArcDto>;
   deleteArc(graphId: string, arcId: string): Promise<void>;
@@ -81,7 +98,10 @@ export interface IEngine {
 
   // Causal Relationships
   /** `reasoning` is the link's evidence and is required: a missing or blank one is refused. */
-  createCausalLink(graphId: string, data: { causeId: string; effectId: string; weight?: number; type?: string; reasoning?: string }): Promise<CausalRelationshipDto>;
+  createCausalLink(
+    graphId: string,
+    data: { causeId: string; effectId: string; weight?: number; type?: string; reasoning?: string }
+  ): Promise<CausalRelationshipDto>;
   listCausalLinks(graphId: string): Promise<CausalRelationshipDto[]>;
   deleteCausalLink(graphId: string, causeId: string, effectId: string): Promise<void>;
   findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }>;
@@ -98,5 +118,8 @@ export interface IEngine {
   // Validation & Export
   validateGraph(graphId: string, strict?: boolean, autoRepair?: boolean): Promise<ValidationReportDto>;
   exportGraph(graphId: string, format?: ExportFormat, outputPath?: string): Promise<ExportResultDto>;
-  importGraph(contentOrPath: string, options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }): Promise<ImportResultDto>;
+  importGraph(
+    contentOrPath: string,
+    options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
+  ): Promise<ImportResultDto>;
 }

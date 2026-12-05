@@ -49,7 +49,11 @@ describe("a model's dates in an invented world's own calendar", () => {
       {
         id: 'reckoning',
         name: 'the Reckoning',
-        parts: [{ name: 'Lowtide', days: 40 }, { name: 'Greywater', days: 40 }, { name: 'The Drowned Days', days: 5, intercalary: true }],
+        parts: [
+          { name: 'Lowtide', days: 40 },
+          { name: 'Greywater', days: 40 },
+          { name: 'The Drowned Days', days: 5, intercalary: true },
+        ],
         epoch: 0,
         eras: [{ label: 'AR', from: 1 }],
       },
@@ -81,13 +85,29 @@ describe("a model's dates in an invented world's own calendar", () => {
 
   it("reads a reviewer's edit with the same calendar", () => {
     const extraction = {
-      events: [{ tempId: 'e1', description: 'War', actor: 'A', target: 'B', timestamp: '2000-01-01T00:00:00.000Z', confidence: 1, source, selected: true, edited: false }],
+      events: [
+        {
+          tempId: 'e1',
+          description: 'War',
+          actor: 'A',
+          target: 'B',
+          timestamp: '2000-01-01T00:00:00.000Z',
+          confidence: 1,
+          source,
+          selected: true,
+          edited: false,
+        },
+      ],
       arcs: [],
       relationships: [],
       sources: [],
       overallConfidence: 1,
     };
-    const selected = selectForImport(extraction as never, { edits: { e1: { timestamp: 'Lowtide 12, 5 AR' } } } as never, world);
+    const selected = selectForImport(
+      extraction as never,
+      { edits: { e1: { timestamp: 'Lowtide 12, 5 AR' } } } as never,
+      world
+    );
     expect(formatInWorld(world, Date.parse(selected.events[0]!.timestamp))).toBe('Lowtide 12, 5 AR');
   });
 });

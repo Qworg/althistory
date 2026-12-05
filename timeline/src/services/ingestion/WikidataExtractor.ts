@@ -33,13 +33,7 @@ import { DataSource } from '../ExportService';
 import { HttpClient, JsonValue, parseJsonBody, wikimediaUserAgent } from './http';
 import { newTempId } from './ids';
 import { readTimeRange } from './timeRange';
-import {
-  ExtractedEvent,
-  ExtractionContext,
-  ExtractionResult,
-  Extractor,
-  WikidataExtractionInput,
-} from './types';
+import { ExtractedEvent, ExtractionContext, ExtractionResult, Extractor, WikidataExtractionInput } from './types';
 import { DroppedRowCounts, countDropped, describeDroppedRows } from './droppedRows';
 
 const WIKIDATA_ENDPOINT = 'https://query.wikidata.org/sparql';
@@ -155,9 +149,7 @@ export function buildSparqlQuery(input: WikidataExtractionInput, limit: number):
 
   const subject = input.parameters?.subject;
   const subjectClause = subject && /^Q\d+$/.test(subject) ? `  VALUES ?event { wd:${subject} }\n` : '';
-  const classBranches = EVENT_CLASS_QIDS.map((qid) => `{ ?event wdt:P31/wdt:P279* wd:${qid} . }`).join(
-    ' UNION '
-  );
+  const classBranches = EVENT_CLASS_QIDS.map((qid) => `{ ?event wdt:P31/wdt:P279* wd:${qid} . }`).join(' UNION ');
   return [
     'SELECT ?event ?eventLabel ?date ?precision ?placeLabel WHERE {',
     subjectClause,
@@ -242,7 +234,8 @@ export function classifyWikidataTime(
   const match = value.trim().match(/^([+-]?)(\d{4,})-(\d{2})-(\d{2})(?:T[\d:.]+Z?)?$/);
   if (!match) return fail('unreadable');
   const [, sign, yearText, monthText, dayText] = match;
-  const known = precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 14 ? precision : undefined;
+  const known =
+    precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 14 ? precision : undefined;
   if (precision !== undefined && known === undefined) return fail('unreadable');
   const stated: 'day' | 'month' | 'year' = known === undefined || known >= 11 ? 'day' : known === 10 ? 'month' : 'year';
   const digits = Number(yearText);
@@ -254,12 +247,16 @@ export function classifyWikidataTime(
   const day = stated === 'day' ? Number(dayText) : 1;
   const pad2 = (n: number): string => String(n).padStart(2, '0');
   // ISO 8601: four digits within 0000-9999, else a sign and six or more.
-  const isoYear = year >= 0 && year <= 9999 ? String(year).padStart(4, '0') : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
+  const isoYear =
+    year >= 0 && year <= 9999
+      ? String(year).padStart(4, '0')
+      : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
   const timestamp = `${isoYear}-${pad2(month)}-${pad2(day)}T00:00:00Z`;
   if (!parseIsoInstant(timestamp)) {
     // A moment past the axis's bound (even within its last year), or a month or day that does not exist.
     // A year with too many digits for ISO to scan has no first day on the axis either.
-    if (isoBeyondRange(timestamp) || !parseIsoInstant(`${isoYear}-01-01T00:00:00Z`)) return fail(year < 0 ? 'before-timeline' : 'after-timeline');
+    if (isoBeyondRange(timestamp) || !parseIsoInstant(`${isoYear}-01-01T00:00:00Z`))
+      return fail(year < 0 ? 'before-timeline' : 'after-timeline');
     return fail('unreadable');
   }
   return { ok: true, time: { timestamp, precision: stated } };
@@ -300,9 +297,12 @@ export function readWikidataRows(
       continue;
     }
     const precisionText = bindingValue(rawBinding, 'precision');
-    const read = classifyWikidataTime(bindingValue(rawBinding, 'date'), precisionText === '' ? undefined : Number(precisionText));
+    const read = classifyWikidataTime(
+      bindingValue(rawBinding, 'date'),
+      precisionText === '' ? undefined : Number(precisionText)
+    );
     if (!read.ok) {
-      countDropped(dropped, read.reason, (bindingValue(rawBinding, idKey).split('/').pop() ?? ''));
+      countDropped(dropped, read.reason, bindingValue(rawBinding, idKey).split('/').pop() ?? '');
       continue;
     }
     const { timestamp: date, precision: datePrecision } = read.time;
@@ -351,10 +351,7 @@ export class WikidataExtractor implements Extractor<WikidataExtractionInput> {
     this.now = deps.now ?? (() => new Date());
   }
 
-  async extract(
-    input: WikidataExtractionInput,
-    context?: ExtractionContext
-  ): Promise<ExtractionResult> {
+  async extract(input: WikidataExtractionInput, context?: ExtractionContext): Promise<ExtractionResult> {
     const limit = clampLimit(input.limit);
     const query = buildSparqlQuery(input, limit);
     const entityType = input.queryType === 'person-timeline' ? 'person' : 'event';

@@ -10,13 +10,13 @@ const testConfig: DatabaseConfig = {
     uri: process.env.NEO4J_TEST_URI || 'bolt://localhost:7687',
     username: process.env.NEO4J_TEST_USERNAME || 'neo4j',
     password: process.env.NEO4J_TEST_PASSWORD || 'password',
-    database: process.env.NEO4J_TEST_DATABASE || 'test'
+    database: process.env.NEO4J_TEST_DATABASE || 'test',
   },
   redis: {
     host: process.env.REDIS_TEST_HOST || 'localhost',
     port: parseInt(process.env.REDIS_TEST_PORT || '6379', 10),
-    password: process.env.REDIS_TEST_PASSWORD
-  }
+    password: process.env.REDIS_TEST_PASSWORD,
+  },
 };
 
 describe('EventRepository Integration Tests', () => {
@@ -33,7 +33,7 @@ describe('EventRepository Integration Tests', () => {
 
   beforeEach(async () => {
     eventRepository = new EventRepository(databaseManager);
-    
+
     // Clean up existing test data
     const session = databaseManager.getNeo4jSession();
     await session.run('MATCH (e:Event) DETACH DELETE e');
@@ -56,11 +56,11 @@ describe('EventRepository Integration Tests', () => {
         description: 'Test event creation',
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       };
 
       const event = await eventRepository.create(eventData);
-      
+
       expect(event).toBeDefined();
       expect(event.id).toBeDefined();
       expect(event.description).toBe(eventData.description);
@@ -75,14 +75,14 @@ describe('EventRepository Integration Tests', () => {
         description: 'Test find by ID',
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       };
 
       const createdEvent = await eventRepository.create(eventData);
-      
+
       // Find the event
       const foundEvent = await eventRepository.findById(createdEvent.id);
-      
+
       expect(foundEvent).toBeDefined();
       expect(foundEvent!.id).toBe(createdEvent.id);
       expect(foundEvent!.description).toBe(eventData.description);
@@ -99,19 +99,19 @@ describe('EventRepository Integration Tests', () => {
         description: 'Original description',
         actor: 'Original Actor',
         target: 'Original Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       };
 
       const createdEvent = await eventRepository.create(eventData);
-      
+
       // Update the event
       const updates = {
         description: 'Updated description',
-        actor: 'Updated Actor'
+        actor: 'Updated Actor',
       };
 
       const updatedEvent = await eventRepository.update(createdEvent.id, updates);
-      
+
       expect(updatedEvent).toBeDefined();
       expect(updatedEvent!.description).toBe(updates.description);
       expect(updatedEvent!.actor).toBe(updates.actor);
@@ -124,15 +124,15 @@ describe('EventRepository Integration Tests', () => {
         description: 'Test delete',
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       };
 
       const createdEvent = await eventRepository.create(eventData);
-      
+
       // Delete the event
       const deleted = await eventRepository.delete(createdEvent.id);
       expect(deleted).toBe(true);
-      
+
       // Verify it's gone
       const foundEvent = await eventRepository.findById(createdEvent.id);
       expect(foundEvent).toBeNull();
@@ -147,20 +147,20 @@ describe('EventRepository Integration Tests', () => {
           description: 'Event 1',
           actor: 'Actor A',
           target: 'Target X',
-          timestamp: new Date('2023-01-01T10:00:00Z')
+          timestamp: new Date('2023-01-01T10:00:00Z'),
         },
         {
           description: 'Event 2',
           actor: 'Actor B',
           target: 'Target Y',
-          timestamp: new Date('2023-01-02T10:00:00Z')
+          timestamp: new Date('2023-01-02T10:00:00Z'),
         },
         {
           description: 'Event 3',
           actor: 'Actor A',
           target: 'Target Z',
-          timestamp: new Date('2023-01-03T10:00:00Z')
-        }
+          timestamp: new Date('2023-01-03T10:00:00Z'),
+        },
       ];
 
       for (const eventData of testEvents) {
@@ -176,7 +176,7 @@ describe('EventRepository Integration Tests', () => {
     it('should find events by actor', async () => {
       const events = await eventRepository.findByActor('Actor A');
       expect(events.length).toBe(2);
-      expect(events.every(e => e.actor === 'Actor A')).toBe(true);
+      expect(events.every((e) => e.actor === 'Actor A')).toBe(true);
     });
 
     it('should find events by target', async () => {
@@ -188,36 +188,36 @@ describe('EventRepository Integration Tests', () => {
     it('should find events by time range', async () => {
       const timeRange: TimeRange = {
         start: new Date('2023-01-01T00:00:00Z'),
-        end: new Date('2023-01-02T23:59:59Z')
+        end: new Date('2023-01-02T23:59:59Z'),
       };
 
       const events = await eventRepository.findByTimeRange(timeRange);
       expect(events.length).toBe(2);
-      expect(events.every(e => e.timestamp >= timeRange.start && e.timestamp <= timeRange.end)).toBe(true);
+      expect(events.every((e) => e.timestamp >= timeRange.start && e.timestamp <= timeRange.end)).toBe(true);
     });
 
     it('should find events by actor and time range', async () => {
       const timeRange: TimeRange = {
         start: new Date('2023-01-01T00:00:00Z'),
-        end: new Date('2023-01-03T23:59:59Z')
+        end: new Date('2023-01-03T23:59:59Z'),
       };
 
       const events = await eventRepository.findByActorAndTimeRange('Actor A', timeRange);
       expect(events.length).toBe(2);
-      expect(events.every(e => e.actor === 'Actor A')).toBe(true);
+      expect(events.every((e) => e.actor === 'Actor A')).toBe(true);
     });
 
     it('should support pagination', async () => {
       const page1 = await eventRepository.findAll(2, 0);
       const page2 = await eventRepository.findAll(2, 2);
-      
+
       expect(page1.length).toBeLessThanOrEqual(2);
       expect(page2.length).toBeLessThanOrEqual(2);
-      
+
       // Ensure no overlap
-      const page1Ids = page1.map(e => e.id);
-      const page2Ids = page2.map(e => e.id);
-      const overlap = page1Ids.filter(id => page2Ids.includes(id));
+      const page1Ids = page1.map((e) => e.id);
+      const page2Ids = page2.map((e) => e.id);
+      const overlap = page1Ids.filter((id) => page2Ids.includes(id));
       expect(overlap.length).toBe(0);
     });
   });
@@ -230,14 +230,14 @@ describe('EventRepository Integration Tests', () => {
           description: 'Count Event 1',
           actor: 'Count Actor A',
           target: 'Count Target X',
-          timestamp: new Date('2023-01-01T10:00:00Z')
+          timestamp: new Date('2023-01-01T10:00:00Z'),
         },
         {
           description: 'Count Event 2',
           actor: 'Count Actor A',
           target: 'Count Target Y',
-          timestamp: new Date('2023-01-02T10:00:00Z')
-        }
+          timestamp: new Date('2023-01-02T10:00:00Z'),
+        },
       ];
 
       for (const eventData of testEvents) {
@@ -258,7 +258,7 @@ describe('EventRepository Integration Tests', () => {
     it('should count events by time range', async () => {
       const timeRange: TimeRange = {
         start: new Date('2023-01-01T00:00:00Z'),
-        end: new Date('2023-01-01T23:59:59Z')
+        end: new Date('2023-01-01T23:59:59Z'),
       };
 
       const count = await eventRepository.countByTimeRange(timeRange);
@@ -270,14 +270,14 @@ describe('EventRepository Integration Tests', () => {
         description: 'Exists test',
         actor: 'Exists Actor',
         target: 'Exists Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       };
 
       const event = await eventRepository.create(eventData);
-      
+
       const exists = await eventRepository.exists(event.id);
       expect(exists).toBe(true);
-      
+
       const notExists = await eventRepository.exists('non-existent-id');
       expect(notExists).toBe(false);
     });
@@ -295,7 +295,7 @@ describe('AdvancedEventRepository Integration Tests', () => {
 
   beforeEach(async () => {
     advancedRepository = new AdvancedEventRepository(databaseManager);
-    
+
     // Clean up and create test data
     const session = databaseManager.getNeo4jSession();
     await session.run('MATCH (e:Event) DETACH DELETE e');
@@ -307,20 +307,20 @@ describe('AdvancedEventRepository Integration Tests', () => {
         description: 'Advanced search event about politics',
         actor: 'Politician A',
         target: 'City Council',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       },
       {
         description: 'Advanced search event about economics',
         actor: 'Economist B',
         target: 'Stock Market',
-        timestamp: new Date('2023-01-02T10:00:00Z')
+        timestamp: new Date('2023-01-02T10:00:00Z'),
       },
       {
         description: 'Another political event',
         actor: 'Politician A',
         target: 'Parliament',
-        timestamp: new Date('2023-01-03T10:00:00Z')
-      }
+        timestamp: new Date('2023-01-03T10:00:00Z'),
+      },
     ];
 
     for (const eventData of testEvents) {
@@ -344,7 +344,7 @@ describe('AdvancedEventRepository Integration Tests', () => {
     it('should search by multiple filters', async () => {
       const events = await advancedRepository.search({
         actor: 'Politician A',
-        description: 'political'
+        description: 'political',
       });
 
       expect(events.length).toBe(1);
@@ -355,28 +355,31 @@ describe('AdvancedEventRepository Integration Tests', () => {
     it('should search with time range filter', async () => {
       const timeRange: TimeRange = {
         start: new Date('2023-01-01T00:00:00Z'),
-        end: new Date('2023-01-02T23:59:59Z')
+        end: new Date('2023-01-02T23:59:59Z'),
       };
 
       const events = await advancedRepository.search({
-        timeRange
+        timeRange,
       });
 
       expect(events.length).toBe(2);
-      expect(events.every(e => e.timestamp >= timeRange.start && e.timestamp <= timeRange.end)).toBe(true);
+      expect(events.every((e) => e.timestamp >= timeRange.start && e.timestamp <= timeRange.end)).toBe(true);
     });
 
     it('should support custom ordering', async () => {
-      const events = await advancedRepository.search({}, {
-        orderBy: 'timestamp',
-        orderDirection: 'DESC'
-      });
+      const events = await advancedRepository.search(
+        {},
+        {
+          orderBy: 'timestamp',
+          orderDirection: 'DESC',
+        }
+      );
 
       expect(events.length).toBeGreaterThan(0);
-      
+
       // Check descending order
       for (let i = 1; i < events.length; i++) {
-        expect(events[i].timestamp.getTime()).toBeLessThanOrEqual(events[i-1].timestamp.getTime());
+        expect(events[i].timestamp.getTime()).toBeLessThanOrEqual(events[i - 1].timestamp.getTime());
       }
     });
 

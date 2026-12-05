@@ -98,15 +98,27 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     });
     app.post('/api/generate/:kind', (_req, res) => {
       if (startStatus !== 202) {
-        res.status(startStatus).set('Retry-After', '30').json({ error: { message: 'at the limit' } });
+        res
+          .status(startStatus)
+          .set('Retry-After', '30')
+          .json({ error: { message: 'at the limit' } });
         return;
       }
-      res.status(202).json(view(script[0] ?? { status: 'running', progress: 0, phase: 'planning', message: 'Starting' }));
+      res
+        .status(202)
+        .json(view(script[0] ?? { status: 'running', progress: 0, phase: 'planning', message: 'Starting' }));
     });
     app.get('/api/generate/jobs/:id', (_req, res) => {
       polls += 1;
       const state = cancelled
-        ? { status: 'cancelled' as const, progress: 40, phase: 'events', message: 'Cancelled', graphId: 'g-new', written: { events: 2, arcs: 1, relationships: 0 } }
+        ? {
+            status: 'cancelled' as const,
+            progress: 40,
+            phase: 'events',
+            message: 'Cancelled',
+            graphId: 'g-new',
+            written: { events: 2, arcs: 1, relationships: 0 },
+          }
         : script[Math.min(polls, script.length - 1)];
       res.json(view(state));
     });
@@ -139,7 +151,11 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     const start = requests[0];
     expect(start).toMatchObject({ method: 'POST', path: '/api/generate/branch', graphId: 'g1', client: 'cli' });
     // The graph travels in the header; the body is the rest of the request.
-    expect(start.body).toEqual({ divergeAtEventId: 'e1', counterfactualPrompt: 'The wall breaks', branchName: 'Breaks' });
+    expect(start.body).toEqual({
+      divergeAtEventId: 'e1',
+      counterfactualPrompt: 'The wall breaks',
+      branchName: 'Breaks',
+    });
     expect(requests.some((request) => request.path === '/api/generate/jobs/gen_1')).toBe(true);
   });
 
@@ -147,8 +163,14 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     script = [{ status: 'completed', progress: 100, phase: 'done', message: 'Done' }];
     await engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' });
     await engineWith().generateExpand({ graphId: 'g9', eventCount: 2 });
-    expect(requests.find((request) => request.path === '/api/generate/timeline')).toMatchObject({ graphId: undefined, body: { premise: 'p', divergencePoint: 'd' } });
-    expect(requests.find((request) => request.path === '/api/generate/expand')).toMatchObject({ graphId: 'g9', body: { eventCount: 2 } });
+    expect(requests.find((request) => request.path === '/api/generate/timeline')).toMatchObject({
+      graphId: undefined,
+      body: { premise: 'p', divergencePoint: 'd' },
+    });
+    expect(requests.find((request) => request.path === '/api/generate/expand')).toMatchObject({
+      graphId: 'g9',
+      body: { eventCount: 2 },
+    });
   });
 
   it('says which kind of client it is, so the app can attribute its changes', async () => {
@@ -161,7 +183,14 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     script = [
       { status: 'running', progress: 5, phase: 'drafting', message: 'Drafting the events' },
       { status: 'running', progress: 5, phase: 'drafting', message: 'Drafting the events' },
-      { status: 'running', progress: 30, phase: 'graph', message: 'Created the graph', graphId: 'g-new', source: 'template' },
+      {
+        status: 'running',
+        progress: 30,
+        phase: 'graph',
+        message: 'Created the graph',
+        graphId: 'g-new',
+        source: 'template',
+      },
       { status: 'completed', progress: 100, phase: 'done', message: 'Done' },
     ];
     const seen: unknown[] = [];
@@ -187,10 +216,20 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
   it('fails with the reason the job gave, and how much it wrote before', async () => {
     script = [
       { status: 'running', progress: 20, phase: 'events', message: 'x' },
-      { status: 'failed', progress: 20, phase: 'events', message: 'Boom', error: 'The model refused', graphId: 'g-new', written: { events: 2, arcs: 1, relationships: 0 } },
+      {
+        status: 'failed',
+        progress: 20,
+        phase: 'events',
+        message: 'Boom',
+        error: 'The model refused',
+        graphId: 'g-new',
+        written: { events: 2, arcs: 1, relationships: 0 },
+      },
     ];
     await expect(engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toMatchObject({
-      message: expect.stringContaining('Generation failed: The model refused; 2 events, 1 arc and 0 links stay in graph g-new'),
+      message: expect.stringContaining(
+        'Generation failed: The model refused; 2 events, 1 arc and 0 links stay in graph g-new'
+      ),
       code: 'GENERATION_FAILED',
       exitCode: ExitCode.GENERAL_ERROR,
     });
@@ -214,7 +253,10 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
   it('cancels a job that outlives its time limit, and says so', async () => {
     script = [{ status: 'running', progress: 10, phase: 'events', message: 'x' }];
     await expect(
-      engineWith({ generationTimeoutMs: 0, sleep: async () => undefined }).generateTimeline({ premise: 'p', divergencePoint: 'd' })
+      engineWith({ generationTimeoutMs: 0, sleep: async () => undefined }).generateTimeline({
+        premise: 'p',
+        divergencePoint: 'd',
+      })
     ).rejects.toMatchObject({ code: 'GENERATION_TIMEOUT' });
     expect(requests.some((request) => request.path.endsWith('/cancel'))).toBe(true);
   });
@@ -225,7 +267,9 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 5));
       await expect(
-        new RemoteEngine(baseUrl, 'key', { sleep: async () => new Promise((resolve) => setTimeout(resolve, 5)) }).generateTimeline({
+        new RemoteEngine(baseUrl, 'key', {
+          sleep: async () => new Promise((resolve) => setTimeout(resolve, 5)),
+        }).generateTimeline({
           premise: 'p',
           divergencePoint: 'd',
         })
@@ -235,11 +279,15 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     }
   });
 
-  it('turns a refused start into the daemon\'s own message', async () => {
+  it("turns a refused start into the daemon's own message", async () => {
     startStatus = 429;
-    await expect(engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toThrow(/429.*at the limit/);
+    await expect(engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toThrow(
+      /429.*at the limit/
+    );
     startStatus = 403;
-    await expect(engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toThrow(/Authentication failed/);
+    await expect(engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toThrow(
+      /Authentication failed/
+    );
   });
 
   it('gives up on a daemon that no longer knows the job, rather than waiting for ever', async () => {
@@ -251,7 +299,9 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
       const error = Object.assign(new Error('not found'), { isAxiosError: true, response: { status: 404 } });
       throw error;
     };
-    await expect(gone.generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toMatchObject({ code: 'GENERATION_LOST' });
+    await expect(gone.generateTimeline({ premise: 'p', divergencePoint: 'd' })).rejects.toMatchObject({
+      code: 'GENERATION_LOST',
+    });
   });
 
   it('refuses a daemon that answers a start with something that is not a job', async () => {
@@ -292,7 +342,8 @@ describe('RemoteEngine generation against the real routes', () => {
     const config = loadConfig();
     container = initializeContainer(initializeDatabaseManager(config.database), config);
     await container.initialize();
-    adminKey = (await container.authService.createApiKey({ name: 'cli-key', permissions: ['generate', 'read:graphs'] })).key;
+    adminKey = (await container.authService.createApiKey({ name: 'cli-key', permissions: ['generate', 'read:graphs'] }))
+      .key;
 
     const app = express();
     app.use(express.json());
@@ -317,11 +368,16 @@ describe('RemoteEngine generation against the real routes', () => {
   });
   afterEach(() => stop());
 
-  it('writes the timeline into the app\'s own graph while the app announces it, with no stop-the-app step', async () => {
+  it("writes the timeline into the app's own graph while the app announces it, with no stop-the-app step", async () => {
     const engine = new RemoteEngine(baseUrl, adminKey, { client: 'cli' });
     const progress: number[] = [];
     const result = await engine.generateTimeline(
-      { premise: 'What if the tide never turned?', divergencePoint: 'The wall holds in 1200', eventCount: 4, graphName: 'Held wall' },
+      {
+        premise: 'What if the tide never turned?',
+        divergencePoint: 'The wall holds in 1200',
+        eventCount: 4,
+        graphName: 'Held wall',
+      },
       { onProgress: (p) => progress.push(p.progress) }
     );
 
@@ -343,7 +399,12 @@ describe('RemoteEngine generation against the real routes', () => {
 
   it('branches and expands a graph in the app', async () => {
     const engine = new RemoteEngine(baseUrl, adminKey);
-    const base = await engine.generateTimeline({ premise: 'Base', divergencePoint: 'A turning', eventCount: 4, graphName: 'Base' });
+    const base = await engine.generateTimeline({
+      premise: 'Base',
+      divergencePoint: 'A turning',
+      eventCount: 4,
+      graphName: 'Base',
+    });
 
     const branch = await engine.generateBranch({
       sourceGraphId: base.graphId,
@@ -373,7 +434,13 @@ describe('a simulation step that could not be versioned, in either engine', () =
   const undone = { events: ['sim-2'], relationships: [] };
   const notVersioned = { events: [], relationships: [] };
   const recordError = (): SimulationRecordError =>
-    new SimulationRecordError('Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there', 2, kept, undone, notVersioned);
+    new SimulationRecordError(
+      'Simulation step 2: its milestone could not be recorded as a version; it was undone, and the run stopped there',
+      2,
+      kept,
+      undone,
+      notVersioned
+    );
 
   it('exits 1 with what was kept and undone in direct mode', () => {
     const failure = asCLIError(recordError());
@@ -386,7 +453,9 @@ describe('a simulation step that could not be versioned, in either engine', () =
     const app = express();
     app.use(express.json());
     // Answered by the app's own error handler, as the daemon answers it.
-    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(recordError()));
+    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) =>
+      next(recordError())
+    );
     app.use(errorHandler);
     const server = await new Promise<Server>((resolve) => {
       const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
@@ -394,7 +463,11 @@ describe('a simulation step that could not be versioned, in either engine', () =
     try {
       const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
       const failure = await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught);
-      expect(failure).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned } });
+      expect(failure).toMatchObject({
+        exitCode: ExitCode.GENERAL_ERROR,
+        code: 'SIMULATION_NOT_RECORDED',
+        details: { code: 'SIMULATION_NOT_RECORDED', step: 2, kept, undone, notVersioned },
+      });
       expect(asCLIError(failure).code).toBe(asCLIError(recordError()).code);
       expect(asCLIError(failure).details).toEqual(asCLIError(recordError()).details);
     } finally {
@@ -406,27 +479,39 @@ describe('a simulation step that could not be versioned, in either engine', () =
 describe("an error of the app's own, in either engine", () => {
   // One class that names its own code, and one whose code is its name's (a 409 that is not a validation or a not-found).
   it.each([
-    ['names its own code', (): AppError => new GraphRepairFailedError('g1'), 'GRAPH_REPAIR_FAILED', { code: 'GRAPH_REPAIR_FAILED', graphId: 'g1' }],
+    [
+      'names its own code',
+      (): AppError => new GraphRepairFailedError('g1'),
+      'GRAPH_REPAIR_FAILED',
+      { code: 'GRAPH_REPAIR_FAILED', graphId: 'g1' },
+    ],
     ['is coded by its name', (): AppError => new GraphBeingCopiedError('g1'), 'GRAPH_BEING_COPIED', { graphId: 'g1' }],
-  ])('exits with the same code and details in direct and remote mode, when it %s', async (_what, failing, code, details) => {
-    const direct = asCLIError(failing());
-    expect(direct).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code, details });
+  ])(
+    'exits with the same code and details in direct and remote mode, when it %s',
+    async (_what, failing, code, details) => {
+      const direct = asCLIError(failing());
+      expect(direct).toMatchObject({ exitCode: ExitCode.GENERAL_ERROR, code, details });
 
-    const app = express();
-    app.use(express.json());
-    app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) => next(failing()));
-    app.use(errorHandler);
-    const server = await new Promise<Server>((resolve) => {
-      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-    });
-    try {
-      const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
-      const remote = asCLIError(await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught));
-      expect(remote.exitCode).toBe(direct.exitCode);
-      expect(remote.code).toBe(direct.code);
-      expect(remote.details).toEqual(direct.details);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const app = express();
+      app.use(express.json());
+      app.post('/api/inference/simulate', (_req: Request, _res: Response, next: (error: unknown) => void) =>
+        next(failing())
+      );
+      app.use(errorHandler);
+      const server = await new Promise<Server>((resolve) => {
+        const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+      });
+      try {
+        const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'key');
+        const remote = asCLIError(
+          await engine.generateSimulate({ graphId: 'g1', steps: 3 }).catch((caught: unknown) => caught)
+        );
+        expect(remote.exitCode).toBe(direct.exitCode);
+        expect(remote.code).toBe(direct.code);
+        expect(remote.details).toEqual(direct.details);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     }
-  });
+  );
 });

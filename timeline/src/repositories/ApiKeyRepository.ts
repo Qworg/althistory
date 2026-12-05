@@ -213,11 +213,11 @@ export class ApiKeyRepository {
     };
 
     const apiKey = new ApiKey(keyData);
-    
+
     // Add to memory temporarily for persistence
     this.keys.set(apiKey.id, apiKey);
     this.prefixIndex.set(keyPrefix, apiKey.id);
-    
+
     try {
       // Persist first - if this fails, rollback the in-memory changes
       await this.persistKeys();
@@ -267,7 +267,9 @@ export class ApiKeyRepository {
   private unindexPrefix(apiKey: ApiKey): void {
     if (this.prefixIndex.get(apiKey.keyPrefix) !== apiKey.id) return;
     this.prefixIndex.delete(apiKey.keyPrefix);
-    const sharing = Array.from(this.keys.values()).filter((key) => key !== apiKey && key.keyPrefix === apiKey.keyPrefix);
+    const sharing = Array.from(this.keys.values()).filter(
+      (key) => key !== apiKey && key.keyPrefix === apiKey.keyPrefix
+    );
     let next: ApiKey | undefined;
     for (const key of sharing) {
       if (!next || prefixRank(key) >= prefixRank(next)) next = key;
@@ -455,7 +457,10 @@ export class ApiKeyRepository {
     const permissionsAfter = updates.permissions ?? apiKey.permissions;
     const activeAfter = updates.isActive ?? apiKey.isActive;
     const adminAfter =
-      Boolean(activeAfter) && !apiKey.isExpired() && Array.isArray(permissionsAfter) && permissionsAfter.includes('admin');
+      Boolean(activeAfter) &&
+      !apiKey.isExpired() &&
+      Array.isArray(permissionsAfter) &&
+      permissionsAfter.includes('admin');
     this.refuseLosingLastAdmin(apiKey, adminAfter, 'update');
     this.forgetVerified(id);
 
@@ -623,11 +628,11 @@ export class ApiKeyRepository {
       name: 'Auto-generated Admin Key',
       permissions: PERMISSION_GROUPS.admin,
     });
-    
+
     // In production, write key to a secure file instead of console
     // In development, show the key but still warn about security
     const isProd = process.env.NODE_ENV === 'production';
-    
+
     console.log('');
     console.log('🔑 ═══════════════════════════════════════════════════════════');
     console.log('   AUTO-GENERATED ADMIN API KEY (save this - shown only once!)');
@@ -743,7 +748,8 @@ export class ApiKeyRepository {
           this.keys.set(apiKey.id, apiKey);
           this.indexPrefix(apiKey);
         } catch (err) {
-          const storedId = typeof keyData === 'object' && keyData !== null ? (keyData as { id?: unknown }).id : undefined;
+          const storedId =
+            typeof keyData === 'object' && keyData !== null ? (keyData as { id?: unknown }).id : undefined;
           const hasId = storedId !== undefined && storedId !== null && String(storedId).length > 0;
           console.error(
             hasId
@@ -777,10 +783,7 @@ export class ApiKeyRepository {
     const write = this.persistQueue
       .catch(() => undefined)
       .then(async () => {
-        const keysArray = [
-          ...Array.from(this.keys.values()).map((k) => k.toStorage()),
-          ...this.unloadableRecords,
-        ];
+        const keysArray = [...Array.from(this.keys.values()).map((k) => k.toStorage()), ...this.unloadableRecords];
         const tempPath = `${this.keysFilePath}.${process.pid}.${Date.now()}.tmp`;
         try {
           await fs.promises.writeFile(tempPath, JSON.stringify(keysArray, null, 2), {

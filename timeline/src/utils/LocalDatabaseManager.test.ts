@@ -14,9 +14,9 @@ describe('LocalDatabaseManager', () => {
     process.env.LOCAL_DATA_DIR = testDataDir;
     process.env.LOCAL_GRAPH_FILE = 'test-graph.json';
     process.env.LOCAL_BACKUP_ENABLED = 'false';
-    
+
     dbManager = new LocalDatabaseManager();
-    
+
     // Ensure test directory exists
     try {
       await fs.mkdir(testDataDir, { recursive: true });
@@ -27,7 +27,7 @@ describe('LocalDatabaseManager', () => {
 
   afterEach(async () => {
     await dbManager.close();
-    
+
     // Clean up test directory
     try {
       await fs.rmdir(testDataDir, { recursive: true });
@@ -49,10 +49,10 @@ describe('LocalDatabaseManager', () => {
       // Mock graph store to throw error
       const graphStore = new LocalGraphStore();
       vi.spyOn(graphStore, 'load').mockRejectedValue(new Error('Initialization failed'));
-      
+
       // Replace the graph store instance
       (dbManager as any).graphStore = graphStore;
-      
+
       await expect(dbManager.initializeNeo4j()).rejects.toThrow(DatabaseConnectionError);
     });
   });
@@ -69,9 +69,9 @@ describe('LocalDatabaseManager', () => {
     });
 
     it('should create sessions with options', () => {
-      const session = dbManager.getNeo4jSession('test-db', { 
+      const session = dbManager.getNeo4jSession('test-db', {
         defaultAccessMode: 'READ',
-        fetchSize: 100 
+        fetchSize: 100,
       });
       expect(session).toBeInstanceOf(LocalSession);
     });
@@ -113,14 +113,14 @@ describe('LocalDatabaseManager', () => {
       // First create a node
       await dbManager.executeQuery('CREATE (e:Event { id: $id, description: $description })', {
         id: 'mapped-event',
-        description: 'Event for mapping'
+        description: 'Event for mapping',
       });
 
       const query = 'MATCH (e:Event { id: $id }) RETURN e';
       const parameters = { id: 'mapped-event' };
       const mapper = (record: any) => ({
         nodeId: record.get('e').properties.id,
-        nodeDescription: record.get('e').properties.description
+        nodeDescription: record.get('e').properties.description,
       });
 
       const results = await dbManager.executeQuery(query, parameters, { mapper });
@@ -133,7 +133,7 @@ describe('LocalDatabaseManager', () => {
       // First create some test data
       await dbManager.executeQuery('CREATE (e:Event { id: $id, description: $description })', {
         id: 'readonly-test',
-        description: 'Read-only test event'
+        description: 'Read-only test event',
       });
 
       const query = 'MATCH (e:Event { id: $id }) RETURN e';
@@ -146,8 +146,7 @@ describe('LocalDatabaseManager', () => {
     it('should handle query execution errors', async () => {
       const invalidQuery = 'INVALID QUERY SYNTAX';
 
-      await expect(dbManager.executeQuery(invalidQuery))
-        .rejects.toThrow();
+      await expect(dbManager.executeQuery(invalidQuery)).rejects.toThrow();
     });
 
     it('should properly close sessions after query execution', async () => {
@@ -177,7 +176,7 @@ describe('LocalDatabaseManager', () => {
 
     it('should perform health checks successfully', async () => {
       const health = await dbManager.healthCheck();
-      
+
       expect(health).toHaveProperty('neo4j', true);
       expect(health).toHaveProperty('redis');
       expect(health).toHaveProperty('connectionPool');
@@ -199,7 +198,7 @@ describe('LocalDatabaseManager', () => {
   describe('Connection Pool Statistics', () => {
     it('should provide accurate connection pool statistics', () => {
       const stats = dbManager.getConnectionPoolStats();
-      
+
       expect(stats).toHaveProperty('inUse');
       expect(stats).toHaveProperty('idle');
       expect(stats).toHaveProperty('total', 1);
@@ -210,12 +209,12 @@ describe('LocalDatabaseManager', () => {
 
     it('should update statistics when creating sessions', () => {
       const initialStats = dbManager.getConnectionPoolStats();
-      
+
       // Opening sessions is the side effect under test; the handles themselves
       // are not needed here.
       const _session1 = dbManager.getNeo4jSession();
       const _session2 = dbManager.getNeo4jSession();
-      
+
       const updatedStats = dbManager.getConnectionPoolStats();
       expect(updatedStats.inUse).toBe(initialStats.inUse + 2);
     });
@@ -228,7 +227,7 @@ describe('LocalDatabaseManager', () => {
 
     it('should close gracefully', async () => {
       await expect(dbManager.close()).resolves.not.toThrow();
-      
+
       const stats = dbManager.getConnectionPoolStats();
       expect(stats.closed).toBe(stats.created);
     });
@@ -272,7 +271,7 @@ describe('LocalDatabaseManager', () => {
       const options = {
         timeout: 5000,
         database: 'test-db',
-        readOnly: false
+        readOnly: false,
       };
 
       const results = await dbManager.executeQuery(query, parameters, options);
@@ -292,10 +291,10 @@ describe('LocalSession', () => {
     process.env.LOCAL_DATA_DIR = testDataDir;
     process.env.LOCAL_GRAPH_FILE = 'test-session-graph.json';
     process.env.LOCAL_BACKUP_ENABLED = 'false';
-    
+
     graphStore = new LocalGraphStore();
     session = new LocalSession(graphStore);
-    
+
     // Ensure test directory exists
     try {
       await fs.mkdir(testDataDir, { recursive: true });
@@ -307,7 +306,7 @@ describe('LocalSession', () => {
   afterEach(async () => {
     await session.close();
     await graphStore.shutdown();
-    
+
     // Clean up test directory
     try {
       await fs.rmdir(testDataDir, { recursive: true });
@@ -328,23 +327,21 @@ describe('LocalSession', () => {
 
     it('should run queries without parameters', async () => {
       const query = 'CREATE (e:Event { id: "no-params" }) RETURN e';
-      
+
       const result = await session.run(query);
       expect(result.records).toHaveLength(1);
     });
 
     it('should handle query errors', async () => {
       const invalidQuery = 'INVALID CYPHER SYNTAX';
-      
-      await expect(session.run(invalidQuery))
-        .rejects.toThrow(DatabaseConnectionError);
+
+      await expect(session.run(invalidQuery)).rejects.toThrow(DatabaseConnectionError);
     });
 
     it('should throw error when session is closed', async () => {
       await session.close();
-      
-      await expect(session.run('CREATE (n) RETURN n'))
-        .rejects.toThrow('Session is closed');
+
+      await expect(session.run('CREATE (n) RETURN n')).rejects.toThrow('Session is closed');
     });
   });
 
@@ -355,16 +352,16 @@ describe('LocalSession', () => {
 
     it('should close successfully', async () => {
       expect(session.isConnected()).toBe(true);
-      
+
       await session.close();
-      
+
       expect(session.isConnected()).toBe(false);
     });
 
     it('should handle multiple close calls gracefully', async () => {
       await session.close();
       await expect(session.close()).resolves.not.toThrow();
-      
+
       expect(session.isConnected()).toBe(false);
     });
   });
@@ -381,7 +378,7 @@ describe('LocalSession', () => {
       const parameters = { id: 'compatibility-test' };
 
       const result = await session.run(query, parameters);
-      
+
       expect(result).toHaveProperty('records');
       expect(result).toHaveProperty('summary');
       expect(result.summary).toHaveProperty('counters');

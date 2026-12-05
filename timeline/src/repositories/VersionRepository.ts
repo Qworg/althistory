@@ -1,6 +1,6 @@
 /**
  * Git-like Version Repository for content-addressable storage and delta-based versioning
- * 
+ *
  * This implements a storage system similar to Git:
  * - Content-addressable objects (stored by SHA-256 hash)
  * - Tree objects that map entity IDs to content hashes
@@ -25,7 +25,7 @@ import {
 
 export interface VersionRepositoryConfig {
   dataDir: string;
-  packThreshold?: number;  // Number of versions before packing (default: 100)
+  packThreshold?: number; // Number of versions before packing (default: 100)
 }
 
 /**
@@ -264,7 +264,9 @@ export class UnreadableVersionError extends Error {
               'the writes made while versions were not recorded stay in the live store but never reach the history.'
             : `It is damaged: to recover, stop the app and move ${file} out of the data directory. The history then lacks version ${version} (checking it out fails), and garbage collection runs again.`
           : `Reading ${file} failed with ${code}: the file may be intact, so do not move it; fix the cause (permissions, open files, the disk) and retry.`;
-    super(`Version ${version} of graph ${graphId} is stored but cannot be read. ${effect} ${advice} (See "Durability in local mode" in timeline/README.md.)`);
+    super(
+      `Version ${version} of graph ${graphId} is stored but cannot be read. ${effect} ${advice} (See "Durability in local mode" in timeline/README.md.)`
+    );
     this.name = 'UnreadableVersionError';
     this.damaged = damaged;
     this.code = code;
@@ -382,7 +384,7 @@ export class VersionRepository {
       pressures: {},
     };
     const treeHash = await this.storeTree(graphId, emptyTree);
-    
+
     // Store current tree pointer
     await this.flushObjects(graphId);
     await this.setCurrentTree(graphId, treeHash);
@@ -418,7 +420,15 @@ export class VersionRepository {
     try {
       // A request that timed out while it waited for the mutex records nothing.
       checkpoint();
-      versionRef = await this.commitInternal(graphId, changes, operation, description, userId, mergeParent, expectedParentVersion);
+      versionRef = await this.commitInternal(
+        graphId,
+        changes,
+        operation,
+        description,
+        userId,
+        mergeParent,
+        expectedParentVersion
+      );
     } finally {
       release();
     }
@@ -465,10 +475,7 @@ export class VersionRepository {
     // refuse to commit if the graph has advanced in the meantime; otherwise the
     // commit would record a first parent that is not the tree it diffed.
     const actualParentVersion = latestVersion?.version ?? null;
-    if (
-      expectedParentVersion !== undefined &&
-      actualParentVersion !== expectedParentVersion
-    ) {
+    if (expectedParentVersion !== undefined && actualParentVersion !== expectedParentVersion) {
       throw new StaleVersionError(graphId, expectedParentVersion, actualParentVersion);
     }
 
@@ -587,7 +594,12 @@ export class VersionRepository {
    * `checkout` resolves them (same `strict` and `missing` rules), without
    * reading any other object: the cost follows the selection, not the graph.
    */
-  async checkoutSelected(graphId: string, version: number, selection: TreeSelection, options: ResolveOptions = {}): Promise<ResolvedGraphData> {
+  async checkoutSelected(
+    graphId: string,
+    version: number,
+    selection: TreeSelection,
+    options: ResolveOptions = {}
+  ): Promise<ResolvedGraphData> {
     const versionRef = await this.getVersionRef(graphId, version);
     if (!versionRef) {
       throw new Error(`Version ${version} not found for graph ${graphId}`);
@@ -605,7 +617,9 @@ export class VersionRepository {
   /**
    * How many entities of each kind the graph's head names (no objects are read).
    */
-  async getHeadCounts(graphId: string): Promise<{ events: number; arcs: number; relationships: number; pressures: number }> {
+  async getHeadCounts(
+    graphId: string
+  ): Promise<{ events: number; arcs: number; relationships: number; pressures: number }> {
     const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
     const tree = treeHash ? await this.getTree(graphId, treeHash) : undefined;
     return {
@@ -621,13 +635,13 @@ export class VersionRepository {
    */
   async getLatestVersion(graphId: string): Promise<VersionRef | null> {
     const versionsDir = path.join(this.getGraphDir(graphId), 'versions');
-    
+
     // Only a versions directory that is not there means "no versions": a
     // listing that fails otherwise (EMFILE, EIO) is an error, or the next
     // commit would number itself 0 and write over the graph's first version.
     const versionNumbers = (await listDirectory(versionsDir))
-      .filter(f => /^\d+\.json$/.test(f))
-      .map(f => parseInt(f, 10))
+      .filter((f) => /^\d+\.json$/.test(f))
+      .map((f) => parseInt(f, 10))
       .sort((a, b) => b - a);
 
     if (versionNumbers.length === 0) {
@@ -640,11 +654,7 @@ export class VersionRepository {
   /**
    * Get version history for a graph
    */
-  async getVersionHistory(
-    graphId: string,
-    limit = 50,
-    offset = 0
-  ): Promise<{ versions: VersionRef[]; total: number }> {
+  async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
     // Every version: those with their own file, listed and read first (a
     // pack that runs meanwhile then removes only files already read), and
     // those a pack holds (the range is in the pack's name). A directory that
@@ -657,7 +667,9 @@ export class VersionRepository {
     await Promise.all(
       looseNumbers.map(async (number) => {
         try {
-          const ref: unknown = JSON.parse(await fs.promises.readFile(path.join(versionsDir, `${number}.json`), 'utf-8'));
+          const ref: unknown = JSON.parse(
+            await fs.promises.readFile(path.join(versionsDir, `${number}.json`), 'utf-8')
+          );
           if (isVersionRef(ref)) loose.set(number, ref);
         } catch (error) {
           // Packed and removed since it was listed: the pack has it.
@@ -734,7 +746,11 @@ export class VersionRepository {
   }
 
   /** A version that must be read: one that cannot throws `UnreadableVersionError`. */
-  private async requireVersionRef(graphId: string, version: number, { latest = false }: { latest?: boolean } = {}): Promise<VersionRef> {
+  private async requireVersionRef(
+    graphId: string,
+    version: number,
+    { latest = false }: { latest?: boolean } = {}
+  ): Promise<VersionRef> {
     const read = await this.readVersionRef(graphId, version);
     if ('ref' in read) return read.ref;
     throw new UnreadableVersionError(graphId, version, { cause: read.failure, latest });
@@ -743,11 +759,7 @@ export class VersionRepository {
   /**
    * Rollback to a specific version
    */
-  async rollback(
-    graphId: string,
-    targetVersion: number,
-    userId?: string
-  ): Promise<VersionRef> {
+  async rollback(graphId: string, targetVersion: number, userId?: string): Promise<VersionRef> {
     const targetVersionRef = await this.getVersionRef(graphId, targetVersion);
     if (!targetVersionRef) {
       throw new Error(`Version ${targetVersion} not found`);
@@ -757,7 +769,7 @@ export class VersionRepository {
     const targetTree = await this.getTree(graphId, targetVersionRef.treeHash);
 
     // Calculate what changed
-    const currentData = currentTree 
+    const currentData = currentTree
       ? await this.resolveTree(graphId, await this.getTree(graphId, currentTree))
       : { events: {}, arcs: {}, relationships: {}, pressures: {} };
     const targetData = await this.resolveTree(graphId, targetTree);
@@ -797,7 +809,8 @@ export class VersionRepository {
       if (!hash) continue;
       const obj = await this.getObject(graphId, hash);
       if (obj) result[id] = obj.data;
-      else if (strict) throw new Error(`The head of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`);
+      else if (strict)
+        throw new Error(`The head of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`);
     }
     return result;
   }
@@ -986,7 +999,9 @@ export class VersionRepository {
   private async removePackedLooseVersions(graphId: string): Promise<number> {
     const packs = await this.listPacks(graphId);
     const packedUpTo = packs.reduce((highest, pack) => Math.max(highest, pack.end), -1);
-    const packed = (await this.looseVersionNumbers(graphId)).filter((v) => packs.some((pack) => pack.start <= v && v <= pack.end));
+    const packed = (await this.looseVersionNumbers(graphId)).filter((v) =>
+      packs.some((pack) => pack.start <= v && v <= pack.end)
+    );
     if (packed.length === 0) return packedUpTo;
     const release = await this.commitMutex.acquire(graphId);
     try {
@@ -998,9 +1013,13 @@ export class VersionRepository {
         // version is not a leftover of the pack.
         const own = await fs.promises
           .readFile(path.join(this.getGraphDir(graphId), 'versions', `${version}.json`), 'utf-8')
-          .then((content) => JSON.parse(content) as unknown, () => null);
+          .then(
+            (content) => JSON.parse(content) as unknown,
+            () => null
+          );
         const inPack = await this.getVersionFromPacks(graphId, version);
-        const same = isVersionRef(own) && !!inPack && own.timestamp === inPack.timestamp && own.treeHash === inPack.treeHash;
+        const same =
+          isVersionRef(own) && !!inPack && own.timestamp === inPack.timestamp && own.treeHash === inPack.treeHash;
         if (!same || version === head) {
           const key = `${graphId}/${version}`;
           if (!this.reportedPackClashes.has(key)) {
@@ -1012,7 +1031,9 @@ export class VersionRepository {
           }
           continue;
         }
-        await fs.promises.unlink(path.join(this.getGraphDir(graphId), 'versions', `${version}.json`)).catch(() => undefined);
+        await fs.promises
+          .unlink(path.join(this.getGraphDir(graphId), 'versions', `${version}.json`))
+          .catch(() => undefined);
       }
     } finally {
       release();
@@ -1111,7 +1132,9 @@ export class VersionRepository {
     for (let v = startVersion; v <= endVersion; v++) {
       const vRef = await this.getVersionRef(graphId, v);
       if (!vRef) {
-        console.error(`Version ${v} of graph ${graphId} cannot be read; versions ${startVersion}-${endVersion} stay loose`);
+        console.error(
+          `Version ${v} of graph ${graphId} cannot be read; versions ${startVersion}-${endVersion} stay loose`
+        );
         return null;
       }
       {
@@ -1423,7 +1446,10 @@ export class VersionRepository {
    * `current.json` rather than throw. For reads only: a commit or a
    * collection must not guess at the head.
    */
-  private async getCurrentTree(graphId: string, { orCurrent = false }: { orCurrent?: boolean } = {}): Promise<string | null> {
+  private async getCurrentTree(
+    graphId: string,
+    { orCurrent = false }: { orCurrent?: boolean } = {}
+  ): Promise<string | null> {
     try {
       const latest = await this.getLatestVersion(graphId);
       if (latest) return latest.treeHash;
@@ -1447,44 +1473,60 @@ export class VersionRepository {
   }
 
   private async storeVersionRef(graphId: string, versionRef: VersionRef): Promise<void> {
-    const versionPath = path.join(
-      this.getGraphDir(graphId),
-      'versions',
-      `${versionRef.version}.json`
-    );
+    const versionPath = path.join(this.getGraphDir(graphId), 'versions', `${versionRef.version}.json`);
     await writeFileAtomically(versionPath, JSON.stringify(versionRef));
   }
 
   private getEntityHash(tree: TreeObject, type: EntityType, id: string): string | undefined {
     switch (type) {
-      case 'event': return tree.events[id];
-      case 'arc': return tree.arcs[id];
-      case 'relationship': return tree.relationships[id];
-      case 'pressure': return tree.pressures[id];
+      case 'event':
+        return tree.events[id];
+      case 'arc':
+        return tree.arcs[id];
+      case 'relationship':
+        return tree.relationships[id];
+      case 'pressure':
+        return tree.pressures[id];
     }
   }
 
   private setEntityHash(tree: TreeObject, type: EntityType, id: string, hash: string): void {
     switch (type) {
-      case 'event': tree.events[id] = hash; break;
-      case 'arc': tree.arcs[id] = hash; break;
-      case 'relationship': tree.relationships[id] = hash; break;
-      case 'pressure': tree.pressures[id] = hash; break;
+      case 'event':
+        tree.events[id] = hash;
+        break;
+      case 'arc':
+        tree.arcs[id] = hash;
+        break;
+      case 'relationship':
+        tree.relationships[id] = hash;
+        break;
+      case 'pressure':
+        tree.pressures[id] = hash;
+        break;
     }
   }
 
   private deleteEntityHash(tree: TreeObject, type: EntityType, id: string): void {
     switch (type) {
-      case 'event': delete tree.events[id]; break;
-      case 'arc': delete tree.arcs[id]; break;
-      case 'relationship': delete tree.relationships[id]; break;
-      case 'pressure': delete tree.pressures[id]; break;
+      case 'event':
+        delete tree.events[id];
+        break;
+      case 'arc':
+        delete tree.arcs[id];
+        break;
+      case 'relationship':
+        delete tree.relationships[id];
+        break;
+      case 'pressure':
+        delete tree.pressures[id];
+        break;
     }
   }
 
   private async getVersionFromPacks(graphId: string, version: number): Promise<VersionRef | null> {
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
-    
+
     let packFiles: string[];
     try {
       packFiles = await fs.promises.readdir(packsDir);
@@ -1500,7 +1542,7 @@ export class VersionRepository {
       const pack = await readPack(path.join(packsDir, packFile));
       if (!pack) continue;
       if (version >= pack.versionRange.start && version <= pack.versionRange.end) {
-        const found = pack.versions.find(v => v.version === version);
+        const found = pack.versions.find((v) => v.version === version);
         if (found) return found;
       }
     }
@@ -1509,10 +1551,11 @@ export class VersionRepository {
 
   private async getObjectFromPacks(graphId: string, hash: string): Promise<ContentObject | null> {
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
-    
+
     try {
       const packFiles = await fs.promises.readdir(packsDir);
-      const known = this.packIndexes.get(graphId) ?? new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
+      const known =
+        this.packIndexes.get(graphId) ?? new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
       const index = new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
       try {
         for (const packFile of packFiles) {
@@ -1547,13 +1590,13 @@ export class VersionRepository {
     } catch {
       // Packs dir might not exist
     }
-    
+
     return null;
   }
 
   private async getTreeFromPacks(graphId: string, hash: string): Promise<TreeObject | null> {
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
-    
+
     let packFiles: string[];
     try {
       packFiles = await fs.promises.readdir(packsDir);
@@ -1572,10 +1615,7 @@ export class VersionRepository {
     return null;
   }
 
-  private calculateDiff(
-    current: ResolvedGraphData,
-    target: ResolvedGraphData
-  ): EntityChanges {
+  private calculateDiff(current: ResolvedGraphData, target: ResolvedGraphData): EntityChanges {
     const changes: EntityChanges = {
       added: [],
       modified: [],

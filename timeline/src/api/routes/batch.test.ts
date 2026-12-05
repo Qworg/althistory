@@ -100,13 +100,15 @@ describe('Batch Routes', () => {
       }),
       findById: vi.fn().mockImplementation((id: string) => {
         if (id.startsWith('evt-')) {
-          return Promise.resolve(new Event({
-            id,
-            description: 'Test Event',
-            actor: 'Actor',
-            target: 'Target',
-            timestamp: new Date('1914-06-28'),
-          }));
+          return Promise.resolve(
+            new Event({
+              id,
+              description: 'Test Event',
+              actor: 'Actor',
+              target: 'Target',
+              timestamp: new Date('1914-06-28'),
+            })
+          );
         }
         return Promise.resolve(null);
       }),
@@ -168,10 +170,7 @@ describe('Batch Routes', () => {
 
   describe('POST /api/batch/events', () => {
     it('should return 401 without authentication', async () => {
-      const response = await request(app)
-        .post('/api/batch/events')
-        .send({ graphId: 'test', events: [] })
-        .expect(401);
+      const response = await request(app).post('/api/batch/events').send({ graphId: 'test', events: [] }).expect(401);
 
       expect(response.body.error.message).toBe('API key is required');
     });
@@ -181,7 +180,9 @@ describe('Batch Routes', () => {
         .post('/api/batch/events')
         .set('X-API-Key', 'valid-write-key')
         .set('X-Graph-Id', 'test-graph')
-        .send({ events: [{ description: 'Event 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }] })
+        .send({
+          events: [{ description: 'Event 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }],
+        })
         .expect(201);
 
       expect(scopedGraphIds).toContain('test-graph');
@@ -193,7 +194,10 @@ describe('Batch Routes', () => {
         .post('/api/batch/events')
         .set('X-API-Key', 'valid-write-key')
         .set('X-Graph-Id', 'test-graph')
-        .send({ graphId: 'other', events: [{ description: 'Event 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }] })
+        .send({
+          graphId: 'other',
+          events: [{ description: 'Event 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }],
+        })
         .expect(400);
 
       expect(response.body.error.code).toBe('VALIDATION_ERROR');
@@ -202,7 +206,13 @@ describe('Batch Routes', () => {
 
       for (const [path, body] of [
         ['/api/batch/arcs', { graphId: 'other', arcs: [{}] }],
-        ['/api/batch/relationships', { graphId: 'other', relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' }] }],
+        [
+          '/api/batch/relationships',
+          {
+            graphId: 'other',
+            relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' }],
+          },
+        ],
         ['/api/batch/transaction', { graphId: 'other', operations: [] }],
       ] as const) {
         const refused = await request(app)
@@ -311,9 +321,7 @@ describe('Batch Routes', () => {
 
       expect(response.body.success).toBe(true);
       expect(response.body.created).toHaveLength(2);
-      expect(response.body.validationWarnings).toEqual([
-        { index: 1, warning: 'description is required' },
-      ]);
+      expect(response.body.validationWarnings).toEqual([{ index: 1, warning: 'description is required' }]);
       expect(mockEventRepository.create).toHaveBeenCalledTimes(2);
     });
 
@@ -445,13 +453,15 @@ describe('Batch Routes', () => {
     it('should batch create relationships', async () => {
       // Setup mock to return valid events
       mockEventRepository.findById.mockImplementation((id: string) => {
-        return Promise.resolve(new Event({
-          id,
-          description: 'Test Event',
-          actor: 'Actor',
-          target: 'Target',
-          timestamp: new Date('1914-06-28'),
-        }));
+        return Promise.resolve(
+          new Event({
+            id,
+            description: 'Test Event',
+            actor: 'Actor',
+            target: 'Target',
+            timestamp: new Date('1914-06-28'),
+          })
+        );
       });
 
       const response = await request(app)
@@ -460,9 +470,7 @@ describe('Batch Routes', () => {
         .set('X-Graph-Id', 'test-graph')
         .send({
           graphId: 'test-graph',
-          relationships: [
-            { cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' },
-          ],
+          relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' }],
         })
         .expect(201);
 
@@ -477,7 +485,10 @@ describe('Batch Routes', () => {
         .post('/api/batch/relationships')
         .set('X-API-Key', 'valid-write-key')
         .set('X-Graph-Id', 'test-graph')
-        .send({ graphId: 'test-graph', relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' }] })
+        .send({
+          graphId: 'test-graph',
+          relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' }],
+        })
         .expect(201);
 
       // The response keeps its documented key (and rollback reads it)...
@@ -487,7 +498,7 @@ describe('Batch Routes', () => {
       expect(publish.mock.calls[0]![1].entities).toEqual([{ type: 'relationship', id: 'rel-real-1' }]);
     });
 
-    it('announces a transaction\'s created link under the id the graph gave it', async () => {
+    it("announces a transaction's created link under the id the graph gave it", async () => {
       causalServiceMock.createCausalLink.mockResolvedValue({ id: 'rel-real-2' });
 
       await request(app)
@@ -496,7 +507,12 @@ describe('Batch Routes', () => {
         .set('X-Graph-Id', 'test-graph')
         .send({
           graphId: 'test-graph',
-          operations: [{ type: 'create_relationship', data: { cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' } }],
+          operations: [
+            {
+              type: 'create_relationship',
+              data: { cause_event_id: 'evt-1', effect_event_id: 'evt-2', evidence: 'Seen' },
+            },
+          ],
         });
 
       const entities = publish.mock.calls.flatMap((call) => call[1].entities);
@@ -532,7 +548,12 @@ describe('Batch Routes', () => {
         .post('/api/batch/relationships')
         .set('X-API-Key', 'valid-write-key')
         .set('X-Graph-Id', 'test-graph')
-        .send({ graphId: 'test-graph', validation: 'skip', onError: 'continue', relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2' }] })
+        .send({
+          graphId: 'test-graph',
+          validation: 'skip',
+          onError: 'continue',
+          relationships: [{ cause_event_id: 'evt-1', effect_event_id: 'evt-2' }],
+        })
         .expect(400);
       expect(causalServiceMock.createCausalLink).not.toHaveBeenCalled();
     });
@@ -546,9 +567,7 @@ describe('Batch Routes', () => {
         .set('X-Graph-Id', 'test-graph')
         .send({
           graphId: 'test-graph',
-          relationships: [
-            { cause_event_id: 'non-existent', effect_event_id: 'also-missing', evidence: 'Seen' },
-          ],
+          relationships: [{ cause_event_id: 'non-existent', effect_event_id: 'also-missing', evidence: 'Seen' }],
         })
         .expect(400);
 
@@ -561,27 +580,33 @@ describe('Batch Routes', () => {
       ['missing', undefined],
       ['empty', ''],
       ['whitespace', '   '],
-    ])('refuses a transaction whose create_relationship has %s evidence, before any step runs', async (_name, evidence) => {
-      const data: Record<string, unknown> = { cause_event_id: 'evt-1', effect_event_id: 'evt-2' };
-      if (evidence !== undefined) data.evidence = evidence;
-      const response = await request(app)
-        .post('/api/batch/transaction')
-        .set('X-API-Key', 'valid-write-key')
-        .set('X-Graph-Id', 'test-graph')
-        .send({
-          graphId: 'test-graph',
-          operations: [
-            { type: 'create_event', data: { description: 'Event', actor: 'A', target: 'B', timestamp: '1914-06-28T00:00:00.000Z' } },
-            { type: 'create_relationship', data },
-          ],
-        })
-        .expect(400);
+    ])(
+      'refuses a transaction whose create_relationship has %s evidence, before any step runs',
+      async (_name, evidence) => {
+        const data: Record<string, unknown> = { cause_event_id: 'evt-1', effect_event_id: 'evt-2' };
+        if (evidence !== undefined) data.evidence = evidence;
+        const response = await request(app)
+          .post('/api/batch/transaction')
+          .set('X-API-Key', 'valid-write-key')
+          .set('X-Graph-Id', 'test-graph')
+          .send({
+            graphId: 'test-graph',
+            operations: [
+              {
+                type: 'create_event',
+                data: { description: 'Event', actor: 'A', target: 'B', timestamp: '1914-06-28T00:00:00.000Z' },
+              },
+              { type: 'create_relationship', data },
+            ],
+          })
+          .expect(400);
 
-      expect(response.body.error.message).toMatch(/evidence is required/);
-      expect(response.body.error.message).toContain('index 1');
-      expect(causalServiceMock.createCausalLink).not.toHaveBeenCalled();
-      expect(mockEventRepository.create).not.toHaveBeenCalled();
-    });
+        expect(response.body.error.message).toMatch(/evidence is required/);
+        expect(response.body.error.message).toContain('index 1');
+        expect(causalServiceMock.createCausalLink).not.toHaveBeenCalled();
+        expect(mockEventRepository.create).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('POST /api/batch/transaction', () => {
@@ -599,7 +624,12 @@ describe('Batch Routes', () => {
             },
             {
               type: 'create_arc',
-              data: { name: 'Arc', start_time: '1914-01-01T00:00:00.000Z', end_time: '1914-12-31T00:00:00.000Z', level: 0 },
+              data: {
+                name: 'Arc',
+                start_time: '1914-01-01T00:00:00.000Z',
+                end_time: '1914-12-31T00:00:00.000Z',
+                level: 0,
+              },
             },
           ],
         })
@@ -618,9 +648,7 @@ describe('Batch Routes', () => {
         .set('X-Graph-Id', 'graph-a')
         .send({
           graphId: 'graph-a',
-          events: [
-            { description: 'Event', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' },
-          ],
+          events: [{ description: 'Event', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }],
         })
         .expect(201);
 
@@ -634,9 +662,7 @@ describe('Batch Routes', () => {
         .set('X-API-Key', 'valid-write-key')
         .send({
           graphId: 'graph-a',
-          events: [
-            { description: 'Event', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' },
-          ],
+          events: [{ description: 'Event', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' }],
         })
         .expect(404);
 

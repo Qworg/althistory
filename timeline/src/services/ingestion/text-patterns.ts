@@ -24,10 +24,30 @@ export interface DateMatch {
 }
 
 const MONTHS: Record<string, number> = {
-  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
-  july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
-  jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9,
-  oct: 10, nov: 11, dec: 12,
+  january: 1,
+  february: 2,
+  march: 3,
+  april: 4,
+  may: 5,
+  june: 6,
+  july: 7,
+  august: 8,
+  september: 9,
+  october: 10,
+  november: 11,
+  december: 12,
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  sept: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
 };
 
 const MONTH_NAME = Object.keys(MONTHS)
@@ -104,7 +124,9 @@ export function extractDates(text: string): DateMatch[] {
   // A bare year after a temporal preposition: "In 1862 Parliament repealed…",
   // "…was founded in 1852." Without the preposition a four-digit number is
   // too often a count or an address to read as a year.
-  for (const m of text.matchAll(/\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom)\s+(1\d{3}|20\d{2})\b(?!\s*(?:AD|CE)\b)/g)) {
+  for (const m of text.matchAll(
+    /\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom)\s+(1\d{3}|20\d{2})\b(?!\s*(?:AD|CE)\b)/g
+  )) {
     const year = parseInt(m[1], 10);
     const offset = m[0].indexOf(m[1]);
     push({ raw: m[1], index: (m.index ?? 0) + offset, iso: toIso(year, 1, 1), precision: 'year', rank: 1 });
@@ -155,16 +177,61 @@ export function stripLeadingDate(sentence: string, rawDate: string): string {
 
 // Words that begin a sentence or are too generic to be an actor.
 const ENTITY_STOPWORDS = new Set([
-  'The', 'A', 'An', 'In', 'On', 'At', 'By', 'During', 'After', 'Before', 'From',
-  'To', 'For', 'With', 'And', 'But', 'It', 'He', 'She', 'They', 'This', 'That',
-  'These', 'Those', 'His', 'Her', 'Their', 'Its', 'When', 'Then', 'However',
-  'Meanwhile', 'Later', 'Following', 'World', 'On', 'Also', 'As', 'Of',
+  'The',
+  'A',
+  'An',
+  'In',
+  'On',
+  'At',
+  'By',
+  'During',
+  'After',
+  'Before',
+  'From',
+  'To',
+  'For',
+  'With',
+  'And',
+  'But',
+  'It',
+  'He',
+  'She',
+  'They',
+  'This',
+  'That',
+  'These',
+  'Those',
+  'His',
+  'Her',
+  'Their',
+  'Its',
+  'When',
+  'Then',
+  'However',
+  'Meanwhile',
+  'Later',
+  'Following',
+  'World',
+  'On',
+  'Also',
+  'As',
+  'Of',
 ]);
 
 // Month names are recognised as dates, not entities, when they stand alone.
 const MONTH_WORDS = new Set([
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
-  'september', 'october', 'november', 'december',
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
 ]);
 
 /**
@@ -197,7 +264,9 @@ export function extractCapitalizedEntities(text: string): string[] {
   const seen = new Set<string>();
   // A possessive stays part of a name ("Clerks' Union", "Lloyd's Register"):
   // splitting at the apostrophe made "Clerks" the actor and "Union" the target.
-  for (const m of text.matchAll(/\b([A-Z][a-z]+(?:['\u2019]s?)?(?:\s+(?:of|the|de|von|van)?\s*[A-Z][a-z]+(?:['\u2019]s?)?)*)/g)) {
+  for (const m of text.matchAll(
+    /\b([A-Z][a-z]+(?:['\u2019]s?)?(?:\s+(?:of|the|de|von|van)?\s*[A-Z][a-z]+(?:['\u2019]s?)?)*)/g
+  )) {
     // A leading sentence word can be captured as part of the phrase
     // ("The Treaty of Paris"); drop leading stopwords rather than the whole.
     const words = m[1].trim().split(/\s+/);

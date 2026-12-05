@@ -82,9 +82,7 @@ export function parseRetryAfterMs(value: string | undefined, nowMs: number): num
  * The project URL is always the contact; `WIKIMEDIA_CONTACT` (an email or
  * `User:Name`) adds the operator's own, which Wikimedia prefers.
  */
-export function wikimediaUserAgent(
-  contact: string | undefined = process.env.WIKIMEDIA_CONTACT
-): string {
+export function wikimediaUserAgent(contact: string | undefined = process.env.WIKIMEDIA_CONTACT): string {
   // Header values cannot carry control characters, and parentheses or
   // semicolons would break the contact list's syntax.
   const extra = Array.from(contact ?? '')
@@ -146,16 +144,11 @@ export class PoliteHttpClient implements HttpClient {
       try {
         return await this.inner.request(request);
       } catch (error) {
-        if (
-          !(error instanceof HttpRequestError) ||
-          !isRateLimited(error) ||
-          attempt >= this.maxRetries
-        ) {
+        if (!(error instanceof HttpRequestError) || !isRateLimited(error) || attempt >= this.maxRetries) {
           throw error;
         }
         const delayMs =
-          parseRetryAfterMs(error.headers['retry-after'], this.now()) ??
-          this.baseRetryDelayMs * 2 ** attempt;
+          parseRetryAfterMs(error.headers['retry-after'], this.now()) ?? this.baseRetryDelayMs * 2 ** attempt;
         if (delayMs > this.maxRetryDelayMs) throw error;
         this.nextSlotMs = Math.max(this.nextSlotMs, this.now() + delayMs);
       }
@@ -221,8 +214,7 @@ export class FetchHttpClient implements HttpClient {
 
     const host = parsed.hostname.toLowerCase();
     const allowed =
-      this.allowedHosts.includes(host) ||
-      this.allowedHostSuffixes.some((suffix) => host.endsWith(suffix));
+      this.allowedHosts.includes(host) || this.allowedHostSuffixes.some((suffix) => host.endsWith(suffix));
     if (!allowed) {
       throw new Error(`Refusing request to disallowed host: ${host}`);
     }
@@ -273,10 +265,7 @@ export class FetchHttpClient implements HttpClient {
           this.assertAllowedUrl(nextUrl);
 
           currentUrl = nextUrl;
-          if (
-            response.status === 303 ||
-            ((response.status === 301 || response.status === 302) && method === 'POST')
-          ) {
+          if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
             method = 'GET';
             body = undefined;
           }

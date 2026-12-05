@@ -40,7 +40,10 @@ interface IngestTarget {
 }
 
 /** Refuse text over its length limit, as the HTTP routes do (#86). */
-function refuseOverTextLimits(data: Record<string, unknown>, fields: readonly ('name' | 'description' | 'actor' | 'target' | 'evidence')[]): void {
+function refuseOverTextLimits(
+  data: Record<string, unknown>,
+  fields: readonly ('name' | 'description' | 'actor' | 'target' | 'evidence')[]
+): void {
   const problems = overTextLimits(data, fields);
   if (problems.length > 0) throw new ValidationErrorCLI(problems.join('; '));
 }
@@ -57,19 +60,30 @@ import { createLLMClient, describeLLMError } from '@/services/llm';
 import { clusterEventsIntoArcs } from '../generator/arcClustering';
 import { TimelineGenerator } from '../generator/TimelineGenerator';
 import { ExtractionResult } from '@/services/ingestion/types';
-import { DroppedRowCounts, countDropped, describeDroppedRows, mergeDroppedRows } from '@/services/ingestion/droppedRows';
 import {
-  IngestUrlOptions,
-  IngestWikidataOptions,
-  GenerateExpandOptions,
-  GenerateSimulateOptions,
-} from '../types';
+  DroppedRowCounts,
+  countDropped,
+  describeDroppedRows,
+  mergeDroppedRows,
+} from '@/services/ingestion/droppedRows';
+import { IngestUrlOptions, IngestWikidataOptions, GenerateExpandOptions, GenerateSimulateOptions } from '../types';
 import { toGenerationResultDto } from './simulationMapper';
 import type { SimulationRequest } from '@/services/SimulationService';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
 import { formatTypedDate } from '@/utils/historicalDate';
-import { addInstantMs, calendarIn, calendarSetInstructions, compareInstants, type WorldCalendarSet, toInstant, dateCalendarOf, datePrecisionMetadata, datePrecisionOf, formatHistoricalDateAt } from '@althistory/calendar';
+import {
+  addInstantMs,
+  calendarIn,
+  calendarSetInstructions,
+  compareInstants,
+  type WorldCalendarSet,
+  toInstant,
+  dateCalendarOf,
+  datePrecisionMetadata,
+  datePrecisionOf,
+  formatHistoricalDateAt,
+} from '@althistory/calendar';
 import type { CalendarInput } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import type { IGraph } from '@/models/Graph';
@@ -127,7 +141,11 @@ function missingKey(provider: 'openai' | 'anthropic', instead: string): string {
 }
 
 /** A generation result that says so when the provider asked for had no key, and the template wrote the events. */
-function withMissingKey(result: GenerationResultDto, llmClient: unknown, provider: 'openai' | 'anthropic' | undefined): GenerationResultDto {
+function withMissingKey(
+  result: GenerationResultDto,
+  llmClient: unknown,
+  provider: 'openai' | 'anthropic' | undefined
+): GenerationResultDto {
   if (llmClient || !provider || result.modelError) return result;
   return { ...result, modelError: missingKey(provider, 'the template wrote the events') };
 }
@@ -255,7 +273,11 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(branched);
   }
 
-  async mergeGraph(sourceId: string, targetId: string, strategy: string = 'keep-source'): Promise<{ success: boolean; version?: string }> {
+  async mergeGraph(
+    sourceId: string,
+    targetId: string,
+    strategy: string = 'keep-source'
+  ): Promise<{ success: boolean; version?: string }> {
     const container = await this.getInitializedContainer();
     const validStrategy = (strategy === 'keep-target' ? 'keep-target' : 'keep-source') as 'keep-source' | 'keep-target';
     const result = await container.graphService.mergeGraph(targetId, {
@@ -320,7 +342,14 @@ export class DirectEngine implements IEngine {
 
   async createEvent(
     graphId: string,
-    data: { description: string; timestamp: string; actor?: string; target?: string; importance?: number; metadata?: Record<string, unknown> }
+    data: {
+      description: string;
+      timestamp: string;
+      actor?: string;
+      target?: string;
+      importance?: number;
+      metadata?: Record<string, unknown>;
+    }
   ): Promise<EventDto> {
     refuseOverTextLimits(data, ['description', 'actor', 'target']);
     const container = await this.getInitializedContainer();
@@ -363,11 +392,15 @@ export class DirectEngine implements IEngine {
     // Read as every date an agent gives is (in a world, its notation too): a
     // "to" of a day, month or year is its last moment.
     if (filters?.from) {
-      const fromTime = toInstant(readAgentTimestamp(filters.from, await this.worldCalendarFor(graphId, filters.from)).iso);
+      const fromTime = toInstant(
+        readAgentTimestamp(filters.from, await this.worldCalendarFor(graphId, filters.from)).iso
+      );
       events = events.filter((e) => compareInstants(e.timestamp, fromTime) >= 0);
     }
     if (filters?.to) {
-      const toTime = toInstant(readAgentTimestamp(filters.to, await this.worldCalendarFor(graphId, filters.to), 'end').iso);
+      const toTime = toInstant(
+        readAgentTimestamp(filters.to, await this.worldCalendarFor(graphId, filters.to), 'end').iso
+      );
       events = events.filter((e) => compareInstants(e.timestamp, toTime) <= 0);
     }
 
@@ -477,8 +510,12 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     // Read as the event tools read a time, and as the remote engine reads it.
-    const start = toInstant(readAgentTimestamp(data.startTime, await this.worldCalendarFor(graphId, data.startTime)).iso);
-    const end = toInstant(readAgentTimestamp(data.endTime, await this.worldCalendarFor(graphId, data.endTime), 'end').iso);
+    const start = toInstant(
+      readAgentTimestamp(data.startTime, await this.worldCalendarFor(graphId, data.startTime)).iso
+    );
+    const end = toInstant(
+      readAgentTimestamp(data.endTime, await this.worldCalendarFor(graphId, data.endTime), 'end').iso
+    );
     if (compareInstants(start, end) > 0) {
       throw new ValidationErrorCLI(`Arc startTime (${data.startTime}) must precede endTime (${data.endTime})`);
     }
@@ -771,7 +808,8 @@ export class DirectEngine implements IEngine {
     const events = extracted.events.filter((e) => e.confidence >= minConf);
     // The events --min-confidence removed are part of what was left out, so the report accounts for every result.
     const belowConfidence: DroppedRowCounts = {};
-    for (const e of extracted.events) if (e.confidence < minConf) countDropped(belowConfidence, 'below-confidence', e.source.wikidataId ?? '');
+    for (const e of extracted.events)
+      if (e.confidence < minConf) countDropped(belowConfidence, 'below-confidence', e.source.wikidataId ?? '');
     const droppedRows = mergeDroppedRows(extracted.droppedRows, describeDroppedRows(belowConfidence));
     let arcs = [...extracted.arcs];
     const relationships = [...extracted.relationships];
@@ -822,16 +860,25 @@ export class DirectEngine implements IEngine {
     // as any link the causal service refuses is.)
     // Each event is named by its place in the extraction, before --min-confidence filtered it.
     const overLimits = [
-      ...events.flatMap((e) => overTextLimits({ ...e }, ['description', 'actor', 'target'], `events[${extracted.events.indexOf(e)}].`)),
+      ...events.flatMap((e) =>
+        overTextLimits({ ...e }, ['description', 'actor', 'target'], `events[${extracted.events.indexOf(e)}].`)
+      ),
       ...arcs.flatMap((a, i) => overTextLimits({ ...a }, ['name', 'description'], `arcs[${i}].`)),
     ];
     if (overLimits.length > 0) {
-      throw new ValidationErrorCLI(`The extraction holds text over its limit, so nothing was written: ${overLimits.join('; ')}`);
+      throw new ValidationErrorCLI(
+        `The extraction holds text over its limit, so nothing was written: ${overLimits.join('; ')}`
+      );
     }
 
     // Only now, with the text read and checked, is a new graph made: a failed
     // extraction or a refusal above leaves no empty graph behind.
-    const targetGraphId = await this.resolveTargetGraph(target.graphId, target.graphName, target.fallbackName, options.dryRun);
+    const targetGraphId = await this.resolveTargetGraph(
+      target.graphId,
+      target.graphName,
+      target.fallbackName,
+      options.dryRun
+    );
 
     if (options.dryRun) {
       // The dry run has to count what the real run would create, or the two
@@ -847,12 +894,14 @@ export class DirectEngine implements IEngine {
         const effectTime = timestampsByTempId.get(r.effectEventTempId);
         if (!causeTime || !effectTime) return false;
         if (isTemporalInversion(causeTime, effectTime)) return false;
-        return validateCausalRelationshipFields({
-          weight: r.weight ?? 1.0,
-          evidence: r.reasoning || '',
-          confidence: r.confidence ?? 1.0,
-          relationship_type: 'direct',
-        }).length === 0;
+        return (
+          validateCausalRelationshipFields({
+            weight: r.weight ?? 1.0,
+            evidence: r.reasoning || '',
+            confidence: r.confidence ?? 1.0,
+            relationship_type: 'direct',
+          }).length === 0
+        );
       });
 
       return {
@@ -1089,7 +1138,9 @@ export class DirectEngine implements IEngine {
         );
       }
       if (llmResult.events.length === 0) {
-        throw new ValidationErrorCLI('LLM extraction found no events in the text. Use --mode hybrid to add the pattern reading.');
+        throw new ValidationErrorCLI(
+          'LLM extraction found no events in the text. Use --mode hybrid to add the pattern reading.'
+        );
       }
       return llmResult;
     }
@@ -1109,7 +1160,10 @@ export class DirectEngine implements IEngine {
   async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {
     // The graph is made (without -g) only once the text has been read and checked.
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Ingested Text History' };
-    const llmClient = options.mode !== 'pattern' ? createLLMClient({ provider: options.provider, model: options.model, temperature: options.temperature }) : null;
+    const llmClient =
+      options.mode !== 'pattern'
+        ? createLLMClient({ provider: options.provider, model: options.model, temperature: options.temperature })
+        : null;
     const extractor = new TextExtractor({ llmClient });
     const extractionResult = await this.extractText(
       text,
@@ -1128,9 +1182,15 @@ export class DirectEngine implements IEngine {
 
   async ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto> {
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Web Document Ingestion' };
-    const llmClient = createLLMClient({ provider: options.provider, model: options.model, temperature: options.temperature });
+    const llmClient = createLLMClient({
+      provider: options.provider,
+      model: options.model,
+      temperature: options.temperature,
+    });
     const extractionResult = isWikipediaUrl(url)
-      ? await new WikipediaExtractor({ httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()) }).extract({
+      ? await new WikipediaExtractor({
+          httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()),
+        }).extract({
           url,
           options: {
             followLinks: options.followLinks,
@@ -1152,7 +1212,9 @@ export class DirectEngine implements IEngine {
 
   async ingestWikidata(graphId: string | undefined, options: IngestWikidataOptions): Promise<IngestResultDto> {
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Wikidata Ingestion' };
-    const extractor = new WikidataExtractor({ httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()) });
+    const extractor = new WikidataExtractor({
+      httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()),
+    });
     const queryType = options.sparql
       ? 'custom'
       : options.preset === 'person-timeline'
@@ -1175,7 +1237,11 @@ export class DirectEngine implements IEngine {
     });
     const generator = new TimelineGenerator({ llmClient });
     // Saved to the live store once, when the generation is done (#56).
-    return withMissingKey(await deferLiveStoreSaves(() => generator.generateTimeline(options, container, toGeneratorHooks(hooks))), llmClient, options.provider);
+    return withMissingKey(
+      await deferLiveStoreSaves(() => generator.generateTimeline(options, container, toGeneratorHooks(hooks))),
+      llmClient,
+      options.provider
+    );
   }
 
   async generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
@@ -1186,7 +1252,11 @@ export class DirectEngine implements IEngine {
     });
     const generator = new TimelineGenerator({ llmClient });
     // Saved to the live store once, when the generation is done (#56).
-    return withMissingKey(await deferLiveStoreSaves(() => generator.generateBranch(options, container, toGeneratorHooks(hooks))), llmClient, options.provider);
+    return withMissingKey(
+      await deferLiveStoreSaves(() => generator.generateBranch(options, container, toGeneratorHooks(hooks))),
+      llmClient,
+      options.provider
+    );
   }
 
   async generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
@@ -1197,7 +1267,11 @@ export class DirectEngine implements IEngine {
     });
     const generator = new TimelineGenerator({ llmClient });
     // Saved to the live store once, when the generation is done (#56).
-    return withMissingKey(await deferLiveStoreSaves(() => generator.generateExpand(options, container, toGeneratorHooks(hooks))), llmClient, options.provider);
+    return withMissingKey(
+      await deferLiveStoreSaves(() => generator.generateExpand(options, container, toGeneratorHooks(hooks))),
+      llmClient,
+      options.provider
+    );
   }
 
   async generateSimulate(options: GenerateSimulateOptions): Promise<GenerationResultDto> {
@@ -1207,7 +1281,9 @@ export class DirectEngine implements IEngine {
       graphId: options.graphId,
       steps: options.steps,
       // Months of the graph's own calendar, stepped there (a world's are not 30.4 days).
-      ...(options.timeAdvanceMonths !== undefined ? { step: { unit: 'month' as const, count: options.timeAdvanceMonths } } : {}),
+      ...(options.timeAdvanceMonths !== undefined
+        ? { step: { unit: 'month' as const, count: options.timeAdvanceMonths } }
+        : {}),
       anchorEventId: options.anchorEventId,
       domain: options.domain,
       aggressiveness: options.aggressiveness,
@@ -1229,20 +1305,22 @@ export class DirectEngine implements IEngine {
     const validator = new GraphValidator();
     const calendar = await this.calendarOf(graphId);
     // An auto-repair writes many entities: saved once, when it is done (#56).
-    return deferLiveStoreSaves(() => validator.validate(graphId, scoped, {
-      strict,
-      autoRepair,
-      crossGraphLookup: this.createCrossGraphLookup(graphId),
-      calendar,
-      // A repair of an arc's dates is judged and versioned like any edit of it.
-      writeArc: (id, updates) =>
-        new ArcHierarchyService(container.graphWriteVersioningService).updateArc(
-          graphId,
-          { arcRepository: scoped.arcRepository, eventRepository: scoped.eventRepository },
-          id,
-          updates
-        ),
-    }));
+    return deferLiveStoreSaves(() =>
+      validator.validate(graphId, scoped, {
+        strict,
+        autoRepair,
+        crossGraphLookup: this.createCrossGraphLookup(graphId),
+        calendar,
+        // A repair of an arc's dates is judged and versioned like any edit of it.
+        writeArc: (id, updates) =>
+          new ArcHierarchyService(container.graphWriteVersioningService).updateArc(
+            graphId,
+            { arcRepository: scoped.arcRepository, eventRepository: scoped.eventRepository },
+            id,
+            updates
+          ),
+      })
+    );
   }
 
   /**
@@ -1309,11 +1387,7 @@ export class DirectEngine implements IEngine {
    * was read from included. The other formats are rendered from it, as the
    * remote engine renders them.
    */
-  async exportGraph(
-    graphId: string,
-    format: ExportFormat = 'json',
-    outputPath?: string
-  ): Promise<ExportResultDto> {
+  async exportGraph(graphId: string, format: ExportFormat = 'json', outputPath?: string): Promise<ExportResultDto> {
     const container = await this.getInitializedContainer();
     const graph = await container.graphRepository.findById(graphId);
     if (!graph) {
@@ -1325,7 +1399,10 @@ export class DirectEngine implements IEngine {
     if ((await service.shouldUseAsyncExport(options)).useAsync) {
       const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'althistory-export-'));
       try {
-        document = await fs.promises.readFile(await service.exportToFile(options, path.join(dir, 'export.json')), 'utf8');
+        document = await fs.promises.readFile(
+          await service.exportToFile(options, path.join(dir, 'export.json')),
+          'utf8'
+        );
       } finally {
         await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }

@@ -74,9 +74,9 @@ apiRouter.get('/', (_req, res) => {
       validate: '/api/validate',
       suggest: '/api/suggest',
       stream: '/api/stream',
-      feedback: '/api/feedback'
+      feedback: '/api/feedback',
     },
-    timestamp: new Date().toISOString()
+    timestamp: new Date().toISOString(),
   });
 });
 
@@ -130,10 +130,10 @@ apiRouter.get('/openapi.json', (_req, res) => {
 
 // Health check endpoint
 apiRouter.get('/health', (_req, res) => {
-  res.json({ 
-    status: 'ok', 
+  res.json({
+    status: 'ok',
     timestamp: new Date().toISOString(),
-    service: 'hierarchical-temporal-graph'
+    service: 'hierarchical-temporal-graph',
   });
 });
 
@@ -157,25 +157,49 @@ apiRouter.get('/info', (_req, res) => {
       keys: '/api/keys - API key management',
       batch: '/api/batch - Batch operations',
       validate: '/api/validate - Data validation',
-      suggest: '/api/suggest - AI-powered suggestions'
+      suggest: '/api/suggest - AI-powered suggestions',
     },
     features: {
       graphs: ['Create', 'Read', 'Update', 'Delete', 'Branch', 'Merge', 'Version history', 'Rollback'],
       export: ['Async export jobs', 'Sync export', 'Filtered export', 'Download', 'Validate'],
       import: ['Validate format', 'Preview changes', 'Conflict detection', 'Import with resolutions'],
-      ingest: ['Wikipedia extraction', 'Wikidata SPARQL', 'Text extraction', 'LLM-assisted extraction', 'Review and approve'],
+      ingest: [
+        'Wikipedia extraction',
+        'Wikidata SPARQL',
+        'Text extraction',
+        'LLM-assisted extraction',
+        'Review and approve',
+      ],
       generate: ['Timeline drafts', 'Invented worlds', 'Branches', 'Expansions', 'Cancellable jobs with progress'],
       events: ['Create', 'Read', 'Update', 'Delete', 'Filter by time/actor/target', 'Statistics'],
       arcs: ['Create', 'Read', 'Update', 'Delete', 'Hierarchy validation', 'Child relationships'],
       causal: ['Create links', 'Find chains', 'Detect cycles', 'Get suggestions', 'Validate relationships'],
       temporal: ['Timeline view', 'Constraint validation', 'Overlap detection', 'Gap analysis', 'Density analysis'],
-      inference: ['Cluster analysis', 'Pattern detection', 'Pressure inference', 'Actor relationships', 'Anomaly detection', 'Predictions'],
+      inference: [
+        'Cluster analysis',
+        'Pattern detection',
+        'Pressure inference',
+        'Actor relationships',
+        'Anomaly detection',
+        'Predictions',
+      ],
       keys: ['Create', 'Read', 'Update', 'Revoke', 'Delete', 'Rate limiting'],
       batch: ['Batch events', 'Batch arcs', 'Batch relationships', 'Atomic transactions'],
-      validate: ['Graph validation', 'Incremental validation', 'Temporal checks', 'Causal checks', 'Referential checks'],
+      validate: [
+        'Graph validation',
+        'Incremental validation',
+        'Temporal checks',
+        'Causal checks',
+        'Referential checks',
+      ],
       suggest: ['Relationship suggestions', 'Arc suggestions', 'Completeness analysis', 'Pressure analysis'],
-      stream: ['Short-lived stream tokens', 'Persistent WebSocket write session', 'Per-event acknowledgments', 'Live change feed']
-    }
+      stream: [
+        'Short-lived stream tokens',
+        'Persistent WebSocket write session',
+        'Per-event acknowledgments',
+        'Live change feed',
+      ],
+    },
   });
 });
 

@@ -108,10 +108,7 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
    * reading and says why the model's is missing. A failure to suggest links
    * keeps the model's events and is reported in `llmError`.
    */
-  async extractWithLLM(
-    input: TextExtractionInput,
-    context?: ExtractionContext
-  ): Promise<ExtractionResult | null> {
+  async extractWithLLM(input: TextExtractionInput, context?: ExtractionContext): Promise<ExtractionResult | null> {
     if (!this.llmClient) return null;
     const events = await this.llmClient.extractEvents(input.text, context);
     if (events.length === 0) return this.toResult([], 'llm', []);
@@ -146,7 +143,10 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
         ),
       };
     } catch (error) {
-      return { relationships: [], error: `The model's events were kept, but it suggested no links: ${describeLLMError(error)}` };
+      return {
+        relationships: [],
+        error: `The model's events were kept, but it suggested no links: ${describeLLMError(error)}`,
+      };
     }
   }
 

@@ -13,9 +13,9 @@ describe('LocalCacheStore', () => {
     process.env.LOCAL_DATA_DIR = testDataDir;
     process.env.LOCAL_MAX_MEMORY_MB = '64'; // 64MB minimum for testing
     process.env.LOCAL_PERSISTENCE_INTERVAL = '1000'; // 1 second for testing
-    
+
     cache = new LocalCacheStore();
-    
+
     // Ensure test directory exists
     try {
       await fs.mkdir(testDataDir, { recursive: true });
@@ -26,7 +26,7 @@ describe('LocalCacheStore', () => {
 
   afterEach(async () => {
     await cache.shutdown();
-    
+
     // Clean up test directory
     try {
       await fs.rmdir(testDataDir, { recursive: true });
@@ -57,13 +57,13 @@ describe('LocalCacheStore', () => {
       const shortExpiration = 100; // 100ms
 
       await cache.set(key, value, shortExpiration);
-      
+
       // Should be available immediately
       let retrieved = await cache.get(key);
       expect(retrieved).toEqual(value);
 
       // Wait for expiration
-      await new Promise(resolve => setTimeout(resolve, 150));
+      await new Promise((resolve) => setTimeout(resolve, 150));
 
       // Should be expired
       retrieved = await cache.get(key);
@@ -214,12 +214,12 @@ describe('LocalCacheStore', () => {
 
     it('should update access times on get operations', async () => {
       await cache.set('access-test', { data: 'test' });
-      
+
       // Access the item multiple times
       await cache.get('access-test');
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 10));
       await cache.get('access-test');
-      
+
       // Item should still be accessible (access time updated)
       expect(await cache.get('access-test')).not.toBeNull();
     });
@@ -230,7 +230,7 @@ describe('LocalCacheStore', () => {
       try {
         for (let i = 0; i < 4; i++) {
           await small.set(`k${i}`, { i });
-          await new Promise(resolve => setTimeout(resolve, 2));
+          await new Promise((resolve) => setTimeout(resolve, 2));
         }
         // Reading k0 makes k1 the least recently used.
         await small.get('k0');
@@ -262,7 +262,10 @@ describe('LocalCacheStore', () => {
 
       // Check that cache file was created
       const cacheFile = path.join(testDataDir, 'cache.json');
-      const fileExists = await fs.access(cacheFile).then(() => true).catch(() => false);
+      const fileExists = await fs
+        .access(cacheFile)
+        .then(() => true)
+        .catch(() => false);
       expect(fileExists).toBe(true);
 
       // Verify file contents
@@ -318,13 +321,13 @@ describe('LocalCacheStore', () => {
 
     it('should filter out expired entries when loading', async () => {
       const shortExpiration = 100; // 100ms
-      
+
       await cache.set('expired-key', { data: 'will-expire' }, shortExpiration);
       await cache.set('valid-key', { data: 'will-persist' });
 
       // Wait for expiration
-      await new Promise(resolve => setTimeout(resolve, 150));
-      
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
       await cache.shutdown();
 
       // Create new cache and load
@@ -340,10 +343,10 @@ describe('LocalCacheStore', () => {
 
     it('should handle missing cache file gracefully', async () => {
       const newCache = new LocalCacheStore();
-      
+
       // Should not throw error when cache file doesn't exist
       await expect(newCache.loadCache()).resolves.not.toThrow();
-      
+
       // Cache should be empty
       expect(await newCache.get('any-key')).toBeNull();
 
@@ -354,14 +357,14 @@ describe('LocalCacheStore', () => {
   describe('Cleanup and Timers', () => {
     it('should clean up expired entries automatically', async () => {
       const shortExpiration = 50; // 50ms
-      
+
       await cache.set('cleanup-test', { data: 'expires' }, shortExpiration);
-      
+
       // Should be available initially
       expect(await cache.get('cleanup-test')).not.toBeNull();
 
       // Wait for expiration and cleanup
-      await new Promise(resolve => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 200));
 
       // Item should be cleaned up (accessing should return null)
       expect(await cache.get('cleanup-test')).toBeNull();
@@ -370,13 +373,16 @@ describe('LocalCacheStore', () => {
     it('should stop timers when shutdown', async () => {
       // Add some data
       await cache.set('timer-test', { data: 'test' });
-      
+
       // Shutdown should stop timers and persist data
       await expect(cache.shutdown()).resolves.not.toThrow();
-      
+
       // Verify data was persisted
       const cacheFile = path.join(testDataDir, 'cache.json');
-      const fileExists = await fs.access(cacheFile).then(() => true).catch(() => false);
+      const fileExists = await fs
+        .access(cacheFile)
+        .then(() => true)
+        .catch(() => false);
       expect(fileExists).toBe(true);
     });
   });
@@ -387,7 +393,7 @@ describe('LocalCacheStore', () => {
 
       // Miss
       await cache.get('non-existent');
-      
+
       // Set and hit
       await cache.set('hit-test', { data: 'test' });
       await cache.get('hit-test');
@@ -399,7 +405,7 @@ describe('LocalCacheStore', () => {
       expect(metrics.hits).toBe(1);
       expect(metrics.misses).toBe(2);
       expect(metrics.totalOperations).toBe(3);
-      expect(metrics.hitRate).toBeCloseTo(1/3, 2);
+      expect(metrics.hitRate).toBeCloseTo(1 / 3, 2);
     });
 
     it('should track average response time', async () => {
@@ -436,7 +442,7 @@ describe('LocalCacheStore', () => {
 
       cache.resetMetrics();
       metrics = cache.getMetrics();
-      
+
       expect(metrics.hits).toBe(0);
       expect(metrics.misses).toBe(0);
       expect(metrics.totalOperations).toBe(0);
@@ -448,10 +454,10 @@ describe('LocalCacheStore', () => {
   describe('Connection Status', () => {
     it('should always report as connected', async () => {
       expect(cache.isConnected()).toBe(true);
-      
+
       await cache.set('connection-test', { data: 'test' });
       expect(cache.isConnected()).toBe(true);
-      
+
       await cache.shutdown();
       expect(cache.isConnected()).toBe(true); // Local cache is always "connected"
     });

@@ -35,7 +35,8 @@ describe('the first review of #44, local mode', () => {
   let routeEnded: Promise<void> = Promise.resolve();
   let endRoute: () => void = () => undefined;
   /** The 408 comes back while the route is still running: wait for the route to end before looking at what it logged. */
-  const afterRoute = (): Promise<unknown> => Promise.race([routeEnded, new Promise((resolve) => setTimeout(resolve, 3000))]);
+  const afterRoute = (): Promise<unknown> =>
+    Promise.race([routeEnded, new Promise((resolve) => setTimeout(resolve, 3000))]);
 
   beforeAll(async () => {
     dir = path.join(os.tmpdir(), `request-timeout-review-${process.pid}-${Date.now()}`);
@@ -69,7 +70,13 @@ describe('the first review of #44, local mode', () => {
     graphId = (await container.graphService.createGraph({ name: 'Review' })).id;
     await container.graphService.setActiveGraph(graphId);
     const rateLimit = { requestsPerMinute: 1000, requestsPerHour: 10000, requestsPerDay: 100000, concurrentStreams: 8 };
-    key = (await container.authService.createApiKey({ name: 'Review', permissions: ['read:graphs', 'write:graphs'], rateLimit })).key;
+    key = (
+      await container.authService.createApiKey({
+        name: 'Review',
+        permissions: ['read:graphs', 'write:graphs'],
+        rateLimit,
+      })
+    ).key;
   });
 
   afterAll(async () => {
@@ -82,15 +89,38 @@ describe('the first review of #44, local mode', () => {
   });
 
   const link = async (tag: string) => {
-    const c = (await request(app).post('/api/events').send({ description: `c ${tag}`, actor: 'A', target: 'B', timestamp: '1200-01-01T00:00:00.000Z' }).expect(201)).body.data.id;
-    const e = (await request(app).post('/api/events').send({ description: `e ${tag}`, actor: 'A', target: 'B', timestamp: '1201-01-01T00:00:00.000Z' }).expect(201)).body.data.id;
-    await request(app).post('/api/causal/link').send({ causeEventId: c, effectEventId: e, relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: `orig ${tag}` } }).expect(201);
-    const rel = (await request(app).get('/api/causal/relationships').expect(200)).body.data.find((r: { cause_event_id: string }) => r.cause_event_id === c);
+    const c = (
+      await request(app)
+        .post('/api/events')
+        .send({ description: `c ${tag}`, actor: 'A', target: 'B', timestamp: '1200-01-01T00:00:00.000Z' })
+        .expect(201)
+    ).body.data.id;
+    const e = (
+      await request(app)
+        .post('/api/events')
+        .send({ description: `e ${tag}`, actor: 'A', target: 'B', timestamp: '1201-01-01T00:00:00.000Z' })
+        .expect(201)
+    ).body.data.id;
+    await request(app)
+      .post('/api/causal/link')
+      .send({
+        causeEventId: c,
+        effectEventId: e,
+        relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: `orig ${tag}` },
+      })
+      .expect(201);
+    const rel = (await request(app).get('/api/causal/relationships').expect(200)).body.data.find(
+      (r: { cause_event_id: string }) => r.cause_event_id === c
+    );
     return { c, e, id: rel.id as string };
   };
   const state = async (id: string) => {
-    const live = (await request(app).get('/api/causal/relationships').expect(200)).body.data.find((r: { id: string }) => r.id === id);
-    const version = (await container.graphRepository.checkout(graphId)).relationships[id] as { evidence?: string } | undefined;
+    const live = (await request(app).get('/api/causal/relationships').expect(200)).body.data.find(
+      (r: { id: string }) => r.id === id
+    );
+    const version = (await container.graphRepository.checkout(graphId)).relationships[id] as
+      | { evidence?: string }
+      | undefined;
     return { live: live ? live.evidence : '(gone)', version: version ? version.evidence : '(gone)' };
   };
   /** The live store has been written when the version is recorded, after the budget. */
@@ -105,7 +135,9 @@ describe('the first review of #44, local mode', () => {
   it('a link PUT whose version is recorded late changes both stores or neither', async () => {
     const l = await link('put');
     slowVersioning();
-    const res = await request(app).put('/api/causal/link').send({ causeEventId: l.c, effectEventId: l.e, id: l.id, relationship: { evidence: 'updated' } });
+    const res = await request(app)
+      .put('/api/causal/link')
+      .send({ causeEventId: l.c, effectEventId: l.e, id: l.id, relationship: { evidence: 'updated' } });
     vi.restoreAllMocks();
     const s = await state(l.id);
     expect(res.status).toBe(200);
@@ -124,15 +156,34 @@ describe('the first review of #44, local mode', () => {
 
   it('a streamed simulation is not cancelled once its headers are out', async () => {
     const ids: string[] = [];
-    for (let i = 0; i < 4; i++) ids.push((await request(app).post('/api/events').send({ description: `war ${i}`, actor: 'A', target: 'B', timestamp: `130${i}-01-01T00:00:00.000Z` }).expect(201)).body.data.id);
-    for (let i = 0; i < 3; i++) await request(app).post('/api/causal/link').send({ causeEventId: ids[i], effectEventId: ids[i + 1], relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'e' } }).expect(201);
+    for (let i = 0; i < 4; i++)
+      ids.push(
+        (
+          await request(app)
+            .post('/api/events')
+            .send({ description: `war ${i}`, actor: 'A', target: 'B', timestamp: `130${i}-01-01T00:00:00.000Z` })
+            .expect(201)
+        ).body.data.id
+      );
+    for (let i = 0; i < 3; i++)
+      await request(app)
+        .post('/api/causal/link')
+        .send({
+          causeEventId: ids[i],
+          effectEventId: ids[i + 1],
+          relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'e' },
+        })
+        .expect(201);
     const original = EventRepository.prototype.findAll;
     EventRepository.prototype.findAll = async function (this: EventRepository, ...args: unknown[]) {
       currentBudget()?.expireNow();
       return (original as (...a: unknown[]) => Promise<unknown>).apply(this, args);
     } as typeof original;
     try {
-      const res = await request(app).post('/api/inference/simulate').set('Accept', 'text/event-stream').send({ steps: 2, stream: true });
+      const res = await request(app)
+        .post('/api/inference/simulate')
+        .set('Accept', 'text/event-stream')
+        .send({ steps: 2, stream: true });
       expect(res.status).toBe(200);
       expect(res.text).toContain('simulation_complete');
     } finally {
@@ -141,7 +192,8 @@ describe('the first review of #44, local mode', () => {
   });
 
   it('a graph create that timed out leaves no graph, and a retry makes one', async () => {
-    const names = async (): Promise<string[]> => (await container.graphRepository.findAll({})).graphs.map((g) => g.name);
+    const names = async (): Promise<string[]> =>
+      (await container.graphRepository.findAll({})).graphs.map((g) => g.name);
     const before = await names();
     const create = container.graphService.createGraph.bind(container.graphService);
     // The request's budget runs out while it is working, before anything is written.
@@ -158,7 +210,10 @@ describe('the first review of #44, local mode', () => {
   });
 
   it('a graph branch that has started finishes with its real reply', async () => {
-    await request(app).post('/api/events').send({ description: 'to branch', actor: 'A', target: 'B', timestamp: '1210-01-01T00:00:00.000Z' }).expect(201);
+    await request(app)
+      .post('/api/events')
+      .send({ description: 'to branch', actor: 'A', target: 'B', timestamp: '1210-01-01T00:00:00.000Z' })
+      .expect(201);
     const before = (await container.graphRepository.findAll({})).graphs.length;
     const branch = container.graphRepository.branch.bind(container.graphRepository);
     // The budget runs out after the branch has begun to write: it must not be cut off.
@@ -178,11 +233,21 @@ describe('the first review of #44, local mode', () => {
 
   const both = async (id: string): Promise<{ live: string; version: string }> => {
     const live = await request(app).get(`/api/events/${id}`);
-    const version = (await container.graphRepository.checkout(graphId)).events[id] as { description?: string } | undefined;
-    return { live: live.status === 200 ? live.body.data.description : '(gone)', version: version?.description ?? '(gone)' };
+    const version = (await container.graphRepository.checkout(graphId)).events[id] as
+      | { description?: string }
+      | undefined;
+    return {
+      live: live.status === 200 ? live.body.data.description : '(gone)',
+      version: version?.description ?? '(gone)',
+    };
   };
   const make = async (description: string): Promise<string> =>
-    (await request(app).post('/api/events').send({ description, actor: 'A', target: 'B', timestamp: '1200-01-01T00:00:00.000Z' }).expect(201)).body.data.id as string;
+    (
+      await request(app)
+        .post('/api/events')
+        .send({ description, actor: 'A', target: 'B', timestamp: '1200-01-01T00:00:00.000Z' })
+        .expect(201)
+    ).body.data.id as string;
 
   it('an event DELETE whose budget ran out before the route leaves the event in both stores', async () => {
     const id = await make('keep');
@@ -226,7 +291,10 @@ describe('the first review of #44, local mode', () => {
       expect(res.status).toBe(408);
       await afterRoute();
     }
-    await request(app).post('/api/events').set('X-Expire', 'before').send({ description: 'x', actor: 'A', target: 'B', timestamp: '1200-01-01T00:00:00.000Z' });
+    await request(app)
+      .post('/api/events')
+      .set('X-Expire', 'before')
+      .send({ description: 'x', actor: 'A', target: 'B', timestamp: '1200-01-01T00:00:00.000Z' });
     await afterRoute();
     expect(errors).toEqual([]);
   });

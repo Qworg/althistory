@@ -164,7 +164,11 @@ export function rethrowCancellation(error: unknown): void {
  * `passThrough` anywhere in the chain of causes is thrown on as it is.
  */
 export function rethrowPassThrough(error: unknown): void {
-  for (let depth = 0, cause = error; depth < 6 && cause instanceof Error; depth++, cause = (cause as { cause?: unknown }).cause) {
+  for (
+    let depth = 0, cause = error;
+    depth < 6 && cause instanceof Error;
+    depth++, cause = (cause as { cause?: unknown }).cause
+  ) {
     if ((cause as { passThrough?: unknown }).passThrough === true) throw cause;
   }
 }

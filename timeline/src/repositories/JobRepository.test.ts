@@ -1,6 +1,6 @@
 /**
  * JobRepository Unit Tests
- * 
+ *
  * Tests for async job management (export, import, ingest)
  */
 
@@ -68,10 +68,7 @@ describe('JobRepository Unit Tests', () => {
 
       await repository.initialize();
 
-      expect(fs.promises.mkdir).toHaveBeenCalledWith(
-        path.join(testDataDir, 'jobs'),
-        { recursive: true }
-      );
+      expect(fs.promises.mkdir).toHaveBeenCalledWith(path.join(testDataDir, 'jobs'), { recursive: true });
     });
 
     it('should load existing jobs from disk', async () => {
@@ -252,7 +249,11 @@ describe('JobRepository Unit Tests', () => {
 
       // Atomically: written beside it, then renamed onto it.
       const jobPath = path.join(testDataDir, 'jobs', `${job.id}.json`);
-      expect(fs.promises.writeFile).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), expect.any(String), expect.objectContaining({ encoding: 'utf-8' }));
+      expect(fs.promises.writeFile).toHaveBeenCalledWith(
+        expect.stringMatching(/\.tmp$/),
+        expect.any(String),
+        expect.objectContaining({ encoding: 'utf-8' })
+      );
       expect(fs.promises.rename).toHaveBeenCalledWith(expect.stringContaining(`${job.id}.json.`), jobPath);
     });
 
@@ -469,9 +470,7 @@ describe('JobRepository Unit Tests', () => {
 
       expect(result).toBe(true);
       expect(await repository.findById(job.id)).toBeNull();
-      expect(fs.promises.unlink).toHaveBeenCalledWith(
-        path.join(testDataDir, 'jobs', `${job.id}.json`)
-      );
+      expect(fs.promises.unlink).toHaveBeenCalledWith(path.join(testDataDir, 'jobs', `${job.id}.json`));
     });
 
     it('should return false for non-existent job', async () => {

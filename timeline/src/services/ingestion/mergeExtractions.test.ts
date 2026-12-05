@@ -334,8 +334,7 @@ describe('mergeExtractionResults', () => {
     // model answers with a concise description of the same event. This is
     // what the default ingestion does, and it must not write the event
     // twice.
-    const sentence =
-      'On 4 July 1776, the Continental Congress adopted the Declaration of Independence.';
+    const sentence = 'On 4 July 1776, the Continental Congress adopted the Declaration of Independence.';
     const extractor = new TextExtractor({ llmClient: null });
     const pattern = await extractor.extract({ text: sentence, useLLM: false });
 

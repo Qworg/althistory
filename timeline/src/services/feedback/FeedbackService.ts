@@ -215,11 +215,17 @@ export function neutralizeGitHubReferences(text: string): string {
 }
 
 const SIGNATURES: Array<{ type: 'png' | 'jpeg' | 'webp'; test: (bytes: Buffer) => boolean }> = [
-  { type: 'png', test: (b) => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  {
+    type: 'png',
+    test: (b) => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  },
   { type: 'jpeg', test: (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
   {
     type: 'webp',
-    test: (b) => b.length > 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
+    test: (b) =>
+      b.length > 12 &&
+      b.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      b.subarray(8, 12).toString('latin1') === 'WEBP',
   },
 ];
 
@@ -434,14 +440,21 @@ export class FeedbackService {
       );
     }
     if (response.status >= 500) {
-      throw new FeedbackMaybeFiledError(`GitHub failed (${response.status}) while filing the issue, which may have been filed`, response.status);
+      throw new FeedbackMaybeFiledError(
+        `GitHub failed (${response.status}) while filing the issue, which may have been filed`,
+        response.status
+      );
     }
     if (!response.ok) throw await this.upstreamError('create the issue', response);
     let issue: { number?: unknown; html_url?: unknown };
     try {
       issue = (await response.json()) as { number?: unknown; html_url?: unknown };
     } catch (error) {
-      throw new FeedbackMaybeFiledError('GitHub filed the issue but its answer could not be read', response.status, error instanceof Error ? error : undefined);
+      throw new FeedbackMaybeFiledError(
+        'GitHub filed the issue but its answer could not be read',
+        response.status,
+        error instanceof Error ? error : undefined
+      );
     }
     if (typeof issue.number !== 'number' || typeof issue.html_url !== 'string') {
       throw new FeedbackMaybeFiledError('GitHub answered the new issue without its number or link', response.status);
@@ -449,7 +462,10 @@ export class FeedbackService {
     return { number: issue.number, url: issue.html_url, screenshotStored };
   }
 
-  private async storeScreenshot(screenshot: NonNullable<FeedbackReport['screenshot']>, deadline: number): Promise<string> {
+  private async storeScreenshot(
+    screenshot: NonNullable<FeedbackReport['screenshot']>,
+    deadline: number
+  ): Promise<string> {
     const { repo, screenshotBranch: branch } = this.config;
     // Anonymous reports must never commit to the branch everyone builds from.
     const defaultBranch = await this.readDefaultBranch(deadline);
@@ -513,7 +529,12 @@ export class FeedbackService {
     const sha = ((await head.json()) as { object?: { sha?: unknown } }).object?.sha;
     if (typeof sha !== 'string') throw new Error('GitHub did not give the default branch a commit');
 
-    const created = await this.github('POST', `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha }, deadline);
+    const created = await this.github(
+      'POST',
+      `/repos/${repo}/git/refs`,
+      { ref: `refs/heads/${branch}`, sha },
+      deadline
+    );
     // 422: another report created it first.
     if (!created.ok && created.status !== 422) throw await this.upstreamError('create the screenshot branch', created);
   }

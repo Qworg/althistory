@@ -7,11 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DirectEngine } from '../engine/DirectEngine';
 import { TimelineGenerator } from './TimelineGenerator';
-import {
-  GenerationCancelledError,
-  GenerationRun,
-  type GenerationProgress,
-} from './GenerationHooks';
+import { GenerationCancelledError, GenerationRun, type GenerationProgress } from './GenerationHooks';
 
 describe('GenerationRun', () => {
   it('is inert without hooks', () => {
@@ -184,11 +180,9 @@ describe('TimelineGenerator hooks', () => {
     expect(branch.source).toBe('template');
 
     const expandPhases: string[] = [];
-    const expanded = await new TimelineGenerator().generateExpand(
-      { graphId: base.graphId, eventCount: 3 },
-      container,
-      { onProgress: (p) => expandPhases.push(p.phase) }
-    );
+    const expanded = await new TimelineGenerator().generateExpand({ graphId: base.graphId, eventCount: 3 }, container, {
+      onProgress: (p) => expandPhases.push(p.phase),
+    });
     expect(expandPhases).toEqual(['planning', 'arcs', 'events', 'events', 'events', 'done']);
     expect(expanded.source).toBe('template');
   });

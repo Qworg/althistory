@@ -148,8 +148,17 @@ describe('the live change feed over the WebSocket', () => {
 
   const url = (token: string): string => `ws://127.0.0.1:${port}${STREAM_PATH}?token=${encodeURIComponent(token)}`;
 
-  async function tokenFor(key: string, graph: string, body: Record<string, unknown> = { mode: 'feed' }): Promise<string> {
-    const res = await request(app).post('/api/stream/token').set('X-API-Key', key).set('X-Graph-Id', graph).send(body).expect(201);
+  async function tokenFor(
+    key: string,
+    graph: string,
+    body: Record<string, unknown> = { mode: 'feed' }
+  ): Promise<string> {
+    const res = await request(app)
+      .post('/api/stream/token')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graph)
+      .send(body)
+      .expect(201);
     return res.body.token as string;
   }
 
@@ -193,11 +202,23 @@ describe('the live change feed over the WebSocket', () => {
     graphB = (await container.graphService.createGraph({ name: 'Feed B' })).id;
     await container.graphRepository.setActiveGraph(graphA);
 
-    const create = async (name: string, permissions: Parameters<typeof container.authService.createApiKey>[0]['permissions'], allowedGraphs: string[] | '*' = '*') =>
-      container.authService.createApiKey({ name, permissions, allowedGraphs, rateLimit: { concurrentStreams: 8 } });
+    const create = async (
+      name: string,
+      permissions: Parameters<typeof container.authService.createApiKey>[0]['permissions'],
+      allowedGraphs: string[] | '*' = '*'
+    ) => container.authService.createApiKey({ name, permissions, allowedGraphs, rateLimit: { concurrentStreams: 8 } });
     readerKey = (await create('Watcher', ['read:events', 'read:arcs', 'read:relationships', 'read:graphs'])).key;
     eventsOnlyKey = (await create('Events only', ['read:events'])).key;
-    const agent = await create('Claude agent', ['read:events', 'write:events', 'write:arcs', 'write:relationships', 'read:arcs', 'read:relationships', 'read:graphs', 'write:graphs']);
+    const agent = await create('Claude agent', [
+      'read:events',
+      'write:events',
+      'write:arcs',
+      'write:relationships',
+      'read:arcs',
+      'read:relationships',
+      'read:graphs',
+      'write:graphs',
+    ]);
     agentKey = agent.key;
     agentKeyId = agent.id;
     writerKey = (await create('Writer', ['write:events'])).key;
@@ -262,17 +283,42 @@ describe('the live change feed over the WebSocket', () => {
         .send({ mode: 'feed' })
         .expect(201);
       expect(feedToken.body.mode).toBe('feed');
-      await request(app).post('/api/stream/token').set('X-API-Key', readerKey).set('X-Graph-Id', graphA).send({}).expect(403);
-      await request(app).post('/api/stream/token').set('X-API-Key', readerKey).set('X-Graph-Id', graphA).send({ mode: 'write' }).expect(403);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', readerKey)
+        .set('X-Graph-Id', graphA)
+        .send({})
+        .expect(403);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', readerKey)
+        .set('X-Graph-Id', graphA)
+        .send({ mode: 'write' })
+        .expect(403);
     });
 
     it('is refused in feed mode to a key that cannot read, and for a mode that is neither', async () => {
-      await request(app).post('/api/stream/token').set('X-API-Key', writerKey).set('X-Graph-Id', graphA).send({ mode: 'feed' }).expect(403);
-      await request(app).post('/api/stream/token').set('X-API-Key', readerKey).set('X-Graph-Id', graphA).send({ mode: 'listen' }).expect(400);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', writerKey)
+        .set('X-Graph-Id', graphA)
+        .send({ mode: 'feed' })
+        .expect(403);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', readerKey)
+        .set('X-Graph-Id', graphA)
+        .send({ mode: 'listen' })
+        .expect(400);
     });
 
     it('stays a write token when no mode is given', async () => {
-      const res = await request(app).post('/api/stream/token').set('X-API-Key', writerKey).set('X-Graph-Id', graphA).send({}).expect(201);
+      const res = await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', writerKey)
+        .set('X-Graph-Id', graphA)
+        .send({})
+        .expect(201);
       expect(res.body.mode).toBe('write');
     });
   });
@@ -360,7 +406,11 @@ describe('the live change feed over the WebSocket', () => {
       for (const event of events) expect(announced).toContainEqual({ type: 'event', id: event.id });
       expect(announced.filter((entity) => entity.type === 'relationship')).toHaveLength(2);
       for (const change of changes) {
-        expect(change).toMatchObject({ kind: 'entities', operation: 'create', actor: { kind: 'agent', name: 'Claude agent' } });
+        expect(change).toMatchObject({
+          kind: 'entities',
+          operation: 'create',
+          actor: { kind: 'agent', name: 'Claude agent' },
+        });
       }
     });
 
@@ -416,8 +466,14 @@ describe('the live change feed over the WebSocket', () => {
           atomic: true,
           operations: [
             { type: 'update_event', data: { id: existing, description: 'Changed by the transaction' } },
-            { type: 'create_event', data: { description: 'Rolled back', actor: 'A', target: 'B', timestamp: '1310-01-01T00:00:00Z' } },
-            { type: 'create_relationship', data: { cause_event_id: existing, effect_event_id: 'no-such-event', evidence: 'Seen' } },
+            {
+              type: 'create_event',
+              data: { description: 'Rolled back', actor: 'A', target: 'B', timestamp: '1310-01-01T00:00:00Z' },
+            },
+            {
+              type: 'create_relationship',
+              data: { cause_event_id: existing, effect_event_id: 'no-such-event', evidence: 'Seen' },
+            },
           ],
         })
         .expect(400);
@@ -440,7 +496,8 @@ describe('the live change feed over the WebSocket', () => {
       });
       await container.graphWriteVersioningService.recordEvent(graph, event, 'create');
       const history = await container.graphService.getVersionHistory(graph);
-      const target = history.versions.find((version) => version.version === 1) ?? history.versions[history.versions.length - 1];
+      const target =
+        history.versions.find((version) => version.version === 1) ?? history.versions[history.versions.length - 1];
       const later = await scoped.eventRepository.create({
         description: 'Will be rolled back',
         actor: 'A',
@@ -454,7 +511,9 @@ describe('the live change feed over the WebSocket', () => {
       const heardWhileReplaced: number[] = [];
       const stop = feed.subscribe((record) => {
         if (record.kind === 'replaced') {
-          void container.graphScopedRepositories(graph).then(async (s) => heardWhileReplaced.push((await s.eventRepository.findAll()).length));
+          void container
+            .graphScopedRepositories(graph)
+            .then(async (s) => heardWhileReplaced.push((await s.eventRepository.findAll()).length));
         }
       });
       await container.graphService.rollbackGraph(graph, target.version);
@@ -478,7 +537,11 @@ describe('the live change feed over the WebSocket', () => {
     it('stops delivering after unsubscribe, and answers a ping', async () => {
       const client = await watcher(readerKey, graphA);
       client.send({ type: 'unsubscribe', graphId: graphA, requestId: 'u1' });
-      expect(await client.nextOf('unsubscribed')).toMatchObject({ graphId: graphA, reason: 'requested', requestId: 'u1' });
+      expect(await client.nextOf('unsubscribed')).toMatchObject({
+        graphId: graphA,
+        reason: 'requested',
+        requestId: 'u1',
+      });
       await agentAddsEvent(graphA, 'Nobody is watching');
       client.send({ type: 'ping' });
       expect((await client.next()).type).toBe('pong');
@@ -496,7 +559,13 @@ describe('the live change feed over the WebSocket', () => {
 
   describe('who may watch', () => {
     it('refuses a graph the key may not access, and nothing from it arrives', async () => {
-      const limited = (await container.authService.createApiKey({ name: 'Only A', permissions: ['read:events'], allowedGraphs: [graphA] })).key;
+      const limited = (
+        await container.authService.createApiKey({
+          name: 'Only A',
+          permissions: ['read:events'],
+          allowedGraphs: [graphA],
+        })
+      ).key;
       const client = await watcher(limited, graphA, []);
       client.send({ type: 'subscribe', graphId: graphB });
       expect(await client.nextOf('error')).toMatchObject({ code: 'GRAPH_ACCESS_DENIED' });
@@ -525,7 +594,10 @@ describe('the live change feed over the WebSocket', () => {
     });
 
     it('limits how many graphs one socket watches', async () => {
-      const extra = [(await container.graphService.createGraph({ name: 'X1' })).id, (await container.graphService.createGraph({ name: 'X2' })).id];
+      const extra = [
+        (await container.graphService.createGraph({ name: 'X1' })).id,
+        (await container.graphService.createGraph({ name: 'X2' })).id,
+      ];
       const client = await watcher(readerKey, graphA, [graphA, graphB, extra[0]]);
       client.send({ type: 'subscribe', graphId: extra[1] });
       // The refusal names the channel, so a client can retry that subscribe.
@@ -535,7 +607,7 @@ describe('the live change feed over the WebSocket', () => {
       expect((await client.nextOf('subscribed')).graphId).toBe(graphA);
     });
 
-    it('names the channel, and when to ask again, when a subscribe is over the key\'s rate limit', async () => {
+    it("names the channel, and when to ask again, when a subscribe is over the key's rate limit", async () => {
       const limited = await container.authService.createApiKey({
         name: 'Tight budget',
         permissions: ['read:events', 'read:graphs'],
@@ -563,7 +635,11 @@ describe('the live change feed over the WebSocket', () => {
 
     it('keeps a feed socket read-only', async () => {
       const client = await watcher(agentKey, graphA);
-      client.send({ type: 'event', requestId: 'w1', data: { description: 'x', actor: 'a', target: 'b', timestamp: '1500-01-01T00:00:00Z' } });
+      client.send({
+        type: 'event',
+        requestId: 'w1',
+        data: { description: 'x', actor: 'a', target: 'b', timestamp: '1500-01-01T00:00:00Z' },
+      });
       expect(await client.nextOf('error')).toMatchObject({ code: 'READ_ONLY_STREAM' });
     });
 
@@ -576,7 +652,7 @@ describe('the live change feed over the WebSocket', () => {
       expect((await client.nextOf('subscribed')).graphId).toBe(graphA);
     });
 
-    it("credits a write made over the write socket to the key that made it, not to the app", async () => {
+    it('credits a write made over the write socket to the key that made it, not to the app', async () => {
       const watching = await watcher(readerKey, graphA);
       const record = tokenStore.issue({ apiKeyId: agentKeyId, graphId: graphA, permissions: ['write:events'] });
       const writer = await connect(url(record.token));
@@ -585,11 +661,19 @@ describe('the live change feed over the WebSocket', () => {
       writer.send({
         type: 'event',
         requestId: 'w-credit',
-        data: { description: 'Written over the socket', actor: 'The League', target: 'The Tide', timestamp: '1302-01-01T00:00:00Z' },
+        data: {
+          description: 'Written over the socket',
+          actor: 'The League',
+          target: 'The Tide',
+          timestamp: '1302-01-01T00:00:00Z',
+        },
       });
       expect(await writer.nextOf('ack')).toMatchObject({ success: true });
       const change = await watching.nextOf('change');
-      expect(change).toMatchObject({ operation: 'create', actor: { kind: 'api', name: 'Claude agent', keyId: agentKeyId } });
+      expect(change).toMatchObject({
+        operation: 'create',
+        actor: { kind: 'api', name: 'Claude agent', keyId: agentKeyId },
+      });
       expect(String(change.summary)).toContain('Written over the socket');
     });
 
@@ -613,12 +697,23 @@ describe('the live change feed over the WebSocket', () => {
 
   describe('the graph list', () => {
     it('announces a graph made, changed and deleted, only for graphs the key may access', async () => {
-      const limited = (await container.authService.createApiKey({ name: 'List only A', permissions: ['read:events', 'read:graphs'], allowedGraphs: [graphA] })).key;
+      const limited = (
+        await container.authService.createApiKey({
+          name: 'List only A',
+          permissions: ['read:events', 'read:graphs'],
+          allowedGraphs: [graphA],
+        })
+      ).key;
       const all = await watcher(readerKey, graphA, ['*']);
       const some = await watcher(limited, graphA, ['*']);
 
       const made = await container.graphService.createGraph({ name: 'Brand new' });
-      expect(await all.nextOf('change')).toMatchObject({ kind: 'graph', operation: 'create', graphId: made.id, name: 'Brand new' });
+      expect(await all.nextOf('change')).toMatchObject({
+        kind: 'graph',
+        operation: 'create',
+        graphId: made.id,
+        name: 'Brand new',
+      });
       await container.graphService.updateGraph(made.id, { name: 'Renamed' });
       expect(await all.nextOf('change')).toMatchObject({ kind: 'graph', operation: 'update', fields: ['name'] });
       await container.graphService.deleteGraph(made.id);
@@ -637,13 +732,18 @@ describe('the live change feed over the WebSocket', () => {
     });
 
     it('keeps the list and the watched graph when the key loses only the graph the token was minted for', async () => {
-      const key = await container.authService.createApiKey({ name: 'Moves on', permissions: ['read:events', 'read:graphs'] });
+      const key = await container.authService.createApiKey({
+        name: 'Moves on',
+        permissions: ['read:events', 'read:graphs'],
+      });
       // The socket is opened on graph A, then watches B and the list.
       const client = await watcher(key.key, graphA, [graphB, '*']);
       await container.authService.updateApiKey(key.id, { allowedGraphs: [graphB] });
       await handler.revalidateFeedSessions();
       await settle();
-      expect(client.drain().filter((message) => message.type === 'error' || message.type === 'unsubscribed')).toEqual([]);
+      expect(client.drain().filter((message) => message.type === 'error' || message.type === 'unsubscribed')).toEqual(
+        []
+      );
       // B is still live, and the list still hears graphs the key may access.
       await agentAddsEvent(graphB, 'Still watched');
       expect(await client.nextOf('change')).toMatchObject({ graphId: graphB });
@@ -653,7 +753,10 @@ describe('the live change feed over the WebSocket', () => {
     });
 
     it('drops only the list when the key loses read:graphs, and keeps the graph it watches', async () => {
-      const key = await container.authService.createApiKey({ name: 'Loses list', permissions: ['read:events', 'read:graphs'] });
+      const key = await container.authService.createApiKey({
+        name: 'Loses list',
+        permissions: ['read:events', 'read:graphs'],
+      });
       const client = await watcher(key.key, graphA, [graphA, '*']);
       await container.authService.updateApiKey(key.id, { permissions: ['read:events'] });
       await handler.revalidateFeedSessions();
@@ -663,12 +766,24 @@ describe('the live change feed over the WebSocket', () => {
     });
 
     it('is watched from a graph-list token after the key loses the graph it had open, and every graph is checked on its own', async () => {
-      const key = await container.authService.createApiKey({ name: 'Lost A', permissions: ['read:events', 'read:graphs'] });
+      const key = await container.authService.createApiKey({
+        name: 'Lost A',
+        permissions: ['read:events', 'read:graphs'],
+      });
       await container.authService.updateApiKey(key.id, { allowedGraphs: [graphB] });
       // The graph the client had open cannot mint a token any more.
-      await request(app).post('/api/stream/token').set('X-API-Key', key.key).set('X-Graph-Id', graphA).send({ mode: 'feed' }).expect(403);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', key.key)
+        .set('X-Graph-Id', graphA)
+        .send({ mode: 'feed' })
+        .expect(403);
 
-      const minted = await request(app).post('/api/stream/token').set('X-API-Key', key.key).send({ mode: 'feed', channel: '*' }).expect(201);
+      const minted = await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', key.key)
+        .send({ mode: 'feed', channel: '*' })
+        .expect(201);
       expect(minted.body).toMatchObject({ graphId: '*', mode: 'feed' });
       const client = await connect(url(minted.body.token as string));
       open.push(client);
@@ -686,23 +801,44 @@ describe('the live change feed over the WebSocket', () => {
       // The list keeps saying what the key may see, and nothing else.
       const hidden = await container.graphService.createGraph({ name: 'Not for this key' });
       await settle();
-      expect(client.drain().filter((message) => message.type === 'change' && message.graphId === hidden.id)).toEqual([]);
+      expect(client.drain().filter((message) => message.type === 'change' && message.graphId === hidden.id)).toEqual(
+        []
+      );
 
       // It survives a sweep: there is no graph for it to lose.
       await handler.revalidateFeedSessions();
       await settle();
-      expect(client.drain().filter((message) => message.type === 'unsubscribed' || message.type === 'error')).toEqual([]);
+      expect(client.drain().filter((message) => message.type === 'unsubscribed' || message.type === 'error')).toEqual(
+        []
+      );
 
-      client.send({ type: 'event', data: { description: 'No', actor: 'a', target: 'b', timestamp: '1300-01-01T00:00:00Z' } });
+      client.send({
+        type: 'event',
+        data: { description: 'No', actor: 'a', target: 'b', timestamp: '1300-01-01T00:00:00Z' },
+      });
       expect(await client.nextOf('error')).toMatchObject({ code: 'READ_ONLY_STREAM' });
     });
 
     it('issues a graph-list token only in feed mode, with read:graphs, and with no graph named', async () => {
-      const noList = (await container.authService.createApiKey({ name: 'No list token', permissions: ['read:events'] })).key;
-      await request(app).post('/api/stream/token').set('X-API-Key', noList).send({ mode: 'feed', channel: '*' }).expect(403);
+      const noList = (await container.authService.createApiKey({ name: 'No list token', permissions: ['read:events'] }))
+        .key;
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', noList)
+        .send({ mode: 'feed', channel: '*' })
+        .expect(403);
       await request(app).post('/api/stream/token').set('X-API-Key', agentKey).send({ channel: '*' }).expect(400);
-      await request(app).post('/api/stream/token').set('X-API-Key', readerKey).set('X-Graph-Id', graphA).send({ mode: 'feed', channel: '*' }).expect(400);
-      await request(app).post('/api/stream/token').set('X-API-Key', readerKey).send({ mode: 'feed', channel: graphA }).expect(400);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', readerKey)
+        .set('X-Graph-Id', graphA)
+        .send({ mode: 'feed', channel: '*' })
+        .expect(400);
+      await request(app)
+        .post('/api/stream/token')
+        .set('X-API-Key', readerKey)
+        .send({ mode: 'feed', channel: graphA })
+        .expect(400);
     });
 
     it('needs read:graphs', async () => {
@@ -785,15 +921,32 @@ describe('the live change feed over the WebSocket', () => {
       if (!address || typeof address === 'string') throw new Error('no port');
       try {
         for (let i = 0; i < 5; i += 1) {
-          small.publish(graphA, { kind: 'entities', operation: 'create', entities: [{ type: 'event', id: `e${i}` }], summary: `e${i}` });
+          small.publish(graphA, {
+            kind: 'entities',
+            operation: 'create',
+            entities: [{ type: 'event', id: `e${i}` }],
+            summary: `e${i}`,
+          });
         }
-        const record = tokenStore.issue({ apiKeyId: agentKeyId, graphId: graphA, permissions: ['read:events'], mode: 'feed' });
-        const client = await connect(`ws://127.0.0.1:${address.port}${STREAM_PATH}?token=${encodeURIComponent(record.token)}`);
+        const record = tokenStore.issue({
+          apiKeyId: agentKeyId,
+          graphId: graphA,
+          permissions: ['read:events'],
+          mode: 'feed',
+        });
+        const client = await connect(
+          `ws://127.0.0.1:${address.port}${STREAM_PATH}?token=${encodeURIComponent(record.token)}`
+        );
         open.push(client);
         await client.next();
         client.send({ type: 'subscribe', graphId: graphA, epoch: small.epoch, since: 1 });
         expect(await client.nextOf('subscribed')).toMatchObject({ replayed: 0, resync: 'gap' });
-        small.publish(graphA, { kind: 'entities', operation: 'create', entities: [{ type: 'event', id: 'live' }], summary: 'live' });
+        small.publish(graphA, {
+          kind: 'entities',
+          operation: 'create',
+          entities: [{ type: 'event', id: 'live' }],
+          summary: 'live',
+        });
         expect(await client.nextOf('change')).toMatchObject({ entities: [{ id: 'live' }] });
       } finally {
         await smallHandler.close();

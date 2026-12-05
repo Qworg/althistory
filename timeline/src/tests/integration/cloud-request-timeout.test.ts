@@ -69,7 +69,11 @@ describe('a 408 saves nothing, in Neo4j', () => {
     else process.env[name] = value;
   };
 
-  async function http(method: 'GET' | 'POST', url: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+  async function http(
+    method: 'GET' | 'POST',
+    url: string,
+    body?: unknown
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
     const response = await fetch(`${base}${url}`, {
       method,
       headers: { 'X-API-Key': key, 'Content-Type': 'application/json', 'X-Graph-Id': graph },
@@ -90,17 +94,30 @@ describe('a 408 saves nothing, in Neo4j', () => {
 
   const events = (): Promise<number> => count('MATCH (e:Event {graphId: $graph}) RETURN count(e) AS n', { graph });
   const versions = async (): Promise<number> => (await container.graphRepository.getVersionHistory(graph)).total;
-  const event = (description: string) => ({ description, actor: 'Actor', target: 'Target', timestamp: '1200-03-01T00:00:00.000Z' });
+  const event = (description: string) => ({
+    description,
+    actor: 'Actor',
+    target: 'Target',
+    timestamp: '1200-03-01T00:00:00.000Z',
+  });
 
   /** Put a delay in front of every write statement sent to Neo4j while `slow` is set. */
   function slowTheDriver(): void {
-    const driver = (getDatabaseManager() as unknown as { neo4jDriver: { session: (...args: unknown[]) => Record<string, unknown> } }).neo4jDriver;
+    const driver = (
+      getDatabaseManager() as unknown as { neo4jDriver: { session: (...args: unknown[]) => Record<string, unknown> } }
+    ).neo4jDriver;
     const open = driver.session.bind(driver);
     driver.session = (...args: unknown[]) => {
       const session = open(...args) as {
         run: (q: string, p?: unknown, c?: unknown) => unknown;
-        beginTransaction: (...a: unknown[]) => { run: (q: string, p?: unknown) => unknown; commit: () => Promise<unknown> };
-        executeWrite: (work: (tx: { run: (q: string, p?: unknown) => unknown }) => Promise<unknown>, config?: unknown) => Promise<unknown>;
+        beginTransaction: (...a: unknown[]) => {
+          run: (q: string, p?: unknown) => unknown;
+          commit: () => Promise<unknown>;
+        };
+        executeWrite: (
+          work: (tx: { run: (q: string, p?: unknown) => unknown }) => Promise<unknown>,
+          config?: unknown
+        ) => Promise<unknown>;
       };
       const isWrite = (query: string): boolean => /\b(CREATE|MERGE|SET|DELETE|REMOVE)\b/.test(query);
       const slowed = (query: string): string => {
@@ -108,7 +125,9 @@ describe('a 408 saves nothing, in Neo4j', () => {
           const budget = currentBudget();
           if (budget) setImmediate(() => budget.expireNow());
         }
-        return (slow && isWrite(query)) || (slowReads && !isWrite(query)) ? `CALL apoc.util.sleep(${SLOW_MS}) ${query}` : query;
+        return (slow && isWrite(query)) || (slowReads && !isWrite(query))
+          ? `CALL apoc.util.sleep(${SLOW_MS}) ${query}`
+          : query;
       };
       // Auto-commit statements too, so the same slowness applies before and after the transactional path.
       const runPlain = session.run.bind(session);
@@ -153,7 +172,16 @@ describe('a 408 saves nothing, in Neo4j', () => {
 
     graph = (await container.graphService.createGraph({ name: 'Cloud timeout' })).id;
     const rateLimit = { requestsPerMinute: 1000, requestsPerHour: 10000, requestsPerDay: 100000, concurrentStreams: 8 };
-    const everything: Permission[] = ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'];
+    const everything: Permission[] = [
+      'read:events',
+      'write:events',
+      'read:arcs',
+      'write:arcs',
+      'read:relationships',
+      'write:relationships',
+      'read:graphs',
+      'write:graphs',
+    ];
     key = (await container.authService.createApiKey({ name: 'Timeout agent', permissions: everything, rateLimit })).key;
     slowTheDriver();
     await app.start();
@@ -181,7 +209,9 @@ describe('a 408 saves nothing, in Neo4j', () => {
   it('leaves no node and no version for an event create that timed out, and a retry writes one', async () => {
     const logged: string[] = [];
     for (const method of ['error', 'warn'] as const) {
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+      vi.spyOn(console, method).mockImplementation(
+        (...args: unknown[]) => void logged.push(args.map(String).join(' '))
+      );
     }
     const versionsBefore = await versions();
 
@@ -232,7 +262,9 @@ describe('a 408 saves nothing, in Neo4j', () => {
   const quiet = (): string[] => {
     const logged: string[] = [];
     for (const method of ['error', 'warn'] as const) {
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+      vi.spyOn(console, method).mockImplementation(
+        (...args: unknown[]) => void logged.push(args.map(String).join(' '))
+      );
     }
     return logged;
   };
@@ -240,8 +272,13 @@ describe('a 408 saves nothing, in Neo4j', () => {
     const session = getDatabaseManager().getNeo4jSession();
     try {
       const result = await session.run('MATCH (e:Event {id: $id}) RETURN e.description AS d', { id });
-      const version = (await container.graphRepository.checkout(graph)).events[id] as { description?: string } | undefined;
-      return { neo4j: result.records.length ? (result.records[0].get('d') as string) : null, version: version?.description ?? null };
+      const version = (await container.graphRepository.checkout(graph)).events[id] as
+        | { description?: string }
+        | undefined;
+      return {
+        neo4j: result.records.length ? (result.records[0].get('d') as string) : null,
+        version: version?.description ?? null,
+      };
     } finally {
       await session.close();
     }
@@ -251,7 +288,10 @@ describe('a 408 saves nothing, in Neo4j', () => {
     const logged = quiet();
     const id = ((await http('POST', '/api/events', event('Keep me'))).body.data as { id: string }).id;
     slow = true;
-    const deleted = await fetch(`${base}/api/events/${id}`, { method: 'DELETE', headers: { 'X-API-Key': key, 'X-Graph-Id': graph } });
+    const deleted = await fetch(`${base}/api/events/${id}`, {
+      method: 'DELETE',
+      headers: { 'X-API-Key': key, 'X-Graph-Id': graph },
+    });
     slow = false;
     expect(deleted.status).toBe(408);
     await wait(SLOW_MS + 500);
@@ -286,13 +326,21 @@ describe('a 408 saves nothing, in Neo4j', () => {
       relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'first' },
     });
     expect(created.status).toBe(201);
-    const linkId = ((created.body.data as { relationship: { id: string } }).relationship).id;
+    const linkId = (created.body.data as { relationship: { id: string } }).relationship.id;
     const evidence = async (): Promise<{ neo4j: string | null; version: string | null }> => {
       const session = getDatabaseManager().getNeo4jSession();
       try {
-        const result = await session.run('MATCH (:Event {id: $cause})-[r]->(:Event {id: $effect}) RETURN r.evidence AS v', { cause, effect });
-        const version = (await container.graphRepository.checkout(graph)).relationships[linkId] as { evidence?: string } | undefined;
-        return { neo4j: result.records.length ? (result.records[0].get('v') as string) : null, version: version?.evidence ?? null };
+        const result = await session.run(
+          'MATCH (:Event {id: $cause})-[r]->(:Event {id: $effect}) RETURN r.evidence AS v',
+          { cause, effect }
+        );
+        const version = (await container.graphRepository.checkout(graph)).relationships[linkId] as
+          | { evidence?: string }
+          | undefined;
+        return {
+          neo4j: result.records.length ? (result.records[0].get('v') as string) : null,
+          version: version?.evidence ?? null,
+        };
       } finally {
         await session.close();
       }
@@ -304,7 +352,12 @@ describe('a 408 saves nothing, in Neo4j', () => {
     const put = await fetch(`${base}/api/causal/link`, {
       method: 'PUT',
       headers: { 'X-API-Key': key, 'X-Graph-Id': graph, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ causeEventId: cause, effectEventId: effect, id: linkId, relationship: { evidence: 'second' } }),
+      body: JSON.stringify({
+        causeEventId: cause,
+        effectEventId: effect,
+        id: linkId,
+        relationship: { evidence: 'second' },
+      }),
     });
     slow = false;
     expireAtSlowWrite = false;
@@ -325,14 +378,17 @@ describe('a 408 saves nothing, in Neo4j', () => {
       });
     }
     const target = async (name: string): Promise<string> => (await container.graphService.createGraph({ name })).id;
-    const nodesIn = async (id: string): Promise<number> => count('MATCH (n {graphId: $graph}) RETURN count(n) AS n', { graph: id });
+    const nodesIn = async (id: string): Promise<number> =>
+      count('MATCH (n {graphId: $graph}) RETURN count(n) AS n', { graph: id });
 
     // Cancelled while it reads: the request's budget is a fraction of the read.
     const cancelled = await target('Copy cancelled');
     slowReads = true;
     const budget = new RequestBudget(200, () => undefined);
     budget.start();
-    await runWithBudget(budget, () => container.graphCopyService.copyFullGraph(source, cancelled)).catch(() => undefined);
+    await runWithBudget(budget, () => container.graphCopyService.copyFullGraph(source, cancelled)).catch(
+      () => undefined
+    );
     budget.dispose();
     slowReads = false;
     await wait(SLOW_MS + 500);
@@ -353,9 +409,11 @@ describe('a 408 saves nothing, in Neo4j', () => {
         const session = getDatabaseManager().getNeo4jSession();
         try {
           // A session holds one transaction at a time; the proxy queues the second.
-          await Promise.all(['Overlap one', 'Overlap two'].map((name) =>
-            session.run('CREATE (e:Event {id: $id, graphId: $graph, description: $id})', { id: name, graph })
-          ));
+          await Promise.all(
+            ['Overlap one', 'Overlap two'].map((name) =>
+              session.run('CREATE (e:Event {id: $id, graphId: $graph, description: $id})', { id: name, graph })
+            )
+          );
         } finally {
           await session.close();
         }
@@ -363,7 +421,9 @@ describe('a 408 saves nothing, in Neo4j', () => {
     } finally {
       budget.dispose();
     }
-    expect(await count('MATCH (e:Event {graphId: $graph}) WHERE e.id STARTS WITH "Overlap" RETURN count(e) AS n', { graph })).toBe(2);
+    expect(
+      await count('MATCH (e:Event {graphId: $graph}) WHERE e.id STARTS WITH "Overlap" RETURN count(e) AS n', { graph })
+    ).toBe(2);
   });
 
   /** The version is recorded after the budget has run out: the live write is already committed. */
@@ -387,7 +447,10 @@ describe('a 408 saves nothing, in Neo4j', () => {
     const res = await http('POST', '/api/events', event('late version'));
     vi.restoreAllMocks();
     expect(res.status).toBe(201);
-    expect(await eventOf((res.body.data as { id: string }).id)).toEqual({ neo4j: 'late version', version: 'late version' });
+    expect(await eventOf((res.body.data as { id: string }).id)).toEqual({
+      neo4j: 'late version',
+      version: 'late version',
+    });
   });
 
   it('an event DELETE whose version is recorded after the budget leaves the stores agreeing', async () => {
@@ -470,7 +533,12 @@ describe('a 408 saves nothing, in Neo4j', () => {
       TransactionClass.prototype.commit = commit;
     }
     expect(lost).toBe(1);
-    expect(await count('MATCH (:Event {id: $cause})-[r:CAUSES]->(:Event {id: $effect}) RETURN count(r) AS n', { cause, effect })).toBe(1);
+    expect(
+      await count('MATCH (:Event {id: $cause})-[r:CAUSES]->(:Event {id: $effect}) RETURN count(r) AS n', {
+        cause,
+        effect,
+      })
+    ).toBe(1);
     // Two separate links between the same events are still two, with their own ids.
     const again = await http('POST', '/api/causal/link', {
       causeEventId: cause,
@@ -478,7 +546,12 @@ describe('a 408 saves nothing, in Neo4j', () => {
       relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'ack again' },
     });
     expect(again.status).toBe(201);
-    expect(await count('MATCH (:Event {id: $cause})-[r:CAUSES]->(:Event {id: $effect}) RETURN count(r) AS n', { cause, effect })).toBe(2);
+    expect(
+      await count('MATCH (:Event {id: $cause})-[r:CAUSES]->(:Event {id: $effect}) RETURN count(r) AS n', {
+        cause,
+        effect,
+      })
+    ).toBe(2);
     vi.restoreAllMocks();
   });
 });

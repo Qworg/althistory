@@ -200,7 +200,7 @@ export class RateLimitService {
 
     // Find most restrictive limit for response headers
     const minuteRemaining = config.requestsPerMinute - state.minute.count;
-    
+
     return {
       allowed: true,
       limit: `${config.requestsPerMinute}/minute`,
@@ -216,7 +216,7 @@ export class RateLimitService {
    */
   recordRequest(keyId: string, config: RateLimitConfig): RateLimitCheckResult {
     const checkResult = this.checkLimit(keyId, config);
-    
+
     if (!checkResult.allowed) {
       return checkResult;
     }
@@ -331,10 +331,7 @@ export class RateLimitService {
     let totalRequestsDay = 0;
 
     for (const state of states) {
-      const isActive =
-        state.minute.resetAt > now ||
-        state.hour.resetAt > now ||
-        state.day.resetAt > now;
+      const isActive = state.minute.resetAt > now || state.hour.resetAt > now || state.day.resetAt > now;
 
       if (isActive) {
         activeKeys++;
@@ -428,11 +425,7 @@ export class RateLimitService {
     }
   }
 
-  private checkLimitWarnings(
-    keyId: string,
-    state: InternalRateLimitState,
-    config: RateLimitConfig
-  ): void {
+  private checkLimitWarnings(keyId: string, state: InternalRateLimitState, config: RateLimitConfig): void {
     const warningThreshold = 0.8; // Warn at 80% usage
 
     if (state.minute.count >= config.requestsPerMinute * warningThreshold) {
@@ -507,11 +500,7 @@ export class RateLimitService {
       }
     }
 
-    await fs.promises.writeFile(
-      this.limitsFilePath,
-      JSON.stringify(states, null, 2),
-      'utf8'
-    );
+    await fs.promises.writeFile(this.limitsFilePath, JSON.stringify(states, null, 2), 'utf8');
     this.dirty = false;
   }
 

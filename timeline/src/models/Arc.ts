@@ -26,26 +26,26 @@ export function arcSpanProblem(order: number | bigint): 'starts after it ends' |
 export interface IArc {
   /** Unique identifier for the arc */
   id: string;
-  
+
   /** Human-readable name for the arc */
   name: string;
-  
+
   /** Optional detailed description of the arc */
   description?: string;
-  
+
   /** Start time of the arc */
   start_time: Date;
-  
+
   /** End time of the arc */
   end_time: Date;
 
   /** The start and end as decimal strings of milliseconds on the axis (see `IEvent.timestamp_ms`). */
   start_time_ms?: string;
   end_time_ms?: string;
-  
+
   /** Hierarchy level for nesting (0 = top level) */
   level: number;
-  
+
   /** Additional metadata for the arc */
   metadata?: Record<string, unknown>;
 }
@@ -65,7 +65,7 @@ export class Arc implements IArc {
   constructor(data: CreateArcRequest & { id?: string }) {
     // Generate ID if not provided
     this.id = data.id || this.generateId();
-    
+
     // Validate and assign properties
     const validation = Arc.validate(data);
     if (!validation.isValid) {
@@ -115,7 +115,7 @@ export class Arc implements IArc {
     if (data.start_time && data.end_time) {
       const startTime = toInstant(data.start_time);
       const endTime = toInstant(data.end_time);
-      
+
       if (!isNaN(startTime.getTime()) && !isNaN(endTime.getTime())) {
         if (compareInstants(startTime, endTime) >= 0) {
           errors.push('Start time must be before end time');
@@ -131,18 +131,21 @@ export class Arc implements IArc {
     }
 
     // Description validation (if provided)
-    if (data.description !== undefined && (typeof data.description !== 'string')) {
+    if (data.description !== undefined && typeof data.description !== 'string') {
       errors.push('Description must be a string');
     }
 
     // Metadata validation (if provided)
-    if (data.metadata !== undefined && (typeof data.metadata !== 'object' || data.metadata === null || Array.isArray(data.metadata))) {
+    if (
+      data.metadata !== undefined &&
+      (typeof data.metadata !== 'object' || data.metadata === null || Array.isArray(data.metadata))
+    ) {
       errors.push('Metadata must be an object');
     }
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -150,14 +153,19 @@ export class Arc implements IArc {
    * Validates if this arc can contain another arc (child arc must be completely within parent)
    */
   canContainArc(childArc: Arc): boolean {
-    return compareInstants(this.start_time, childArc.start_time) <= 0 && compareInstants(this.end_time, childArc.end_time) >= 0;
+    return (
+      compareInstants(this.start_time, childArc.start_time) <= 0 &&
+      compareInstants(this.end_time, childArc.end_time) >= 0
+    );
   }
 
   /**
    * Validates if this arc overlaps with another arc
    */
   overlapsWith(otherArc: Arc): boolean {
-    return compareInstants(this.start_time, otherArc.end_time) < 0 && compareInstants(this.end_time, otherArc.start_time) > 0;
+    return (
+      compareInstants(this.start_time, otherArc.end_time) < 0 && compareInstants(this.end_time, otherArc.start_time) > 0
+    );
   }
 
   /**
@@ -185,7 +193,7 @@ export class Arc implements IArc {
       start_time: updates.start_time ?? this.start_time,
       end_time: updates.end_time ?? this.end_time,
       level: updates.level ?? this.level,
-      metadata: updates.metadata ?? this.metadata
+      metadata: updates.metadata ?? this.metadata,
     });
   }
 
@@ -212,7 +220,7 @@ export class Arc implements IArc {
       start_time_ms: this.startTimeMs,
       end_time_ms: this.endTimeMs,
       level: this.level,
-      metadata: this.metadata
+      metadata: this.metadata,
     };
   }
 

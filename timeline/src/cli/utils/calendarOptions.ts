@@ -6,7 +6,14 @@
  * `calendarName` and `monthNames`.
  */
 
-import { type GraphCalendar, type WorldCalendarSet, calendarSetFromInput, normalizeCalendar, parseEpochYear, parseMonthNames } from '@althistory/calendar';
+import {
+  type GraphCalendar,
+  type WorldCalendarSet,
+  calendarSetFromInput,
+  normalizeCalendar,
+  parseEpochYear,
+  parseMonthNames,
+} from '@althistory/calendar';
 import { ValidationErrorCLI } from './exitCodes';
 
 export interface CalendarInput {
@@ -25,7 +32,9 @@ function calendarSetFrom(value: unknown): WorldCalendarSet {
     try {
       parsed = JSON.parse(value);
     } catch {
-      throw new ValidationErrorCLI('The calendar must be a JSON object: { "version": 2, "dayLength": 86400, "calendars": [...], "primary": "..." }');
+      throw new ValidationErrorCLI(
+        'The calendar must be a JSON object: { "version": 2, "dayLength": 86400, "calendars": [...], "primary": "..." }'
+      );
     }
   }
   try {
@@ -35,7 +44,7 @@ function calendarSetFrom(value: unknown): WorldCalendarSet {
   }
 }
 
-const SIMPLE_FIELDS = ['epochYear', 'eraLabel', 'calendarName', 'monthNames'] as const
+const SIMPLE_FIELDS = ['epochYear', 'eraLabel', 'calendarName', 'monthNames'] as const;
 
 /** An integer year from a flag ("1000", "+1000") or a tool argument (1000), read as the app's form reads it. */
 function readYear(value: unknown): number {

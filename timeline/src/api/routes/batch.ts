@@ -119,7 +119,9 @@ async function readBack(live: LiveReaders, touched: Touched): Promise<BatchLiveS
     const all = (await causalService.getAllRelationships()) as StoredCausalRelationship[];
     state.links = [...touched.links.values()].map((pair) => ({
       ...pair,
-      live: all.filter((link) => link.cause_event_id === pair.cause_event_id && link.effect_event_id === pair.effect_event_id),
+      live: all.filter(
+        (link) => link.cause_event_id === pair.cause_event_id && link.effect_event_id === pair.effect_event_id
+      ),
     }));
   }
   return state;
@@ -130,7 +132,12 @@ async function readBack(live: LiveReaders, touched: Touched): Promise<BatchLiveS
  * atomic transaction). The response is the documented 400 whatever happens
  * here: a versioning failure is logged and announced, and does not replace it.
  */
-async function versionAfterFailure(req: Request, live: LiveReaders, touched: Touched, steps: BatchStep[]): Promise<void> {
+async function versionAfterFailure(
+  req: Request,
+  live: LiveReaders,
+  touched: Touched,
+  steps: BatchStep[]
+): Promise<void> {
   try {
     await versionBatch(req, live, touched, steps);
   } catch (error) {
@@ -192,13 +199,26 @@ async function versionCreated(
   repository: Pick<EventRepository, 'findById' | 'delete'> | Pick<ArcRepository, 'findById' | 'delete'>
 ): Promise<void> {
   const type = kind === 'events' ? 'event' : 'arc';
-  const live: LiveReaders = kind === 'events'
-    ? { eventRepository: repository as Pick<EventRepository, 'findById'> }
-    : { arcRepository: repository as Pick<ArcRepository, 'findById'> };
+  const live: LiveReaders =
+    kind === 'events'
+      ? { eventRepository: repository as Pick<EventRepository, 'findById'> }
+      : { arcRepository: repository as Pick<ArcRepository, 'findById'> };
   try {
-    await versionBatch(req, live, touchedOf(kind, created), created.map((id) => ({ operation: 'create', type, id })), { undoOnFailure: true });
+    await versionBatch(
+      req,
+      live,
+      touchedOf(kind, created),
+      created.map((id) => ({ operation: 'create', type, id })),
+      { undoOnFailure: true }
+    );
   } catch (versionError) {
-    await undoUnversioned(req, type, created, (id) => repository.delete(id), (id) => id);
+    await undoUnversioned(
+      req,
+      type,
+      created,
+      (id) => repository.delete(id),
+      (id) => id
+    );
     throw versionError;
   }
 }
@@ -222,7 +242,10 @@ function stepsOf(
  * are read as the steps will read them (a date the plan cannot read is left
  * out of the plan, and the step itself fails on it).
  */
-async function arcPlanSteps(operations: BatchOperation[], calendarOf: ReturnType<typeof calendarLookup>): Promise<PlanStep[]> {
+async function arcPlanSteps(
+  operations: BatchOperation[],
+  calendarOf: ReturnType<typeof calendarLookup>
+): Promise<PlanStep[]> {
   const dated = async (data: Record<string, unknown>): Promise<Record<string, unknown>> => {
     try {
       return await readStepDates(data, calendarOf, 'arc');
@@ -255,7 +278,8 @@ function absorbArcMoves(touched: Touched, session: ArcHierarchySession, steps: B
   const named = new Set(steps.map((step) => `${step.type}:${step.id}`));
   const extra: BatchStep[] = [];
   for (const id of session.moved()) if (!named.has(`arc:${id}`)) extra.push({ operation: 'update', type: 'arc', id });
-  for (const id of session.eventIds()) if (!named.has(`event:${id}`)) extra.push({ operation: 'update', type: 'event', id });
+  for (const id of session.eventIds())
+    if (!named.has(`event:${id}`)) extra.push({ operation: 'update', type: 'event', id });
   return [...steps, ...extra];
 }
 
@@ -263,7 +287,10 @@ function absorbArcMoves(touched: Touched, session: ArcHierarchySession, steps: B
  * The arc ids each event step that succeeded named (`metadata.arcId` or `arc_id` of its data), by
  * event id: the references the batch itself wrote, which are the only ones undoing an arc clears.
  */
-function arcRefsWrittenBy(operations: BatchOperation[], steps: Array<{ index: number; type: string; id?: string; success: boolean }>): Map<string, Set<string>> {
+function arcRefsWrittenBy(
+  operations: BatchOperation[],
+  steps: Array<{ index: number; type: string; id?: string; success: boolean }>
+): Map<string, Set<string>> {
   const refs = new Map<string, Set<string>>();
   for (const step of steps) {
     if (!step.success || step.id === undefined || !/_event$/.test(step.type)) continue;
@@ -427,7 +454,12 @@ function createBatchError(
   message: string,
   details?: BatchErrorResponse['error']['details']
 ): BatchErrorResponse {
-  return errorBody({ path: requestPath(req), requestId: req.requestId }, code, message, details ? { details } : {}) as BatchErrorResponse;
+  return errorBody(
+    { path: requestPath(req), requestId: req.requestId },
+    code,
+    message,
+    details ? { details } : {}
+  ) as BatchErrorResponse;
 }
 
 /**
@@ -474,7 +506,8 @@ batchRoutes.post(
         const dated = await readDates(eventData as Record<string, unknown>, calendarOf, 'event');
         eventData = dated.data as typeof eventData;
         // A date that names nothing cannot be stored, even without validation.
-        const warnings = dated.problems.length > 0 ? dated.problems : validation !== 'skip' ? validateEventData(eventData) : [];
+        const warnings =
+          dated.problems.length > 0 ? dated.problems : validation !== 'skip' ? validateEventData(eventData) : [];
         if (warnings.length > 0) {
           result.validationWarnings!.push(...warnings.map((w) => ({ index: i, warning: w })));
           if (validation === 'lenient') {
@@ -487,7 +520,7 @@ batchRoutes.post(
         const createdEvent = await eventRepository.create({
           ...eventData,
           metadata: {
-            ...(eventData as Record<string, unknown>).metadata as Record<string, unknown>,
+            ...((eventData as Record<string, unknown>).metadata as Record<string, unknown>),
             graphId,
             batchImport: true,
           },
@@ -508,12 +541,19 @@ batchRoutes.post(
           }
           // Nothing, unless a rollback failed: then what it left is versioned and announced.
           const left = await stillPresent(rolledBack, (id) => eventRepository.findById(id));
-          await versionAfterFailure(req, { eventRepository }, touchedOf('events', rolledBack), left.map((id) => ({ operation: 'create', type: 'event', id })));
-          return res.status(400).json(createBatchError(req,
-            'BATCH_ABORTED',
-            `Batch aborted at index ${i}: ${errorMessage}`,
-            { failedIndex: i, created: [], rolledBack }
-          ));
+          await versionAfterFailure(
+            req,
+            { eventRepository },
+            touchedOf('events', rolledBack),
+            left.map((id) => ({ operation: 'create', type: 'event', id }))
+          );
+          return res.status(400).json(
+            createBatchError(req, 'BATCH_ABORTED', `Batch aborted at index ${i}: ${errorMessage}`, {
+              failedIndex: i,
+              created: [],
+              rolledBack,
+            })
+          );
         }
 
         if (onError === 'skip') {
@@ -570,7 +610,10 @@ batchRoutes.post(
 
     // Every arc's parent and level is judged once, against the state the whole
     // batch ends in (a child may come before its parent), before any is made.
-    const arcSession = new ArcHierarchyService(req.container.graphWriteVersioningService).open(requireGraphId(req), { arcRepository, eventRepository });
+    const arcSession = new ArcHierarchyService(req.container.graphWriteVersioningService).open(requireGraphId(req), {
+      arcRepository,
+      eventRepository,
+    });
     try {
       const calendar = calendarLookup(req);
       const planned: PlanStep[] = [];
@@ -585,7 +628,8 @@ batchRoutes.post(
       }
       await arcSession.preflight(planned);
     } catch (error) {
-      if (error instanceof ValidationError) return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', error.message));
+      if (error instanceof ValidationError)
+        return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', error.message));
       throw error;
     }
 
@@ -601,7 +645,8 @@ batchRoutes.post(
         const dated = await readDates(arcData as Record<string, unknown>, calendarOf, 'arc');
         arcData = dated.data as typeof arcData;
         // A date that names nothing cannot be stored, even without validation.
-        const warnings = dated.problems.length > 0 ? dated.problems : validation !== 'skip' ? validateArcData(arcData) : [];
+        const warnings =
+          dated.problems.length > 0 ? dated.problems : validation !== 'skip' ? validateArcData(arcData) : [];
         if (warnings.length > 0) {
           result.validationWarnings!.push(...warnings.map((w) => ({ index: i, warning: w })));
           if (validation === 'lenient') {
@@ -615,7 +660,7 @@ batchRoutes.post(
         const createdArc = await arcSession.create({
           ...arcData,
           metadata: {
-            ...(arcData as Record<string, unknown>).metadata as Record<string, unknown>,
+            ...((arcData as Record<string, unknown>).metadata as Record<string, unknown>),
             graphId,
             batchImport: true,
           },
@@ -637,12 +682,19 @@ batchRoutes.post(
           }
           // Nothing, unless a rollback failed: then what it left is versioned and announced.
           const left = await stillPresent(rolledBack, (id) => arcRepository.findById(id));
-          await versionAfterFailure(req, { arcRepository }, touchedOf('arcs', rolledBack), left.map((id) => ({ operation: 'create', type: 'arc', id })));
-          return res.status(400).json(createBatchError(req,
-            'BATCH_ABORTED',
-            `Batch aborted at index ${i}: ${errorMessage}`,
-            { failedIndex: i, created: [], rolledBack }
-          ));
+          await versionAfterFailure(
+            req,
+            { arcRepository },
+            touchedOf('arcs', rolledBack),
+            left.map((id) => ({ operation: 'create', type: 'arc', id }))
+          );
+          return res.status(400).json(
+            createBatchError(req, 'BATCH_ABORTED', `Batch aborted at index ${i}: ${errorMessage}`, {
+              failedIndex: i,
+              created: [],
+              rolledBack,
+            })
+          );
         }
 
         if (onError === 'skip') {
@@ -661,7 +713,8 @@ batchRoutes.post(
     for (const [index, error] of notMade) result.failed.push({ index, error });
     if (result.created.length < arcs.length && result.created.length > 0) {
       await arcSession.undo();
-      for (const id of result.created) result.failed.push({ index: createdAt.get(id) ?? -1, error: ARC_STEPS_TOGETHER });
+      for (const id of result.created)
+        result.failed.push({ index: createdAt.get(id) ?? -1, error: ARC_STEPS_TOGETHER });
       result.created = [];
     }
     result.success = result.failed.length === 0 && result.created.length === arcs.length;
@@ -696,20 +749,30 @@ batchRoutes.post(
     // or `onError`: the whole batch is refused, with nothing written.
     const evidenceProblems = linksWithoutEvidence(request.relationships);
     if (evidenceProblems.length > 0) {
-      return res.status(400).json(createBatchError(req,
-        'VALIDATION_ERROR',
-        `${LINK_EVIDENCE_REQUIRED} (relationships at index ${evidenceProblems.join(', ')})`,
-        { failedIndex: evidenceProblems[0] }
-      ));
+      return res
+        .status(400)
+        .json(
+          createBatchError(
+            req,
+            'VALIDATION_ERROR',
+            `${LINK_EVIDENCE_REQUIRED} (relationships at index ${evidenceProblems.join(', ')})`,
+            { failedIndex: evidenceProblems[0] }
+          )
+        );
     }
     // Evidence over its length limit, likewise refused whole (#86).
     const overLimit = linksOverTextLimits(request.relationships, (rel) => rel);
     if (overLimit.length > 0) {
-      return res.status(400).json(createBatchError(req,
-        'VALIDATION_ERROR',
-        overLimit.map(({ index, problem }) => `relationships[${index}]: ${problem}`).join('; '),
-        { failedIndex: overLimit[0].index }
-      ));
+      return res
+        .status(400)
+        .json(
+          createBatchError(
+            req,
+            'VALIDATION_ERROR',
+            overLimit.map(({ index, problem }) => `relationships[${index}]: ${problem}`).join('; '),
+            { failedIndex: overLimit[0].index }
+          )
+        );
     }
 
     const validation = request.validation || 'strict';
@@ -739,7 +802,7 @@ batchRoutes.post(
           const warnings = validateRelationshipData(relData);
           if (warnings.length > 0) {
             result.validationWarnings!.push(...warnings.map((w) => ({ index: i, warning: w })));
-            
+
             if (validation === 'strict') {
               throw new Error(`Validation failed: ${warnings.join(', ')}`);
             }
@@ -761,16 +824,12 @@ batchRoutes.post(
         }
 
         // Create the relationship using createCausalLink
-        const stored = await causalService.createCausalLink(
-          causeEvent,
-          effectEvent,
-          {
-            weight: relData.weight || 0.5,
-            evidence: relData.evidence,
-            confidence: relData.confidence || 0.5,
-            relationship_type: relData.relationship_type || 'direct',
-          }
-        );
+        const stored = await causalService.createCausalLink(causeEvent, effectEvent, {
+          weight: relData.weight || 0.5,
+          evidence: relData.evidence,
+          confidence: relData.confidence || 0.5,
+          relationship_type: relData.relationship_type || 'direct',
+        });
 
         // Generate relationship ID
         const relId = `${relData.cause_event_id}_${relData.effect_event_id}`;
@@ -796,12 +855,19 @@ batchRoutes.post(
           // Nothing, unless a rollback failed: then what it left is versioned and announced.
           const touched = new Touched();
           made.forEach((link) => touched.link(link));
-          await versionAfterFailure(req, { causalService }, touched, left.map((link) => ({ operation: 'create', type: 'relationship', id: link.id })));
-          return res.status(400).json(createBatchError(req,
-            'BATCH_ABORTED',
-            `Batch aborted at index ${i}: ${errorMessage}`,
-            { failedIndex: i, created: [], rolledBack }
-          ));
+          await versionAfterFailure(
+            req,
+            { causalService },
+            touched,
+            left.map((link) => ({ operation: 'create', type: 'relationship', id: link.id }))
+          );
+          return res.status(400).json(
+            createBatchError(req, 'BATCH_ABORTED', `Batch aborted at index ${i}: ${errorMessage}`, {
+              failedIndex: i,
+              created: [],
+              rolledBack,
+            })
+          );
         }
 
         if (onError === 'skip') {
@@ -818,13 +884,25 @@ batchRoutes.post(
     const touched = new Touched();
     made.forEach((link) => touched.link(link));
     try {
-      await versionBatch(req, { causalService }, touched, made.map((link) => ({ operation: 'create', type: 'relationship', id: link.id })), { undoOnFailure: true });
+      await versionBatch(
+        req,
+        { causalService },
+        touched,
+        made.map((link) => ({ operation: 'create', type: 'relationship', id: link.id })),
+        { undoOnFailure: true }
+      );
     } catch (versionError) {
       // As a single write does: a batch that cannot be versioned is undone,
       // link by link. Not through a map keyed by id: in Neo4j two links
       // between the same events share the id "cause->effect", and a map kept
       // only the second, so the undo deleted it twice and left the first.
-      await undoUnversioned(req, 'relationship', made, (link) => causalService.deleteCausalLinkById(link), (link) => link.id);
+      await undoUnversioned(
+        req,
+        'relationship',
+        made,
+        (link) => causalService.deleteCausalLinkById(link),
+        (link) => link.id
+      );
       throw versionError;
     }
     res.status(result.success ? 201 : 207).json(result);
@@ -836,7 +914,7 @@ batchRoutes.post(
  */
 function getRequiredPermissions(operations: BatchOperation[]): Set<string> {
   const permissions = new Set<string>();
-  
+
   for (const op of operations) {
     switch (op.type) {
       case 'create_event':
@@ -856,14 +934,14 @@ function getRequiredPermissions(operations: BatchOperation[]): Set<string> {
         break;
     }
   }
-  
+
   return permissions;
 }
 
 /**
  * Batch transaction (atomic operations)
  * POST /api/batch/transaction
- * 
+ *
  * Permissions are checked dynamically based on operation types
  */
 batchRoutes.post(
@@ -875,25 +953,28 @@ batchRoutes.post(
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
   batchHandler(async (req: AuthenticatedRequest, res: Response) => {
     const request = req.body as BatchTransactionRequest;
-    const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(
-      requireGraphId(req)
-    );
+    const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
     const causalService = await graphScopedCausalService(req);
-    
+
     // Dynamic permission check based on operation types
     const requiredPermissions = getRequiredPermissions(request.operations || []);
-    
+
     if (requiredPermissions.size > 0 && req.apiKey) {
       const missingPermissions = Array.from(requiredPermissions).filter(
         (p) => !req.apiKey!.hasPermission(p as Permission)
       );
-      
+
       if (missingPermissions.length > 0) {
-        return res.status(403).json(createBatchError(req,
-          'PERMISSION_DENIED',
-          `Missing required permissions: ${missingPermissions.join(', ')}`,
-          { path: req.path }
-        ));
+        return res
+          .status(403)
+          .json(
+            createBatchError(
+              req,
+              'PERMISSION_DENIED',
+              `Missing required permissions: ${missingPermissions.join(', ')}`,
+              { path: req.path }
+            )
+          );
       }
     }
 
@@ -909,21 +990,25 @@ batchRoutes.post(
 
     const maxOperations = batchSizeLimitOf(req);
     if (request.operations.length > maxOperations) {
-      return res.status(400).json(createBatchError(req,
-        'VALIDATION_ERROR',
-        `Maximum ${maxOperations} operations per transaction`
-      ));
+      return res
+        .status(400)
+        .json(createBatchError(req, 'VALIDATION_ERROR', `Maximum ${maxOperations} operations per transaction`));
     }
 
     // Every link a transaction creates needs evidence: refuse the lot before
     // the first step runs, so nothing is written and nothing needs undoing.
     const evidenceProblems = createLinksWithoutEvidence(request.operations);
     if (evidenceProblems.length > 0) {
-      return res.status(400).json(createBatchError(req,
-        'VALIDATION_ERROR',
-        `${LINK_EVIDENCE_REQUIRED} (create_relationship at operation index ${evidenceProblems.join(', ')})`,
-        { failedIndex: evidenceProblems[0] }
-      ));
+      return res
+        .status(400)
+        .json(
+          createBatchError(
+            req,
+            'VALIDATION_ERROR',
+            `${LINK_EVIDENCE_REQUIRED} (create_relationship at operation index ${evidenceProblems.join(', ')})`,
+            { failedIndex: evidenceProblems[0] }
+          )
+        );
     }
     const overLimit = linksOverTextLimits(request.operations, (op) =>
       typeof op === 'object' && op !== null && (op as { type?: unknown }).type === 'create_relationship'
@@ -931,11 +1016,16 @@ batchRoutes.post(
         : undefined
     );
     if (overLimit.length > 0) {
-      return res.status(400).json(createBatchError(req,
-        'VALIDATION_ERROR',
-        overLimit.map(({ index, problem }) => `operations[${index}]: ${problem}`).join('; '),
-        { failedIndex: overLimit[0].index }
-      ));
+      return res
+        .status(400)
+        .json(
+          createBatchError(
+            req,
+            'VALIDATION_ERROR',
+            overLimit.map(({ index, problem }) => `operations[${index}]: ${problem}`).join('; '),
+            { failedIndex: overLimit[0].index }
+          )
+        );
     }
 
     const atomic = request.atomic !== false; // Default to atomic
@@ -947,7 +1037,9 @@ batchRoutes.post(
       rollbackPerformed: false,
     };
 
-    const createdIds: Array<{ type: 'event' | 'arc'; id: string } | { type: 'relationship'; id: string; stored: StoredCausalRelationship }> = [];
+    const createdIds: Array<
+      { type: 'event' | 'arc'; id: string } | { type: 'relationship'; id: string; stored: StoredCausalRelationship }
+    > = [];
     // A link is announced under the id the graph gave it, not the cause_effect key the response uses.
     const liveIds = new Map<string, string>();
     // What a step wrote, read back for the version once the transaction is
@@ -961,11 +1053,15 @@ batchRoutes.post(
     // transaction ends in, and before anything is written: an end state with
     // an impossible parent, or a level that does not fit its parent, refuses
     // the whole transaction, atomic or not.
-    const arcSession = new ArcHierarchyService(req.container.graphWriteVersioningService).open(requireGraphId(req), { arcRepository, eventRepository });
+    const arcSession = new ArcHierarchyService(req.container.graphWriteVersioningService).open(requireGraphId(req), {
+      arcRepository,
+      eventRepository,
+    });
     try {
       await arcSession.preflight(await arcPlanSteps(operations, calendarOf));
     } catch (error) {
-      if (error instanceof ValidationError) return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', error.message));
+      if (error instanceof ValidationError)
+        return res.status(400).json(createBatchError(req, 'VALIDATION_ERROR', error.message));
       throw error;
     }
 
@@ -977,7 +1073,9 @@ batchRoutes.post(
         switch (op.type) {
           case 'create_event': {
             const event = await eventRepository.create(
-              (await readStepDates(op.data as Record<string, unknown>, calendarOf, 'event')) as unknown as Parameters<typeof eventRepository.create>[0]
+              (await readStepDates(op.data as Record<string, unknown>, calendarOf, 'event')) as unknown as Parameters<
+                typeof eventRepository.create
+              >[0]
             );
             opResult = { success: true, id: event.id };
             createdIds.push({ type: 'event', id: event.id });
@@ -987,7 +1085,9 @@ batchRoutes.post(
 
           case 'create_arc': {
             const arc = await arcSession.create(
-              (await readStepDates(op.data as Record<string, unknown>, calendarOf, 'arc')) as unknown as Parameters<typeof arcSession.create>[0]
+              (await readStepDates(op.data as Record<string, unknown>, calendarOf, 'arc')) as unknown as Parameters<
+                typeof arcSession.create
+              >[0]
             );
             opResult = { success: true, id: arc.id };
             createdIds.push({ type: 'arc', id: arc.id });
@@ -999,7 +1099,12 @@ batchRoutes.post(
             const { id: eventId, ...eventUpdates } = op.data as { id: string } & Record<string, unknown>;
             // A new date keeps the event's other metadata, replacing only its date's precision (as PUT does).
             const current = eventUpdates.timestamp !== undefined ? await eventRepository.findById(eventId) : null;
-            const dated = await readStepDates(eventUpdates, calendarOf, 'event', current ? { metadata: current.metadata } : { metadata: {} });
+            const dated = await readStepDates(
+              eventUpdates,
+              calendarOf,
+              'event',
+              current ? { metadata: current.metadata } : { metadata: {} }
+            );
             // A new date is judged as PUT judges it, against the graph as this
             // step finds it (#59), atomic or not: the rollback does not undo an
             // update, so no step may leave a link out of order. A cause and its
@@ -1016,7 +1121,10 @@ batchRoutes.post(
 
           case 'update_arc': {
             const { id: arcId, ...arcUpdates } = op.data as { id: string } & Record<string, unknown>;
-            const updatedArc = await arcSession.update(arcId, (await readStepDates(arcUpdates, calendarOf, 'arc')) as Parameters<typeof arcSession.update>[1]);
+            const updatedArc = await arcSession.update(
+              arcId,
+              (await readStepDates(arcUpdates, calendarOf, 'arc')) as Parameters<typeof arcSession.update>[1]
+            );
             if (updatedArc) touched.arcs.add(arcId);
             opResult = { success: !!updatedArc, id: arcId };
             break;
@@ -1097,7 +1205,8 @@ batchRoutes.post(
 
         // A step that did not apply (an id that is not there) is a failed step, so an
         // atomic transaction rolls back and the arc steps fail together.
-        if (!opResult.success) throw new Error(opResult.error ?? `Not found: ${op.type}${opResult.id ? ` ${opResult.id}` : ''}`);
+        if (!opResult.success)
+          throw new Error(opResult.error ?? `Not found: ${op.type}${opResult.id ? ` ${opResult.id}` : ''}`);
         result.results.push({ index: i, type: op.type, ...opResult });
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -1110,7 +1219,11 @@ batchRoutes.post(
           const failures: Array<{ type: string; id: string; error: string }> = [];
           const failed = (type: string, id: string, rollbackError: unknown): void => {
             logger.error('Rollback failed', rollbackError, { type, id });
-            failures.push({ type, id, error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError) });
+            failures.push({
+              type,
+              id,
+              error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+            });
           };
           const removeCreated = async (created: (typeof createdIds)[number]): Promise<void> => {
             try {
@@ -1155,7 +1268,8 @@ batchRoutes.post(
             failed('arc', '*', rollbackError);
           }
           if (arcsRestored) {
-            for (const step of result.results) if (/_arc$/.test(step.type) && step.id !== undefined) rolledBack.add(step.id);
+            for (const step of result.results)
+              if (/_arc$/.test(step.type) && step.id !== undefined) rolledBack.add(step.id);
             arcIds.forEach((id) => rolledBack.add(id));
           } else {
             for (const created of createdNewestFirst) {
@@ -1172,7 +1286,13 @@ batchRoutes.post(
           // event the rollback has just deleted (made earlier in this transaction) is not one that stays.
           const cleared = new Set(arcSession.clearedEventIds());
           for (const step of result.results) {
-            if (step.success && step.id !== undefined && step.type === 'update_event' && cleared.has(step.id) && !rolledBack.has(step.id)) {
+            if (
+              step.success &&
+              step.id !== undefined &&
+              step.type === 'update_event' &&
+              cleared.has(step.id) &&
+              !rolledBack.has(step.id)
+            ) {
               step.warning = 'its arc was not applied (the transaction failed), so the event is in no arc';
             }
           }
@@ -1197,11 +1317,9 @@ batchRoutes.post(
           );
 
           return res.status(400).json({
-            ...createBatchError(req,
-              'TRANSACTION_FAILED',
-              `Transaction failed at operation ${i}: ${errorMessage}`,
-              { failedIndex: i }
-            ),
+            ...createBatchError(req, 'TRANSACTION_FAILED', `Transaction failed at operation ${i}: ${errorMessage}`, {
+              failedIndex: i,
+            }),
             result,
           });
         }
@@ -1239,14 +1357,21 @@ batchRoutes.post(
         await arcSession.finish();
       }
     } catch (error) {
-      await arcSession.undo().catch((rollbackError) => logger.error('Rollback of the arc hierarchy failed', rollbackError));
+      await arcSession
+        .undo()
+        .catch((rollbackError) => logger.error('Rollback of the arc hierarchy failed', rollbackError));
       throw error;
     }
 
     // A transaction whose version cannot be committed is not undone (its
     // updates and deletes have no before-image here): the error propagates and
     // the feed says the change is not versioned, as for a single update.
-    await versionBatch(req, { eventRepository, arcRepository, causalService }, touched, absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds)));
+    await versionBatch(
+      req,
+      { eventRepository, arcRepository, causalService },
+      touched,
+      absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds))
+    );
     res.status(result.success ? 200 : 207).json(result);
   })
 );
@@ -1295,7 +1420,8 @@ function validateBatchRequest(
 /** The graph's world calendars, looked up at most once per request (only a date that is not ISO 8601 needs them). */
 function calendarLookup(req: Request): () => Promise<WorldCalendarSet | undefined> {
   let cached: Promise<WorldCalendarSet | undefined> | undefined;
-  return () => (cached ??= req.container.graphRepository.findById(requireGraphId(req)).then((graph) => graph?.calendar));
+  return () =>
+    (cached ??= req.container.graphRepository.findById(requireGraphId(req)).then((graph) => graph?.calendar));
 }
 
 /**
@@ -1332,7 +1458,10 @@ async function readDates(
     const time = await read('timestamp', 'start');
     if (time) {
       const dated = { precision: time.precision ?? ('day' as const), calendar: time.calendar };
-      const given = typeof out.metadata === 'object' && out.metadata !== null ? (out.metadata as Record<string, unknown>) : undefined;
+      const given =
+        typeof out.metadata === 'object' && out.metadata !== null
+          ? (out.metadata as Record<string, unknown>)
+          : undefined;
       if (existing) out.metadata = newDateMetadata(given, existing.metadata, dated);
       else {
         const created = newDateMetadata(given, undefined, dated);
@@ -1341,12 +1470,17 @@ async function readDates(
     }
   }
   if (kind === 'arc') {
-    for (const [field, edge] of [['start_time', 'start'], ['end_time', 'end']] as const) {
+    for (const [field, edge] of [
+      ['start_time', 'start'],
+      ['end_time', 'end'],
+    ] as const) {
       if (out[field] !== undefined && out[field] !== null) await read(field, edge);
     }
   }
   // The text limits every write door applies (#86); like a date, never skipped.
-  problems.push(...overTextLimits(out, kind === 'event' ? ['description', 'actor', 'target'] : ['name', 'description']));
+  problems.push(
+    ...overTextLimits(out, kind === 'event' ? ['description', 'actor', 'target'] : ['name', 'description'])
+  );
   return { data: out, problems };
 }
 
@@ -1417,7 +1551,10 @@ function linksWithoutEvidence(relationships: unknown): number[] {
  * The links whose evidence is over its length limit (#86), by index: `pick`
  * says which item is a link and gives its fields.
  */
-function linksOverTextLimits(items: unknown, pick: (item: unknown) => unknown): Array<{ index: number; problem: string }> {
+function linksOverTextLimits(
+  items: unknown,
+  pick: (item: unknown) => unknown
+): Array<{ index: number; problem: string }> {
   if (!Array.isArray(items)) return [];
   const over: Array<{ index: number; problem: string }> = [];
   items.forEach((item: unknown, index: number) => {
@@ -1441,10 +1578,7 @@ function createLinksWithoutEvidence(operations: unknown): number[] {
   return missing;
 }
 
-function validateRelationshipData(data: {
-  cause_event_id: string;
-  effect_event_id: string;
-}): string[] {
+function validateRelationshipData(data: { cause_event_id: string; effect_event_id: string }): string[] {
   const warnings: string[] = [];
 
   if (!data.cause_event_id) {

@@ -1,12 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, MockInstance } from 'vitest';
 import { legacyCalendarSet } from '@althistory/calendar';
-import {
-  Graph,
-  IGraph,
-  CreateGraphData,
-  GraphStatus,
-  GraphMetadata,
-} from './Graph';
+import { Graph, IGraph, CreateGraphData, GraphStatus, GraphMetadata } from './Graph';
 
 describe('Graph Model', () => {
   const validGraphData: CreateGraphData = {
@@ -264,7 +258,7 @@ describe('Graph Model', () => {
 
     it('should accept valid status values', () => {
       const statuses: GraphStatus[] = ['active', 'archived', 'deleted'];
-      
+
       for (const status of statuses) {
         const result = Graph.validate({
           name: 'Valid Name',
@@ -406,9 +400,7 @@ describe('Graph Model', () => {
       const updatedGraph = originalGraph.update({ name: 'Updated Name' });
 
       expect(updatedGraph.updatedAt).not.toBe(originalGraph.updatedAt);
-      expect(new Date(updatedGraph.updatedAt).getTime()).toBeGreaterThan(
-        new Date(originalGraph.updatedAt).getTime()
-      );
+      expect(new Date(updatedGraph.updatedAt).getTime()).toBeGreaterThan(new Date(originalGraph.updatedAt).getTime());
     });
 
     it('should create updated graph with new status', () => {
@@ -471,7 +463,7 @@ describe('Graph Model', () => {
     it('should preserve original graph immutability', () => {
       const originalGraph = new Graph(validGraphData);
       const originalName = originalGraph.name;
-      
+
       originalGraph.update({ name: 'Updated Name' });
 
       expect(originalGraph.name).toBe(originalName);
@@ -519,10 +511,7 @@ describe('Graph Model', () => {
     it('should create branch with description', () => {
       const originalGraph = new Graph(validGraphData);
 
-      const branchedGraph = originalGraph.branch(
-        'Branched Timeline',
-        'A branch exploring alternative outcomes'
-      );
+      const branchedGraph = originalGraph.branch('Branched Timeline', 'A branch exploring alternative outcomes');
 
       expect(branchedGraph.description).toBe('A branch exploring alternative outcomes');
     });
@@ -873,16 +862,33 @@ describe('Graph Model', () => {
 
   describe('calendar', () => {
     it('keeps a good calendar, and drops a stored one that does not check out rather than becoming unreadable', () => {
-      expect(new Graph({ name: 'World', calendar: { epochYear: 1000, eraLabel: 'AR' } }).calendar).toEqual(legacyCalendarSet({
-        epochYear: 1000,
-        eraLabel: 'AR',
-      }));
-      const stored = { name: 'Hand-edited', calendar: { epochYear: 'zero' } } as unknown as ConstructorParameters<typeof Graph>[0];
+      expect(new Graph({ name: 'World', calendar: { epochYear: 1000, eraLabel: 'AR' } }).calendar).toEqual(
+        legacyCalendarSet({
+          epochYear: 1000,
+          eraLabel: 'AR',
+        })
+      );
+      const stored = { name: 'Hand-edited', calendar: { epochYear: 'zero' } } as unknown as ConstructorParameters<
+        typeof Graph
+      >[0];
       expect(new Graph(stored).calendar).toBeUndefined();
     });
 
     it("keeps a stored calendar's years when only a field written under older rules fails", () => {
-      const months = ['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Long, night'];
+      const months = [
+        'Lowtide',
+        'Greywater',
+        'Thaw',
+        'Seedtide',
+        'Brightwater',
+        'Highsun',
+        'Saltreap',
+        'Panfire',
+        'Gale',
+        'Ebb',
+        'Wrack',
+        'Long, night',
+      ];
       const stored = { name: 'Vael', calendar: { epochYear: 1000, eraLabel: 'AR', monthNames: months } };
       expect(new Graph(stored).calendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }));
     });
@@ -896,7 +902,20 @@ describe('Graph Model', () => {
     });
 
     it('writes back a field a newer rule refuses unchanged on an unrelated edit, and shows only what checks out', () => {
-      const months = ['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun', 'Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Long, night'];
+      const months = [
+        'Lowtide',
+        'Greywater',
+        'Thaw',
+        'Seedtide',
+        'Brightwater',
+        'Highsun',
+        'Saltreap',
+        'Panfire',
+        'Gale',
+        'Ebb',
+        'Wrack',
+        'Long, night',
+      ];
       const stored = { epochYear: 1000, eraLabel: 'AR', monthNames: months };
       const graph = new Graph({ name: 'Vael', calendar: stored });
       const renamed = graph.update({ name: 'Vael, renamed' });
@@ -904,9 +923,13 @@ describe('Graph Model', () => {
       expect(renamed.toJSON().calendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }));
       expect(renamed.toStoredJSON().calendar).toEqual(stored);
       // A branch, like a copy, is a new graph: it starts from what checks out.
-      expect(graph.branch('Branch').toStoredJSON().calendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }));
+      expect(graph.branch('Branch').toStoredJSON().calendar).toEqual(
+        legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
+      );
       // Setting a calendar replaces it whole, and clearing it clears it.
-      expect(graph.update({ calendar: legacyCalendarSet({ epochYear: 1200 }) }).toStoredJSON().calendar).toEqual(legacyCalendarSet({ epochYear: 1200 }));
+      expect(graph.update({ calendar: legacyCalendarSet({ epochYear: 1200 }) }).toStoredJSON().calendar).toEqual(
+        legacyCalendarSet({ epochYear: 1200 })
+      );
       expect(graph.update({ calendar: null }).toStoredJSON()).not.toHaveProperty('calendar');
     });
   });

@@ -39,9 +39,23 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Retiming',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+        ],
         // The suite makes more requests in a minute than the default allows.
-        rateLimit: { requestsPerMinute: 10_000, requestsPerHour: 100_000, requestsPerDay: 1_000_000, batchSizeLimit: 1000 },
+        rateLimit: {
+          requestsPerMinute: 10_000,
+          requestsPerHour: 100_000,
+          requestsPerDay: 1_000_000,
+          batchSizeLimit: 1000,
+        },
       })
     ).key;
 
@@ -74,7 +88,11 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
       .post('/api/causal/link')
       .set('X-API-Key', key)
       .set('X-Graph-Id', graphId)
-      .send({ causeEventId: p1, effectEventId: p2, relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'P1 led to P2' } })
+      .send({
+        causeEventId: p1,
+        effectEventId: p2,
+        relationship: { type: 'direct', strength: 0.8, confidence: 0.9, evidence: 'P1 led to P2' },
+      })
       .expect(201);
     return { graphId, p1, p2 };
   }
@@ -87,7 +105,9 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
     const versionsBefore = (await container.graphRepository.getVersionHistory(graphId)).total;
 
     const late = await put(graphId, p1, { timestamp: '1700-01-01' }).expect(400);
-    expect(late.body.error.message).toMatch(/^Causal paradox detected: cause event "[^"]+" at 1700-01-01T00:00:00\.000Z cannot occur after effect event/);
+    expect(late.body.error.message).toMatch(
+      /^Causal paradox detected: cause event "[^"]+" at 1700-01-01T00:00:00\.000Z cannot occur after effect event/
+    );
     expect(late.body.error.details).toMatchObject({ causeId: p1, effectId: p2 });
     await put(graphId, p2, { timestamp: '1599-06-01' }).expect(400);
 
@@ -132,7 +152,11 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
       .post('/api/batch/transaction')
       .set('X-API-Key', key)
       .set('X-Graph-Id', graphId)
-      .send({ graphId, atomic: true, operations: [{ type: 'update_event', data: { id: p1, timestamp: '1700-01-01T00:00:00.000Z' } }] });
+      .send({
+        graphId,
+        atomic: true,
+        operations: [{ type: 'update_event', data: { id: p1, timestamp: '1700-01-01T00:00:00.000Z' } }],
+      });
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(JSON.stringify(res.body)).toMatch(/Causal paradox detected/);
 
@@ -149,7 +173,11 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
   it('judges each step of a batch against the graph as it runs: a cause and its effect that both move later go effect first (third review)', async () => {
     const { graphId, p1, p2 } = await linkedPair('Batch both');
     const transaction = (operations: unknown[]) =>
-      request(app).post('/api/batch/transaction').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, atomic: true, operations });
+      request(app)
+        .post('/api/batch/transaction')
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .send({ graphId, atomic: true, operations });
     const scoped = await container.graphScopedRepositories(graphId);
     const timeOf = async (id: string) => (await scoped.eventRepository.findById(id))!.timestamp.toISOString();
 
@@ -213,7 +241,11 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
           .send({ description, actor: 'A', target: 'B', timestamp })
           .expect(201)
       ).body.data.id as string;
-    return { graphId, p1: await event('P1', '1600-01-01T00:00:00.000Z'), p2: await event('P2', '1601-01-01T00:00:00.000Z') };
+    return {
+      graphId,
+      p1: await event('P1', '1600-01-01T00:00:00.000Z'),
+      p2: await event('P2', '1601-01-01T00:00:00.000Z'),
+    };
   }
 
   const linksOf = async (graphId: string) =>
@@ -316,13 +348,20 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
   };
 
   const transactionOn = (graphId: string, operations: unknown[], atomic = true) =>
-    request(app).post('/api/batch/transaction').set('X-API-Key', key).set('X-Graph-Id', graphId).send({ graphId, atomic, operations });
+    request(app)
+      .post('/api/batch/transaction')
+      .set('X-API-Key', key)
+      .set('X-Graph-Id', graphId)
+      .send({ graphId, atomic, operations });
 
   it('refuses a re-date after an event is deleted and made again with its id and a new link (third review, N4)', async () => {
     const { graphId, p1, p2 } = await unlinkedPair('Batch recreate');
     const res = await transactionOn(graphId, [
       { type: 'delete_event', data: { id: p2 } },
-      { type: 'create_event', data: { id: p2, description: 'P2 again', actor: 'A', target: 'B', timestamp: '1720-01-01T00:00:00.000Z' } },
+      {
+        type: 'create_event',
+        data: { id: p2, description: 'P2 again', actor: 'A', target: 'B', timestamp: '1720-01-01T00:00:00.000Z' },
+      },
       { type: 'create_relationship', data: { cause_event_id: p1, effect_event_id: p2, evidence: 'P1 led to P2' } },
       { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
     ]);
@@ -357,14 +396,22 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
         .post('/api/causal/link')
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
-        .send({ causeEventId: p1, effectEventId: p2, relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Again' } })
+        .send({
+          causeEventId: p1,
+          effectEventId: p2,
+          relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'Again' },
+        })
         .expect(201);
       expect(await linksOf(graphId)).toHaveLength(2);
 
-      const res = await transactionOn(graphId, [
-        { type: 'delete_relationship', data: { cause_event_id: p1, effect_event_id: p2 } },
-        { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
-      ], atomic);
+      const res = await transactionOn(
+        graphId,
+        [
+          { type: 'delete_relationship', data: { cause_event_id: p1, effect_event_id: p2 } },
+          { type: 'update_event', data: { id: p1, timestamp: '1800-01-01T00:00:00.000Z' } },
+        ],
+        atomic
+      );
       expect(res.status).toBe(atomic ? 400 : 207);
       expect(JSON.stringify(res.body)).toMatch(/Causal paradox detected/);
       const scoped = await container.graphScopedRepositories(graphId);

@@ -12,14 +12,7 @@
  * cancelled stays written. The progress says what that is.
  */
 
-export type GenerationPhase =
-  | 'planning'
-  | 'drafting'
-  | 'graph'
-  | 'arcs'
-  | 'events'
-  | 'links'
-  | 'done';
+export type GenerationPhase = 'planning' | 'drafting' | 'graph' | 'arcs' | 'events' | 'links' | 'done';
 
 /** Who wrote the events: a model, or the template used when there was no model key or answer. */
 export type GenerationSourceKind = 'model' | 'template';

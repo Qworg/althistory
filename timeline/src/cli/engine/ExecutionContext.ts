@@ -57,10 +57,7 @@ export function isAlthistoryHealth(body: unknown): boolean {
   const record = body as Record<string, unknown>;
   const services = record.services;
   return (
-    typeof record.status === 'string' &&
-    typeof services === 'object' &&
-    services !== null &&
-    'graphService' in services
+    typeof record.status === 'string' && typeof services === 'object' && services !== null && 'graphService' in services
   );
 }
 
@@ -153,7 +150,7 @@ export class ExecutionContext {
         if (app) {
           throw new CLIError(
             `An althistory app is running at ${app}, so --direct would make this process a second writer: ` +
-              'the app and this process would each overwrite the other\'s changes without an error. ' +
+              "the app and this process would each overwrite the other's changes without an error. " +
               'Run the command without --direct and it works through the app, generation included. ' +
               `If the app keeps its data somewhere else, set ${ALLOW_DIRECT_ENV}=1.`,
             ExitCode.GENERAL_ERROR,
@@ -170,9 +167,13 @@ export class ExecutionContext {
     // sets that in the server's env, since it cannot pass flags per call).
     if (this.options.url) {
       logger.debug(`Remote URL explicitly provided: ${this.options.url}`);
-      this.engine = new RemoteEngine(this.options.url, this.options.apiKey || process.env.ALTHISTORY_API_KEY || undefined, {
-        client: this.client,
-      });
+      this.engine = new RemoteEngine(
+        this.options.url,
+        this.options.apiKey || process.env.ALTHISTORY_API_KEY || undefined,
+        {
+          client: this.client,
+        }
+      );
       return this.engine;
     }
 
@@ -253,7 +254,7 @@ export class ExecutionContext {
             if (process.env[ALLOW_DIRECT_ENV] === '1') return engine;
             throw new CLIError(
               `An althistory app is now running at ${app}, so this server, started with --direct, would be a second writer: ` +
-                'the app and this process would each overwrite the other\'s changes without an error. ' +
+                "the app and this process would each overwrite the other's changes without an error. " +
                 `Restart the server without --direct and it works through the app. If the app keeps its data somewhere else, set ${ALLOW_DIRECT_ENV}=1.`,
               ExitCode.GENERAL_ERROR,
               'APP_RUNNING'
@@ -278,11 +279,7 @@ export class ExecutionContext {
     };
 
     /** Run one call on the files, counted so a handover can wait for it. */
-    const runDirect = async (
-      engine: IEngine,
-      property: string | symbol,
-      args: unknown[]
-    ): Promise<unknown> => {
+    const runDirect = async (engine: IEngine, property: string | symbol, args: unknown[]): Promise<unknown> => {
       running += 1;
       if (!flushTimer && this.flushMs > 0) {
         flushTimer = setInterval(() => void flushQuietly(engine), this.flushMs);

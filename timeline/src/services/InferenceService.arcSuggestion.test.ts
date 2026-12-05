@@ -10,11 +10,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { InferenceService } from './InferenceService';
-import type {
-  ArcClusterEvent,
-  CausalRelationshipRef,
-  CompletenessEvent,
-} from './InferenceService';
+import type { ArcClusterEvent, CausalRelationshipRef, CompletenessEvent } from './InferenceService';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -148,7 +144,7 @@ describe('InferenceService - arc suggestions', () => {
       expect(arc.confidence).toBe(0.9);
     });
 
-    it('should not reorder the caller\'s array', () => {
+    it("should not reorder the caller's array", () => {
       const events = [
         arcEvent('e1', '1914-06-17T00:00:00.000Z'),
         arcEvent('e0', '1914-06-15T00:00:00.000Z'),
@@ -170,9 +166,7 @@ describe('InferenceService - arc suggestions', () => {
       expect(response.gaps.temporalGaps).toEqual([]);
       expect(response.gaps.actorGaps).toEqual([]);
       expect(response.gaps.causalGaps).toEqual([]);
-      expect(response.suggestions).toEqual([
-        'No events found. Start by adding historical events.',
-      ]);
+      expect(response.suggestions).toEqual(['No events found. Start by adding historical events.']);
     });
 
     it('should find temporal gaps longer than 90 days', () => {
@@ -219,9 +213,7 @@ describe('InferenceService - arc suggestions', () => {
       expect(response.gaps.causalGaps[0].eventId).toBe('e1');
       expect(response.gaps.causalGaps[0].missingCause).toBe(true);
       expect(response.gaps.causalGaps[0].missingEffect).toBe(true);
-      expect(response.gaps.causalGaps[0].suggestion).toBe(
-        'Consider adding both cause and effect relationships'
-      );
+      expect(response.gaps.causalGaps[0].suggestion).toBe('Consider adding both cause and effect relationships');
     });
 
     it('should distinguish a missing cause from a missing effect', () => {
@@ -268,9 +260,7 @@ describe('InferenceService - arc suggestions', () => {
       expect(response.gaps.actorGaps).toEqual([]);
       expect(response.gaps.causalGaps).toEqual([]);
       expect(response.overallCompleteness).toBe(1);
-      expect(response.suggestions).toEqual([
-        'Graph looks complete! Consider reviewing for accuracy.',
-      ]);
+      expect(response.suggestions).toEqual(['Graph looks complete! Consider reviewing for accuracy.']);
     });
 
     it('should score the deductions exactly', () => {
@@ -317,8 +307,7 @@ describe('InferenceService - arc suggestions', () => {
       // The full arithmetic, so the test fails if any weight or cap changes:
       // the temporal deduction is held at 0.3 by its cap even though four
       // gaps would deduct 0.4.
-      const causalRatio =
-        response.gaps.causalGaps.length / Math.max(1, events.length - 2);
+      const causalRatio = response.gaps.causalGaps.length / Math.max(1, events.length - 2);
       const expected =
         1 -
         Math.min(0.3, response.gaps.temporalGaps.length * 0.1) -
@@ -369,9 +358,7 @@ describe('InferenceService - arc suggestions', () => {
 
       const response = inferenceService.analyzeCompleteness(events, []);
 
-      expect(response.suggestions).toContain(
-        'Found 1 temporal gap(s). Consider adding events to fill these periods.'
-      );
+      expect(response.suggestions).toContain('Found 1 temporal gap(s). Consider adding events to fill these periods.');
       expect(response.suggestions).toContain(
         "1 actor(s) haven't appeared recently. Consider adding their recent activities."
       );

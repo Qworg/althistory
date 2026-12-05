@@ -257,7 +257,8 @@ const DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD = 10_000;
 /** An arc's parent: its own field, or the `parentArcId` its metadata records. */
 function parentArcIdOf(field: unknown, metadata: unknown): string | null {
   if (typeof field === 'string' && field) return field;
-  const recorded = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
+  const recorded =
+    metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
   return typeof recorded === 'string' && recorded ? recorded : null;
 }
 
@@ -277,8 +278,7 @@ export class ExportService {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
     this.maxInMemorySize = config.maxInMemorySize ?? MAX_IN_MEMORY_EXPORT_SIZE;
     this.logger = createLogger('ExportService');
-    this.asyncExportThreshold =
-      config.asyncExportThreshold ?? DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD;
+    this.asyncExportThreshold = config.asyncExportThreshold ?? DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD;
   }
 
   /**
@@ -286,7 +286,7 @@ export class ExportService {
    */
   async initialize(): Promise<void> {
     await this.graphRepository.initialize();
-    
+
     // Ensure exports directory exists
     const exportsDir = path.join(this.dataDir, 'exports');
     await fs.promises.mkdir(exportsDir, { recursive: true });
@@ -322,10 +322,7 @@ export class ExportService {
       // which entities survive. Reading is unavoidable -- `checkout` loads the
       // tree either way -- while the guard exists to stop this method building
       // the *document*, which is the allocation on top of the tree.
-      data = await this.graphRepository.checkout(
-        options.graphId,
-        versionRef?.version ?? options.version
-      );
+      data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
       scoped = isFiltered ? this.applyFilters(data, options.filters!) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
@@ -427,8 +424,7 @@ export class ExportService {
    */
   async countEntities(options: ExportOptions): Promise<number> {
     const useMetadata =
-      options.version === undefined &&
-      !(options.scope === 'filtered' && options.filters !== undefined);
+      options.version === undefined && !(options.scope === 'filtered' && options.filters !== undefined);
 
     if (useMetadata) {
       const graph = await this.graphRepository.findById(options.graphId);
@@ -447,10 +443,7 @@ export class ExportService {
     }
 
     const data = await this.graphRepository.checkout(options.graphId, options.version);
-    const scoped =
-      options.scope === 'filtered' && options.filters
-        ? this.applyFilters(data, options.filters)
-        : data;
+    const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
 
     return (
       Object.keys(scoped.events).length +
@@ -464,9 +457,7 @@ export class ExportService {
    * Apply the Req 5.4 async rule: more than `asyncExportThreshold` entities
    * must become a job rather than an in-memory response.
    */
-  async shouldUseAsyncExport(
-    options: ExportOptions
-  ): Promise<{ entityCount: number; useAsync: boolean }> {
+  async shouldUseAsyncExport(options: ExportOptions): Promise<{ entityCount: number; useAsync: boolean }> {
     const entityCount = await this.countEntities(options);
     return { entityCount, useAsync: entityCount > this.asyncExportThreshold };
   }
@@ -491,34 +482,18 @@ export class ExportService {
    * the indented form would have to be reproduced string-for-string to keep the
    * checksum identical.
    */
-  async exportToFile(
-    options: ExportOptions,
-    outputPath?: string,
-    hooks: ExportHooks = {}
-  ): Promise<string> {
+  async exportToFile(options: ExportOptions, outputPath?: string, hooks: ExportHooks = {}): Promise<string> {
     const graph = await this.graphRepository.findById(options.graphId);
     if (!graph) {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 
     const versionRef = await this.resolveVersionRef(options);
-    const data = await this.graphRepository.checkout(
-      options.graphId,
-      versionRef?.version ?? options.version
-    );
+    const data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
 
-    const scoped =
-      options.scope === 'filtered' && options.filters
-        ? this.applyFilters(data, options.filters)
-        : data;
+    const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
 
-    const filePath =
-      outputPath ||
-      path.join(
-        this.dataDir,
-        'exports',
-        `export_${options.graphId}_${Date.now()}.json`
-      );
+    const filePath = outputPath || path.join(this.dataDir, 'exports', `export_${options.graphId}_${Date.now()}.json`);
     await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
 
     // Req 4.4: embed the referenced entities. The resolution is asynchronous
@@ -529,9 +504,7 @@ export class ExportService {
     // bytes that are written, and the written bytes carry the embedded
     // payloads. Hashing first would make the checksum describe a document that
     // is not the one on disk.
-    const embedded = options.embedReferences
-      ? await this.resolveEmbeddedEntities(scoped, options)
-      : undefined;
+    const embedded = options.embedReferences ? await this.resolveEmbeddedEntities(scoped, options) : undefined;
 
     hooks.onPhase?.('hashing');
     const checksum = this.checksumOfExportData(scoped, embedded);
@@ -548,24 +521,19 @@ export class ExportService {
       ...(graph.calendar ? { calendar: graph.calendar } : {}),
     };
 
-    const provenance = options.includeProvenance
-      ? await this.getProvenance(options.graphId)
-      : undefined;
+    const provenance = options.includeProvenance ? await this.getProvenance(options.graphId) : undefined;
 
     const version = exportVersionOf({
       events: Object.values(scoped.events),
       arcs: Object.values(scoped.arcs),
       embedded: embedded ? [...embedded.values()].map((resolved) => resolved.entity) : undefined,
     });
-    const head =
-      `{"version":"${version}","metadata":${JSON.stringify(metadata)},"data":`;
+    const head = `{"version":"${version}","metadata":${JSON.stringify(metadata)},"data":`;
     const tail = (provenance ? `,"provenance":${JSON.stringify(provenance)}` : '') + '}';
 
     hooks.onPhase?.('writing');
     await pipeline(
-      Readable.from(
-        this.exportDocumentChunks(head, scoped, tail, hooks.onProgress, embedded)
-      ),
+      Readable.from(this.exportDocumentChunks(head, scoped, tail, hooks.onProgress, embedded)),
       fs.createWriteStream(filePath, { encoding: 'utf8' })
     );
 
@@ -624,18 +592,10 @@ export class ExportService {
     // The key order below matches `convertToExportFormat`; `crossGraphRefs`
     // last, and absent entirely when the graph has none.
     yield '{"events":';
-    yield* this.entityChunks(
-      data.events,
-      (id, entity) => this.convertEvent(id, entity, crossGraphRefs),
-      advance
-    );
+    yield* this.entityChunks(data.events, (id, entity) => this.convertEvent(id, entity, crossGraphRefs), advance);
 
     yield ',"arcs":';
-    yield* this.entityChunks(
-      data.arcs,
-      (id, entity) => this.convertArc(id, entity, crossGraphRefs),
-      advance
-    );
+    yield* this.entityChunks(data.arcs, (id, entity) => this.convertArc(id, entity, crossGraphRefs), advance);
 
     yield ',"causalRelationships":';
     yield* this.entityChunks(
@@ -645,11 +605,7 @@ export class ExportService {
     );
 
     yield ',"inferredPressures":';
-    yield* this.entityChunks(
-      data.pressures,
-      (id, entity) => this.convertPressure(id, entity),
-      advance
-    );
+    yield* this.entityChunks(data.pressures, (id, entity) => this.convertPressure(id, entity), advance);
 
     if (crossGraphRefs.length > 0) {
       // The payloads were resolved before the stream started (resolution is
@@ -754,11 +710,7 @@ export class ExportService {
     pressureCount: number
   ): number {
     return (
-      eventCount * 500 +
-      arcCount * 300 +
-      relationshipCount * 200 +
-      pressureCount * 400 +
-      2000 // Metadata overhead
+      eventCount * 500 + arcCount * 300 + relationshipCount * 200 + pressureCount * 400 + 2000 // Metadata overhead
     );
   }
 
@@ -805,11 +757,11 @@ export class ExportService {
 
     // Validate event references in relationships
     if (exportData.data?.events && exportData.data?.causalRelationships) {
-      const eventIds = new Set(exportData.data.events.map(e => e.id));
+      const eventIds = new Set(exportData.data.events.map((e) => e.id));
       for (const rel of exportData.data.causalRelationships) {
         // Skip cross-graph references
         if (rel.causeGraphId || rel.effectGraphId) continue;
-        
+
         if (!eventIds.has(rel.cause_event_id)) {
           warnings.push(`Relationship ${rel.id} references missing cause event ${rel.cause_event_id}`);
         }
@@ -871,7 +823,7 @@ export class ExportService {
       const relationship = rel as Record<string, unknown>;
       const causeId = relationship.cause_event_id as string;
       const effectId = relationship.effect_event_id as string;
-      
+
       if (includedEventIds.has(causeId) && includedEventIds.has(effectId)) {
         result.relationships[id] = rel;
       }
@@ -885,7 +837,7 @@ export class ExportService {
       const p = pressure as Record<string, unknown>;
       const affectedArcs = Array.isArray(p.affected_arc_ids) ? (p.affected_arc_ids as string[]) : [];
 
-      if (affectedArcs.some(arcId => includedArcIds.has(arcId))) {
+      if (affectedArcs.some((arcId) => includedArcIds.has(arcId))) {
         const evidence = Array.isArray(p.evidence_event_ids) ? (p.evidence_event_ids as string[]) : [];
         result.pressures[id] = {
           ...p,
@@ -968,17 +920,13 @@ export class ExportService {
     const crossGraphRefs: CrossGraphRef[] = [];
 
     for (const [id, event] of Object.entries(data.events)) {
-      events.push(
-        this.convertEvent(id, event as Record<string, unknown>, crossGraphRefs)
-      );
+      events.push(this.convertEvent(id, event as Record<string, unknown>, crossGraphRefs));
     }
     for (const [id, arc] of Object.entries(data.arcs)) {
       arcs.push(this.convertArc(id, arc as Record<string, unknown>, crossGraphRefs));
     }
     for (const [id, rel] of Object.entries(data.relationships)) {
-      relationships.push(
-        this.convertRelationship(id, rel as Record<string, unknown>, crossGraphRefs)
-      );
+      relationships.push(this.convertRelationship(id, rel as Record<string, unknown>, crossGraphRefs));
     }
     for (const [id, pressure] of Object.entries(data.pressures)) {
       pressures.push(this.convertPressure(id, pressure as Record<string, unknown>));
@@ -1007,11 +955,7 @@ export class ExportService {
    * insertion order, and the streamed data section has to be byte-identical to
    * `JSON.stringify(convertToExportFormat(data))` for the checksums to match.
    */
-  private convertEvent(
-    id: string,
-    e: Record<string, unknown>,
-    crossGraphRefs: CrossGraphRef[]
-  ): ExportedEvent {
+  private convertEvent(id: string, e: Record<string, unknown>, crossGraphRefs: CrossGraphRef[]): ExportedEvent {
     const { metadata, refs } = this.takeCrossGraphRefs(e.metadata, id, 'event');
     crossGraphRefs.push(...refs);
     return {
@@ -1025,11 +969,7 @@ export class ExportService {
     };
   }
 
-  private convertArc(
-    id: string,
-    a: Record<string, unknown>,
-    crossGraphRefs: CrossGraphRef[]
-  ): ExportedArc {
+  private convertArc(id: string, a: Record<string, unknown>, crossGraphRefs: CrossGraphRef[]): ExportedArc {
     const { metadata, refs } = this.takeCrossGraphRefs(a.metadata, id, 'arc');
     crossGraphRefs.push(...refs);
     return {
@@ -1123,10 +1063,7 @@ export class ExportService {
    * reason is recorded so a consumer can tell "not embedded" from "not
    * allowed to".
    */
-  private async embedReferencedEntities(
-    refs: CrossGraphRef[],
-    options: ExportOptions
-  ): Promise<void> {
+  private async embedReferencedEntities(refs: CrossGraphRef[], options: ExportOptions): Promise<void> {
     const canRead = options.canReadGraph ?? (() => false);
 
     // The references are grouped by the graph they point at, so each graph is
@@ -1209,10 +1146,7 @@ export class ExportService {
           // The lookup has to be an own-property one: an id of "constructor"
           // would otherwise resolve to `Object.prototype` and be embedded as
           // though it were an entity.
-          const source =
-            ref.referencedEntityType === 'event'
-              ? referenced.events
-              : referenced.arcs;
+          const source = ref.referencedEntityType === 'event' ? referenced.events : referenced.arcs;
           if (!Object.prototype.hasOwnProperty.call(source, ref.referencedEntityId) || !raw) {
             for (const missing of graphRefs.filter((r) => r.referencedEntityId === ref.referencedEntityId)) {
               missing.embeddedEntityStatus = 'missing';
@@ -1266,9 +1200,7 @@ export class ExportService {
    * could not be read, which is a different thing: a consumer must not treat
    * a transient read error as "the referenced entity is gone".
    */
-  private async loadGraphIfItExists(
-    graphId: string
-  ): Promise<ResolvedGraphData | null | 'unreadable'> {
+  private async loadGraphIfItExists(graphId: string): Promise<ResolvedGraphData | null | 'unreadable'> {
     // The id comes from free-form metadata, so it is checked before it is used
     // as a path.
     try {
@@ -1399,12 +1331,7 @@ export class ExportService {
 
   /** Entities an export payload contains, in the Req 5.4 sense. */
   private countExportDataEntities(data: ExportData): number {
-    return (
-      data.events.length +
-      data.arcs.length +
-      data.causalRelationships.length +
-      data.inferredPressures.length
-    );
+    return data.events.length + data.arcs.length + data.causalRelationships.length + data.inferredPressures.length;
   }
 
   private async getProvenance(graphId: string): Promise<ExportProvenance> {
@@ -1413,10 +1340,10 @@ export class ExportService {
 
     // Load provenance data from version history
     const { versions } = await this.graphRepository.getVersionHistory(graphId, 1000, 0);
-    
+
     // Track entity sources based on operation types
     const entitySourceMap = new Map<string, DataSource>();
-    
+
     for (const version of versions) {
       // Track imports
       if (version.operation === 'import') {
@@ -1427,7 +1354,7 @@ export class ExportService {
           entityCount: version.changes.added.length,
           userId: version.userId,
         });
-        
+
         // Mark imported entities as from 'import' source
         const sourceId = `import-v${version.version}`;
         if (!entitySourceMap.has(sourceId)) {
@@ -1443,7 +1370,7 @@ export class ExportService {
           entitySourceMap.get(sourceId)!.entityIds.push(change.id);
         }
       }
-      
+
       // Track manual creations
       if (version.operation === 'create') {
         const sourceId = `manual-v${version.version}`;
@@ -1470,9 +1397,7 @@ export class ExportService {
     }
 
     // Sort import history by date descending
-    importHistory.sort((a, b) => 
-      new Date(b.importedAt).getTime() - new Date(a.importedAt).getTime()
-    );
+    importHistory.sort((a, b) => new Date(b.importedAt).getTime() - new Date(a.importedAt).getTime());
 
     return {
       sources,

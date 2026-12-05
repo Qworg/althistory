@@ -149,14 +149,8 @@ describe('graph-scoped repositories', () => {
       // Shutting down every scoped store saves the pending writes.
       await container.graphContextStore.evictAll();
 
-      const rawA = await fs.readFile(
-        container.graphContextStore.getFilePath('graph-a'),
-        'utf8'
-      );
-      const rawB = await fs.readFile(
-        container.graphContextStore.getFilePath('graph-b'),
-        'utf8'
-      );
+      const rawA = await fs.readFile(container.graphContextStore.getFilePath('graph-a'), 'utf8');
+      const rawB = await fs.readFile(container.graphContextStore.getFilePath('graph-b'), 'utf8');
       expect(rawA).toContain(eventA.id);
       expect(rawA).not.toContain(eventB.id);
       expect(rawB).toContain(eventB.id);
@@ -168,12 +162,8 @@ describe('graph-scoped repositories', () => {
       const reloadedB = await container.graphScopedRepositories('graph-b');
 
       expect(reloadedA.eventRepository).not.toBe(graphA.eventRepository);
-      expect((await reloadedA.eventRepository.findAll()).map((event) => event.id)).toEqual([
-        eventA.id,
-      ]);
-      expect((await reloadedB.eventRepository.findAll()).map((event) => event.id)).toEqual([
-        eventB.id,
-      ]);
+      expect((await reloadedA.eventRepository.findAll()).map((event) => event.id)).toEqual([eventA.id]);
+      expect((await reloadedB.eventRepository.findAll()).map((event) => event.id)).toEqual([eventB.id]);
     });
   });
 

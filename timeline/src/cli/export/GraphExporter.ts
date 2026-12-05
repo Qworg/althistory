@@ -2,7 +2,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Event, Arc } from '@/models';
 import { ExportFormat, ExportResultDto } from '../types';
-import { type DatePrecision, type WorldCalendarSet, compareInstants, dateCalendarOf, datePrecisionOf, describeCalendarSet, formatDateEntry } from '@althistory/calendar';
+import {
+  type DatePrecision,
+  type WorldCalendarSet,
+  compareInstants,
+  dateCalendarOf,
+  datePrecisionOf,
+  describeCalendarSet,
+  formatDateEntry,
+} from '@althistory/calendar';
 import { formatTypedDate } from '@/utils/historicalDate';
 import { resolveUserPath } from '../utils/userPath';
 import { ValidationErrorCLI } from '../utils/exitCodes';
@@ -59,18 +67,45 @@ export function renderExport(document: string, format: ExportFormat): string {
   // Every format with the document's calendars, so a world's dates are its own.
   switch (format) {
     case 'markdown':
-      return exporter.generateMarkdown(parsed.graphId, parsed.graphName, parsed.description, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
+      return exporter.generateMarkdown(
+        parsed.graphId,
+        parsed.graphName,
+        parsed.description,
+        parsed.events,
+        parsed.arcs,
+        parsed.relationships,
+        parsed.calendar
+      );
     case 'dot':
-      return exporter.generateDot(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
+      return exporter.generateDot(
+        parsed.graphId,
+        parsed.graphName,
+        parsed.events,
+        parsed.arcs,
+        parsed.relationships,
+        parsed.calendar
+      );
     case 'graphml':
-      return exporter.generateGraphML(parsed.graphId, parsed.graphName, parsed.events, parsed.arcs, parsed.relationships, parsed.calendar);
+      return exporter.generateGraphML(
+        parsed.graphId,
+        parsed.graphName,
+        parsed.events,
+        parsed.arcs,
+        parsed.relationships,
+        parsed.calendar
+      );
     default:
       throw new ValidationErrorCLI(`Unknown export format: ${String(format)} (json, markdown, dot or graphml)`);
   }
 }
 
 /** An export as the CLI answers it, written to `outputPath` (read against the caller's directory) when one is given. */
-export async function exportResult(graphId: string, format: ExportFormat, content: string, outputPath?: string): Promise<ExportResultDto> {
+export async function exportResult(
+  graphId: string,
+  format: ExportFormat,
+  content: string,
+  outputPath?: string
+): Promise<ExportResultDto> {
   const resolvedPath = outputPath ? resolveUserPath(outputPath) : undefined;
   if (resolvedPath) {
     await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
@@ -146,7 +181,10 @@ export class GraphExporter {
 
     if (description) {
       // Quoted, line by line, so it cannot start a section of its own.
-      md += `### Description\n${description.split(LINE_BREAKS).map((line) => `> ${line}`).join('\n')}\n\n`;
+      md += `### Description\n${description
+        .split(LINE_BREAKS)
+        .map((line) => `> ${line}`)
+        .join('\n')}\n\n`;
     }
 
     if (sortedArcs.length > 0) {
@@ -174,7 +212,13 @@ export class GraphExporter {
     md += `|:---|:---|:---|:---|:---|:---|:---|\n`;
 
     for (const e of sortedEvents) {
-      const dateStr = markdownDate(e.timestamp, calendar, datePrecisionOf(e.metadata), 'start', dateCalendarOf(e.metadata));
+      const dateStr = markdownDate(
+        e.timestamp,
+        calendar,
+        datePrecisionOf(e.metadata),
+        'start',
+        dateCalendarOf(e.metadata)
+      );
       const causes = (leadsTo.get(e.id) ?? [])
         .map((r) => `${markdownCode(r.effect_event_id)} (${markdownCell(r.relationship_type)})`)
         .join(', ');
@@ -326,10 +370,7 @@ export class GraphExporter {
     // GraphML invalid: a cross-graph relationship names an event this graph
     // does not hold. The edge is left out, and the export says how many were
     // left out rather than pretending the graph has no relationships.
-    const nodeIds = new Set<string>([
-      ...arcs.map((arc) => arc.id),
-      ...events.map((event) => event.id),
-    ]);
+    const nodeIds = new Set<string>([...arcs.map((arc) => arc.id), ...events.map((event) => event.id)]);
 
     for (const r of relationships) {
       if (!nodeIds.has(r.cause_event_id) || !nodeIds.has(r.effect_event_id)) {
@@ -362,8 +403,7 @@ export class GraphExporter {
       calendar
         ? formatDateEntry(e.timestamp, datePrecisionOf(e.metadata), calendar, 'start', dateCalendarOf(e.metadata))
         : formatTypedDate(e.timestamp, datePrecisionOf(e.metadata));
-    const sanitizeLabel = (str: string): string =>
-      str.replace(/"/g, '\\"').replace(/\n/g, ' ');
+    const sanitizeLabel = (str: string): string => str.replace(/"/g, '\\"').replace(/\n/g, ' ');
 
     let dot = `digraph "${sanitizeLabel(graphName || graphId)}" {\n`;
     dot += `  rankdir=LR;\n`;

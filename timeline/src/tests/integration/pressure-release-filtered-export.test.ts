@@ -43,7 +43,16 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
     key = (
       await container.authService.createApiKey({
         name: 'Pressures',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+        ],
       })
     ).key;
 
@@ -66,13 +75,25 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
   async function graphWithPressure(name: string) {
     const graphId = (await container.graphService.createGraph({ name })).id;
     const event = async (description: string, year: number) =>
-      (await send('post', graphId, '/api/events', { description, actor: 'A', target: 'B', timestamp: `${year}-01-01T00:00:00.000Z` }).expect(201)).body
-        .data.id as string;
+      (
+        await send('post', graphId, '/api/events', {
+          description,
+          actor: 'A',
+          target: 'B',
+          timestamp: `${year}-01-01T00:00:00.000Z`,
+        }).expect(201)
+      ).body.data.id as string;
     const e1 = await event('E1', 1700);
     const e2 = await event('E2', 1710);
     const e3 = await event('E3', 1720);
-    const parent = (await send('post', graphId, '/api/arcs', { name: 'Parent', start_time: '1690-01-01T00:00:00.000Z', end_time: '1800-01-01T00:00:00.000Z', level: 0 }).expect(201)).body.data
-      .id as string;
+    const parent = (
+      await send('post', graphId, '/api/arcs', {
+        name: 'Parent',
+        start_time: '1690-01-01T00:00:00.000Z',
+        end_time: '1800-01-01T00:00:00.000Z',
+        level: 0,
+      }).expect(201)
+    ).body.data.id as string;
     const child = (
       await send('post', graphId, '/api/arcs', {
         name: 'Child',
@@ -94,7 +115,15 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
           {
             type: 'pressure',
             id: 'pr1',
-            data: { id: 'pr1', description: 'Pressure', confidence_score: 0.6, pressure_type: 'economic', evidence: [], evidence_event_ids: [e1, e2, e3], affected_arc_ids: [parent, child] },
+            data: {
+              id: 'pr1',
+              description: 'Pressure',
+              confidence_score: 0.6,
+              pressure_type: 'economic',
+              evidence: [],
+              evidence_event_ids: [e1, e2, e3],
+              affected_arc_ids: [parent, child],
+            },
           },
         ],
         modified: [],
@@ -108,7 +137,12 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
 
   async function exported(graphId: string, filters?: ExportFilters): Promise<AlthistoryExport> {
     return (
-      await container.exportService.exportGraph({ graphId, scope: filters ? 'filtered' : 'full', filters, includeProvenance: false })
+      await container.exportService.exportGraph({
+        graphId,
+        scope: filters ? 'filtered' : 'full',
+        filters,
+        includeProvenance: false,
+      })
     ).export;
   }
 
@@ -125,7 +159,10 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
     expect(head.pressures.pr1.evidence_event_ids).toEqual([e2, e3]);
     expect(await importErrors(await exported(graphId))).toEqual([]);
 
-    await send('post', graphId, '/api/batch/transaction', { graphId, operations: [{ type: 'delete_event', data: { id: e3 } }] }).expect(200);
+    await send('post', graphId, '/api/batch/transaction', {
+      graphId,
+      operations: [{ type: 'delete_event', data: { id: e3 } }],
+    }).expect(200);
     head = await container.graphRepository.checkout(graphId);
     expect(head.pressures.pr1.evidence_event_ids).toEqual([e2]);
     expect(await importErrors(await exported(graphId))).toEqual([]);
@@ -136,7 +173,15 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
     await (await container.graphScopedRepositories(graphId)).eventRepository.delete(e1);
 
     // An importer's batch: it brings a pressure naming e1, and e1 is gone.
-    const brought = { id: 'pr2', description: 'Brought', confidence_score: 0.5, pressure_type: 'social', evidence: [], evidence_event_ids: [e1, e2], affected_arc_ids: [parent] };
+    const brought = {
+      id: 'pr2',
+      description: 'Brought',
+      confidence_score: 0.5,
+      pressure_type: 'social',
+      evidence: [],
+      evidence_event_ids: [e1, e2],
+      affected_arc_ids: [parent],
+    };
     await container.graphWriteVersioningService.recordBatch(
       graphId,
       { events: new Map([[e1, null]]), deletesLinks: true, pressures: new Map([['pr2', brought]]) },

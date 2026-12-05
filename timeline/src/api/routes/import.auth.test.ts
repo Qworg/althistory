@@ -87,8 +87,7 @@ describe('Import routes (real auth)', () => {
       name: string,
       permissions: Parameters<typeof container.authService.createApiKey>[0]['permissions'],
       allowedGraphs: string[] | '*' = '*'
-    ): Promise<string> =>
-      (await container.authService.createApiKey({ name, permissions, allowedGraphs })).key;
+    ): Promise<string> => (await container.authService.createApiKey({ name, permissions, allowedGraphs })).key;
 
     importAnyKey = await createKey('Import any graph', ['import']);
     otherImportKey = await createKey('Another importer', ['import']);
@@ -197,19 +196,10 @@ describe('Import routes (real auth)', () => {
         .expect(202);
       const jobId: string = started.body.jobId;
 
-      await request(app)
-        .get(`/api/import/jobs/${jobId}`)
-        .set('X-API-Key', otherImportKey)
-        .expect(404);
-      await request(app)
-        .post(`/api/import/jobs/${jobId}/cancel`)
-        .set('X-API-Key', otherImportKey)
-        .expect(404);
+      await request(app).get(`/api/import/jobs/${jobId}`).set('X-API-Key', otherImportKey).expect(404);
+      await request(app).post(`/api/import/jobs/${jobId}/cancel`).set('X-API-Key', otherImportKey).expect(404);
 
-      const own = await request(app)
-        .get(`/api/import/jobs/${jobId}`)
-        .set('X-API-Key', importAnyKey)
-        .expect(200);
+      const own = await request(app).get(`/api/import/jobs/${jobId}`).set('X-API-Key', importAnyKey).expect(200);
       expect(own.body.id).toBe(jobId);
     });
   });

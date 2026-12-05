@@ -20,11 +20,16 @@ async function freshModules() {
   readFeedbackConfig = feedback.readFeedbackConfig;
 }
 
-function makeService(env: Record<string, string> = { FEEDBACK_GITHUB_REPO: 'owner/repo', FEEDBACK_GITHUB_TOKEN: 'tok' }) {
+function makeService(
+  env: Record<string, string> = { FEEDBACK_GITHUB_REPO: 'owner/repo', FEEDBACK_GITHUB_TOKEN: 'tok' }
+) {
   const fetchImpl = vi.fn(async (url: string) => {
     if (url.includes('/contents/')) return new Response('{}', { status: 201 });
-    if (url.endsWith('/repos/owner/repo')) return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 });
-    return new Response(JSON.stringify({ number: 7, html_url: 'https://github.com/owner/repo/issues/7' }), { status: 201 });
+    if (url.endsWith('/repos/owner/repo'))
+      return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 });
+    return new Response(JSON.stringify({ number: 7, html_url: 'https://github.com/owner/repo/issues/7' }), {
+      status: 201,
+    });
   });
   return { service: new FeedbackServiceClass(readFeedbackConfig(env), fetchImpl), fetchImpl };
 }
@@ -34,7 +39,10 @@ async function makeApp(service: FeedbackService) {
   const { errorHandler } = await import('@/api/middleware');
   const app = express();
   app.use(express.json({ limit: '10mb' }));
-  app.use('/api/feedback', createFeedbackRouter(() => service));
+  app.use(
+    '/api/feedback',
+    createFeedbackRouter(() => service)
+  );
   app.use(errorHandler);
   return app;
 }
@@ -57,14 +65,23 @@ describe('/api/feedback', () => {
     const { service, fetchImpl } = makeService();
     const res = await request(await makeApp(service))
       .post('/api/feedback')
-      .send({ kind: 'bug', title: 'Broken', body: 'It broke', screenshot: `data:image/png;base64,${PNG.toString('base64')}` });
+      .send({
+        kind: 'bug',
+        title: 'Broken',
+        body: 'It broke',
+        screenshot: `data:image/png;base64,${PNG.toString('base64')}`,
+      });
     expect(res.status).toBe(201);
     expect(res.body.data).toEqual({ number: 7, url: 'https://github.com/owner/repo/issues/7', screenshotStored: true });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it('answers 400 for a malformed report without counting it or calling GitHub', async () => {
-    const { service, fetchImpl } = makeService({ FEEDBACK_GITHUB_REPO: 'o/r', FEEDBACK_GITHUB_TOKEN: 't', FEEDBACK_RATE_PER_CLIENT: '1' });
+    const { service, fetchImpl } = makeService({
+      FEEDBACK_GITHUB_REPO: 'o/r',
+      FEEDBACK_GITHUB_TOKEN: 't',
+      FEEDBACK_RATE_PER_CLIENT: '1',
+    });
     const app = await makeApp(service);
     const bad = await request(app).post('/api/feedback').send({ kind: 'bug', title: '' });
     expect(bad.status).toBe(400);
@@ -74,7 +91,11 @@ describe('/api/feedback', () => {
   });
 
   it('answers 429 with Retry-After once a client has sent its quota', async () => {
-    const { service } = makeService({ FEEDBACK_GITHUB_REPO: 'o/r', FEEDBACK_GITHUB_TOKEN: 't', FEEDBACK_RATE_PER_CLIENT: '1' });
+    const { service } = makeService({
+      FEEDBACK_GITHUB_REPO: 'o/r',
+      FEEDBACK_GITHUB_TOKEN: 't',
+      FEEDBACK_RATE_PER_CLIENT: '1',
+    });
     const app = await makeApp(service);
     expect((await request(app).post('/api/feedback').send({ kind: 'idea', title: 'one' })).status).toBe(201);
     const second = await request(app).post('/api/feedback').send({ kind: 'idea', title: 'two' });
@@ -83,14 +104,19 @@ describe('/api/feedback', () => {
     expect(second.body.error.code).toBe('FEEDBACK_RATE_LIMITED');
     // The error envelope every route answers with (#116), beside `success: false`.
     expect(second.body.success).toBe(false);
-    expect(second.body.error).toMatchObject({ path: '/api/feedback', retryAfter: Number(second.headers['retry-after']) });
+    expect(second.body.error).toMatchObject({
+      path: '/api/feedback',
+      retryAfter: Number(second.headers['retry-after']),
+    });
     expect(typeof second.body.error.timestamp).toBe('string');
     expect(typeof second.body.error.requestId).toBe('string');
   });
 
   it('answers 503 when the server has no token, so the app uses the GitHub form', async () => {
     const { service, fetchImpl } = makeService({ FEEDBACK_GITHUB_REPO: 'o/r' });
-    const res = await request(await makeApp(service)).post('/api/feedback').send({ kind: 'bug', title: 'x' });
+    const res = await request(await makeApp(service))
+      .post('/api/feedback')
+      .send({ kind: 'bug', title: 'x' });
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('FEEDBACK_NOT_CONFIGURED');
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -101,7 +127,9 @@ describe('/api/feedback', () => {
       readFeedbackConfig({ FEEDBACK_GITHUB_REPO: 'o/r', FEEDBACK_GITHUB_TOKEN: 'secret' }),
       async () => new Response(JSON.stringify({ message: 'Bad credentials' }), { status: 401 })
     );
-    const res = await request(await makeApp(service)).post('/api/feedback').send({ kind: 'bug', title: 'x' });
+    const res = await request(await makeApp(service))
+      .post('/api/feedback')
+      .send({ kind: 'bug', title: 'x' });
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('FEEDBACK_REFUSED');
     expect(JSON.stringify(res.body)).not.toContain('secret');
@@ -136,7 +164,9 @@ describe('/api/feedback, after the first review', () => {
       readFeedbackConfig({ FEEDBACK_GITHUB_REPO: 'o/r', FEEDBACK_GITHUB_TOKEN: 't' }),
       async () => new Response('{}', { status: 504 })
     );
-    const res = await request(await makeApp(service)).post('/api/feedback').send({ kind: 'bug', title: 'x' });
+    const res = await request(await makeApp(service))
+      .post('/api/feedback')
+      .send({ kind: 'bug', title: 'x' });
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('FEEDBACK_MAYBE_FILED');
   });
@@ -144,10 +174,11 @@ describe('/api/feedback, after the first review', () => {
   it('sends Retry-After when GitHub is limiting the token', async () => {
     const service = new FeedbackServiceClass(
       readFeedbackConfig({ FEEDBACK_GITHUB_REPO: 'o/r', FEEDBACK_GITHUB_TOKEN: 't' }),
-      async () =>
-        new Response(JSON.stringify({ message: 'limit' }), { status: 429, headers: { 'retry-after': '30' } })
+      async () => new Response(JSON.stringify({ message: 'limit' }), { status: 429, headers: { 'retry-after': '30' } })
     );
-    const res = await request(await makeApp(service)).post('/api/feedback').send({ kind: 'bug', title: 'x' });
+    const res = await request(await makeApp(service))
+      .post('/api/feedback')
+      .send({ kind: 'bug', title: 'x' });
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('FEEDBACK_GITHUB_LIMITED');
     expect(res.headers['retry-after']).toBe('30');
@@ -161,9 +192,17 @@ describe('/api/feedback, turned off', () => {
   });
 
   it('says it is off, and refuses reports without calling GitHub', async () => {
-    const { service, fetchImpl } = makeService({ FEEDBACK_ENABLED: 'false', FEEDBACK_GITHUB_REPO: 'owner/repo', FEEDBACK_GITHUB_TOKEN: 't' });
+    const { service, fetchImpl } = makeService({
+      FEEDBACK_ENABLED: 'false',
+      FEEDBACK_GITHUB_REPO: 'owner/repo',
+      FEEDBACK_GITHUB_TOKEN: 't',
+    });
     const app = await makeApp(service);
-    expect((await request(app).get('/api/feedback/config')).body.data).toEqual({ enabled: false, serverFiling: false, repo: null });
+    expect((await request(app).get('/api/feedback/config')).body.data).toEqual({
+      enabled: false,
+      serverFiling: false,
+      repo: null,
+    });
     const res = await request(app).post('/api/feedback').send({ kind: 'bug', title: 'x' });
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('FEEDBACK_DISABLED');

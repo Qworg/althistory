@@ -1,6 +1,6 @@
 /**
  * Structured Logger utility for consistent logging across the application.
- * 
+ *
  * Features:
  * - Structured JSON output for production
  * - Human-readable output for development
@@ -113,12 +113,7 @@ export class Logger implements ILogger {
     });
   }
 
-  private log(
-    level: LogLevel,
-    message: string,
-    context?: LogContext,
-    error?: LogEntry['error']
-  ): void {
+  private log(level: LogLevel, message: string, context?: LogContext, error?: LogEntry['error']): void {
     if (LOG_LEVEL_PRIORITY[level] < LOG_LEVEL_PRIORITY[this.minLevel]) {
       return;
     }
@@ -195,8 +190,8 @@ export class Logger implements ILogger {
   private outputHuman(entry: LogEntry): void {
     const levelColors: Record<LogLevel, string> = {
       debug: '\x1b[36m', // cyan
-      info: '\x1b[32m',  // green
-      warn: '\x1b[33m',  // yellow
+      info: '\x1b[32m', // green
+      warn: '\x1b[33m', // yellow
       error: '\x1b[31m', // red
     };
     const reset = '\x1b[0m';
@@ -204,7 +199,7 @@ export class Logger implements ILogger {
 
     const levelStr = `${levelColors[entry.level]}[${entry.level.toUpperCase()}]${reset}`;
     const timeStr = `${dim}${entry.timestamp}${reset}`;
-    
+
     let output = `${timeStr} ${levelStr} ${entry.message}`;
 
     if (entry.context && Object.keys(entry.context).length > 0) {
@@ -283,11 +278,21 @@ export function createLogger(component: string, additionalContext?: LogContext):
  * Silent logger for testing - suppresses all output
  */
 export class SilentLogger implements ILogger {
-  debug(): void { /* noop */ }
-  info(): void { /* noop */ }
-  warn(): void { /* noop */ }
-  error(): void { /* noop */ }
-  child(): ILogger { return this; }
+  debug(): void {
+    /* noop */
+  }
+  info(): void {
+    /* noop */
+  }
+  warn(): void {
+    /* noop */
+  }
+  error(): void {
+    /* noop */
+  }
+  child(): ILogger {
+    return this;
+  }
 }
 
 /**

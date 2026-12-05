@@ -66,7 +66,9 @@ describe('cancellableSession writes', () => {
     });
     const budget = new RequestBudget(10, () => undefined);
     budget.start();
-    const outcome = await runWithBudget(budget, () => cancellableSession(session).run('CREATE (n:X)')).catch((e: unknown) => e);
+    const outcome = await runWithBudget(budget, () => cancellableSession(session).run('CREATE (n:X)')).catch(
+      (e: unknown) => e
+    );
     budget.dispose();
 
     expect(outcome).toBeInstanceOf(RequestCancelledError);
@@ -81,7 +83,8 @@ describe('cancellableSession writes', () => {
       throw new Error("A query with 'CALL { ... } IN TRANSACTIONS' can only be executed in an implicit transaction");
     });
     vi.mocked(session.run).mockResolvedValue({ records: [] } as never);
-    const query = 'MATCH (n:Event) WHERE n.graphId = $graphId CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS';
+    const query =
+      'MATCH (n:Event) WHERE n.graphId = $graphId CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS';
     const budget = new RequestBudget(60_000, () => undefined);
     budget.start();
     const result = await runWithBudget(budget, () => cancellableSession(session).run(query, { graphId: 'g' }));

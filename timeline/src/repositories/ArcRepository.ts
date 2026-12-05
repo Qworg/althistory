@@ -13,7 +13,7 @@ import {
   graphPatternProperty,
   GraphScopedRepositoryOptions,
   idTakenBy,
-  idTakenMessage
+  idTakenMessage,
 } from './graphScope';
 
 type AnySession = Session | LocalSession;
@@ -54,8 +54,7 @@ interface IntegerLike {
 }
 
 function isIntegerLike(value: unknown): value is IntegerLike {
-  return typeof value === 'object' && value !== null
-    && 'toNumber' in value && typeof value.toNumber === 'function';
+  return typeof value === 'object' && value !== null && 'toNumber' in value && typeof value.toNumber === 'function';
 }
 
 function isPropertyBag(value: unknown): value is Record<string, unknown> {
@@ -225,7 +224,7 @@ export class ArcRepository {
       start_time: arc.start_time.toISOString(),
       end_time: arc.end_time.toISOString(),
       level: arc.level,
-      metadata: JSON.stringify(arc.metadata || {})
+      metadata: JSON.stringify(arc.metadata || {}),
     };
     // A scoped repository stamps its graph on the row it writes: an unstamped
     // row would be invisible to the graph that created it.
@@ -247,7 +246,11 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       // An event of this graph with the id: Neo4j's per-label constraint would let it through (#58).
-      if (!options.fromHead && !(this.databaseManager instanceof LocalDatabaseManager) && (await idTakenBy(session, 'Event', arc.id, this.graphId))) {
+      if (
+        !options.fromHead &&
+        !(this.databaseManager instanceof LocalDatabaseManager) &&
+        (await idTakenBy(session, 'Event', arc.id, this.graphId))
+      ) {
         throw new ValidationError(idTakenMessage('Arc', arc.id, 'Event'), 'id', arc.id);
       }
 
@@ -325,7 +328,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find arcs: ${error}`);
@@ -356,7 +359,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find arcs by level: ${error}`);
@@ -371,7 +374,7 @@ export class ArcRepository {
   async findOverlappingArcs(timeRange: TimeRange, limit?: number, offset?: number): Promise<Arc[]> {
     const parameters: Record<string, unknown> = {
       startTime: timeRange.start.toISOString(),
-      endTime: timeRange.end.toISOString()
+      endTime: timeRange.end.toISOString(),
     };
     const graphMap = graphPatternMap(parameters, this.graphId);
 
@@ -391,7 +394,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find overlapping arcs: ${error}`);
@@ -406,7 +409,7 @@ export class ArcRepository {
   async findContainingArcs(timeRange: TimeRange, limit?: number, offset?: number): Promise<Arc[]> {
     const parameters: Record<string, unknown> = {
       startTime: timeRange.start.toISOString(),
-      endTime: timeRange.end.toISOString()
+      endTime: timeRange.end.toISOString(),
     };
     const graphMap = graphPatternMap(parameters, this.graphId);
 
@@ -426,7 +429,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find containing arcs: ${error}`);
@@ -465,7 +468,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find nested arcs: ${error}`);
@@ -496,7 +499,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find direct children: ${error}`);
@@ -527,7 +530,7 @@ export class ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find parent arcs: ${error}`);
@@ -585,7 +588,7 @@ export class ArcRepository {
       start_time: updatedArc.start_time.toISOString(),
       end_time: updatedArc.end_time.toISOString(),
       level: updatedArc.level,
-      metadata: JSON.stringify(updatedArc.metadata || {})
+      metadata: JSON.stringify(updatedArc.metadata || {}),
     };
     // The graph filter is what stops this update from reaching an id that only
     // exists in another graph.
@@ -626,7 +629,11 @@ export class ArcRepository {
    * judged as any write is (it must lie within the parent it now names) unless
    * the hierarchy has judged the whole move already (`validated`).
    */
-  async setHierarchy(id: string, hierarchy: { level: number; metadata: Record<string, unknown> }, options: ArcWriteOptions = {}): Promise<Arc | null> {
+  async setHierarchy(
+    id: string,
+    hierarchy: { level: number; metadata: Record<string, unknown> },
+    options: ArcWriteOptions = {}
+  ): Promise<Arc | null> {
     const existing = await this.findById(id);
     if (!existing) return null;
     const next = existing.update(hierarchy);
@@ -636,7 +643,7 @@ export class ArcRepository {
     const parameters: Record<string, unknown> = {
       id,
       level: next.level,
-      metadata: JSON.stringify(next.metadata || {})
+      metadata: JSON.stringify(next.metadata || {}),
     };
     const graphProperty = graphPatternProperty(parameters, this.graphId);
     const query = `
@@ -772,22 +779,31 @@ export class ArcRepository {
     const parentId = typeof arc.metadata?.parentArcId === 'string' ? arc.metadata.parentArcId : '';
     if (parentId && parentId !== arc.id) {
       const parent = await this.findById(parentId);
-      if (parent && (compareInstants(arc.start_time, parent.start_time) < 0 || compareInstants(arc.end_time, parent.end_time) > 0)) {
+      if (
+        parent &&
+        (compareInstants(arc.start_time, parent.start_time) < 0 || compareInstants(arc.end_time, parent.end_time) > 0)
+      ) {
         throw new ValidationError(
           `Temporal boundary violation: Arc "${arc.name}" (${arc.start_time.toISOString()} to ${arc.end_time.toISOString()}) ` +
-          `must lie within its parent "${parent.name}" (${parent.start_time.toISOString()} to ${parent.end_time.toISOString()})`,
+            `must lie within its parent "${parent.name}" (${parent.start_time.toISOString()} to ${parent.end_time.toISOString()})`,
           'start_time'
         );
       }
     }
-    const spanChanged = existing && (compareInstants(arc.start_time, existing.start_time) !== 0 || compareInstants(arc.end_time, existing.end_time) !== 0);
+    const spanChanged =
+      existing &&
+      (compareInstants(arc.start_time, existing.start_time) !== 0 ||
+        compareInstants(arc.end_time, existing.end_time) !== 0);
     if (existing && spanChanged) {
       for (const child of await this.findAll()) {
         if (child.id === arc.id || child.metadata?.parentArcId !== arc.id) continue;
-        if (compareInstants(child.start_time, arc.start_time) < 0 || compareInstants(child.end_time, arc.end_time) > 0) {
+        if (
+          compareInstants(child.start_time, arc.start_time) < 0 ||
+          compareInstants(child.end_time, arc.end_time) > 0
+        ) {
           throw new ValidationError(
             `Temporal boundary violation: Arc "${arc.name}" would no longer contain its child "${child.name}" ` +
-            `(${child.start_time.toISOString()} to ${child.end_time.toISOString()})`,
+              `(${child.start_time.toISOString()} to ${child.end_time.toISOString()})`,
             'start_time'
           );
         }
@@ -822,14 +838,12 @@ export class ArcRepository {
     return new Arc({
       id: readOptionalString(properties.id),
       name: readString(properties.name, 'name'),
-      description: properties.description
-        ? readString(properties.description, 'description')
-        : undefined,
+      description: properties.description ? readString(properties.description, 'description') : undefined,
       // Convert Neo4j DateTime to JavaScript Date
       start_time: readDate(properties.start_time, 'start_time'),
       end_time: readDate(properties.end_time, 'end_time'),
       level: readNumber(properties.level, 'level'),
-      metadata: readMetadata(properties.metadata, 'metadata')
+      metadata: readMetadata(properties.metadata, 'metadata'),
     });
   }
 }
@@ -924,7 +938,7 @@ export class AdvancedArcRepository extends ArcRepository {
     const session = this.getSession();
     try {
       const result = await runTemporal(session, query, parameters);
-      return result.records.map(record => this.mapRecordToArc(record));
+      return result.records.map((record) => this.mapRecordToArc(record));
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to search arcs: ${error}`);
@@ -944,7 +958,7 @@ export class AdvancedArcRepository extends ArcRepository {
 
     const hierarchyNode: ArcHierarchyNode = {
       arc: rootArc,
-      children: []
+      children: [],
     };
 
     await this.buildHierarchyTree(hierarchyNode, maxDepth);
@@ -964,7 +978,7 @@ export class AdvancedArcRepository extends ArcRepository {
     for (const child of children) {
       const childNode: ArcHierarchyNode = {
         arc: child,
-        children: []
+        children: [],
       };
 
       node.children.push(childNode);

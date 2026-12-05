@@ -154,17 +154,17 @@ describe('assertPublicWebUrlResolved', () => {
     // that only reads the URL's text: the name is public, the address is not.
     const resolver = resolverFor({ '127.0.0.1.nip.io': ['127.0.0.1'] });
 
-    await expect(
-      assertPublicWebUrlResolved('https://127.0.0.1.nip.io/history', resolver)
-    ).rejects.toThrow(/resolves to the internal address 127\.0\.0\.1/);
+    await expect(assertPublicWebUrlResolved('https://127.0.0.1.nip.io/history', resolver)).rejects.toThrow(
+      /resolves to the internal address 127\.0\.0\.1/
+    );
   });
 
   it('refuses a name that resolves to the link-local metadata address', async () => {
     const resolver = resolverFor({ 'metadata.example': ['169.254.169.254'] });
 
-    await expect(
-      assertPublicWebUrlResolved('https://metadata.example/latest', resolver)
-    ).rejects.toThrow(/internal address/);
+    await expect(assertPublicWebUrlResolved('https://metadata.example/latest', resolver)).rejects.toThrow(
+      /internal address/
+    );
   });
 
   it('refuses a name when *any* of its addresses is internal', async () => {
@@ -172,17 +172,15 @@ describe('assertPublicWebUrlResolved', () => {
     // is public: the connection may go to any of them.
     const resolver = resolverFor({ 'split.example': ['93.184.216.34', '10.0.0.7'] });
 
-    await expect(
-      assertPublicWebUrlResolved('https://split.example/history', resolver)
-    ).rejects.toThrow(/10\.0\.0\.7/);
-  })
+    await expect(assertPublicWebUrlResolved('https://split.example/history', resolver)).rejects.toThrow(/10\.0\.0\.7/);
+  });
 
   it('refuses a name that resolves to an internal IPv6 address', async () => {
     const resolver = resolverFor({ 'six.example': ['fd00::1'] });
 
-    await expect(
-      assertPublicWebUrlResolved('https://six.example/history', resolver)
-    ).rejects.toThrow(/internal address/);
+    await expect(assertPublicWebUrlResolved('https://six.example/history', resolver)).rejects.toThrow(
+      /internal address/
+    );
   });
 
   it('gives up on a DNS lookup that never answers', async () => {
@@ -190,33 +188,31 @@ describe('assertPublicWebUrlResolved', () => {
     // answers would otherwise hold the request open past its own timeout.
     const resolver: HostResolver = () => new Promise<string[]>(() => {});
 
-    await expect(
-      assertPublicWebUrlResolved('https://slow.example/history', resolver, 10)
-    ).rejects.toThrow(/did not answer within 10 ms/);
+    await expect(assertPublicWebUrlResolved('https://slow.example/history', resolver, 10)).rejects.toThrow(
+      /did not answer within 10 ms/
+    );
   });
 
   it('refuses a name that cannot be resolved', async () => {
     const resolver = resolverFor({});
 
-    await expect(
-      assertPublicWebUrlResolved('https://nowhere.example/history', resolver)
-    ).rejects.toThrow(/Could not resolve nowhere\.example/);
+    await expect(assertPublicWebUrlResolved('https://nowhere.example/history', resolver)).rejects.toThrow(
+      /Could not resolve nowhere\.example/
+    );
   });
 
   it('refuses a name that resolves to nothing', async () => {
     const resolver = resolverFor({ 'empty.example': [] });
 
-    await expect(
-      assertPublicWebUrlResolved('https://empty.example/history', resolver)
-    ).rejects.toThrow(/names no address/);
+    await expect(assertPublicWebUrlResolved('https://empty.example/history', resolver)).rejects.toThrow(
+      /names no address/
+    );
   });
 
   it('accepts a name that resolves only to public addresses', async () => {
     const resolver = resolverFor({ 'example.org': ['93.184.216.34', '2606:2800:220:1::1'] });
 
-    await expect(
-      assertPublicWebUrlResolved('https://example.org/history', resolver)
-    ).resolves.toBeInstanceOf(URL);
+    await expect(assertPublicWebUrlResolved('https://example.org/history', resolver)).resolves.toBeInstanceOf(URL);
   });
 
   it('does not resolve a literal address, because it has already been checked', async () => {
@@ -226,9 +222,7 @@ describe('assertPublicWebUrlResolved', () => {
       return ['10.0.0.1'];
     };
 
-    await expect(
-      assertPublicWebUrlResolved('https://93.184.216.34/history', resolver)
-    ).resolves.toBeInstanceOf(URL);
+    await expect(assertPublicWebUrlResolved('https://93.184.216.34/history', resolver)).resolves.toBeInstanceOf(URL);
     expect(asked).toBe(false);
   });
 });
@@ -245,8 +239,8 @@ describe('PublicWebHttpClient', () => {
   });
 
   it('checks every hop of a redirect', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(null, { status: 302, headers: { location: 'https://[::1]/history' } })
+    const fetchMock = vi.fn(
+      async () => new Response(null, { status: 302, headers: { location: 'https://[::1]/history' } })
     );
     vi.stubGlobal('fetch', fetchMock);
 
@@ -262,15 +256,13 @@ describe('PublicWebHttpClient', () => {
     const internal = resolverFor({ '127.0.0.1.nip.io': ['127.0.0.1'] });
     const client = new PublicWebHttpClient(undefined, internal);
 
-    await expect(client.request({ url: 'https://127.0.0.1.nip.io/history' })).rejects.toThrow(
-      /internal address/
-    );
+    await expect(client.request({ url: 'https://127.0.0.1.nip.io/history' })).rejects.toThrow(/internal address/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('checks the addresses of every redirect hop, not only its text', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(null, { status: 302, headers: { location: 'https://metadata.example/latest' } })
+    const fetchMock = vi.fn(
+      async () => new Response(null, { status: 302, headers: { location: 'https://metadata.example/latest' } })
     );
     vi.stubGlobal('fetch', fetchMock);
 
@@ -280,9 +272,7 @@ describe('PublicWebHttpClient', () => {
     });
     const client = new PublicWebHttpClient(undefined, resolver);
 
-    await expect(client.request({ url: 'https://example.org/history' })).rejects.toThrow(
-      /internal address/
-    );
+    await expect(client.request({ url: 'https://example.org/history' })).rejects.toThrow(/internal address/);
     // The first hop was fetched; the second was refused before it was.
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -306,7 +296,10 @@ describe('PublicWebHttpClient', () => {
     // five: counting the characters instead of the bytes would let this
     // through.
     const oversized = 'é'.repeat(3 * 1024 * 1024);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(oversized, { status: 200 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(oversized, { status: 200 }))
+    );
 
     const client = new PublicWebHttpClient(undefined, PUBLIC);
     await expect(client.request({ url: 'https://example.org/big' })).rejects.toThrow(/larger than/);
@@ -331,7 +324,10 @@ describe('PublicWebHttpClient', () => {
 
   it('accepts a document that stays inside the cap', async () => {
     const body = 'x'.repeat(1024);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 200 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status: 200 }))
+    );
 
     const client = new PublicWebHttpClient(undefined, PUBLIC);
     const response = await client.request({ url: 'https://example.org/small' });

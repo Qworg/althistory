@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { ArcHierarchyPlan, namedParent, type ArcNode } from './ArcHierarchyService';
 
-const node = (id: string, level: number, parent: string | null = null): ArcNode => ({ id, name: id, level, parent, metaParent: parent });
+const node = (id: string, level: number, parent: string | null = null): ArcNode => ({
+  id,
+  name: id,
+  level,
+  parent,
+  metaParent: parent,
+});
 const plan = (...nodes: ArcNode[]) => new ArcHierarchyPlan(new Map(nodes.map((n) => [n.id, n])));
 const levels = (p: ArcHierarchyPlan, ...ids: string[]) => ids.map((id) => [p.get(id)?.level, p.get(id)?.parent]);
 
@@ -23,7 +29,10 @@ describe('ArcHierarchyPlan', () => {
     p.update('C', { level: 3 });
     expect(p.problems()).not.toEqual([]);
     p.update('B', { level: 2, metadata: { parentArcId: 'A' }, parent_arc_id: undefined });
-    expect(levels(p, 'B', 'C')).toEqual([[2, 'A'], [3, 'B']]);
+    expect(levels(p, 'B', 'C')).toEqual([
+      [2, 'A'],
+      [3, 'B'],
+    ]);
     // B (2) under A (0) does not fit; the end state is judged.
     expect(p.problems()).toHaveLength(1);
   });
@@ -32,24 +41,49 @@ describe('ArcHierarchyPlan', () => {
     // Stored A0 -> B2 -> C9 -> D10: B is wrong, and C and D below it.
     const p = plan(node('X', 0), node('A', 0), node('B', 2, 'A'), node('C', 9, 'B'), node('D', 10, 'C'));
     p.update('A', { parent_arc_id: 'X', level: 1 });
-    expect(levels(p, 'A', 'B', 'C', 'D')).toEqual([[1, 'X'], [2, 'A'], [3, 'B'], [4, 'C']]);
+    expect(levels(p, 'A', 'B', 'C', 'D')).toEqual([
+      [1, 'X'],
+      [2, 'A'],
+      [3, 'B'],
+      [4, 'C'],
+    ]);
     expect(p.problems()).toEqual([]);
     // Only a middle arc wrong, under arcs already at the right level: A0 -> B1 -> C1 -> D2 -> E3.
-    const q = plan(node('X', 0), node('A', 0), node('B', 1, 'A'), node('C', 1, 'B'), node('D', 2, 'C'), node('E', 3, 'D'));
+    const q = plan(
+      node('X', 0),
+      node('A', 0),
+      node('B', 1, 'A'),
+      node('C', 1, 'B'),
+      node('D', 2, 'C'),
+      node('E', 3, 'D')
+    );
     q.update('A', { parent_arc_id: 'X', level: 1 });
-    expect(levels(q, 'B', 'C', 'D', 'E')).toEqual([[2, 'A'], [3, 'B'], [4, 'C'], [5, 'D']]);
+    expect(levels(q, 'B', 'C', 'D', 'E')).toEqual([
+      [2, 'A'],
+      [3, 'B'],
+      [4, 'C'],
+      [5, 'D'],
+    ]);
     expect(q.problems()).toEqual([]);
   });
 
-  it('sets a descendant to its parent\'s level + 1, three deep', () => {
+  it("sets a descendant to its parent's level + 1, three deep", () => {
     const p = plan(node('A', 0), node('B', 1, 'A'), node('C', 2, 'B'), node('D', 3, 'C'));
     p.update('B', { level: 0 });
-    expect(levels(p, 'B', 'C', 'D')).toEqual([[0, null], [1, 'B'], [2, 'C']]);
+    expect(levels(p, 'B', 'C', 'D')).toEqual([
+      [0, null],
+      [1, 'B'],
+      [2, 'C'],
+    ]);
     expect(p.problems()).toEqual([]);
   });
 
   it('refuses itself, a descendant and an unknown parent, at any level', () => {
-    for (const [id, parent] of [['A', 'A'], ['A', 'C'], ['B', 'nowhere']] as const) {
+    for (const [id, parent] of [
+      ['A', 'A'],
+      ['A', 'C'],
+      ['B', 'nowhere'],
+    ] as const) {
       const p = plan(node('A', 0), node('B', 1, 'A'), node('C', 2, 'B'));
       p.update(id, { metadata: { parentArcId: parent } });
       expect(p.problems().length).toBeGreaterThan(0);
@@ -60,11 +94,17 @@ describe('ArcHierarchyPlan', () => {
   it('lifts the children of a deleted arc, and their subtree', () => {
     const p = plan(node('G', 0), node('P', 1, 'G'), node('C', 2, 'P'), node('D', 3, 'C'));
     expect(p.delete('P')).toEqual(['C']);
-    expect(levels(p, 'C', 'D')).toEqual([[1, 'G'], [2, 'C']]);
+    expect(levels(p, 'C', 'D')).toEqual([
+      [1, 'G'],
+      [2, 'C'],
+    ]);
     expect(p.get('P')).toBeNull();
     expect(p.problems()).toEqual([]);
     expect(p.delete('G')).toEqual(['C']);
-    expect(levels(p, 'C', 'D')).toEqual([[0, null], [1, 'C']]);
+    expect(levels(p, 'C', 'D')).toEqual([
+      [0, null],
+      [1, 'C'],
+    ]);
   });
 
   it('terminates on a stored cycle', () => {
@@ -93,16 +133,23 @@ describe('ArcHierarchyPlan', () => {
     for (const request of [{ metadata: { parentArcId: null } }, { parent_arc_id: null }] as const) {
       const p = plan(node('A', 0), node('B', 1, 'A'), node('C', 2, 'B'));
       p.update('B', request);
-      expect(levels(p, 'B', 'C')).toEqual([[0, null], [1, 'B']]);
+      expect(levels(p, 'B', 'C')).toEqual([
+        [0, null],
+        [1, 'B'],
+      ]);
       expect(p.problems()).toEqual([]);
     }
   });
 
-  it('refuses an arc with no parent above level 0, and a child outside its parent\'s span', () => {
+  it("refuses an arc with no parent above level 0, and a child outside its parent's span", () => {
     const p = plan(node('A', 0));
     p.update('A', { level: 2 });
     expect(p.problems()[0]).toMatch(/no parent but is at level 2/);
-    const dated = (id: string, level: number, from: number, to: number, parent: string | null = null): ArcNode => ({ ...node(id, level, parent), start: new Date(Date.UTC(from, 0, 1)), end: new Date(Date.UTC(to, 0, 1)) });
+    const dated = (id: string, level: number, from: number, to: number, parent: string | null = null): ArcNode => ({
+      ...node(id, level, parent),
+      start: new Date(Date.UTC(from, 0, 1)),
+      end: new Date(Date.UTC(to, 0, 1)),
+    });
     const q = plan(dated('G', 0, 1700, 1950), dated('P', 1, 1800, 1900, 'G'), dated('S', 1, 1910, 1940, 'G'));
     q.update('P', { metadata: { parentArcId: 'S' } });
     expect(q.problems().join(' ')).toMatch(/must lie within its parent "S"/);
@@ -113,9 +160,18 @@ describe('ArcHierarchyPlan', () => {
       const p = plan(node('G', 0), node('S', 1, 'G'), node('C', 1, 'G'), node('D', 2, 'C'));
       const move = () => p.update('C', { metadata: { parentArcId: 'NEW' } });
       const create = () => p.create({ id: 'NEW', name: 'NEW', level: 2, metadata: { parentArcId: 'S' } });
-      if (childFirst) { move(); create(); } else { create(); move(); }
+      if (childFirst) {
+        move();
+        create();
+      } else {
+        create();
+        move();
+      }
       expect(p.problems()).toEqual([]);
-      expect(levels(p, 'C', 'D')).toEqual([[3, 'NEW'], [4, 'C']]);
+      expect(levels(p, 'C', 'D')).toEqual([
+        [3, 'NEW'],
+        [4, 'C'],
+      ]);
     }
   });
 
@@ -127,7 +183,11 @@ describe('ArcHierarchyPlan', () => {
   });
 
   it('names the dates, not the level, when a span is what is wrong', () => {
-    const dated = (id: string, level: number, from: number, to: number, parent: string | null = null): ArcNode => ({ ...node(id, level, parent), start: new Date(Date.UTC(from, 0, 1)), end: new Date(Date.UTC(to, 0, 1)) });
+    const dated = (id: string, level: number, from: number, to: number, parent: string | null = null): ArcNode => ({
+      ...node(id, level, parent),
+      start: new Date(Date.UTC(from, 0, 1)),
+      end: new Date(Date.UTC(to, 0, 1)),
+    });
     const p = plan(dated('G', 0, 1700, 1950), dated('P', 1, 1800, 1900, 'G'));
     p.update('P', { end_time: new Date(Date.UTC(1960, 0, 1)) });
     expect(() => p.validate()).toThrow(expect.objectContaining({ field: 'start_time' }));

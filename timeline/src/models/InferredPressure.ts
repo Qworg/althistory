@@ -9,16 +9,16 @@ export type PressureType = 'economic' | 'social' | 'environmental' | 'political'
 export interface IInferredPressure {
   /** Unique identifier for the pressure */
   id: string;
-  
+
   /** Human-readable description of the pressure */
   description: string;
-  
+
   /** Confidence score between 0.0 and 1.0 */
   confidence_score: number;
-  
+
   /** Type of pressure */
   pressure_type: PressureType;
-  
+
   /** Evidence supporting this pressure inference, as display strings */
   evidence: string[];
 
@@ -58,7 +58,7 @@ export class InferredPressure implements IInferredPressure {
   constructor(data: CreateInferredPressureRequest & { id?: string }) {
     // Generate ID if not provided
     this.id = data.id || this.generateId();
-    
+
     // Validate and assign properties
     const validation = InferredPressure.validate(data);
     if (!validation.isValid) {
@@ -70,9 +70,7 @@ export class InferredPressure implements IInferredPressure {
     this.pressure_type = data.pressure_type;
     this.evidence = [...data.evidence]; // Create a copy of the array
     this.evidence_event_ids = [...(data.evidence_event_ids ?? [])];
-    this.time_range = data.time_range
-      ? { start: data.time_range.start, end: data.time_range.end }
-      : undefined;
+    this.time_range = data.time_range ? { start: data.time_range.start, end: data.time_range.end } : undefined;
   }
 
   /**
@@ -119,7 +117,7 @@ export class InferredPressure implements IInferredPressure {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
     };
   }
 
@@ -154,7 +152,7 @@ export class InferredPressure implements IInferredPressure {
       // keeps them: dropping them left the copy claiming to rest on no events
       // and to cover no time.
       evidence_event_ids: this.evidence_event_ids,
-      time_range: this.time_range
+      time_range: this.time_range,
     });
   }
 
@@ -169,7 +167,7 @@ export class InferredPressure implements IInferredPressure {
       pressure_type: updates.pressure_type ?? this.pressure_type,
       evidence: updates.evidence ?? this.evidence,
       evidence_event_ids: this.evidence_event_ids,
-      time_range: this.time_range
+      time_range: this.time_range,
     });
   }
 
@@ -184,7 +182,7 @@ export class InferredPressure implements IInferredPressure {
       pressure_type: this.pressure_type,
       evidence: [...this.evidence], // Return a copy of the array
       evidence_event_ids: [...this.evidence_event_ids],
-      ...(this.time_range ? { time_range: { ...this.time_range } } : {})
+      ...(this.time_range ? { time_range: { ...this.time_range } } : {}),
     };
   }
 

@@ -9,9 +9,7 @@ import * as path from 'path';
  * property values. Both GraphNode and GraphRelationship carry `properties`, so a
  * type predicate is enough to narrow to the two of them without casting.
  */
-const hasProperties = (
-  value: LocalRecordValue
-): value is GraphNode | GraphRelationship =>
+const hasProperties = (value: LocalRecordValue): value is GraphNode | GraphRelationship =>
   typeof value === 'object' && value !== null && 'properties' in value;
 
 describe('LocalGraphStore', () => {
@@ -24,9 +22,9 @@ describe('LocalGraphStore', () => {
     process.env.LOCAL_DATA_DIR = testDataDir;
     process.env.LOCAL_GRAPH_FILE = 'test-graph.json';
     process.env.LOCAL_BACKUP_ENABLED = 'false'; // Disable backups for tests
-    
+
     graphStore = new LocalGraphStore();
-    
+
     // Ensure test directory exists
     try {
       await fs.mkdir(testDataDir, { recursive: true });
@@ -37,7 +35,7 @@ describe('LocalGraphStore', () => {
 
   afterEach(async () => {
     await graphStore.shutdown();
-    
+
     // Clean up test directory
     try {
       await fs.rmdir(testDataDir, { recursive: true });
@@ -51,7 +49,7 @@ describe('LocalGraphStore', () => {
       const node = await graphStore.createNode(['Event'], {
         id: 'test-event-1',
         description: 'Test event',
-        timestamp: '2023-01-01T00:00:00Z'
+        timestamp: '2023-01-01T00:00:00Z',
       });
 
       expect(node.id).toBe('test-event-1');
@@ -61,7 +59,7 @@ describe('LocalGraphStore', () => {
 
     it('should generate ID if not provided', async () => {
       const node = await graphStore.createNode(['Event'], {
-        description: 'Test event without ID'
+        description: 'Test event without ID',
       });
 
       expect(node.id).toMatch(/^local_\d+_[a-z0-9]+$/);
@@ -71,7 +69,7 @@ describe('LocalGraphStore', () => {
     it('should retrieve nodes by ID', async () => {
       const created = await graphStore.createNode(['Event'], {
         id: 'retrieve-test',
-        description: 'Retrieve test'
+        description: 'Retrieve test',
       });
 
       const retrieved = await graphStore.getNode('retrieve-test');
@@ -86,12 +84,12 @@ describe('LocalGraphStore', () => {
     it('should update node properties', async () => {
       await graphStore.createNode(['Event'], {
         id: 'update-test',
-        description: 'Original description'
+        description: 'Original description',
       });
 
       const updated = await graphStore.updateNode('update-test', {
         description: 'Updated description',
-        newProperty: 'new value'
+        newProperty: 'new value',
       });
 
       expect(updated?.properties.description).toBe('Updated description');
@@ -102,7 +100,7 @@ describe('LocalGraphStore', () => {
       // Create two nodes
       await graphStore.createNode(['Event'], { id: 'node1' });
       await graphStore.createNode(['Event'], { id: 'node2' });
-      
+
       // Create relationship between them
       await graphStore.createRelationship('node1', 'node2', 'CAUSES');
 
@@ -112,7 +110,7 @@ describe('LocalGraphStore', () => {
 
       // Node should be gone
       expect(await graphStore.getNode('node1')).toBeNull();
-      
+
       // Relationship should be gone too
       const relationships = await graphStore.getRelationships('node2');
       expect(relationships).toHaveLength(0);
@@ -125,8 +123,8 @@ describe('LocalGraphStore', () => {
 
       const events = await graphStore.getNodesByLabel('Event');
       expect(events).toHaveLength(2);
-      expect(events.map(e => e.id)).toContain('event1');
-      expect(events.map(e => e.id)).toContain('event2');
+      expect(events.map((e) => e.id)).toContain('event1');
+      expect(events.map((e) => e.id)).toContain('event2');
 
       const arcs = await graphStore.getNodesByLabel('Arc');
       expect(arcs).toHaveLength(1);
@@ -142,12 +140,10 @@ describe('LocalGraphStore', () => {
     });
 
     it('should create relationships between nodes', async () => {
-      const relationship = await graphStore.createRelationship(
-        'event1',
-        'event2',
-        'CAUSES',
-        { weight: 0.8, confidence: 0.9 }
-      );
+      const relationship = await graphStore.createRelationship('event1', 'event2', 'CAUSES', {
+        weight: 0.8,
+        confidence: 0.9,
+      });
 
       expect(relationship).not.toBeNull();
       expect(relationship?.type).toBe('CAUSES');
@@ -157,18 +153,14 @@ describe('LocalGraphStore', () => {
     });
 
     it('should not create relationships to non-existent nodes', async () => {
-      const relationship = await graphStore.createRelationship(
-        'event1',
-        'non-existent',
-        'CAUSES'
-      );
+      const relationship = await graphStore.createRelationship('event1', 'non-existent', 'CAUSES');
 
       expect(relationship).toBeNull();
     });
 
     it('should get relationships for a node', async () => {
       await graphStore.createRelationship('event1', 'event2', 'CAUSES');
-      
+
       const outgoing = await graphStore.getRelationships('event1', 'outgoing');
       expect(outgoing).toHaveLength(1);
       expect(outgoing[0].type).toBe('CAUSES');
@@ -213,13 +205,13 @@ describe('LocalGraphStore', () => {
         id: 'event1',
         description: 'Test Event 1',
         actor: 'Actor1',
-        timestamp: '2023-01-01T00:00:00Z'
+        timestamp: '2023-01-01T00:00:00Z',
       });
       await graphStore.createNode(['Event'], {
         id: 'event2',
         description: 'Test Event 2',
         actor: 'Actor2',
-        timestamp: '2023-01-02T00:00:00Z'
+        timestamp: '2023-01-02T00:00:00Z',
       });
     });
 
@@ -236,7 +228,7 @@ describe('LocalGraphStore', () => {
       const result = await graphStore.executeQuery(query, {
         id: 'created-event',
         description: 'Created via query',
-        actor: 'Query Actor'
+        actor: 'Query Actor',
       });
 
       expect(result.records).toHaveLength(1);
@@ -255,7 +247,7 @@ describe('LocalGraphStore', () => {
       `;
 
       const result = await graphStore.executeQuery(query, {
-        actor: 'Actor1'
+        actor: 'Actor1',
       });
 
       expect(result.records).toHaveLength(1);
@@ -284,7 +276,7 @@ describe('LocalGraphStore', () => {
       `;
 
       const result = await graphStore.executeQuery(deleteQuery, {
-        id: 'event1'
+        id: 'event1',
       });
 
       expect(result.summary.counters.nodesDeleted).toBe(1);
@@ -297,8 +289,7 @@ describe('LocalGraphStore', () => {
     it('should handle query errors gracefully', async () => {
       const invalidQuery = 'INVALID QUERY SYNTAX';
 
-      await expect(graphStore.executeQuery(invalidQuery))
-        .rejects.toThrow('Query execution failed');
+      await expect(graphStore.executeQuery(invalidQuery)).rejects.toThrow('Query execution failed');
     });
   });
 
@@ -307,11 +298,11 @@ describe('LocalGraphStore', () => {
       // Create some test data
       await graphStore.createNode(['Event'], {
         id: 'persist-event',
-        description: 'Persistent event'
+        description: 'Persistent event',
       });
       await graphStore.createNode(['Arc'], {
         id: 'persist-arc',
-        name: 'Persistent arc'
+        name: 'Persistent arc',
       });
 
       // Save the data
@@ -333,10 +324,10 @@ describe('LocalGraphStore', () => {
 
     it('should handle missing data file gracefully', async () => {
       const newGraphStore = new LocalGraphStore();
-      
+
       // Should not throw error when file doesn't exist
       await expect(newGraphStore.load()).resolves.not.toThrow();
-      
+
       // Graph should be empty
       const stats = newGraphStore.getStats();
       expect(stats.nodeCount).toBe(0);
@@ -349,14 +340,17 @@ describe('LocalGraphStore', () => {
       // Enable backups for this test
       process.env.LOCAL_BACKUP_ENABLED = 'true';
       const backupGraphStore = new LocalGraphStore();
-      
+
       await backupGraphStore.createNode(['Event'], { id: 'backup-test' });
       await backupGraphStore.createBackup();
 
       // Check if backup directory was created
       const backupDir = path.join(testDataDir, 'backups');
-      const backupExists = await fs.access(backupDir).then(() => true).catch(() => false);
-      
+      const backupExists = await fs
+        .access(backupDir)
+        .then(() => true)
+        .catch(() => false);
+
       if (process.env.LOCAL_BACKUP_ENABLED === 'true') {
         expect(backupExists).toBe(true);
       }
@@ -378,12 +372,22 @@ describe('LocalGraphStore', () => {
       // Create an orphaned .tmp file simulating a crash
       const orphanedTmp = `${storeFile}.orphaned.tmp`;
       await fs.writeFile(orphanedTmp, 'incomplete-trash', 'utf8');
-      expect(await fs.access(orphanedTmp).then(() => true).catch(() => false)).toBe(true);
+      expect(
+        await fs
+          .access(orphanedTmp)
+          .then(() => true)
+          .catch(() => false)
+      ).toBe(true);
 
       // Loading a new store instance bound to the same file should clean up orphaned .tmp files
       const reloadedStore = new LocalGraphStore({ dataFile: storeFile });
       await reloadedStore.load();
-      expect(await fs.access(orphanedTmp).then(() => true).catch(() => false)).toBe(false);
+      expect(
+        await fs
+          .access(orphanedTmp)
+          .then(() => true)
+          .catch(() => false)
+      ).toBe(false);
 
       const loadedNode = await reloadedStore.getNode('atomic-node');
       expect(loadedNode?.id).toBe('atomic-node');
@@ -423,7 +427,7 @@ describe('LocalGraphStore', () => {
 
     it('should shutdown gracefully', async () => {
       await graphStore.createNode(['Event'], { id: 'shutdown-test' });
-      
+
       // Should not throw error
       await expect(graphStore.shutdown()).resolves.not.toThrow();
     });
@@ -467,11 +471,11 @@ describe('CypherQueryParser', () => {
       relationships: new Map(),
       nodesByLabel: new Map(),
       relationshipsByType: new Map(),
-      backups: []
+      backups: [],
     };
 
     const result = CypherQueryParser.execute(query, parameters, graphData);
-    
+
     expect(result.summary.counters.nodesCreated).toBe(1);
     expect(graphData.nodes.size).toBe(1);
   });
@@ -480,21 +484,19 @@ describe('CypherQueryParser', () => {
     const graphData = {
       nodes: new Map([
         ['test-1', { id: 'test-1', labels: ['Event'], properties: { id: 'test-1', actor: 'Actor1' } }],
-        ['test-2', { id: 'test-2', labels: ['Event'], properties: { id: 'test-2', actor: 'Actor2' } }]
+        ['test-2', { id: 'test-2', labels: ['Event'], properties: { id: 'test-2', actor: 'Actor2' } }],
       ]),
       relationships: new Map(),
-      nodesByLabel: new Map([
-        ['Event', new Set(['test-1', 'test-2'])]
-      ]),
+      nodesByLabel: new Map([['Event', new Set(['test-1', 'test-2'])]]),
       relationshipsByType: new Map(),
-      backups: []
+      backups: [],
     };
 
     const query = 'MATCH (e:Event) WHERE e.actor = $actor RETURN e';
     const parameters = { actor: 'Actor1' };
 
     const result = CypherQueryParser.execute(query, parameters, graphData);
-    
+
     expect(result.records).toHaveLength(1);
     const record = result.records[0].get('e');
     if (!hasProperties(record)) {
@@ -509,11 +511,11 @@ describe('CypherQueryParser', () => {
       relationships: new Map(),
       nodesByLabel: new Map(),
       relationshipsByType: new Map(),
-      backups: []
+      backups: [],
     };
 
     const unsupportedQuery = 'MERGE (n:Node) RETURN n';
-    
+
     expect(() => {
       CypherQueryParser.execute(unsupportedQuery, {}, graphData);
     }).toThrow('Unsupported query type');

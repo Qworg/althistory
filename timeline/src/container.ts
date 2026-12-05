@@ -8,12 +8,12 @@ import { DatabaseManager, LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { GraphContextStore, GRAPHS_LIVE_DIRECTORY } from '@/utils/GraphContextStore';
 import { adoptLegacyGraphStore } from '@/utils/legacyGraphAdoption';
-import { 
-  TemporalService, 
-  CausalService, 
-  InferenceService, 
-  SimulationService, 
-  GraphCopyService, 
+import {
+  TemporalService,
+  CausalService,
+  InferenceService,
+  SimulationService,
+  GraphCopyService,
   ValidationService,
   CacheInvalidationService,
   DatabaseOptimizationService,
@@ -22,17 +22,17 @@ import {
   JobService,
   AuthService,
   RateLimitService,
-  GraphWriteVersioningService
+  GraphWriteVersioningService,
 } from '@/services';
-import { 
-  EventRepository, 
+import {
+  EventRepository,
   ArcRepository,
   GraphRepository,
   VersionRepository,
   refuseVersionWrites,
   clearVersionWriteRefusals,
   JobRepository,
-  ApiKeyRepository
+  ApiKeyRepository,
 } from '@/repositories';
 import { AppConfig } from '@/utils/config';
 import { LiveStoreSyncService } from '@/services/LiveStoreSyncService';
@@ -110,7 +110,7 @@ export interface ServiceContainer {
   validationService: ValidationService;
   cacheInvalidationService: CacheInvalidationService;
   databaseOptimizationService: DatabaseOptimizationService;
-  
+
   // Phase 1 I/O services
   graphService: GraphService;
   exportService: ExportService;
@@ -121,7 +121,7 @@ export interface ServiceContainer {
   changeFeedService: ChangeFeedService;
   /** Generation jobs: `generate timeline`, `branch` and `expand`, run by the app. */
   generationJobService: GenerationJobService;
-  
+
   // Repositories
   eventRepository: EventRepository;
   arcRepository: ArcRepository;
@@ -129,18 +129,18 @@ export interface ServiceContainer {
   // Graph-scoped repositories and the live-store registry they draw from
   graphContextStore: GraphContextStore;
   graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
-  
+
   // Phase 1 I/O repositories
   graphRepository: GraphRepository;
   versionRepository: VersionRepository;
   jobRepository: JobRepository;
   suggestionFeedbackRepository: SuggestionFeedbackRepository;
-  
+
   // Phase 3: Authentication & Batch API
   authService: AuthService;
   rateLimitService: RateLimitService;
   apiKeyRepository: ApiKeyRepository;
-  
+
   // Infrastructure
   databaseManager: DatabaseManager | LocalDatabaseManager;
   config: AppConfig;
@@ -166,11 +166,8 @@ export class Container implements ServiceContainer {
   private _eventRepository?: EventRepository;
   private _arcRepository?: ArcRepository;
   private _graphContextStore?: GraphContextStore;
-  private readonly _graphScopedRepositories = new Map<
-    string,
-    GraphScopedRepositoryEntry
-  >();
-  
+  private readonly _graphScopedRepositories = new Map<string, GraphScopedRepositoryEntry>();
+
   // Phase 1 I/O services
   private _graphService?: GraphService;
   private _exportService?: ExportService;
@@ -180,13 +177,13 @@ export class Container implements ServiceContainer {
   private _changeFeedService?: ChangeFeedService;
   private _feedbackService?: FeedbackService;
   private _generationJobService?: GenerationJobService;
-  
+
   // Phase 1 I/O repositories
   private _graphRepository?: GraphRepository;
   private _versionRepository?: VersionRepository;
   private _jobRepository?: JobRepository;
   private _suggestionFeedbackRepository?: SuggestionFeedbackRepository;
-  
+
   // Phase 3: Authentication & Batch API
   private _authService?: AuthService;
   private _rateLimitService?: RateLimitService;
@@ -205,10 +202,7 @@ export class Container implements ServiceContainer {
       // TemporalService takes repositories, not a database manager: wiring the
       // manager in here made the service hold a DatabaseManager as if it were an
       // EventRepository. See the report: this is a behaviour fix, not a no-op.
-      this._temporalService = new TemporalService(
-        this.eventRepository,
-        this.arcRepository
-      );
+      this._temporalService = new TemporalService(this.eventRepository, this.arcRepository);
     }
     return this._temporalService;
   }
@@ -249,7 +243,8 @@ export class Container implements ServiceContainer {
         // Versions each milestone and announces it on the live feed.
         recorder: this.graphWriteVersioningService,
         // A hop of months or years is stepped in the graph's own calendar.
-        graphCalendar: async (graphId: string) => storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar),
+        graphCalendar: async (graphId: string) =>
+          storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar),
       });
     }
     return this._simulationService;
@@ -339,10 +334,7 @@ export class Container implements ServiceContainer {
   get graphContextStore(): GraphContextStore {
     if (!this._graphContextStore) {
       this._graphContextStore = new GraphContextStore({
-        dataDirectory: path.join(
-          this.config.localExecution.dataDirectory,
-          GRAPHS_LIVE_DIRECTORY
-        ),
+        dataDirectory: path.join(this.config.localExecution.dataDirectory, GRAPHS_LIVE_DIRECTORY),
       });
     }
     return this._graphContextStore;
@@ -424,11 +416,7 @@ export class Container implements ServiceContainer {
 
     const store = leased.store;
     const databaseManager = new LocalDatabaseManager(store);
-    const eventRepository = new EventRepository(
-      databaseManager,
-      this.validationService,
-      this.cacheInvalidationService
-    );
+    const eventRepository = new EventRepository(databaseManager, this.validationService, this.cacheInvalidationService);
     const arcRepository = new ArcRepository(
       databaseManager,
       this.validationService,
@@ -568,7 +556,12 @@ export class Container implements ServiceContainer {
   get liveStoreSyncService(): LiveStoreSyncService {
     if (!this._liveStoreSyncService) {
       this._liveStoreSyncService = new LiveStoreSyncService({
-        checkout: (graphId, options) => this.graphRepository.checkout(graphId, undefined, options?.missing ? { missing: options.missing as never } : {}),
+        checkout: (graphId, options) =>
+          this.graphRepository.checkout(
+            graphId,
+            undefined,
+            options?.missing ? { missing: options.missing as never } : {}
+          ),
         scopedRepositories: (graphId) => this.graphScopedRepositories(graphId),
         clearLiveStore: (graphId) => this.clearLiveStore(graphId),
         // The rebuilt store records the version it holds, so a restart can
@@ -597,7 +590,9 @@ export class Container implements ServiceContainer {
             reason,
             summary:
               replacedSummary(reason) +
-              (result.skipped.length > 0 ? ` (${result.skipped.length} ${result.skipped.length === 1 ? 'entity' : 'entities'} could not be restored)` : ''),
+              (result.skipped.length > 0
+                ? ` (${result.skipped.length} ${result.skipped.length === 1 ? 'entity' : 'entities'} could not be restored)`
+                : ''),
             counts: { events: result.events, arcs: result.arcs, relationships: result.relationships },
             ...(result.skipped.length > 0 ? { skipped: result.skipped.length } : {}),
             ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings.length } : {}),
@@ -677,7 +672,9 @@ export class Container implements ServiceContainer {
         // current and does not rebuild it. Local mode only.
         onCommitted: async (graphId, version) => {
           if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
-          await this.graphContextStore.withStore(graphId, (store) => store.recordCommitted(version.parentVersion, version.version));
+          await this.graphContextStore.withStore(graphId, (store) =>
+            store.recordCommitted(version.parentVersion, version.version)
+          );
         },
       });
     }
@@ -831,12 +828,15 @@ export class Container implements ServiceContainer {
       await this.jobRepository.initialize();
       resumeCopies();
       const removedCopies = await recoverInterruptedCopies(this);
-      if (removedCopies > 0) console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
+      if (removedCopies > 0)
+        console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
       // A live store a killed process left behind its version head is rebuilt
       // from the head before anything reads or writes it (#56). After the copy
       // sweep, so a copy it removed is not rebuilt; before the jobs start.
       if (this.config.localExecution.enabled) {
-        const lock = await acquireRepairLock(this.config.localExecution.dataDirectory, { wait: whenRepairLocked === 'wait' });
+        const lock = await acquireRepairLock(this.config.localExecution.dataDirectory, {
+          wait: whenRepairLocked === 'wait',
+        });
         try {
           await this.repairLiveStores(() => lock.heartbeat());
         } finally {
@@ -889,10 +889,7 @@ export class Container implements ServiceContainer {
    * `adoptLegacyGraphStore` for the guard and failure policy.
    */
   private async adoptLegacyLiveStore(): Promise<void> {
-    const legacyFilePath = path.join(
-      this.config.localExecution.dataDirectory,
-      this.config.localExecution.graphFile
-    );
+    const legacyFilePath = path.join(this.config.localExecution.dataDirectory, this.config.localExecution.graphFile);
     await adoptLegacyGraphStore({
       legacyFilePath,
       graphContextStore: this.graphContextStore,
@@ -925,10 +922,20 @@ export class Container implements ServiceContainer {
       refuseVersionWrites(this.config.localExecution.dataDirectory, graphId, refusal);
     }
     const versionedGraphs = Object.keys(versioned);
-    if (versionedGraphs.length > 0) console.warn(`Versioned what only the live store held in ${versionedGraphs.length} graph(s): ${versionedGraphs.join(', ')}`);
-    if (rebuilt.length > 0) console.warn(`Rebuilt ${rebuilt.length} live store(s) that were behind their version head (each copied to backups/ first): ${rebuilt.join(', ')}`);
-    if (adopted.length > 0) console.log(`Recorded the version head of ${adopted.length} live store(s) saved before it was recorded`);
-    if (failed.length > 0) console.error(`Could not check ${failed.length} live store(s) against their version head; writes to them are refused until a restart repairs them: ${failed.join(', ')}`);
+    if (versionedGraphs.length > 0)
+      console.warn(
+        `Versioned what only the live store held in ${versionedGraphs.length} graph(s): ${versionedGraphs.join(', ')}`
+      );
+    if (rebuilt.length > 0)
+      console.warn(
+        `Rebuilt ${rebuilt.length} live store(s) that were behind their version head (each copied to backups/ first): ${rebuilt.join(', ')}`
+      );
+    if (adopted.length > 0)
+      console.log(`Recorded the version head of ${adopted.length} live store(s) saved before it was recorded`);
+    if (failed.length > 0)
+      console.error(
+        `Could not check ${failed.length} live store(s) against their version head; writes to them are refused until a restart repairs them: ${failed.join(', ')}`
+      );
   }
 
   /**
@@ -953,7 +960,8 @@ export class Container implements ServiceContainer {
     const ever = { event: new Set(headEvents), arc: new Set(headArcs), relationship: new Set(headLinks) };
     for (const version of history.versions) {
       for (const change of [...version.changes.added, ...version.changes.modified, ...version.changes.deleted]) {
-        if (change.type === 'event' || change.type === 'arc' || change.type === 'relationship') ever[change.type].add(change.id);
+        if (change.type === 'event' || change.type === 'arc' || change.type === 'relationship')
+          ever[change.type].add(change.id);
       }
     }
     const inHead = { event: new Set(headEvents), arc: new Set(headArcs), relationship: new Set(headLinks) };
@@ -962,30 +970,43 @@ export class Container implements ServiceContainer {
     const unversionedLinks = links.filter((link) => !ever.relationship.has(link.id));
     // A link is committed only if both its events will be in the head.
     const endpoints = new Set([...headEvents, ...newEvents.map((event) => event.id)]);
-    const newLinks = unversionedLinks.filter((link) => endpoints.has(link.cause_event_id) && endpoints.has(link.effect_event_id));
+    const newLinks = unversionedLinks.filter(
+      (link) => endpoints.has(link.cause_event_id) && endpoints.has(link.effect_event_id)
+    );
     const committed = new Set(newLinks);
     const leftOut = unversionedLinks.filter((link) => !committed.has(link)).map((link) => link.id);
     const deletedInHistory = [
       ...events.filter((event) => ever.event.has(event.id) && !inHead.event.has(event.id)).map((event) => event.id),
       ...arcs.filter((arc) => ever.arc.has(arc.id) && !inHead.arc.has(arc.id)).map((arc) => arc.id),
-      ...links.filter((link) => ever.relationship.has(link.id) && !inHead.relationship.has(link.id)).map((link) => link.id),
+      ...links
+        .filter((link) => ever.relationship.has(link.id) && !inHead.relationship.has(link.id))
+        .map((link) => link.id),
     ];
-    const unversioned = [...newEvents.map((event) => event.id), ...newArcs.map((arc) => arc.id), ...unversionedLinks.map((link) => link.id)];
+    const unversioned = [
+      ...newEvents.map((event) => event.id),
+      ...newArcs.map((arc) => arc.id),
+      ...unversionedLinks.map((link) => link.id),
+    ];
 
     // What the head holds that the store lacks, and what both hold but say differently.
-    const live = { event: new Set(events.map((e) => e.id)), arc: new Set(arcs.map((a) => a.id)), relationship: new Set(links.map((l) => l.id)) };
+    const live = {
+      event: new Set(events.map((e) => e.id)),
+      arc: new Set(arcs.map((a) => a.id)),
+      relationship: new Set(links.map((l) => l.id)),
+    };
     const missingFromStore = [
       ...headEvents.filter((id) => !live.event.has(id)),
       ...headArcs.filter((id) => !live.arc.has(id)),
       ...headLinks.filter((id) => !live.relationship.has(id)),
     ];
     const differsFromHead: string[] = [];
-    const compare = async (
-      type: 'event' | 'arc' | 'relationship',
-      entities: Array<{ id: string }>
-    ): Promise<void> => {
+    const compare = async (type: 'event' | 'arc' | 'relationship', entities: Array<{ id: string }>): Promise<void> => {
       const shared = entities.filter((entity) => inHead[type].has(entity.id));
-      const held = await this.graphRepository.getHeadEntities(graphId, type, shared.map((entity) => entity.id));
+      const held = await this.graphRepository.getHeadEntities(
+        graphId,
+        type,
+        shared.map((entity) => entity.id)
+      );
       for (const entity of shared) {
         const head = held[entity.id];
         if (!head || liveDiffersFromHead(type, entity as never, head)) differsFromHead.push(entity.id);
@@ -997,10 +1018,17 @@ export class Container implements ServiceContainer {
 
     const commit = async (): Promise<void> => {
       if (unversioned.length === 0) return;
-      const pairs = new Map<string, { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }>();
+      const pairs = new Map<
+        string,
+        { cause_event_id: string; effect_event_id: string; live: StoredCausalRelationship[] }
+      >();
       for (const link of newLinks) {
         const key = `${link.cause_event_id}\u0000${link.effect_event_id}`;
-        const pair = pairs.get(key) ?? { cause_event_id: link.cause_event_id, effect_event_id: link.effect_event_id, live: [] };
+        const pair = pairs.get(key) ?? {
+          cause_event_id: link.cause_event_id,
+          effect_event_id: link.effect_event_id,
+          live: [],
+        };
         pair.live.push(link);
         pairs.set(key, pair);
       }
@@ -1061,7 +1089,7 @@ export class Container implements ServiceContainer {
 
       // Close database connections
       await this.databaseManager.close();
-      
+
       console.log('Service container cleaned up successfully');
     } catch (error) {
       console.error('Error during service container cleanup:', error);
@@ -1093,9 +1121,10 @@ export class Container implements ServiceContainer {
     const dbHealth = await this.databaseManager.healthCheck();
     const local = this.databaseManager instanceof LocalDatabaseManager;
 
-    const dataDirectory = await fs.promises
-      .access(this.config.localExecution.dataDirectory, fs.constants.W_OK)
-      .then(() => true, () => false);
+    const dataDirectory = await fs.promises.access(this.config.localExecution.dataDirectory, fs.constants.W_OK).then(
+      () => true,
+      () => false
+    );
     // Loaded once (a key file that cannot be read fails it), then probed each
     // time: a folder or file that has since become unusable fails it too.
     const apiKeys = await this.authService.initialize().then(
@@ -1134,7 +1163,7 @@ export class Container implements ServiceContainer {
       // Phase 3: Authentication services
       authService: !!this._authService,
       rateLimitService: !!this._rateLimitService,
-      apiKeyRepository: !!this._apiKeyRepository
+      apiKeyRepository: !!this._apiKeyRepository,
     };
 
     return {
@@ -1143,10 +1172,10 @@ export class Container implements ServiceContainer {
       services,
       database: {
         neo4j: dbHealth.neo4j,
-        redis: dbHealth.redis
+        redis: dbHealth.redis,
       },
       mode: local ? 'local' : 'cloud',
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     };
   }
 }
@@ -1194,7 +1223,10 @@ let container: Container | null = null;
 /**
  * Initialize the global container
  */
-export function initializeContainer(databaseManager: DatabaseManager | LocalDatabaseManager, config: AppConfig): Container {
+export function initializeContainer(
+  databaseManager: DatabaseManager | LocalDatabaseManager,
+  config: AppConfig
+): Container {
   container = new Container(databaseManager, config);
   return container;
 }

@@ -24,7 +24,8 @@ type ArcSpec = [id: string, level: number, start: string, end: string, parent?: 
 type Shape = Record<string, [number, string | null]>;
 
 const iso = (year: number): string => `${year}-01-01T00:00:00.000Z`;
-const arcSpec = (id: string, level: number, from: number, to: number, parent?: string): ArcSpec => [id, level, iso(from), iso(to), ...(parent ? [parent] : [])] as ArcSpec;
+const arcSpec = (id: string, level: number, from: number, to: number, parent?: string): ArcSpec =>
+  [id, level, iso(from), iso(to), ...(parent ? [parent] : [])] as ArcSpec;
 
 describe('the arc hierarchy, first review', () => {
   let app: Express;
@@ -46,8 +47,22 @@ describe('the arc hierarchy, first review', () => {
     key = (
       await container.authService.createApiKey({
         name: 'Review',
-        permissions: ['read:events', 'write:events', 'read:arcs', 'write:arcs', 'read:relationships', 'write:relationships', 'read:graphs', 'write:graphs'],
-        rateLimit: { requestsPerMinute: 100000, requestsPerHour: 1000000, requestsPerDay: 10000000, batchSizeLimit: 1000 },
+        permissions: [
+          'read:events',
+          'write:events',
+          'read:arcs',
+          'write:arcs',
+          'read:relationships',
+          'write:relationships',
+          'read:graphs',
+          'write:graphs',
+        ],
+        rateLimit: {
+          requestsPerMinute: 100000,
+          requestsPerHour: 1000000,
+          requestsPerDay: 10000000,
+          batchSizeLimit: 1000,
+        },
       })
     ).key;
     app = express();
@@ -66,11 +81,14 @@ describe('the arc hierarchy, first review', () => {
     await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => undefined);
   });
 
-  const asKey = (req: request.Test, graphId: string): request.Test => req.set('X-API-Key', key).set('X-Graph-Id', graphId);
+  const asKey = (req: request.Test, graphId: string): request.Test =>
+    req.set('X-API-Key', key).set('X-Graph-Id', graphId);
   const transaction = (graphId: string, operations: unknown[], atomic = true): request.Test =>
     asKey(request(app).post('/api/batch/transaction'), graphId).send({ graphId, operations, atomic });
-  const put = (graphId: string, id: string, body: Record<string, unknown>): request.Test => asKey(request(app).put(`/api/arcs/${id}`), graphId).send(body);
-  const post = (graphId: string, body: Record<string, unknown>): request.Test => asKey(request(app).post('/api/arcs'), graphId).send(body);
+  const put = (graphId: string, id: string, body: Record<string, unknown>): request.Test =>
+    asKey(request(app).put(`/api/arcs/${id}`), graphId).send(body);
+  const post = (graphId: string, body: Record<string, unknown>): request.Test =>
+    asKey(request(app).post('/api/arcs'), graphId).send(body);
   const del = (graphId: string, id: string): request.Test => asKey(request(app).delete(`/api/arcs/${id}`), graphId);
 
   async function graphOf(kind: Kind, arcs: ArcSpec[]): Promise<string> {
@@ -79,7 +97,15 @@ describe('the arc hierarchy, first review', () => {
     if (kind === 'cli') {
       const { arcRepository } = await container.graphScopedRepositories(graphId);
       for (const [id, level, start, end, parent] of arcs) {
-        const arc = await arcRepository.create({ id, name: id, description: id, start_time: new Date(start), end_time: new Date(end), level, metadata: parent ? { parentArcId: parent } : {} } as never);
+        const arc = await arcRepository.create({
+          id,
+          name: id,
+          description: id,
+          start_time: new Date(start),
+          end_time: new Date(end),
+          level,
+          metadata: parent ? { parentArcId: parent } : {},
+        } as never);
         await container.graphWriteVersioningService.recordArc(graphId, arc, 'create');
       }
       return graphId;
@@ -89,14 +115,27 @@ describe('the arc hierarchy, first review', () => {
   }
 
   /** Arcs as an import wrote them: the parent in the head's `parent_arc_id` only. */
-  async function commitArcs(graphId: string, arcs: ArcSpec[], extra: Record<string, Record<string, unknown>> = {}): Promise<void> {
+  async function commitArcs(
+    graphId: string,
+    arcs: ArcSpec[],
+    extra: Record<string, Record<string, unknown>> = {}
+  ): Promise<void> {
     await container.graphRepository.commitChanges(
       graphId,
       {
         added: arcs.map(([id, level, start, end, parent]) => ({
           type: 'arc' as const,
           id,
-          data: { id, name: id, description: id, start_time: start, end_time: end, level, parent_arc_id: parent ?? null, ...(extra[id] ?? {}) },
+          data: {
+            id,
+            name: id,
+            description: id,
+            start_time: start,
+            end_time: end,
+            level,
+            parent_arc_id: parent ?? null,
+            ...(extra[id] ?? {}),
+          },
         })),
         modified: [],
         deleted: [],
@@ -111,14 +150,28 @@ describe('the arc hierarchy, first review', () => {
     const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
     const result = await new ImportService({ dataDir: testDataDir }).validateFormat(document.export);
     const temporal = new ImportService({ dataDir: testDataDir }).validateTemporalConstraints(document.export);
-    const arcs = Object.fromEntries(document.export.data.arcs.map((arc) => [arc.id, [arc.level, arc.parent_arc_id ?? null] as [number, string | null]]));
-    return { valid: result.valid && temporal.length === 0, errors: [...result.errors, ...temporal].map((error) => `${error.code}: ${error.message}`), arcs };
+    const arcs = Object.fromEntries(
+      document.export.data.arcs.map((arc) => [
+        arc.id,
+        [arc.level, arc.parent_arc_id ?? null] as [number, string | null],
+      ])
+    );
+    return {
+      valid: result.valid && temporal.length === 0,
+      errors: [...result.errors, ...temporal].map((error) => `${error.code}: ${error.message}`),
+      arcs,
+    };
   }
 
   /** The live store's arcs: level, and the parent the export would read from them (the live metadata). */
   async function live(graphId: string): Promise<Record<string, [number, string | null]>> {
     const { arcRepository } = await container.graphScopedRepositories(graphId);
-    return Object.fromEntries((await arcRepository.findAll()).map((arc) => [arc.id, [arc.level, (arc.metadata?.parentArcId as string | undefined) ?? null] as [number, string | null]]));
+    return Object.fromEntries(
+      (await arcRepository.findAll()).map((arc) => [
+        arc.id,
+        [arc.level, (arc.metadata?.parentArcId as string | undefined) ?? null] as [number, string | null],
+      ])
+    );
   }
 
   /**
@@ -142,10 +195,17 @@ describe('the arc hierarchy, first review', () => {
     return after.arcs;
   }
 
-  const versionCount = async (graphId: string): Promise<number> => (await container.graphRepository.getVersionHistory(graphId)).total;
+  const versionCount = async (graphId: string): Promise<number> =>
+    (await container.graphRepository.getVersionHistory(graphId)).total;
 
   // G (0) > P (1) > C (2) > D (3), and a sibling S (1) under G.
-  const tree: ArcSpec[] = [arcSpec('G', 0, 1700, 1950), arcSpec('P', 1, 1800, 1900, 'G'), arcSpec('C', 2, 1810, 1850, 'P'), arcSpec('D', 3, 1812, 1820, 'C'), arcSpec('S', 1, 1790, 1940, 'G')];
+  const tree: ArcSpec[] = [
+    arcSpec('G', 0, 1700, 1950),
+    arcSpec('P', 1, 1800, 1900, 'G'),
+    arcSpec('C', 2, 1810, 1850, 'P'),
+    arcSpec('D', 3, 1812, 1820, 'C'),
+    arcSpec('S', 1, 1790, 1940, 'G'),
+  ];
 
   for (const kind of ['cli', 'imported'] as const) {
     describe(`${kind} arcs`, () => {
@@ -185,11 +245,17 @@ describe('the arc hierarchy, first review', () => {
         it('lets arcs of different branches overlap at any level, by POST', async () => {
           const graphId = await graphOf(kind, tree);
           // Inside P's span and overlapping C and D without containing them; under S.
-          await post(graphId, { name: 'Overlap', start_time: iso(1805), end_time: iso(1860), level: 2, parent_arc_id: 'S' }).expect(201);
+          await post(graphId, {
+            name: 'Overlap',
+            start_time: iso(1805),
+            end_time: iso(1860),
+            level: 2,
+            parent_arc_id: 'S',
+          }).expect(201);
           await expectConsistent(graphId);
         });
 
-        it('refuses a move that would put an arc outside its new parent\'s span, saying so', async () => {
+        it("refuses a move that would put an arc outside its new parent's span, saying so", async () => {
           const graphId = await graphOf(kind, [...tree, arcSpec('T', 1, 1930, 1945, 'G')]);
           const before = await expectConsistent(graphId);
           const response = await put(graphId, 'C', { metadata: { parentArcId: 'T' } }).expect(400);
@@ -200,7 +266,13 @@ describe('the arc hierarchy, first review', () => {
         it('answers 400, never 500, for a span that leaves its parent', async () => {
           const graphId = await graphOf(kind, tree);
           await put(graphId, 'C', { end_time: iso(1950) }).expect(400);
-          await post(graphId, { name: 'Out', start_time: iso(1850), end_time: iso(1960), level: 1, parent_arc_id: 'G' }).expect(400);
+          await post(graphId, {
+            name: 'Out',
+            start_time: iso(1850),
+            end_time: iso(1960),
+            level: 1,
+            parent_arc_id: 'G',
+          }).expect(400);
           // A parent that shrinks inside its child.
           await put(graphId, 'P', { end_time: iso(1815) }).expect(400);
           await expectConsistent(graphId);
@@ -210,7 +282,11 @@ describe('the arc hierarchy, first review', () => {
           // Stored before the rule: C lies outside G, its grandparent.
           graphCount += 1;
           const graphId = (await container.graphService.createGraph({ name: `Legacy ${kind} ${graphCount}` })).id;
-          await commitArcs(graphId, [arcSpec('G', 0, 1700, 1950), arcSpec('P', 1, 1800, 1900, 'G'), arcSpec('C', 2, 1960, 1970, 'P')]);
+          await commitArcs(graphId, [
+            arcSpec('G', 0, 1700, 1950),
+            arcSpec('P', 1, 1800, 1900, 'G'),
+            arcSpec('C', 2, 1960, 1970, 'P'),
+          ]);
           // The rebuild keeps it (no data lost) and says so.
           const rebuilt = await container.liveStoreSyncService.materialize(graphId, 'rollback');
           expect(rebuilt.skipped).toEqual([]);
@@ -242,7 +318,14 @@ describe('the arc hierarchy, first review', () => {
       });
 
       describe('HIGH 2: a step that fails after the preflight leaves nothing behind', () => {
-        const badStep = { type: 'create_relationship', data: { cause_event_id: 'nope1', effect_event_id: 'nope2', evidence: 'fails when it runs: the events do not exist' } };
+        const badStep = {
+          type: 'create_relationship',
+          data: {
+            cause_event_id: 'nope1',
+            effect_event_id: 'nope2',
+            evidence: 'fails when it runs: the events do not exist',
+          },
+        };
 
         it('an atomic transaction restores the arcs it moved when it fails', async () => {
           const graphId = await graphOf(kind, tree);
@@ -250,7 +333,17 @@ describe('the arc hierarchy, first review', () => {
           const liveBefore = await live(graphId);
           const headBefore = await container.graphRepository.checkout(graphId);
           const response = await transaction(graphId, [
-            { type: 'create_arc', data: { id: 'NP', name: 'NP', start_time: iso(1805), end_time: iso(1860), level: 1, metadata: { parentArcId: 'G' } } },
+            {
+              type: 'create_arc',
+              data: {
+                id: 'NP',
+                name: 'NP',
+                start_time: iso(1805),
+                end_time: iso(1860),
+                level: 1,
+                metadata: { parentArcId: 'G' },
+              },
+            },
             { type: 'update_arc', data: { id: 'C', metadata: { parentArcId: 'NP' } } },
             { type: 'delete_arc', data: { id: 'S' } },
             badStep,
@@ -275,7 +368,17 @@ describe('the arc hierarchy, first review', () => {
           const response = await transaction(
             graphId,
             [
-              { type: 'create_arc', data: { id: 'NP', name: '', start_time: iso(1800), end_time: iso(1900), level: 1, metadata: { parentArcId: 'G' } } },
+              {
+                type: 'create_arc',
+                data: {
+                  id: 'NP',
+                  name: '',
+                  start_time: iso(1800),
+                  end_time: iso(1900),
+                  level: 1,
+                  metadata: { parentArcId: 'G' },
+                },
+              },
               { type: 'update_arc', data: { id: 'C', level: 2, metadata: { parentArcId: 'NP' } } },
             ],
             false
@@ -291,16 +394,34 @@ describe('the arc hierarchy, first review', () => {
           const response = await transaction(
             graphId,
             [
-              { type: 'create_arc', data: { id: 'NP', name: '', start_time: iso(1800), end_time: iso(1900), level: 1, metadata: { parentArcId: 'G' } } },
+              {
+                type: 'create_arc',
+                data: {
+                  id: 'NP',
+                  name: '',
+                  start_time: iso(1800),
+                  end_time: iso(1900),
+                  level: 1,
+                  metadata: { parentArcId: 'G' },
+                },
+              },
               { type: 'update_arc', data: { id: 'C', level: 2, metadata: { parentArcId: 'NP' } } },
               { type: 'update_arc', data: { id: 'D', name: 'D renamed' } },
-              { type: 'create_event', data: { description: 'Stands alone', actor: 'A', target: 'B', timestamp: iso(1850) } },
+              {
+                type: 'create_event',
+                data: { description: 'Stands alone', actor: 'A', target: 'B', timestamp: iso(1850) },
+              },
             ],
             false
           );
           expect(response.status).toBe(207);
           // The arc steps land or fail together: D's rename went with the rest.
-          expect(response.body.results.map((step: { success: boolean }) => step.success)).toEqual([false, false, false, true]);
+          expect(response.body.results.map((step: { success: boolean }) => step.success)).toEqual([
+            false,
+            false,
+            false,
+            true,
+          ]);
           expect(await expectConsistent(graphId)).toEqual(before);
           const { arcRepository, eventRepository } = await container.graphScopedRepositories(graphId);
           expect((await arcRepository.findById('D'))?.name).toBe('D');
@@ -310,16 +431,29 @@ describe('the arc hierarchy, first review', () => {
         it('POST /api/batch/arcs undoes a child whose parent failed, and reports it', async () => {
           const graphId = await graphOf(kind, tree);
           const before = await expectConsistent(graphId);
-          const response = await asKey(request(app).post('/api/batch/arcs'), graphId)
-            .send({
-              graphId,
-              onError: 'collect',
-              arcs: [
-                { id: 'kid', name: 'kid', start_time: iso(1815), end_time: iso(1818), level: 3, metadata: { parentArcId: 'mid' } },
-                // No name: fails once the child is made, which the plan cannot see.
-                { id: 'mid', name: '', start_time: iso(1810), end_time: iso(1850), level: 2, metadata: { parentArcId: 'P' } },
-              ],
-            });
+          const response = await asKey(request(app).post('/api/batch/arcs'), graphId).send({
+            graphId,
+            onError: 'collect',
+            arcs: [
+              {
+                id: 'kid',
+                name: 'kid',
+                start_time: iso(1815),
+                end_time: iso(1818),
+                level: 3,
+                metadata: { parentArcId: 'mid' },
+              },
+              // No name: fails once the child is made, which the plan cannot see.
+              {
+                id: 'mid',
+                name: '',
+                start_time: iso(1810),
+                end_time: iso(1850),
+                level: 2,
+                metadata: { parentArcId: 'P' },
+              },
+            ],
+          });
           expect(response.status).toBe(207);
           expect(response.body.created).toEqual([]);
           expect(response.body.failed).toHaveLength(2);
@@ -346,7 +480,11 @@ describe('the arc hierarchy, first review', () => {
           graphCount += 1;
           const graphId = (await container.graphService.createGraph({ name: `Stale ${kind} ${graphCount}` })).id;
           // R's head parent is Y; its metadata still names X (as a renaming import once left it).
-          await commitArcs(graphId, [arcSpec('X', 0, 1700, 1800), arcSpec('Y', 0, 1700, 1800), arcSpec('R', 1, 1710, 1720, 'Y')], { R: { metadata: { parentArcId: 'X' } } });
+          await commitArcs(
+            graphId,
+            [arcSpec('X', 0, 1700, 1800), arcSpec('Y', 0, 1700, 1800), arcSpec('R', 1, 1710, 1720, 'Y')],
+            { R: { metadata: { parentArcId: 'X' } } }
+          );
           return graphId;
         }
 
@@ -379,7 +517,9 @@ describe('the arc hierarchy, first review', () => {
           const response = await put(graphId, 'G', { level: 2 }).expect(400);
           expect(response.body.error.message).toMatch(/no parent but is at level 2/);
           await post(graphId, { name: 'Root3', start_time: iso(1960), end_time: iso(1970), level: 3 }).expect(400);
-          await transaction(graphId, [{ type: 'create_arc', data: { name: 'Root3', start_time: iso(1960), end_time: iso(1970), level: 3 } }]).expect(400);
+          await transaction(graphId, [
+            { type: 'create_arc', data: { name: 'Root3', start_time: iso(1960), end_time: iso(1970), level: 3 } },
+          ]).expect(400);
           expect(await expectConsistent(graphId)).toEqual(before);
         });
       });
@@ -389,7 +529,12 @@ describe('the arc hierarchy, first review', () => {
           const graphId = await graphOf(kind, tree);
           const findAll = vi.spyOn(ArcRepository.prototype, 'findAll');
           await put(graphId, 'C', { metadata: { note: 1 } }).expect(200);
-          await put(graphId, 'C', { level: 2, metadata: { note: 2, parentArcId: 'P' }, start_time: iso(1810), end_time: iso(1850) }).expect(200);
+          await put(graphId, 'C', {
+            level: 2,
+            metadata: { note: 2, parentArcId: 'P' },
+            start_time: iso(1810),
+            end_time: iso(1850),
+          }).expect(200);
           await put(graphId, 'C', { name: 'renamed' }).expect(200);
           expect(findAll).not.toHaveBeenCalled();
           // A real move does.
@@ -399,7 +544,10 @@ describe('the arc hierarchy, first review', () => {
         });
 
         it('reads the head by entity, a few reads per write however many arcs there are', async () => {
-          const many: ArcSpec[] = [arcSpec('R', 0, 1000, 3000), ...Array.from({ length: 60 }, (_, i) => arcSpec(`a${i}`, 1, 1100, 1900, 'R'))];
+          const many: ArcSpec[] = [
+            arcSpec('R', 0, 1000, 3000),
+            ...Array.from({ length: 60 }, (_, i) => arcSpec(`a${i}`, 1, 1100, 1900, 'R')),
+          ];
           const graphId = await graphOf(kind, many);
           const reads = vi.spyOn(container.graphRepository, 'getHeadEntities');
           const whole = vi.spyOn(container.graphRepository, 'checkout');
@@ -418,10 +566,27 @@ describe('the arc hierarchy, first review', () => {
         it('moves an arc under a parent created in the same batch, in either order', async () => {
           for (const childFirst of [true, false]) {
             const graphId = await graphOf(kind, tree);
-            const create = { type: 'create_arc', data: { id: 'NEW', name: 'NEW', start_time: iso(1800), end_time: iso(1900), level: 2, metadata: { parentArcId: 'S' } } };
+            const create = {
+              type: 'create_arc',
+              data: {
+                id: 'NEW',
+                name: 'NEW',
+                start_time: iso(1800),
+                end_time: iso(1900),
+                level: 2,
+                metadata: { parentArcId: 'S' },
+              },
+            };
             const move = { type: 'update_arc', data: { id: 'C', metadata: { parentArcId: 'NEW' } } };
             await transaction(graphId, childFirst ? [move, create] : [create, move]).expect(200);
-            expect(await expectConsistent(graphId)).toEqual({ G: [0, null], P: [1, 'G'], S: [1, 'G'], NEW: [2, 'S'], C: [3, 'NEW'], D: [4, 'C'] });
+            expect(await expectConsistent(graphId)).toEqual({
+              G: [0, null],
+              P: [1, 'G'],
+              S: [1, 'G'],
+              NEW: [2, 'S'],
+              C: [3, 'NEW'],
+              D: [4, 'C'],
+            });
           }
         });
       });
@@ -438,7 +603,24 @@ describe('the arc hierarchy, first review', () => {
             const graphId = await graphOf(kind, tree);
             await container.graphRepository.commitChanges(
               graphId,
-              { added: [{ type: 'pressure', id: 'pr1', data: { id: 'pr1', description: 'p', confidence_score: 0.5, pressure_type: 'economic', evidence_event_ids: [], affected_arc_ids: ['P', 'S'] } }], modified: [], deleted: [] } as never,
+              {
+                added: [
+                  {
+                    type: 'pressure',
+                    id: 'pr1',
+                    data: {
+                      id: 'pr1',
+                      description: 'p',
+                      confidence_score: 0.5,
+                      pressure_type: 'economic',
+                      evidence_event_ids: [],
+                      affected_arc_ids: ['P', 'S'],
+                    },
+                  },
+                ],
+                modified: [],
+                deleted: [],
+              } as never,
               'import',
               'A pressure'
             );

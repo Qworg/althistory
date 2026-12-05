@@ -26,7 +26,12 @@ function judge(arcs: ArcSeed[], dated: boolean): string[] {
 describe('the demo seed', () => {
   it('The Engine Age: a root is level 0, the telegraph arc sits one level under the offices and within their span', () => {
     expect(judge(scenario.arcs, true)).toEqual([]);
-    expect(Object.fromEntries(scenario.arcs.map((arc) => [arc.key, arc.level]))).toEqual({ build: 0, offices: 0, telegraph: 1, reaction: 0 });
+    expect(Object.fromEntries(scenario.arcs.map((arc) => [arc.key, arc.level]))).toEqual({
+      build: 0,
+      offices: 0,
+      telegraph: 1,
+      reaction: 0,
+    });
   });
 
   it('Vael and the deep-time graph have a valid hierarchy', () => {

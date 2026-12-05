@@ -65,9 +65,18 @@ const llmLogger = createLogger('LLMClient');
  * goes to the server's log, not to a result an API client reads.
  */
 export function requestFailure(provider: string, model: string, error: unknown): LLMRequestError {
-  llmLogger.warn('Language model request failed', { provider, model, error: error instanceof Error ? error.message : String(error) });
+  llmLogger.warn('Language model request failed', {
+    provider,
+    model,
+    error: error instanceof Error ? error.message : String(error),
+  });
   const rawStatus = (error as { status?: unknown } | null)?.status;
-  const status = typeof rawStatus === 'number' ? rawStatus : typeof rawStatus === 'string' && /^\d{3}$/.test(rawStatus) ? Number(rawStatus) : undefined;
+  const status =
+    typeof rawStatus === 'number'
+      ? rawStatus
+      : typeof rawStatus === 'string' && /^\d{3}$/.test(rawStatus)
+        ? Number(rawStatus)
+        : undefined;
   const reason =
     status === 401 || status === 403
       ? `${status}: the provider refused the API key`
@@ -106,7 +115,10 @@ export function safeErrorText(text: string): string {
     .replace(/\b((?:proxy-)?authorization)(\\?["']?[ \t]*[:=][ \t]*\\?["']?)[^"'\\\r\n]+/gi, '$1$2[redacted]')
     .replace(/\b(bearer|basic)[ \t]+[A-Za-z0-9+/_.~=*-]{1,500}/gi, '$1 [redacted]')
     // Query parameters that carry a credential.
-    .replace(/([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|sig|signature|secret|password)=)[^&\s"'#\\]+/gi, '$1[redacted]')
+    .replace(
+      /([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|sig|signature|secret|password)=)[^&\s"'#\\]+/gi,
+      '$1[redacted]'
+    )
     // name=value and "name": "value" pairs whose name says what they hold, anywhere in it.
     .replace(
       /\b([A-Za-z0-9_-]{0,40}?(?:api[_-]?key|apikey|secret|token|password|passwd|credential)[A-Za-z0-9_-]{0,40})(\\?["']?[ \t]*[:=][ \t]*\\?["']?)([^\s"'\\,}&]+)/gi,
@@ -121,7 +133,9 @@ export function safeErrorText(text: string): string {
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted]')
     // Any long run of letters and digits (hex, base64), unless it is a model's name.
     .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, (run: string, offset: number, whole: string) =>
-      /\bmodel\\?["']?[ \t]*[:=][ \t]*\\?["']?$/i.test(whole.slice(Math.max(0, offset - 24), offset)) ? run : '[redacted]'
+      /\bmodel\\?["']?[ \t]*[:=][ \t]*\\?["']?$/i.test(whole.slice(Math.max(0, offset - 24), offset))
+        ? run
+        : '[redacted]'
     )
     .replace(/\s+/g, ' ')
     .trim();
@@ -153,7 +167,8 @@ export class LLMRefusalError extends Error {
  * error's text has key-like strings taken out and is shortened.
  */
 export function describeLLMError(error: unknown): string {
-  if (error instanceof LLMRequestError || error instanceof LLMOutputTruncatedError || error instanceof LLMRefusalError) return error.message;
+  if (error instanceof LLMRequestError || error instanceof LLMOutputTruncatedError || error instanceof LLMRefusalError)
+    return error.message;
   return safeErrorText(error instanceof Error ? error.message : String(error));
 }
 
@@ -183,7 +198,6 @@ function asNumber(value: JsonValue | undefined, fallback: number): number {
 function asString(value: JsonValue | undefined): string {
   return typeof value === 'string' ? value : '';
 }
-
 
 /** Items may be under `events` or the payload may be the array itself. */
 function extractItems(payload: JsonValue, key: string): JsonValue[] {
@@ -236,7 +250,9 @@ export function parseExtractedEvents(
       actor,
       target,
       timestamp: read.iso,
-      ...(read.precision !== 'day' ? { datePrecision: read.precision, ...(read.calendar ? { dateCalendar: read.calendar } : {}) } : {}),
+      ...(read.precision !== 'day'
+        ? { datePrecision: read.precision, ...(read.calendar ? { dateCalendar: read.calendar } : {}) }
+        : {}),
       confidence: Math.max(0, Math.min(1, asNumber(item.confidence, 0.5))),
       source,
       selected: actor.length > 0 && target.length > 0,

@@ -227,10 +227,7 @@ function toRelationship(link: CausalWalkLink): CausalRelationship {
  * rule for causal order. An event whose time cannot be read never makes a hop
  * count, as a null comparison does not in Cypher.
  */
-function cycleSeverity(
-  events: readonly string[],
-  timeOf: (eventId: string) => Date | null
-): number | null {
+function cycleSeverity(events: readonly string[], timeOf: (eventId: string) => Date | null): number | null {
   let backwardsOrLevel = false;
   let severity = 0;
   for (let i = 0; i < events.length - 1; i++) {

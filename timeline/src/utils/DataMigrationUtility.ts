@@ -80,7 +80,7 @@ export class DataMigrationUtility {
   private config = loadConfig();
   private databaseManager = getDatabaseManager();
   private cacheManager = getCacheManager();
-  
+
   /**
    * Export data from Neo4j and Redis to local format
    */
@@ -94,26 +94,26 @@ export class DataMigrationUtility {
   ): Promise<string> {
     const { includeCache = true, validateData = true, onProgress } = options;
     const exportPath = outputPath || path.join(this.config.localExecution.dataDirectory, 'cloud_export.json');
-    
+
     try {
       // Ensure output directory exists
       await fs.mkdir(path.dirname(exportPath), { recursive: true });
-      
+
       onProgress?.({
         phase: 'exporting',
         current: 0,
         total: 100,
-        message: 'Starting cloud data export...'
+        message: 'Starting cloud data export...',
       });
 
       // Export graph data from Neo4j
       const { nodes, relationships } = await this.exportGraphData(onProgress);
-      
+
       onProgress?.({
         phase: 'exporting',
         current: 60,
         total: 100,
-        message: 'Exporting cache data...'
+        message: 'Exporting cache data...',
       });
 
       // Export cache data from Redis if enabled
@@ -126,7 +126,7 @@ export class DataMigrationUtility {
         phase: 'exporting',
         current: 80,
         total: 100,
-        message: 'Preparing export data...'
+        message: 'Preparing export data...',
       });
 
       // Create export data structure
@@ -136,18 +136,18 @@ export class DataMigrationUtility {
           version: '1.0.0',
           nodeCount: nodes.length,
           relationshipCount: relationships.length,
-          cacheKeyCount: cacheData.length
+          cacheKeyCount: cacheData.length,
         },
         nodes,
         relationships,
-        cacheData
+        cacheData,
       };
 
       onProgress?.({
         phase: 'exporting',
         current: 90,
         total: 100,
-        message: 'Validating export data...'
+        message: 'Validating export data...',
       });
 
       // Validate export data if requested
@@ -165,12 +165,14 @@ export class DataMigrationUtility {
         phase: 'complete',
         current: 100,
         total: 100,
-        message: `Export completed successfully: ${exportPath}`
+        message: `Export completed successfully: ${exportPath}`,
       });
 
       console.log(`Data exported successfully to: ${exportPath}`);
-      console.log(`Exported: ${nodes.length} nodes, ${relationships.length} relationships, ${cacheData.length} cache entries`);
-      
+      console.log(
+        `Exported: ${nodes.length} nodes, ${relationships.length} relationships, ${cacheData.length} cache entries`
+      );
+
       return exportPath;
     } catch (error) {
       console.error('Export failed:', error);
@@ -191,13 +193,13 @@ export class DataMigrationUtility {
     } = {}
   ): Promise<void> {
     const { clearExisting = false, includeCache = true, validateData = true, onProgress } = options;
-    
+
     try {
       onProgress?.({
         phase: 'importing',
         current: 0,
         total: 100,
-        message: 'Loading import data...'
+        message: 'Loading import data...',
       });
 
       // Load and parse import file
@@ -208,7 +210,7 @@ export class DataMigrationUtility {
         phase: 'validating',
         current: 10,
         total: 100,
-        message: 'Validating import data...'
+        message: 'Validating import data...',
       });
 
       // Validate import data if requested
@@ -223,7 +225,7 @@ export class DataMigrationUtility {
         phase: 'importing',
         current: 20,
         total: 100,
-        message: 'Clearing existing data...'
+        message: 'Clearing existing data...',
       });
 
       // Clear existing data if requested
@@ -235,7 +237,7 @@ export class DataMigrationUtility {
         phase: 'importing',
         current: 30,
         total: 100,
-        message: 'Importing graph data...'
+        message: 'Importing graph data...',
       });
 
       // Import graph data to Neo4j
@@ -245,7 +247,7 @@ export class DataMigrationUtility {
         phase: 'importing',
         current: 80,
         total: 100,
-        message: 'Importing cache data...'
+        message: 'Importing cache data...',
       });
 
       // Import cache data to Redis if enabled
@@ -257,11 +259,13 @@ export class DataMigrationUtility {
         phase: 'complete',
         current: 100,
         total: 100,
-        message: 'Import completed successfully'
+        message: 'Import completed successfully',
       });
 
       console.log(`Data imported successfully from: ${importPath}`);
-      console.log(`Imported: ${importData.nodes.length} nodes, ${importData.relationships.length} relationships, ${importData.cacheData.length} cache entries`);
+      console.log(
+        `Imported: ${importData.nodes.length} nodes, ${importData.relationships.length} relationships, ${importData.cacheData.length} cache entries`
+      );
     } catch (error) {
       console.error('Import failed:', error);
       throw new Error(`Import failed: ${error}`);
@@ -284,7 +288,7 @@ export class DataMigrationUtility {
         phase: 'exporting',
         current: 10,
         total: 100,
-        message: 'Exporting nodes...'
+        message: 'Exporting nodes...',
       });
 
       // Export all nodes with their labels and properties
@@ -292,18 +296,18 @@ export class DataMigrationUtility {
         MATCH (n)
         RETURN n, labels(n) as nodeLabels
       `;
-      
+
       const nodeResult = await session.run(nodeQuery);
-      
+
       for (const record of nodeResult.records) {
         const node = record.get('n');
         const labels = record.get('nodeLabels');
         const nodeId = node.identity.toString();
-        
+
         nodes.push({
           id: nodeId,
           labels: labels,
-          properties: this.convertNeo4jProperties(node.properties)
+          properties: this.convertNeo4jProperties(node.properties),
         });
       }
 
@@ -311,7 +315,7 @@ export class DataMigrationUtility {
         phase: 'exporting',
         current: 40,
         total: 100,
-        message: 'Exporting relationships...'
+        message: 'Exporting relationships...',
       });
 
       // Export all relationships with their types and properties
@@ -319,22 +323,22 @@ export class DataMigrationUtility {
         MATCH (a)-[r]->(b)
         RETURN r, type(r) as relType, id(a) as startId, id(b) as endId
       `;
-      
+
       const relResult = await session.run(relQuery);
-      
+
       for (const record of relResult.records) {
         const rel = record.get('r');
         const relType = record.get('relType');
         const startId = record.get('startId').toString();
         const endId = record.get('endId').toString();
         const relId = rel.identity.toString();
-        
+
         relationships.push({
           id: relId,
           type: relType,
           startNodeId: startId,
           endNodeId: endId,
-          properties: this.convertNeo4jProperties(rel.properties)
+          properties: this.convertNeo4jProperties(rel.properties),
         });
       }
 
@@ -356,28 +360,28 @@ export class DataMigrationUtility {
     try {
       const redisClient = this.databaseManager.getRedisClient() as RedisClientType;
       const cacheEntries: CacheExportEntry[] = [];
-      
+
       // Get all cache keys
       const keys = await redisClient.keys('*');
-      
+
       for (const key of keys) {
         try {
           const value = await redisClient.get(key);
           const ttl = await redisClient.ttl(key);
-          
+
           if (value !== null) {
             cacheEntries.push({
               key,
               value: JSON.parse(value),
-              expiration: ttl > 0 ? Date.now() + (ttl * 1000) : Date.now() + (24 * 60 * 60 * 1000), // Default 24h if no TTL
-              accessTime: Date.now()
+              expiration: ttl > 0 ? Date.now() + ttl * 1000 : Date.now() + 24 * 60 * 60 * 1000, // Default 24h if no TTL
+              accessTime: Date.now(),
             });
           }
         } catch (error) {
           console.warn(`Failed to export cache key ${key}:`, error);
         }
       }
-      
+
       return cacheEntries;
     } catch (error) {
       console.warn('Failed to export cache data:', error);
@@ -394,33 +398,33 @@ export class DataMigrationUtility {
     onProgress?: (progress: MigrationProgress) => void
   ): Promise<void> {
     const session = this.databaseManager.getNeo4jSession();
-    
+
     try {
       // Import nodes in batches
       const nodeBatchSize = 1000;
       const totalNodes = nodes.length;
-      
+
       for (let i = 0; i < totalNodes; i += nodeBatchSize) {
         const batch = nodes.slice(i, i + nodeBatchSize);
-        
+
         onProgress?.({
           phase: 'importing',
           current: 30 + Math.floor((i / totalNodes) * 30),
           total: 100,
-          message: `Importing nodes: ${i + batch.length}/${totalNodes}`
+          message: `Importing nodes: ${i + batch.length}/${totalNodes}`,
         });
-        
+
         // Create nodes with dynamic labels
         for (const node of batch) {
-          const labelString = node.labels.map(label => `:${label}`).join('');
+          const labelString = node.labels.map((label) => `:${label}`).join('');
           const query = `
             CREATE (n${labelString})
             SET n = $properties, n.neo4j_id = $neo4j_id
           `;
-          
+
           await session.run(query, {
             properties: node.properties,
-            neo4j_id: node.id
+            neo4j_id: node.id,
           });
         }
       }
@@ -428,17 +432,17 @@ export class DataMigrationUtility {
       // Import relationships in batches
       const relBatchSize = 1000;
       const totalRels = relationships.length;
-      
+
       for (let i = 0; i < totalRels; i += relBatchSize) {
         const batch = relationships.slice(i, i + relBatchSize);
-        
+
         onProgress?.({
           phase: 'importing',
           current: 60 + Math.floor((i / totalRels) * 20),
           total: 100,
-          message: `Importing relationships: ${i + batch.length}/${totalRels}`
+          message: `Importing relationships: ${i + batch.length}/${totalRels}`,
         });
-        
+
         // Create relationships
         for (const rel of batch) {
           const query = `
@@ -446,12 +450,12 @@ export class DataMigrationUtility {
             CREATE (a)-[r:${rel.type}]->(b)
             SET r = $properties, r.neo4j_id = $neo4j_id
           `;
-          
+
           await session.run(query, {
             startId: rel.startNodeId,
             endId: rel.endNodeId,
             properties: rel.properties,
-            neo4j_id: rel.id
+            neo4j_id: rel.id,
           });
         }
       }
@@ -471,11 +475,11 @@ export class DataMigrationUtility {
 
     try {
       const redisClient = this.databaseManager.getRedisClient() as RedisClientType;
-      
+
       for (const entry of cacheEntries) {
         try {
           const ttlSeconds = Math.max(1, Math.floor((entry.expiration - Date.now()) / 1000));
-          
+
           if (ttlSeconds > 0) {
             await redisClient.setEx(entry.key, ttlSeconds, JSON.stringify(entry.value));
           }
@@ -563,12 +567,12 @@ export class DataMigrationUtility {
         errors.push(`Invalid node structure: ${JSON.stringify(node)}`);
         continue;
       }
-      
+
       if (nodeIds.has(node.id)) {
         errors.push(`Duplicate node ID: ${node.id}`);
         continue;
       }
-      
+
       nodeIds.add(node.id);
       validNodes++;
     }
@@ -580,17 +584,17 @@ export class DataMigrationUtility {
         errors.push(`Invalid relationship structure: ${JSON.stringify(rel)}`);
         continue;
       }
-      
+
       if (relationshipIds.has(rel.id)) {
         errors.push(`Duplicate relationship ID: ${rel.id}`);
         continue;
       }
-      
+
       if (!nodeIds.has(rel.startNodeId) || !nodeIds.has(rel.endNodeId)) {
         errors.push(`Relationship references non-existent nodes: ${rel.id}`);
         continue;
       }
-      
+
       relationshipIds.add(rel.id);
       validRelationships++;
     }
@@ -601,7 +605,7 @@ export class DataMigrationUtility {
         warnings.push(`Invalid cache entry: ${JSON.stringify(entry)}`);
         continue;
       }
-      
+
       validCacheEntries++;
     }
 
@@ -612,8 +616,8 @@ export class DataMigrationUtility {
       stats: {
         validNodes,
         validRelationships,
-        validCacheEntries
-      }
+        validCacheEntries,
+      },
     };
   }
 
@@ -634,7 +638,7 @@ export class DataMigrationUtility {
     cacheKeyCount: number;
   }> {
     const session = this.databaseManager.getNeo4jSession();
-    
+
     try {
       // Count nodes
       const nodeResult = await session.run('MATCH (n) RETURN count(n) as nodeCount');
@@ -659,7 +663,7 @@ export class DataMigrationUtility {
       return {
         nodeCount,
         relationshipCount,
-        cacheKeyCount
+        cacheKeyCount,
       };
     } finally {
       await session.close();
@@ -671,7 +675,11 @@ export class DataMigrationUtility {
    */
   async createMigrationBackup(backupPath?: string): Promise<string> {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const defaultPath = path.join(this.config.localExecution.dataDirectory, 'backups', `migration_backup_${timestamp}.json`);
+    const defaultPath = path.join(
+      this.config.localExecution.dataDirectory,
+      'backups',
+      `migration_backup_${timestamp}.json`
+    );
     const finalPath = backupPath || defaultPath;
 
     return this.exportCloudToLocal(finalPath, {
@@ -679,7 +687,7 @@ export class DataMigrationUtility {
       validateData: true,
       onProgress: (progress) => {
         console.log(`Backup progress: ${progress.current}/${progress.total} - ${progress.message}`);
-      }
+      },
     });
   }
 }

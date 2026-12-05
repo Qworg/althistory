@@ -14,12 +14,7 @@
 import { LLMClient } from '../llm/LLMClient';
 import { HttpClient } from './http';
 import { TextExtractor } from './TextExtractor';
-import {
-  ExtractedEvent,
-  ExtractionContext,
-  ExtractionResult,
-  Extractor,
-} from './types';
+import { ExtractedEvent, ExtractionContext, ExtractionResult, Extractor } from './types';
 
 export interface WebDocumentExtractionInput {
   url: string;
@@ -283,10 +278,7 @@ export class WebDocumentExtractor implements Extractor<WebDocumentExtractionInpu
     });
   }
 
-  async extract(
-    input: WebDocumentExtractionInput,
-    context?: ExtractionContext
-  ): Promise<ExtractionResult> {
+  async extract(input: WebDocumentExtractionInput, context?: ExtractionContext): Promise<ExtractionResult> {
     const response = await this.httpClient.request({
       url: input.url,
       headers: { Accept: 'text/html,text/plain;q=0.9' },

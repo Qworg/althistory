@@ -152,7 +152,9 @@ function reasonOf(error: unknown): string {
 function skipOrThrow(error: unknown, type: string, id: string): string {
   rethrowCancellation(error);
   if (error instanceof AppError && error.statusCode < 500) return reasonOf(error);
-  throw Object.assign(new Error(`Rebuilding the live store failed writing ${type} ${id}: ${reasonOf(error)}`), { cause: error });
+  throw Object.assign(new Error(`Rebuilding the live store failed writing ${type} ${id}: ${reasonOf(error)}`), {
+    cause: error,
+  });
 }
 
 export class LiveStoreSyncService {
@@ -274,14 +276,20 @@ export class LiveStoreSyncService {
     if (this.retrying.has(graphId)) return;
     const failedAt = this.lastFailure.get(graphId);
     if (failedAt !== undefined && Date.now() - failedAt < RETRY_INTERVAL_MS) return;
-    this.logger.warn('Rebuilding a live store whose last rebuild failed; the graph is refused until it is back', { graphId, reason });
+    this.logger.warn('Rebuilding a live store whose last rebuild failed; the graph is refused until it is back', {
+      graphId,
+      reason,
+    });
     const retry = detachedFromRequest(() => this.materialize(graphId, reason)).then(
       () => {
         this.logger.info('Rebuilt a live store whose last rebuild had failed; the graph is served again', { graphId });
       },
       (error: unknown) => {
         this.lastFailure.set(graphId, Date.now());
-        this.logger.error('A live-store rebuild failed again; it is tried again on a later request', { graphId, error: reasonOf(error) });
+        this.logger.error('A live-store rebuild failed again; it is tried again on a later request', {
+          graphId,
+          error: reasonOf(error),
+        });
       }
     );
     this.retrying.set(graphId, retry);
@@ -314,10 +322,13 @@ export class LiveStoreSyncService {
         await this.materialize(marker.graphId, marker.reason);
         outcome.resumed.push(marker.graphId);
       } catch (error) {
-        this.logger.error('Could not finish an interrupted live-store rebuild; it is tried again before the graph is next served, and at the next start', {
-          graphId: marker.graphId,
-          error: reasonOf(error),
-        });
+        this.logger.error(
+          'Could not finish an interrupted live-store rebuild; it is tried again before the graph is next served, and at the next start',
+          {
+            graphId: marker.graphId,
+            error: reasonOf(error),
+          }
+        );
         outcome.failed.push(marker.graphId);
       }
     }
@@ -357,20 +368,24 @@ export class LiveStoreSyncService {
       // parent, whatever an older head (or one a rollback brings back) says,
       // as a write of the head drops it (`consistentParent`).
       const level = asNumber(data.level, 1);
-      const parent = level === 0 ? null : asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null);
+      const parent =
+        level === 0 ? null : asString(data.parent_arc_id) || (asString(asRecord(data.metadata)?.parentArcId) ?? null);
       const stored = asRecord(data.metadata);
       const { parentArcId: _recorded, ...rest } = stored ?? {};
       const metadata = parent ? { ...rest, parentArcId: parent } : stored && 'parentArcId' in stored ? rest : stored;
       try {
-        await arcRepository.create({
-          id,
-          name,
-          description: asString(data.description),
-          start_time: start,
-          end_time: end,
-          level,
-          metadata,
-        }, { validated: true, fromHead: true });
+        await arcRepository.create(
+          {
+            id,
+            name,
+            description: asString(data.description),
+            start_time: start,
+            end_time: end,
+            level,
+            metadata,
+          },
+          { validated: true, fromHead: true }
+        );
         spans.set(id, { name, start, end, parent });
         result.arcs += 1;
       } catch (error) {
@@ -397,7 +412,10 @@ export class LiveStoreSyncService {
         continue;
       }
       try {
-        await eventRepository.create({ id, description, actor, target, timestamp, metadata: asRecord(data.metadata) }, { fromHead: true });
+        await eventRepository.create(
+          { id, description, actor, target, timestamp, metadata: asRecord(data.metadata) },
+          { fromHead: true }
+        );
         result.events += 1;
         written.add(id);
       } catch (error) {
@@ -415,9 +433,15 @@ export class LiveStoreSyncService {
       // A link with an end in another graph joins that graph's event, which
       // the live store does not hold -- even when this graph holds an event
       // with the same id: written as a link here, it joined the wrong event.
-      const elsewhere = [data.causeGraphId, data.effectGraphId].find((end) => typeof end === 'string' && end !== '' && end !== graphId);
+      const elsewhere = [data.causeGraphId, data.effectGraphId].find(
+        (end) => typeof end === 'string' && end !== '' && end !== graphId
+      );
       if (elsewhere !== undefined) {
-        result.skipped.push({ type: 'relationship', id, reason: `it joins an event of another graph (${String(elsewhere)})` });
+        result.skipped.push({
+          type: 'relationship',
+          id,
+          reason: `it joins an event of another graph (${String(elsewhere)})`,
+        });
         continue;
       }
       // A link to an event the head lacks, or one skipped above, is the data's
@@ -434,7 +458,8 @@ export class LiveStoreSyncService {
         weight: asNumber(data.weight, 0.5),
         confidence: asNumber(data.confidence, 0.5),
         evidence: asString(data.evidence) ?? '',
-        relationship_type: (asString(data.relationship_type) ?? 'direct') as StoredCausalRelationship['relationship_type'],
+        relationship_type: (asString(data.relationship_type) ??
+          'direct') as StoredCausalRelationship['relationship_type'],
       };
       try {
         await causalService.restoreCausalLink(relationship);

@@ -57,8 +57,12 @@ describe('visibleTo', () => {
     expect(mixed.entities).toHaveLength(2);
   });
 
-  it('tells a tab\'s id only to the key that made the change', () => {
-    const own = { ...record([{ type: 'event', id: 'e1' }], 'x'), actor: { kind: 'person' as const, keyId: 'key-reader' }, origin: 'tab-1' };
+  it("tells a tab's id only to the key that made the change", () => {
+    const own = {
+      ...record([{ type: 'event', id: 'e1' }], 'x'),
+      actor: { kind: 'person' as const, keyId: 'key-reader' },
+      origin: 'tab-1',
+    };
     const foreign = { ...own, actor: { kind: 'person' as const, keyId: 'key-agent' } };
     const unnamed = { ...own, actor: { kind: 'system' as const } };
     expect(visibleTo(keyWith('read:events'), own)).toBe(own);
@@ -69,7 +73,15 @@ describe('visibleTo', () => {
   });
 
   it('passes the changes that carry no entities', () => {
-    const graph: ChangeRecord = { kind: 'graph', graphId: 'g1', seq: 1, at: 'x', actor: { kind: 'cli' }, operation: 'create', summary: 'x' };
+    const graph: ChangeRecord = {
+      kind: 'graph',
+      graphId: 'g1',
+      seq: 1,
+      at: 'x',
+      actor: { kind: 'cli' },
+      operation: 'create',
+      summary: 'x',
+    };
     expect(visibleTo(keyWith('read:events'), graph)).toBe(graph);
   });
 });

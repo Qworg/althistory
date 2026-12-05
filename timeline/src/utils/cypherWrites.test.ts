@@ -40,7 +40,7 @@ describe('commitsInBatches', () => {
 
 describe('cypherCode', () => {
   it('blanks strings, quoted names and comments, and keeps the rest', () => {
-    expect(cypherCode("RETURN 'a}b', \"c\", `d``e` // f\n, 1 /* g */")).toBe('RETURN  ,  ,    \n, 1  ');
+    expect(cypherCode('RETURN \'a}b\', "c", `d``e` // f\n, 1 /* g */')).toBe('RETURN  ,  ,    \n, 1  ');
   });
 
   it('ends a string that is never closed at the end of the statement', () => {

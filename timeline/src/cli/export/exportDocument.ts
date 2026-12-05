@@ -74,9 +74,7 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
   // -- most often the 202 answer that carries an export job -- and rendering
   // it would produce a well-formed document describing an empty graph.
   if (!Array.isArray(data.events) || !Array.isArray(data.arcs)) {
-    throw new Error(
-      'Export response is not an export document: it has no "events" and "arcs" collections'
-    );
+    throw new Error('Export response is not an export document: it has no "events" and "arcs" collections');
   }
 
   const metadata = isRecord(document.metadata) ? document.metadata : {};

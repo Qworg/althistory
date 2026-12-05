@@ -22,7 +22,7 @@ class DataMigrationCLI {
    */
   async initialize(): Promise<void> {
     const config = loadConfig();
-    
+
     if (!config.localExecution.enabled) {
       // Initialize cloud connections for export
       const dbManager = initializeDatabaseManager(config.database);
@@ -35,16 +35,19 @@ class DataMigrationCLI {
   /**
    * Export data from cloud to local format
    */
-  async exportCloudToLocal(outputPath?: string, options: { includeCache?: boolean; validate?: boolean } = {}): Promise<void> {
+  async exportCloudToLocal(
+    outputPath?: string,
+    options: { includeCache?: boolean; validate?: boolean } = {}
+  ): Promise<void> {
     console.log('🚀 Starting cloud to local export...');
-    
+
     try {
       const result = await this.migrationUtility.exportCloudToLocal(outputPath, {
         includeCache: options.includeCache ?? true,
         validateData: options.validate ?? true,
-        onProgress: this.createProgressHandler('Export')
+        onProgress: this.createProgressHandler('Export'),
       });
-      
+
       console.log(`✅ Export completed successfully!`);
       console.log(`📁 Output file: ${result}`);
     } catch (error) {
@@ -57,19 +60,19 @@ class DataMigrationCLI {
    * Import data from local to cloud format
    */
   async importLocalToCloud(
-    inputPath: string, 
+    inputPath: string,
     options: { clearExisting?: boolean; includeCache?: boolean; validate?: boolean } = {}
   ): Promise<void> {
     console.log('🚀 Starting local to cloud import...');
-    
+
     try {
       await this.migrationUtility.importLocalToCloud(inputPath, {
         clearExisting: options.clearExisting ?? false,
         includeCache: options.includeCache ?? true,
         validateData: options.validate ?? true,
-        onProgress: this.createProgressHandler('Import')
+        onProgress: this.createProgressHandler('Import'),
       });
-      
+
       console.log(`✅ Import completed successfully!`);
     } catch (error) {
       console.error('❌ Import failed:', error);
@@ -82,10 +85,10 @@ class DataMigrationCLI {
    */
   async showStats(): Promise<void> {
     console.log('📊 Fetching cloud data statistics...');
-    
+
     try {
       const stats = await this.migrationUtility.getCloudDataStats();
-      
+
       console.log('\n📈 Cloud Data Statistics:');
       console.log(`  Nodes: ${stats.nodeCount.toLocaleString()}`);
       console.log(`  Relationships: ${stats.relationshipCount.toLocaleString()}`);
@@ -102,10 +105,10 @@ class DataMigrationCLI {
    */
   async createBackup(backupPath?: string): Promise<void> {
     console.log('💾 Creating migration backup...');
-    
+
     try {
       const result = await this.migrationUtility.createMigrationBackup(backupPath);
-      
+
       console.log(`✅ Backup created successfully!`);
       console.log(`📁 Backup file: ${result}`);
     } catch (error) {
@@ -121,9 +124,9 @@ class DataMigrationCLI {
     return (progress: MigrationProgress) => {
       const percentage = Math.round((progress.current / progress.total) * 100);
       const progressBar = this.createProgressBar(percentage);
-      
+
       process.stdout.write(`\r${operation}: ${progressBar} ${percentage}% - ${progress.message}`);
-      
+
       if (progress.phase === 'complete') {
         console.log(); // New line after completion
       }
@@ -159,7 +162,7 @@ program
     await cli.initialize();
     await cli.exportCloudToLocal(options.output, {
       includeCache: options.cache !== false,
-      validate: options.validate !== false
+      validate: options.validate !== false,
     });
   });
 
@@ -175,7 +178,7 @@ program
     await cli.importLocalToCloud(inputPath, {
       clearExisting: options.clear,
       includeCache: options.cache !== false,
-      validate: options.validate !== false
+      validate: options.validate !== false,
     });
   });
 
@@ -203,18 +206,19 @@ program
   .option('--clear', 'Clear existing cloud data before import')
   .action(async (options) => {
     const config = loadConfig();
-    const localGraphPath = options.localFile || path.join(config.localExecution.dataDirectory, config.localExecution.graphFile);
-    
+    const localGraphPath =
+      options.localFile || path.join(config.localExecution.dataDirectory, config.localExecution.graphFile);
+
     console.log('🔄 Converting local graph data to cloud format...');
-    
+
     try {
       // Initialize cloud connections
       await cli.initialize();
-      
+
       // Read local graph data
       const fs = await import('fs/promises');
       const localData = JSON.parse(await fs.readFile(localGraphPath, 'utf8'));
-      
+
       // Convert to export format
       const exportData = {
         metadata: {
@@ -222,27 +226,27 @@ program
           version: '1.0.0',
           nodeCount: Object.keys(localData.nodes || {}).length,
           relationshipCount: Object.keys(localData.relationships || {}).length,
-          cacheKeyCount: 0
+          cacheKeyCount: 0,
         },
         nodes: Object.values(localData.nodes || {}),
         relationships: Object.values(localData.relationships || {}),
-        cacheData: []
+        cacheData: [],
       };
-      
+
       // Save as temporary export file
       const tempExportPath = path.join(path.dirname(localGraphPath), 'temp_export.json');
       await fs.writeFile(tempExportPath, JSON.stringify(exportData, null, 2));
-      
+
       // Import to cloud
       await cli.importLocalToCloud(tempExportPath, {
         clearExisting: options.clear,
         includeCache: false,
-        validate: true
+        validate: true,
       });
-      
+
       // Clean up temp file
       await fs.unlink(tempExportPath);
-      
+
       console.log('✅ Local data successfully converted and imported to cloud!');
     } catch (error) {
       console.error('❌ Conversion failed:', error);
@@ -251,7 +255,9 @@ program
   });
 
 // Add help examples
-program.addHelpText('after', `
+program.addHelpText(
+  'after',
+  `
 
 Examples:
   $ npm run migrate export                    # Export all data to default location
@@ -271,7 +277,8 @@ Note:
   - Import operations also require cloud database connections
   - Local execution mode should be disabled for cloud operations
   - Always create backups before importing data
-`);
+`
+);
 
 // Parse command line arguments
 program.parse();

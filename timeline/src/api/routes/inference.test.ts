@@ -36,10 +36,9 @@ vi.mock('@/api/middleware', async () => {
     },
     authorizeGraphAccess: () => (_req: Request, _res: unknown, next: () => void) => next(),
     authorizeAny: () => (_req: Request, _res: unknown, next: () => void) => next(),
-    asyncHandler: (fn: unknown) =>
-      (req: Request, res: express.Response, next: (error?: unknown) => void) => {
-        Promise.resolve((fn as (a: Request, b: express.Response, c: unknown) => unknown)(req, res, next)).catch(next);
-      },
+    asyncHandler: (fn: unknown) => (req: Request, res: express.Response, next: (error?: unknown) => void) => {
+      Promise.resolve((fn as (a: Request, b: express.Response, c: unknown) => unknown)(req, res, next)).catch(next);
+    },
   };
 });
 
@@ -109,10 +108,7 @@ describe('Inference simulation route', () => {
   });
 
   it('rejects an unauthenticated request', async () => {
-    await request(app)
-      .post('/api/inference/simulate')
-      .send({ steps: 2 })
-      .expect(401);
+    await request(app).post('/api/inference/simulate').send({ steps: 2 }).expect(401);
   });
 
   it('runs a simulation and returns the envelope', async () => {
@@ -157,7 +153,13 @@ describe('Inference simulation route', () => {
   });
 
   it('refuses steps or stepDurationMs that are not numbers, rather than running the defaults', async () => {
-    for (const body of [{ steps: 'abc' }, { steps: null }, { steps: '3' }, { stepDurationMs: '1000' }, { stepDurationMs: null }]) {
+    for (const body of [
+      { steps: 'abc' },
+      { steps: null },
+      { steps: '3' },
+      { stepDurationMs: '1000' },
+      { stepDurationMs: null },
+    ]) {
       const response = await request(app)
         .post('/api/inference/simulate')
         .set('X-API-Key', 'valid-read-key')
@@ -170,7 +172,13 @@ describe('Inference simulation route', () => {
 
   it('refuses an aggressiveness that is not a number, and a dryRun or stream that is not a boolean', async () => {
     // dryRun "true" once ran, and persisted, the simulation it meant to preview.
-    for (const body of [{ aggressiveness: null }, { aggressiveness: '0.5' }, { dryRun: 'true' }, { dryRun: 1 }, { stream: 'yes' }]) {
+    for (const body of [
+      { aggressiveness: null },
+      { aggressiveness: '0.5' },
+      { dryRun: 'true' },
+      { dryRun: 1 },
+      { stream: 'yes' },
+    ]) {
       const response = await request(app)
         .post('/api/inference/simulate')
         .set('X-API-Key', 'valid-read-key')
@@ -207,7 +215,9 @@ describe('Inference simulation route', () => {
       .set('X-API-Key', 'valid-read-key')
       .send({ steps: 3 })
       .expect(500);
-    expect(response.body.error.message).toContain('Simulation step 2: its milestone could not be recorded as a version');
+    expect(response.body.error.message).toContain(
+      'Simulation step 2: its milestone could not be recorded as a version'
+    );
     // The code tells a client this 500 from any other: the envelope's own, and the details'.
     expect(response.body.error.code).toBe('SIMULATION_NOT_RECORDED');
     expect(response.body.error.details).toEqual({
@@ -228,7 +238,10 @@ describe('Inference simulation route', () => {
     expect(streamed.text).toContain('event: simulation_error');
     expect(streamed.text).toContain('"undone":{"events":["sim-2"],"relationships":[]}');
     const frame = /event: simulation_error\ndata: (.*)\n/.exec(streamed.text)?.[1];
-    expect(JSON.parse(frame!)).toMatchObject({ code: 'SIMULATION_NOT_RECORDED', details: { code: 'SIMULATION_NOT_RECORDED', step: 2 } });
+    expect(JSON.parse(frame!)).toMatchObject({
+      code: 'SIMULATION_NOT_RECORDED',
+      details: { code: 'SIMULATION_NOT_RECORDED', step: 2 },
+    });
     expect(JSON.parse(frame!).requestId).toEqual(expect.any(String));
   });
 
@@ -262,8 +275,22 @@ describe('Inference simulation route', () => {
         onStep?: (step: {
           index: number;
           event: Event;
-          pressure: { id: string; description: string; confidence_score: number; pressure_type: string; evidence: string[] };
-          causalLink?: { id: string; cause_event_id: string; effect_event_id: string; weight: number; evidence: string; confidence: number; relationship_type: string };
+          pressure: {
+            id: string;
+            description: string;
+            confidence_score: number;
+            pressure_type: string;
+            evidence: string[];
+          };
+          causalLink?: {
+            id: string;
+            cause_event_id: string;
+            effect_event_id: string;
+            weight: number;
+            evidence: string;
+            confidence: number;
+            relationship_type: string;
+          };
         }) => void
       ) => {
         const result = makeSimulationResult();

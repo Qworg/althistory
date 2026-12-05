@@ -56,7 +56,8 @@ const OUTPUT_LIMITS: ReadonlyArray<readonly [string, number]> = [
 const REASONING_MODELS: readonly string[] = ['o1', 'o3', 'o4', 'gpt-5'];
 
 /** A model is a name, a dated or sized variant of it (`-2024-07-18`, `-mini`), or a point version (`gpt-5.1`, `gpt-5.1-codex`). */
-const named = (model: string, name: string): boolean => model === name || model.startsWith(`${name}-`) || model.startsWith(`${name}.`);
+const named = (model: string, name: string): boolean =>
+  model === name || model.startsWith(`${name}-`) || model.startsWith(`${name}.`);
 
 /** The output limit to ask a model for: a known model's own, or none (the provider then applies the model's maximum). */
 export function openAIOutputLimit(model: string): number | undefined {
@@ -101,7 +102,11 @@ export class OpenAIClient implements LLMClient {
     try {
       completion = await this.client.chat.completions.create({
         model: this.model,
-        ...(this.maxTokens === undefined ? {} : this.reasoning ? { max_completion_tokens: this.maxTokens } : { max_tokens: this.maxTokens }),
+        ...(this.maxTokens === undefined
+          ? {}
+          : this.reasoning
+            ? { max_completion_tokens: this.maxTokens }
+            : { max_tokens: this.maxTokens }),
         ...(this.temperature === undefined ? {} : { temperature: this.temperature }),
         response_format: { type: 'json_object' },
         messages: [
@@ -121,7 +126,9 @@ export class OpenAIClient implements LLMClient {
       );
     }
     if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) {
-      throw new LLMRefusalError(`OpenAI ${this.model} declined the request${choice?.message?.refusal ? `: ${choice.message.refusal}` : ' (content filter)'}`);
+      throw new LLMRefusalError(
+        `OpenAI ${this.model} declined the request${choice?.message?.refusal ? `: ${choice.message.refusal}` : ' (content filter)'}`
+      );
     }
     const content = choice?.message?.content;
     if (!content) {

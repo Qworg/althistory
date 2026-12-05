@@ -269,7 +269,11 @@ describe('LiveStoreSyncService (via the container)', () => {
     const sync = new LiveStoreSyncService({
       checkout: async () => ({
         // E here is 2000; the E the crossing link names is another graph's.
-        events: { E: event('E', '2000-01-01T00:00:00.000Z'), N: event('N', '1950-01-01T00:00:00.000Z'), M: event('M', '2010-01-01T00:00:00.000Z') },
+        events: {
+          E: event('E', '2000-01-01T00:00:00.000Z'),
+          N: event('N', '1950-01-01T00:00:00.000Z'),
+          M: event('M', '2010-01-01T00:00:00.000Z'),
+        },
         arcs: {},
         relationships: {
           crossing: link('E', 'N', { causeGraphId: 'graph_elsewhere' }),
@@ -285,7 +289,9 @@ describe('LiveStoreSyncService (via the container)', () => {
     const result = await sync.materialize(graph.id, 'import');
 
     expect(result.relationships).toBe(1);
-    expect(result.skipped).toEqual([{ type: 'relationship', id: 'crossing', reason: 'it joins an event of another graph (graph_elsewhere)' }]);
+    expect(result.skipped).toEqual([
+      { type: 'relationship', id: 'crossing', reason: 'it joins an event of another graph (graph_elsewhere)' },
+    ]);
     const links = await (await container.graphScopedRepositories(graph.id)).causalService.getAllRelationships();
     expect(links.map((l) => `${l.cause_event_id}>${l.effect_event_id}`)).toEqual(['N>M']);
   });

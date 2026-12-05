@@ -409,13 +409,10 @@ describe('Configuration System', () => {
       expect(loadConfig().localExecution.exportAsyncEntityThreshold).toBe(250);
     });
 
-    it.each(['1e5', '10k', '2.5', '0x10'])(
-      'rejects %j instead of letting parseInt truncate it',
-      (value) => {
-        process.env.LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD = value;
-        expect(() => loadConfig()).toThrow(ConfigurationError);
-      }
-    );
+    it.each(['1e5', '10k', '2.5', '0x10'])('rejects %j instead of letting parseInt truncate it', (value) => {
+      process.env.LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD = value;
+      expect(() => loadConfig()).toThrow(ConfigurationError);
+    });
   });
 
   describe('Local Execution Configuration Validation', () => {
@@ -427,7 +424,7 @@ describe('Configuration System', () => {
     it('should validate data directory', () => {
       process.env.LOCAL_DATA_DIR = '';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
@@ -438,19 +435,21 @@ describe('Configuration System', () => {
 
       process.env.LOCAL_DATA_DIR = '../invalid';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local data directory cannot contain relative path traversal');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local data directory cannot contain relative path traversal'
+        );
       }
     });
 
     it('should validate graph file', () => {
       process.env.LOCAL_GRAPH_FILE = '';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
@@ -460,7 +459,7 @@ describe('Configuration System', () => {
 
       process.env.LOCAL_GRAPH_FILE = 'invalid.txt';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
@@ -470,19 +469,21 @@ describe('Configuration System', () => {
 
       process.env.LOCAL_GRAPH_FILE = 'path/to/file.json';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local graph file name cannot contain path separators');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local graph file name cannot contain path separators'
+        );
       }
     });
 
     it('should validate cache size', () => {
       process.env.LOCAL_CACHE_SIZE = '0';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
@@ -492,34 +493,40 @@ describe('Configuration System', () => {
 
       process.env.LOCAL_CACHE_SIZE = '200000';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local cache size cannot exceed 100,000 entries');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local cache size cannot exceed 100,000 entries'
+        );
       }
     });
 
     it('should validate persistence interval', () => {
       process.env.LOCAL_PERSISTENCE_INTERVAL = '500';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local persistence interval must be at least 1000ms');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local persistence interval must be at least 1000ms'
+        );
       }
 
       process.env.LOCAL_PERSISTENCE_INTERVAL = '4000000';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local persistence interval cannot exceed 3600000ms');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local persistence interval cannot exceed 3600000ms'
+        );
       }
     });
 
@@ -527,29 +534,33 @@ describe('Configuration System', () => {
       process.env.LOCAL_BACKUP_ENABLED = 'true';
       process.env.LOCAL_BACKUP_INTERVAL = '30000';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local backup interval must be at least 60000ms');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local backup interval must be at least 60000ms'
+        );
       }
 
       process.env.LOCAL_BACKUP_INTERVAL = '90000000';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
         expect(error).toBeInstanceOf(ConfigurationError);
-        expect((error as ConfigurationError).cause?.message).toContain('Local backup interval cannot exceed 86400000ms');
+        expect((error as ConfigurationError).cause?.message).toContain(
+          'Local backup interval cannot exceed 86400000ms'
+        );
       }
     });
 
     it('should validate memory usage limits', () => {
       process.env.LOCAL_MAX_MEMORY_MB = '32';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {
@@ -559,7 +570,7 @@ describe('Configuration System', () => {
 
       process.env.LOCAL_MAX_MEMORY_MB = '10000';
       expect(() => loadConfig()).toThrow(ConfigurationError);
-      
+
       try {
         loadConfig();
       } catch (error) {

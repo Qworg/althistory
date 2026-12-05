@@ -25,7 +25,10 @@ describe('ids are unique within a graph (#35)', () => {
   let testDataDir: string;
   const graphs: string[] = [];
 
-  const neo = async <T = Record<string, unknown>>(query: string, parameters: Record<string, unknown> = {}): Promise<T[]> => {
+  const neo = async <T = Record<string, unknown>>(
+    query: string,
+    parameters: Record<string, unknown> = {}
+  ): Promise<T[]> => {
     const session: Session = getDatabaseManager().getNeo4jSession();
     try {
       const result = await session.run(query, parameters);
@@ -39,11 +42,17 @@ describe('ids are unique within a graph (#35)', () => {
     testDataDir = path.join(os.tmpdir(), `cloud-graph-scoped-ids-${process.pid}-${Date.now()}`);
     await fs.mkdir(testDataDir, { recursive: true });
     const base = loadConfig();
-    const config: AppConfig = { ...base, localExecution: { ...base.localExecution, dataDirectory: testDataDir, backupEnabled: false } };
+    const config: AppConfig = {
+      ...base,
+      localExecution: { ...base.localExecution, dataDirectory: testDataDir, backupEnabled: false },
+    };
     const databaseManager = initializeDatabaseManager(config.database);
     await databaseManager.initializeNeo4j();
     await initializeSchema();
-    await migrateGraphScopedIdConstraints({ openSession: () => getDatabaseManager().getNeo4jSession(), log: () => undefined });
+    await migrateGraphScopedIdConstraints({
+      openSession: () => getDatabaseManager().getNeo4jSession(),
+      log: () => undefined,
+    });
     container = initializeContainer(databaseManager, config);
     await container.initialize();
   });
@@ -81,11 +90,19 @@ describe('ids are unique within a graph (#35)', () => {
     }
     const events = [];
     for (const year of [1910, 1920, 1930]) {
-      const event = await eventRepository.create({ description: `in ${year}`, actor: 'A', target: 'B', timestamp: new Date(Date.UTC(year, 0, 1)) });
+      const event = await eventRepository.create({
+        description: `in ${year}`,
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(Date.UTC(year, 0, 1)),
+      });
       await versioning.recordEvent(graphId, event, 'create');
       events.push(event);
     }
-    for (const [cause, effect] of [[0, 1], [1, 2]] as const) {
+    for (const [cause, effect] of [
+      [0, 1],
+      [1, 2],
+    ] as const) {
       const link = await causalService.createCausalLink(events[cause]!, events[effect]!, {
         cause_event_id: events[cause]!.id,
         effect_event_id: events[effect]!.id,
@@ -100,7 +117,9 @@ describe('ids are unique within a graph (#35)', () => {
   };
 
   const branch = async (parent: string): Promise<string> => {
-    const created = await container.graphService.branchGraph(parent, { name: `branch-${Math.random().toString(36).slice(2)}` } as never);
+    const created = await container.graphService.branchGraph(parent, {
+      name: `branch-${Math.random().toString(36).slice(2)}`,
+    } as never);
     graphs.push(created.id);
     return created.id;
   };
@@ -172,7 +191,9 @@ describe('ids are unique within a graph (#35)', () => {
     expect(await parentRepos.causalService.getAllRelationships()).toHaveLength(2);
 
     await parentRepos.causalService.updateCausalLink(a, b, { weight: 0.9 });
-    expect((await parentRepos.causalService.getAllRelationships()).find((l) => l.cause_event_id === a)?.weight).toBe(0.9);
+    expect((await parentRepos.causalService.getAllRelationships()).find((l) => l.cause_event_id === a)?.weight).toBe(
+      0.9
+    );
     expect((await branchRepos.causalService.getAllRelationships()).find((l) => l.cause_event_id === a)).toBeUndefined();
   });
 
@@ -181,7 +202,10 @@ describe('ids are unique within a graph (#35)', () => {
     const target = await newGraph(`copy-${Math.random().toString(36).slice(2)}`);
     const session = getDatabaseManager().getNeo4jSession();
     try {
-      const result = await new GraphCopyService(session).copyFullGraph(parent.graphId, target, { preserveIds: true, validateIntegrity: false });
+      const result = await new GraphCopyService(session).copyFullGraph(parent.graphId, target, {
+        preserveIds: true,
+        validateIntegrity: false,
+      });
       expect(result.errors).toEqual([]);
       expect(result.copiedNodes).toBe(5);
       expect(result.copiedRelationships).toBe(2);
@@ -197,10 +221,22 @@ describe('ids are unique within a graph (#35)', () => {
     const parent = await seed();
     const { eventRepository, arcRepository } = await container.graphScopedRepositories(parent.graphId);
     await expect(
-      eventRepository.create({ id: parent.events[0]!, description: 'again', actor: 'A', target: 'B', timestamp: new Date(Date.UTC(1950, 0, 1)) })
+      eventRepository.create({
+        id: parent.events[0]!,
+        description: 'again',
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(Date.UTC(1950, 0, 1)),
+      })
     ).rejects.toThrow();
     await expect(
-      arcRepository.create({ id: parent.arcs[0]!, name: 'again', start_time: new Date(Date.UTC(1900, 0, 1)), end_time: new Date(Date.UTC(1901, 0, 1)), level: 1 })
+      arcRepository.create({
+        id: parent.arcs[0]!,
+        name: 'again',
+        start_time: new Date(Date.UTC(1900, 0, 1)),
+        end_time: new Date(Date.UTC(1901, 0, 1)),
+        level: 1,
+      })
     ).rejects.toThrow(/already exists in this graph/);
   });
 });

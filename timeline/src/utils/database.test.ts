@@ -22,13 +22,13 @@ describe('DatabaseManager', () => {
         console.warn('Database manager not available, skipping test');
         return;
       }
-      
+
       const neo4jAvailable = await isNeo4jAvailable();
       if (!neo4jAvailable) {
         console.warn('Neo4j not available, skipping test');
         return;
       }
-      
+
       expect(databaseManager).toBeDefined();
     });
 
@@ -37,21 +37,21 @@ describe('DatabaseManager', () => {
         console.warn('Database manager not available, skipping test');
         return;
       }
-      
+
       const neo4jAvailable = await isNeo4jAvailable();
       if (!neo4jAvailable) {
         console.warn('Neo4j not available, skipping test');
         return;
       }
-      
+
       const session = databaseManager.getNeo4jSession();
       expect(session).toBeDefined();
-      
+
       // Test basic query
       const result = await session.run('RETURN 1 as test');
       expect(result.records).toHaveLength(1);
       expect(result.records[0].get('test')).toBe(1);
-      
+
       await session.close();
     });
 
@@ -60,13 +60,13 @@ describe('DatabaseManager', () => {
         console.warn('Database manager not available, skipping test');
         return;
       }
-      
+
       const neo4jAvailable = await isNeo4jAvailable();
       if (!neo4jAvailable) {
         console.warn('Neo4j not available, skipping test');
         return;
       }
-      
+
       const session = databaseManager.getNeo4jSession('test');
       expect(session).toBeDefined();
       await session.close();
@@ -84,11 +84,8 @@ describe('DatabaseManager', () => {
         const timeoutPromise = new Promise((_, reject) => {
           setTimeout(() => reject(new Error('Redis connection timeout')), 2000);
         });
-        
-        await Promise.race([
-          databaseManager.initializeRedis(),
-          timeoutPromise
-        ]);
+
+        await Promise.race([databaseManager.initializeRedis(), timeoutPromise]);
         expect(true).toBe(true);
       } catch (error) {
         console.warn('Redis not available, skipping test');
@@ -106,15 +103,12 @@ describe('DatabaseManager', () => {
         const timeoutPromise = new Promise((_, reject) => {
           setTimeout(() => reject(new Error('Redis operation timeout')), 2000);
         });
-        
-        await Promise.race([
-          databaseManager.initializeRedis(),
-          timeoutPromise
-        ]);
-        
+
+        await Promise.race([databaseManager.initializeRedis(), timeoutPromise]);
+
         const client = databaseManager.getRedisClient();
         expect(client).toBeDefined();
-        
+
         // Test basic operation with timeout
         await Promise.race([
           (async () => {
@@ -123,7 +117,7 @@ describe('DatabaseManager', () => {
             expect(value).toBe('test_value');
             await client.del('test_key');
           })(),
-          timeoutPromise
+          timeoutPromise,
         ]);
       } catch (error) {
         console.warn('Redis connection failed');
@@ -142,7 +136,7 @@ describe('DatabaseManager', () => {
       try {
         await databaseManager.initializeNeo4j();
         await databaseManager.initializeRedis();
-        
+
         const health = await databaseManager.healthCheck();
         expect(health.neo4j).toBe(true);
         expect(health.redis).toBe(true);
@@ -204,7 +198,7 @@ describe('SchemaManager', () => {
   describe('Schema Creation', () => {
     it('should create all constraints and indexes', async () => {
       await expect(schemaManager.createSchema()).resolves.not.toThrow();
-      
+
       const validation = await schemaManager.validateSchema();
       expect(validation.valid).toBe(true);
       expect(validation.constraints.missing).toHaveLength(0);
@@ -221,7 +215,7 @@ describe('SchemaManager', () => {
     it('should validate complete schema', async () => {
       await schemaManager.createSchema();
       const validation = await schemaManager.validateSchema();
-      
+
       expect(validation.valid).toBe(true);
       expect(validation.constraints.expected).toBeGreaterThan(0);
       expect(validation.constraints.found).toBeGreaterThanOrEqual(validation.constraints.expected);
@@ -241,7 +235,7 @@ describe('SchemaManager', () => {
     it('should drop all schema elements', async () => {
       await schemaManager.createSchema();
       await expect(schemaManager.dropSchema()).resolves.not.toThrow();
-      
+
       const validation = await schemaManager.validateSchema();
       expect(validation.valid).toBe(false);
     });
@@ -269,7 +263,7 @@ describe('Schema Initialization Functions', () => {
 
   it('should initialize schema using utility function', async () => {
     await expect(initializeSchema()).resolves.not.toThrow();
-    
+
     const validation = await validateSchema();
     expect(validation.valid).toBe(true);
   });
@@ -277,7 +271,7 @@ describe('Schema Initialization Functions', () => {
   it('should validate schema using utility function', async () => {
     await initializeSchema();
     const validation = await validateSchema();
-    
+
     expect(validation).toBeDefined();
     expect(validation.valid).toBe(true);
     expect(validation.constraints.missing).toHaveLength(0);

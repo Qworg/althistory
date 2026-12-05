@@ -43,7 +43,15 @@ function document(): AlthistoryExport {
         timestamp,
       })),
       arcs: [
-        { id: 'arc-1', name: 'Age', description: 'An age', start_time: '1066-01-01 00:00', end_time: '1900-01-01T05:00+05', level: 0, parent_arc_id: null },
+        {
+          id: 'arc-1',
+          name: 'Age',
+          description: 'An age',
+          start_time: '1066-01-01 00:00',
+          end_time: '1900-01-01T05:00+05',
+          level: 0,
+          parent_arc_id: null,
+        },
       ],
       causalRelationships: [],
       inferredPressures: [],
@@ -87,7 +95,11 @@ describe('an import, from the document to the live store', () => {
 
   it('stores every time the validation takes, as the instant it names, where the entity routes read it', async () => {
     const graphId = (await container.graphService.createGraph({ name: 'Imported times' })).id;
-    const result = await importService.executeImport(document(), { graphId, mode: 'replace', conflictResolution: 'overwrite' });
+    const result = await importService.executeImport(document(), {
+      graphId,
+      mode: 'replace',
+      conflictResolution: 'overwrite',
+    });
     expect(result.success, JSON.stringify(result.errors ?? result)).toBe(true);
 
     const scoped = await container.graphScopedRepositories(graphId);
@@ -106,6 +118,9 @@ describe('an import, from the document to the live store', () => {
     const storedText = new Map(Object.values(tree.events).map((event) => [event.description, event.timestamp]));
     for (const [text, iso] of TIMES) expect(storedText.get(`At ${text}`), text).toBe(iso);
     const storedArc = Object.values(tree.arcs)[0]!;
-    expect([storedArc.start_time, storedArc.end_time]).toEqual(['1066-01-01T00:00:00.000Z', '1900-01-01T00:00:00.000Z']);
+    expect([storedArc.start_time, storedArc.end_time]).toEqual([
+      '1066-01-01T00:00:00.000Z',
+      '1900-01-01T00:00:00.000Z',
+    ]);
   });
 });

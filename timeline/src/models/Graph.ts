@@ -94,7 +94,7 @@ export class Graph implements IGraph {
 
   constructor(data: CreateGraphData & { id?: string }) {
     this.id = data.id || this.generateId();
-    
+
     const validation = Graph.validate(data);
     if (!validation.isValid) {
       throw new Error(`Graph validation failed: ${validation.errors.join(', ')}`);
@@ -167,7 +167,10 @@ export class Graph implements IGraph {
       status: updates.status ?? this.status,
       metadata: updates.metadata ?? this.metadata,
       // `null` clears the calendar; `undefined` keeps it, as it was stored.
-      calendar: updates.calendar === null ? undefined : (updates.calendar ?? (this.calendarAsStored as WorldCalendarSet | undefined)),
+      calendar:
+        updates.calendar === null
+          ? undefined
+          : (updates.calendar ?? (this.calendarAsStored as WorldCalendarSet | undefined)),
     });
   }
 
@@ -217,7 +220,9 @@ export class Graph implements IGraph {
    */
   toStoredJSON(): IGraph {
     const { calendar: _shown, ...rest } = this.toJSON();
-    return this.calendarAsStored === undefined ? rest : { ...rest, calendar: this.calendarAsStored as WorldCalendarSet };
+    return this.calendarAsStored === undefined
+      ? rest
+      : { ...rest, calendar: this.calendarAsStored as WorldCalendarSet };
   }
 
   private generateId(): string {
@@ -317,11 +322,7 @@ export function isManualResolution(value: unknown): value is ManualResolution {
  */
 export function findInvalidManualResolutions(manualResolutions: unknown): string[] {
   if (manualResolutions === undefined) return [];
-  if (
-    manualResolutions === null ||
-    typeof manualResolutions !== 'object' ||
-    Array.isArray(manualResolutions)
-  ) {
+  if (manualResolutions === null || typeof manualResolutions !== 'object' || Array.isArray(manualResolutions)) {
     return ['<map>'];
   }
   const invalid: string[] = [];
@@ -396,14 +397,7 @@ export interface TreeObject {
   pressures: Record<string, string>;
 }
 
-export type VersionOperation = 
-  | 'create'
-  | 'update'
-  | 'delete'
-  | 'import'
-  | 'merge'
-  | 'branch'
-  | 'rollback';
+export type VersionOperation = 'create' | 'update' | 'delete' | 'import' | 'merge' | 'branch' | 'rollback';
 
 export interface VersionChange {
   type: EntityType;

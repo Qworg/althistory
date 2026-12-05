@@ -310,13 +310,13 @@ export class InferenceService {
 
     // Sort events by timestamp for temporal analysis
     const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
-    
+
     // Perform temporal clustering
     const clusters = this.performTemporalClustering(sortedEvents);
-    
+
     // Analyze each cluster for pressure patterns
     const pressures: InferredPressure[] = [];
-    
+
     for (const cluster of clusters) {
       const clusterPressures = this.analyzeClusterForPressures(cluster);
       pressures.push(...clusterPressures);
@@ -482,9 +482,10 @@ export class InferenceService {
           const causeOpen = causeGap <= this.temporalWindowMs;
           const effectOpen = effectGap <= this.temporalWindowMs;
           if (!causeOpen && !effectOpen) break;
-          const open = causeOpen && (!effectOpen || causeGap <= effectGap)
-            ? consider(sortedEvents[before--], focusEvent)
-            : consider(focusEvent, sortedEvents[after++]);
+          const open =
+            causeOpen && (!effectOpen || causeGap <= effectGap)
+              ? consider(sortedEvents[before--], focusEvent)
+              : consider(focusEvent, sortedEvents[after++]);
           if (!open) break;
         }
       } else {
@@ -560,9 +561,7 @@ export class InferenceService {
     const windowMs = temporalWindowDays * this.dayMs;
 
     // Sort events by timestamp
-    const sortedEvents = [...events].sort(
-      (a, b) => compareInstants(a.timestamp, b.timestamp)
-    );
+    const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
 
     // Cluster by temporal proximity
     const clusters: ArcClusterEvent[][] = [];
@@ -648,9 +647,7 @@ export class InferenceService {
     }
 
     // Sort events by timestamp
-    const sortedEvents = [...events].sort(
-      (a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp))
-    );
+    const sortedEvents = [...events].sort((a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)));
 
     // Find temporal gaps (periods > TEMPORAL_GAP_THRESHOLD_DAYS with no events)
     const temporalGapThreshold = this.daysToMs(this.TEMPORAL_GAP_THRESHOLD_DAYS);
@@ -707,11 +704,12 @@ export class InferenceService {
           description: event.description.substring(0, 100),
           missingCause: !hasCause,
           missingEffect: !hasEffect,
-          suggestion: !hasCause && !hasEffect
-            ? 'Consider adding both cause and effect relationships'
-            : !hasCause
-              ? 'Consider adding a cause relationship'
-              : 'Consider adding an effect relationship',
+          suggestion:
+            !hasCause && !hasEffect
+              ? 'Consider adding both cause and effect relationships'
+              : !hasCause
+                ? 'Consider adding a cause relationship'
+                : 'Consider adding an effect relationship',
         });
       }
     }
@@ -786,7 +784,7 @@ export class InferenceService {
 
     for (const event of sortedEvents) {
       const timeDiff = msApart(windowStart, event.timestamp);
-      
+
       if (timeDiff <= this.temporalWindowMs) {
         // Event fits in current window
         currentCluster.push(event);
@@ -798,7 +796,7 @@ export class InferenceService {
             clusters.push(cluster);
           }
         }
-        
+
         // Start new cluster
         currentCluster = [event];
         windowStart = event.timestamp;
@@ -824,16 +822,16 @@ export class InferenceService {
     const ordered = [...events].map((e) => e.timestamp).sort(compareInstants);
     const start = ordered[0]!;
     const end = ordered[ordered.length - 1]!;
-    
-    const actors = new Set(events.map(e => e.actor));
-    const targets = new Set(events.map(e => e.target));
-    
+
+    const actors = new Set(events.map((e) => e.actor));
+    const targets = new Set(events.map((e) => e.target));
+
     // Calculate density based on event frequency and actor/target overlap
     const timeSpan = msApart(start, end);
     const temporalDensity = timeSpan > 0 ? Math.min(1.0, events.length / (timeSpan / this.dayMs)) : 1; // events per day, capped at 1
     const actorOverlap = this.calculateOverlapRatio(actors, targets);
-    const density = Math.min(1.0, Math.max(0.1, (temporalDensity * 0.7) + (actorOverlap * 0.3))); // Ensure minimum density of 0.1
-    
+    const density = Math.min(1.0, Math.max(0.1, temporalDensity * 0.7 + actorOverlap * 0.3)); // Ensure minimum density of 0.1
+
     // Calculate centroid (median timestamp)
     const medianIndex = Math.floor(ordered.length / 2);
     const centroid = ordered[medianIndex]!;
@@ -844,7 +842,7 @@ export class InferenceService {
       actors,
       targets,
       density,
-      centroid
+      centroid,
     };
   }
 
@@ -853,17 +851,17 @@ export class InferenceService {
    */
   private analyzeClusterForPressures(cluster: EventCluster): InferredPressure[] {
     const pressures: InferredPressure[] = [];
-    
+
     // Analyze for different pressure types
     const economicPressure = this.detectEconomicPressure(cluster);
     if (economicPressure) pressures.push(economicPressure);
-    
+
     const socialPressure = this.detectSocialPressure(cluster);
     if (socialPressure) pressures.push(socialPressure);
-    
+
     const politicalPressure = this.detectPoliticalPressure(cluster);
     if (politicalPressure) pressures.push(politicalPressure);
-    
+
     const environmentalPressure = this.detectEnvironmentalPressure(cluster);
     if (environmentalPressure) pressures.push(environmentalPressure);
 
@@ -874,12 +872,29 @@ export class InferenceService {
    * Detect economic pressure patterns in a cluster
    */
   private detectEconomicPressure(cluster: EventCluster): InferredPressure | null {
-    const economicKeywords = ['trade', 'market', 'economy', 'financial', 'commerce', 'tax', 'currency', 'debt', 'inflation', 'recession', 'stock', 'bank', 'unemployment', 'industrial', 'production'];
-    const economicEvents = cluster.events.filter(event => 
-      economicKeywords.some(keyword => 
-        event.description.toLowerCase().includes(keyword) ||
-        event.actor.toLowerCase().includes(keyword) ||
-        event.target.toLowerCase().includes(keyword)
+    const economicKeywords = [
+      'trade',
+      'market',
+      'economy',
+      'financial',
+      'commerce',
+      'tax',
+      'currency',
+      'debt',
+      'inflation',
+      'recession',
+      'stock',
+      'bank',
+      'unemployment',
+      'industrial',
+      'production',
+    ];
+    const economicEvents = cluster.events.filter((event) =>
+      economicKeywords.some(
+        (keyword) =>
+          event.description.toLowerCase().includes(keyword) ||
+          event.actor.toLowerCase().includes(keyword) ||
+          event.target.toLowerCase().includes(keyword)
       )
     );
 
@@ -888,20 +903,20 @@ export class InferenceService {
     const confidence = this.calculateConfidenceScore(economicEvents, cluster.events, cluster.density);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
-    const evidence = economicEvents.map(e => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = economicEvents.map(e => e.id);
+    const evidence = economicEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
+    const evidenceEventIds = economicEvents.map((e) => e.id);
     const timeRange = {
       start: cluster.timeRange.start.toISOString(),
       end: cluster.timeRange.end.toISOString(),
     };
-    
+
     return new InferredPressure({
       description: `Economic pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
       confidence_score: confidence,
       pressure_type: 'economic',
       evidence,
       evidence_event_ids: evidenceEventIds,
-      time_range: timeRange
+      time_range: timeRange,
     });
   }
 
@@ -909,12 +924,24 @@ export class InferenceService {
    * Detect social pressure patterns in a cluster
    */
   private detectSocialPressure(cluster: EventCluster): InferredPressure | null {
-    const socialKeywords = ['protest', 'movement', 'social', 'community', 'public', 'civil', 'rights', 'demonstration', 'uprising', 'reform'];
-    const socialEvents = cluster.events.filter(event => 
-      socialKeywords.some(keyword => 
-        event.description.toLowerCase().includes(keyword) ||
-        event.actor.toLowerCase().includes(keyword) ||
-        event.target.toLowerCase().includes(keyword)
+    const socialKeywords = [
+      'protest',
+      'movement',
+      'social',
+      'community',
+      'public',
+      'civil',
+      'rights',
+      'demonstration',
+      'uprising',
+      'reform',
+    ];
+    const socialEvents = cluster.events.filter((event) =>
+      socialKeywords.some(
+        (keyword) =>
+          event.description.toLowerCase().includes(keyword) ||
+          event.actor.toLowerCase().includes(keyword) ||
+          event.target.toLowerCase().includes(keyword)
       )
     );
 
@@ -923,20 +950,20 @@ export class InferenceService {
     const confidence = this.calculateConfidenceScore(socialEvents, cluster.events, cluster.density);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
-    const evidence = socialEvents.map(e => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = socialEvents.map(e => e.id);
+    const evidence = socialEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
+    const evidenceEventIds = socialEvents.map((e) => e.id);
     const timeRange = {
       start: cluster.timeRange.start.toISOString(),
       end: cluster.timeRange.end.toISOString(),
     };
-    
+
     return new InferredPressure({
       description: `Social pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
       confidence_score: confidence,
       pressure_type: 'social',
       evidence,
       evidence_event_ids: evidenceEventIds,
-      time_range: timeRange
+      time_range: timeRange,
     });
   }
 
@@ -944,12 +971,24 @@ export class InferenceService {
    * Detect political pressure patterns in a cluster
    */
   private detectPoliticalPressure(cluster: EventCluster): InferredPressure | null {
-    const politicalKeywords = ['government', 'political', 'policy', 'law', 'election', 'parliament', 'congress', 'minister', 'president', 'legislation'];
-    const politicalEvents = cluster.events.filter(event => 
-      politicalKeywords.some(keyword => 
-        event.description.toLowerCase().includes(keyword) ||
-        event.actor.toLowerCase().includes(keyword) ||
-        event.target.toLowerCase().includes(keyword)
+    const politicalKeywords = [
+      'government',
+      'political',
+      'policy',
+      'law',
+      'election',
+      'parliament',
+      'congress',
+      'minister',
+      'president',
+      'legislation',
+    ];
+    const politicalEvents = cluster.events.filter((event) =>
+      politicalKeywords.some(
+        (keyword) =>
+          event.description.toLowerCase().includes(keyword) ||
+          event.actor.toLowerCase().includes(keyword) ||
+          event.target.toLowerCase().includes(keyword)
       )
     );
 
@@ -958,20 +997,20 @@ export class InferenceService {
     const confidence = this.calculateConfidenceScore(politicalEvents, cluster.events, cluster.density);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
-    const evidence = politicalEvents.map(e => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = politicalEvents.map(e => e.id);
+    const evidence = politicalEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
+    const evidenceEventIds = politicalEvents.map((e) => e.id);
     const timeRange = {
       start: cluster.timeRange.start.toISOString(),
       end: cluster.timeRange.end.toISOString(),
     };
-    
+
     return new InferredPressure({
       description: `Political pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
       confidence_score: confidence,
       pressure_type: 'political',
       evidence,
       evidence_event_ids: evidenceEventIds,
-      time_range: timeRange
+      time_range: timeRange,
     });
   }
 
@@ -979,12 +1018,24 @@ export class InferenceService {
    * Detect environmental pressure patterns in a cluster
    */
   private detectEnvironmentalPressure(cluster: EventCluster): InferredPressure | null {
-    const environmentalKeywords = ['climate', 'environment', 'pollution', 'natural', 'disaster', 'weather', 'drought', 'flood', 'earthquake', 'resource'];
-    const environmentalEvents = cluster.events.filter(event => 
-      environmentalKeywords.some(keyword => 
-        event.description.toLowerCase().includes(keyword) ||
-        event.actor.toLowerCase().includes(keyword) ||
-        event.target.toLowerCase().includes(keyword)
+    const environmentalKeywords = [
+      'climate',
+      'environment',
+      'pollution',
+      'natural',
+      'disaster',
+      'weather',
+      'drought',
+      'flood',
+      'earthquake',
+      'resource',
+    ];
+    const environmentalEvents = cluster.events.filter((event) =>
+      environmentalKeywords.some(
+        (keyword) =>
+          event.description.toLowerCase().includes(keyword) ||
+          event.actor.toLowerCase().includes(keyword) ||
+          event.target.toLowerCase().includes(keyword)
       )
     );
 
@@ -993,20 +1044,20 @@ export class InferenceService {
     const confidence = this.calculateConfidenceScore(environmentalEvents, cluster.events, cluster.density);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
-    const evidence = environmentalEvents.map(e => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = environmentalEvents.map(e => e.id);
+    const evidence = environmentalEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
+    const evidenceEventIds = environmentalEvents.map((e) => e.id);
     const timeRange = {
       start: cluster.timeRange.start.toISOString(),
       end: cluster.timeRange.end.toISOString(),
     };
-    
+
     return new InferredPressure({
       description: `Environmental pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
       confidence_score: confidence,
       pressure_type: 'environmental',
       evidence,
       evidence_event_ids: evidenceEventIds,
-      time_range: timeRange
+      time_range: timeRange,
     });
   }
 
@@ -1017,10 +1068,10 @@ export class InferenceService {
     const relevanceRatio = relevantEvents.length / allEvents.length;
     const densityBonus = clusterDensity * 0.2;
     const sizeBonus = Math.min(0.3, relevantEvents.length * 0.1);
-    
+
     // Base confidence starts higher for keyword matches
     const baseConfidence = 0.4;
-    
+
     return Math.min(1.0, baseConfidence + relevanceRatio * 0.3 + densityBonus + sizeBonus);
   }
 
@@ -1028,7 +1079,7 @@ export class InferenceService {
    * Calculate overlap ratio between two sets
    */
   private calculateOverlapRatio(set1: Set<string>, set2: Set<string>): number {
-    const intersection = new Set([...set1].filter(x => set2.has(x)));
+    const intersection = new Set([...set1].filter((x) => set2.has(x)));
     const union = new Set([...set1, ...set2]);
     return union.size > 0 ? intersection.size / union.size : 0;
   }
@@ -1052,9 +1103,9 @@ export class InferenceService {
     const actorTargetMatch = this.calculateActorTargetSimilarity(causeEvent, effectEvent);
     const temporalProximity = this.calculateTemporalProximity(timeDiff);
     const contextualSimilarity = this.calculateContextualSimilarity(causeEvent, effectEvent);
-    
-    const confidence = (actorTargetMatch * 0.4) + (temporalProximity * 0.3) + (contextualSimilarity * 0.3);
-    
+
+    const confidence = actorTargetMatch * 0.4 + temporalProximity * 0.3 + contextualSimilarity * 0.3;
+
     if (confidence < 0.2) {
       return null;
     }
@@ -1074,9 +1125,9 @@ export class InferenceService {
         weight: confidence,
         evidence: `Temporal proximity and actor-target relationship suggest causal link`,
         confidence,
-        relationship_type: relationshipType
+        relationship_type: relationshipType,
       },
-      reasoning: `Events show ${relationshipType} causal relationship based on temporal proximity (${Math.round(timeDiff / this.dayMs)} days apart) and actor-target similarity (${Math.round(actorTargetMatch * 100)}% match)`
+      reasoning: `Events show ${relationshipType} causal relationship based on temporal proximity (${Math.round(timeDiff / this.dayMs)} days apart) and actor-target similarity (${Math.round(actorTargetMatch * 100)}% match)`,
     };
   }
 
@@ -1085,13 +1136,13 @@ export class InferenceService {
    */
   private calculateActorTargetSimilarity(event1: Event, event2: Event): number {
     let similarity = 0;
-    
+
     // Direct actor-target connections
     if (event1.actor === event2.actor) similarity += 0.3;
     if (event1.target === event2.target) similarity += 0.3;
     if (event1.target === event2.actor) similarity += 0.4; // Target becomes actor
     if (event1.actor === event2.target) similarity += 0.2; // Actor becomes target
-    
+
     return Math.min(1.0, similarity);
   }
 
@@ -1100,7 +1151,7 @@ export class InferenceService {
    */
   private calculateTemporalProximity(timeDiffMs: number): number {
     const maxTime = this.temporalWindowMs;
-    return Math.max(0, 1 - (timeDiffMs / maxTime));
+    return Math.max(0, 1 - timeDiffMs / maxTime);
   }
 
   /**
@@ -1109,12 +1160,12 @@ export class InferenceService {
   private calculateContextualSimilarity(event1: Event, event2: Event): number {
     const words1 = this.keywordsOf(event1);
     const words2 = this.keywordsOf(event2);
-    
+
     if (words1.length === 0 || words2.length === 0) return 0;
-    
-    const intersection = words1.filter(word => words2.includes(word));
+
+    const intersection = words1.filter((word) => words2.includes(word));
     const union = [...new Set([...words1, ...words2])];
-    
+
     return intersection.length / union.length;
   }
 
@@ -1133,13 +1184,44 @@ export class InferenceService {
    * Extract meaningful keywords from text
    */
   private extractKeywords(text: string): string[] {
-    const stopWords = new Set(['the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'was', 'are', 'were', 'be', 'been', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should']);
-    
+    const stopWords = new Set([
+      'the',
+      'a',
+      'an',
+      'and',
+      'or',
+      'but',
+      'in',
+      'on',
+      'at',
+      'to',
+      'for',
+      'of',
+      'with',
+      'by',
+      'is',
+      'was',
+      'are',
+      'were',
+      'be',
+      'been',
+      'have',
+      'has',
+      'had',
+      'do',
+      'does',
+      'did',
+      'will',
+      'would',
+      'could',
+      'should',
+    ]);
+
     return text
       .toLowerCase()
       .replace(/[^\w\s]/g, ' ')
       .split(/\s+/)
-      .filter(word => word.length > 2 && !stopWords.has(word))
+      .filter((word) => word.length > 2 && !stopWords.has(word))
       .slice(0, 10); // Limit to top 10 keywords
   }
 
@@ -1153,7 +1235,7 @@ export class InferenceService {
 
     // Analyze new evidence for relevance to the pressure type
     const relevantEvidence = this.filterRelevantEvidence(newEvidence, pressure.pressure_type);
-    
+
     if (relevantEvidence.length === 0) {
       return pressure;
     }
@@ -1161,16 +1243,17 @@ export class InferenceService {
     // Calculate confidence adjustment based on new evidence
     const evidenceStrength = this.calculateEvidenceStrength(relevantEvidence, pressure.pressure_type);
     const currentConfidence = pressure.confidence_score;
-    
+
     // Apply Bayesian-like update: new confidence is weighted average of old and new evidence
     const evidenceWeight = Math.min(0.4, relevantEvidence.length * 0.15); // Cap influence of new evidence
-    const updatedConfidence = Math.min(1.0, 
+    const updatedConfidence = Math.min(
+      1.0,
       Math.max(currentConfidence, currentConfidence * (1 - evidenceWeight) + evidenceStrength * evidenceWeight)
     );
 
     // Add new evidence descriptions
-    const newEvidenceDescriptions = relevantEvidence.map(e => 
-      `Event: ${e.description} (${e.timestamp.toISOString()})`
+    const newEvidenceDescriptions = relevantEvidence.map(
+      (e) => `Event: ${e.description} (${e.timestamp.toISOString()})`
     );
 
     return pressure.addEvidence(newEvidenceDescriptions, updatedConfidence);
@@ -1186,7 +1269,7 @@ export class InferenceService {
     // 2. Analyze them for new patterns
     // 3. Update existing pressure confidences
     // 4. Create new pressure inferences
-    
+
     // In a real implementation, this would integrate with the repository layer
     console.log('Periodic inference would run here - requires database integration');
   }
@@ -1201,10 +1284,11 @@ export class InferenceService {
       for (const arcId of arcIds) {
         // Calculate influence strength based on pressure confidence and type
         const influenceStrength = this.calculateInfluenceStrength(pressure, arcId);
-        
-        if (influenceStrength > 0.3) { // Only create relationships with meaningful influence
+
+        if (influenceStrength > 0.3) {
+          // Only create relationships with meaningful influence
           relationships.push({
-            influence_strength: influenceStrength
+            influence_strength: influenceStrength,
           });
         }
       }
@@ -1218,12 +1302,13 @@ export class InferenceService {
    */
   private filterRelevantEvidence(events: Event[], pressureType: PressureType): Event[] {
     const keywords = this.getKeywordsForPressureType(pressureType);
-    
-    return events.filter(event => 
-      keywords.some(keyword => 
-        event.description.toLowerCase().includes(keyword) ||
-        event.actor.toLowerCase().includes(keyword) ||
-        event.target.toLowerCase().includes(keyword)
+
+    return events.filter((event) =>
+      keywords.some(
+        (keyword) =>
+          event.description.toLowerCase().includes(keyword) ||
+          event.actor.toLowerCase().includes(keyword) ||
+          event.target.toLowerCase().includes(keyword)
       )
     );
   }
@@ -1234,13 +1319,62 @@ export class InferenceService {
   private getKeywordsForPressureType(pressureType: PressureType): string[] {
     switch (pressureType) {
       case 'economic':
-        return ['trade', 'market', 'economy', 'financial', 'commerce', 'tax', 'currency', 'debt', 'inflation', 'recession', 'stock', 'bank', 'unemployment', 'industrial', 'production'];
+        return [
+          'trade',
+          'market',
+          'economy',
+          'financial',
+          'commerce',
+          'tax',
+          'currency',
+          'debt',
+          'inflation',
+          'recession',
+          'stock',
+          'bank',
+          'unemployment',
+          'industrial',
+          'production',
+        ];
       case 'social':
-        return ['protest', 'movement', 'social', 'community', 'public', 'civil', 'rights', 'demonstration', 'uprising', 'reform'];
+        return [
+          'protest',
+          'movement',
+          'social',
+          'community',
+          'public',
+          'civil',
+          'rights',
+          'demonstration',
+          'uprising',
+          'reform',
+        ];
       case 'political':
-        return ['government', 'political', 'policy', 'law', 'election', 'parliament', 'congress', 'minister', 'president', 'legislation'];
+        return [
+          'government',
+          'political',
+          'policy',
+          'law',
+          'election',
+          'parliament',
+          'congress',
+          'minister',
+          'president',
+          'legislation',
+        ];
       case 'environmental':
-        return ['climate', 'environment', 'pollution', 'natural', 'disaster', 'weather', 'drought', 'flood', 'earthquake', 'resource'];
+        return [
+          'climate',
+          'environment',
+          'pollution',
+          'natural',
+          'disaster',
+          'weather',
+          'drought',
+          'flood',
+          'earthquake',
+          'resource',
+        ];
       default:
         return [];
     }
@@ -1254,16 +1388,17 @@ export class InferenceService {
     let totalStrength = 0;
 
     for (const event of events) {
-      const matchingKeywords = keywords.filter(keyword =>
-        event.description.toLowerCase().includes(keyword) ||
-        event.actor.toLowerCase().includes(keyword) ||
-        event.target.toLowerCase().includes(keyword)
+      const matchingKeywords = keywords.filter(
+        (keyword) =>
+          event.description.toLowerCase().includes(keyword) ||
+          event.actor.toLowerCase().includes(keyword) ||
+          event.target.toLowerCase().includes(keyword)
       );
 
       // Strength based on keyword matches and description length
       const keywordStrength = Math.min(1.0, matchingKeywords.length * 0.2);
       const descriptionStrength = Math.min(0.3, event.description.length / 200); // Longer descriptions may be more detailed
-      
+
       totalStrength += keywordStrength + descriptionStrength;
     }
 
@@ -1276,12 +1411,12 @@ export class InferenceService {
   private calculateInfluenceStrength(pressure: InferredPressure, _arcId: string): number {
     // Base influence on pressure confidence
     let influence = pressure.confidence_score * 0.7;
-    
+
     // Add bonus for high-confidence pressures
     if (pressure.confidence_score > this.HIGH_CONFIDENCE_THRESHOLD) {
       influence += 0.2;
     }
-    
+
     // Add bonus based on evidence quantity
     const evidenceBonus = Math.min(0.1, pressure.evidence.length * 0.02);
     influence += evidenceBonus;

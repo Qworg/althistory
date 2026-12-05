@@ -1,4 +1,13 @@
-import { type CalendarStep, type WorldCalendarSet, addCalendarStep, axisOf, compareInstants, inAxisRange, instantOfAxisTime, msApart } from '@althistory/calendar';
+import {
+  type CalendarStep,
+  type WorldCalendarSet,
+  addCalendarStep,
+  axisOf,
+  compareInstants,
+  inAxisRange,
+  instantOfAxisTime,
+  msApart,
+} from '@althistory/calendar';
 import { Event, InferredPressure, PressureType } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
 import { NotFoundError, SimulationRecordError, ValidationError, type SimulationEntityIds } from '@/utils/errors';
@@ -19,13 +28,7 @@ import { fitText } from '@/utils/inputLimits';
  * the pressure signal the existing `InferenceService` actually infers, so the
  * simulation reads real signals rather than inventing a parallel taxonomy.
  */
-export type SimulationDomain =
-  | 'political'
-  | 'military'
-  | 'economic'
-  | 'scientific'
-  | 'social'
-  | 'environmental';
+export type SimulationDomain = 'political' | 'military' | 'economic' | 'scientific' | 'social' | 'environmental';
 
 /** A hop when the request names no span: one year of the graph's own calendar. */
 export const DEFAULT_SIMULATION_STEP: CalendarStep = { unit: 'year', count: 1 };
@@ -66,14 +69,12 @@ const DOMAIN_PRESSURE: Record<SimulationDomain, PressureType> = {
 const DOMAIN_TEMPLATES: Record<SimulationDomain, (actor: string, target: string) => string> = {
   political: (actor, target) =>
     `${actor} consolidates political control over ${target} as rival factions are marginalised`,
-  military: (actor, target) =>
-    `${actor} mobilises armed forces against ${target}, escalating a regional confrontation`,
+  military: (actor, target) => `${actor} mobilises armed forces against ${target}, escalating a regional confrontation`,
   economic: (actor, target) =>
     `${actor} restructures trade and industry with ${target}, redirecting the flow of resources`,
   scientific: (actor, target) =>
     `${actor} achieves a technological breakthrough that reshapes its standing with ${target}`,
-  social: (actor, target) =>
-    `${actor} undergoes sweeping social change that redefines its relationship with ${target}`,
+  social: (actor, target) => `${actor} undergoes sweeping social change that redefines its relationship with ${target}`,
   environmental: (actor, target) =>
     `${actor} is forced to adapt as environmental pressures reshape its dealings with ${target}`,
 };
@@ -158,11 +159,7 @@ export interface SimulationRepositories {
     }): Promise<Event>;
   };
   causalService: {
-    createCausalLink(
-      cause: Event,
-      effect: Event,
-      relationship: CausalRelationship
-    ): Promise<StoredCausalRelationship>;
+    createCausalLink(cause: Event, effect: Event, relationship: CausalRelationship): Promise<StoredCausalRelationship>;
     /** Undoes a link whose version could not be recorded. */
     deleteCausalLinkById(link: StoredCausalRelationship): Promise<void>;
   };
@@ -191,7 +188,12 @@ export interface SimulationServiceDependencies {
 /** What a persisted simulation step is reported through. */
 export interface SimulationWriteRecorder {
   /** `undoneOnFailure`: the engine undoes a write it cannot version, so nothing is announced for it. */
-  recordEvent(graphId: string, event: Event, operation: 'create', options?: { undoneOnFailure?: boolean }): Promise<void>;
+  recordEvent(
+    graphId: string,
+    event: Event,
+    operation: 'create',
+    options?: { undoneOnFailure?: boolean }
+  ): Promise<void>;
   recordRelationship(
     graphId: string,
     relationship: StoredCausalRelationship,
@@ -265,8 +267,7 @@ export class SimulationService {
     dryRun: boolean
   ): Promise<SimulationResult> {
     const graphId = this.requireGraphId(request);
-    const { steps, stepDurationMs, step: calendarStep, aggressiveness, domain } =
-      this.resolveOptions(request);
+    const { steps, stepDurationMs, step: calendarStep, aggressiveness, domain } = this.resolveOptions(request);
     // A hop of months or years is taken in the graph's own calendar.
     const calendar = calendarStep ? ((await this.graphCalendar?.(graphId)) ?? null) : null;
 
@@ -289,7 +290,10 @@ export class SimulationService {
     const hopTimes = Array.from({ length: steps }, (_, index) => {
       const fixed = anchorAt === null ? null : anchorAt + span * BigInt(index + 1);
       const at = calendarStep
-        ? addCalendarStep(anchor.timestamp, calendar, { unit: calendarStep.unit, count: calendarStep.count * (index + 1) })
+        ? addCalendarStep(anchor.timestamp, calendar, {
+            unit: calendarStep.unit,
+            count: calendarStep.count * (index + 1),
+          })
         : ((fixed !== null && inAxisRange(fixed) ? instantOfAxisTime(fixed) : null) ?? new Date(NaN));
       if (isNaN(at.getTime())) {
         throw new ValidationError(
@@ -338,11 +342,10 @@ export class SimulationService {
         metadata: event.metadata,
       });
       if (!validation.isValid) {
-        throw new ValidationError(
-          `Simulated event failed validation: ${validation.errors.join(', ')}`,
-          'simulation',
-          { ...request, step: index }
-        );
+        throw new ValidationError(`Simulated event failed validation: ${validation.errors.join(', ')}`, 'simulation', {
+          ...request,
+          step: index,
+        });
       }
 
       // A generated milestone is always later than its precursor, so this is a
@@ -360,25 +363,31 @@ export class SimulationService {
           timestamp: event.timestamp,
           metadata: event.metadata,
         });
-        await this.record(graphId, index, kept, 'event', persisted.id, persisted.id,
+        await this.record(
+          graphId,
+          index,
+          kept,
+          'event',
+          persisted.id,
+          persisted.id,
           () => this.recorder?.recordEvent(graphId, persisted, 'create', { undoneOnFailure: true }),
-          async () => void (await repositories.eventRepository.delete(persisted.id)));
+          async () => void (await repositories.eventRepository.delete(persisted.id))
+        );
         kept.events.push(persisted.id);
 
-        const relationship = this.buildRelationship(
-          stepDomain,
-          pressure,
-          aggressiveness
-        );
-        const link = await repositories.causalService.createCausalLink(
-          precursor,
-          persisted,
-          relationship
-        );
+        const relationship = this.buildRelationship(stepDomain, pressure, aggressiveness);
+        const link = await repositories.causalService.createCausalLink(precursor, persisted, relationship);
         try {
-          await this.record(graphId, index, kept, 'relationship', link.id, persisted.id,
+          await this.record(
+            graphId,
+            index,
+            kept,
+            'relationship',
+            link.id,
+            persisted.id,
             () => this.recorder?.recordRelationship(graphId, link, 'create', { undoneOnFailure: true }),
-            () => repositories.causalService.deleteCausalLinkById(link));
+            () => repositories.causalService.deleteCausalLinkById(link)
+          );
         } catch (error) {
           // The milestone stays, versioned (the error's `kept` names it): a
           // stream client is sent it, without its link, before the error --
@@ -389,7 +398,11 @@ export class SimulationService {
               await flushDeferredLiveStoreSaves();
               await onStep({ index, event: persisted, pressure });
             } catch (reportError) {
-              simulationLogger.error('The milestone a failed link left could not be reported', reportError, { graphId, step: index + 1, milestoneId: persisted.id });
+              simulationLogger.error('The milestone a failed link left could not be reported', reportError, {
+                graphId,
+                step: index + 1,
+                milestoneId: persisted.id,
+              });
             }
           }
           throw error;
@@ -465,9 +478,16 @@ export class SimulationService {
       }
       // The store's own words (paths, a database's messages) go to the log,
       // not to the caller: the message names the step, `details` the ids.
-      simulationLogger.error('A simulation write could not be recorded as a version', error, { graphId, step: index + 1, type, id, milestoneId });
+      simulationLogger.error('A simulation write could not be recorded as a version', error, {
+        graphId,
+        step: index + 1,
+        type,
+        id,
+        milestoneId,
+      });
       const what = type === 'event' ? 'its milestone' : 'the link to its milestone';
-      const fate = undone[ids].length > 0 ? 'it was undone' : 'it could not be undone, so the live graph holds it unversioned';
+      const fate =
+        undone[ids].length > 0 ? 'it was undone' : 'it could not be undone, so the live graph holds it unversioned';
       throw new SimulationRecordError(
         `Simulation step ${index + 1}: ${what} could not be recorded as a version; ${fate}, and the run stopped there`,
         index + 1,
@@ -506,19 +526,22 @@ export class SimulationService {
     }
 
     if (request.stepDurationMs !== undefined && request.step !== undefined) {
-      throw new ValidationError('Give stepDurationMs or a calendar step, not both', 'stepDurationMs', request.stepDurationMs);
-    }
-    const stepDurationMs = request.stepDurationMs;
-    if (stepDurationMs !== undefined && (!Number.isFinite(stepDurationMs) || stepDurationMs <= 0)) {
       throw new ValidationError(
-        'stepDurationMs must be a positive number',
+        'Give stepDurationMs or a calendar step, not both',
         'stepDurationMs',
         request.stepDurationMs
       );
     }
+    const stepDurationMs = request.stepDurationMs;
+    if (stepDurationMs !== undefined && (!Number.isFinite(stepDurationMs) || stepDurationMs <= 0)) {
+      throw new ValidationError('stepDurationMs must be a positive number', 'stepDurationMs', request.stepDurationMs);
+    }
     // Neither: a year of the graph's own calendar.
     const step = stepDurationMs === undefined ? (request.step ?? DEFAULT_SIMULATION_STEP) : undefined;
-    if (step && ((step.unit !== 'month' && step.unit !== 'year') || !Number.isSafeInteger(step.count) || step.count < 1)) {
+    if (
+      step &&
+      ((step.unit !== 'month' && step.unit !== 'year') || !Number.isSafeInteger(step.count) || step.count < 1)
+    ) {
       throw new ValidationError(
         `A simulation step is a whole number of months or years, at least 1 (${step.unit === 'month' ? 'months' : 'years'}: ${String(step.count)})`,
         'step',
@@ -540,11 +563,7 @@ export class SimulationService {
     }
 
     if (request.domain !== undefined && !isSimulationDomain(request.domain)) {
-      throw new ValidationError(
-        `domain must be one of: ${SIMULATION_DOMAINS.join(', ')}`,
-        'domain',
-        request.domain
-      );
+      throw new ValidationError(`domain must be one of: ${SIMULATION_DOMAINS.join(', ')}`, 'domain', request.domain);
     }
 
     return {
@@ -556,10 +575,7 @@ export class SimulationService {
     };
   }
 
-  private async resolveAnchor(
-    anchorEventId: string | undefined,
-    repositories: SimulationRepositories
-  ): Promise<Event> {
+  private async resolveAnchor(anchorEventId: string | undefined, repositories: SimulationRepositories): Promise<Event> {
     if (anchorEventId) {
       const anchor = await repositories.eventRepository.findById(anchorEventId);
       if (!anchor) {
@@ -570,12 +586,9 @@ export class SimulationService {
 
     const events = await repositories.eventRepository.findAll();
     if (events.length === 0) {
-      throw new ValidationError(
-        'Cannot simulate forward evolution on a graph with no events',
+      throw new ValidationError('Cannot simulate forward evolution on a graph with no events', 'graphId', undefined, [
         'graphId',
-        undefined,
-        ['graphId']
-      );
+      ]);
     }
 
     return events.reduce((latest, candidate) =>
@@ -587,15 +600,9 @@ export class SimulationService {
    * The window of events the inference pass should read for this hop: real
    * history up to the cursor plus everything generated so far in this run.
    */
-  private recentWindow(
-    history: Event[],
-    generated: Event[],
-    cursorTime: Date
-  ): Event[] {
+  private recentWindow(history: Event[], generated: Event[], cursorTime: Date): Event[] {
     const combined = [...history, ...generated];
-    const upToCursor = combined.filter(
-      (event) => compareInstants(event.timestamp, cursorTime) <= 0
-    );
+    const upToCursor = combined.filter((event) => compareInstants(event.timestamp, cursorTime) <= 0);
     return upToCursor.length > 0 ? upToCursor : combined;
   }
 
@@ -614,9 +621,7 @@ export class SimulationService {
 
   /** The reverse of `DOMAIN_PRESSURE`, preferring the first matching domain. */
   private domainForPressure(pressureType: PressureType): SimulationDomain {
-    const match = SIMULATION_DOMAINS.find(
-      (domain) => DOMAIN_PRESSURE[domain] === pressureType
-    );
+    const match = SIMULATION_DOMAINS.find((domain) => DOMAIN_PRESSURE[domain] === pressureType);
     return match ?? 'political';
   }
 
@@ -625,10 +630,7 @@ export class SimulationService {
    * back to a synthetic record when inference found nothing for it so a step is
    * always attributable to a named force.
    */
-  private selectPressure(
-    pressures: InferredPressure[],
-    domain: SimulationDomain
-  ): InferredPressure {
+  private selectPressure(pressures: InferredPressure[], domain: SimulationDomain): InferredPressure {
     const wanted = DOMAIN_PRESSURE[domain];
     const matching = pressures.filter((pressure) => pressure.pressure_type === wanted);
     if (matching.length > 0) {
@@ -669,14 +671,11 @@ export class SimulationService {
     seedContext?: string;
   }): Event {
     const actor = this.mostFrequent(input.window.map((e) => e.actor)) ?? input.anchor.actor;
-    const target =
-      this.mostFrequent(input.window.map((e) => e.target)) ?? input.anchor.target;
+    const target = this.mostFrequent(input.window.map((e) => e.target)) ?? input.anchor.target;
     const template = DOMAIN_TEMPLATES[input.domain];
 
     const description = `${template(actor, target)} (${input.pressure.description.toLowerCase()})`;
-    const importance = this.round(
-      Math.min(1, 0.5 + input.aggressiveness * 0.5)
-    );
+    const importance = this.round(Math.min(1, 0.5 + input.aggressiveness * 0.5));
 
     return new Event({
       description,
@@ -699,9 +698,7 @@ export class SimulationService {
     pressure: InferredPressure,
     aggressiveness: number
   ): CausalRelationship {
-    const weight = this.round(
-      Math.min(1, 0.5 + aggressiveness * 0.4 + pressure.confidence_score * 0.1)
-    );
+    const weight = this.round(Math.min(1, 0.5 + aggressiveness * 0.4 + pressure.confidence_score * 0.1));
 
     return {
       weight,
@@ -709,11 +706,7 @@ export class SimulationService {
       evidence: fitText(`Forward simulation: ${domain} trajectory driven by ${pressure.description}`, 'evidence'),
       confidence: this.round(Math.min(1, pressure.confidence_score)),
       relationship_type:
-        pressure.confidence_score >= 0.6
-          ? 'direct'
-          : pressure.confidence_score >= 0.35
-            ? 'contributory'
-            : 'indirect',
+        pressure.confidence_score >= 0.6 ? 'direct' : pressure.confidence_score >= 0.35 ? 'contributory' : 'indirect',
     };
   }
 

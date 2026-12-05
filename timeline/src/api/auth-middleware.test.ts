@@ -1,11 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Request, Response } from 'express';
-import {
-  extractApiKeyFromRequest,
-  authenticate,
-  requireAuth,
-  AuthenticatedRequest,
-} from './middleware';
+import { extractApiKeyFromRequest, authenticate, requireAuth, AuthenticatedRequest } from './middleware';
 import { ApiKey, type Permission } from '@/models/ApiKey';
 
 describe('Authentication Middleware', () => {
@@ -62,20 +57,32 @@ describe('Authentication Middleware', () => {
       ['Token ak_token', 'ak_token'],
       ['Bearer   ak_spaces  ', 'ak_spaces'],
     ])('reads the key from Authorization: %s, whatever the case or whitespace (#71)', (authorization, expected) => {
-      const req = { get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)) } as unknown as Request;
+      const req = {
+        get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)),
+      } as unknown as Request;
       expect(extractApiKeyFromRequest(req)).toBe(expected);
     });
 
-    it.each(['Basic dXNlcjpwYXNz', 'digest username="x"', 'Negotiate abc', 'NTLM TlRMTVNTUAAB', 'Basic', 'Bearer', 'bearer   ', 'ntlm'])(
-      'reads no key from a scheme that does not carry one: %s',
-      (authorization) => {
-        const req = { get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)) } as unknown as Request;
-        expect(extractApiKeyFromRequest(req)).toBeUndefined();
-      }
-    );
+    it.each([
+      'Basic dXNlcjpwYXNz',
+      'digest username="x"',
+      'Negotiate abc',
+      'NTLM TlRMTVNTUAAB',
+      'Basic',
+      'Bearer',
+      'bearer   ',
+      'ntlm',
+    ])('reads no key from a scheme that does not carry one: %s', (authorization) => {
+      const req = {
+        get: vi.fn((header: string) => (header === 'Authorization' ? authorization : undefined)),
+      } as unknown as Request;
+      expect(extractApiKeyFromRequest(req)).toBeUndefined();
+    });
 
     it('returns an unknown scheme as presented, so it is checked and refused rather than ignored', () => {
-      const req = { get: vi.fn((header: string) => (header === 'Authorization' ? 'Custom ak_whatever' : undefined)) } as unknown as Request;
+      const req = {
+        get: vi.fn((header: string) => (header === 'Authorization' ? 'Custom ak_whatever' : undefined)),
+      } as unknown as Request;
       expect(extractApiKeyFromRequest(req)).toBe('Custom ak_whatever');
     });
 
@@ -218,7 +225,11 @@ describe('Authentication Middleware', () => {
     });
 
     describe('LOCAL_DEV_AUTH_BYPASS (#70)', () => {
-      const saved = { env: process.env.NODE_ENV, bypass: process.env.LOCAL_DEV_AUTH_BYPASS, admin: process.env.ADMIN_API_KEY };
+      const saved = {
+        env: process.env.NODE_ENV,
+        bypass: process.env.LOCAL_DEV_AUTH_BYPASS,
+        admin: process.env.ADMIN_API_KEY,
+      };
 
       beforeEach(() => {
         process.env.NODE_ENV = 'development';
@@ -263,8 +274,9 @@ describe('Authentication Middleware', () => {
 
       it('does not stand in for a write from a foreign Origin when the browser sends no Fetch Metadata', () => {
         const req = {
-          get: vi.fn((header: string) =>
-            ({ Origin: 'http://evil.example', Host: '192.168.1.5:3000' } as Record<string, string>)[header]
+          get: vi.fn(
+            (header: string) =>
+              (({ Origin: 'http://evil.example', Host: '192.168.1.5:3000' }) as Record<string, string>)[header]
           ),
           container: { authService: mockAuthService },
           path: '/api/keys',

@@ -1,10 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  InferredPressure,
-  IInferredPressure,
-  CreateInferredPressureRequest,
-  PressureType
-} from './InferredPressure';
+import { InferredPressure, IInferredPressure, CreateInferredPressureRequest, PressureType } from './InferredPressure';
 
 describe('InferredPressure Model', () => {
   const validPressureData: CreateInferredPressureRequest = {
@@ -14,8 +9,8 @@ describe('InferredPressure Model', () => {
     evidence: [
       'Rising national debt from military expenditures',
       'Inflation due to currency debasement',
-      'Trade disruptions affecting commerce'
-    ]
+      'Trade disruptions affecting commerce',
+    ],
   };
 
   describe('InferredPressure Class Creation', () => {
@@ -28,7 +23,7 @@ describe('InferredPressure Model', () => {
       expect(pressure.evidence).toEqual([
         'Rising national debt from military expenditures',
         'Inflation due to currency debasement',
-        'Trade disruptions affecting commerce'
+        'Trade disruptions affecting commerce',
       ]);
       expect(pressure.id).toBeDefined();
       expect(typeof pressure.id).toBe('string');
@@ -43,21 +38,21 @@ describe('InferredPressure Model', () => {
       const socialPressure = new InferredPressure({
         ...validPressureData,
         pressure_type: 'social',
-        description: 'Social unrest due to class inequality'
+        description: 'Social unrest due to class inequality',
       });
       expect(socialPressure.pressure_type).toBe('social');
 
       const politicalPressure = new InferredPressure({
         ...validPressureData,
         pressure_type: 'political',
-        description: 'Political instability from succession crisis'
+        description: 'Political instability from succession crisis',
       });
       expect(politicalPressure.pressure_type).toBe('political');
 
       const environmentalPressure = new InferredPressure({
         ...validPressureData,
         pressure_type: 'environmental',
-        description: 'Agricultural crisis from climate change'
+        description: 'Agricultural crisis from climate change',
       });
       expect(environmentalPressure.pressure_type).toBe('environmental');
     });
@@ -65,7 +60,7 @@ describe('InferredPressure Model', () => {
     it('should trim whitespace from description', () => {
       const pressureWithWhitespace = new InferredPressure({
         ...validPressureData,
-        description: '  Economic instability due to war costs  '
+        description: '  Economic instability due to war costs  ',
       });
 
       expect(pressureWithWhitespace.description).toBe('Economic instability due to war costs');
@@ -75,7 +70,7 @@ describe('InferredPressure Model', () => {
       const originalEvidence = ['Evidence 1', 'Evidence 2'];
       const pressure = new InferredPressure({
         ...validPressureData,
-        evidence: originalEvidence
+        evidence: originalEvidence,
       });
 
       // Modify original array
@@ -161,18 +156,18 @@ describe('InferredPressure Model', () => {
     });
 
     it('should reject empty string evidence items', () => {
-      const result = InferredPressure.validate({ 
-        ...validPressureData, 
-        evidence: ['Valid evidence', '', 'Another valid evidence'] 
+      const result = InferredPressure.validate({
+        ...validPressureData,
+        evidence: ['Valid evidence', '', 'Another valid evidence'],
       });
       expect(result.isValid).toBe(false);
       expect(result.errors).toContain('Evidence item at index 1 must be a non-empty string');
     });
 
     it('should reject non-string evidence items', () => {
-      const result = InferredPressure.validate({ 
-        ...validPressureData, 
-        evidence: ['Valid evidence', 123 as any, 'Another valid evidence'] 
+      const result = InferredPressure.validate({
+        ...validPressureData,
+        evidence: ['Valid evidence', 123 as any, 'Another valid evidence'],
       });
       expect(result.isValid).toBe(false);
       expect(result.errors).toContain('Evidence item at index 1 must be a non-empty string');
@@ -183,9 +178,9 @@ describe('InferredPressure Model', () => {
         description: '',
         confidence_score: 1.5,
         pressure_type: 'invalid' as any,
-        evidence: 'not an array' as any
+        evidence: 'not an array' as any,
       });
-      
+
       expect(result.isValid).toBe(false);
       expect(result.errors.length).toBeGreaterThanOrEqual(4);
     });
@@ -204,7 +199,7 @@ describe('InferredPressure Model', () => {
           description: '',
           confidence_score: 1.5,
           pressure_type: 'economic',
-          evidence: ['Valid evidence']
+          evidence: ['Valid evidence'],
         });
       }).toThrow('InferredPressure validation failed');
     });
@@ -214,9 +209,9 @@ describe('InferredPressure Model', () => {
     it('should identify tentative pressure with default threshold', () => {
       const lowConfidencePressure = new InferredPressure({
         ...validPressureData,
-        confidence_score: 0.3
+        confidence_score: 0.3,
       });
-      
+
       expect(lowConfidencePressure.isTentative()).toBe(true);
       expect(lowConfidencePressure.isHighConfidence()).toBe(false);
     });
@@ -224,9 +219,9 @@ describe('InferredPressure Model', () => {
     it('should identify high confidence pressure with default threshold', () => {
       const highConfidencePressure = new InferredPressure({
         ...validPressureData,
-        confidence_score: 0.9
+        confidence_score: 0.9,
       });
-      
+
       expect(highConfidencePressure.isTentative()).toBe(false);
       expect(highConfidencePressure.isHighConfidence()).toBe(true);
     });
@@ -234,9 +229,9 @@ describe('InferredPressure Model', () => {
     it('should use custom thresholds for confidence assessment', () => {
       const pressure = new InferredPressure({
         ...validPressureData,
-        confidence_score: 0.6
+        confidence_score: 0.6,
       });
-      
+
       expect(pressure.isTentative(0.7)).toBe(true);
       expect(pressure.isTentative(0.5)).toBe(false);
       expect(pressure.isHighConfidence(0.5)).toBe(true);
@@ -246,9 +241,9 @@ describe('InferredPressure Model', () => {
     it('should handle boundary cases for confidence thresholds', () => {
       const pressure = new InferredPressure({
         ...validPressureData,
-        confidence_score: 0.5
+        confidence_score: 0.5,
       });
-      
+
       expect(pressure.isTentative(0.5)).toBe(false); // exactly at threshold
       expect(pressure.isHighConfidence(0.5)).toBe(true); // exactly at threshold
     });
@@ -258,9 +253,9 @@ describe('InferredPressure Model', () => {
     it('should add new evidence without changing confidence', () => {
       const originalPressure = new InferredPressure(validPressureData);
       const newEvidence = ['New evidence item 1', 'New evidence item 2'];
-      
+
       const updatedPressure = originalPressure.addEvidence(newEvidence);
-      
+
       expect(updatedPressure.evidence).toHaveLength(5);
       expect(updatedPressure.evidence).toContain('New evidence item 1');
       expect(updatedPressure.evidence).toContain('New evidence item 2');
@@ -272,9 +267,9 @@ describe('InferredPressure Model', () => {
       const originalPressure = new InferredPressure(validPressureData);
       const newEvidence = ['Strong supporting evidence'];
       const newConfidence = 0.95;
-      
+
       const updatedPressure = originalPressure.addEvidence(newEvidence, newConfidence);
-      
+
       expect(updatedPressure.evidence).toHaveLength(4);
       expect(updatedPressure.evidence).toContain('Strong supporting evidence');
       expect(updatedPressure.confidence_score).toBe(newConfidence);
@@ -284,9 +279,9 @@ describe('InferredPressure Model', () => {
       const originalPressure = new InferredPressure(validPressureData);
       const originalEvidenceLength = originalPressure.evidence.length;
       const originalConfidence = originalPressure.confidence_score;
-      
+
       originalPressure.addEvidence(['New evidence'], 0.95);
-      
+
       expect(originalPressure.evidence).toHaveLength(originalEvidenceLength);
       expect(originalPressure.confidence_score).toBe(originalConfidence);
     });
@@ -311,7 +306,7 @@ describe('InferredPressure Model', () => {
         description: 'Updated Description',
         confidence_score: 0.75,
         pressure_type: 'social',
-        evidence: newEvidence
+        evidence: newEvidence,
       });
 
       expect(updatedPressure.description).toBe('Updated Description');
@@ -323,7 +318,7 @@ describe('InferredPressure Model', () => {
 
     it('should validate updated pressure data', () => {
       const originalPressure = new InferredPressure(validPressureData);
-      
+
       expect(() => {
         originalPressure.update({ description: '' });
       }).toThrow('InferredPressure validation failed');
@@ -331,7 +326,7 @@ describe('InferredPressure Model', () => {
 
     it('should validate confidence score in updated pressure', () => {
       const originalPressure = new InferredPressure(validPressureData);
-      
+
       expect(() => {
         originalPressure.update({ confidence_score: 1.5 });
       }).toThrow('InferredPressure validation failed');
@@ -351,11 +346,11 @@ describe('InferredPressure Model', () => {
         evidence: [
           'Rising national debt from military expenditures',
           'Inflation due to currency debasement',
-          'Trade disruptions affecting commerce'
+          'Trade disruptions affecting commerce',
         ],
         // The ids of the events the inference rests on, so a client can link
         // the pressure to them.
-        evidence_event_ids: []
+        evidence_event_ids: [],
       });
     });
 
@@ -363,7 +358,7 @@ describe('InferredPressure Model', () => {
       const pressure = new InferredPressure({
         ...validPressureData,
         evidence_event_ids: ['event-1', 'event-2'],
-        time_range: { start: '2023-01-01T00:00:00.000Z', end: '2023-01-31T00:00:00.000Z' }
+        time_range: { start: '2023-01-01T00:00:00.000Z', end: '2023-01-31T00:00:00.000Z' },
       });
 
       const json = pressure.toJSON();
@@ -373,17 +368,17 @@ describe('InferredPressure Model', () => {
       expect(json.evidence_event_ids).toEqual(['event-1', 'event-2']);
       expect(json.time_range).toEqual({
         start: '2023-01-01T00:00:00.000Z',
-        end: '2023-01-31T00:00:00.000Z'
+        end: '2023-01-31T00:00:00.000Z',
       });
     });
 
     it('should return a copy of evidence array in JSON', () => {
       const pressure = new InferredPressure(validPressureData);
       const json = pressure.toJSON();
-      
+
       // Modify the returned evidence array
       json.evidence.push('Modified evidence');
-      
+
       // Original pressure should not be affected
       expect(pressure.evidence).not.toContain('Modified evidence');
       expect(pressure.evidence).toHaveLength(3);
@@ -405,14 +400,14 @@ describe('InferredPressure Model', () => {
 
   describe('PressureType Validation', () => {
     const pressureTypes: PressureType[] = ['economic', 'social', 'environmental', 'political'];
-    
-    pressureTypes.forEach(type => {
+
+    pressureTypes.forEach((type) => {
       it(`should accept ${type} as valid pressure type`, () => {
         const pressure = new InferredPressure({
           ...validPressureData,
-          pressure_type: type
+          pressure_type: type,
         });
-        
+
         expect(pressure.pressure_type).toBe(type);
       });
     });

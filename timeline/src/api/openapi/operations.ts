@@ -13,11 +13,11 @@
  * from the path prefix and got most of it wrong.
  */
 
-import { entityOperationAuth } from '@/api/entityAuth'
+import { entityOperationAuth } from '@/api/entityAuth';
 
 export interface OperationSpec {
   /** One line: what the operation does. */
-  summary: string
+  summary: string;
   /**
    * Whether the operation needs an API key.
    *
@@ -30,44 +30,44 @@ export interface OperationSpec {
    * round. `entity-auth.test.ts` checks the value against what the mounted
    * router actually answers.
    */
-  auth: 'required' | 'optional'
+  auth: 'required' | 'optional';
   /** The schema of the request body, when the operation takes one. */
-  request?: string
+  request?: string;
   /** Whether the request body is required. */
-  requestRequired?: boolean
+  requestRequired?: boolean;
   /** The schema of the payload the operation returns. */
-  response?: string
+  response?: string;
   /**
    * How the payload is wrapped.
    *
    * `data` -- the routes that answer `{ success, data, message, requestId }`.
    * `bare` -- the routes that answer the payload itself.
    */
-  envelope?: 'data' | 'bare'
+  envelope?: 'data' | 'bare';
   /** Whether the payload is a list of the response schema. */
-  responseIsList?: boolean
+  responseIsList?: boolean;
   /** The status code of a successful response. */
-  status?: number
+  status?: number;
   /** Whether the operation is scoped to a graph by the `X-Graph-Id` header. */
-  graphScoped?: boolean
+  graphScoped?: boolean;
   /**
    * Request headers of the operation's own, for one that reads a header in a
    * way `graphScoped` does not describe (an optional `X-Graph-Id` with no
    * active-graph fallback).
    */
-  headers?: Array<{ name: string; required?: boolean; description: string }>
+  headers?: Array<{ name: string; required?: boolean; description: string }>;
   /** Query parameters the operation takes. */
-  query?: Array<{ name: string; type?: string; required?: boolean; description?: string; enum?: readonly string[] }>
+  query?: Array<{ name: string; type?: string; required?: boolean; description?: string; enum?: readonly string[] }>;
   /** Response codes this operation can answer with, beyond the usual ones. */
-  responses?: Record<string, string>
+  responses?: Record<string, string>;
   /** Whether the operation answers with a file rather than JSON. */
-  producesFile?: boolean
+  producesFile?: boolean;
   /**
    * The route exists but its work is not built: it answers 501 (#83). The
    * document marks it `x-not-implemented` and lists no success response, so
    * a client cannot mistake it for a working operation.
    */
-  notImplemented?: boolean
+  notImplemented?: boolean;
 }
 
 /**
@@ -78,23 +78,23 @@ export interface OperationSpec {
  * required outside local execution), so they share one value here rather than
  * repeating a literal that could be edited out of step with the router.
  */
-const ENTITY_AUTH: OperationSpec['auth'] = entityOperationAuth()
+const ENTITY_AUTH: OperationSpec['auth'] = entityOperationAuth();
 
 /** The pagination parameters the list routes take. */
 const PAGE = [
   { name: 'page', type: 'integer', description: 'The page to read, from 1.' },
   { name: 'pageSize', type: 'integer', description: 'How many entries a page holds.' },
-]
+];
 
 const LIMIT_OFFSET = [
   { name: 'limit', type: 'integer', description: 'How many entries to return.' },
   { name: 'offset', type: 'integer', description: 'How many entries to skip.' },
-]
+];
 
 const TIME_RANGE = [
   { name: 'startTime', type: 'string', required: true, description: 'The start of the range, as an ISO date.' },
   { name: 'endTime', type: 'string', required: true, description: 'The end of the range, as an ISO date.' },
-]
+];
 
 /**
  * The filters of `GET /api/events` and its count: every one given applies,
@@ -103,9 +103,17 @@ const TIME_RANGE = [
 const EVENT_FILTERS = [
   { name: 'actor', type: 'string', description: 'Only the events of this actor.' },
   { name: 'target', type: 'string', description: 'Only the events with this target (with `actor`, both must match).' },
-  { name: 'startTime', type: 'string', description: 'Only the events at or after this instant (ISO 8601). May be given without `endTime`.' },
-  { name: 'endTime', type: 'string', description: 'Only the events at or before this instant (ISO 8601). May be given without `startTime`.' },
-]
+  {
+    name: 'startTime',
+    type: 'string',
+    description: 'Only the events at or after this instant (ISO 8601). May be given without `endTime`.',
+  },
+  {
+    name: 'endTime',
+    type: 'string',
+    description: 'Only the events at or before this instant (ISO 8601). May be given without `startTime`.',
+  },
+];
 
 export const OPERATIONS: Record<string, OperationSpec> = {
   // --- service -------------------------------------------------------------
@@ -144,7 +152,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'status',
         type: 'string',
-        description: 'Only the graphs with this status. Without it, every graph but those a copy is still filling (`copying`), which are listed only when asked for.',
+        description:
+          'Only the graphs with this status. Without it, every graph but those a copy is still filling (`copying`), which are listed only when asked for.',
       },
       ...LIMIT_OFFSET,
     ],
@@ -212,7 +221,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/graphs/:id/rollback/:version': {
     summary:
       'Roll a graph back to an earlier version. The response carries `rebuild: { warnings, skipped }` when the rebuild ' +
-      'kept arcs that lie outside their parent\'s span or could not write an entity (absent when the graph was whole).',
+      "kept arcs that lie outside their parent's span or could not write an entity (absent when the graph was whole).",
     response: 'Graph',
     auth: 'required',
   },
@@ -253,7 +262,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/graphs/copy': {
-    summary: 'Start copying a graph, in full or in part. The copy runs as a job; poll GET /api/graphs/copy/:copyId with the `id` returned.',
+    summary:
+      'Start copying a graph, in full or in part. The copy runs as a job; poll GET /api/graphs/copy/:copyId with the `id` returned.',
     request: 'CopyGraphRequest',
     requestRequired: true,
     response: 'CopyProgress',
@@ -268,7 +278,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'GET /api/graphs/copy/:copyId': {
     summary:
       'The progress of a copy: in_progress, completed, failed or cancelled (a failed or cancelled copy was removed, and no graph was kept). ' +
-      'Until it completes, the copy\'s graph is not listed and any other request about it is a 409.',
+      "Until it completes, the copy's graph is not listed and any other request about it is a 409.",
     response: 'CopyProgress',
     auth: 'required',
   },
@@ -292,12 +302,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [
-      ...EVENT_FILTERS,
-      ...LIMIT_OFFSET,
-    ],
+    query: [...EVENT_FILTERS, ...LIMIT_OFFSET],
     responses: {
-      '400': 'A bound that is not ISO 8601, `startTime` not before `endTime`, a filter given twice, or a bad `limit`/`offset`.',
+      '400':
+        'A bound that is not ISO 8601, `startTime` not before `endTime`, a filter given twice, or a bad `limit`/`offset`.',
     },
   },
   'POST /api/events': {
@@ -353,7 +361,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/arcs': {
     summary:
       'Create an arc. A parent named in `metadata.parentArcId` or `parent_arc_id` must be an arc of the graph, ' +
-      'a child sits one level below it, and it lies within the parent\'s time span; an arc with no parent is ' +
+      "a child sits one level below it, and it lies within the parent's time span; an arc with no parent is " +
       'level 0; otherwise `400`.',
     request: 'ArcRequest',
     requestRequired: true,
@@ -371,9 +379,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'PUT /api/arcs/:id': {
     summary:
       'Change an arc. Only the fields that are given are changed. Changing its level or parent moves its ' +
-      'subtree with it (every descendant stays its parent\'s level + 1). `400` for a parent that is the arc ' +
+      "subtree with it (every descendant stays its parent's level + 1). `400` for a parent that is the arc " +
       'itself, one of its descendants or no arc of the graph, for a level that does not fit its parent ' +
-      '(name a new parent, or set level 0), and for dates outside its parent\'s span. A null `parent_arc_id` ' +
+      "(name a new parent, or set level 0), and for dates outside its parent's span. A null `parent_arc_id` " +
       'or `metadata.parentArcId` makes it top level.',
     request: 'ArcUpdate',
     response: 'Arc',
@@ -382,9 +390,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'DELETE /api/arcs/:id': {
     summary:
-      'Delete an arc. Its child arcs are not deleted: each moves to the deleted arc\'s parent (or becomes ' +
+      "Delete an arc. Its child arcs are not deleted: each moves to the deleted arc's parent (or becomes " +
       'top level), with its subtree one level up, and `data` lists them as `movedChildArcs`. `400` if a child ' +
-      'would not lie within its new parent\'s span. Its events stay, unassigned (`unassignedEvents`), and ' +
+      "would not lie within its new parent's span. Its events stay, unassigned (`unassignedEvents`), and " +
       'pressures let go of it.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
@@ -525,7 +533,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'what',
         type: 'string',
         enum: ['rejection', 'all'],
-        description: '`rejection` (the default): take back the rejection only. `all`: forget everything said about the pair.',
+        description:
+          '`rejection` (the default): take back the rejection only. `all`: forget everything said about the pair.',
       },
     ],
     responses: { 404: 'The pair is not rejected (`what=rejection`), or has no feedback (`what=all`).' },
@@ -580,10 +589,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [
-      ...TIME_RANGE,
-      { name: 'level', type: 'integer', description: 'Only the arcs at this level.' },
-    ],
+    query: [...TIME_RANGE, { name: 'level', type: 'integer', description: 'Only the arcs at this level.' }],
   },
   'GET /api/temporal/gaps': {
     summary: 'The periods with no events. Not implemented yet: the route answers a note saying so.',
@@ -603,20 +609,24 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
     query: [
       ...TIME_RANGE,
-      { name: 'granularity', type: 'string', description: 'The unit of `eventDensity`: `hour`, `day` (the default), `week` or `month`.' },
+      {
+        name: 'granularity',
+        type: 'string',
+        description: 'The unit of `eventDensity`: `hour`, `day` (the default), `week` or `month`.',
+      },
       { name: 'type', type: 'string', description: 'What to count: `events` (the default), `arcs` or `both`.' },
     ],
   },
   'GET /api/temporal/constraints': {
     summary:
       'Check the stored graph against the temporal rules: every arc starts before it ends, a child arc names a parent ' +
-      'that exists, sits one level below it and lies within its span, and no causal link\'s cause follows its effect. ' +
+      "that exists, sits one level below it and lies within its span, and no causal link's cause follows its effect. " +
       'Answers `valid`, `violationCount` and `violations` (each with its `rule`, `entityType`, `entityId` and `message`; ' +
       'with `details` when `includeDetails=true`). Needs `read:relationships` as well as `read:events` and `read:arcs`.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [{ name: 'includeDetails', type: 'boolean', description: 'Add each violation\'s `details`.' }],
+    query: [{ name: 'includeDetails', type: 'boolean', description: "Add each violation's `details`." }],
   },
   'POST /api/temporal/validate-event': {
     summary: 'Check one event against the temporal constraints.',
@@ -675,12 +685,32 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'actors',
         type: 'string',
         required: true,
-        description: 'The actors to relate, at least two: repeat the parameter (`?actors=A&actors=B`) or give a JSON array.',
+        description:
+          'The actors to relate, at least two: repeat the parameter (`?actors=A&actors=B`) or give a JSON array.',
       },
-      { name: 'startTime', type: 'string', description: 'Only the events from this instant (ISO 8601), alone or with `endTime`; it must be before `endTime`.' },
-      { name: 'endTime', type: 'string', description: 'Only the events up to this instant (ISO 8601), alone or with `startTime`. A date alone is its first moment.' },
-      { name: 'timeRange', type: 'string', description: 'Deprecated: the range as a JSON object with startTime and endTime. Use `startTime` and `endTime`.' },
-      { name: 'minInteractions', type: 'integer', description: 'Only the pairs with at least this many events (2 by default).' },
+      {
+        name: 'startTime',
+        type: 'string',
+        description:
+          'Only the events from this instant (ISO 8601), alone or with `endTime`; it must be before `endTime`.',
+      },
+      {
+        name: 'endTime',
+        type: 'string',
+        description:
+          'Only the events up to this instant (ISO 8601), alone or with `startTime`. A date alone is its first moment.',
+      },
+      {
+        name: 'timeRange',
+        type: 'string',
+        description:
+          'Deprecated: the range as a JSON object with startTime and endTime. Use `startTime` and `endTime`.',
+      },
+      {
+        name: 'minInteractions',
+        type: 'integer',
+        description: 'Only the pairs with at least this many events (2 by default).',
+      },
       { name: 'includeStrength', type: 'boolean', description: 'Give each pair its `strength` (true by default).' },
     ],
   },
@@ -700,8 +730,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'POST /api/inference/predict': {
-    summary:
-      'Not implemented: answers 501 (`NOT_IMPLEMENTED`). `POST /api/inference/simulate` runs the graph forward.',
+    summary: 'Not implemented: answers 501 (`NOT_IMPLEMENTED`). `POST /api/inference/simulate` runs the graph forward.',
     notImplemented: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -780,13 +809,16 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'graphId',
         type: 'string',
         description:
-          'The graph to export. It has to agree with the `X-Graph-Id` header; ' +
-          'a contradiction is a 400.',
+          'The graph to export. It has to agree with the `X-Graph-Id` header; ' + 'a contradiction is a 400.',
       },
       { name: 'scope', type: 'string', description: '`full` or `filtered`.' },
       { name: 'version', type: 'integer', description: 'The version to export; the head by default.' },
       { name: 'includeProvenance', type: 'boolean', description: 'Include the provenance section.' },
-      { name: 'embedReferences', type: 'boolean', description: 'Embed the entity each cross-graph reference points at.' },
+      {
+        name: 'embedReferences',
+        type: 'boolean',
+        description: 'Embed the entity each cross-graph reference points at.',
+      },
       { name: 'filters', type: 'string', description: 'The filters, as a JSON object or as bracket notation.' },
     ],
     responses: {
@@ -822,10 +854,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'Job',
     responseIsList: true,
     auth: 'required',
-    query: [
-      { name: 'status', type: 'string', description: 'Only the jobs with this status.' },
-      ...LIMIT_OFFSET,
-    ],
+    query: [{ name: 'status', type: 'string', description: 'Only the jobs with this status.' }, ...LIMIT_OFFSET],
   },
   'GET /api/export/jobs/:jobId': {
     summary: 'One export job.',
@@ -853,8 +882,17 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/import/validate': {
     summary: 'Check that an export document can be imported. Needs the `import` permission.',
     query: [
-      { name: 'targetGraphId', type: 'string', description: "The graph it would go into: its dates are read with that graph's calendars (with mode merge or replace)." },
-      { name: 'mode', type: 'string', description: 'merge, replace or create-new (the default: the document is read with its own calendars).' },
+      {
+        name: 'targetGraphId',
+        type: 'string',
+        description:
+          "The graph it would go into: its dates are read with that graph's calendars (with mode merge or replace).",
+      },
+      {
+        name: 'mode',
+        type: 'string',
+        description: 'merge, replace or create-new (the default: the document is read with its own calendars).',
+      },
       {
         name: 'conflictResolution',
         type: 'string',
@@ -869,7 +907,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/validate-incremental': {
-    summary: 'Check that an export document can be merged into a graph that already exists, as the import with the same conflictResolution would: valid says whether it would go in.',
+    summary:
+      'Check that an export document can be merged into a graph that already exists, as the import with the same conflictResolution would: valid says whether it would go in.',
     request: 'IncrementalValidationRequest',
     requestRequired: true,
     response: 'ValidationReport',
@@ -916,7 +955,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'X-Graph-Id',
         description:
-          "The graph the extraction is for: its world calendars read `context.defaultTimeRange`. " +
+          'The graph the extraction is for: its world calendars read `context.defaultTimeRange`. ' +
           'Optional, and unlike the graph-scoped routes there is no active-graph fallback: without it no graph ' +
           'is read. A graph that does not exist is a 404; one the key may not access, a 403.',
       },
@@ -933,7 +972,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'X-Graph-Id',
         description:
-          "The graph the extraction is for: its world calendars read `context.defaultTimeRange`. " +
+          'The graph the extraction is for: its world calendars read `context.defaultTimeRange`. ' +
           'Optional, and unlike the graph-scoped routes there is no active-graph fallback: without it no graph ' +
           'is read. A graph that does not exist is a 404; one the key may not access, a 403.',
       },
@@ -950,7 +989,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'X-Graph-Id',
         description:
-          "The graph the text is for: its world calendars tell the model how the world writes a date, and the dates it gives are read in them. " +
+          'The graph the text is for: its world calendars tell the model how the world writes a date, and the dates it gives are read in them. ' +
           'Optional, and unlike the graph-scoped routes there is no active-graph fallback: without it no graph ' +
           'is read. A graph that does not exist is a 404; one the key may not access, a 403.',
       },
@@ -1035,7 +1074,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'GET /api/generate/jobs/:id': {
-    summary: 'One generation job: its status and progress, and its result once it completed. Another key\'s job is a 404.',
+    summary:
+      "One generation job: its status and progress, and its result once it completed. Another key's job is a 404.",
     response: 'GenerationJob',
     envelope: 'bare',
     auth: 'required',
@@ -1085,7 +1125,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'GET /api/keys/:id/usage': {
-    summary: 'How much of the key\'s rate limits has been used.',
+    summary: "How much of the key's rate limits has been used.",
     response: 'ApiKeyUsage',
     envelope: 'bare',
     auth: 'required',
@@ -1131,7 +1171,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/batch/arcs': {
     summary:
-      'Create many arcs at once, recorded as one version of the graph. The arcs\' parents and levels are judged ' +
+      "Create many arcs at once, recorded as one version of the graph. The arcs' parents and levels are judged " +
       'once, against the state the whole batch ends in (a child may come before its parent); `400` if that is ' +
       'not a valid hierarchy, with nothing created. All or none: if any arc is not made, none is (`207`).',
     request: 'BatchArcsRequest',
@@ -1163,8 +1203,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'an earlier step uses, is a `400`. What the transaction leaves is ' +
       'recorded as one version of the graph. Its arc steps are judged once, against the state they end in: ' +
       'a hierarchy that is not valid there (a parent that is the arc itself, its descendant or missing, a ' +
-      'level that does not fit, dates outside the parent\'s span) is a `400` before any step runs, whatever ' +
-      'the order of the steps. `delete_arc` lifts the arc\'s children. The arc steps land or fail together: if ' +
+      "level that does not fit, dates outside the parent's span) is a `400` before any step runs, whatever " +
+      "the order of the steps. `delete_arc` lifts the arc's children. The arc steps land or fail together: if " +
       'one fails when carried out, every arc write is put back (atomic or not) and the arc steps that had ' +
       'succeeded report "not applied: another arc step in this batch failed". Causal order is judged step ' +
       'by step, atomic or not: an `update_event` with a new date is held to the graph as that step finds it, ' +
@@ -1175,7 +1215,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'BatchTransactionResult',
     auth: 'required',
     graphScoped: true,
-    responses: { 207: 'Not atomic, and a step failed; the other steps were applied (the arc steps all fail together).' },
+    responses: {
+      207: 'Not atomic, and a step failed; the other steps were applied (the arc steps all fail together).',
+    },
   },
 
   // --- feedback ------------------------------------------------------------
@@ -1218,4 +1260,4 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
     graphScoped: true,
   },
-}
+};

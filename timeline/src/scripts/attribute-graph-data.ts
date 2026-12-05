@@ -26,10 +26,7 @@ import {
 
 /** Print a counts object in one line. */
 function describe(counts: UnattributedDataCounts): string {
-  return (
-    `${counts.events} event(s), ${counts.arcs} arc(s), ` +
-    `${counts.causalRelationships} causal relationship(s)`
-  );
+  return `${counts.events} event(s), ${counts.arcs} arc(s), ` + `${counts.causalRelationships} causal relationship(s)`;
 }
 
 async function attribute(graphId: string, dryRun: boolean): Promise<void> {
@@ -76,9 +73,7 @@ async function attribute(graphId: string, dryRun: boolean): Promise<void> {
     console.log(`Unattributed rows before: ${describe(before)}`);
 
     if (dryRun) {
-      console.log(
-        `Dry run: nothing written. Re-run without --dry-run to attribute these rows to "${graphId}".`
-      );
+      console.log(`Dry run: nothing written. Re-run without --dry-run to attribute these rows to "${graphId}".`);
       return;
     }
 

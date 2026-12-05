@@ -28,7 +28,9 @@ export function overTextLimits(data: Record<string, unknown>, fields: readonly L
   for (const field of fields) {
     const value = data[field];
     if (typeof value === 'string' && value.length > TEXT_LIMITS[field]) {
-      problems.push(`${prefix}${field} is ${value.length} characters long; the most it may be is ${TEXT_LIMITS[field]}`);
+      problems.push(
+        `${prefix}${field} is ${value.length} characters long; the most it may be is ${TEXT_LIMITS[field]}`
+      );
     }
   }
   return problems;

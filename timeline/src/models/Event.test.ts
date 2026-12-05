@@ -13,13 +13,12 @@ import { Event, IEvent, CreateEventRequest, TimeRange } from './Event';
  */
 const invalid = <T>(value: unknown): T => value as T;
 
-
 describe('Event Model', () => {
   const validEventData: CreateEventRequest = {
     description: 'Battle of Austerlitz',
     actor: 'Napoleon Bonaparte',
     target: 'Coalition Forces',
-    timestamp: new Date('1805-12-02')
+    timestamp: new Date('1805-12-02'),
   };
 
   describe('Event Class Creation', () => {
@@ -42,9 +41,9 @@ describe('Event Model', () => {
     it('should create an event with metadata', () => {
       const eventWithMetadata = new Event({
         ...validEventData,
-        metadata: { location: 'Austerlitz', casualties: 15000 }
+        metadata: { location: 'Austerlitz', casualties: 15000 },
       });
-      
+
       expect(eventWithMetadata.metadata).toEqual({ location: 'Austerlitz', casualties: 15000 });
     });
 
@@ -53,7 +52,7 @@ describe('Event Model', () => {
         description: '  Battle of Austerlitz  ',
         actor: '  Napoleon Bonaparte  ',
         target: '  Coalition Forces  ',
-        timestamp: new Date('1805-12-02')
+        timestamp: new Date('1805-12-02'),
       });
 
       expect(eventWithWhitespace.description).toBe('Battle of Austerlitz');
@@ -124,9 +123,9 @@ describe('Event Model', () => {
         description: '',
         actor: '',
         target: '',
-        timestamp: new Date('invalid')
+        timestamp: new Date('invalid'),
       });
-      
+
       expect(result.isValid).toBe(false);
       expect(result.errors).toHaveLength(4);
     });
@@ -145,9 +144,11 @@ describe('Event Model', () => {
           description: '',
           actor: '',
           target: 'Coalition Forces',
-          timestamp: new Date('1805-12-02')
+          timestamp: new Date('1805-12-02'),
         });
-      }).toThrow('Event validation failed: Description is required and must be a non-empty string, Actor is required and must be a non-empty string');
+      }).toThrow(
+        'Event validation failed: Description is required and must be a non-empty string, Actor is required and must be a non-empty string'
+      );
     });
   });
 
@@ -156,7 +157,7 @@ describe('Event Model', () => {
       const event = new Event(validEventData);
       const timeRange: TimeRange = {
         start: new Date('1800-01-01'),
-        end: new Date('1810-12-31')
+        end: new Date('1810-12-31'),
       };
 
       expect(event.isWithinTimeRange(timeRange)).toBe(true);
@@ -166,7 +167,7 @@ describe('Event Model', () => {
       const event = new Event(validEventData);
       const timeRange: TimeRange = {
         start: new Date('1806-01-01'),
-        end: new Date('1810-12-31')
+        end: new Date('1810-12-31'),
       };
 
       expect(event.isWithinTimeRange(timeRange)).toBe(false);
@@ -176,7 +177,7 @@ describe('Event Model', () => {
       const event = new Event(validEventData);
       const timeRange: TimeRange = {
         start: new Date('1800-01-01'),
-        end: new Date('1804-12-31')
+        end: new Date('1804-12-31'),
       };
 
       expect(event.isWithinTimeRange(timeRange)).toBe(false);
@@ -186,7 +187,7 @@ describe('Event Model', () => {
       const event = new Event(validEventData);
       const timeRange: TimeRange = {
         start: new Date('1805-12-02'),
-        end: new Date('1805-12-02')
+        end: new Date('1805-12-02'),
       };
 
       expect(event.isWithinTimeRange(timeRange)).toBe(true);
@@ -211,7 +212,7 @@ describe('Event Model', () => {
       const updatedEvent = originalEvent.update({
         description: 'Updated Description',
         timestamp: newTimestamp,
-        metadata: { updated: true }
+        metadata: { updated: true },
       });
 
       expect(updatedEvent.description).toBe('Updated Description');
@@ -223,7 +224,7 @@ describe('Event Model', () => {
 
     it('should validate updated event data', () => {
       const originalEvent = new Event(validEventData);
-      
+
       expect(() => {
         originalEvent.update({ description: '' });
       }).toThrow('Event validation failed');
@@ -242,7 +243,7 @@ describe('Event Model', () => {
         target: 'Coalition Forces',
         timestamp: new Date('1805-12-02'),
         timestamp_ms: String(Date.parse('1805-12-02')),
-        metadata: { location: 'Austerlitz' }
+        metadata: { location: 'Austerlitz' },
       });
     });
 
@@ -291,14 +292,22 @@ describe('Event timestamps given as text', () => {
 
   it('refuses an ISO-shaped date that does not exist, rather than the day it would roll into', () => {
     for (const text of ['2019-02-31', '1870-02-30T10:00', '1870-13']) {
-      expect(Event.validate({ description: 'd', actor: 'a', target: 't', timestamp: text as unknown as Date }).isValid, text).toBe(false);
+      expect(
+        Event.validate({ description: 'd', actor: 'a', target: 't', timestamp: text as unknown as Date }).isValid,
+        text
+      ).toBe(false);
     }
   });
 
   it('refuses a timestamp that is not text, a number or a date as invalid, never with a thrown error (a 500)', () => {
     for (const value of [{ $date: '2020-01-01' }, ['2020-01-01'], true, null]) {
-      expect(() => Event.validate({ description: 'd', actor: 'a', target: 't', timestamp: value as unknown as Date })).not.toThrow();
-      expect(Event.validate({ description: 'd', actor: 'a', target: 't', timestamp: value as unknown as Date }).isValid, JSON.stringify(value)).toBe(false);
+      expect(() =>
+        Event.validate({ description: 'd', actor: 'a', target: 't', timestamp: value as unknown as Date })
+      ).not.toThrow();
+      expect(
+        Event.validate({ description: 'd', actor: 'a', target: 't', timestamp: value as unknown as Date }).isValid,
+        JSON.stringify(value)
+      ).toBe(false);
     }
   });
 

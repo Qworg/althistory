@@ -1,6 +1,13 @@
 import axios, { AxiosInstance } from 'axios';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
-import { MAX_AXIS_MS, MIN_AXIS_MS, datePrecisionMetadata, isoOfAxisTime, storedCalendarSet, toInstant } from '@althistory/calendar';
+import {
+  MAX_AXIS_MS,
+  MIN_AXIS_MS,
+  datePrecisionMetadata,
+  isoOfAxisTime,
+  storedCalendarSet,
+  toInstant,
+} from '@althistory/calendar';
 import type { CalendarInput } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import { IEngine, type GenerationRunHooks } from './IEngine';
@@ -239,8 +246,14 @@ export class RemoteEngine implements IEngine {
       // else, from an older daemon, the code in its details.
       const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
       const detailCode = isRecord(failure?.details) ? failure.details.code : undefined;
-      const code = typeof failure?.code === 'string' ? failure.code : typeof detailCode === 'string' ? detailCode : 'CLI_ERROR';
-      throw new CLIError(`Remote request failed (${status || 'unknown'}): ${message}`, ExitCode.GENERAL_ERROR, code, failure?.details);
+      const code =
+        typeof failure?.code === 'string' ? failure.code : typeof detailCode === 'string' ? detailCode : 'CLI_ERROR';
+      throw new CLIError(
+        `Remote request failed (${status || 'unknown'}): ${message}`,
+        ExitCode.GENERAL_ERROR,
+        code,
+        failure?.details
+      );
     }
     throw error as Error;
   }
@@ -298,7 +311,9 @@ export class RemoteEngine implements IEngine {
         mode:
           body.mode === 'cloud' || body.mode === 'local'
             ? body.mode
-            : isRecord(body.database) && body.database.redis === true ? 'cloud' : 'local',
+            : isRecord(body.database) && body.database.redis === true
+              ? 'cloud'
+              : 'local',
         executionMode: 'remote',
         uptimeSeconds: readNumber(body.uptime, 0),
       };
@@ -316,8 +331,7 @@ export class RemoteEngine implements IEngine {
       description: readOptionalString(graph.description),
       currentVersion: readString(graph.currentVersion || graph.version, 'v1'),
       parentGraphId: readOptionalString(graph.parentGraphId),
-      branchPointVersion:
-        typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
+      branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),
       updatedAt: readString(graph.updatedAt, new Date().toISOString()),
       ...(storedCalendarSet(graph.calendar) ? { calendar: storedCalendarSet(graph.calendar)! } : {}),
@@ -440,10 +454,7 @@ export class RemoteEngine implements IEngine {
    */
   async diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>> {
     try {
-      const [source, target] = await Promise.all([
-        this.fetchGraphData(sourceId),
-        this.fetchGraphData(targetId),
-      ]);
+      const [source, target] = await Promise.all([this.fetchGraphData(sourceId), this.fetchGraphData(targetId)]);
 
       const sourceEvents = new Map(source.events.map((e) => [e.id, e]));
       const targetEvents = new Map(target.events.map((e) => [e.id, e]));
@@ -477,10 +488,16 @@ export class RemoteEngine implements IEngine {
         },
         relationships: {
           added: target.relationships.filter(
-            (r) => !source.relationships.some((b) => b.cause_event_id === r.cause_event_id && b.effect_event_id === r.effect_event_id)
+            (r) =>
+              !source.relationships.some(
+                (b) => b.cause_event_id === r.cause_event_id && b.effect_event_id === r.effect_event_id
+              )
           ).length,
           deleted: source.relationships.filter(
-            (r) => !target.relationships.some((b) => b.cause_event_id === r.cause_event_id && b.effect_event_id === r.effect_event_id)
+            (r) =>
+              !target.relationships.some(
+                (b) => b.cause_event_id === r.cause_event_id && b.effect_event_id === r.effect_event_id
+              )
           ).length,
         },
       };
@@ -499,9 +516,7 @@ export class RemoteEngine implements IEngine {
     const payload = unwrap(res.data);
     const data = isRecord(payload) ? payload : {};
     const asRecords = (value: unknown): Record<string, unknown>[] =>
-      Array.isArray(value)
-        ? value.filter((entry): entry is Record<string, unknown> => isRecord(entry))
-        : [];
+      Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => isRecord(entry)) : [];
     return {
       events: asRecords(data.events),
       arcs: asRecords(data.arcs),
@@ -580,10 +595,7 @@ export class RemoteEngine implements IEngine {
     };
   }
 
-  async listEvents(
-    graphId: string,
-    filters?: { actor?: string; from?: string; to?: string }
-  ): Promise<EventDto[]> {
+  async listEvents(graphId: string, filters?: { actor?: string; from?: string; to?: string }): Promise<EventDto[]> {
     try {
       const params: Record<string, string | number | undefined> = {};
       if (filters?.actor) params.actor = filters.actor;
@@ -593,7 +605,9 @@ export class RemoteEngine implements IEngine {
         // meaning ("from this date onwards" / "up to this date").
         // Each read as every date an agent gives is (in a world, its notation
         // too); the daemon's filter takes the instants.
-        params.startTime = filters?.from ? await this.filterBound(graphId, filters.from, 'start') : isoOfAxisTime(MIN_AXIS_MS);
+        params.startTime = filters?.from
+          ? await this.filterBound(graphId, filters.from, 'start')
+          : isoOfAxisTime(MIN_AXIS_MS);
         params.endTime = filters?.to ? await this.filterBound(graphId, filters.to, 'end') : isoOfAxisTime(MAX_AXIS_MS);
       }
       const events = await this.fetchAll('/api/events', graphId, params);
@@ -693,9 +707,7 @@ export class RemoteEngine implements IEngine {
     const metadata = readRecord(arc.metadata);
     const parentArcId =
       readOptionalString(arc.parentArcId) ??
-      (metadata
-        ? readOptionalString(metadata.parentArcId) ?? readOptionalString(metadata.parent_arc_id)
-        : undefined);
+      (metadata ? (readOptionalString(metadata.parentArcId) ?? readOptionalString(metadata.parent_arc_id)) : undefined);
     return {
       id: readString(arc.id),
       graphId,
@@ -864,11 +876,7 @@ export class RemoteEngine implements IEngine {
    * that answers "every path between these two events", so the paths are
    * computed here from the graph's relationships.
    */
-  async findCausalPaths(
-    graphId: string,
-    fromId: string,
-    toId: string
-  ): Promise<{ paths: string[][]; count: number }> {
+  async findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }> {
     try {
       const relationships = await this.listCausalLinks(graphId);
       const adjacency = new Map<string, string[]>();
@@ -916,7 +924,9 @@ export class RemoteEngine implements IEngine {
   /** Why the daemon's model was not used, as its extraction reports it. */
   private llmErrorOf(raw: unknown): string | undefined {
     const extraction = isRecord(raw) && isRecord(raw.extraction) ? raw.extraction : undefined;
-    return extraction && typeof extraction.llmError === 'string' && extraction.llmError ? extraction.llmError : undefined;
+    return extraction && typeof extraction.llmError === 'string' && extraction.llmError
+      ? extraction.llmError
+      : undefined;
   }
 
   private toIngestResult(raw: unknown, graphId: string | undefined): IngestResultDto {
@@ -941,7 +951,9 @@ export class RemoteEngine implements IEngine {
         relationships: relationships.length,
       },
       // What the extraction left out, as the server counted it.
-      ...(isRecord(extraction.droppedRows) ? { droppedRows: extraction.droppedRows as unknown as IngestResultDto['droppedRows'] } : {}),
+      ...(isRecord(extraction.droppedRows)
+        ? { droppedRows: extraction.droppedRows as unknown as IngestResultDto['droppedRows'] }
+        : {}),
       // Why the daemon's model was not used, when it failed.
       ...(llmError ? { llmError } : {}),
       entities: {
@@ -956,7 +968,8 @@ export class RemoteEngine implements IEngine {
             target: readOptionalString(event.target),
             // Its date's precision and calendar, so it is shown as the server read it (as in direct mode).
             metadata: datePrecisionMetadata({
-              precision: event.datePrecision === 'month' || event.datePrecision === 'year' ? event.datePrecision : 'day',
+              precision:
+                event.datePrecision === 'month' || event.datePrecision === 'year' ? event.datePrecision : 'day',
               calendar: typeof event.dateCalendar === 'string' ? event.dateCalendar : undefined,
             }),
           };
@@ -1012,11 +1025,7 @@ export class RemoteEngine implements IEngine {
     return sources.some((entry) => isRecord(entry) && entry.type === 'llm-generated');
   }
 
-  async ingestText(
-    graphId: string | undefined,
-    text: string,
-    options: IngestTextOptions
-  ): Promise<IngestResultDto> {
+  async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {
     try {
       const res = await this.client.post(
         '/api/ingest/text',
@@ -1044,11 +1053,7 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async ingestUrl(
-    graphId: string | undefined,
-    url: string,
-    options: IngestUrlOptions
-  ): Promise<IngestResultDto> {
+  async ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto> {
     // The daemon's ingestion route reads Wikipedia articles. A page on any
     // other site is a web document, and the daemon has no route for that, so
     // the CLI says so rather than letting the request fail as a server error.
@@ -1079,10 +1084,7 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async ingestWikidata(
-    graphId: string | undefined,
-    options: IngestWikidataOptions
-  ): Promise<IngestResultDto> {
+  async ingestWikidata(graphId: string | undefined, options: IngestWikidataOptions): Promise<IngestResultDto> {
     try {
       const res = await this.client.post(
         '/api/ingest/wikidata',
@@ -1160,7 +1162,11 @@ export class RemoteEngine implements IEngine {
       lastReported = this.reportProgress(job, hooks, lastReported);
       if (job.status === 'completed') {
         if (!job.result) {
-          throw new CLIError(`The generation job ${job.id} completed without a result`, ExitCode.GENERAL_ERROR, 'GENERATION_FAILED');
+          throw new CLIError(
+            `The generation job ${job.id} completed without a result`,
+            ExitCode.GENERAL_ERROR,
+            'GENERATION_FAILED'
+          );
         }
         return job.result;
       }
@@ -1178,7 +1184,11 @@ export class RemoteEngine implements IEngine {
               ExitCode.GENERAL_ERROR,
               'GENERATION_TIMEOUT'
             )
-          : new CLIError(`Generation was cancelled${describeWrittenSoFar(job)}`, ExitCode.GENERAL_ERROR, 'GENERATION_CANCELLED');
+          : new CLIError(
+              `Generation was cancelled${describeWrittenSoFar(job)}`,
+              ExitCode.GENERAL_ERROR,
+              'GENERATION_CANCELLED'
+            );
       }
 
       // Asked to stop, or out of time: the app is told once, and the next read says how it ended.
@@ -1227,35 +1237,17 @@ export class RemoteEngine implements IEngine {
   }
 
   async generateTimeline(options: GenerateTimelineOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
-    return this.runGeneration(
-      '/api/generate/timeline',
-      { ...options },
-      undefined,
-      hooks,
-      'generating a timeline'
-    );
+    return this.runGeneration('/api/generate/timeline', { ...options }, undefined, hooks, 'generating a timeline');
   }
 
   async generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
     const { sourceGraphId, ...rest } = options;
-    return this.runGeneration(
-      '/api/generate/branch',
-      { ...rest },
-      sourceGraphId,
-      hooks,
-      'generating a branch'
-    );
+    return this.runGeneration('/api/generate/branch', { ...rest }, sourceGraphId, hooks, 'generating a branch');
   }
 
   async generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
     const { graphId, ...rest } = options;
-    return this.runGeneration(
-      '/api/generate/expand',
-      { ...rest },
-      graphId,
-      hooks,
-      'expanding a timeline'
-    );
+    return this.runGeneration('/api/generate/expand', { ...rest }, graphId, hooks, 'expanding a timeline');
   }
 
   async generateSimulate(options: GenerateSimulateOptions): Promise<GenerationResultDto> {
@@ -1426,7 +1418,8 @@ export class RemoteEngine implements IEngine {
   private toArc(raw: unknown): Arc {
     const arc = isRecord(raw) ? raw : {};
     const metadata = readRecord(arc.metadata);
-    const parentArcId = readOptionalString(arc.parentArcId) ?? (metadata ? readOptionalString(metadata.parentArcId) : undefined);
+    const parentArcId =
+      readOptionalString(arc.parentArcId) ?? (metadata ? readOptionalString(metadata.parentArcId) : undefined);
     if (parentArcId && metadata) {
       metadata.parentArcId = parentArcId;
     }
@@ -1463,7 +1456,10 @@ export class RemoteEngine implements IEngine {
    */
   private createCrossGraphLookup(graphId: string): CrossGraphLookup {
     const answers = new Map<string, Promise<string | undefined>>();
-    const graphData = new Map<string, Promise<{ events: Record<string, unknown>[]; arcs: Record<string, unknown>[] }>>();
+    const graphData = new Map<
+      string,
+      Promise<{ events: Record<string, unknown>[]; arcs: Record<string, unknown>[] }>
+    >();
     let graphs: Promise<GraphSummaryDto[]> | null = null;
 
     const otherGraphs = (): Promise<GraphSummaryDto[]> => {
@@ -1521,11 +1517,7 @@ export class RemoteEngine implements IEngine {
    * issues -- including the causal cycles the daemon's route does not look
    * for -- and can repair them the same way.
    */
-  async validateGraph(
-    graphId: string,
-    strict?: boolean,
-    autoRepair?: boolean
-  ): Promise<ValidationReportDto> {
+  async validateGraph(graphId: string, strict?: boolean, autoRepair?: boolean): Promise<ValidationReportDto> {
     try {
       const validator = new GraphValidator();
       return await validator.validate(graphId, this.remoteScopedServices(graphId), {
@@ -1539,11 +1531,7 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async exportGraph(
-    graphId: string,
-    format: ExportFormat = 'json',
-    outputPath?: string
-  ): Promise<ExportResultDto> {
+  async exportGraph(graphId: string, format: ExportFormat = 'json', outputPath?: string): Promise<ExportResultDto> {
     try {
       // As text: the document is written out exactly as the daemon sent it,
       // since its checksum covers that text and a parse-and-restringify could
@@ -1558,8 +1546,7 @@ export class RemoteEngine implements IEngine {
       // document has to be fetched once the job has finished. Treating that
       // answer as a document would write a well-formed, empty graph and
       // report success.
-      const document =
-        res.status === 202 ? await this.awaitExportJob(parseJson(res.data), graphId) : res.data;
+      const document = res.status === 202 ? await this.awaitExportJob(parseJson(res.data), graphId) : res.data;
 
       // The document as the daemon wrote it for `json`, else rendered from it,
       // exactly as the direct engine renders its own (`renderExport`).
@@ -1577,15 +1564,10 @@ export class RemoteEngine implements IEngine {
    * finishes, and the finished export is downloaded.
    */
   private async awaitExportJob(answer: unknown, graphId: string): Promise<string> {
-    const jobId = isRecord(answer) && isRecord(answer.data)
-      ? answer.data.jobId ?? answer.data.id
-      : undefined;
+    const jobId = isRecord(answer) && isRecord(answer.data) ? (answer.data.jobId ?? answer.data.id) : undefined;
 
     if (typeof jobId !== 'string' || jobId.length === 0) {
-      throw new CLIError(
-        'The daemon started an asynchronous export but did not name the job',
-        ExitCode.GENERAL_ERROR
-      );
+      throw new CLIError('The daemon started an asynchronous export but did not name the job', ExitCode.GENERAL_ERROR);
     }
 
     // The status route is behind the daemon's rate limiter, which allows 60
@@ -1618,10 +1600,7 @@ export class RemoteEngine implements IEngine {
 
       if (jobStatus === 'failed' || jobStatus === 'cancelled') {
         const reason = typeof job?.error === 'string' ? `: ${job.error}` : '';
-        throw new CLIError(
-          `The daemon's export job ${jobId} ended as "${jobStatus}"${reason}`,
-          ExitCode.GENERAL_ERROR
-        );
+        throw new CLIError(`The daemon's export job ${jobId} ended as "${jobStatus}"${reason}`, ExitCode.GENERAL_ERROR);
       }
 
       await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
@@ -1681,9 +1660,10 @@ export class RemoteEngine implements IEngine {
       // Above the daemon's threshold (100 entities) the import runs as a job,
       // and the answer is 202 with the job's id, not the result: the job is
       // waited for, and its result is the import's.
-      const body = res.status === 202 || (isRecord(res.data) && res.data.async === true)
-        ? await this.awaitImportJob(res.data)
-        : res.data;
+      const body =
+        res.status === 202 || (isRecord(res.data) && res.data.async === true)
+          ? await this.awaitImportJob(res.data)
+          : res.data;
       return importOutcome(body, strategy);
     } catch (err) {
       if (err instanceof CLIError) throw err;
@@ -1712,7 +1692,9 @@ export class RemoteEngine implements IEngine {
    * not start a second import of the same document.
    */
   private async awaitImportJob(answer: unknown): Promise<unknown> {
-    const jobId = isRecord(answer) ? answer.jobId ?? (isRecord(answer.data) ? answer.data.jobId : undefined) : undefined;
+    const jobId = isRecord(answer)
+      ? (answer.jobId ?? (isRecord(answer.data) ? answer.data.jobId : undefined))
+      : undefined;
     if (typeof jobId !== 'string' || jobId.length === 0) {
       throw new CLIError('The daemon started an asynchronous import but did not name the job', ExitCode.GENERAL_ERROR);
     }
@@ -1758,7 +1740,10 @@ export class RemoteEngine implements IEngine {
         await pause(retryAfterMs(err) ?? IMPORT_JOB_POLL_MS);
         continue;
       }
-      const job = isRecord(res.data) && isRecord(res.data.data) && typeof res.data.data.status === 'string' ? res.data.data : res.data;
+      const job =
+        isRecord(res.data) && isRecord(res.data.data) && typeof res.data.data.status === 'string'
+          ? res.data.data
+          : res.data;
       const status = isRecord(job) && typeof job.status === 'string' ? job.status : undefined;
       if (status) lastStatus = status;
 
@@ -1779,8 +1764,12 @@ export class RemoteEngine implements IEngine {
       // on the daemon's clock (the answer's Date header), never against this
       // machine's, which may be set differently.
       const startedAt = isRecord(job) && typeof job.startedAt === 'string' ? Date.parse(job.startedAt) : NaN;
-      const daemonNow = Date.parse(String(isRecord(res.headers) ? res.headers.date ?? '' : ''));
-      if (!Number.isNaN(startedAt) && !Number.isNaN(daemonNow) && daemonNow - startedAt > DEFAULT_STALE_JOB_THRESHOLD_MS) {
+      const daemonNow = Date.parse(String(isRecord(res.headers) ? (res.headers.date ?? '') : ''));
+      if (
+        !Number.isNaN(startedAt) &&
+        !Number.isNaN(daemonNow) &&
+        daemonNow - startedAt > DEFAULT_STALE_JOB_THRESHOLD_MS
+      ) {
         throw unfinished(
           `The import job has been "${lastStatus}" since ${new Date(startedAt).toISOString()}, longer than the daemon's ` +
             `${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)}-minute threshold for a stale job; it was probably lost when the daemon restarted`
@@ -1847,7 +1836,12 @@ function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename')
   }
   const graphId = readString(body.graphId);
   if (!graphId) {
-    throw new CLIError('The daemon reported the import without naming the graph it wrote', ExitCode.GENERAL_ERROR, 'CLI_ERROR', body);
+    throw new CLIError(
+      'The daemon reported the import without naming the graph it wrote',
+      ExitCode.GENERAL_ERROR,
+      'CLI_ERROR',
+      body
+    );
   }
   const imported = isRecord(body.imported) ? body.imported : {};
   const skipped = isRecord(body.skipped) ? body.skipped : {};
@@ -1871,7 +1865,9 @@ function importOutcome(body: unknown, strategy: 'skip' | 'overwrite' | 'rename')
     strategy,
     // What the server warned of (a document's calendars the graph does not keep), as in direct mode.
     ...(Array.isArray(body.warnings) && body.warnings.length > 0
-      ? { warnings: body.warnings.map((warning) => (isRecord(warning) ? readString(warning.message) : String(warning))) }
+      ? {
+          warnings: body.warnings.map((warning) => (isRecord(warning) ? readString(warning.message) : String(warning))),
+        }
       : {}),
   };
 }

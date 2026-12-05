@@ -1,6 +1,6 @@
 /**
  * Import Service for importing Althistory export files
- * 
+ *
  * Provides:
  * - Format validation (structure, required fields, types)
  * - File size validation (security)
@@ -48,14 +48,23 @@ import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
-import { type ImportGraphState, type ImportPlan, type SettledConflict, type StoredRecord, emptyGraphState, judgeImportPlan, planImport, planWarnings } from './importPlan';
+import {
+  type ImportGraphState,
+  type ImportPlan,
+  type SettledConflict,
+  type StoredRecord,
+  emptyGraphState,
+  judgeImportPlan,
+  planImport,
+  planWarnings,
+} from './importPlan';
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-/** 
- * Maximum file size for imports (10MB) 
+/**
+ * Maximum file size for imports (10MB)
  * FIX #14: This MUST match MAX_IMPORT_FILE_SIZE in frontend/src/components/import/ImportUploadStep.tsx
  * and validateContentLength() in api/routes/import.ts
  */
@@ -152,11 +161,7 @@ export interface ImportConflict {
   message: string;
 }
 
-export type ImportConflictType =
-  | 'duplicate-id'
-  | 'temporal-violation'
-  | 'orphan-reference'
-  | 'arc-boundary-violation';
+export type ImportConflictType = 'duplicate-id' | 'temporal-violation' | 'orphan-reference' | 'arc-boundary-violation';
 
 export type ConflictResolution = 'skip' | 'overwrite' | 'rename';
 
@@ -255,7 +260,14 @@ type ExistingGraphData = {
 /** An import worked out before anything is written: refused, or the plan to write (see `resolveImport`). */
 type ResolvedImport =
   | { ok: false; errors: ImportError[]; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] }
-  | { ok: true; plan: ImportPlan; document: AlthistoryExport; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] };
+  | {
+      ok: true;
+      plan: ImportPlan;
+      document: AlthistoryExport;
+      warnings: ImportWarning[];
+      summary: ImportSummary;
+      conflicts: ImportConflict[];
+    };
 
 /** One line for a refused import: its first reason, and how many more there are. */
 function refusalSummary(errors: readonly ImportError[]): string {
@@ -313,7 +325,7 @@ export class ImportService {
   async initialize(): Promise<void> {
     await this.graphRepository.initialize();
     await this.jobRepository.initialize();
-    
+
     // FIX B#24: Start cleanup interval for stale jobs (runs every 5 minutes)
     this.cleanupInterval = setInterval(() => this.cleanupStaleJobs(), 5 * 60 * 1000);
   }
@@ -333,7 +345,7 @@ export class ImportService {
     for (const [jobId, state] of this.activeImports) {
       state.cancel = true;
       this.logger.warn('Cancelling import on service destruction', { jobId });
-      
+
       // CRITICAL #2: Actually mark the job as failed in the repository
       try {
         const job = await this.jobRepository.findById(jobId);
@@ -350,11 +362,11 @@ export class ImportService {
         this.logger.error('Failed to mark job as failed during shutdown', { jobId, error });
       }
     }
-    
+
     if (failedJobs.length > 0) {
       this.logger.info('Marked jobs as failed during shutdown', { count: failedJobs.length, jobIds: failedJobs });
     }
-    
+
     this.activeImports.clear();
   }
 
@@ -365,7 +377,7 @@ export class ImportService {
   private async cleanupStaleJobs(): Promise<void> {
     const now = Date.now();
     const thresholdMinutes = Math.round(this.staleJobThresholdMs / 60000);
-    
+
     for (const [jobId, state] of this.activeImports) {
       try {
         const job = await this.jobRepository.findById(jobId);
@@ -408,25 +420,29 @@ export class ImportService {
 
   /**
    * FIX #5 + FIX #7: Validate and sanitize string input for security
-   * 
+   *
    * Defense in depth approach:
    * - Truncate overly long strings
    * - Detect and sanitize dangerous HTML/script patterns
    * - Log warnings for suspicious content
-   * 
+   *
    * FIX #7: Now sanitizes dangerous patterns rather than just warning
    */
   private validateString(input: string, path: string): { value: string; warning?: string } {
     if (typeof input !== 'string') return { value: input };
-    
+
     // Truncate overly long strings (this is still a security measure)
     let sanitized = input.slice(0, MAX_STRING_LENGTH);
     const wasTruncated = sanitized.length < input.length;
-    
+
     // FIX #7: Dangerous patterns to sanitize (not just warn)
     const dangerousPatterns: Array<{ pattern: RegExp; replacement: string; name: string }> = [
       // Script tags - completely remove
-      { pattern: /<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, replacement: '[script removed]', name: 'script tag' },
+      {
+        pattern: /<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi,
+        replacement: '[script removed]',
+        name: 'script tag',
+      },
       // javascript: URLs - escape the colon
       { pattern: /javascript:/gi, replacement: 'javascript&#58;', name: 'javascript URL' },
       // Event handlers - escape the equals sign
@@ -436,9 +452,9 @@ export class ImportService {
       // SVG with embedded scripts
       { pattern: /<svg[^>]*>.*?<script/gi, replacement: '<svg>[sanitized]', name: 'SVG script' },
     ];
-    
+
     const warnings: string[] = [];
-    
+
     for (const { pattern, replacement, name } of dangerousPatterns) {
       if (pattern.test(sanitized)) {
         this.logger.warn('Dangerous content sanitized in import', { path, type: name });
@@ -448,14 +464,14 @@ export class ImportService {
         sanitized = sanitized.replace(pattern, replacement);
       }
     }
-    
+
     let warning: string | undefined;
     if (wasTruncated) {
       warning = `Content truncated at ${path} (exceeded ${MAX_STRING_LENGTH} chars)`;
     } else if (warnings.length > 0) {
       warning = warnings.join('; ');
     }
-    
+
     return { value: sanitized, warning };
   }
 
@@ -490,10 +506,7 @@ export class ImportService {
           return item;
         });
       } else if (typeof value === 'object' && value !== null) {
-        (result as Record<string, unknown>)[key] = this.validateAndCopyObject(
-          value as Record<string, unknown>,
-          path
-        );
+        (result as Record<string, unknown>)[key] = this.validateAndCopyObject(value as Record<string, unknown>, path);
       }
     }
     return result as T;
@@ -530,7 +543,7 @@ export class ImportService {
     // Both strings must be the same length for timingSafeEqual
     const calculatedBuffer = Buffer.from(calculatedChecksum, 'hex');
     const providedBuffer = Buffer.from(providedChecksum, 'hex');
-    
+
     // If lengths don't match, checksums are definitely different
     // Still use a constant-time operation to avoid leaking length info
     if (calculatedBuffer.length !== providedBuffer.length) {
@@ -543,7 +556,7 @@ export class ImportService {
 
     // Use timing-safe comparison
     const isValid = crypto.timingSafeEqual(calculatedBuffer, providedBuffer);
-    
+
     if (!isValid) {
       return {
         path: '$.metadata.checksum',
@@ -651,7 +664,7 @@ export class ImportService {
     // Validate events. An invented world's timeline has no "now": its dates
     // are positions, which can lie anywhere, so none is "in the future".
     const own = readableCalendar((metadata as { calendar?: unknown } | undefined)?.calendar);
-    const world = calendar !== undefined ? calendar ?? undefined : own;
+    const world = calendar !== undefined ? (calendar ?? undefined) : own;
     // Going into a graph that does not keep the document's calendars, its
     // dates keep their places on the timeline but are shown, and read, in the
     // graph's: worth saying before the import, not after.
@@ -711,11 +724,7 @@ export class ImportService {
   // NOTE: `_warnings` is accepted for symmetry with the other validate* helpers
   // (validateEvents / validateRelationships do emit warnings); metadata checks
   // currently only ever produce errors.
-  private validateMetadata(
-    metadata: unknown,
-    errors: ImportError[],
-    _warnings: ImportWarning[]
-  ): void {
+  private validateMetadata(metadata: unknown, errors: ImportError[], _warnings: ImportWarning[]): void {
     if (!metadata || typeof metadata !== 'object') {
       errors.push({
         path: '$.metadata',
@@ -770,10 +779,7 @@ export class ImportService {
    * FIX B#12: Validate that IDs are unique across all entity types
    * This prevents potential conflicts when entities might be referenced generically
    */
-  private validateCrossEntityIdUniqueness(
-    exportData: ExportData,
-    errors: ImportError[]
-  ): void {
+  private validateCrossEntityIdUniqueness(exportData: ExportData, errors: ImportError[]): void {
     const allIds = new Map<string, { type: string; path: string }>();
 
     // Collect all event IDs
@@ -845,10 +851,7 @@ export class ImportService {
    * FIX A#6: Check if entity metadata fields conflict with auto-added provenance fields
    * This warns users that their metadata might be overwritten during import
    */
-  private validateMetadataProvenanceConflicts(
-    exportData: ExportData,
-    warnings: ImportWarning[]
-  ): void {
+  private validateMetadataProvenanceConflicts(exportData: ExportData, warnings: ImportWarning[]): void {
     // Provenance fields that are auto-added during import
     const provenanceFields = [
       'imported',
@@ -862,10 +865,7 @@ export class ImportService {
       'originalCreatedAt',
     ];
 
-    const checkMetadata = (
-      metadata: Record<string, unknown> | undefined,
-      path: string
-    ): void => {
+    const checkMetadata = (metadata: Record<string, unknown> | undefined, path: string): void => {
       if (!metadata || typeof metadata !== 'object') return;
 
       for (const field of provenanceFields) {
@@ -881,18 +881,12 @@ export class ImportService {
 
     // Check events
     (exportData.events || []).forEach((event, index) => {
-      checkMetadata(
-        event.metadata as Record<string, unknown> | undefined,
-        `$.data.events[${index}]`
-      );
+      checkMetadata(event.metadata as Record<string, unknown> | undefined, `$.data.events[${index}]`);
     });
 
     // Check arcs
     (exportData.arcs || []).forEach((arc, index) => {
-      checkMetadata(
-        arc.metadata as Record<string, unknown> | undefined,
-        `$.data.arcs[${index}]`
-      );
+      checkMetadata(arc.metadata as Record<string, unknown> | undefined, `$.data.arcs[${index}]`);
     });
   }
 
@@ -993,7 +987,11 @@ export class ImportService {
 
       // `metadata` is an object (absent or null for none): anything else
       // would be dropped by the import, or spread as characters.
-      if (e.metadata !== undefined && e.metadata !== null && (typeof e.metadata !== 'object' || Array.isArray(e.metadata))) {
+      if (
+        e.metadata !== undefined &&
+        e.metadata !== null &&
+        (typeof e.metadata !== 'object' || Array.isArray(e.metadata))
+      ) {
         errors.push({ path: `${path}.metadata`, message: 'Event metadata must be an object', code: 'INVALID_TYPE' });
       }
 
@@ -1050,7 +1048,7 @@ export class ImportService {
       const visited = new Set<string>();
       let current: string | null = arcId;
       const path: string[] = [];
-      
+
       while (current) {
         if (visited.has(current)) {
           // Found a cycle - return the path
@@ -1139,7 +1137,8 @@ export class ImportService {
       if (a.start_time && a.end_time) {
         const start = toInstant(readImportedTime(a.start_time, world, 'start')?.iso ?? NaN);
         const end = toInstant(readImportedTime(a.end_time, world, 'end')?.iso ?? NaN);
-        const problem = !isNaN(start.getTime()) && !isNaN(end.getTime()) ? arcSpanProblem(compareInstants(start, end)) : null;
+        const problem =
+          !isNaN(start.getTime()) && !isNaN(end.getTime()) ? arcSpanProblem(compareInstants(start, end)) : null;
         if (problem === 'starts after it ends') {
           errors.push({
             path: `${path}`,
@@ -1286,7 +1285,7 @@ export class ImportService {
           code: 'ORPHAN_REFERENCE',
         });
       }
-      
+
       // FIX #2: Validate cross-graph reference format (actual graph existence checked async)
       if (r.causeGraphId && typeof r.causeGraphId !== 'string') {
         errors.push({
@@ -1310,7 +1309,7 @@ export class ImportService {
           code: 'ORPHAN_REFERENCE',
         });
       }
-      
+
       // FIX #2: Validate cross-graph reference format (actual graph existence checked async)
       if (r.effectGraphId && typeof r.effectGraphId !== 'string') {
         errors.push({
@@ -1537,10 +1536,7 @@ export class ImportService {
       relationshipCount: (data.causalRelationships || []).length,
       pressureCount: (data.inferredPressures || []).length,
       crossRefCount: (data.crossGraphRefs || []).length,
-      temporalRange:
-        minDate && maxDate
-          ? { start: minDate.toISOString(), end: maxDate.toISOString() }
-          : undefined,
+      temporalRange: minDate && maxDate ? { start: minDate.toISOString(), end: maxDate.toISOString() } : undefined,
       actors: Array.from(actors),
     };
   }
@@ -1768,7 +1764,11 @@ export class ImportService {
    * nothing else; the dry checks answer with its errors (`checkImport`), so
    * they say what the import will.
    */
-  private async resolveImport(importData: AlthistoryExport, options: ImportOptions, jobId?: string): Promise<ResolvedImport> {
+  private async resolveImport(
+    importData: AlthistoryExport,
+    options: ImportOptions,
+    jobId?: string
+  ): Promise<ResolvedImport> {
     const target = options.mode === 'create-new' ? undefined : options.graphId;
     let conflicts: ImportConflict[] = [];
     const cancelled = (): boolean => this.shouldCancel(jobId);
@@ -1795,13 +1795,19 @@ export class ImportService {
     const refused = (errors: ImportError[]): ResolvedImport => ({ ok: false, errors, warnings, summary, conflicts });
     const held = new Set(graph.events.map((event) => event.id));
     const heldArcs = new Set(graph.arcs.map((arc) => arc.id));
-    const sections = (local as { data?: { arcs?: unknown; causalRelationships?: unknown; inferredPressures?: unknown } } | null)?.data;
+    const sections = (
+      local as { data?: { arcs?: unknown; causalRelationships?: unknown; inferredPressures?: unknown } } | null
+    )?.data;
     const links = sections?.causalRelationships;
     const pressures = sections?.inferredPressures;
     const endOf = (index: string, end: string): unknown =>
-      Array.isArray(links) ? (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`] : undefined;
+      Array.isArray(links)
+        ? (links[Number(index)] as Record<string, unknown> | undefined)?.[`${end}_event_id`]
+        : undefined;
     const namedBy = (index: string, list: string, at: string): unknown => {
-      const named = Array.isArray(pressures) ? (pressures[Number(index)] as Record<string, unknown> | undefined)?.[list] : undefined;
+      const named = Array.isArray(pressures)
+        ? (pressures[Number(index)] as Record<string, unknown> | undefined)?.[list]
+        : undefined;
       return Array.isArray(named) ? named[Number(at)] : undefined;
     };
     const formatErrors = validation.errors.filter((error) => {
@@ -1815,11 +1821,18 @@ export class ImportService {
       if (end) return !held.has(String(endOf(end[1]!, end[2]!)));
       const parent = /^\$\.data\.arcs\[(\d+)\]\.parent_arc_id$/.exec(error.path);
       if (parent) {
-        const arc = Array.isArray(sections?.arcs) ? (sections.arcs[Number(parent[1])] as Record<string, unknown> | undefined) : undefined;
+        const arc = Array.isArray(sections?.arcs)
+          ? (sections.arcs[Number(parent[1])] as Record<string, unknown> | undefined)
+          : undefined;
         return !heldArcs.has(String(arc?.parent_arc_id));
       }
-      const named = /^\$\.data\.inferredPressures\[(\d+)\]\.(evidence_event_ids|affected_arc_ids)\[(\d+)\]$/.exec(error.path);
-      if (named) return !(named[2] === 'evidence_event_ids' ? held : heldArcs).has(String(namedBy(named[1]!, named[2]!, named[3]!)));
+      const named = /^\$\.data\.inferredPressures\[(\d+)\]\.(evidence_event_ids|affected_arc_ids)\[(\d+)\]$/.exec(
+        error.path
+      );
+      if (named)
+        return !(named[2] === 'evidence_event_ids' ? held : heldArcs).has(
+          String(namedBy(named[1]!, named[2]!, named[3]!))
+        );
       return true;
     });
     if (formatErrors.length > 0) return refused(formatErrors);
@@ -1864,7 +1877,8 @@ export class ImportService {
     graph?: ImportGraphState
   ): Promise<PlannedDocument> {
     const target = options.mode === 'create-new' ? undefined : options.graphId;
-    const state = graph ?? (target ? await this.loadExistingGraph(target).catch(() => emptyGraphState()) : emptyGraphState());
+    const state =
+      graph ?? (target ? await this.loadExistingGraph(target).catch(() => emptyGraphState()) : emptyGraphState());
     // An event and an arc share one id namespace in the live store: an id the
     // target graph uses for the other kind is refused under every resolution.
     const otherKindErrors = target ? this.otherKindIdErrors(document, state, options.mode) : [];
@@ -1891,14 +1905,25 @@ export class ImportService {
     // (`conflictsWith`), so no choice is overridden by another.
     const settled = new Map<string, SettledConflict>();
     for (const conflict of conflicts) {
-      const choice = options.conflictResolution === 'manual' ? options.manualResolutions?.[conflict.id] || conflict.suggestedResolution : options.conflictResolution;
+      const choice =
+        options.conflictResolution === 'manual'
+          ? options.manualResolutions?.[conflict.id] || conflict.suggestedResolution
+          : options.conflictResolution;
       const key = `${conflict.entityType}:${conflict.entityId}`;
-      if (settled.has(key)) throw new Error(`Import conflicts: ${key} has two conflicts; each entity must have one at most`);
+      if (settled.has(key))
+        throw new Error(`Import conflicts: ${key} has two conflicts; each entity must have one at most`);
       settled.set(key, choice);
     }
     // Its dates are named, in what the judgement says, in the graph's world calendars (a new graph's: the document's).
     const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
-    const plan = planImport({ document, graph: state, mode: options.mode, graphId: target, settle: (kind, id) => settled.get(`${kind}:${id}`), calendar });
+    const plan = planImport({
+      document,
+      graph: state,
+      mode: options.mode,
+      graphId: target,
+      settle: (kind, id) => settled.get(`${kind}:${id}`),
+      calendar,
+    });
     // A cause after its effect, or a cycle, in the graph the import ends with
     // is refused, whatever settled the conflicts: no choice makes either valid.
     const paradoxes = judgeImportPlan(plan, state);
@@ -1912,7 +1937,10 @@ export class ImportService {
    * what refuses it. `POST /api/import/validate` and `/validate-incremental`
    * answer with it.
    */
-  async checkImport(importData: unknown, options: ImportOptions): Promise<ImportValidationResult & { conflicts: ImportConflict[] }> {
+  async checkImport(
+    importData: unknown,
+    options: ImportOptions
+  ): Promise<ImportValidationResult & { conflicts: ImportConflict[] }> {
     const resolved = await this.resolveImport(importData as AlthistoryExport, options);
     return {
       valid: resolved.ok,
@@ -1943,9 +1971,7 @@ export class ImportService {
    * dropped: every consumer below only ever matches and reports on `id`.
    */
   private toEntityList(entities: Record<string, Record<string, unknown>>): StoredEntity[] {
-    return Object.values(entities).filter(
-      (entity): entity is StoredEntity => typeof entity.id === 'string'
-    );
+    return Object.values(entities).filter((entity): entity is StoredEntity => typeof entity.id === 'string');
   }
 
   /**
@@ -1953,19 +1979,31 @@ export class ImportService {
    * already uses for the other (an event named like an arc, or the reverse).
    * `replace` clears the graph first, so it cannot collide.
    */
-  private otherKindIdErrors(importData: AlthistoryExport, graphData: ImportGraphState, mode: ImportMode): ImportError[] {
+  private otherKindIdErrors(
+    importData: AlthistoryExport,
+    graphData: ImportGraphState,
+    mode: ImportMode
+  ): ImportError[] {
     if (mode === 'create-new' || mode === 'replace') return [];
     const arcIds = new Set(graphData.arcs.map((a) => a.id));
     const eventIds = new Set(graphData.events.map((e) => e.id));
     const errors: ImportError[] = [];
     (importData.data.events || []).forEach((event, index) => {
       if (arcIds.has(event.id)) {
-        errors.push({ path: `$.data.events[${index}].id`, message: `ID '${event.id}' is used by an arc in the target graph; an event cannot take it`, code: 'DUPLICATE_ID' });
+        errors.push({
+          path: `$.data.events[${index}].id`,
+          message: `ID '${event.id}' is used by an arc in the target graph; an event cannot take it`,
+          code: 'DUPLICATE_ID',
+        });
       }
     });
     (importData.data.arcs || []).forEach((arc, index) => {
       if (eventIds.has(arc.id)) {
-        errors.push({ path: `$.data.arcs[${index}].id`, message: `ID '${arc.id}' is used by an event in the target graph; an arc cannot take it`, code: 'DUPLICATE_ID' });
+        errors.push({
+          path: `$.data.arcs[${index}].id`,
+          message: `ID '${arc.id}' is used by an event in the target graph; an arc cannot take it`,
+          code: 'DUPLICATE_ID',
+        });
       }
     });
     return errors;
@@ -2026,7 +2064,8 @@ export class ImportService {
       const exportData = importData.data;
       // Each kind of the graph's entities by id, read once: a find per
       // incoming entity made the check cost the document times the graph.
-      const byId = (list: StoredRecord[]): Map<string, StoredRecord> => new Map(list.map((entity) => [entity.id, entity]));
+      const byId = (list: StoredRecord[]): Map<string, StoredRecord> =>
+        new Map(list.map((entity) => [entity.id, entity]));
       const graphEvents = byId(graphData.events);
       const graphArcs = byId(graphData.arcs);
       const graphRelationships = byId(graphData.relationships);
@@ -2184,7 +2223,8 @@ export class ImportService {
           const existingArc = existingArcsMap.get(arcId);
           if (
             existingArc &&
-            (compareInstants(eventTime, existingArc.startTime) < 0 || compareInstants(eventTime, existingArc.endTime) > 0)
+            (compareInstants(eventTime, existingArc.startTime) < 0 ||
+              compareInstants(eventTime, existingArc.endTime) > 0)
           ) {
             addConflict({
               id: `conflict-temporal-event-${event.id}`,
@@ -2210,7 +2250,8 @@ export class ImportService {
       const parentOf = (raw: object): string | null => {
         const { parent_arc_id: field, metadata } = raw as { parent_arc_id?: unknown; metadata?: unknown };
         if (typeof field === 'string' && field) return field;
-        const recorded = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
+        const recorded =
+          metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
         return typeof recorded === 'string' && recorded ? recorded : null;
       };
       const incomingArcs = new Map<string, { start: Date; end: Date; raw: ExportedArc }>();
@@ -2286,17 +2327,12 @@ export class ImportService {
   /**
    * Generate a preview of what the import will do
    */
-  async preview(
-    importData: AlthistoryExport,
-    options: ImportOptions
-  ): Promise<ImportPreview> {
+  async preview(importData: AlthistoryExport, options: ImportOptions): Promise<ImportPreview> {
     // As the import will read them: with the calendars of the graph it goes into.
     const read = await this.readDates(importData, options);
     const targetCalendar = options.mode === 'create-new' || !options.graphId ? undefined : (read.calendar ?? null);
     importData = read.data;
-    const conflicts = options.graphId
-      ? await this.detectConflicts(importData, options.graphId, options.mode)
-      : [];
+    const conflicts = options.graphId ? await this.detectConflicts(importData, options.graphId, options.mode) : [];
 
     const exportData = importData.data;
     const existingIds = {
@@ -2381,7 +2417,10 @@ export class ImportService {
     }
 
     // Gather warnings (a document's calendars the target does not keep among them)
-    const validation = await this.validateFormat(withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId), targetCalendar);
+    const validation = await this.validateFormat(
+      withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId),
+      targetCalendar
+    );
 
     return {
       toCreate,
@@ -2413,10 +2452,7 @@ export class ImportService {
    * Execute the import asynchronously (for large imports)
    * FIX #7: Real progress tracking
    */
-  async executeImportAsync(
-    importData: AlthistoryExport,
-    options: ImportOptions
-  ): Promise<{ jobId: string }> {
+  async executeImportAsync(importData: AlthistoryExport, options: ImportOptions): Promise<{ jobId: string }> {
     // Create job
     const job = await this.jobRepository.create({
       type: 'import',
@@ -2443,7 +2479,7 @@ export class ImportService {
           this.activeImports.delete(job.id);
           return;
         }
-        
+
         const processingJob = await this.jobRepository.findById(job.id);
         if (processingJob && !this.isDestroyed) {
           processingJob.status = 'processing';
@@ -2466,7 +2502,7 @@ export class ImportService {
           this.activeImports.delete(job.id);
           return;
         }
-        
+
         const state = this.activeImports.get(job.id);
         const completedJob = await this.jobRepository.findById(job.id);
         if (completedJob && !this.isDestroyed) {
@@ -2493,7 +2529,7 @@ export class ImportService {
           this.activeImports.delete(job.id);
           return;
         }
-        
+
         const failedJob = await this.jobRepository.findById(job.id);
         if (failedJob && !this.isDestroyed) {
           failedJob.status = 'failed';
@@ -2551,10 +2587,7 @@ export class ImportService {
   /**
    * Execute the import atomically (synchronous version)
    */
-  async executeImport(
-    importData: AlthistoryExport,
-    options: ImportOptions
-  ): Promise<ImportResult> {
+  async executeImport(importData: AlthistoryExport, options: ImportOptions): Promise<ImportResult> {
     return this.executeImportInternal(importData, options);
   }
 
@@ -2562,11 +2595,7 @@ export class ImportService {
    * Helper to update job progress
    * FIX #7: Real progress tracking
    */
-  private async updateJobProgress(
-    jobId: string | undefined,
-    progress: number,
-    message: string
-  ): Promise<void> {
+  private async updateJobProgress(jobId: string | undefined, progress: number, message: string): Promise<void> {
     if (!jobId) return;
     try {
       const job = await this.jobRepository.findById(jobId);
@@ -2607,7 +2636,10 @@ export class ImportService {
   }
 
   /** The calendars a document's dates are read with: the target graph's, or the document's for a new graph. */
-  private async targetCalendar(importData: AlthistoryExport, options: Pick<ImportOptions, 'graphId' | 'mode'>): Promise<WorldCalendarSet | undefined> {
+  private async targetCalendar(
+    importData: AlthistoryExport,
+    options: Pick<ImportOptions, 'graphId' | 'mode'>
+  ): Promise<WorldCalendarSet | undefined> {
     if (options.mode === 'create-new' || !options.graphId) return readableCalendar(importData.metadata?.calendar);
     try {
       return storedCalendarSet((await this.graphRepository.findById(options.graphId))?.calendar) ?? undefined;
@@ -2900,7 +2932,10 @@ export class ImportService {
       // document gave it (a stale one, or the original's id on a renamed
       // copy), the live store drew the arc under another parent than the
       // head's `parent_arc_id` (the CLI writes the same).
-      const { parentArcId: _givenParent, ...originalMetadata } = (sanitizedArc.metadata || {}) as Record<string, unknown>;
+      const { parentArcId: _givenParent, ...originalMetadata } = (sanitizedArc.metadata || {}) as Record<
+        string,
+        unknown
+      >;
       const storedCrossRefs = storedCrossRefsFor('arc', arc.originalId);
       const remappedParent = parentId ? { parentArcId: parentId } : {};
 
@@ -2999,9 +3034,7 @@ export class ImportService {
           // Provenance reference, exported alongside the entity (see
           // ExportService.convertToExportFormat). Only a string survives;
           // `validateEvents` warns about anything else.
-          ...(typeof data.sourceRef === 'string' && data.sourceRef !== ''
-            ? { sourceRef: data.sourceRef }
-            : {}),
+          ...(typeof data.sourceRef === 'string' && data.sourceRef !== '' ? { sourceRef: data.sourceRef } : {}),
           metadata: data.metadata,
         },
       });
@@ -3019,9 +3052,7 @@ export class ImportService {
           end_time: data.end_time,
           level: data.level,
           parent_arc_id: data.parent_arc_id,
-          ...(typeof data.sourceRef === 'string' && data.sourceRef !== ''
-            ? { sourceRef: data.sourceRef }
-            : {}),
+          ...(typeof data.sourceRef === 'string' && data.sourceRef !== '' ? { sourceRef: data.sourceRef } : {}),
           metadata: data.metadata,
         },
       });
@@ -3048,9 +3079,7 @@ export class ImportService {
           // recorded as a local event id that does not exist.
           ...(data.causeGraphId ? { causeGraphId: data.causeGraphId } : {}),
           ...(data.effectGraphId ? { effectGraphId: data.effectGraphId } : {}),
-          ...(typeof data.sourceRef === 'string' && data.sourceRef !== ''
-            ? { sourceRef: data.sourceRef }
-            : {}),
+          ...(typeof data.sourceRef === 'string' && data.sourceRef !== '' ? { sourceRef: data.sourceRef } : {}),
           // Kept so an imported cross-graph reference survives to the next
           // export (see `storedCrossRefsFor` above). Absent otherwise.
           ...(data.metadata ? { metadata: data.metadata } : {}),
@@ -3149,11 +3178,15 @@ function readImportedDates(data: AlthistoryExport, calendar: WorldCalendarSet | 
       })
     : data.data?.events;
   const arcs = Array.isArray(data.data?.arcs)
-    ? data.data.arcs.map((arc) => !arc || typeof arc !== 'object' ? arc : ({
-        ...arc,
-        start_time: time(arc.start_time, 'start')?.iso ?? arc.start_time,
-        end_time: time(arc.end_time, 'end')?.iso ?? arc.end_time,
-      }))
+    ? data.data.arcs.map((arc) =>
+        !arc || typeof arc !== 'object'
+          ? arc
+          : {
+              ...arc,
+              start_time: time(arc.start_time, 'start')?.iso ?? arc.start_time,
+              end_time: time(arc.end_time, 'end')?.iso ?? arc.end_time,
+            }
+      )
     : data.data?.arcs;
   return { ...data, data: { ...data.data, events, arcs } };
 }
@@ -3199,7 +3232,8 @@ export function withRecordedParents<T>(document: T): T {
     // (`ExportService.parentArcIdOf`), so a round trip keeps it. A field of
     // another type is left as it is, for the format check to refuse.
     if (field !== undefined && field !== null && field !== '') return undefined;
-    const parent = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
+    const parent =
+      metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
     return typeof parent === 'string' && parent !== '' ? parent : undefined;
   };
   if (!arcs.some((arc) => recorded(arc) !== undefined)) return document;
@@ -3215,7 +3249,10 @@ export function withoutOwnGraphIds<T>(document: T, graphId: string | undefined):
   const links = data?.causalRelationships;
   if (!graphId || !Array.isArray(links)) return document;
   const own = (link: unknown): boolean =>
-    !!link && typeof link === 'object' && ((link as ExportedRelationship).causeGraphId === graphId || (link as ExportedRelationship).effectGraphId === graphId);
+    !!link &&
+    typeof link === 'object' &&
+    ((link as ExportedRelationship).causeGraphId === graphId ||
+      (link as ExportedRelationship).effectGraphId === graphId);
   if (!links.some(own)) return document;
   const local = links.map((link) => {
     if (!own(link)) return link;

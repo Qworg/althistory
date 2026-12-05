@@ -146,9 +146,20 @@ describe('graph-scoped causal queries (#59)', () => {
   });
 
   it('reads a link at weight 0 and confidence 0 as 0, not as the defaults (#35)', async () => {
-    const row: Record<string, unknown> = { id: 'l0', cause_event_id: 'a', effect_event_id: 'b', weight: 0, confidence: 0, evidence: 'x', relationship_type: 'direct' };
+    const row: Record<string, unknown> = {
+      id: 'l0',
+      cause_event_id: 'a',
+      effect_event_id: 'b',
+      weight: 0,
+      confidence: 0,
+      evidence: 'x',
+      relationship_type: 'direct',
+    };
     vi.mocked(getDatabaseManager).mockReturnValue({
-      getNeo4jSession: () => ({ run: async () => ({ records: [{ get: (key: string) => row[key] }] }), close: async () => undefined }),
+      getNeo4jSession: () => ({
+        run: async () => ({ records: [{ get: (key: string) => row[key] }] }),
+        close: async () => undefined,
+      }),
     } as unknown as ReturnType<typeof getDatabaseManager>);
 
     const [link] = await new CausalService({ graphId: GRAPH_ID }).getAllRelationships();
@@ -195,7 +206,10 @@ describe('graph-scoped causal queries (#59)', () => {
   it('reads a re-dated event’s links inside its own graph (#59)', async () => {
     const service = new CausalService({ graphId: GRAPH_ID });
 
-    await service.assertRetimingKeepsCausalOrder(event('event-1', '2020-01-01T00:00:00.000Z'), new Date('2021-01-01T00:00:00.000Z'));
+    await service.assertRetimingKeepsCausalOrder(
+      event('event-1', '2020-01-01T00:00:00.000Z'),
+      new Date('2021-01-01T00:00:00.000Z')
+    );
 
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.query).toContain('(e:Event {id: $eventId, graphId: $graphId})');
@@ -305,9 +319,7 @@ describe('graph-scoped causal queries (#59)', () => {
       // Only the causal queries are the subject here; the store handed in also
       // writes through its own session, and those statements have no graph
       // property to name.
-      const causal = recorded
-        .map((entry) => entry.query)
-        .filter((query) => query.includes('CAUSES'));
+      const causal = recorded.map((entry) => entry.query).filter((query) => query.includes('CAUSES'));
       expect(causal.length).toBeGreaterThan(0);
       for (const query of causal) {
         expect(query).toContain('graphId');

@@ -1,23 +1,20 @@
 import { describe, it, expect } from 'vitest';
-import { 
-  TemporalConstraintError, 
-  CausalParadoxError, 
+import {
+  TemporalConstraintError,
+  CausalParadoxError,
   ValidationError,
   NotFoundError,
   NotImplementedError,
   GraphBeingCopiedError,
-  ErrorHandler 
+  ErrorHandler,
 } from './errors';
 
 describe('Error Classes', () => {
   it('should create TemporalConstraintError correctly', () => {
-    const error = new TemporalConstraintError(
-      'Event outside arc bounds',
-      'event-1',
-      'arc-1',
-      new Date('1805-01-01'),
-      { start: new Date('1800-01-01'), end: new Date('1804-12-31') }
-    );
+    const error = new TemporalConstraintError('Event outside arc bounds', 'event-1', 'arc-1', new Date('1805-01-01'), {
+      start: new Date('1800-01-01'),
+      end: new Date('1804-12-31'),
+    });
 
     expect(error.message).toBe('Event outside arc bounds');
     expect(error.statusCode).toBe(400);
@@ -43,12 +40,9 @@ describe('Error Classes', () => {
   });
 
   it('should create ValidationError correctly', () => {
-    const error = new ValidationError(
-      'Invalid field value',
-      'timestamp',
-      'invalid-date',
-      ['Timestamp must be a valid Date']
-    );
+    const error = new ValidationError('Invalid field value', 'timestamp', 'invalid-date', [
+      'Timestamp must be a valid Date',
+    ]);
 
     expect(error.message).toBe('Invalid field value');
     expect(error.statusCode).toBe(400);

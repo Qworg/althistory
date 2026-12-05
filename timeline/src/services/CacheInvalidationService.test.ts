@@ -10,7 +10,7 @@ const mockGetMetrics = vi.fn(() => ({
   misses: 5,
   hitRate: 0.67,
   averageResponseTime: 15,
-  totalOperations: 15
+  totalOperations: 15,
 }));
 const mockResetMetrics = vi.fn();
 const mockIsConnected = vi.fn(() => true);
@@ -21,13 +21,13 @@ vi.mock('@/utils/cache', () => ({
     invalidateByPatterns: mockInvalidateByPatterns,
     getMetrics: mockGetMetrics,
     resetMetrics: mockResetMetrics,
-    isConnected: mockIsConnected
+    isConnected: mockIsConnected,
   })),
   CacheKeyGenerator: {
     getEventInvalidationPatterns: vi.fn(() => ['events:*', 'causal:*', 'inference:*', 'event:id:test-event']),
     getArcInvalidationPatterns: vi.fn(() => ['arcs:*', 'events:*', 'inference:*', 'arc:id:test-arc']),
-    getCausalInvalidationPatterns: vi.fn(() => ['causal:*', 'inference:*'])
-  }
+    getCausalInvalidationPatterns: vi.fn(() => ['causal:*', 'inference:*']),
+  },
 }));
 
 describe('CacheInvalidationService', () => {
@@ -46,7 +46,7 @@ describe('CacheInvalidationService', () => {
         description: 'Test event',
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date()
+        timestamp: new Date(),
       });
 
       await service.invalidateEventCache(event);
@@ -55,7 +55,7 @@ describe('CacheInvalidationService', () => {
         'events:*',
         'causal:*',
         'inference:*',
-        'event:id:test-event'
+        'event:id:test-event',
       ]);
     });
   });
@@ -67,17 +67,12 @@ describe('CacheInvalidationService', () => {
         name: 'Test Arc',
         start_time: new Date('2023-01-01'),
         end_time: new Date('2023-12-31'),
-        level: 1
+        level: 1,
       });
 
       await service.invalidateArcCache(arc);
 
-      expect(mockInvalidateByPatterns).toHaveBeenCalledWith([
-        'arcs:*',
-        'events:*',
-        'inference:*',
-        'arc:id:test-arc'
-      ]);
+      expect(mockInvalidateByPatterns).toHaveBeenCalledWith(['arcs:*', 'events:*', 'inference:*', 'arc:id:test-arc']);
     });
   });
 
@@ -85,10 +80,7 @@ describe('CacheInvalidationService', () => {
     it('should invalidate causal-related cache patterns', async () => {
       await service.invalidateCausalCache();
 
-      expect(mockInvalidateByPatterns).toHaveBeenCalledWith([
-        'causal:*',
-        'inference:*'
-      ]);
+      expect(mockInvalidateByPatterns).toHaveBeenCalledWith(['causal:*', 'inference:*']);
     });
   });
 
@@ -96,9 +88,7 @@ describe('CacheInvalidationService', () => {
     it('should invalidate inference cache patterns', async () => {
       await service.invalidateInferenceCache();
 
-      expect(mockInvalidateByPatterns).toHaveBeenCalledWith([
-        'inference:*'
-      ]);
+      expect(mockInvalidateByPatterns).toHaveBeenCalledWith(['inference:*']);
     });
 
     it('should invalidate specific pressure cache when pressure provided', async () => {
@@ -107,15 +97,12 @@ describe('CacheInvalidationService', () => {
         description: 'Test pressure',
         confidence_score: 0.8,
         pressure_type: 'economic',
-        evidence: ['evidence1']
+        evidence: ['evidence1'],
       });
 
       await service.invalidateInferenceCache(pressure);
 
-      expect(mockInvalidateByPatterns).toHaveBeenCalledWith([
-        'inference:*',
-        'pressure:id:test-pressure'
-      ]);
+      expect(mockInvalidateByPatterns).toHaveBeenCalledWith(['inference:*', 'pressure:id:test-pressure']);
     });
   });
 
@@ -123,12 +110,7 @@ describe('CacheInvalidationService', () => {
     it('should invalidate all temporal cache patterns', async () => {
       await service.invalidateTemporalCache();
 
-      expect(mockInvalidateByPatterns).toHaveBeenCalledWith([
-        'events:*',
-        'arcs:*',
-        'causal:*',
-        'inference:*'
-      ]);
+      expect(mockInvalidateByPatterns).toHaveBeenCalledWith(['events:*', 'arcs:*', 'causal:*', 'inference:*']);
     });
   });
 
@@ -136,7 +118,7 @@ describe('CacheInvalidationService', () => {
     it('should invalidate time range specific cache patterns', async () => {
       const timeRange = {
         start: new Date('2023-01-01'),
-        end: new Date('2023-12-31')
+        end: new Date('2023-12-31'),
       };
 
       await service.invalidateTimeRangeCache(timeRange);
@@ -145,7 +127,7 @@ describe('CacheInvalidationService', () => {
         'events:range:2023-01-01T00:00:00.000Z:2023-12-31T00:00:00.000Z:*',
         'arcs:overlap:2023-01-01T00:00:00.000Z:2023-12-31T00:00:00.000Z:*',
         'events:actor:*:range:2023-01-01T00:00:00.000Z:2023-12-31T00:00:00.000Z:*',
-        'inference:patterns:2023-01-01T00:00:00.000Z:2023-12-31T00:00:00.000Z:*'
+        'inference:patterns:2023-01-01T00:00:00.000Z:2023-12-31T00:00:00.000Z:*',
       ];
 
       expect(mockInvalidateByPatterns).toHaveBeenCalledWith(expectedPatterns);
@@ -161,7 +143,7 @@ describe('CacheInvalidationService', () => {
         misses: 5,
         hitRate: 0.67,
         averageResponseTime: 15,
-        totalOperations: 15
+        totalOperations: 15,
       });
     });
   });

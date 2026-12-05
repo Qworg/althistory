@@ -107,7 +107,8 @@ describe('graph-scoped cloud repositories (#59)', () => {
     const recorded: RecordedQuery[] = [];
     const events = new EventRepository(cloudManager(recorded), undefined, undefined, { graphId: GRAPH_ID });
     const arcs = new ArcRepository(cloudManager(recorded), undefined, undefined, undefined, { graphId: GRAPH_ID });
-    const filterOf = (query: string): string | undefined => /MATCH \((?:e:Event|a:Arc) \{graphId: \$graphId\}\)( WHERE \w+\.\w+ IS NOT NULL)?/.exec(query)?.[1];
+    const filterOf = (query: string): string | undefined =>
+      /MATCH \((?:e:Event|a:Arc) \{graphId: \$graphId\}\)( WHERE \w+\.\w+ IS NOT NULL)?/.exec(query)?.[1];
 
     await events.findAll();
     await events.count();
@@ -193,8 +194,18 @@ describe('graph-scoped cloud repositories (#59)', () => {
         }),
       } as unknown as DatabaseManager;
       const repository = new EventRepository(manager, undefined, undefined, { graphId: GRAPH_ID });
-      const created = repository.create({ id: 'taken', description: 'clash', actor: 'a', target: 'b', timestamp: new Date('2020-01-01T00:00:00.000Z') });
-      await expect(created).rejects.toMatchObject({ statusCode: 400, field: 'id', message: expect.stringContaining('An arc with the id "taken"') });
+      const created = repository.create({
+        id: 'taken',
+        description: 'clash',
+        actor: 'a',
+        target: 'b',
+        timestamp: new Date('2020-01-01T00:00:00.000Z'),
+      });
+      await expect(created).rejects.toMatchObject({
+        statusCode: 400,
+        field: 'id',
+        message: expect.stringContaining('An arc with the id "taken"'),
+      });
       expect(recorded.some((entry) => entry.query.includes('CREATE'))).toBe(false);
     });
 
@@ -210,19 +221,29 @@ describe('graph-scoped cloud repositories (#59)', () => {
         }),
       } as unknown as DatabaseManager;
       const repository = new ArcRepository(manager, undefined, undefined, undefined, { graphId: GRAPH_ID });
-      const created = repository.create({ id: 'taken', name: 'clash', start_time: new Date('2020-01-01T00:00:00.000Z'), end_time: new Date('2020-01-02T00:00:00.000Z'), level: 0 }, { validated: true });
-      await expect(created).rejects.toMatchObject({ statusCode: 400, field: 'id', message: expect.stringContaining('An event with the id "taken"') });
+      const created = repository.create(
+        {
+          id: 'taken',
+          name: 'clash',
+          start_time: new Date('2020-01-01T00:00:00.000Z'),
+          end_time: new Date('2020-01-02T00:00:00.000Z'),
+          level: 0,
+        },
+        { validated: true }
+      );
+      await expect(created).rejects.toMatchObject({
+        statusCode: 400,
+        field: 'id',
+        message: expect.stringContaining('An event with the id "taken"'),
+      });
       expect(recorded.some((entry) => entry.query.includes('CREATE'))).toBe(false);
     });
 
     it('filters the advanced search by graph too', async () => {
       const recorded: RecordedQuery[] = [];
-      const repository = new AdvancedEventRepository(
-        cloudManager(recorded),
-        undefined,
-        undefined,
-        { graphId: GRAPH_ID }
-      );
+      const repository = new AdvancedEventRepository(cloudManager(recorded), undefined, undefined, {
+        graphId: GRAPH_ID,
+      });
 
       await repository.search({ actor: 'actor', target: 'target' });
 
@@ -267,13 +288,9 @@ describe('graph-scoped cloud repositories (#59)', () => {
   describe('ArcRepository', () => {
     it('filters every read, count, update, delete and boundary check by graph', async () => {
       const recorded: RecordedQuery[] = [];
-      const repository = new ArcRepository(
-        cloudManager(recorded),
-        undefined,
-        undefined,
-        undefined,
-        { graphId: GRAPH_ID }
-      );
+      const repository = new ArcRepository(cloudManager(recorded), undefined, undefined, undefined, {
+        graphId: GRAPH_ID,
+      });
 
       await repository.findById('arc-1');
       await repository.findAll();
@@ -305,19 +322,31 @@ describe('graph-scoped cloud repositories (#59)', () => {
       }
     });
 
-    it('turns the store\'s uniqueness violation on create into a 400 that names the id', async () => {
+    it("turns the store's uniqueness violation on create into a 400 that names the id", async () => {
       // One arc per id within a graph: an arc of this graph with the id makes the store refuse the create.
       const refusing = {
         getNeo4jSession: () => ({
           run: async () => {
-            throw Object.assign(new Error('Node(65) already exists with label `Arc` and property `id` = \'dup\''), { code: 'Neo.ClientError.Schema.ConstraintValidationFailed' });
+            throw Object.assign(new Error("Node(65) already exists with label `Arc` and property `id` = 'dup'"), {
+              code: 'Neo.ClientError.Schema.ConstraintValidationFailed',
+            });
           },
           close: async () => undefined,
         }),
       } as unknown as DatabaseManager;
       const repository = new ArcRepository(refusing, undefined, undefined, undefined, { graphId: GRAPH_ID });
-      const created = repository.create({ id: 'dup', name: 'again', start_time: new Date('2020-01-01T00:00:00.000Z'), end_time: new Date('2020-01-02T00:00:00.000Z'), level: 0 });
-      await expect(created).rejects.toMatchObject({ statusCode: 400, field: 'id', message: expect.stringContaining('"dup"') });
+      const created = repository.create({
+        id: 'dup',
+        name: 'again',
+        start_time: new Date('2020-01-01T00:00:00.000Z'),
+        end_time: new Date('2020-01-02T00:00:00.000Z'),
+        level: 0,
+      });
+      await expect(created).rejects.toMatchObject({
+        statusCode: 400,
+        field: 'id',
+        message: expect.stringContaining('"dup"'),
+      });
       await expect(created).rejects.not.toThrow(/Node\(65\)|Neo4j/);
       // An id is unique within a graph, so the message must not blame another graph (#35).
       await expect(created).rejects.toThrow(/already exists in this graph/);
@@ -328,14 +357,26 @@ describe('graph-scoped cloud repositories (#59)', () => {
       const refusing = {
         getNeo4jSession: () => ({
           run: async () => {
-            throw Object.assign(new Error("Node(65) already exists with label `Event` and property `graphId` = 'g'"), { code: 'Neo.ClientError.Schema.ConstraintValidationFailed' });
+            throw Object.assign(new Error("Node(65) already exists with label `Event` and property `graphId` = 'g'"), {
+              code: 'Neo.ClientError.Schema.ConstraintValidationFailed',
+            });
           },
           close: async () => undefined,
         }),
       } as unknown as DatabaseManager;
       const repository = new EventRepository(refusing, undefined, undefined, { graphId: GRAPH_ID });
-      const created = repository.create({ id: 'dup', description: 'again', actor: 'a', target: 'b', timestamp: new Date('2020-01-01T00:00:00.000Z') });
-      await expect(created).rejects.toMatchObject({ statusCode: 400, field: 'id', message: expect.stringContaining('already exists in this graph') });
+      const created = repository.create({
+        id: 'dup',
+        description: 'again',
+        actor: 'a',
+        target: 'b',
+        timestamp: new Date('2020-01-01T00:00:00.000Z'),
+      });
+      await expect(created).rejects.toMatchObject({
+        statusCode: 400,
+        field: 'id',
+        message: expect.stringContaining('already exists in this graph'),
+      });
       await expect(created).rejects.not.toThrow(/Node\(65\)|Neo4j/);
     });
 
@@ -343,26 +384,30 @@ describe('graph-scoped cloud repositories (#59)', () => {
       const failing = {
         getNeo4jSession: () => ({
           run: async () => {
-            throw Object.assign(new Error('the database is down'), { code: 'Neo.TransientError.General.DatabaseUnavailable' });
+            throw Object.assign(new Error('the database is down'), {
+              code: 'Neo.TransientError.General.DatabaseUnavailable',
+            });
           },
           close: async () => undefined,
         }),
       } as unknown as DatabaseManager;
       const repository = new ArcRepository(failing, undefined, undefined, undefined, { graphId: GRAPH_ID });
-      const created = repository.create({ id: 'fine', name: 'fine', start_time: new Date('2020-01-01T00:00:00.000Z'), end_time: new Date('2020-01-02T00:00:00.000Z'), level: 0 });
+      const created = repository.create({
+        id: 'fine',
+        name: 'fine',
+        start_time: new Date('2020-01-01T00:00:00.000Z'),
+        end_time: new Date('2020-01-02T00:00:00.000Z'),
+        level: 0,
+      });
       await expect(created).rejects.toThrow(/Failed to create arc.*database is down/);
       await expect(created).rejects.not.toMatchObject({ statusCode: 400 });
     });
 
     it('stamps the graph on a created arc', async () => {
       const recorded: RecordedQuery[] = [];
-      const repository = new ArcRepository(
-        cloudManager(recorded),
-        undefined,
-        undefined,
-        undefined,
-        { graphId: GRAPH_ID }
-      );
+      const repository = new ArcRepository(cloudManager(recorded), undefined, undefined, undefined, {
+        graphId: GRAPH_ID,
+      });
 
       await repository.create({
         name: 'created',
@@ -379,13 +424,9 @@ describe('graph-scoped cloud repositories (#59)', () => {
 
     it('filters the advanced search by graph too', async () => {
       const recorded: RecordedQuery[] = [];
-      const repository = new AdvancedArcRepository(
-        cloudManager(recorded),
-        undefined,
-        undefined,
-        undefined,
-        { graphId: GRAPH_ID }
-      );
+      const repository = new AdvancedArcRepository(cloudManager(recorded), undefined, undefined, undefined, {
+        graphId: GRAPH_ID,
+      });
 
       await repository.search({ name: 'arc' });
 

@@ -61,7 +61,8 @@ describe('the CLI importer', () => {
   const run = (document: unknown, graphId: string, strategy: 'skip' | 'overwrite' | 'rename') =>
     new GraphImporter().import(JSON.stringify(document), container as never, { strategy, graphId });
 
-  const versionCount = async (graphId: string): Promise<number> => (await container.graphRepository.getVersionHistory(graphId)).total;
+  const versionCount = async (graphId: string): Promise<number> =>
+    (await container.graphRepository.getVersionHistory(graphId)).total;
 
   async function exported(graphId: string) {
     const document = await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false });
@@ -69,16 +70,38 @@ describe('the CLI importer', () => {
     return {
       valid: result.valid,
       errors: result.errors.map((error) => `${error.code}: ${error.message}`),
-      arcs: Object.fromEntries(document.export.data.arcs.map((a) => [a.id, [a.level, a.parent_arc_id ?? null, a.name]])),
+      arcs: Object.fromEntries(
+        document.export.data.arcs.map((a) => [a.id, [a.level, a.parent_arc_id ?? null, a.name]])
+      ),
     };
   }
 
-  const document = (arcs: unknown[], events: unknown[] = [], causalRelationships: unknown[] = []) => ({ metadata: {}, data: { arcs, events, causalRelationships } });
+  const document = (arcs: unknown[], events: unknown[] = [], causalRelationships: unknown[] = []) => ({
+    metadata: {},
+    data: { arcs, events, causalRelationships },
+  });
 
   it('records a first import as a version, and a rollback keeps it', async () => {
     const graphId = await newGraph();
     const before = await versionCount(graphId);
-    await run(document([arc('G', 0, 1700, 1950), arc('P', 1, 1800, 1900, 'G')], [event('e1', 'In P', 'P'), event('e2', 'Then')], [{ cause_event_id: 'e1', effect_event_id: 'e2', weight: 0.5, confidence: 0.8, relationship_type: 'direct', evidence: 'test' }]), graphId, 'skip');
+    await run(
+      document(
+        [arc('G', 0, 1700, 1950), arc('P', 1, 1800, 1900, 'G')],
+        [event('e1', 'In P', 'P'), event('e2', 'Then')],
+        [
+          {
+            cause_event_id: 'e1',
+            effect_event_id: 'e2',
+            weight: 0.5,
+            confidence: 0.8,
+            relationship_type: 'direct',
+            evidence: 'test',
+          },
+        ]
+      ),
+      graphId,
+      'skip'
+    );
 
     expect(await versionCount(graphId)).toBe(before + 1);
     const head = await container.graphRepository.checkout(graphId);
@@ -96,11 +119,22 @@ describe('the CLI importer', () => {
 
   it('records an overwrite, and the head and the export hold what it wrote', async () => {
     const graphId = await newGraph();
-    await run(document([arc('G', 0, 1700, 1950), arc('P', 1, 1800, 1900, 'G')], [event('e1', 'Before')]), graphId, 'skip');
+    await run(
+      document([arc('G', 0, 1700, 1950), arc('P', 1, 1800, 1900, 'G')], [event('e1', 'Before')]),
+      graphId,
+      'skip'
+    );
     const before = await versionCount(graphId);
 
     const result = await run(
-      document([arc('G', 0, 1700, 1950, undefined, 'G overwritten'), arc('P', 0, 1800, 1900, undefined, 'P promoted'), arc('N', 1, 1810, 1820, 'P', 'New')], [event('e1', 'After')]),
+      document(
+        [
+          arc('G', 0, 1700, 1950, undefined, 'G overwritten'),
+          arc('P', 0, 1800, 1900, undefined, 'P promoted'),
+          arc('N', 1, 1810, 1820, 'P', 'New'),
+        ],
+        [event('e1', 'After')]
+      ),
       graphId,
       'overwrite'
     );
@@ -110,7 +144,11 @@ describe('the CLI importer', () => {
     const head = await container.graphRepository.checkout(graphId);
     expect(head.arcs.G.name).toBe('G overwritten');
     expect(head.events.e1.description).toBe('After');
-    expect(await exported(graphId)).toMatchObject({ valid: true, errors: [], arcs: { G: [0, null, 'G overwritten'], P: [0, null, 'P promoted'], N: [1, 'P', 'New'] } });
+    expect(await exported(graphId)).toMatchObject({
+      valid: true,
+      errors: [],
+      arcs: { G: [0, null, 'G overwritten'], P: [0, null, 'P promoted'], N: [1, 'P', 'New'] },
+    });
 
     await container.liveStoreSyncService.materialize(graphId, 'rollback');
     const { arcRepository, eventRepository } = await container.graphScopedRepositories(graphId);
@@ -137,7 +175,10 @@ describe('the CLI importer', () => {
       const before = await versionCount(graphId);
 
       // The same arcs again: every id conflicts, so each is renamed. The export names the parent in the field too.
-      const again = arcs.map((a) => ({ ...a, parent_arc_id: (a.metadata as { parentArcId?: string }).parentArcId ?? null }));
+      const again = arcs.map((a) => ({
+        ...a,
+        parent_arc_id: (a.metadata as { parentArcId?: string }).parentArcId ?? null,
+      }));
       await run(document(childFirst ? [...again].reverse() : again), graphId, 'rename');
 
       expect(await versionCount(graphId)).toBe(before + 1);
@@ -163,7 +204,9 @@ describe('the CLI importer', () => {
     for (const strategy of ['skip', 'overwrite', 'rename'] as const) {
       it(`is refused in one document under ${strategy}, and nothing is written`, async () => {
         const graphId = await newGraph();
-        await expect(run(document([arc('X', 0, 1800, 1900)], [event('X', 'same id')]), graphId, strategy)).rejects.toThrow(/id "X" is used by arcs\[0\] and events\[0\]/);
+        await expect(
+          run(document([arc('X', 0, 1800, 1900)], [event('X', 'same id')]), graphId, strategy)
+        ).rejects.toThrow(/id "X" is used by arcs\[0\] and events\[0\]/);
         const { arcRepository, eventRepository } = await container.graphScopedRepositories(graphId);
         expect(await eventRepository.findById('X')).toBeFalsy();
         expect(await arcRepository.findAll()).toHaveLength(0);
@@ -172,8 +215,12 @@ describe('the CLI importer', () => {
         const graphId = await newGraph();
         await run(document([arc('A1', 0, 1800, 1900)], [event('E1', 'an event')]), graphId, 'skip');
         const before = await versionCount(graphId);
-        await expect(run(document([], [event('A1', 'takes an arc id')]), graphId, strategy)).rejects.toThrow(/event id "A1" \(events\[0\]\) is already used by an arc/);
-        await expect(run(document([arc('E1', 0, 1800, 1900)]), graphId, strategy)).rejects.toThrow(/arc id "E1" \(arcs\[0\]\) is already used by an event/);
+        await expect(run(document([], [event('A1', 'takes an arc id')]), graphId, strategy)).rejects.toThrow(
+          /event id "A1" \(events\[0\]\) is already used by an arc/
+        );
+        await expect(run(document([arc('E1', 0, 1800, 1900)]), graphId, strategy)).rejects.toThrow(
+          /arc id "E1" \(arcs\[0\]\) is already used by an event/
+        );
         expect(await versionCount(graphId)).toBe(before);
         const { arcRepository } = await container.graphScopedRepositories(graphId);
         expect((await arcRepository.findAll()).map((a) => a.id)).toEqual(['A1']);
@@ -185,18 +232,49 @@ describe('the CLI importer', () => {
       await run(document([arc('A1', 0, 1800, 1900)]), graphId, 'skip');
       const incoming = {
         version: '1.0',
-        metadata: { graphId: 'x', graphName: 'x', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 1, checksum: '' },
-        data: { events: [{ id: 'A1', description: 'd', actor: 'A', target: 'B', timestamp: '1850-01-01T00:00:00.000Z' }], arcs: [], causalRelationships: [], inferredPressures: [] },
+        metadata: {
+          graphId: 'x',
+          graphName: 'x',
+          exportedAt: new Date().toISOString(),
+          sourceVersion: '1.0.0',
+          graphVersion: 1,
+          checksum: '',
+        },
+        data: {
+          events: [{ id: 'A1', description: 'd', actor: 'A', target: 'B', timestamp: '1850-01-01T00:00:00.000Z' }],
+          arcs: [],
+          causalRelationships: [],
+          inferredPressures: [],
+        },
       };
       const service = new ImportService({ dataDir: testDataDir });
       await service.initialize();
-      const result = await service.executeImport(incoming as never, { graphId, mode: 'merge', conflictResolution: 'overwrite' } as never);
+      const result = await service.executeImport(
+        incoming as never,
+        { graphId, mode: 'merge', conflictResolution: 'overwrite' } as never
+      );
       const arcIntoEvent = {
         ...incoming,
-        data: { ...incoming.data, events: [], arcs: [{ id: 'E9', name: 'n', description: 'd', start_time: '1800-01-01T00:00:00.000Z', end_time: '1900-01-01T00:00:00.000Z', level: 0 }] },
+        data: {
+          ...incoming.data,
+          events: [],
+          arcs: [
+            {
+              id: 'E9',
+              name: 'n',
+              description: 'd',
+              start_time: '1800-01-01T00:00:00.000Z',
+              end_time: '1900-01-01T00:00:00.000Z',
+              level: 0,
+            },
+          ],
+        },
       };
       await run(document([], [event('E9', 'an event')]), graphId, 'skip');
-      const arcSide = await service.executeImport(arcIntoEvent as never, { graphId, mode: 'merge', conflictResolution: 'overwrite' } as never);
+      const arcSide = await service.executeImport(
+        arcIntoEvent as never,
+        { graphId, mode: 'merge', conflictResolution: 'overwrite' } as never
+      );
       // The preview and the conflict list say the same.
       const conflicts = await service.detectConflicts(incoming as never, graphId, 'merge');
       const arcConflicts = await service.detectConflicts(arcIntoEvent as never, graphId, 'merge');
@@ -215,10 +293,13 @@ describe('the CLI importer', () => {
   describe('an id listed twice in the document (issue 39)', () => {
     it('names every position when it is listed three or more times, and counts the rest', async () => {
       const graphId = await newGraph();
-      await expect(run(document([arc('T', 0, 1800, 1900), arc('T', 0, 1800, 1900), arc('T', 0, 1800, 1900)]), graphId, 'skip')).rejects.toThrow(
-        /arc id "T" appears 3 times in the document, at arcs\[0\], arcs\[1\], arcs\[2\]/
-      );
-      const many = Array.from({ length: 7 }, (_, i) => [arc(`d${i}`, 0, 1800, 1900), arc(`d${i}`, 0, 1800, 1900)]).flat();
+      await expect(
+        run(document([arc('T', 0, 1800, 1900), arc('T', 0, 1800, 1900), arc('T', 0, 1800, 1900)]), graphId, 'skip')
+      ).rejects.toThrow(/arc id "T" appears 3 times in the document, at arcs\[0\], arcs\[1\], arcs\[2\]/);
+      const many = Array.from({ length: 7 }, (_, i) => [
+        arc(`d${i}`, 0, 1800, 1900),
+        arc(`d${i}`, 0, 1800, 1900),
+      ]).flat();
       await expect(run(document(many), graphId, 'skip')).rejects.toThrow(/; and 2 more\. Each id may be listed once\./);
     });
 
@@ -230,9 +311,17 @@ describe('the CLI importer', () => {
           const before = await versionCount(graphId);
           const arcsBefore = (await container.graphScopedRepositories(graphId)).arcRepository;
           const countBefore = (await arcsBefore.findAll()).length;
-          await expect(run(document([arc('R', 0, 1800, 1900, undefined, 'First'), arc('X', 0, 1800, 1900), arc('R', 0, 1800, 1900, undefined, 'Second')]), graphId, strategy)).rejects.toThrow(
-            /arc id "R" appears twice in the document, at arcs\[0\] and arcs\[2\]/
-          );
+          await expect(
+            run(
+              document([
+                arc('R', 0, 1800, 1900, undefined, 'First'),
+                arc('X', 0, 1800, 1900),
+                arc('R', 0, 1800, 1900, undefined, 'Second'),
+              ]),
+              graphId,
+              strategy
+            )
+          ).rejects.toThrow(/arc id "R" appears twice in the document, at arcs\[0\] and arcs\[2\]/);
           expect(await versionCount(graphId)).toBe(before);
           expect((await arcsBefore.findAll()).length).toBe(countBefore);
         });
@@ -240,7 +329,9 @@ describe('the CLI importer', () => {
       it(`refuses a repeated event id under ${strategy}, and writes nothing`, async () => {
         const graphId = await newGraph();
         const before = await versionCount(graphId);
-        await expect(run(document([], [event('E', 'one'), event('E', 'two')]), graphId, strategy)).rejects.toThrow(/event id "E" appears twice in the document, at events\[0\] and events\[1\]/);
+        await expect(run(document([], [event('E', 'one'), event('E', 'two')]), graphId, strategy)).rejects.toThrow(
+          /event id "E" appears twice in the document, at events\[0\] and events\[1\]/
+        );
         expect(await versionCount(graphId)).toBe(before);
         expect(await (await container.graphScopedRepositories(graphId)).eventRepository.findById('E')).toBeFalsy();
       });

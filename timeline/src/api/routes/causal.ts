@@ -84,12 +84,15 @@ function checkLinkFields(relationship: unknown): { errors: string[]; value?: Cau
   const strength = fields.strength ?? fields.weight;
   const errors: string[] = [];
   if (!typeInput || typeof strength !== 'number' || typeof fields.confidence !== 'number') {
-    errors.push('Relationship must have type (or relationship_type), strength (or weight) as a number, and confidence as a number');
+    errors.push(
+      'Relationship must have type (or relationship_type), strength (or weight) as a number, and confidence as a number'
+    );
   }
   const type: CausalRelationshipType | undefined = typeInput ? readLinkType(typeInput) : undefined;
   if (typeInput && type === undefined) errors.push(LINK_TYPE_MESSAGE);
   if (typeof strength === 'number' && !isScore(strength)) errors.push('strength (or weight) must be between 0 and 1');
-  if (typeof fields.confidence === 'number' && !isScore(fields.confidence)) errors.push('confidence must be between 0 and 1');
+  if (typeof fields.confidence === 'number' && !isScore(fields.confidence))
+    errors.push('confidence must be between 0 and 1');
   const evidence = readLinkEvidence(fields.evidence);
   if (evidence === undefined) errors.push(LINK_EVIDENCE_REQUIRED);
   errors.push(...overTextLimits(fields, ['evidence'], 'relationship.'));
@@ -115,180 +118,198 @@ function readLinkId(value: unknown): string | undefined {
 /**
  * POST /causal/link - Create a causal link between two events
  */
-causalRoutes.post('/link', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { causeEventId, effectEventId, relationship } = req.body;
-    
-    // Validate required fields
-    if (!causeEventId || !effectEventId || !relationship) {
-      throw new ValidationError(
-        'Missing required fields: causeEventId, effectEventId, and relationship are required',
-        undefined,
-        req.body,
-        ['causeEventId', 'effectEventId', 'relationship'].filter(field => !req.body[field])
-      );
-    }
-
-    // The link's fields, checked before anything is looked up or written: by
-    // the same rule `POST /causal/validate` applies.
-    const checked = checkLinkFields(relationship);
-    if (!checked.value) {
-      throw new ValidationError(checked.errors.join('; '), 'relationship', relationship, checked.errors);
-    }
-
-    // Get events from the request's graph, never the process-wide store.
-    const eventRepository = await graphScopedEventRepository(req);
-    const causeEvent = await eventRepository.findById(causeEventId);
-    const effectEvent = await eventRepository.findById(effectEventId);
-
-    if (!causeEvent) {
-      throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
-    }
-    if (!effectEvent) {
-      throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
-    }
-
-    const transformedRelationship: CausalRelationship = checked.value;
-
-    // Create causal link in the request's graph.
-    const causalService = await graphScopedCausalService(req);
-    const storedRelationship = await causalService.createCausalLink(
-      causeEvent,
-      effectEvent,
-      transformedRelationship
-    );
-
-    // Mirror the write into the active graph's version store so version history
-    // and ExportService see UI-created causal links (not only imported ones).
+causalRoutes.post(
+  '/link',
+  ...entityPermission('write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
-      // Undone below if it cannot be versioned, so not announced then.
-      await req.container.graphWriteVersioningService.recordRelationship(requireGraphId(req), storedRelationship, 'create', { undoneOnFailure: true });
-    } catch (versionError) {
-      try {
-        // This link, by its id: by its two events would take an older link
-        // between them, the user's own.
-        await causalService.deleteCausalLinkById(storedRelationship);
-      } catch (rollbackError) {
-        logger.error('Compensating rollback failed for causal relationship', {
-          causeEventId,
-          effectEventId,
-          rollbackError,
-        });
-        req.container.graphWriteVersioningService.announceNotVersioned(requireGraphId(req), 'create', 'relationship', storedRelationship.id);
-      }
-      throw versionError;
-    }
+      const { causeEventId, effectEventId, relationship } = req.body;
 
-    res.status(201).json({
-      success: true,
-      data: {
-        cause: causeEvent.toJSON(),
-        effect: effectEvent.toJSON(),
-        // What was stored, with the id the link goes by (the request's own
-        // spellings stay, for clients that read them).
-        relationship: {
-          ...relationship,
-          id: storedRelationship.id,
-          evidence: storedRelationship.evidence,
-          weight: storedRelationship.weight,
-          confidence: storedRelationship.confidence,
-          relationship_type: storedRelationship.relationship_type,
+      // Validate required fields
+      if (!causeEventId || !effectEventId || !relationship) {
+        throw new ValidationError(
+          'Missing required fields: causeEventId, effectEventId, and relationship are required',
+          undefined,
+          req.body,
+          ['causeEventId', 'effectEventId', 'relationship'].filter((field) => !req.body[field])
+        );
+      }
+
+      // The link's fields, checked before anything is looked up or written: by
+      // the same rule `POST /causal/validate` applies.
+      const checked = checkLinkFields(relationship);
+      if (!checked.value) {
+        throw new ValidationError(checked.errors.join('; '), 'relationship', relationship, checked.errors);
+      }
+
+      // Get events from the request's graph, never the process-wide store.
+      const eventRepository = await graphScopedEventRepository(req);
+      const causeEvent = await eventRepository.findById(causeEventId);
+      const effectEvent = await eventRepository.findById(effectEventId);
+
+      if (!causeEvent) {
+        throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
+      }
+      if (!effectEvent) {
+        throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
+      }
+
+      const transformedRelationship: CausalRelationship = checked.value;
+
+      // Create causal link in the request's graph.
+      const causalService = await graphScopedCausalService(req);
+      const storedRelationship = await causalService.createCausalLink(causeEvent, effectEvent, transformedRelationship);
+
+      // Mirror the write into the active graph's version store so version history
+      // and ExportService see UI-created causal links (not only imported ones).
+      try {
+        // Undone below if it cannot be versioned, so not announced then.
+        await req.container.graphWriteVersioningService.recordRelationship(
+          requireGraphId(req),
+          storedRelationship,
+          'create',
+          { undoneOnFailure: true }
+        );
+      } catch (versionError) {
+        try {
+          // This link, by its id: by its two events would take an older link
+          // between them, the user's own.
+          await causalService.deleteCausalLinkById(storedRelationship);
+        } catch (rollbackError) {
+          logger.error('Compensating rollback failed for causal relationship', {
+            causeEventId,
+            effectEventId,
+            rollbackError,
+          });
+          req.container.graphWriteVersioningService.announceNotVersioned(
+            requireGraphId(req),
+            'create',
+            'relationship',
+            storedRelationship.id
+          );
+        }
+        throw versionError;
+      }
+
+      res.status(201).json({
+        success: true,
+        data: {
+          cause: causeEvent.toJSON(),
+          effect: effectEvent.toJSON(),
+          // What was stored, with the id the link goes by (the request's own
+          // spellings stay, for clients that read them).
+          relationship: {
+            ...relationship,
+            id: storedRelationship.id,
+            evidence: storedRelationship.evidence,
+            weight: storedRelationship.weight,
+            confidence: storedRelationship.confidence,
+            relationship_type: storedRelationship.relationship_type,
+          },
         },
-      },
-      message: 'Causal link created successfully',
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
+        message: 'Causal link created successfully',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * GET /causal/chain/:eventId - Find causal chain starting from an event
  */
-causalRoutes.get('/chain/:eventId', ...entityPermission('read:relationships', 'read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { eventId } = req.params;
-    const { maxDepth = '5' } = req.query;
-    
-    if (!eventId || eventId.trim().length === 0) {
-      throw new ValidationError('Event ID is required', 'eventId', eventId);
+causalRoutes.get(
+  '/chain/:eventId',
+  ...entityPermission('read:relationships', 'read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { eventId } = req.params;
+      const { maxDepth = '5' } = req.query;
+
+      if (!eventId || eventId.trim().length === 0) {
+        throw new ValidationError('Event ID is required', 'eventId', eventId);
+      }
+
+      const parsedMaxDepth = parseInt(maxDepth as string, 10);
+      if (isNaN(parsedMaxDepth) || parsedMaxDepth < 1 || parsedMaxDepth > 10) {
+        throw new ValidationError('Max depth must be a number between 1 and 10', 'maxDepth', maxDepth);
+      }
+
+      // Get the starting event from the request's graph.
+      const eventRepository = await graphScopedEventRepository(req);
+      const startEvent = await eventRepository.findById(eventId);
+
+      if (!startEvent) {
+        throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+      }
+
+      // Find causal chain within the request's graph.
+      const causalService = await graphScopedCausalService(req);
+      const { paths: causalPaths, complete } = await causalService.findCausalChainBounded(startEvent, parsedMaxDepth);
+
+      res.json({
+        success: true,
+        data: {
+          startEvent: startEvent.toJSON(),
+          causalPaths,
+          maxDepth: parsedMaxDepth,
+          // False when the walk stopped at its bounds: the paths are the shortest part of the answer.
+          complete,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    const parsedMaxDepth = parseInt(maxDepth as string, 10);
-    if (isNaN(parsedMaxDepth) || parsedMaxDepth < 1 || parsedMaxDepth > 10) {
-      throw new ValidationError('Max depth must be a number between 1 and 10', 'maxDepth', maxDepth);
-    }
-
-    // Get the starting event from the request's graph.
-    const eventRepository = await graphScopedEventRepository(req);
-    const startEvent = await eventRepository.findById(eventId);
-    
-    if (!startEvent) {
-      throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
-    }
-
-    // Find causal chain within the request's graph.
-    const causalService = await graphScopedCausalService(req);
-    const { paths: causalPaths, complete } = await causalService.findCausalChainBounded(startEvent, parsedMaxDepth);
-
-    res.json({
-      success: true,
-      data: {
-        startEvent: startEvent.toJSON(),
-        causalPaths,
-        maxDepth: parsedMaxDepth,
-        // False when the walk stopped at its bounds: the paths are the shortest part of the answer.
-        complete
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * GET /causal/cycles - Detect causal cycles in the graph
  */
-causalRoutes.get('/cycles', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { limit = '10', offset = '0' } = req.query;
-    
-    const parsedLimit = parseInt(limit as string, 10);
-    const parsedOffset = parseInt(offset as string, 10);
+causalRoutes.get(
+  '/cycles',
+  ...entityPermission('read:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { limit = '10', offset = '0' } = req.query;
 
-    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
-      throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
+      const parsedLimit = parseInt(limit as string, 10);
+      const parsedOffset = parseInt(offset as string, 10);
+
+      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+        throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
+      }
+
+      if (isNaN(parsedOffset) || parsedOffset < 0) {
+        throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+      }
+
+      const causalService = await graphScopedCausalService(req);
+      const { cycles, complete } = await causalService.detectCausalCyclesBounded();
+
+      // Apply pagination
+      const paginatedCycles = cycles.slice(parsedOffset, parsedOffset + parsedLimit);
+
+      res.json({
+        success: true,
+        data: paginatedCycles,
+        // False when the walk stopped at its bounds: `total` then counts the cycles found, not all there are.
+        complete,
+        pagination: {
+          limit: parsedLimit,
+          offset: parsedOffset,
+          total: cycles.length,
+          hasMore: parsedOffset + parsedLimit < cycles.length,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-    
-    if (isNaN(parsedOffset) || parsedOffset < 0) {
-      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
-    }
-
-    const causalService = await graphScopedCausalService(req);
-    const { cycles, complete } = await causalService.detectCausalCyclesBounded();
-
-    // Apply pagination
-    const paginatedCycles = cycles.slice(parsedOffset, parsedOffset + parsedLimit);
-
-    res.json({
-      success: true,
-      data: paginatedCycles,
-      // False when the walk stopped at its bounds: `total` then counts the cycles found, not all there are.
-      complete,
-      pagination: {
-        limit: parsedLimit,
-        offset: parsedOffset,
-        total: cycles.length,
-        hasMore: parsedOffset + parsedLimit < cycles.length
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /** The id of the event the suggestions are for, from `eventId` (or `event_id`, the client's older spelling). */
 function readSuggestionEventId(query: Request['query']): string | undefined {
@@ -326,96 +347,103 @@ const pairOf = (causeEventId: string, effectEventId: string): string => `${cause
  * counts what the scan reached. Only the suggestions down to the page asked
  * for are held, and a page reaches no deeper than {@link SUGGESTION_PAGE_DEPTH}.
  */
-causalRoutes.get('/suggestions', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const {
-      minConfidence = '0.5',
-      limit = '20',
-      offset = '0'
-    } = req.query;
+causalRoutes.get(
+  '/suggestions',
+  ...entityPermission('read:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { minConfidence = '0.5', limit = '20', offset = '0' } = req.query;
 
-    const parsedMinConfidence = parseFloat(minConfidence as string);
-    const parsedLimit = parseInt(limit as string, 10);
-    const parsedOffset = parseInt(offset as string, 10);
-    const eventId = readSuggestionEventId(req.query);
+      const parsedMinConfidence = parseFloat(minConfidence as string);
+      const parsedLimit = parseInt(limit as string, 10);
+      const parsedOffset = parseInt(offset as string, 10);
+      const eventId = readSuggestionEventId(req.query);
 
-    if (isNaN(parsedMinConfidence) || parsedMinConfidence < 0 || parsedMinConfidence > 1) {
-      throw new ValidationError('Min confidence must be a number between 0 and 1', 'minConfidence', minConfidence);
-    }
+      if (isNaN(parsedMinConfidence) || parsedMinConfidence < 0 || parsedMinConfidence > 1) {
+        throw new ValidationError('Min confidence must be a number between 0 and 1', 'minConfidence', minConfidence);
+      }
 
-    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
-      throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
-    }
+      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+        throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
+      }
 
-    if (isNaN(parsedOffset) || parsedOffset < 0) {
-      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
-    }
+      if (isNaN(parsedOffset) || parsedOffset < 0) {
+        throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+      }
 
-    if (parsedOffset + parsedLimit > SUGGESTION_PAGE_DEPTH) {
-      throw new ValidationError(
-        `offset + limit must be at most ${SUGGESTION_PAGE_DEPTH}: the suggestions above a page are held while the graph ` +
-          'is scanned. Narrow them instead, with eventId or a higher minConfidence.',
-        'offset',
-        offset
-      );
-    }
+      if (parsedOffset + parsedLimit > SUGGESTION_PAGE_DEPTH) {
+        throw new ValidationError(
+          `offset + limit must be at most ${SUGGESTION_PAGE_DEPTH}: the suggestions above a page are held while the graph ` +
+            'is scanned. Narrow them instead, with eventId or a higher minConfidence.',
+          'offset',
+          offset
+        );
+      }
 
-    const graphId = requireGraphId(req);
-    const eventRepository = await graphScopedEventRepository(req);
-    if (eventId !== undefined && !(await eventRepository.findById(eventId))) {
-      throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
-    }
-    const events = await eventRepository.findAll();
+      const graphId = requireGraphId(req);
+      const eventRepository = await graphScopedEventRepository(req);
+      if (eventId !== undefined && !(await eventRepository.findById(eventId))) {
+        throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+      }
+      const events = await eventRepository.findAll();
 
-    // The pairs to leave out: those the graph links already, and those rejected.
-    const causalService = await graphScopedCausalService(req);
-    const linked = new Set<string>();
-    for (const link of await causalService.getAllRelationships()) {
-      linked.add(pairOf(link.cause_event_id, link.effect_event_id));
-      linked.add(pairOf(link.effect_event_id, link.cause_event_id));
-    }
-    const rejected = await req.container.suggestionFeedbackRepository.rejectedPairs(graphId);
+      // The pairs to leave out: those the graph links already, and those rejected.
+      const causalService = await graphScopedCausalService(req);
+      const linked = new Set<string>();
+      for (const link of await causalService.getAllRelationships()) {
+        linked.add(pairOf(link.cause_event_id, link.effect_event_id));
+        linked.add(pairOf(link.effect_event_id, link.cause_event_id));
+      }
+      const rejected = await req.container.suggestionFeedbackRepository.rejectedPairs(graphId);
 
-    // One event's pairs are as many as the events at most; every pair of the
-    // graph can be millions, so that scan has a budget.
-    const ranking = req.container.inferenceService.rankCausalLinks(events, await requestCalendar(req), {
-      focusEventId: eventId,
-      minConfidence: parsedMinConfidence,
-      exclude: (cause, effect) => linked.has(pairOf(cause, effect)) || rejected(cause, effect),
-      limit: parsedOffset + parsedLimit,
-      ...(eventId === undefined ? { maxPairs: SUGGESTION_PAIR_BUDGET } : {}),
-    });
-
-    res.json({
-      success: true,
-      data: ranking.suggestions.slice(parsedOffset, parsedOffset + parsedLimit),
-      pagination: {
-        limit: parsedLimit,
-        offset: parsedOffset,
-        total: ranking.total,
-        hasMore: parsedOffset + parsedLimit < ranking.total
-      },
-      truncated: ranking.truncated,
-      filters: {
+      // One event's pairs are as many as the events at most; every pair of the
+      // graph can be millions, so that scan has a budget.
+      const ranking = req.container.inferenceService.rankCausalLinks(events, await requestCalendar(req), {
+        focusEventId: eventId,
         minConfidence: parsedMinConfidence,
-        ...(eventId !== undefined ? { eventId } : {})
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
+        exclude: (cause, effect) => linked.has(pairOf(cause, effect)) || rejected(cause, effect),
+        limit: parsedOffset + parsedLimit,
+        ...(eventId === undefined ? { maxPairs: SUGGESTION_PAIR_BUDGET } : {}),
+      });
+
+      res.json({
+        success: true,
+        data: ranking.suggestions.slice(parsedOffset, parsedOffset + parsedLimit),
+        pagination: {
+          limit: parsedLimit,
+          offset: parsedOffset,
+          total: ranking.total,
+          hasMore: parsedOffset + parsedLimit < ranking.total,
+        },
+        truncated: ranking.truncated,
+        filters: {
+          minConfidence: parsedMinConfidence,
+          ...(eventId !== undefined ? { eventId } : {}),
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /** An optional feedback text: a string of at most the kept length, or nothing. */
-function readFeedbackText(body: Record<string, unknown>, field: 'comment' | 'improvementSuggestion'): string | undefined {
+function readFeedbackText(
+  body: Record<string, unknown>,
+  field: 'comment' | 'improvementSuggestion'
+): string | undefined {
   const value = body[field];
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') {
     throw new ValidationError(`${field} must be a string`, field, value);
   }
   if (value.length > SUGGESTION_FEEDBACK_TEXT_LIMIT) {
-    throw new ValidationError(`${field} must be at most ${SUGGESTION_FEEDBACK_TEXT_LIMIT} characters`, field, value.length);
+    throw new ValidationError(
+      `${field} must be at most ${SUGGESTION_FEEDBACK_TEXT_LIMIT} characters`,
+      field,
+      value.length
+    );
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
@@ -437,87 +465,95 @@ function readFeedbackEventId(body: Record<string, unknown>, field: 'causeEventId
  * a `rating` and its notes are kept with the pair. Either is required. Both
  * events must be in the request's graph.
  */
-causalRoutes.post('/suggestions/feedback', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const body: Record<string, unknown> =
-      req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-    const causeEventId = readFeedbackEventId(body, 'causeEventId');
-    const effectEventId = readFeedbackEventId(body, 'effectEventId');
-    const { rejected, rating } = body;
+causalRoutes.post(
+  '/suggestions/feedback',
+  ...entityPermission('write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body: Record<string, unknown> =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const causeEventId = readFeedbackEventId(body, 'causeEventId');
+      const effectEventId = readFeedbackEventId(body, 'effectEventId');
+      const { rejected, rating } = body;
 
-    if (rejected !== undefined && typeof rejected !== 'boolean') {
-      throw new ValidationError('rejected must be true or false', 'rejected', rejected);
-    }
-    if (rating !== undefined && !isSuggestionRating(rating)) {
-      throw new ValidationError(`rating must be one of ${SUGGESTION_RATINGS.join(', ')}`, 'rating', rating);
-    }
-    if (rejected !== true && rating === undefined) {
-      throw new ValidationError('Feedback needs rejected: true, a rating, or both', 'rating', rating);
-    }
-    const comment = readFeedbackText(body, 'comment');
-    const improvementSuggestion = readFeedbackText(body, 'improvementSuggestion');
-
-    const eventRepository = await graphScopedEventRepository(req);
-    for (const id of [causeEventId, effectEventId]) {
-      if (!(await eventRepository.findById(id))) {
-        throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
+      if (rejected !== undefined && typeof rejected !== 'boolean') {
+        throw new ValidationError('rejected must be true or false', 'rejected', rejected);
       }
+      if (rating !== undefined && !isSuggestionRating(rating)) {
+        throw new ValidationError(`rating must be one of ${SUGGESTION_RATINGS.join(', ')}`, 'rating', rating);
+      }
+      if (rejected !== true && rating === undefined) {
+        throw new ValidationError('Feedback needs rejected: true, a rating, or both', 'rating', rating);
+      }
+      const comment = readFeedbackText(body, 'comment');
+      const improvementSuggestion = readFeedbackText(body, 'improvementSuggestion');
+
+      const eventRepository = await graphScopedEventRepository(req);
+      for (const id of [causeEventId, effectEventId]) {
+        if (!(await eventRepository.findById(id))) {
+          throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
+        }
+      }
+
+      const record = await req.container.suggestionFeedbackRepository.record(requireGraphId(req), {
+        causeEventId,
+        effectEventId,
+        ...(rejected !== undefined ? { rejected } : {}),
+        ...(rating !== undefined ? { rating } : {}),
+        ...(comment !== undefined ? { comment } : {}),
+        ...(improvementSuggestion !== undefined ? { improvementSuggestion } : {}),
+      });
+
+      res.status(201).json({
+        success: true,
+        data: record,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    const record = await req.container.suggestionFeedbackRepository.record(requireGraphId(req), {
-      causeEventId,
-      effectEventId,
-      ...(rejected !== undefined ? { rejected } : {}),
-      ...(rating !== undefined ? { rating } : {}),
-      ...(comment !== undefined ? { comment } : {}),
-      ...(improvementSuggestion !== undefined ? { improvementSuggestion } : {}),
-    });
-
-    res.status(201).json({
-      success: true,
-      data: record,
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * GET /causal/suggestions/feedback - The feedback kept in the graph
  *
  * One record per pair, the most recently changed first, a page at a time.
  */
-causalRoutes.get('/suggestions/feedback', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { limit = '100', offset = '0' } = req.query;
-    const parsedLimit = parseInt(limit as string, 10);
-    const parsedOffset = parseInt(offset as string, 10);
-    if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
-      throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
-    }
-    if (isNaN(parsedOffset) || parsedOffset < 0) {
-      throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
-    }
+causalRoutes.get(
+  '/suggestions/feedback',
+  ...entityPermission('read:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { limit = '100', offset = '0' } = req.query;
+      const parsedLimit = parseInt(limit as string, 10);
+      const parsedOffset = parseInt(offset as string, 10);
+      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
+        throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
+      }
+      if (isNaN(parsedOffset) || parsedOffset < 0) {
+        throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
+      }
 
-    const records = (await req.container.suggestionFeedbackRepository.list(requireGraphId(req))).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
-    res.json({
-      success: true,
-      data: records.slice(parsedOffset, parsedOffset + parsedLimit),
-      pagination: {
-        limit: parsedLimit,
-        offset: parsedOffset,
-        total: records.length,
-        hasMore: parsedOffset + parsedLimit < records.length
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
+      const records = (await req.container.suggestionFeedbackRepository.list(requireGraphId(req))).sort((a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt)
+      );
+      res.json({
+        success: true,
+        data: records.slice(parsedOffset, parsedOffset + parsedLimit),
+        pagination: {
+          limit: parsedLimit,
+          offset: parsedOffset,
+          total: records.length,
+          hasMore: parsedOffset + parsedLimit < records.length,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * DELETE /causal/suggestions/feedback - Take back the feedback on one pair
@@ -528,123 +564,135 @@ causalRoutes.get('/suggestions/feedback', ...entityPermission('read:relationship
  * rating and comments stay. `what=all` forgets the pair. The events need not
  * exist any more.
  */
-causalRoutes.delete('/suggestions/feedback', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const query = req.query as Record<string, unknown>;
-    const causeEventId = readFeedbackEventId(query, 'causeEventId');
-    const effectEventId = readFeedbackEventId(query, 'effectEventId');
-    const what = query.what ?? 'rejection';
-    if (what !== 'rejection' && what !== 'all') {
-      throw new ValidationError('what must be rejection or all', 'what', what);
-    }
-    const { changed, remaining } = await req.container.suggestionFeedbackRepository.remove(
-      requireGraphId(req),
-      causeEventId,
-      effectEventId,
-      what
-    );
-    if (!changed) {
-      throw new NotFoundError(
-        what === 'all'
-          ? `No feedback on the pair ${causeEventId} and ${effectEventId}`
-          : `The pair ${causeEventId} and ${effectEventId} is not rejected`,
-        'SuggestionFeedback',
-        `${causeEventId}->${effectEventId}`
+causalRoutes.delete(
+  '/suggestions/feedback',
+  ...entityPermission('write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const query = req.query as Record<string, unknown>;
+      const causeEventId = readFeedbackEventId(query, 'causeEventId');
+      const effectEventId = readFeedbackEventId(query, 'effectEventId');
+      const what = query.what ?? 'rejection';
+      if (what !== 'rejection' && what !== 'all') {
+        throw new ValidationError('what must be rejection or all', 'what', what);
+      }
+      const { changed, remaining } = await req.container.suggestionFeedbackRepository.remove(
+        requireGraphId(req),
+        causeEventId,
+        effectEventId,
+        what
       );
+      if (!changed) {
+        throw new NotFoundError(
+          what === 'all'
+            ? `No feedback on the pair ${causeEventId} and ${effectEventId}`
+            : `The pair ${causeEventId} and ${effectEventId} is not rejected`,
+          'SuggestionFeedback',
+          `${causeEventId}->${effectEventId}`
+        );
+      }
+      res.json({
+        success: true,
+        data: { causeEventId, effectEventId, remaining },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-    res.json({
-      success: true,
-      data: { causeEventId, effectEventId, remaining },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * POST /causal/validate - Validate a proposed causal relationship
  */
 // Validation only: it dereferences both event ids and writes nothing, so it
 // needs the two read permissions rather than a write one.
-causalRoutes.post('/validate', ...entityPermission('read:events', 'read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { causeEventId, effectEventId, relationship } = req.body;
-    
-    // Validate required fields
-    if (!causeEventId || !effectEventId || !relationship) {
-      throw new ValidationError(
-        'Missing required fields: causeEventId, effectEventId, and relationship are required',
-        undefined,
-        req.body,
-        ['causeEventId', 'effectEventId', 'relationship'].filter(field => !req.body[field])
-      );
+causalRoutes.post(
+  '/validate',
+  ...entityPermission('read:events', 'read:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { causeEventId, effectEventId, relationship } = req.body;
+
+      // Validate required fields
+      if (!causeEventId || !effectEventId || !relationship) {
+        throw new ValidationError(
+          'Missing required fields: causeEventId, effectEventId, and relationship are required',
+          undefined,
+          req.body,
+          ['causeEventId', 'effectEventId', 'relationship'].filter((field) => !req.body[field])
+        );
+      }
+
+      // Get events from the request's graph, never the process-wide store.
+      const eventRepository = await graphScopedEventRepository(req);
+      const causeEvent = await eventRepository.findById(causeEventId);
+      const effectEvent = await eventRepository.findById(effectEventId);
+
+      if (!causeEvent) {
+        throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
+      }
+      if (!effectEvent) {
+        throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
+      }
+
+      // The write route's own rule (`checkLinkFields`), so the check passes
+      // exactly what `POST /causal/link` would store; the validation service
+      // adds its warnings (a weak weight, a low confidence).
+      const checked = checkLinkFields(relationship);
+      const validation = {
+        isValid: checked.errors.length === 0,
+        errors: [...checked.errors],
+        warnings: checked.value
+          ? req.container.validationService.validateCausalRelationship(checked.value).warnings
+          : [],
+      };
+
+      // The route's own temporal check: the cause may not follow the effect,
+      // but it may happen at the same moment. The rule lives in
+      // `@/utils/causalOrder`, which every other path uses too.
+      if (isTemporalInversion(causeEvent.timestamp, effectEvent.timestamp)) {
+        validation.isValid = false;
+        validation.errors.push(`Cause event ${causeEventId} occurs after effect event ${effectEventId}`);
+      }
+
+      res.json({
+        success: true,
+        data: {
+          cause: causeEvent.toJSON(),
+          effect: effectEvent.toJSON(),
+          relationship,
+          validation,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    // Get events from the request's graph, never the process-wide store.
-    const eventRepository = await graphScopedEventRepository(req);
-    const causeEvent = await eventRepository.findById(causeEventId);
-    const effectEvent = await eventRepository.findById(effectEventId);
-
-    if (!causeEvent) {
-      throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
-    }
-    if (!effectEvent) {
-      throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
-    }
-
-    // The write route's own rule (`checkLinkFields`), so the check passes
-    // exactly what `POST /causal/link` would store; the validation service
-    // adds its warnings (a weak weight, a low confidence).
-    const checked = checkLinkFields(relationship);
-    const validation = {
-      isValid: checked.errors.length === 0,
-      errors: [...checked.errors],
-      warnings: checked.value ? req.container.validationService.validateCausalRelationship(checked.value).warnings : [],
-    };
-
-    // The route's own temporal check: the cause may not follow the effect,
-    // but it may happen at the same moment. The rule lives in
-    // `@/utils/causalOrder`, which every other path uses too.
-    if (isTemporalInversion(causeEvent.timestamp, effectEvent.timestamp)) {
-      validation.isValid = false;
-      validation.errors.push(
-        `Cause event ${causeEventId} occurs after effect event ${effectEventId}`
-      );
-    }
-
-    res.json({
-      success: true,
-      data: {
-        cause: causeEvent.toJSON(),
-        effect: effectEvent.toJSON(),
-        relationship,
-        validation
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * GET /causal/relationships - Get all causal relationships
  */
-causalRoutes.get('/relationships', ...entityPermission('read:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const causalService = await graphScopedCausalService(req);
-    const relationships = await causalService.getAllRelationships();
+causalRoutes.get(
+  '/relationships',
+  ...entityPermission('read:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const causalService = await graphScopedCausalService(req);
+      const relationships = await causalService.getAllRelationships();
 
-    res.json({
-      success: true,
-      data: relationships,
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
+      res.json({
+        success: true,
+        data: relationships,
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * GET /causal/relationships/:eventId - Get all causal relationships for an event
@@ -652,173 +700,194 @@ causalRoutes.get('/relationships', ...entityPermission('read:relationships'), as
  * Needs `read:events` as well as `read:relationships`, like `/chain/:eventId`:
  * the answer carries the event itself (#74).
  */
-causalRoutes.get('/relationships/:eventId', ...entityPermission('read:relationships', 'read:events'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { eventId } = req.params;
-    const { direction = 'both' } = req.query; // 'cause', 'effect', or 'both'
-    
-    if (!eventId || eventId.trim().length === 0) {
-      throw new ValidationError('Event ID is required', 'eventId', eventId);
+causalRoutes.get(
+  '/relationships/:eventId',
+  ...entityPermission('read:relationships', 'read:events'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { eventId } = req.params;
+      const { direction = 'both' } = req.query; // 'cause', 'effect', or 'both'
+
+      if (!eventId || eventId.trim().length === 0) {
+        throw new ValidationError('Event ID is required', 'eventId', eventId);
+      }
+
+      if (!['cause', 'effect', 'both'].includes(direction as string)) {
+        throw new ValidationError('Direction must be "cause", "effect", or "both"', 'direction', direction);
+      }
+
+      // Get the event from the request's graph.
+      const eventRepository = await graphScopedEventRepository(req);
+      const event = await eventRepository.findById(eventId);
+
+      if (!event) {
+        throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
+      }
+
+      // The graph's links in which this event is the cause, the effect, or
+      // either: the same records `GET /causal/relationships` lists (#83; this
+      // used to answer two empty lists and a "not yet implemented" note).
+      const causalService = await graphScopedCausalService(req);
+      const all = await causalService.getAllRelationships();
+      const relationships = {
+        asCause: direction === 'effect' ? [] : all.filter((link) => link.cause_event_id === eventId),
+        asEffect: direction === 'cause' ? [] : all.filter((link) => link.effect_event_id === eventId),
+      };
+
+      res.json({
+        success: true,
+        data: {
+          event: event.toJSON(),
+          relationships,
+          direction,
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    if (!['cause', 'effect', 'both'].includes(direction as string)) {
-      throw new ValidationError('Direction must be "cause", "effect", or "both"', 'direction', direction);
-    }
-
-    // Get the event from the request's graph.
-    const eventRepository = await graphScopedEventRepository(req);
-    const event = await eventRepository.findById(eventId);
-    
-    if (!event) {
-      throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
-    }
-
-    // The graph's links in which this event is the cause, the effect, or
-    // either: the same records `GET /causal/relationships` lists (#83; this
-    // used to answer two empty lists and a "not yet implemented" note).
-    const causalService = await graphScopedCausalService(req);
-    const all = await causalService.getAllRelationships();
-    const relationships = {
-      asCause: direction === 'effect' ? [] : all.filter((link) => link.cause_event_id === eventId),
-      asEffect: direction === 'cause' ? [] : all.filter((link) => link.effect_event_id === eventId),
-    };
-
-    res.json({
-      success: true,
-      data: {
-        event: event.toJSON(),
-        relationships,
-        direction
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * PUT /causal/link - Update a causal link between two events
  */
-causalRoutes.put('/link', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { causeEventId, effectEventId, relationship } = req.body;
-    const linkId = readLinkId(req.body.id);
+causalRoutes.put(
+  '/link',
+  ...entityPermission('write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { causeEventId, effectEventId, relationship } = req.body;
+      const linkId = readLinkId(req.body.id);
 
-    // Validate required fields
-    if (!causeEventId || !effectEventId) {
-      throw new ValidationError(
-        'Missing required fields: causeEventId and effectEventId are required',
-        undefined,
-        req.body,
-        ['causeEventId', 'effectEventId'].filter(field => !req.body[field])
+      // Validate required fields
+      if (!causeEventId || !effectEventId) {
+        throw new ValidationError(
+          'Missing required fields: causeEventId and effectEventId are required',
+          undefined,
+          req.body,
+          ['causeEventId', 'effectEventId'].filter((field) => !req.body[field])
+        );
+      }
+
+      if (!relationship || typeof relationship !== 'object') {
+        throw new ValidationError('Relationship updates must be provided as an object', 'relationship', relationship);
+      }
+
+      // A link's evidence may be changed but not taken away.
+      if (relationship.evidence !== undefined && !hasLinkEvidence(relationship.evidence)) {
+        throw new ValidationError(LINK_EVIDENCE_REQUIRED, 'relationship.evidence', relationship.evidence);
+      }
+      checkTextLimits(relationship, ['evidence'], 'relationship.');
+      const typeInput = relationship.type ?? relationship.relationship_type;
+      if (typeInput !== undefined && readLinkType(typeInput) === undefined) {
+        throw new ValidationError(LINK_TYPE_MESSAGE, 'relationship.type', typeInput);
+      }
+
+      // Get events from the request's graph to verify they exist.
+      const eventRepository = await graphScopedEventRepository(req);
+      const causeEvent = await eventRepository.findById(causeEventId);
+      const effectEvent = await eventRepository.findById(effectEventId);
+
+      if (!causeEvent) {
+        throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
+      }
+      if (!effectEvent) {
+        throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
+      }
+
+      // Update causal link in the request's graph.
+      const causalService = await graphScopedCausalService(req);
+      const updatedRelationship = await causalService.updateCausalLink(
+        causeEventId,
+        effectEventId,
+        {
+          weight: relationship.weight,
+          confidence: relationship.confidence,
+          evidence: readLinkEvidence(relationship.evidence),
+          relationship_type: relationship.type || relationship.relationship_type,
+        },
+        linkId
       );
-    }
 
-    if (!relationship || typeof relationship !== 'object') {
-      throw new ValidationError(
-        'Relationship updates must be provided as an object',
-        'relationship',
-        relationship
+      await req.container.graphWriteVersioningService.recordRelationship(
+        requireGraphId(req),
+        updatedRelationship,
+        'update'
       );
+
+      res.json({
+        success: true,
+        data: {
+          cause: causeEvent.toJSON(),
+          effect: effectEvent.toJSON(),
+          relationship: updatedRelationship,
+        },
+        message: 'Causal link updated successfully',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    // A link's evidence may be changed but not taken away.
-    if (relationship.evidence !== undefined && !hasLinkEvidence(relationship.evidence)) {
-      throw new ValidationError(LINK_EVIDENCE_REQUIRED, 'relationship.evidence', relationship.evidence);
-    }
-    checkTextLimits(relationship, ['evidence'], 'relationship.');
-    const typeInput = relationship.type ?? relationship.relationship_type;
-    if (typeInput !== undefined && readLinkType(typeInput) === undefined) {
-      throw new ValidationError(LINK_TYPE_MESSAGE, 'relationship.type', typeInput);
-    }
-
-    // Get events from the request's graph to verify they exist.
-    const eventRepository = await graphScopedEventRepository(req);
-    const causeEvent = await eventRepository.findById(causeEventId);
-    const effectEvent = await eventRepository.findById(effectEventId);
-
-    if (!causeEvent) {
-      throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
-    }
-    if (!effectEvent) {
-      throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
-    }
-
-    // Update causal link in the request's graph.
-    const causalService = await graphScopedCausalService(req);
-    const updatedRelationship = await causalService.updateCausalLink(causeEventId, effectEventId, {
-      weight: relationship.weight,
-      confidence: relationship.confidence,
-      evidence: readLinkEvidence(relationship.evidence),
-      relationship_type: relationship.type || relationship.relationship_type
-    }, linkId);
-
-    await req.container.graphWriteVersioningService.recordRelationship(requireGraphId(req), updatedRelationship, 'update');
-
-    res.json({
-      success: true,
-      data: {
-        cause: causeEvent.toJSON(),
-        effect: effectEvent.toJSON(),
-        relationship: updatedRelationship
-      },
-      message: 'Causal link updated successfully',
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);
 
 /**
  * DELETE /causal/link - Remove a causal link between two events
  */
-causalRoutes.delete('/link', ...entityPermission('write:relationships'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { causeEventId, effectEventId } = req.body;
-    const linkId = readLinkId(req.body.id);
+causalRoutes.delete(
+  '/link',
+  ...entityPermission('write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { causeEventId, effectEventId } = req.body;
+      const linkId = readLinkId(req.body.id);
 
-    // Validate required fields
-    if (!causeEventId || !effectEventId) {
-      throw new ValidationError(
-        'Missing required fields: causeEventId and effectEventId are required',
-        undefined,
-        req.body,
-        ['causeEventId', 'effectEventId'].filter(field => !req.body[field])
+      // Validate required fields
+      if (!causeEventId || !effectEventId) {
+        throw new ValidationError(
+          'Missing required fields: causeEventId and effectEventId are required',
+          undefined,
+          req.body,
+          ['causeEventId', 'effectEventId'].filter((field) => !req.body[field])
+        );
+      }
+
+      // Get events from the request's graph to verify they exist.
+      const eventRepository = await graphScopedEventRepository(req);
+      const causeEvent = await eventRepository.findById(causeEventId);
+      const effectEvent = await eventRepository.findById(effectEventId);
+
+      if (!causeEvent) {
+        throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
+      }
+      if (!effectEvent) {
+        throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
+      }
+
+      // Delete the causal link from the request's graph.
+      const causalService = await graphScopedCausalService(req);
+      const deletedRelationshipId = await causalService.deleteCausalLink(causeEventId, effectEventId, linkId);
+
+      await req.container.graphWriteVersioningService.recordDeletion(
+        requireGraphId(req),
+        'relationship',
+        deletedRelationshipId
       );
+
+      res.json({
+        success: true,
+        message: 'Causal link removed successfully',
+        data: {
+          // The link that was removed.
+          id: deletedRelationshipId,
+          cause: causeEvent.toJSON(),
+          effect: effectEvent.toJSON(),
+        },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
     }
-
-    // Get events from the request's graph to verify they exist.
-    const eventRepository = await graphScopedEventRepository(req);
-    const causeEvent = await eventRepository.findById(causeEventId);
-    const effectEvent = await eventRepository.findById(effectEventId);
-
-    if (!causeEvent) {
-      throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
-    }
-    if (!effectEvent) {
-      throw new NotFoundError(`Effect event with ID ${effectEventId} not found`, 'Event', effectEventId);
-    }
-
-    // Delete the causal link from the request's graph.
-    const causalService = await graphScopedCausalService(req);
-    const deletedRelationshipId = await causalService.deleteCausalLink(causeEventId, effectEventId, linkId);
-
-    await req.container.graphWriteVersioningService.recordDeletion(requireGraphId(req), 'relationship', deletedRelationshipId);
-
-    res.json({
-      success: true,
-      message: 'Causal link removed successfully',
-      data: {
-        // The link that was removed.
-        id: deletedRelationshipId,
-        cause: causeEvent.toJSON(),
-        effect: effectEvent.toJSON()
-      },
-      requestId: req.requestId
-    });
-  } catch (error) {
-    next(error);
   }
-});
+);

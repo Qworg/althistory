@@ -133,7 +133,11 @@ describe('announcing committed changes', () => {
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child: vi.fn() } as never,
     });
     await expect(
-      bridge.recordEvent('g', { id: 'e1', description: 'Lost', actor: 'A', target: 'B', timestamp: new Date(), metadata: {} } as never, 'create')
+      bridge.recordEvent(
+        'g',
+        { id: 'e1', description: 'Lost', actor: 'A', target: 'B', timestamp: new Date(), metadata: {} } as never,
+        'create'
+      )
     ).rejects.toThrow('disk full');
     expect(published).toEqual([{ graphId: 'g', summary: 'Added event “Lost” (not versioned)' }]);
   });
@@ -153,7 +157,11 @@ describe('announcing committed changes', () => {
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child: vi.fn() } as never,
     });
     await expect(
-      bridge.recordEvent('g', { id: 'e1', description: 'Fine', actor: 'A', target: 'B', timestamp: new Date(), metadata: {} } as never, 'create')
+      bridge.recordEvent(
+        'g',
+        { id: 'e1', description: 'Fine', actor: 'A', target: 'B', timestamp: new Date(), metadata: {} } as never,
+        'create'
+      )
     ).resolves.toBeUndefined();
   });
 
@@ -166,7 +174,12 @@ describe('announcing committed changes', () => {
     await container.graphService.deleteGraph(made.id);
 
     const graphMessages = heard.filter((record) => record.kind === 'graph');
-    expect(graphMessages.map((record) => [record.graphId === made.id ? 'made' : 'branch', (record as { operation: string }).operation])).toEqual([
+    expect(
+      graphMessages.map((record) => [
+        record.graphId === made.id ? 'made' : 'branch',
+        (record as { operation: string }).operation,
+      ])
+    ).toEqual([
       ['made', 'create'],
       ['made', 'update'],
       ['made', 'update'],

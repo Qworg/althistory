@@ -158,7 +158,9 @@ describe('invented worlds', () => {
       expect(markdown).toContain("tools take a date in the world's notation");
       expect(markdown).toContain('Mar 4, 2 AR (1001-03-04T00:00:00.000Z)');
       // The arc ends at the first moment of 201 AR: as an end, that is written with its time.
-      expect(markdown).toContain('Jan 1, 1 AR (1000-01-01T00:00:00.000Z) to Jan 1, 201 AR, 00:00 (1200-01-01T00:00:00.000Z)');
+      expect(markdown).toContain(
+        'Jan 1, 1 AR (1000-01-01T00:00:00.000Z) to Jan 1, 201 AR, 00:00 (1200-01-01T00:00:00.000Z)'
+      );
       // The arc each event sits in is named, so an agent can find empty ages.
       expect(markdown).toMatch(/The salt-kings found Vael \| The Age of Salt \|/);
       expect(markdown).toMatch(/The Tide War breaks the salt-kings \| The Reign of Ysolde \|/);
@@ -179,13 +181,30 @@ describe('invented worlds', () => {
       const late = await engine.createEvent(graph.id, { description: 'Late', timestamp: '1002-01-01T00:00:00Z' });
 
       await expect(
-        callTool(server, 'althistory_link_events', { graphId: graph.id, causeId: late.id, effectId: early.id, evidence: 'Seen' })
+        callTool(server, 'althistory_link_events', {
+          graphId: graph.id,
+          causeId: late.id,
+          effectId: early.id,
+          evidence: 'Seen',
+        })
       ).rejects.toThrow(/Temporal ordering violation/);
       await expect(
-        callTool(server, 'althistory_link_events', { graphId: graph.id, causeId: early.id, effectId: late.id, type: 'magic', evidence: 'Seen' })
+        callTool(server, 'althistory_link_events', {
+          graphId: graph.id,
+          causeId: early.id,
+          effectId: late.id,
+          type: 'magic',
+          evidence: 'Seen',
+        })
       ).rejects.toThrow(/type must be one of/);
       await expect(
-        callTool(server, 'althistory_link_events', { graphId: graph.id, causeId: early.id, effectId: late.id, weight: 2, evidence: 'Seen' })
+        callTool(server, 'althistory_link_events', {
+          graphId: graph.id,
+          causeId: early.id,
+          effectId: late.id,
+          weight: 2,
+          evidence: 'Seen',
+        })
       ).rejects.toThrow(/weight must be a number from 0 to 1/);
     });
 
@@ -220,7 +239,13 @@ describe('invented worlds', () => {
         expect(new Date(event.timestamp).toISOString(), timestamp).toBe(stored);
       }
       await expect(
-        callTool(server, 'althistory_create_event', { graphId: graph.id, description: 'Prose', timestamp: 'Feb 14 1001', actor: 'A', target: 'B' })
+        callTool(server, 'althistory_create_event', {
+          graphId: graph.id,
+          description: 'Prose',
+          timestamp: 'Feb 14 1001',
+          actor: 'A',
+          target: 'B',
+        })
       ).rejects.toThrow(/Invalid timestamp/);
     });
 
@@ -235,7 +260,9 @@ describe('invented worlds', () => {
       const year = await engine.updateEvent(graph.id, month.id, { timestamp: '1872' });
       expect((await engine.getEvent(graph.id, year.id)).metadata?.datePrecision).toBe('year');
       // An arc's times are read as an event's are, so prose is refused here too.
-      await expect(engine.createArc(graph.id, { name: 'Prose', startTime: 'Jan 1 1870', endTime: '1871' })).rejects.toThrow(/Invalid timestamp/);
+      await expect(
+        engine.createArc(graph.id, { name: 'Prose', startTime: 'Jan 1 1870', endTime: '1871' })
+      ).rejects.toThrow(/Invalid timestamp/);
     });
 
     it("imports an arc's times as its events' are read, so a zone-less arc holds its event", async () => {
@@ -243,10 +270,26 @@ describe('invented worlds', () => {
       created.push(graph.id);
       const document = {
         version: '1.0',
-        metadata: { graphId: 'x', graphName: 'x', exportedAt: new Date().toISOString(), sourceVersion: '1.0.0', graphVersion: 1, checksum: '' },
+        metadata: {
+          graphId: 'x',
+          graphName: 'x',
+          exportedAt: new Date().toISOString(),
+          sourceVersion: '1.0.0',
+          graphVersion: 1,
+          checksum: '',
+        },
         data: {
           events: [{ id: 'e1', description: 'At the start', actor: 'A', target: 'B', timestamp: '1870-02-14T09:30' }],
-          arcs: [{ id: 'a1', name: 'Age', description: '', start_time: '1870-02-14T09:30', end_time: '1870-12-31T12:00+05', level: 0 }],
+          arcs: [
+            {
+              id: 'a1',
+              name: 'Age',
+              description: '',
+              start_time: '1870-02-14T09:30',
+              end_time: '1870-12-31T12:00+05',
+              level: 0,
+            },
+          ],
           causalRelationships: [],
           inferredPressures: [],
         },
@@ -279,13 +322,15 @@ describe('invented worlds', () => {
       const set = await callTool(server, 'althistory_set_calendar', { graphId: graph.id, epochYear: 1200 });
       expect(set.calendar).toEqual(legacyCalendarSet({ epochYear: 1200 }));
 
-      await expect(callTool(server, 'althistory_set_calendar', { graphId: graph.id })).rejects.toThrow(/or clear: true/);
+      await expect(callTool(server, 'althistory_set_calendar', { graphId: graph.id })).rejects.toThrow(
+        /or clear: true/
+      );
       await expect(
         callTool(server, 'althistory_set_calendar', { graphId: graph.id, epochYear: 1200, clear: true })
       ).rejects.toThrow(/not both/);
-      await expect(
-        callTool(server, 'althistory_set_calendar', { graphId: graph.id, eraLabel: 'AR' })
-      ).rejects.toThrow(/needs an epoch year/);
+      await expect(callTool(server, 'althistory_set_calendar', { graphId: graph.id, eraLabel: 'AR' })).rejects.toThrow(
+        /needs an epoch year/
+      );
 
       const cleared = await callTool(server, 'althistory_set_calendar', { graphId: graph.id, clear: true });
       expect(cleared.calendar).toBeUndefined();
@@ -321,12 +366,22 @@ describe('invented worlds', () => {
       // A clock whose milliseconds hold "1914", as dry-1796339931914 did.
       vi.spyOn(Date, 'now').mockReturnValue(1796339931914);
       try {
-        const world = await engine.generateTimeline({ world: 'A drowned archipelago', calendar: { eraLabel: 'AR' }, eventCount: 5, dryRun: true });
+        const world = await engine.generateTimeline({
+          world: 'A drowned archipelago',
+          calendar: { eraLabel: 'AR' },
+          eventCount: 5,
+          dryRun: true,
+        });
         expect(world.graphId).toContain('1914');
         expect(JSON.stringify(world)).toMatch(REAL_HISTORY_TEMPLATE);
         expect(writtenText(world)).not.toMatch(REAL_HISTORY_TEMPLATE);
         // And the guard still catches the real-history template's own text.
-        const alternate = await engine.generateTimeline({ premise: 'The archduke survives', divergencePoint: 'Sarajevo', eventCount: 5, dryRun: true });
+        const alternate = await engine.generateTimeline({
+          premise: 'The archduke survives',
+          divergencePoint: 'Sarajevo',
+          eventCount: 5,
+          dryRun: true,
+        });
         expect(writtenText(alternate)).toMatch(REAL_HISTORY_TEMPLATE);
       } finally {
         vi.restoreAllMocks();
@@ -334,17 +389,33 @@ describe('invented worlds', () => {
     });
 
     it('reads its start and end dates as ISO 8601, refusing prose rather than reading it in the host zone', async () => {
-      await expect(engine.generateTimeline({ world: 'Isles', startDate: 'Feb 14 1870', dryRun: true })).rejects.toThrow(/Invalid start date/);
-      const zoneless = await engine.generateTimeline({ world: 'Isles', startDate: '1870-02-14T00:00', eventCount: 3, dryRun: true });
+      await expect(engine.generateTimeline({ world: 'Isles', startDate: 'Feb 14 1870', dryRun: true })).rejects.toThrow(
+        /Invalid start date/
+      );
+      const zoneless = await engine.generateTimeline({
+        world: 'Isles',
+        startDate: '1870-02-14T00:00',
+        eventCount: 3,
+        dryRun: true,
+      });
       expect(zoneless.calendar).toEqual(legacyCalendarSet({ epochYear: 1870 }));
     });
 
-    it('reads an alternate history\'s dates as every door does: a year first, and an end as its last moment', async () => {
-      const ancient = await engine.generateTimeline({ premise: 'Caesar lives', divergencePoint: 'The Ides pass', startDate: '44 BCE', endDate: '30 BCE', eventCount: 3, dryRun: true });
+    it("reads an alternate history's dates as every door does: a year first, and an end as its last moment", async () => {
+      const ancient = await engine.generateTimeline({
+        premise: 'Caesar lives',
+        divergencePoint: 'The Ides pass',
+        startDate: '44 BCE',
+        endDate: '30 BCE',
+        eventCount: 3,
+        dryRun: true,
+      });
       const times = ancient.events.map((event) => Date.parse(event.timestamp));
       expect(Math.min(...times)).toBeGreaterThanOrEqual(Date.parse('-000043-01-01T00:00:00.000Z'));
       expect(Math.max(...times)).toBeLessThanOrEqual(Date.parse('-000029-12-31T23:59:59.999Z'));
-      await expect(engine.generateTimeline({ premise: 'x', divergencePoint: 'y', startDate: 'Feb 14 1870', dryRun: true })).rejects.toThrow(/Invalid start date/);
+      await expect(
+        engine.generateTimeline({ premise: 'x', divergencePoint: 'y', startDate: 'Feb 14 1870', dryRun: true })
+      ).rejects.toThrow(/Invalid start date/);
     });
 
     it('takes the epoch from the start date when none is given, and writes the calendar on the graph', async () => {
@@ -368,7 +439,12 @@ describe('invented worlds', () => {
         engine.generateTimeline({ world: 'Somewhere', premise: 'What if', divergencePoint: 'x', dryRun: true })
       ).rejects.toThrow(/not both/);
       await expect(
-        engine.generateTimeline({ premise: 'What if', divergencePoint: 'x', calendar: { eraLabel: 'AR' }, dryRun: true })
+        engine.generateTimeline({
+          premise: 'What if',
+          divergencePoint: 'x',
+          calendar: { eraLabel: 'AR' },
+          dryRun: true,
+        })
       ).rejects.toThrow(/A calendar is for an invented world/);
       await expect(engine.generateTimeline({ premise: 'What if', dryRun: true })).rejects.toThrow(
         /a premise and a point of divergence/
@@ -423,11 +499,13 @@ describe('invented worlds', () => {
         eventCount: 3,
       });
       created.push(branch.graphId);
-      expect((await engine.getGraph(branch.graphId)).calendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }));
-      expect(JSON.stringify(branch.events)).not.toMatch(/counterfactual|Divergent/i);
-      expect(branch.events.some((event) => event.description === 'The chronicle turns: The salt-kings make peace')).toBe(
-        true
+      expect((await engine.getGraph(branch.graphId)).calendar).toEqual(
+        legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
       );
+      expect(JSON.stringify(branch.events)).not.toMatch(/counterfactual|Divergent/i);
+      expect(
+        branch.events.some((event) => event.description === 'The chronicle turns: The salt-kings make peace')
+      ).toBe(true);
       // The branch's events sit in its arc, which is recorded, so the export carries both.
       const branchArc = branch.arcs[0];
       for (const event of branch.events) expect(event.metadata?.arcId).toBe(branchArc.id);
@@ -447,13 +525,24 @@ describe('invented worlds', () => {
     });
 
     it('lets a world generated near the year 9999 run on, in expanded years', async () => {
-      const result = await engine.generateTimeline({ world: 'Late', calendar: { epochYear: 9900 }, eventCount: 4, dryRun: true });
+      const result = await engine.generateTimeline({
+        world: 'Late',
+        calendar: { epochYear: 9900 },
+        eventCount: 4,
+        dryRun: true,
+      });
       expect(result.events.length).toBe(4);
       const years = result.events.map((event) => event.timestamp);
       expect([...years].sort()).toBeTruthy();
       // The default span (300 years) crosses 9999: no event is lost to a four-digit limit.
       expect(years.some((text) => /^\+\d{6}-/.test(text))).toBe(true);
-      const long = await engine.generateTimeline({ world: 'Late', calendar: { epochYear: 9900 }, endDate: '+010100-01-01T00:00:00Z', eventCount: 4, dryRun: true });
+      const long = await engine.generateTimeline({
+        world: 'Late',
+        calendar: { epochYear: 9900 },
+        endDate: '+010100-01-01T00:00:00Z',
+        eventCount: 4,
+        dryRun: true,
+      });
       expect(long.events.length).toBe(4);
     });
 
@@ -472,7 +561,12 @@ describe('invented worlds', () => {
     });
 
     it('reads a start date without a zone as UTC', async () => {
-      const result = await engine.generateTimeline({ world: 'Isles', startDate: '1000-01-01T00:00', eventCount: 3, dryRun: true });
+      const result = await engine.generateTimeline({
+        world: 'Isles',
+        startDate: '1000-01-01T00:00',
+        eventCount: 3,
+        dryRun: true,
+      });
       expect(result.calendar).toEqual(legacyCalendarSet({ epochYear: 1000 }));
       expect(result.events[0].timestamp.startsWith('1000-01-01T00:00')).toBe(true);
     });
@@ -492,14 +586,21 @@ describe('invented worlds', () => {
 
     it('writes valid four-digit dates into the worldbuild prompt for an early epoch, and refuses a label the tools would refuse', () => {
       const text = renderPrompt('worldbuild', { world: 'Isles', epochYear: '50' }).text;
-      for (const stamp of text.match(/\d{4}-01-01T00:00:00Z/g) ?? []) expect(Number.isNaN(Date.parse(stamp))).toBe(false);
+      for (const stamp of text.match(/\d{4}-01-01T00:00:00Z/g) ?? [])
+        expect(Number.isNaN(Date.parse(stamp))).toBe(false);
       expect(text).toContain('Year 312 is 0361-01-01T00:00:00Z');
       // No year limit, and no warning about years below 100: they are read as the years they are.
       expect(text).not.toContain('19xx');
       expect(renderPrompt('worldbuild', { world: 'Early', epochYear: '5' }).text).not.toContain('19xx');
-      expect(renderPrompt('worldbuild', { world: 'Late', epochYear: '9990' }).text).toContain('Year 312 is +010301-01-01T00:00:00Z');
-      expect(renderPrompt('worldbuild', { world: 'Deep', epochYear: '-200000' }).text).toContain('Year 1 is -200000-01-01T00:00:00Z');
-      expect(() => renderPrompt('worldbuild', { world: 'Far', epochYear: '999999999' })).toThrow(/between -\d+ and \d+/);
+      expect(renderPrompt('worldbuild', { world: 'Late', epochYear: '9990' }).text).toContain(
+        'Year 312 is +010301-01-01T00:00:00Z'
+      );
+      expect(renderPrompt('worldbuild', { world: 'Deep', epochYear: '-200000' }).text).toContain(
+        'Year 1 is -200000-01-01T00:00:00Z'
+      );
+      expect(() => renderPrompt('worldbuild', { world: 'Far', epochYear: '999999999' })).toThrow(
+        /between -\d+ and \d+/
+      );
       expect(() => renderPrompt('worldbuild', { world: 'Isles', eraLabel: 'x'.repeat(17) })).toThrow(/at most 16/);
       // The epoch is read as the tools read it, so the prompt cannot promise a calendar they refuse.
       for (const epochYear of ['1e3', '0x3E8', '1000.0']) {
@@ -513,7 +614,11 @@ describe('invented worlds', () => {
     it('nests an arc one level below its parent, and refuses a parent that does not exist', async () => {
       const graph = await engine.createGraph('Nesting');
       created.push(graph.id);
-      const age = await engine.createArc(graph.id, { name: 'Age', startTime: '1000-01-01T00:00:00Z', endTime: '1200-01-01T00:00:00Z' });
+      const age = await engine.createArc(graph.id, {
+        name: 'Age',
+        startTime: '1000-01-01T00:00:00Z',
+        endTime: '1200-01-01T00:00:00Z',
+      });
       const reign = await engine.createArc(graph.id, {
         name: 'Reign',
         startTime: '1100-01-01T00:00:00Z',
@@ -522,7 +627,12 @@ describe('invented worlds', () => {
       });
       expect((await engine.getArc(graph.id, reign.id)).level).toBe(1);
       await expect(
-        engine.createArc(graph.id, { name: 'Orphan', startTime: '1100-01-01T00:00:00Z', endTime: '1101-01-01T00:00:00Z', parentArcId: 'arc_none' })
+        engine.createArc(graph.id, {
+          name: 'Orphan',
+          startTime: '1100-01-01T00:00:00Z',
+          endTime: '1101-01-01T00:00:00Z',
+          parentArcId: 'arc_none',
+        })
       ).rejects.toThrow(/Parent arc not found/);
 
       // The JSON export names the parent, so the import's level check holds.
@@ -564,10 +674,12 @@ describe('invented worlds', () => {
       expect(MCP_PROMPTS[0].arguments.map((argument) => argument.name)).toEqual(['eraLabel', 'epochYear', 'world']);
       expect(MCP_PROMPTS.every((prompt) => prompt.arguments.every((argument) => !argument.required))).toBe(true);
       expect(
-        (await rpc(server, 'prompts/get', { name: 'grow_history', arguments: { graphId: 'g', extra: 'x' } })).error.message
+        (await rpc(server, 'prompts/get', { name: 'grow_history', arguments: { graphId: 'g', extra: 'x' } })).error
+          .message
       ).toContain('does not take "extra"');
       expect(
-        (await rpc(server, 'prompts/get', { name: 'worldbuild', arguments: { world: 'w', epochYear: 'soon' } })).error.code
+        (await rpc(server, 'prompts/get', { name: 'worldbuild', arguments: { world: 'w', epochYear: 'soon' } })).error
+          .code
       ).toBe(-32602);
     });
 
@@ -622,7 +734,10 @@ describe('invented worlds', () => {
           id: 'reckoning',
           name: 'the Reckoning of the Rising',
           parts: [
-            ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun'].map((name) => ({ name, days: 30 })),
+            ...['Lowtide', 'Greywater', 'Thaw', 'Seedtide', 'Brightwater', 'Highsun'].map((name) => ({
+              name,
+              days: 30,
+            })),
             { name: "Midyear's Day", days: 1, intercalary: true },
             ...['Saltreap', 'Panfire', 'Gale', 'Ebb', 'Wrack', 'Longnight'].map((name) => ({ name, days: 30 })),
             { name: 'The Drowned Days', days: 4, intercalary: true },
@@ -632,14 +747,26 @@ describe('invented worlds', () => {
           eras: [{ label: 'AR', from: 1 }],
           time: { hoursPerDay: 20, minutesPerHour: 100, secondsPerMinute: 100 },
         },
-        { id: 'tide', name: 'the Tide-count', parts: [{ name: 'Ebbing', days: 183 }, { name: 'Flooding', days: 183 }], epoch: -100, eras: [{ label: 'TC', from: 1 }] },
+        {
+          id: 'tide',
+          name: 'the Tide-count',
+          parts: [
+            { name: 'Ebbing', days: 183 },
+            { name: 'Flooding', days: 183 },
+          ],
+          epoch: -100,
+          eras: [{ label: 'TC', from: 1 }],
+        },
       ],
     };
 
     it('is created over MCP, and takes and gives its dates in its own notation', async () => {
       const graph = await callTool(server, 'althistory_create_graph', { name: 'Vael', calendar: VAEL });
       created.push(graph.id);
-      expect(graph.calendar.calendars.map((definition: { id: string }) => definition.id)).toEqual(['reckoning', 'tide']);
+      expect(graph.calendar.calendars.map((definition: { id: string }) => definition.id)).toEqual([
+        'reckoning',
+        'tide',
+      ]);
 
       const war = await callTool(server, 'althistory_create_event', {
         graphId: graph.id,
@@ -655,14 +782,25 @@ describe('invented worlds', () => {
       expect(war.worldDate).toBe('Greywater 4, 312 AR, 13:50');
 
       // A date in the other calendar names the same timeline.
-      const tide = await callTool(server, 'althistory_create_event', { graphId: graph.id, description: 'Flood', timestamp: 'Flooding 20, 5 TC' });
+      const tide = await callTool(server, 'althistory_create_event', {
+        graphId: graph.id,
+        description: 'Flood',
+        timestamp: 'Flooding 20, 5 TC',
+      });
       expect(shown(tide.timestamp, 'day', 'tide')).toBe('Flooding 20, 5 TC');
 
       const month = await engine.createEvent(graph.id, { description: 'Some time in Thaw', timestamp: 'Thaw 312 AR' });
       expect((await engine.getEvent(graph.id, month.id)).metadata?.datePrecision).toBe('month');
-      await expect(engine.createEvent(graph.id, { description: 'x', timestamp: 'Greywater 31, 312 AR' })).rejects.toThrow(/Invalid timestamp/);
+      await expect(
+        engine.createEvent(graph.id, { description: 'x', timestamp: 'Greywater 31, 312 AR' })
+      ).rejects.toThrow(/Invalid timestamp/);
 
-      const arc = await callTool(server, 'althistory_create_arc', { graphId: graph.id, name: 'The war years', startTime: 'Lowtide 312 AR', endTime: 'Longnight 312 AR' });
+      const arc = await callTool(server, 'althistory_create_arc', {
+        graphId: graph.id,
+        name: 'The war years',
+        startTime: 'Lowtide 312 AR',
+        endTime: 'Longnight 312 AR',
+      });
       expect(shown(arc.startTime)).toBe('Lowtide 1, 312 AR');
       expect(shown(arc.endTime)).toBe('Longnight 30, 312 AR, 19:99');
       expect([arc.worldStart, arc.worldEnd]).toEqual(['Lowtide 1, 312 AR', 'Longnight 30, 312 AR']);
@@ -672,7 +810,9 @@ describe('invented worlds', () => {
       // A month is written as the month, an arc's end as the day it ends.
       expect(markdown).toContain(`Thaw 312 AR (`);
       expect(markdown).toContain('to Longnight 30, 312 AR (');
-      expect(markdown).toContain('the Reckoning of the Rising (primary): 12 months and 2 festivals, 365 to 366 days a year, eras AR');
+      expect(markdown).toContain(
+        'the Reckoning of the Rising (primary): 12 months and 2 festivals, 365 to 366 days a year, eras AR'
+      );
     });
 
     it('is set from a JSON file on the command line, and not mixed with the simple flags', async () => {
@@ -685,17 +825,31 @@ describe('invented worlds', () => {
       const mixed = await cli(['graph', 'create', 'Mixed', '--calendar-file', file, '--epoch-year', '1000']);
       expect(mixed.code).toBe(ExitCode.VALIDATION_FAILED);
       expect(JSON.stringify(mixed.body)).toContain('not both');
-      const broken = await cli(['graph', 'create', 'Broken', '--calendar-file', file.replace('.json', '-missing.json')]);
+      const broken = await cli([
+        'graph',
+        'create',
+        'Broken',
+        '--calendar-file',
+        file.replace('.json', '-missing.json'),
+      ]);
       // A file that is not there is "file not found", as for every path the CLI reads.
       expect(broken.code).toBe(ExitCode.NOT_FOUND);
     });
 
-    it("names its dates as the world does when it refuses a later cause, and when it validates", async () => {
+    it('names its dates as the world does when it refuses a later cause, and when it validates', async () => {
       const graph = await callTool(server, 'althistory_create_graph', { name: 'Vael ordered', calendar: VAEL });
       created.push(graph.id);
-      const later = await engine.createEvent(graph.id, { description: 'The glassmakers join', timestamp: 'Seedtide 12, 152 AR' });
-      const earlier = await engine.createEvent(graph.id, { description: 'The harbours close', timestamp: "Midyear's Day, 141 AR" });
-      await expect(engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: later.id, effectId: earlier.id })).rejects.toThrow(
+      const later = await engine.createEvent(graph.id, {
+        description: 'The glassmakers join',
+        timestamp: 'Seedtide 12, 152 AR',
+      });
+      const earlier = await engine.createEvent(graph.id, {
+        description: 'The harbours close',
+        timestamp: "Midyear's Day, 141 AR",
+      });
+      await expect(
+        engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: later.id, effectId: earlier.id })
+      ).rejects.toThrow(
         /cause timestamp \(Seedtide 12, 152 AR, \d{4}-\d\d-\d\dT[^)]*\) must not be after effect timestamp \(Midyear's Day, 141 AR, /
       );
 
@@ -704,7 +858,9 @@ describe('invented worlds', () => {
       await engine.assignEventToArc(graph.id, later.id, arc.id).catch(() => undefined);
       const report = await engine.validateGraph(graph.id);
       const outside = report.issues.find((issue) => /falls outside arc/.test(issue.message));
-      expect(outside?.message).toMatch(/\(.*, Seedtide 12, 152 AR, [^)]*\) falls outside arc "The Age of Salt" bounds \(Lowtide 1, 1 AR, /);
+      expect(outside?.message).toMatch(
+        /\(.*, Seedtide 12, 152 AR, [^)]*\) falls outside arc "The Age of Salt" bounds \(Lowtide 1, 1 AR, /
+      );
       // The arc's end is named as the day it ends, as everywhere else.
       expect(outside?.message).toMatch(/ - The Drowned Days 4, 100 AR, /);
 
@@ -714,30 +870,59 @@ describe('invented worlds', () => {
       expect(await engine.listEvents(graph.id, { from: '152 AR' })).toHaveLength(1);
 
       // A Gregorian month or year is no period of the world's: refused here as by the API.
-      await expect(engine.createEvent(graph.id, { description: 'x', timestamp: '1871-03' })).rejects.toThrow(/Gregorian month, which is no month of this world/);
-      await expect(engine.createArc(graph.id, { name: 'x', startTime: '1 AR', endTime: '1871' })).rejects.toThrow(/Gregorian year/);
+      await expect(engine.createEvent(graph.id, { description: 'x', timestamp: '1871-03' })).rejects.toThrow(
+        /Gregorian month, which is no month of this world/
+      );
+      await expect(engine.createArc(graph.id, { name: 'x', startTime: '1 AR', endTime: '1871' })).rejects.toThrow(
+        /Gregorian year/
+      );
     });
 
     it('is chronicled from a start written in its own calendar', async () => {
-      const result = await engine.generateTimeline({ world: 'Vael', calendar: VAEL as never, startDate: 'Lowtide 1, 300 AR', eventCount: 3, dryRun: true });
+      const result = await engine.generateTimeline({
+        world: 'Vael',
+        calendar: VAEL as never,
+        startDate: 'Lowtide 1, 300 AR',
+        eventCount: 3,
+        dryRun: true,
+      });
       expect(formatInWorld(result.calendar!, Date.parse(result.events[0]!.timestamp), 'year')).toBe('300 AR');
     });
 
-    it("imports a document into the world reading its dates as every door does, all before writing any", async () => {
+    it('imports a document into the world reading its dates as every door does, all before writing any', async () => {
       const graph = await engine.createGraph('Vael import', undefined, VAEL as never);
       created.push(graph.id);
       const doc = (timestamps: string[]) =>
         JSON.stringify({
           version: '1.1',
-          metadata: { graphId: 'elsewhere', graphName: 'Vael notes', exportedAt: '2026-01-01T00:00:00.000Z', graphVersion: 1 },
-          data: { events: timestamps.map((timestamp, index) => ({ id: `imp-${index}`, description: `E${index}`, actor: 'A', target: 'B', timestamp })), arcs: [], causalRelationships: [] },
+          metadata: {
+            graphId: 'elsewhere',
+            graphName: 'Vael notes',
+            exportedAt: '2026-01-01T00:00:00.000Z',
+            graphVersion: 1,
+          },
+          data: {
+            events: timestamps.map((timestamp, index) => ({
+              id: `imp-${index}`,
+              description: `E${index}`,
+              actor: 'A',
+              target: 'B',
+              timestamp,
+            })),
+            arcs: [],
+            causalRelationships: [],
+          },
         });
-      await expect(engine.importGraph(doc(['Thaw 312 AR', '1871-03']), { graphId: graph.id })).rejects.toThrow(/events\[1\]\.timestamp: .*Gregorian month/);
+      await expect(engine.importGraph(doc(['Thaw 312 AR', '1871-03']), { graphId: graph.id })).rejects.toThrow(
+        /events\[1\]\.timestamp: .*Gregorian month/
+      );
       expect(await engine.listEvents(graph.id)).toEqual([]);
 
       await engine.importGraph(doc(['Thaw 312 AR']), { graphId: graph.id });
       const [event] = await engine.listEvents(graph.id);
-      expect(formatInWorld(graph.calendar!, Date.parse(event!.timestamp), event!.metadata?.datePrecision as never)).toBe('Thaw 312 AR');
+      expect(
+        formatInWorld(graph.calendar!, Date.parse(event!.timestamp), event!.metadata?.datePrecision as never)
+      ).toBe('Thaw 312 AR');
     });
 
     it('shows each date as it was given, in the calendar it was given in, wherever the tools and the CLI answer', async () => {
@@ -745,10 +930,26 @@ describe('invented worlds', () => {
       created.push(graph.id);
       const arc = await engine.createArc(graph.id, { name: 'Age', startTime: '1 AR', endTime: '900 AR' });
       const flood = await engine.createEvent(graph.id, { description: 'Flood', timestamp: 'Flooding 401 TC' });
-      const assigned = await callTool(server, 'althistory_assign_to_arc', { graphId: graph.id, eventId: flood.id, arcId: arc.id });
+      const assigned = await callTool(server, 'althistory_assign_to_arc', {
+        graphId: graph.id,
+        eventId: flood.id,
+        arcId: arc.id,
+      });
       expect(assigned.worldDate).toBe('Flooding 401 TC');
 
-      const added = await cli(['event', 'add', 'Thaw arrives', '-g', graph.id, '-t', 'Seedtide 312 AR', '-a', 'A', '--target', 'B']);
+      const added = await cli([
+        'event',
+        'add',
+        'Thaw arrives',
+        '-g',
+        graph.id,
+        '-t',
+        'Seedtide 312 AR',
+        '-a',
+        'A',
+        '--target',
+        'B',
+      ]);
       expect(added.code).toBe(0);
       expect(added.body.data.worldDate).toBe('Seedtide 312 AR');
       const listed = await cli(['event', 'list', '-g', graph.id]);
@@ -758,7 +959,11 @@ describe('invented worlds', () => {
     it("leaves a world's prose undated when only the patterns read it, rather than store its numbers as Gregorian years", async () => {
       const graph = await engine.createGraph('Vael prose', undefined, VAEL as never);
       created.push(graph.id);
-      const result = await engine.ingestText(graph.id, 'In 1312 AR the Salt Council met in Vael. On March 4, 1871 the tide turned.', { mode: 'pattern', dryRun: false });
+      const result = await engine.ingestText(
+        graph.id,
+        'In 1312 AR the Salt Council met in Vael. On March 4, 1871 the tide turned.',
+        { mode: 'pattern', dryRun: false }
+      );
       expect(result.eventsCreated).toBe(0);
       expect(await engine.listEvents(graph.id)).toEqual([]);
     });
@@ -783,25 +988,41 @@ describe('invented worlds', () => {
     });
 
     it("expands a window written in the world's calendar, naming the expansion in it", async () => {
-      const world = await engine.generateTimeline({ world: 'Vael', calendar: VAEL as never, startDate: 'Lowtide 1, 300 AR', eventCount: 4 });
+      const world = await engine.generateTimeline({
+        world: 'Vael',
+        calendar: VAEL as never,
+        startDate: 'Lowtide 1, 300 AR',
+        eventCount: 4,
+      });
       created.push(world.graphId);
-      const expanded = await engine.generateExpand({ graphId: world.graphId, timeWindow: 'Thaw 310 AR/Gale 320 AR', eventCount: 2, dryRun: false });
+      const expanded = await engine.generateExpand({
+        graphId: world.graphId,
+        timeWindow: 'Thaw 310 AR/Gale 320 AR',
+        eventCount: 2,
+        dryRun: false,
+      });
       const arc = (await engine.listArcs(world.graphId)).find((candidate) => candidate.id === expanded.arcs[0]!.id)!;
       expect(arc.name).toMatch(/^Expansion Thaw 1, 310 AR to Gale 30, 320 AR/);
       expect(formatInWorld(world.calendar!, Date.parse(arc.endTime), 'day')).toMatch(/^Gale 30, 320 AR/);
-      await expect(engine.generateExpand({ graphId: world.graphId, timeWindow: '1310/1320', eventCount: 2, dryRun: true })).rejects.toThrow(
-        /Invalid time window .*Gregorian year/
-      );
+      await expect(
+        engine.generateExpand({ graphId: world.graphId, timeWindow: '1310/1320', eventCount: 2, dryRun: true })
+      ).rejects.toThrow(/Invalid time window .*Gregorian year/);
     });
 
     it("dates a chronicle without a model on the world's days, not at an hour of them", async () => {
-      const result = await engine.generateTimeline({ world: 'Vael', calendar: VAEL as never, startDate: 'Lowtide 1, 300 AR', eventCount: 7, dryRun: true });
+      const result = await engine.generateTimeline({
+        world: 'Vael',
+        calendar: VAEL as never,
+        startDate: 'Lowtide 1, 300 AR',
+        eventCount: 7,
+        dryRun: true,
+      });
       for (const event of result.events) {
         expect(formatInWorld(result.calendar!, Date.parse(event.timestamp))).not.toMatch(/, \d\d:\d\d$/);
       }
     });
 
-    it("keeps a month or a year the model gave, and the calendar it gave it in", async () => {
+    it('keeps a month or a year the model gave, and the calendar it gave it in', async () => {
       const read = (text: string) => readWorldTimestamp(VAEL as never, text)!;
       const events: ExtractedEvent[] = ['Thaw 300 AR', 'Flooding 401 TC', '302 AR'].map((text, index) => {
         const date = read(text);
@@ -832,14 +1053,30 @@ describe('invented worlds', () => {
       created.push(result.graphId);
       const stored = await engine.listEvents(result.graphId);
       const shown = stored
-        .map((event) => formatInWorld(result.calendar!, Date.parse(event.timestamp), event.metadata?.datePrecision as never, event.metadata?.dateCalendar as never))
+        .map((event) =>
+          formatInWorld(
+            result.calendar!,
+            Date.parse(event.timestamp),
+            event.metadata?.datePrecision as never,
+            event.metadata?.dateCalendar as never
+          )
+        )
         .sort();
       expect(shown).toEqual(['302 AR', 'Flooding 401 TC', 'Thaw 300 AR'].sort());
     });
 
-    it('checks a simple calendar as a new graph\'s is, before asking any model', async () => {
+    it("checks a simple calendar as a new graph's is, before asking any model", async () => {
       await expect(
-        engine.generateTimeline({ world: 'Vael', calendar: { epochYear: 1000, eraLabel: 'AR', monthNames: Array.from({ length: 12 }, (_, i) => `Moon ${i + 1}`) } as never, eventCount: 3, dryRun: true })
+        engine.generateTimeline({
+          world: 'Vael',
+          calendar: {
+            epochYear: 1000,
+            eraLabel: 'AR',
+            monthNames: Array.from({ length: 12 }, (_, i) => `Moon ${i + 1}`),
+          } as never,
+          eventCount: 3,
+          dryRun: true,
+        })
       ).rejects.toThrow(/digit/);
     });
   });
@@ -871,8 +1108,25 @@ describe('invented worlds', () => {
     });
 
     it('reads month names sent as JSON text as the list, not as names with brackets', async () => {
-      const months = ['Thaw', 'Seedfall', 'Greening', 'Highsun', 'Brine', 'Harvest', 'Ember', 'Ashfall', 'Gale', 'Dimming', 'Frost', 'Deepwinter'];
-      const graph = await callTool(server, 'althistory_create_graph', { name: 'JSON months', epochYear: 1000, monthNames: JSON.stringify(months) });
+      const months = [
+        'Thaw',
+        'Seedfall',
+        'Greening',
+        'Highsun',
+        'Brine',
+        'Harvest',
+        'Ember',
+        'Ashfall',
+        'Gale',
+        'Dimming',
+        'Frost',
+        'Deepwinter',
+      ];
+      const graph = await callTool(server, 'althistory_create_graph', {
+        name: 'JSON months',
+        epochYear: 1000,
+        monthNames: JSON.stringify(months),
+      });
       created.push(graph.id);
       expect(graph.calendar.calendars[0].parts.map((part: { name: string }) => part.name)).toEqual(months);
     });
@@ -906,8 +1160,26 @@ describe('invented worlds', () => {
     });
 
     it('takes month names as a list over MCP, and dates the export in them', async () => {
-      const months = ['Thaw', 'Seedfall', 'Greening', 'Highsun', 'Brine', 'Harvest', 'Ember', 'Ashfall', 'Gale', 'Dimming', 'Frost', 'Deepwinter'];
-      const graph = await callTool(server, 'althistory_create_graph', { name: 'Named months', epochYear: 1000, eraLabel: 'AR', monthNames: months });
+      const months = [
+        'Thaw',
+        'Seedfall',
+        'Greening',
+        'Highsun',
+        'Brine',
+        'Harvest',
+        'Ember',
+        'Ashfall',
+        'Gale',
+        'Dimming',
+        'Frost',
+        'Deepwinter',
+      ];
+      const graph = await callTool(server, 'althistory_create_graph', {
+        name: 'Named months',
+        epochYear: 1000,
+        eraLabel: 'AR',
+        monthNames: months,
+      });
       created.push(graph.id);
       expect(graph.calendar).toEqual(legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR', monthNames: months }));
       await callTool(server, 'althistory_create_event', {
@@ -958,7 +1230,9 @@ describe('invented worlds', () => {
   describe('finding the running app', () => {
     it("recognises only althistory's own health report, so another server on port 3000 is never sent the key", () => {
       // What althistory answers while its services warm up (a 503), and when healthy.
-      expect(isAlthistoryHealth({ status: 'unhealthy', services: { graphService: true, eventRepository: false } })).toBe(true);
+      expect(
+        isAlthistoryHealth({ status: 'unhealthy', services: { graphService: true, eventRepository: false } })
+      ).toBe(true);
       expect(isAlthistoryHealth({ status: 'healthy', services: { graphService: true } })).toBe(true);
       // A dev server's page, another API's health check, nothing at all.
       expect(isAlthistoryHealth('<!doctype html><html></html>')).toBe(false);
@@ -973,7 +1247,9 @@ describe('invented worlds', () => {
       const saved = { scoped: process.env.ALTHISTORY_API_KEY, admin: process.env.ADMIN_API_KEY };
       const keyOf = async (options: ConstructorParameters<typeof ExecutionContext>[0]) => {
         const context = new ExecutionContext(options);
-        const found = (await context.getEngine()) as unknown as { client: { defaults: { headers: Record<string, string> } } };
+        const found = (await context.getEngine()) as unknown as {
+          client: { defaults: { headers: Record<string, string> } };
+        };
         expect(found).toBeInstanceOf(RemoteEngine);
         return found.client.defaults.headers['X-API-Key'];
       };
@@ -1069,7 +1345,10 @@ describe('invented worlds', () => {
       output.on('data', (chunk) => (written += chunk.toString()));
 
       server.start(input, output);
-      input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'althistory_list_graphs' } }) + '\n');
+      input.write(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'althistory_list_graphs' } }) +
+          '\n'
+      );
       input.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }) + '\n');
       input.end();
       await new Promise((resolve) => setImmediate(resolve));

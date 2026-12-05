@@ -4,13 +4,7 @@
 
 import { isIPv6 } from 'net';
 import { ApiKeyRepository } from '../repositories/ApiKeyRepository';
-import {
-  ApiKey,
-  Permission,
-  CreateApiKeyRequest,
-  CreateApiKeyResponse,
-  UpdateApiKeyRequest,
-} from '../models/ApiKey';
+import { ApiKey, Permission, CreateApiKeyRequest, CreateApiKeyResponse, UpdateApiKeyRequest } from '../models/ApiKey';
 
 export interface AuthServiceConfig {
   dataDir: string;
@@ -76,8 +70,13 @@ export function clientBucket(address: string): string {
   const front = groupsOf(head);
   const back = groupsOf(tail);
   const groups =
-    tail === undefined ? front : [...front, ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill('0'), ...back];
-  return `${groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16)).join(':')}::/64`;
+    tail === undefined
+      ? front
+      : [...front, ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill('0'), ...back];
+  return `${groups
+    .slice(0, 4)
+    .map((group) => parseInt(group, 16).toString(16))
+    .join(':')}::/64`;
 }
 
 /** The most clients whose failed attempts are remembered at once. */

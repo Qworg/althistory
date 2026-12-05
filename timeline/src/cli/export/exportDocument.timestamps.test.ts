@@ -22,7 +22,9 @@ describe('times in an export document the CLI renders', () => {
   });
 
   it('keeps an event and an arc whose times use an offset without minutes or a decimal comma', () => {
-    const parsed = parseExportDocument(document('1066-10-14T09:30+05', '1066-01-01T00:00:00,5Z', '1066-12-31T12:00+05'));
+    const parsed = parseExportDocument(
+      document('1066-10-14T09:30+05', '1066-01-01T00:00:00,5Z', '1066-12-31T12:00+05')
+    );
     expect(parsed.events[0]!.timestamp.toISOString()).toBe('1066-10-14T04:30:00.000Z');
     expect(parsed.arcs).toHaveLength(1);
     expect(parsed.arcs[0]!.end_time.toISOString()).toBe('1066-12-31T07:00:00.000Z');

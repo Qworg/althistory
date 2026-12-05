@@ -55,12 +55,7 @@ export class CacheInvalidationService {
    * Invalidate all temporal-related cache entries
    */
   async invalidateTemporalCache(): Promise<void> {
-    const patterns = [
-      'events:*',
-      'arcs:*',
-      'causal:*',
-      'inference:*'
-    ];
+    const patterns = ['events:*', 'arcs:*', 'causal:*', 'inference:*'];
     await this.cacheManager.invalidateByPatterns(patterns);
   }
 
@@ -70,14 +65,14 @@ export class CacheInvalidationService {
   async invalidateTimeRangeCache(timeRange: { start: Date; end: Date }): Promise<void> {
     const startTime = timeRange.start.toISOString();
     const endTime = timeRange.end.toISOString();
-    
+
     const patterns = [
       `events:range:${startTime}:${endTime}:*`,
       `arcs:overlap:${startTime}:${endTime}:*`,
       `events:actor:*:range:${startTime}:${endTime}:*`,
-      `inference:patterns:${startTime}:${endTime}:*`
+      `inference:patterns:${startTime}:${endTime}:*`,
     ];
-    
+
     await this.cacheManager.invalidateByPatterns(patterns);
   }
 

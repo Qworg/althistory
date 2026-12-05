@@ -73,10 +73,7 @@ describe('resolveGraphContext', () => {
   });
 
   it('uses a valid X-Graph-Id header and never consults the active graph', async () => {
-    const lookup = new FakeGraphLookup(
-      new Map([['graph-a', { id: 'graph-a' }]]),
-      { id: 'active-graph' }
-    );
+    const lookup = new FakeGraphLookup(new Map([['graph-a', { id: 'graph-a' }]]), { id: 'active-graph' });
     const { app, handlerCalls } = buildApp(lookup);
 
     const response = await request(app).get('/scoped').set('X-Graph-Id', 'graph-a').expect(200);
@@ -88,10 +85,7 @@ describe('resolveGraphContext', () => {
   });
 
   it('falls back to the active graph when no header is present', async () => {
-    const lookup = new FakeGraphLookup(
-      new Map([['active-graph', { id: 'active-graph' }]]),
-      { id: 'active-graph' }
-    );
+    const lookup = new FakeGraphLookup(new Map([['active-graph', { id: 'active-graph' }]]), { id: 'active-graph' });
     const { app, handlerCalls } = buildApp(lookup);
 
     const response = await request(app).get('/scoped').expect(200);
@@ -114,16 +108,10 @@ describe('resolveGraphContext', () => {
     it.each(malformedGraphIds)(
       'rejects %s with 400 and does not fall back to the active graph',
       async (_label, headerValue) => {
-        const lookup = new FakeGraphLookup(
-          new Map([['active-graph', { id: 'active-graph' }]]),
-          { id: 'active-graph' }
-        );
+        const lookup = new FakeGraphLookup(new Map([['active-graph', { id: 'active-graph' }]]), { id: 'active-graph' });
         const { app, handlerCalls } = buildApp(lookup);
 
-        const response = await request(app)
-          .get('/scoped')
-          .set('X-Graph-Id', headerValue)
-          .expect(400);
+        const response = await request(app).get('/scoped').set('X-Graph-Id', headerValue).expect(400);
 
         expect(response.body.error.message).toMatch(/Unsafe graph id/);
         expect(handlerCalls).toEqual([]);
@@ -136,10 +124,7 @@ describe('resolveGraphContext', () => {
   });
 
   it('returns 404 for a well-formed header naming a missing graph and does not fall back', async () => {
-    const lookup = new FakeGraphLookup(
-      new Map([['active-graph', { id: 'active-graph' }]]),
-      { id: 'active-graph' }
-    );
+    const lookup = new FakeGraphLookup(new Map([['active-graph', { id: 'active-graph' }]]), { id: 'active-graph' });
     const { app, handlerCalls } = buildApp(lookup);
 
     const response = await request(app).get('/scoped').set('X-Graph-Id', 'ghost-graph').expect(404);
@@ -172,10 +157,7 @@ describe('resolveGraphContext', () => {
     );
     const { app, handlerCalls } = buildApp(lookup);
 
-    const response = await request(app)
-      .get('/scoped')
-      .set('X-Graph-Id', 'graph-gone')
-      .expect(404);
+    const response = await request(app).get('/scoped').set('X-Graph-Id', 'graph-gone').expect(404);
 
     expect(response.body.error.message).toBe("Graph 'graph-gone' not found");
     expect(handlerCalls).toEqual([]);
@@ -197,7 +179,9 @@ describe('resolveGraphContext', () => {
   it('refuses a graph a copy is still filling, named by the header or as the active graph (#47)', async () => {
     const filling = { id: 'graph-filling', status: 'copying' };
     const named = buildApp(new FakeGraphLookup(new Map([[filling.id, filling]]), { id: 'graph-a' }));
-    expect((await request(named.app).get('/scoped').set('X-Graph-Id', filling.id).expect(409)).body.error.message).toContain('still being copied');
+    expect(
+      (await request(named.app).get('/scoped').set('X-Graph-Id', filling.id).expect(409)).body.error.message
+    ).toContain('still being copied');
     const active = buildApp(new FakeGraphLookup(new Map(), filling));
     await request(active.app).get('/scoped').expect(409);
     expect([...named.handlerCalls, ...active.handlerCalls]).toEqual([]);
@@ -281,7 +265,9 @@ describe('resolveGraphContext', () => {
     app.use((req: Request, _res: Response, next: NextFunction) => {
       req.requestId = 'test-request-id';
       req.startTime = Date.now();
-      (req as unknown as { apiKey: { canAccessGraph: (id: string) => boolean } }).apiKey = { canAccessGraph: () => allowed };
+      (req as unknown as { apiKey: { canAccessGraph: (id: string) => boolean } }).apiKey = {
+        canAccessGraph: () => allowed,
+      };
       next();
     });
     app.use(
@@ -294,7 +280,9 @@ describe('resolveGraphContext', () => {
       )
     );
     // Stands in for the access check every route mounts after the graph context.
-    app.use((_req: Request, res: Response, next: NextFunction) => (allowed ? next() : void res.status(403).json({ error: { message: 'no' } })));
+    app.use((_req: Request, res: Response, next: NextFunction) =>
+      allowed ? next() : void res.status(403).json({ error: { message: 'no' } })
+    );
     app.get('/scoped', (_req: Request, res: Response) => res.json({}));
     app.use(errorHandler);
 

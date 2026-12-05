@@ -124,11 +124,7 @@ export class McpServer {
   /**
    * Dispatches incoming JSON-RPC methods.
    */
-  private async dispatch(
-    method: string,
-    params?: Record<string, unknown>,
-    signal?: AbortSignal
-  ): Promise<unknown> {
+  private async dispatch(method: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     switch (method) {
       case 'initialize':
         return {
@@ -218,7 +214,9 @@ export class McpServer {
             throw new Error('Give either clear or a calendar, not both');
           }
           if (args.clear !== true && !calendar) {
-            throw new Error('Give calendar (calendars of any shape), or epochYear (with eraLabel, calendarName and monthNames if wanted), or clear: true');
+            throw new Error(
+              'Give calendar (calendars of any shape), or epochYear (with eraLabel, calendarName and monthNames if wanted), or clear: true'
+            );
           }
           toolOutput = await this.engine.setGraphCalendar(String(args.graphId), calendar ?? null);
           break;
@@ -295,9 +293,10 @@ export class McpServer {
 
         case 'althistory_ingest_text': {
           const validModes = ['pattern', 'llm', 'hybrid'] as const;
-          const mode = typeof args.mode === 'string' && (validModes as readonly string[]).includes(args.mode)
-            ? (args.mode as 'pattern' | 'llm' | 'hybrid')
-            : 'hybrid';
+          const mode =
+            typeof args.mode === 'string' && (validModes as readonly string[]).includes(args.mode)
+              ? (args.mode as 'pattern' | 'llm' | 'hybrid')
+              : 'hybrid';
 
           toolOutput = await this.engine.ingestText(
             args.graphId ? String(args.graphId) : undefined,
@@ -313,29 +312,35 @@ export class McpServer {
         }
 
         case 'althistory_generate_timeline': {
-          toolOutput = await this.engine.generateTimeline({
-            premise: optionalString(args.premise),
-            divergencePoint: optionalString(args.divergencePoint),
-            world: optionalString(args.world),
-            calendar: partialCalendarFrom(args),
-            startDate: args.startDate ? String(args.startDate) : undefined,
-            endDate: args.endDate ? String(args.endDate) : undefined,
-            eventCount: typeof args.eventCount === 'number' ? args.eventCount : undefined,
-            style: args.style as 'academic' | 'narrative' | 'concise' | undefined,
-            dryRun: Boolean(args.dryRun),
-          }, { signal });
+          toolOutput = await this.engine.generateTimeline(
+            {
+              premise: optionalString(args.premise),
+              divergencePoint: optionalString(args.divergencePoint),
+              world: optionalString(args.world),
+              calendar: partialCalendarFrom(args),
+              startDate: args.startDate ? String(args.startDate) : undefined,
+              endDate: args.endDate ? String(args.endDate) : undefined,
+              eventCount: typeof args.eventCount === 'number' ? args.eventCount : undefined,
+              style: args.style as 'academic' | 'narrative' | 'concise' | undefined,
+              dryRun: Boolean(args.dryRun),
+            },
+            { signal }
+          );
           break;
         }
 
         case 'althistory_branch_timeline': {
-          toolOutput = await this.engine.generateBranch({
-            sourceGraphId: String(args.sourceGraphId),
-            divergeAtEventId: String(args.divergeAtEventId),
-            counterfactualPrompt: String(args.counterfactualPrompt),
-            branchName: String(args.branchName),
-            eventCount: typeof args.eventCount === 'number' ? args.eventCount : undefined,
-            dryRun: Boolean(args.dryRun),
-          }, { signal });
+          toolOutput = await this.engine.generateBranch(
+            {
+              sourceGraphId: String(args.sourceGraphId),
+              divergeAtEventId: String(args.divergeAtEventId),
+              counterfactualPrompt: String(args.counterfactualPrompt),
+              branchName: String(args.branchName),
+              eventCount: typeof args.eventCount === 'number' ? args.eventCount : undefined,
+              dryRun: Boolean(args.dryRun),
+            },
+            { signal }
+          );
           break;
         }
 
@@ -344,12 +349,10 @@ export class McpServer {
           toolOutput = await this.engine.generateSimulate({
             graphId: String(args.graphId),
             steps: typeof args.steps === 'number' ? args.steps : undefined,
-            timeAdvanceMonths:
-              typeof args.timeAdvanceMonths === 'number' ? args.timeAdvanceMonths : undefined,
+            timeAdvanceMonths: typeof args.timeAdvanceMonths === 'number' ? args.timeAdvanceMonths : undefined,
             anchorEventId: args.anchorEventId ? String(args.anchorEventId) : undefined,
             domain,
-            aggressiveness:
-              typeof args.aggressiveness === 'number' ? args.aggressiveness : undefined,
+            aggressiveness: typeof args.aggressiveness === 'number' ? args.aggressiveness : undefined,
             seedContext: args.seedContext ? String(args.seedContext) : undefined,
             dryRun: Boolean(args.dryRun),
           });
@@ -376,9 +379,10 @@ export class McpServer {
 
         case 'althistory_export_context': {
           const validFormats = ['markdown', 'json', 'dot'] as const;
-          const format = typeof args.format === 'string' && (validFormats as readonly string[]).includes(args.format)
-            ? (args.format as 'markdown' | 'json' | 'dot')
-            : 'markdown';
+          const format =
+            typeof args.format === 'string' && (validFormats as readonly string[]).includes(args.format)
+              ? (args.format as 'markdown' | 'json' | 'dot')
+              : 'markdown';
 
           const exported = await this.engine.exportGraph(String(args.graphId), format);
           toolOutput = exported.content;
@@ -400,7 +404,12 @@ export class McpServer {
       // In a world, every date in the result also as the world writes it.
       if (typeof toolOutput === 'object' && toolOutput !== null) {
         const outputRecord = toolOutput as { graphId?: unknown; calendar?: unknown };
-        const graphId = typeof args.graphId === 'string' ? args.graphId : typeof outputRecord.graphId === 'string' ? outputRecord.graphId : undefined;
+        const graphId =
+          typeof args.graphId === 'string'
+            ? args.graphId
+            : typeof outputRecord.graphId === 'string'
+              ? outputRecord.graphId
+              : undefined;
         const calendar =
           storedCalendarSet(outputRecord.calendar) ??
           (graphId ? storedCalendarSet((await this.engine.getGraph(graphId).catch(() => undefined))?.calendar) : null);
@@ -432,10 +441,7 @@ export class McpServer {
   /**
    * Starts listening on stdio.
    */
-  start(
-    input: NodeJS.ReadableStream = process.stdin,
-    output: NodeJS.WritableStream = process.stdout
-  ): void {
+  start(input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout): void {
     if (this.isRunning) return;
     this.isRunning = true;
 

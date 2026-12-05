@@ -253,7 +253,12 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
   describe('link evidence (#31)', () => {
     const link = (args: Record<string, unknown>) =>
       server.handleMessage(
-        JSON.stringify({ jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'althistory_link_events', arguments: args } })
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 31,
+          method: 'tools/call',
+          params: { name: 'althistory_link_events', arguments: args },
+        })
       );
 
     it('documents evidence and its alias reasoning in the tool schema', () => {
@@ -265,7 +270,9 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
     it('accepts reasoning alone as the evidence', async () => {
       const a = await engine.createEvent(testGraphId, { description: 'A', timestamp: '1700-01-01T00:00:00Z' });
       const b = await engine.createEvent(testGraphId, { description: 'B', timestamp: '1701-01-01T00:00:00Z' });
-      const response = JSON.parse((await link({ graphId: testGraphId, causeId: a.id, effectId: b.id, reasoning: 'An older client' }))!);
+      const response = JSON.parse(
+        (await link({ graphId: testGraphId, causeId: a.id, effectId: b.id, reasoning: 'An older client' }))!
+      );
       expect(response.result.isError).toBeUndefined();
       expect((await engine.listCausalLinks(testGraphId)).map((l) => l.reasoning)).toEqual(['An older client']);
     });
@@ -273,22 +280,25 @@ describe('CLI Phase 6: Model Context Protocol (MCP) Server & Tooling', () => {
     it('refuses blank evidence even when reasoning is blank too', async () => {
       const a = await engine.createEvent(testGraphId, { description: 'A', timestamp: '1700-01-01T00:00:00Z' });
       const b = await engine.createEvent(testGraphId, { description: 'B', timestamp: '1701-01-01T00:00:00Z' });
-      const response = JSON.parse((await link({ graphId: testGraphId, causeId: a.id, effectId: b.id, evidence: ' ', reasoning: '' }))!);
+      const response = JSON.parse(
+        (await link({ graphId: testGraphId, causeId: a.id, effectId: b.id, evidence: ' ', reasoning: '' }))!
+      );
       expect(response.result.isError).toBe(true);
       expect(response.result.content[0].text).toMatch(/evidence is required/);
     });
 
-    it.each([['missing', {}], ['empty', { evidence: '' }], ['whitespace', { evidence: '   ' }]])(
-      'refuses a link whose evidence is %s, and writes nothing',
-      async (_name, extra) => {
-        const a = await engine.createEvent(testGraphId, { description: 'A', timestamp: '1700-01-01T00:00:00Z' });
-        const b = await engine.createEvent(testGraphId, { description: 'B', timestamp: '1701-01-01T00:00:00Z' });
-        const response = JSON.parse((await link({ graphId: testGraphId, causeId: a.id, effectId: b.id, ...extra }))!);
-        expect(response.result.isError).toBe(true);
-        expect(response.result.content[0].text).toMatch(/evidence is required/);
-        expect(await engine.listCausalLinks(testGraphId)).toEqual([]);
-      }
-    );
+    it.each([
+      ['missing', {}],
+      ['empty', { evidence: '' }],
+      ['whitespace', { evidence: '   ' }],
+    ])('refuses a link whose evidence is %s, and writes nothing', async (_name, extra) => {
+      const a = await engine.createEvent(testGraphId, { description: 'A', timestamp: '1700-01-01T00:00:00Z' });
+      const b = await engine.createEvent(testGraphId, { description: 'B', timestamp: '1701-01-01T00:00:00Z' });
+      const response = JSON.parse((await link({ graphId: testGraphId, causeId: a.id, effectId: b.id, ...extra }))!);
+      expect(response.result.isError).toBe(true);
+      expect(response.result.content[0].text).toMatch(/evidence is required/);
+      expect(await engine.listCausalLinks(testGraphId)).toEqual([]);
+    });
 
     it('stores the evidence it is given', async () => {
       const a = await engine.createEvent(testGraphId, { description: 'A', timestamp: '1700-01-01T00:00:00Z' });

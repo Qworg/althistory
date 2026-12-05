@@ -37,7 +37,14 @@ export interface LiveRebuildMarkerStore {
   list(): Promise<LiveRebuildMarker[]>;
 }
 
-const REASONS: ReadonlySet<string> = new Set<ReplacedReason>(['rollback', 'branch', 'merge', 'import', 'commit', 'sync']);
+const REASONS: ReadonlySet<string> = new Set<ReplacedReason>([
+  'rollback',
+  'branch',
+  'merge',
+  'import',
+  'commit',
+  'sync',
+]);
 
 export class FileLiveRebuildMarkers implements LiveRebuildMarkerStore {
   constructor(private readonly directory: string) {}
@@ -83,7 +90,9 @@ export class FileLiveRebuildMarkers implements LiveRebuildMarkerStore {
       let reason: ReplacedReason = 'sync';
       let startedAt = '';
       try {
-        const stored = JSON.parse(await fs.promises.readFile(path.join(this.directory, name), 'utf-8')) as Partial<LiveRebuildMarker>;
+        const stored = JSON.parse(
+          await fs.promises.readFile(path.join(this.directory, name), 'utf-8')
+        ) as Partial<LiveRebuildMarker>;
         if (typeof stored.reason === 'string' && REASONS.has(stored.reason)) reason = stored.reason;
         if (typeof stored.startedAt === 'string') startedAt = stored.startedAt;
       } catch {

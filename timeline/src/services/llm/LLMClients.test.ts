@@ -73,15 +73,19 @@ describe('OpenAIClient', () => {
   });
 
   it('lets the SDK retry, and reports an answer cut off by the token limit as truncated', async () => {
-    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'length', message: { content: '{"events":[{"descr' } }] });
+    mocks.openAiCreate.mockResolvedValue({
+      choices: [{ finish_reason: 'length', message: { content: '{"events":[{"descr' } }],
+    });
     const client = new OpenAIClient({ apiKey: 'k' });
     await expect(client.extractEvents('text')).rejects.toBeInstanceOf(LLMOutputTruncatedError);
     expect(mocks.openAiConstructor.mock.calls[0]![0]).not.toHaveProperty('maxRetries', 0);
     expect(mocks.openAiCreate.mock.calls[0]![0]).toMatchObject({ max_tokens: 16384 });
   });
 
-  it("asks a known model for its own output limit, and sends none for a model it does not know", async () => {
-    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }] });
+  it('asks a known model for its own output limit, and sends none for a model it does not know', async () => {
+    mocks.openAiCreate.mockResolvedValue({
+      choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }],
+    });
     const sent = async (model: string): Promise<Record<string, unknown>> => {
       mocks.openAiCreate.mockClear();
       await new OpenAIClient({ apiKey: 'k', model }).extractEvents('text');
@@ -99,7 +103,9 @@ describe('OpenAIClient', () => {
   });
 
   it('sends a reasoning model no max_tokens and no temperature, and an asked-for limit as max_completion_tokens', async () => {
-    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }] });
+    mocks.openAiCreate.mockResolvedValue({
+      choices: [{ finish_reason: 'stop', message: { content: '{"events":[]}' } }],
+    });
     await new OpenAIClient({ apiKey: 'k', model: 'o3-mini' }).extractEvents('text');
     const plain = mocks.openAiCreate.mock.calls[0]![0] as Record<string, unknown>;
     expect(plain).not.toHaveProperty('max_tokens');
@@ -112,20 +118,35 @@ describe('OpenAIClient', () => {
   });
 
   it('knows a point version of a reasoning model as one, and names the parameter it hit when cut off', async () => {
-    for (const model of ['gpt-5.1', 'gpt-5.2', 'gpt-5.1-codex', 'o3', 'o4-mini']) expect(isOpenAIReasoningModel(model), model).toBe(true);
-    for (const model of ['gpt-4o', 'gpt-50', 'o10', 'gpt-4.1']) expect(isOpenAIReasoningModel(model), model).toBe(false);
-    mocks.openAiCreate.mockResolvedValue({ choices: [{ finish_reason: 'length', message: { content: '{"events":[' } }] });
-    await expect(new OpenAIClient({ apiKey: 'k', model: 'gpt-5.1', maxTokens: 9000 }).extractEvents('text')).rejects.toThrow(/stopped at max_completion_tokens \(9000\)/);
+    for (const model of ['gpt-5.1', 'gpt-5.2', 'gpt-5.1-codex', 'o3', 'o4-mini'])
+      expect(isOpenAIReasoningModel(model), model).toBe(true);
+    for (const model of ['gpt-4o', 'gpt-50', 'o10', 'gpt-4.1'])
+      expect(isOpenAIReasoningModel(model), model).toBe(false);
+    mocks.openAiCreate.mockResolvedValue({
+      choices: [{ finish_reason: 'length', message: { content: '{"events":[' } }],
+    });
+    await expect(
+      new OpenAIClient({ apiKey: 'k', model: 'gpt-5.1', maxTokens: 9000 }).extractEvents('text')
+    ).rejects.toThrow(/stopped at max_completion_tokens \(9000\)/);
     expect(mocks.openAiCreate.mock.calls.at(-1)![0]).toMatchObject({ max_completion_tokens: 9000 });
   });
 
   it('keeps the key out of a refused request, saying only that the key was refused', async () => {
-    const refused = Object.assign(new Error('401 Incorrect API key provided: sk-proj-****WXYZ. You can find your API key at https://platform.openai.com/account/api-keys.'), { status: 401 });
+    const refused = Object.assign(
+      new Error(
+        '401 Incorrect API key provided: sk-proj-****WXYZ. You can find your API key at https://platform.openai.com/account/api-keys.'
+      ),
+      { status: 401 }
+    );
     mocks.openAiCreate.mockRejectedValue(refused);
     const failure = new OpenAIClient({ apiKey: 'k' }).extractEvents('text');
-    await expect(failure).rejects.toThrow('OpenAI request to gpt-4o-mini failed: 401: the provider refused the API key');
+    await expect(failure).rejects.toThrow(
+      'OpenAI request to gpt-4o-mini failed: 401: the provider refused the API key'
+    );
     // And a key quoted in any other error's text is taken out.
-    expect(describeLLMError(new Error('upstream said: bad key sk-ant-api03-abcdefgh used'))).toBe('upstream said: bad key [redacted] used');
+    expect(describeLLMError(new Error('upstream said: bad key sk-ant-api03-abcdefgh used'))).toBe(
+      'upstream said: bad key [redacted] used'
+    );
   });
 
   it('reports a request that failed with the model it was for', async () => {
@@ -249,7 +270,10 @@ describe('AnthropicClient', () => {
   });
 
   it('reports an answer cut off at max_tokens as truncated, not as a parse error', async () => {
-    mocks.anthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: '{"events":[{"description":"Half' }], stop_reason: 'max_tokens' });
+    mocks.anthropicCreate.mockResolvedValue({
+      content: [{ type: 'text', text: '{"events":[{"description":"Half' }],
+      stop_reason: 'max_tokens',
+    });
     const failure = new AnthropicClient({ apiKey: 'k', maxTokens: 500 }).extractEvents('text');
     await expect(failure).rejects.toBeInstanceOf(LLMOutputTruncatedError);
     await expect(failure).rejects.toThrow(/stopped at max_tokens \(500\)/);
@@ -258,12 +282,20 @@ describe('AnthropicClient', () => {
   it('reports a refusal as one, with its category when the API gives one', async () => {
     mocks.anthropicCreate.mockResolvedValue({ content: [], stop_reason: 'refusal' });
     await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).rejects.toBeInstanceOf(LLMRefusalError);
-    mocks.anthropicCreate.mockResolvedValue({ content: [], stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: null } });
-    await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).rejects.toThrow(/stop reason "refusal", category "cyber"/);
+    mocks.anthropicCreate.mockResolvedValue({
+      content: [],
+      stop_reason: 'refusal',
+      stop_details: { type: 'refusal', category: 'cyber', explanation: null },
+    });
+    await expect(new AnthropicClient({ apiKey: 'k' }).extractEvents('text')).rejects.toThrow(
+      /stop reason "refusal", category "cyber"/
+    );
   });
 
   it('names the model when the request fails, so the caller can say why the model was not used', async () => {
-    mocks.anthropicCreate.mockRejectedValue(new Error('404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-5-haiku-latest"}}'));
+    mocks.anthropicCreate.mockRejectedValue(
+      new Error('404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-5-haiku-latest"}}')
+    );
     const failure = new AnthropicClient({ apiKey: 'k', model: 'claude-3-5-haiku-latest' }).extractEvents('text');
     await expect(failure).rejects.toBeInstanceOf(LLMRequestError);
     await expect(failure).rejects.toThrow(/Anthropic request to claude-3-5-haiku-latest failed: 404 .*not_found_error/);
@@ -295,21 +327,42 @@ describe('AnthropicClient', () => {
       version: 2 as const,
       dayLength: 86_400,
       primary: 'reckoning',
-      calendars: [{ id: 'reckoning', name: 'the Reckoning', parts: [{ name: 'Thaw', days: 30 }, { name: 'Gale', days: 30 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+      calendars: [
+        {
+          id: 'reckoning',
+          name: 'the Reckoning',
+          parts: [
+            { name: 'Thaw', days: 30 },
+            { name: 'Gale', days: 30 },
+          ],
+          epoch: 0,
+          eras: [{ label: 'AR', from: 1 }],
+        },
+      ],
     };
     const thaw = readWorldTimestamp(vael, 'Thaw 312 AR')!;
     mocks.anthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: '{"relationships":[]}' }] });
     const client = new AnthropicClient({ apiKey: 'test-key' });
     const event = (tempId: string) => ({
-      tempId, description: `The river rose ${tempId}`, actor: 'A', target: 'B', timestamp: thaw.iso, datePrecision: 'month' as const,
-      confidence: 0.5, source: { type: 'llm' as const, extractedAt: '2020-01-01T00:00:00Z' }, selected: true, edited: false,
+      tempId,
+      description: `The river rose ${tempId}`,
+      actor: 'A',
+      target: 'B',
+      timestamp: thaw.iso,
+      datePrecision: 'month' as const,
+      confidence: 0.5,
+      source: { type: 'llm' as const, extractedAt: '2020-01-01T00:00:00Z' },
+      selected: true,
+      edited: false,
     });
     await client.suggestRelationships([event('a'), event('b')], { calendar: vael });
     const sent = JSON.stringify(mocks.anthropicCreate.mock.calls[0]![0]);
     expect(sent).toContain('(Thaw 312 AR)');
 
     mocks.anthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: '{"events":[]}' }] });
-    await client.extractEvents('text', { calendar: vael, defaultTimeRange: { start: thaw.iso, end: thaw.iso } }).catch(() => []);
+    await client
+      .extractEvents('text', { calendar: vael, defaultTimeRange: { start: thaw.iso, end: thaw.iso } })
+      .catch(() => []);
     const extraction = JSON.stringify(mocks.anthropicCreate.mock.calls[1]![0]);
     expect(extraction).toContain('Default time range: Thaw 1, 312 AR to Thaw 1, 312 AR');
     expect(extraction).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
@@ -358,16 +411,12 @@ describe('createLLMClient', () => {
 describe('FetchHttpClient allowlist', () => {
   it('refuses a non-HTTPS URL before making a request', async () => {
     const client = new FetchHttpClient(1000);
-    await expect(client.request({ url: 'http://en.wikipedia.org/wiki/X' })).rejects.toThrow(
-      /non-HTTPS/
-    );
+    await expect(client.request({ url: 'http://en.wikipedia.org/wiki/X' })).rejects.toThrow(/non-HTTPS/);
   });
 
   it('refuses a host outside the allowlist', async () => {
     const client = new FetchHttpClient(1000);
-    await expect(client.request({ url: 'https://evil.example.com/steal' })).rejects.toThrow(
-      /disallowed host/
-    );
+    await expect(client.request({ url: 'https://evil.example.com/steal' })).rejects.toThrow(/disallowed host/);
   });
 
   it('does not call global fetch for a rejected host', async () => {

@@ -74,7 +74,14 @@ describe('VersionRepository pack lookups', () => {
   it('reads a pack written after the index was made', async () => {
     const missing = 'e'.repeat(64);
     await repository.getObject('g1', missing);
-    const pack = { id: 'late', createdAt: new Date().toISOString(), versionRange: { start: 0, end: 0 }, objects: { [missing]: { type: 'event', data: { id: 'late' } } }, trees: {}, versions: [] };
+    const pack = {
+      id: 'late',
+      createdAt: new Date().toISOString(),
+      versionRange: { start: 0, end: 0 },
+      objects: { [missing]: { type: 'event', data: { id: 'late' } } },
+      trees: {},
+      versions: [],
+    };
     await fs.promises.writeFile(path.join(dir, 'graphs', 'g1', 'packs', 'late.json'), JSON.stringify(pack));
     expect((await repository.getObject('g1', missing))?.data).toMatchObject({ id: 'late' });
   });

@@ -10,7 +10,7 @@ describe('GraphCopyService Unit Tests', () => {
     // Create mock session
     mockSession = {
       run: vi.fn(),
-      close: vi.fn()
+      close: vi.fn(),
     } as any;
 
     graphCopyService = new GraphCopyService(mockSession);
@@ -25,44 +25,36 @@ describe('GraphCopyService Unit Tests', () => {
       // Mock total counts query
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any) // totalNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // totalRelationships
         // Mock node batch copy
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any)
         // Mock relationship batch copy
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any)
         // Mock the removal of the copy markers
         .mockResolvedValueOnce({ records: [] } as any)
         // Mock integrity validation queries
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any) // source node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any) // target node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any) // source relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any) // target relationship counts
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any); // orphaned relationships
 
       // Act
@@ -91,44 +83,44 @@ describe('GraphCopyService Unit Tests', () => {
       // Mock queries for larger dataset requiring multiple batches
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(25)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(25)) }],
         } as any) // totalNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(15)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(15)) }],
         } as any) // totalRelationships
         // Mock multiple node batches
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }],
         } as any)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }],
         } as any)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any)
         // Mock multiple relationship batches
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }],
         } as any)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any)
         // Mock integrity validation (simplified)
         .mockResolvedValue({
-          records: []
+          records: [],
         } as any);
 
       // Act
       const result = await graphCopyService.copyFullGraph(sourceGraphId, targetGraphId, {
         batchSize: 10,
         progressCallback,
-        validateIntegrity: false // Skip integrity validation for this test
+        validateIntegrity: false, // Skip integrity validation for this test
       });
 
       // Assert
       expect(result.success).toBe(true);
       expect(progressUpdates.length).toBeGreaterThan(0);
-      
+
       // Verify progress increases
       for (let i = 1; i < progressUpdates.length; i++) {
         expect(progressUpdates[i].percentage).toBeGreaterThanOrEqual(progressUpdates[i - 1].percentage);
@@ -143,14 +135,14 @@ describe('GraphCopyService Unit Tests', () => {
       // Mock total counts
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(10)) }],
         } as any) // totalNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any) // totalRelationships
         // Mock successful first batch
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any)
         // Mock failed second batch
         .mockRejectedValueOnce(new Error('Database connection lost'));
@@ -158,7 +150,7 @@ describe('GraphCopyService Unit Tests', () => {
       // Act
       const result = await graphCopyService.copyFullGraph(sourceGraphId, targetGraphId, {
         batchSize: 5,
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -178,37 +170,38 @@ describe('GraphCopyService Unit Tests', () => {
       // Mock successful copy
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // totalNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }],
         } as any) // totalRelationships
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // node batch
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }],
         } as any); // relationship batch
 
       // Act
       const result = await graphCopyService.copyFullGraph(sourceGraphId, targetGraphId, {
         preserveIds: true,
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
       expect(result.success).toBe(true);
-      
+
       // Verify that the node batch copy was called with preserveIds: true
-      const nodeCallArgs = vi.mocked(mockSession.run).mock.calls.find(call => 
-        call[1] && call[1].preserveIds === true
-      );
+      const nodeCallArgs = vi
+        .mocked(mockSession.run)
+        .mock.calls.find((call) => call[1] && call[1].preserveIds === true);
       expect(nodeCallArgs).toBeDefined();
     });
   });
 
   describe('a copy keeps the ids of what it copies (#35)', () => {
-    const answer = (count: number) => ({ records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(count)) }] }) as never;
+    const answer = (count: number) =>
+      ({ records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(count)) }] }) as never;
 
     it('keeps ids unless told not to, and removes the copy markers once the relationships are copied', async () => {
       vi.mocked(mockSession.run).mockResolvedValue(answer(1));
@@ -239,7 +232,11 @@ describe('GraphCopyService Unit Tests', () => {
 
     it('confines a time-range selection to the graph before it looks at the range', async () => {
       vi.mocked(mockSession.run).mockResolvedValue(answer());
-      await graphCopyService.copyByTimeRange('src', { start: new Date('1900-01-01T00:00:00Z'), end: new Date('1910-01-01T00:00:00Z') }, 'dst');
+      await graphCopyService.copyByTimeRange(
+        'src',
+        { start: new Date('1900-01-01T00:00:00Z'), end: new Date('1910-01-01T00:00:00Z') },
+        'dst'
+      );
       const selection = queries().find((q) => q.includes('datetime($startTime)'));
       // `A OR B AND C` is `A OR (B AND C)`: without the brackets every node of the graph matched.
       expect(selection).toContain("WHERE (n.graphId = $graphId OR $graphId = 'default')");
@@ -267,18 +264,28 @@ describe('GraphCopyService Unit Tests', () => {
       (mockSession.run as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (query: unknown) =>
         String(query).includes('datetime($startTime)')
           ? ({ records: [{ get: () => 'e1' }, { get: () => 'e2' }] } as never)
-          : answer());
+          : answer()
+      );
       const beforeCopy = vi.fn(async (_selected: ReadonlySet<string> | null) => {
         expect(queries().some((q) => q.includes('apoc.create.node'))).toBe(false);
       });
-      await graphCopyService.copyByTimeRange('src', { start: new Date('1900-01-01T00:00:00Z'), end: new Date('1910-01-01T00:00:00Z') }, 'dst', { beforeCopy });
+      await graphCopyService.copyByTimeRange(
+        'src',
+        { start: new Date('1900-01-01T00:00:00Z'), end: new Date('1910-01-01T00:00:00Z') },
+        'dst',
+        { beforeCopy }
+      );
       expect(beforeCopy).toHaveBeenCalledTimes(1);
       expect([...(beforeCopy.mock.calls[0]?.[0] ?? [])]).toEqual(['e1', 'e2']);
     });
 
     it('writes nothing, and says so, when the hook refuses', async () => {
       vi.mocked(mockSession.run).mockResolvedValue(answer());
-      const result = await graphCopyService.copyFullGraph('src', 'dst', { beforeCopy: async () => { throw new Error('no version'); } });
+      const result = await graphCopyService.copyFullGraph('src', 'dst', {
+        beforeCopy: async () => {
+          throw new Error('no version');
+        },
+      });
       expect(result.success).toBe(false);
       expect(result.errors?.join(' ')).toContain('no version');
       expect(queries().some((q) => q.includes('apoc.create.node'))).toBe(false);
@@ -294,7 +301,8 @@ describe('GraphCopyService Unit Tests', () => {
     const script = (target: { nodes: number; relationships: number }) =>
       (mockSession.run as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (query: unknown) => {
         const q = String(query);
-        if (q.includes('datetime($startTime)') || q.includes('n.actor IN')) return { records: [{ get: () => 'e1' }, { get: () => 'e2' }] } as never;
+        if (q.includes('datetime($startTime)') || q.includes('n.actor IN'))
+          return { records: [{ get: () => 'e1' }, { get: () => 'e2' }] } as never;
         if (q.includes('RETURN id(r) as relId')) return { records: [{ get: () => Integer.fromNumber(7) }] } as never;
         if (q.includes('count(r) AS total')) return count(target.relationships);
         if (q.includes('count(n) AS total')) return count(target.nodes / 3);
@@ -305,7 +313,9 @@ describe('GraphCopyService Unit Tests', () => {
     it('validates a partial copy against what it selected, and passes when the target holds it', async () => {
       script({ nodes: 6, relationships: 1 });
       const result = await graphCopyService.copyByTimeRange('src', range, 'dst');
-      expect(queries().some((q) => q.includes('MATCH (n:Event {graphId: $graphId}) WHERE n.id IS NOT NULL RETURN count(n)'))).toBe(true);
+      expect(
+        queries().some((q) => q.includes('MATCH (n:Event {graphId: $graphId}) WHERE n.id IS NOT NULL RETURN count(n)'))
+      ).toBe(true);
       expect(result.success).toBe(true);
     });
 
@@ -353,16 +363,24 @@ describe('GraphCopyService Unit Tests', () => {
     it('places the copied arcs the way the version recorded them', async () => {
       script({ nodes: 6, relationships: 1 });
       const plan = { arcs: new Map([['mid', { parent: null, level: 0 }]]) };
-      await graphCopyService.copyByEntityFilter('src', { actors: ['A'] }, 'dst', { beforeCopy: async () => plan, validateIntegrity: false });
-      const placement = vi.mocked(mockSession.run).mock.calls.find((call) => String(call[0]).includes('apoc.convert.fromJsonMap'));
+      await graphCopyService.copyByEntityFilter('src', { actors: ['A'] }, 'dst', {
+        beforeCopy: async () => plan,
+        validateIntegrity: false,
+      });
+      const placement = vi
+        .mocked(mockSession.run)
+        .mock.calls.find((call) => String(call[0]).includes('apoc.convert.fromJsonMap'));
       expect(placement).toBeDefined();
-      expect((placement?.[1] as { rows: Array<{ id: string; parent: string | null }> }).rows).toMatchObject([{ id: 'mid', parent: null }]);
+      expect((placement?.[1] as { rows: Array<{ id: string; parent: string | null }> }).rows).toMatchObject([
+        { id: 'mid', parent: null },
+      ]);
     });
 
     it('fails a partial copy that holds a relationship without an endpoint', async () => {
       (mockSession.run as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (query: unknown) => {
         const q = String(query);
-        if (q.includes('datetime($startTime)')) return { records: [{ get: () => 'Event:e1' }, { get: () => 'Event:e2' }] } as never;
+        if (q.includes('datetime($startTime)'))
+          return { records: [{ get: () => 'Event:e1' }, { get: () => 'Event:e2' }] } as never;
         if (q.includes('RETURN id(r) as relId')) return { records: [{ get: () => Integer.fromNumber(7) }] } as never;
         if (q.includes('count(r) AS total')) return count(1);
         if (q.includes('count(n) AS total')) return count(2);
@@ -378,7 +396,7 @@ describe('GraphCopyService Unit Tests', () => {
       vi.mocked(mockSession.run).mockResolvedValue(count(1));
       await graphCopyService.copyByEntityFilter('src', { actors: ['A'] }, 'dst', { validateIntegrity: false });
       const selection = queries().find((q) => q.includes('n.actor IN'));
-      expect(selection).toContain("AS nodeKey");
+      expect(selection).toContain('AS nodeKey');
       const copy = queries().find((q) => q.includes('apoc.create.node'));
       expect(copy).toContain("(l + ':' + n.id) IN $nodeIds");
       const relationships = queries().find((q) => q.includes('RETURN id(r) as relId'));
@@ -389,7 +407,10 @@ describe('GraphCopyService Unit Tests', () => {
     it('places an arc by removing its parent key, and reads metadata stored as nothing or as an empty string', async () => {
       vi.mocked(mockSession.run).mockResolvedValue(count(1));
       const plan = { arcs: new Map([['mid', { parent: null, level: 0 }]]) };
-      await graphCopyService.copyByEntityFilter('src', { actors: ['A'] }, 'dst', { beforeCopy: async () => plan, validateIntegrity: false });
+      await graphCopyService.copyByEntityFilter('src', { actors: ['A'] }, 'dst', {
+        beforeCopy: async () => plan,
+        validateIntegrity: false,
+      });
       const placement = queries().find((q) => q.includes('apoc.convert.fromJsonMap'));
       expect(placement).toContain("apoc.map.removeKey(meta, 'parentArcId')");
       expect(placement).toContain("a.metadata IS NULL OR a.metadata = ''");
@@ -417,7 +438,7 @@ describe('GraphCopyService Unit Tests', () => {
         copiedNodes: 5,
         copiedRelationships: 3,
         duration: 1000,
-        success: true
+        success: true,
       };
 
       // Mock integrity validation queries
@@ -426,31 +447,27 @@ describe('GraphCopyService Unit Tests', () => {
         .mockResolvedValueOnce({
           records: [
             { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) },
-            { get: vi.fn().mockReturnValueOnce('Arc').mockReturnValueOnce(Integer.fromNumber(2)) }
-          ]
+            { get: vi.fn().mockReturnValueOnce('Arc').mockReturnValueOnce(Integer.fromNumber(2)) },
+          ],
         } as any)
         // Target node counts
         .mockResolvedValueOnce({
           records: [
             { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) },
-            { get: vi.fn().mockReturnValueOnce('Arc').mockReturnValueOnce(Integer.fromNumber(2)) }
-          ]
+            { get: vi.fn().mockReturnValueOnce('Arc').mockReturnValueOnce(Integer.fromNumber(2)) },
+          ],
         } as any)
         // Source relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any)
         // Target relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any)
         // Orphaned relationships
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any);
 
       // Act
@@ -472,38 +489,30 @@ describe('GraphCopyService Unit Tests', () => {
         copiedNodes: 3,
         copiedRelationships: 2,
         duration: 1000,
-        success: true
+        success: true,
       };
 
       // Mock integrity validation queries showing missing nodes
       vi.mocked(mockSession.run)
         // Source node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }],
         } as any)
         // Target node counts (missing nodes)
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any)
         // Source relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(2)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(2)) }],
         } as any)
         // Target relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(2)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(2)) }],
         } as any)
         // Orphaned relationships
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any);
 
       // Act
@@ -524,38 +533,30 @@ describe('GraphCopyService Unit Tests', () => {
         copiedNodes: 5,
         copiedRelationships: 2,
         duration: 1000,
-        success: true
+        success: true,
       };
 
       // Mock integrity validation queries showing missing relationships
       vi.mocked(mockSession.run)
         // Source node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }],
         } as any)
         // Target node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }],
         } as any)
         // Source relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(4)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(4)) }],
         } as any)
         // Target relationship counts (missing relationships)
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(2)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(2)) }],
         } as any)
         // Orphaned relationships
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any);
 
       // Act
@@ -576,40 +577,30 @@ describe('GraphCopyService Unit Tests', () => {
         copiedNodes: 5,
         copiedRelationships: 3,
         duration: 1000,
-        success: true
+        success: true,
       };
 
       // Mock integrity validation queries showing orphaned relationships
       vi.mocked(mockSession.run)
         // Source node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }],
         } as any)
         // Target node counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('Event').mockReturnValueOnce(Integer.fromNumber(5)) }],
         } as any)
         // Source relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any)
         // Target relationship counts
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }
-          ]
+          records: [{ get: vi.fn().mockReturnValueOnce('PART_OF').mockReturnValueOnce(Integer.fromNumber(3)) }],
         } as any)
         // Orphaned relationships
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValue('CAUSES relationship with missing endpoint') }
-          ]
+          records: [{ get: vi.fn().mockReturnValue('CAUSES relationship with missing endpoint') }],
         } as any);
 
       // Act
@@ -630,7 +621,7 @@ describe('GraphCopyService Unit Tests', () => {
         copiedNodes: 5,
         copiedRelationships: 3,
         duration: 1000,
-        success: true
+        success: true,
       };
 
       // Mock database error during integrity validation
@@ -687,22 +678,22 @@ describe('GraphCopyService Unit Tests', () => {
       // Mock successful copy with small dataset
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any) // totalNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // totalRelationships
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any) // node batch
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // relationship batch
         .mockResolvedValueOnce({ records: [] } as any); // marker removal
 
       // Act
       const result = await graphCopyService.copyFullGraph(sourceGraphId, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -719,22 +710,22 @@ describe('GraphCopyService Unit Tests', () => {
       // Mock successful copy
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any) // totalNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // totalRelationships
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(5)) }],
         } as any) // node batch
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // relationship batch
         .mockResolvedValueOnce({ records: [] } as any); // marker removal
 
       // Act
       const result = await graphCopyService.copyFullGraph(sourceGraphId, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -752,7 +743,7 @@ describe('GraphCopyService Unit Tests', () => {
       const targetGraphId = 'test-target';
       const timeRange = {
         start: new Date('2023-01-01T00:00:00Z'),
-        end: new Date('2023-12-31T23:59:59Z')
+        end: new Date('2023-12-31T23:59:59Z'),
       };
 
       // Mock time range filtering
@@ -761,25 +752,22 @@ describe('GraphCopyService Unit Tests', () => {
           records: [
             { get: vi.fn().mockReturnValue('event1') },
             { get: vi.fn().mockReturnValue('event2') },
-            { get: vi.fn().mockReturnValue('arc1') }
-          ]
+            { get: vi.fn().mockReturnValue('arc1') },
+          ],
         } as any) // getNodesInTimeRange
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(3)) }],
         } as any) // copyNodeBatchByIds
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValue('1') },
-            { get: vi.fn().mockReturnValue('2') }
-          ]
+          records: [{ get: vi.fn().mockReturnValue('1') }, { get: vi.fn().mockReturnValue('2') }],
         } as any) // getRelationshipsBetweenNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }],
         } as any); // copyRelationshipBatchByIds
 
       // Act
       const result = await graphCopyService.copyByTimeRange(sourceGraphId, timeRange, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -796,27 +784,27 @@ describe('GraphCopyService Unit Tests', () => {
       const targetGraphId = 'test-target';
       const timeRange = {
         start: new Date('2025-01-01T00:00:00Z'),
-        end: new Date('2025-12-31T23:59:59Z')
+        end: new Date('2025-12-31T23:59:59Z'),
       };
 
       // Mock empty results
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any) // getNodesInTimeRange (empty)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }],
         } as any) // copyNodeBatchByIds (no nodes)
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any) // getRelationshipsBetweenNodes (empty)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }],
         } as any); // copyRelationshipBatchByIds (no relationships)
 
       // Act
       const result = await graphCopyService.copyByTimeRange(sourceGraphId, timeRange, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -831,7 +819,7 @@ describe('GraphCopyService Unit Tests', () => {
       const targetGraphId = 'test-target';
       const timeRange = {
         start: new Date('2023-01-01T00:00:00Z'),
-        end: new Date('2023-12-31T23:59:59Z')
+        end: new Date('2023-12-31T23:59:59Z'),
       };
 
       // Mock error during node filtering
@@ -856,32 +844,27 @@ describe('GraphCopyService Unit Tests', () => {
       const sourceGraphId = 'test-source';
       const targetGraphId = 'test-target';
       const filter = {
-        actors: ['Napoleon', 'Wellington']
+        actors: ['Napoleon', 'Wellington'],
       };
 
       // Mock entity filtering
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValue('event1') },
-            { get: vi.fn().mockReturnValue('event2') }
-          ]
+          records: [{ get: vi.fn().mockReturnValue('event1') }, { get: vi.fn().mockReturnValue('event2') }],
         } as any) // getNodesMatchingFilter
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }],
         } as any) // copyNodeBatchByIds
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValue('1') }
-          ]
+          records: [{ get: vi.fn().mockReturnValue('1') }],
         } as any) // getRelationshipsBetweenNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(1)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(1)) }],
         } as any); // copyRelationshipBatchByIds
 
       // Act
       const result = await graphCopyService.copyByEntityFilter(sourceGraphId, filter, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -897,32 +880,27 @@ describe('GraphCopyService Unit Tests', () => {
       const filter = {
         actors: ['Napoleon'],
         targets: ['French Empire'],
-        arcLevels: [0, 1]
+        arcLevels: [0, 1],
       };
 
       // Mock entity filtering with multiple criteria
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValue('event1') },
-            { get: vi.fn().mockReturnValue('arc1') }
-          ]
+          records: [{ get: vi.fn().mockReturnValue('event1') }, { get: vi.fn().mockReturnValue('arc1') }],
         } as any) // getNodesMatchingFilter
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(2)) }],
         } as any) // copyNodeBatchByIds
         .mockResolvedValueOnce({
-          records: [
-            { get: vi.fn().mockReturnValue('1') }
-          ]
+          records: [{ get: vi.fn().mockReturnValue('1') }],
         } as any) // getRelationshipsBetweenNodes
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(1)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(1)) }],
         } as any); // copyRelationshipBatchByIds
 
       // Act
       const result = await graphCopyService.copyByEntityFilter(sourceGraphId, filter, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -936,27 +914,27 @@ describe('GraphCopyService Unit Tests', () => {
       const sourceGraphId = 'test-source';
       const targetGraphId = 'test-target';
       const filter = {
-        actors: ['NonExistentActor']
+        actors: ['NonExistentActor'],
       };
 
       // Mock empty filter results
       vi.mocked(mockSession.run)
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any) // getNodesMatchingFilter (empty)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }],
         } as any) // copyNodeBatchByIds (no nodes)
         .mockResolvedValueOnce({
-          records: []
+          records: [],
         } as any) // getRelationshipsBetweenNodes (empty)
         .mockResolvedValueOnce({
-          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }]
+          records: [{ get: vi.fn().mockReturnValue(Integer.fromNumber(0)) }],
         } as any); // copyRelationshipBatchByIds (no relationships)
 
       // Act
       const result = await graphCopyService.copyByEntityFilter(sourceGraphId, filter, targetGraphId, {
-        validateIntegrity: false
+        validateIntegrity: false,
       });
 
       // Assert
@@ -970,7 +948,7 @@ describe('GraphCopyService Unit Tests', () => {
       const sourceGraphId = 'test-source';
       const targetGraphId = 'test-target';
       const filter = {
-        actors: ['Napoleon']
+        actors: ['Napoleon'],
       };
 
       // Mock error during entity filtering

@@ -13,9 +13,9 @@ vi.mock('@/utils/config', () => ({
   loadConfig: vi.fn(() => ({
     localExecution: {
       enabled: false,
-      dataDirectory: './data'
-    }
-  }))
+      dataDirectory: './data',
+    },
+  })),
 }));
 
 // Mock the cache manager
@@ -24,19 +24,19 @@ vi.mock('@/utils/cache', () => ({
     get: vi.fn().mockResolvedValue(null), // Always return null to bypass cache
     set: vi.fn().mockResolvedValue(undefined),
     delete: vi.fn().mockResolvedValue(undefined),
-    clear: vi.fn().mockResolvedValue(undefined)
+    clear: vi.fn().mockResolvedValue(undefined),
   })),
   CacheKeyGenerator: {
     causalChain: vi.fn((eventId: string, maxDepth: number) => `causal_chain_${eventId}_${maxDepth}`),
-    causalCycles: vi.fn(() => 'causal_cycles')
-  }
+    causalCycles: vi.fn(() => 'causal_cycles'),
+  },
 }));
 
 // Mock the CacheInvalidationService
 vi.mock('./CacheInvalidationService', () => ({
   CacheInvalidationService: vi.fn().mockImplementation(() => ({
-    invalidateCausalCache: vi.fn().mockResolvedValue(undefined)
-  }))
+    invalidateCausalCache: vi.fn().mockResolvedValue(undefined),
+  })),
 }));
 
 describe('CausalService', () => {
@@ -46,16 +46,16 @@ describe('CausalService', () => {
 
   beforeEach(() => {
     causalService = new CausalService();
-    
+
     // Mock session
     mockSession = {
       run: vi.fn(),
-      close: vi.fn()
+      close: vi.fn(),
     };
 
     // Mock database manager
     mockDatabaseManager = {
-      getNeo4jSession: vi.fn().mockReturnValue(mockSession)
+      getNeo4jSession: vi.fn().mockReturnValue(mockSession),
     };
 
     vi.mocked(getDatabaseManager).mockReturnValue(mockDatabaseManager);
@@ -72,7 +72,7 @@ describe('CausalService', () => {
         description: `Test event ${id}`,
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp
+        timestamp,
       });
     };
 
@@ -80,7 +80,7 @@ describe('CausalService', () => {
       weight: 0.8,
       evidence: 'Strong historical evidence',
       confidence: 0.9,
-      relationship_type: 'direct'
+      relationship_type: 'direct',
     });
 
     it('should create a valid causal link successfully', async () => {
@@ -89,7 +89,7 @@ describe('CausalService', () => {
       const relationship = createValidRelationship();
 
       mockSession.run.mockResolvedValue({
-        records: [{ get: () => ({ properties: relationship }) }]
+        records: [{ get: () => ({ properties: relationship }) }],
       });
 
       await expect(causalService.createCausalLink(cause, effect, relationship)).resolves.not.toThrow();
@@ -102,7 +102,7 @@ describe('CausalService', () => {
           weight: 0.8,
           evidence: 'Strong historical evidence',
           confidence: 0.9,
-          relationshipType: 'direct'
+          relationshipType: 'direct',
         })
       );
     });
@@ -112,8 +112,7 @@ describe('CausalService', () => {
       const effect = createTestEvent('effect1', new Date('2023-01-01T10:00:00Z'));
       const relationship = createValidRelationship();
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(CausalParadoxError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(CausalParadoxError);
     });
 
     it('should allow a cause and an effect at the same moment', async () => {
@@ -126,11 +125,10 @@ describe('CausalService', () => {
       const relationship = createValidRelationship();
 
       mockSession.run.mockResolvedValue({
-        records: [{ get: () => ({ properties: relationship }) }]
+        records: [{ get: () => ({ properties: relationship }) }],
       });
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .resolves.toBeDefined();
+      await expect(causalService.createCausalLink(cause, effect, relationship)).resolves.toBeDefined();
     });
 
     it('should refuse a link that would close a cycle', async () => {
@@ -164,8 +162,7 @@ describe('CausalService', () => {
             return {
               records: [
                 {
-                  get: (key: string) =>
-                    key in existing ? existing[key as keyof typeof existing] : '',
+                  get: (key: string) => (key in existing ? existing[key as keyof typeof existing] : ''),
                 },
               ],
             };
@@ -174,8 +171,7 @@ describe('CausalService', () => {
         }),
       } as any);
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(CausalParadoxError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(CausalParadoxError);
     });
 
     it('should reject invalid weight values', async () => {
@@ -183,8 +179,7 @@ describe('CausalService', () => {
       const effect = createTestEvent('effect1', new Date('2023-01-01T11:00:00Z'));
       const relationship = { ...createValidRelationship(), weight: 1.5 };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should reject negative weight values', async () => {
@@ -192,8 +187,7 @@ describe('CausalService', () => {
       const effect = createTestEvent('effect1', new Date('2023-01-01T11:00:00Z'));
       const relationship = { ...createValidRelationship(), weight: -0.1 };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should reject invalid confidence values', async () => {
@@ -201,8 +195,7 @@ describe('CausalService', () => {
       const effect = createTestEvent('effect1', new Date('2023-01-01T11:00:00Z'));
       const relationship = { ...createValidRelationship(), confidence: 2.0 };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should reject empty evidence', async () => {
@@ -210,8 +203,7 @@ describe('CausalService', () => {
       const effect = createTestEvent('effect1', new Date('2023-01-01T11:00:00Z'));
       const relationship = { ...createValidRelationship(), evidence: '' };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should reject invalid relationship type', async () => {
@@ -219,16 +211,14 @@ describe('CausalService', () => {
       const effect = createTestEvent('effect1', new Date('2023-01-01T11:00:00Z'));
       const relationship = { ...createValidRelationship(), relationship_type: 'invalid' as any };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should reject self-referential causal relationships', async () => {
       const event = createTestEvent('event1', new Date('2023-01-01T10:00:00Z'));
       const relationship = createValidRelationship();
 
-      await expect(causalService.createCausalLink(event, event, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(event, event, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should handle database errors gracefully', async () => {
@@ -238,8 +228,7 @@ describe('CausalService', () => {
 
       mockSession.run.mockRejectedValue(new Error('Database connection failed'));
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(DatabaseError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(DatabaseError);
     });
 
     it('should handle case when events do not exist in database', async () => {
@@ -249,8 +238,7 @@ describe('CausalService', () => {
 
       mockSession.run.mockResolvedValue({ records: [] });
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(DatabaseError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(DatabaseError);
     });
 
     it('should accept valid relationship types', async () => {
@@ -262,11 +250,10 @@ describe('CausalService', () => {
       for (const type of validTypes) {
         const relationship = { ...createValidRelationship(), relationship_type: type };
         mockSession.run.mockResolvedValue({
-          records: [{ get: () => ({ properties: relationship }) }]
+          records: [{ get: () => ({ properties: relationship }) }],
         });
 
-        await expect(causalService.createCausalLink(cause, effect, relationship))
-          .resolves.not.toThrow();
+        await expect(causalService.createCausalLink(cause, effect, relationship)).resolves.not.toThrow();
       }
     });
 
@@ -280,11 +267,10 @@ describe('CausalService', () => {
       for (const weight of boundaryWeights) {
         const relationship = { ...createValidRelationship(), weight };
         mockSession.run.mockResolvedValue({
-          records: [{ get: () => ({ properties: relationship }) }]
+          records: [{ get: () => ({ properties: relationship }) }],
         });
 
-        await expect(causalService.createCausalLink(cause, effect, relationship))
-          .resolves.not.toThrow();
+        await expect(causalService.createCausalLink(cause, effect, relationship)).resolves.not.toThrow();
       }
     });
 
@@ -298,11 +284,10 @@ describe('CausalService', () => {
       for (const confidence of boundaryConfidences) {
         const relationship = { ...createValidRelationship(), confidence };
         mockSession.run.mockResolvedValue({
-          records: [{ get: () => ({ properties: relationship }) }]
+          records: [{ get: () => ({ properties: relationship }) }],
         });
 
-        await expect(causalService.createCausalLink(cause, effect, relationship))
-          .resolves.not.toThrow();
+        await expect(causalService.createCausalLink(cause, effect, relationship)).resolves.not.toThrow();
       }
     });
 
@@ -313,8 +298,7 @@ describe('CausalService', () => {
 
       mockSession.run.mockRejectedValue(new Error('Database error'));
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow();
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow();
 
       expect(mockSession.close).toHaveBeenCalled();
     });
@@ -327,24 +311,23 @@ describe('CausalService', () => {
         description: 'Test cause',
         actor: 'Actor',
         target: 'Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       });
       const effect = new Event({
         id: 'effect1',
         description: 'Test effect',
         actor: 'Actor',
         target: 'Target',
-        timestamp: new Date('2023-01-01T11:00:00Z')
+        timestamp: new Date('2023-01-01T11:00:00Z'),
       });
       const relationship = {
         weight: 0.8,
         evidence: null as any,
         confidence: 0.9,
-        relationship_type: 'direct' as const
+        relationship_type: 'direct' as const,
       };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
 
     it('should handle non-number weight', async () => {
@@ -353,24 +336,23 @@ describe('CausalService', () => {
         description: 'Test cause',
         actor: 'Actor',
         target: 'Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       });
       const effect = new Event({
         id: 'effect1',
         description: 'Test effect',
         actor: 'Actor',
         target: 'Target',
-        timestamp: new Date('2023-01-01T11:00:00Z')
+        timestamp: new Date('2023-01-01T11:00:00Z'),
       });
       const relationship = {
         weight: 'high' as any,
         evidence: 'Valid evidence',
         confidence: 0.9,
-        relationship_type: 'direct' as const
+        relationship_type: 'direct' as const,
       };
 
-      await expect(causalService.createCausalLink(cause, effect, relationship))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(ValidationError);
     });
   });
 
@@ -381,7 +363,7 @@ describe('CausalService', () => {
         description: `Test event ${id}`,
         actor: 'Test Actor',
         target: 'Test Target',
-        timestamp: new Date('2023-01-01T10:00:00Z')
+        timestamp: new Date('2023-01-01T10:00:00Z'),
       });
     };
 
@@ -391,13 +373,17 @@ describe('CausalService', () => {
         {
           get: (key: string) => {
             switch (key) {
-              case 'eventIds': return ['start', 'middle', 'end'];
-              case 'weights': return [0.8, 0.7];
-              case 'depth': return 2;
-              default: return null;
+              case 'eventIds':
+                return ['start', 'middle', 'end'];
+              case 'weights':
+                return [0.8, 0.7];
+              case 'depth':
+                return 2;
+              default:
+                return null;
             }
-          }
-        }
+          },
+        },
       ];
 
       mockSession.run.mockResolvedValue({ records: mockChainData });
@@ -414,19 +400,16 @@ describe('CausalService', () => {
     it('should reject invalid max depth', async () => {
       const startEvent = createTestEvent('start');
 
-      await expect(causalService.findCausalChain(startEvent, 0))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.findCausalChain(startEvent, 0)).rejects.toThrow(ValidationError);
 
-      await expect(causalService.findCausalChain(startEvent, -1))
-        .rejects.toThrow(ValidationError);
+      await expect(causalService.findCausalChain(startEvent, -1)).rejects.toThrow(ValidationError);
     });
 
     it('should handle database errors in chain finding', async () => {
       const startEvent = createTestEvent('start');
       mockSession.run.mockRejectedValue(new Error('Database error'));
 
-      await expect(causalService.findCausalChain(startEvent, 3))
-        .rejects.toThrow(DatabaseError);
+      await expect(causalService.findCausalChain(startEvent, 3)).rejects.toThrow(DatabaseError);
     });
 
     it('should return empty array when no chains found', async () => {
@@ -458,7 +441,7 @@ describe('CausalService', () => {
           { weight: 0.8, evidence: '', confidence: 0.9, relationship_type: 'direct' },
           { weight: 0.6, evidence: '', confidence: 0.9, relationship_type: 'direct' },
         ],
-        depth: 2
+        depth: 2,
       };
 
       const strength = causalService.calculateCausalStrength(path);
@@ -473,7 +456,7 @@ describe('CausalService', () => {
         total_strength: 0,
         relationship_weights: [],
         relationships: [],
-        depth: 0
+        depth: 0,
       };
 
       const strength = causalService.calculateCausalStrength(path);
@@ -487,7 +470,7 @@ describe('CausalService', () => {
         total_strength: 0,
         relationship_weights: [0.9],
         relationships: [{ weight: 0.9, evidence: '', confidence: 0.9, relationship_type: 'direct' }],
-        depth: 1
+        depth: 1,
       };
 
       const strength = causalService.calculateCausalStrength(path);
@@ -505,11 +488,11 @@ describe('CausalService', () => {
           { weight: 0.8, evidence: '', confidence: 0.9, relationship_type: 'direct' },
           { weight: 0.6, evidence: '', confidence: 0.9, relationship_type: 'direct' },
         ],
-        depth: 3
+        depth: 3,
       };
 
       const strength = causalService.calculateCausalStrength(path);
-      const expectedStrength = Math.pow(1.0 * 0.8 * 0.6, 1/3);
+      const expectedStrength = Math.pow(1.0 * 0.8 * 0.6, 1 / 3);
 
       expect(strength).toBeCloseTo(expectedStrength, 5);
     });
@@ -521,17 +504,21 @@ describe('CausalService', () => {
         {
           get: (key: string) => {
             switch (key) {
-              case 'eventIds': return ['event1', 'event2', 'event3', 'event1'];
-              case 'relationships': return [
-                { weight: 0.8, evidence: 'Evidence 1', confidence: 0.9, relationship_type: 'direct' },
-                { weight: 0.7, evidence: 'Evidence 2', confidence: 0.8, relationship_type: 'indirect' },
-                { weight: 0.6, evidence: 'Evidence 3', confidence: 0.7, relationship_type: 'contributory' }
-              ];
-              case 'paradoxSeverity': return 2;
-              default: return null;
+              case 'eventIds':
+                return ['event1', 'event2', 'event3', 'event1'];
+              case 'relationships':
+                return [
+                  { weight: 0.8, evidence: 'Evidence 1', confidence: 0.9, relationship_type: 'direct' },
+                  { weight: 0.7, evidence: 'Evidence 2', confidence: 0.8, relationship_type: 'indirect' },
+                  { weight: 0.6, evidence: 'Evidence 3', confidence: 0.7, relationship_type: 'contributory' },
+                ];
+              case 'paradoxSeverity':
+                return 2;
+              default:
+                return null;
             }
-          }
-        }
+          },
+        },
       ];
 
       mockSession.run.mockResolvedValue({ records: mockCycleData });
@@ -547,8 +534,7 @@ describe('CausalService', () => {
     it('should handle database errors in cycle detection', async () => {
       mockSession.run.mockRejectedValue(new Error('Database error'));
 
-      await expect(causalService.detectCausalCycles())
-        .rejects.toThrow(DatabaseError);
+      await expect(causalService.detectCausalCycles()).rejects.toThrow(DatabaseError);
     });
 
     it('should return empty array when no cycles found', async () => {
@@ -570,8 +556,7 @@ describe('CausalService', () => {
     it('should handle cycle detection errors gracefully', async () => {
       mockSession.run.mockRejectedValue(new Error('Neo4j connection failed'));
 
-      await expect(causalService.detectCausalCycles())
-        .rejects.toThrow(DatabaseError);
+      await expect(causalService.detectCausalCycles()).rejects.toThrow(DatabaseError);
 
       expect(mockSession.close).toHaveBeenCalled();
     });

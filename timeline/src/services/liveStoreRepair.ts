@@ -136,7 +136,9 @@ export function staleReason(
   if (typeof synced === 'number') return synced < head.version ? `it holds version ${synced} of ${head.version}` : null;
   // A file from before the record: judged by when it was last saved (see `MTIME_TOLERANCE_MS`).
   const headTime = toInstant(head.timestamp).getTime();
-  return Number.isFinite(headTime) && file.mtimeMs < headTime - MTIME_TOLERANCE_MS ? 'it was last saved before the latest version' : null;
+  return Number.isFinite(headTime) && file.mtimeMs < headTime - MTIME_TOLERANCE_MS
+    ? 'it was last saved before the latest version'
+    : null;
 }
 
 /** Why a store from before the record must be rebuilt, from what `planLiveOnly` found; null when it holds exactly the head. */
@@ -153,12 +155,22 @@ function contentReason(plan: LiveOnlyPlan): string | null {
  * repair found (`repair`, which loading the copy ignores); the copy's path.
  * Only the newest copies of the graph are kept.
  */
-async function backUp(file: string, graphId: string, directory: string, note: Record<string, unknown>): Promise<string> {
+async function backUp(
+  file: string,
+  graphId: string,
+  directory: string,
+  note: Record<string, unknown>
+): Promise<string> {
   await fs.mkdir(directory, { recursive: true });
-  const target = path.join(directory, `${graphId}_before-repair_${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+  const target = path.join(
+    directory,
+    `${graphId}_before-repair_${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+  );
   const content = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>;
   await writeFileAtomically(target, JSON.stringify({ ...content, repair: note }, null, 2));
-  const copies = (await fs.readdir(directory)).filter((name) => name.startsWith(`${graphId}_before-repair_`) && name.endsWith('.json')).sort();
+  const copies = (await fs.readdir(directory))
+    .filter((name) => name.startsWith(`${graphId}_before-repair_`) && name.endsWith('.json'))
+    .sort();
   for (const old of copies.slice(0, Math.max(0, copies.length - KEPT_REPAIR_COPIES))) {
     await fs.unlink(path.join(directory, old)).catch(() => undefined);
   }
@@ -174,7 +186,11 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
       await store.flush();
     });
   const commitUnversioned = async (graphId: string, plan: LiveOnlyPlan): Promise<void> => {
-    if (plan.leftOut.length > 0) logger.warn('Left out links of the live store whose event no version holds', { graphId, ...idsForLog(plan.leftOut) });
+    if (plan.leftOut.length > 0)
+      logger.warn('Left out links of the live store whose event no version holds', {
+        graphId,
+        ...idsForLog(plan.leftOut),
+      });
     const kept = keptOf(plan);
     if (kept.length === 0) return;
     await plan.commit();
@@ -226,10 +242,18 @@ export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promi
         logger.warn('Copied a live store aside before rebuilding it', { graphId, copy });
       }
       if (plan && plan.deletedInHistory.length > 0) {
-        logger.warn('Not bringing back entities a version deleted', { graphId, ...idsForLog(plan.deletedInHistory), copy });
+        logger.warn('Not bringing back entities a version deleted', {
+          graphId,
+          ...idsForLog(plan.deletedInHistory),
+          copy,
+        });
       }
       if (plan && reason && plan.differsFromHead.length > 0) {
-        logger.warn('Dropping content of the live store that differs from the head; the copy keeps it', { graphId, ...idsForLog(plan.differsFromHead), copy });
+        logger.warn('Dropping content of the live store that differs from the head; the copy keeps it', {
+          graphId,
+          ...idsForLog(plan.differsFromHead),
+          copy,
+        });
       }
       if (plan) {
         // What only the live store holds is versioned before anything is
@@ -275,7 +299,10 @@ export interface RepairLockHolder {
 
 /** Another process is repairing the live stores of the data directory. */
 export class RepairLockHeldError extends Error {
-  constructor(public readonly lockFile: string, public readonly holder: RepairLockHolder | null) {
+  constructor(
+    public readonly lockFile: string,
+    public readonly holder: RepairLockHolder | null
+  ) {
     super(
       `Another process${holder ? ` (pid ${holder.pid} on ${holder.hostname}, since ${holder.startedAt})` : ''} is repairing the live stores in ` +
         `${path.dirname(lockFile)}: wait for it to finish (usually seconds) and try again. A lock its holder stops refreshing ` +
@@ -299,7 +326,11 @@ async function readHolder(lockFile: string): Promise<{ holder: RepairLockHolder 
     try {
       const parsed = JSON.parse(await fs.readFile(lockFile, 'utf8')) as Partial<RepairLockHolder>;
       if (typeof parsed.pid === 'number' && typeof parsed.startedAt === 'string') {
-        holder = { pid: parsed.pid, hostname: String(parsed.hostname ?? 'an unknown host'), startedAt: parsed.startedAt };
+        holder = {
+          pid: parsed.pid,
+          hostname: String(parsed.hostname ?? 'an unknown host'),
+          startedAt: parsed.startedAt,
+        };
       }
     } catch {
       // Being written, or gone: its time decides.

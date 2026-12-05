@@ -137,15 +137,36 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
       allowedGraphs: [graphA],
     });
 
-    await request(app).get('/api/events').set('X-Graph-Id', graphA).set('Authorization', header(scoped.key)).expect(200);
-    await request(app).post('/api/events').set('X-Graph-Id', graphA).set('Authorization', header(scoped.key)).send(EVENT).expect(403);
-    await request(app).get('/api/events').set('X-Graph-Id', graphB).set('Authorization', header(scoped.key)).expect(403);
-    await request(app).get('/api/events').set('X-Graph-Id', graphA).set('Authorization', header('ak_bogus_scheme_key')).expect(401);
+    await request(app)
+      .get('/api/events')
+      .set('X-Graph-Id', graphA)
+      .set('Authorization', header(scoped.key))
+      .expect(200);
+    await request(app)
+      .post('/api/events')
+      .set('X-Graph-Id', graphA)
+      .set('Authorization', header(scoped.key))
+      .send(EVENT)
+      .expect(403);
+    await request(app)
+      .get('/api/events')
+      .set('X-Graph-Id', graphB)
+      .set('Authorization', header(scoped.key))
+      .expect(403);
+    await request(app)
+      .get('/api/events')
+      .set('X-Graph-Id', graphA)
+      .set('Authorization', header('ak_bogus_scheme_key'))
+      .expect(401);
   });
 
   describe('a keyless request a page on another origin may have made (#70)', () => {
     async function eventCount(): Promise<number> {
-      const response = await request(app).get('/api/events').set('X-Graph-Id', graphA).query({ limit: 1000 }).expect(200);
+      const response = await request(app)
+        .get('/api/events')
+        .set('X-Graph-Id', graphA)
+        .query({ limit: 1000 })
+        .expect(200);
       return (response.body.data as unknown[]).length;
     }
 
@@ -184,7 +205,12 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
     });
 
     it('serves the app itself: same-origin, and through the Vite proxy', async () => {
-      await request(app).post('/api/events').set('X-Graph-Id', graphA).set('Sec-Fetch-Site', 'same-origin').send(EVENT).expect(201);
+      await request(app)
+        .post('/api/events')
+        .set('X-Graph-Id', graphA)
+        .set('Sec-Fetch-Site', 'same-origin')
+        .send(EVENT)
+        .expect(201);
       // What start-local --tailscale looks like here: Host rewritten by the
       // proxy, the page's own host forwarded.
       await request(app)
@@ -209,7 +235,12 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
     });
 
     it('is not let through by an Authorization header the browser or a proxy attached, nor a key that failed', async () => {
-      for (const authorization of ['NTLM TlRMTVNTUAABAAAA', 'Negotiate YIIBhgYGKwYBBQUC', 'Basic', 'Bearer ak_not_a_real_key_x']) {
+      for (const authorization of [
+        'NTLM TlRMTVNTUAABAAAA',
+        'Negotiate YIIBhgYGKwYBBQUC',
+        'Basic',
+        'Bearer ak_not_a_real_key_x',
+      ]) {
         await request(app)
           .post('/api/feedback')
           .set('Origin', 'https://evil.example')
@@ -264,7 +295,12 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
       permissions: ['write:events'],
     });
 
-    await request(app).post('/api/events').set('X-Graph-Id', graphA).set('X-API-Key', writeOnly.key).send(EVENT).expect(201);
+    await request(app)
+      .post('/api/events')
+      .set('X-Graph-Id', graphA)
+      .set('X-API-Key', writeOnly.key)
+      .send(EVENT)
+      .expect(201);
 
     const refused = await request(app)
       .get('/api/events')
@@ -315,14 +351,23 @@ describe('the entity routes with API_AUTH_REQUIRED=false', () => {
       rateLimit: { requestsPerMinute: 1 },
     });
 
-    const first = await request(app).get('/api/events').set('X-Graph-Id', graphA).set('X-API-Key', minted.key).expect(200);
+    const first = await request(app)
+      .get('/api/events')
+      .set('X-Graph-Id', graphA)
+      .set('X-API-Key', minted.key)
+      .expect(200);
     expect(first.headers['x-ratelimit-limit']).toBeDefined();
 
     await request(app).get('/api/events').set('X-Graph-Id', graphA).set('X-API-Key', minted.key).expect(429);
   });
 
   it('lets an admin key do anything a route allows', async () => {
-    await request(app).post('/api/events').set('X-Graph-Id', graphB).set('X-API-Key', ADMIN_KEY).send(EVENT).expect(201);
+    await request(app)
+      .post('/api/events')
+      .set('X-Graph-Id', graphB)
+      .set('X-API-Key', ADMIN_KEY)
+      .send(EVENT)
+      .expect(201);
   });
 
   // Last, because it uses up this client's allowance of failed attempts.

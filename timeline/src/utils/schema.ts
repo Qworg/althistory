@@ -95,10 +95,10 @@ export class SchemaManager {
   async createSchema(): Promise<void> {
     try {
       console.log('Creating database schema...');
-      
+
       await this.createConstraints();
       await this.createIndexes();
-      
+
       console.log('Database schema created successfully');
     } catch (error) {
       console.error('Failed to create database schema:', error);
@@ -180,11 +180,11 @@ export class SchemaManager {
   async dropSchema(): Promise<void> {
     try {
       console.log('Dropping database schema...');
-      
+
       // Get all constraints and indexes
       const constraintsResult = await this.session.run('SHOW CONSTRAINTS');
       const indexesResult = await this.session.run('SHOW INDEXES');
-      
+
       // Drop constraints
       for (const record of constraintsResult.records) {
         const constraintName = record.get('name');
@@ -195,12 +195,12 @@ export class SchemaManager {
           console.warn(`Failed to drop constraint ${constraintName}:`, error);
         }
       }
-      
+
       // Drop indexes (excluding built-in ones)
       for (const record of indexesResult.records) {
         const indexName = record.get('name');
         const indexType = record.get('type');
-        
+
         // Skip built-in indexes
         if (indexType !== 'LOOKUP' && !indexName.startsWith('__')) {
           try {
@@ -211,7 +211,7 @@ export class SchemaManager {
           }
         }
       }
-      
+
       console.log('Database schema dropped successfully');
     } catch (error) {
       console.error('Failed to drop database schema:', error);
@@ -226,39 +226,37 @@ export class SchemaManager {
     const result: SchemaValidationResult = {
       valid: true,
       constraints: { expected: 0, found: 0, missing: [] },
-      indexes: { expected: 0, found: 0, missing: [] }
+      indexes: { expected: 0, found: 0, missing: [] },
     };
 
     try {
       // Check constraints
       const constraintsResult = await this.session.run('SHOW CONSTRAINTS');
-      const existingConstraints = constraintsResult.records.map(record => record.get('name'));
-      
-      const expectedConstraints = [
-        'event_graph_id', 'arc_graph_id', 'pressure_id'
-      ];
-      
+      const existingConstraints = constraintsResult.records.map((record) => record.get('name'));
+
+      const expectedConstraints = ['event_graph_id', 'arc_graph_id', 'pressure_id'];
+
       result.constraints.expected = expectedConstraints.length;
       result.constraints.found = existingConstraints.length;
-      result.constraints.missing = expectedConstraints.filter(name => 
-        !existingConstraints.some(existing => existing.includes(name))
+      result.constraints.missing = expectedConstraints.filter(
+        (name) => !existingConstraints.some((existing) => existing.includes(name))
       );
 
       // Check indexes
       const indexesResult = await this.session.run('SHOW INDEXES WHERE type <> "LOOKUP"');
-      const existingIndexes = indexesResult.records.map(record => record.get('name'));
-      
+      const existingIndexes = indexesResult.records.map((record) => record.get('name'));
+
       // Must list every index `createSchema` creates, or a missing one goes
       // unnoticed: this check is what `database.test.ts` and the health report
       // rely on to say the schema is whole.
       const expectedIndexes = SCHEMA_INDEXES.map(indexName);
-      
+
       result.indexes.expected = expectedIndexes.length;
       result.indexes.found = existingIndexes.length;
-      result.indexes.missing = expectedIndexes.filter(name => !existingIndexes.includes(name));
+      result.indexes.missing = expectedIndexes.filter((name) => !existingIndexes.includes(name));
 
       result.valid = result.constraints.missing.length === 0 && result.indexes.missing.length === 0;
-      
+
       return result;
     } catch (error) {
       console.error('Failed to validate schema:', error);

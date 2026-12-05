@@ -76,7 +76,9 @@ describe('A 408 means nothing was saved (local mode)', () => {
   beforeEach(() => {
     logged = [];
     for (const method of ['error', 'warn', 'log'] as const) {
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+      vi.spyOn(console, method).mockImplementation(
+        (...args: unknown[]) => void logged.push(args.map(String).join(' '))
+      );
     }
   });
 

@@ -67,11 +67,7 @@ describe('the application JSON body parser', () => {
   });
 
   it('accepts a JSON POST with an empty body', async () => {
-    const response = await request(app())
-      .post('/echo')
-      .set('Content-Type', 'application/json')
-      .send('')
-      .expect(200);
+    const response = await request(app()).post('/echo').set('Content-Type', 'application/json').send('').expect(200);
     expect(response.body.body).toEqual({});
   });
 
