@@ -1,0 +1,115 @@
+/**
+ * The actor perspective of a graph past the list route's thousand (#106):
+ * its actors come from the server's summary of every event, and an actor's
+ * events are read by its name a page at a time, so it reaches the events the
+ * first thousand do not hold, and says when it shows only some of them.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
+import { ActorPerspectiveView, type ActorEventData } from './ActorPerspectiveView'
+import { useEvents } from '@/hooks/useEvents'
+import { useArcs } from '@/hooks/useArcs'
+import { apiClient, type EventPageQuery } from '@/services/api'
+import { matchesEventFilter } from '@/services/eventFilter'
+import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
+import { useGlobalStore } from '@/stores/globalStore'
+import type { Event } from '@/types'
+import type { ActorTimelineProps } from '@/components/timeline/ActorTimeline'
+import type { ActorSelectorProps } from '@/components/actor/ActorSelector'
+
+vi.mock('@/services/api')
+vi.mock('@/hooks/useEvents', () => ({ useEvents: vi.fn(), VIEW_EVENT_LIMIT: 1000 }))
+vi.mock('@/hooks/useArcs')
+vi.mock('@/components/timeline/ActorTimeline', () => ({
+  ActorTimeline: ({ events }: ActorTimelineProps) => (
+    <div data-testid="actor-timeline">{events.map((e: ActorEventData) => e.id).join(',')}</div>
+  ),
+}))
+vi.mock('@/components/actor/ActorSelector', () => ({
+  ActorSelector: ({ actors }: ActorSelectorProps) => <div data-testid="actor-picker">{actors.join('|')}</div>,
+}))
+vi.mock('@/components/actor/ActorStats', () => ({ ActorStats: () => null }))
+
+const DAY = 86_400_000
+// Five thousand events, a day apart; "Late Comer" acts only in 1,200 of them, all after the first thousand.
+const all: Event[] = Array.from({ length: 5000 }, (_, i) => ({
+  id: `ev${i}`,
+  description: `Event ${i}`,
+  actor: i >= 3000 && i < 4200 ? 'Late Comer' : `Actor ${i % 7}`,
+  target: 'Someone',
+  timestamp: new Date(Date.UTC(1800, 0, 1) + i * DAY).toISOString(),
+  created_at: '',
+  updated_at: '',
+}))
+
+function renderView(path: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <ActorPerspectiveView />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+}
+
+describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetTabGraphForTests()
+    setTabGraphId('g1')
+    useGlobalStore.getState().clearFilters()
+    useGlobalStore.getState().clearSelection()
+    vi.mocked(useEvents).mockReturnValue({ data: all.slice(0, 1000), isLoading: false, error: null } as never)
+    vi.mocked(useArcs).mockReturnValue({ data: [], isLoading: false, error: null } as never)
+    vi.mocked(apiClient.events.getActors).mockResolvedValue({
+      actors: [
+        { name: 'Someone', events: 5000, asActor: 0, asTarget: 5000, first: all[0]!.timestamp, last: all[4999]!.timestamp },
+        { name: 'Late Comer', events: 1200, asActor: 1200, asTarget: 0, first: all[3000]!.timestamp, last: all[4199]!.timestamp },
+      ],
+      total: 9,
+    })
+    vi.mocked(apiClient.events.getPage).mockImplementation(async (query: EventPageQuery) => {
+      const inside = all.filter((e) => matchesEventFilter(e, query))
+      return { events: inside.slice(query.offset, query.offset + query.limit), total: inside.length }
+    })
+  })
+
+  it('lists the actors of every event, not only of the first thousand', async () => {
+    renderView('/actors')
+    await waitFor(() => expect(screen.getByRole('button', { name: /Late Comer/ })).toBeInTheDocument())
+    expect(screen.getByTestId('actor-picker')).toHaveTextContent('Late Comer|Someone')
+    expect(screen.getByRole('button', { name: /Late Comer/ })).toHaveTextContent('1200 events')
+  })
+
+  it('reads an actor’s events by its name, a page at a time, and says when it shows only some', async () => {
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent).toContain('ev3000'))
+    expect(screen.getByTestId('actor-timeline').textContent!.split(',')).toHaveLength(500)
+    expect(screen.getByTestId('actor-partial-notice')).toHaveTextContent('The 500 earliest of Late Comer’s 1,200 events')
+    expect(apiClient.events.getPage).toHaveBeenCalledWith(
+      expect.objectContaining({ involving: ['Late Comer'], offset: 0 }),
+      expect.anything()
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load later events' }))
+    await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent!.split(',')).toHaveLength(1000))
+    fireEvent.click(screen.getByRole('button', { name: 'Load later events' }))
+    await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent).toContain('ev4199'))
+    expect(screen.queryByTestId('actor-partial-notice')).toBeNull()
+  })
+
+  it('asks the server for the actor’s events under the filters', async () => {
+    useGlobalStore.getState().setFilters({ ...useGlobalStore.getState().activeFilters, searchQuery: 'Event 41' })
+    renderView('/actors?actor=Late%20Comer')
+    await waitFor(() =>
+      expect(apiClient.events.getPage).toHaveBeenCalledWith(
+        expect.objectContaining({ involving: ['Late Comer'], q: 'Event 41' }),
+        expect.anything()
+      )
+    )
+    await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent).toContain('ev4100'))
+  })
+})

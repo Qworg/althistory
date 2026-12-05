@@ -1,0 +1,148 @@
+/**
+ * The causal graph of a graph past the list route's thousand (#106): drawn a
+ * part at a time, from the server's overview and neighbourhoods, so that it
+ * reaches events the first thousand do not hold, and says that it is partial.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
+import { CausalGraphView } from './CausalGraphView'
+import { useEvents, useCausalRelationships } from '@/hooks/useAPI'
+import { apiClient, type CausalGraphPart } from '@/services/api'
+import { useGlobalStore } from '@/stores/globalStore'
+import type { Event, CausalRelationship } from '@/types'
+import type { CausalGraphComponentProps } from '@/components/causal-graph'
+
+vi.mock('@/services/api')
+vi.mock('@/hooks/useAPI', () => ({
+  useEvents: vi.fn(),
+  useCausalRelationships: vi.fn(),
+  useDeleteCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useUpdateCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useDeleteEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useUpdateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+}))
+vi.mock('@/components/causal-graph', () => ({
+  CausalGraphComponent: ({ events = [], causalRelationships = [], onNodeClick }: CausalGraphComponentProps) => (
+    <div data-testid="causal-graph-component">
+      <span data-testid="drawn-events">{events.map((e) => e.id).join(',')}</span>
+      <span data-testid="drawn-links">{causalRelationships.length}</span>
+      {events.map((e) => (
+        <button key={e.id} data-testid={`node-${e.id}`} onClick={() => onNodeClick?.(e)}>
+          {e.id}
+        </button>
+      ))}
+    </div>
+  ),
+}))
+
+const event = (i: number): Event => ({
+  id: `ev${i}`,
+  description: `Event ${i}`,
+  actor: 'A',
+  target: 'B',
+  timestamp: new Date(Date.UTC(1800, 0, 1 + i)).toISOString(),
+  created_at: '',
+  updated_at: '',
+})
+const link = (cause: number, effect: number): CausalRelationship => ({
+  id: `l${cause}-${effect}`,
+  cause_event_id: `ev${cause}`,
+  effect_event_id: `ev${effect}`,
+  weight: 0.5,
+  confidence: 0.7,
+  relationship_type: 'direct',
+  evidence: '',
+  created_at: '',
+  updated_at: '',
+})
+const firstThousand = Array.from({ length: 1000 }, (_, i) => event(i))
+
+const overview: CausalGraphPart = {
+  events: [event(10), event(3000), event(3001)],
+  relationships: [link(10, 3000), link(10, 3001)],
+  complete: true,
+  linksOut: { ev10: 198, ev3000: 0, ev3001: 1 },
+  totals: { events: 5000, relationships: 6000 },
+}
+const around3001: CausalGraphPart = {
+  events: [event(10), event(3001), event(4100), event(4200)],
+  relationships: [link(10, 3001), link(3001, 4100), link(4100, 4200)],
+  complete: false,
+  linksOut: { ev10: 198, ev4200: 3 },
+  totals: { events: 5000, relationships: 6000 },
+  focus: ['ev3001'],
+  depth: 2,
+}
+
+function renderView(path = '/causal') {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <CausalGraphView />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+}
+
+const drawn = () => screen.getByTestId('drawn-events').textContent!.split(',')
+
+describe('CausalGraphView on a graph past a thousand events (#106)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useGlobalStore.getState().clearFilters()
+    useGlobalStore.getState().clearSelection()
+    vi.mocked(useEvents).mockReturnValue({ data: firstThousand, isLoading: false, isSuccess: true } as never)
+    vi.mocked(useCausalRelationships).mockReturnValue({ data: [], isLoading: false } as never)
+    vi.mocked(apiClient.causal.getOverview).mockResolvedValue(overview)
+    vi.mocked(apiClient.causal.getNeighbourhood).mockResolvedValue(around3001)
+  })
+
+  it('draws the server’s overview, not the first thousand, and reads no list of every link', async () => {
+    renderView()
+    await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+    expect(vi.mocked(useCausalRelationships).mock.calls.every(([options]) => options?.enabled === false)).toBe(true)
+    expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('3 most-linked of its 5,000 events')
+    expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('2 of them have links to events not drawn')
+  })
+
+  it('expands on demand: the neighbourhood of the selected event reaches past the first thousand', async () => {
+    renderView()
+    await waitFor(() => expect(drawn()).toContain('ev3001'))
+    fireEvent.click(screen.getByTestId('node-ev3001'))
+    fireEvent.click(screen.getByRole('button', { name: 'Show its neighbourhood' }))
+    await waitFor(() => expect(drawn()).toContain('ev4200'))
+    expect(apiClient.causal.getNeighbourhood).toHaveBeenCalledWith(
+      expect.objectContaining({ eventIds: ['ev3001'] }),
+      expect.anything()
+    )
+    expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('those within 2 links of the event shown, as many as fit')
+
+    // Further out from an event at the edge, then back to the overview.
+    fireEvent.click(screen.getByTestId('node-ev4200'))
+    fireEvent.click(screen.getByRole('button', { name: 'Expand around it' }))
+    await waitFor(() =>
+      expect(apiClient.causal.getNeighbourhood).toHaveBeenLastCalledWith(
+        expect.objectContaining({ eventIds: ['ev3001', 'ev4200'] }),
+        expect.anything()
+      )
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Show the overview' }))
+    await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+  })
+
+  it('opens on the neighbourhood of an event a link names, though the first thousand do not hold it', async () => {
+    renderView('/causal?event=ev3001')
+    await waitFor(() => expect(drawn()).toContain('ev4100'))
+    expect(useGlobalStore.getState().selectedEvents).toEqual(['ev3001'])
+    expect(apiClient.causal.getOverview).not.toHaveBeenCalled()
+  })
+
+  it('opens on the neighbourhood of the event selected elsewhere', async () => {
+    useGlobalStore.getState().setSelectedEvents(['ev3001'])
+    renderView()
+    await waitFor(() => expect(drawn()).toContain('ev4200'))
+  })
+})

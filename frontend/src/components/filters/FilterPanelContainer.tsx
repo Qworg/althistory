@@ -11,6 +11,7 @@ import {
 } from './filterUtils'
 import { useEvents, VIEW_EVENT_LIMIT } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
+import { useActorSummary } from '@/hooks/useActorEvents'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
@@ -41,6 +42,11 @@ export function FilterPanelContainer() {
 
   const { data: events = [] } = useEvents({ limit: VIEW_EVENT_LIMIT })
   const { data: arcs = [] } = useArcs()
+  // Past the list route's thousand, the names to pick from and the span are
+  // the server's summary of every event's actors (#106), not the first page's.
+  const capped = events.length >= VIEW_EVENT_LIMIT
+  const { data: summary } = useActorSummary(capped)
+  const actorSummary = capped ? summary?.actors : undefined
 
   // Bounds are written in the world calendar shown, and rewritten when it changes.
   const calendar = useWorldCalendar()
@@ -57,13 +63,19 @@ export function FilterPanelContainer() {
   }, [activeFilters, setFilters, calendar])
 
   const availableActors = useMemo(
-    () => unique(events.flatMap(event => [event.actor, event.target])).sort(),
-    [events]
+    () =>
+      actorSummary
+        ? actorSummary.map((entry) => entry.name).sort()
+        : unique(events.flatMap(event => [event.actor, event.target])).sort(),
+    [events, actorSummary]
   )
 
   const availableTargets = useMemo(
-    () => unique(events.map(event => event.target)).sort(),
-    [events]
+    () =>
+      actorSummary
+        ? actorSummary.filter((entry) => entry.asTarget > 0).map((entry) => entry.name).sort()
+        : unique(events.map(event => event.target)).sort(),
+    [events, actorSummary]
   )
 
   const timeRange = useMemo(() => {
@@ -72,8 +84,11 @@ export function FilterPanelContainer() {
     }
     // Exact bigint axis times: a deep moment's getTime() is a rounded double,
     // and `new Date` of it past 8.64e15 is invalid.
-    const times = events
-      .map(event => toAxisTime(event.timestamp))
+    const moments = actorSummary
+      ? [...events.map((event) => event.timestamp), ...actorSummary.flatMap((entry) => [entry.first, entry.last])]
+      : events.map((event) => event.timestamp)
+    const times = moments
+      .map(moment => toAxisTime(moment))
       .filter((time): time is AxisTime => time !== null)
     if (times.length === 0) {
       return { start: '', end: '' }
@@ -84,7 +99,7 @@ export function FilterPanelContainer() {
       start: dateFieldValue(isoOfAxisTime(first), 'date', { calendar: null }),
       end: dateFieldValue(isoOfAxisTime(last), 'date', { calendar: null })
     }
-  }, [events])
+  }, [events, actorSummary])
 
   const suggestions = useMemo((): SearchSuggestion[] => {
     const eventSuggestions = events.map(event => ({

@@ -6,6 +6,7 @@ import { FilterPanelContainer, ActiveFiltersBar } from './FilterPanelContainer'
 import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { apiClient } from '@/services/api'
 import type { Event, Arc, FilterState } from '@/types'
 
 vi.mock('@/hooks/useEvents')
@@ -172,5 +173,23 @@ describe('FilterPanelContainer', () => {
 
     expect(() => renderHarness()).not.toThrow()
     expect(screen.getByRole('heading', { name: 'Filters' })).toBeInTheDocument()
+  })
+
+  it('past a thousand events, offers the actors of every event, from the server’s summary (#106)', async () => {
+    const firstPage = Array.from({ length: 1000 }, (_, i) => ({ ...events[0]!, id: `p${i}` }))
+    vi.mocked(useEvents).mockReturnValue(eventsResult({ data: firstPage, isLoading: false, error: null }))
+    const getActors = vi.spyOn(apiClient.events, 'getActors').mockResolvedValue({
+      actors: [
+        { name: 'Late Comer', events: 40, asActor: 40, asTarget: 0, first: '1900-01-01T00:00:00.000Z', last: '1950-01-01T00:00:00.000Z' },
+        { name: 'Far Shore', events: 3, asActor: 0, asTarget: 3, first: '1920-01-01T00:00:00.000Z', last: '1921-01-01T00:00:00.000Z' },
+      ],
+      total: 2,
+    })
+
+    renderHarness()
+
+    expect(await screen.findByLabelText('Late Comer')).toBeInTheDocument()
+    expect(getActors).toHaveBeenCalled()
+    getActors.mockRestore()
   })
 })
