@@ -144,6 +144,14 @@ function load(): DemoState {
 
 const state = load()
 for (const graph of Object.values(state.graphs)) normalizeArcs(graph)
+// A branch made in a tab saved before the demo kept versions names its parent's
+// `version` counter, a version the demo does not hold. It is taken as having no
+// branch point (the app then measures it against the parent as it is), so a
+// later fork that makes that version cannot change what the branch started from.
+for (const made of Object.values(state.madeGraphs)) {
+  const point = made.branchPoint
+  if (typeof point === 'number' && !contentsAt(String(made.parentGraphId), point)) made.branchPoint = null
+}
 
 function save(): void {
   try {

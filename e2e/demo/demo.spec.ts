@@ -289,14 +289,18 @@ test('switches to the branch', async ({ page }) => {
 })
 
 /**
- * The demo's answers never reach the network: an API call it cannot answer is
- * seen in the API client's console log, as "API Error: {… status: 405 …}".
+ * Every failed read of a graph at a version (`GET /graphs/:id/data`, how the
+ * app reads a branch's parent at its branch point). The demo's answers never
+ * reach the network, so a failure is seen in the API client's console log, as
+ * "API Error: {url: /graphs/…/data, …, status: 405, …}": any 4xx or 5xx, so a
+ * 404 or a 400 fails the test as the 405 did.
  */
 function unanswered(page: Page): string[] {
   const refused: string[] = []
   page.on('console', (message) => {
     const text = message.text()
-    if (message.type() === 'error' && text.startsWith('API Error') && /status: 405\b/.test(text)) refused.push(text)
+    if (message.type() !== 'error' || !text.startsWith('API Error')) return
+    if (/url: \/graphs\/[^/,\s]+\/data\b/.test(text) && /status: [45]\d\d\b/.test(text)) refused.push(text)
   })
   return refused
 }

@@ -201,6 +201,23 @@ describe('demo server', () => {
     expect(world.branchPoint).toBe(20)
   })
 
+  it('takes a branch saved before the demo kept versions as having no branch point', async () => {
+    const first = await load()
+    const old = (await first.respond(request('post', '/graphs/graph_engine_age/branch', { name: 'Old' }))).data.data as { id: string }
+    // As a tab saved then left it: no versions, and the parent's `version` counter (47) as the branch point.
+    const saved = JSON.parse(sessionStorage.getItem('althistory-demo')!) as { versions?: unknown; madeGraphs: Record<string, { branchPoint: unknown }> }
+    delete saved.versions
+    saved.madeGraphs[old.id]!.branchPoint = 47
+    sessionStorage.setItem('althistory-demo', JSON.stringify(saved))
+
+    const { respond } = await load()
+    expect((await respond(request('get', `/graphs/${old.id}`))).data.data.branchPoint).toBeNull()
+    // A fork of the edited parent makes version 47, and the old branch does not take it for its start.
+    await respond(request('post', '/events', { description: 'A late addition', actor: 'x', target: 'y', timestamp: '1845-01-01T00:00:00.000Z' }, { 'X-Graph-Id': 'graph_engine_age' }))
+    expect(((await respond(request('post', '/graphs/graph_engine_age/branch', { name: 'New' }))).data.data as { branchPoint: number }).branchPoint).toBe(47)
+    expect((await respond(request('get', `/graphs/${old.id}`))).data.data.branchPoint).toBeNull()
+  })
+
   it('starts on the graph the app last showed', async () => {
     localStorage.setItem('active_graph_id', 'graph_clerks_prevail')
     try {
