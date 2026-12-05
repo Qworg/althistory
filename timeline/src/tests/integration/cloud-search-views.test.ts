@@ -3,7 +3,8 @@
  * search and list filters, the actor summary, and the causal graph's
  * neighbourhoods and overview. Each answers what local mode answers
  * (`large-graph-views.test.ts`), stays inside its graph, and, by EXPLAIN,
- * starts from an index seek rather than a scan of every graph's events.
+ * starts from a hinted seek of a graph-scoped index rather than a read of
+ * every graph's events or links, with fresh index statistics or old ones.
  *
  * It runs only under `vitest.cloud.config.ts` (`./scripts/run-cloud-tests.sh`).
  */
@@ -194,10 +195,9 @@ describe('server-side search and views in cloud mode (#106)', () => {
     expect(part.links[0]).toMatchObject({ cause_event_id: 'ev-10', effect_event_id: 'ev-11', weight: 0.5 });
   });
 
-  it('starts each new query from an index seek, never a scan of every graph’s events', async () => {
+  it('starts each new query from a hinted seek of a graph-scoped index, whatever the statistics say', async () => {
     const { a } = await seed();
-    // A database of many graphs, as a deployment holds, with its index statistics read again: on
-    // a few dozen events the planner finds scanning a whole index as cheap as seeking it.
+    // A database of many graphs, as a deployment holds: a hundred others, with 20,000 events and 2,000 links.
     await session.run(
       `UNWIND range(1, 20000) AS i
        CREATE (:Event {id: 'filler-' + i, graphId: 'filler-' + (i % 100), actor: 'Filler ' + (i % 2000),
@@ -208,8 +208,7 @@ describe('server-side search and views in cloud mode (#106)', () => {
        MATCH (b:Event {graphId: a.graphId, id: 'filler-' + (toInteger(substring(a.id, 7)) + 100)})
        CREATE (a)-[:CAUSES {graphId: a.graphId, id: 'link-' + a.id, weight: 0.5}]->(b)`
     );
-    await session.run('CALL db.resampleOutdatedIndexes()');
-    await session.run('CALL db.awaitIndexes(60)');
+    await session.run('CALL db.prepareForReplanning()');
     const recorded: Array<{ query: string; parameters: Record<string, unknown> }> = [];
     const manager = getDatabaseManager();
     const open = manager.getNeo4jSession.bind(manager);
@@ -230,10 +229,12 @@ describe('server-side search and views in cloud mode (#106)', () => {
     });
     try {
       await a.eventRepository.findMatching({ text: 'needle' }, 10, 0);
+      await a.eventRepository.countMatching({ text: 'needle' });
       await a.eventRepository.findMatching({ actors: ['Actor 1'], targets: ['Target 1'] }, 10, 0);
       await a.eventRepository.findMatching({ involving: ['Late Comer'] }, 10, 0);
       await a.eventRepository.findByIds(['ev-01', 'ev-02']);
       await a.eventRepository.actorSummary({ limit: 10, offset: 0 });
+      await a.eventRepository.actorSummary({ limit: 10, offset: 0, names: ['Actor 1'] });
       await a.causalService.neighbourhood(['ev-25'], 2, 200);
       await a.causalService.overview(10, 40);
       await a.causalService.countLinks();
@@ -241,41 +242,104 @@ describe('server-side search and views in cloud mode (#106)', () => {
       vi.restoreAllMocks();
     }
 
-    // Which index each must seek, by a part of its text.
-    const expected: Array<[RegExp, RegExp]> = [
-      [/toLower\(e\.description\) CONTAINS \$text/, /graphId, timestamp/],
-      [/e\.actor IN \$actors/, /graphId, (actor|target)/],
-      [/\(e\.actor IN \$involving OR e\.target IN \$involving\)/, /graphId, (actor|target)/],
-      [/WHERE e\.id IN \$ids\s+RETURN e/, /graphId, id/],
-      [/UNWIND \(CASE WHEN e\.actor = e\.target/, /graphId, timestamp/],
-      [/WHERE NOT n\.id IN \$known/, /graphId, id/],
-      [/MATCH \(cause\)-\[r:CAUSES/, /graphId, id/],
-      [/WHERE NOT n\.id IN \$ids/, /graphId, id/],
-      [/WITH e, count\(r\) AS degree/, /graphId, timestamp/],
-      [/RETURN count\(r\) AS total/, /graphId, id/],
+    // Each query by a part of its text, and the `(graphId, …)` indexes it must hint and seek.
+    const expected: Array<[RegExp, string[]]> = [
+      [/CONTAINS \$text[\s\S]*RETURN e\s/, ['timestamp']],
+      [/CONTAINS \$text[\s\S]*RETURN count\(e\)/, ['timestamp']],
+      [/e\.actor IN \$actors/, ['actor']],
+      [/\(e\.actor IN \$involving OR e\.target IN \$involving\)/, ['actor', 'target']],
+      [/WHERE e\.id IN \$ids\s+RETURN e/, ['id']],
+      [/UNWIND \(CASE WHEN e\.actor = e\.target[\s\S]*WITH e, name\s+WITH name, count\(e\)/, ['timestamp']],
+      [/UNWIND \(CASE WHEN e\.actor = e\.target[\s\S]*WITH e, name\s+RETURN count\(DISTINCT name\)/, ['timestamp']],
+      [/WHERE name IN \$names\s+WITH name, count\(e\)/, ['timestamp']],
+      [/WHERE NOT n\.id IN \$known/, ['id']],
+      [/MATCH \(cause\)-\[r:CAUSES/, ['id']],
+      [/WHERE NOT n\.id IN \$ids/, ['id']],
+      [/WITH e, count\(r\) AS degree/, ['timestamp', 'id']],
+      [/RETURN count\(r\) AS total/, ['id']],
     ];
-    for (const [fragment, index] of expected) {
+    const queries = expected.map(([fragment, seeks]) => {
       const sent = recorded.find(({ query }) => fragment.test(query));
       expect(sent, String(fragment)).toBeDefined();
-      // On a small graph the planner may pick either plan; the hint makes it this one every time.
-      if (/count\(r\) AS total/.test(sent!.query))
-        expect(sent!.query).toMatch(/USING INDEX cause:Event\(graphId, id\)/);
-      const explained = await session.run(`EXPLAIN ${sent!.query}`, sent!.parameters);
-      const used = operators(explained.summary.plan as unknown as PlanNode);
-      const trace = `${fragment}\n${used.map(({ operator, details }) => `${operator} ${details}`).join('\n')}`;
-      expect(
-        // A relationship scan reads every graph's links by their `graphId` index.
-        used.filter(({ operator }) =>
-          /LabelScan|AllNodesScan|RelationshipIndexScan|RelationshipTypeScan/.test(operator)
-        ),
-        trace
-      ).toEqual([]);
-      expect(
-        used.some(({ operator, details }) => /NodeIndexSeek|NodeUniqueIndexSeek/.test(operator) && index.test(details)),
-        trace
-      ).toBe(true);
+      for (const property of seeks) {
+        expect(sent!.query, String(fragment)).toMatch(
+          new RegExp(`USING INDEX SEEK \\w+:Event\\(graphId, ${property}\\)`)
+        );
+      }
+      return { fragment, seeks, sent: sent! };
+    });
+    const graph = { graphId: queries[0]!.sent.parameters.graphId };
+
+    const explain = async (query: string, parameters: Record<string, unknown>) => {
+      const explained = await session.run(`EXPLAIN ${query}`, parameters);
+      return operators(explained.summary.plan as unknown as PlanNode);
+    };
+    const listed = (used: Array<{ operator: string; details: string }>) =>
+      used.map(({ operator, details }) => `${operator} ${details}`).join('\n');
+    // Each of these reads every graph's events or links, by a label, a type or an index's `graphId IS NOT NULL`.
+    const wide = /LabelScan|AllNodesScan|NodeIndexScan|RelationshipIndex|RelationshipType/;
+    const holdsTo = async (state: string) => {
+      const plans: Array<(typeof queries)[number] & { used: Array<{ operator: string; details: string }> }> = [];
+      for (const query of queries)
+        plans.push({ ...query, used: await explain(query.sent.query, query.sent.parameters) });
+      return () => {
+        for (const { fragment, seeks, used } of plans) {
+          const trace = `${state}: ${fragment}\n${listed(used)}`;
+          expect(
+            used.filter(({ operator }) => wide.test(operator)),
+            trace
+          ).toEqual([]);
+          for (const property of seeks) {
+            expect(
+              used.some(
+                ({ operator, details }) =>
+                  /NodeIndexSeek|NodeUniqueIndexSeek/.test(operator) && details.includes(`:Event(graphId, ${property})`)
+              ),
+              trace
+            ).toBe(true);
+          }
+        }
+      };
+    };
+
+    // Fresh statistics.
+    (await holdsTo('fresh statistics'))();
+
+    // The relationship index's statistics older than its links, as a database has between two
+    // background samples (CI met this): sampled near empty, reading all of it looks free. Made by
+    // taking the links out, sampling, and putting them back. A canary, the overview's query as it
+    // was with only one end hinted (CI planned it this way), shows the statistics were still old
+    // when the queries were planned; a background sample that lands first makes them fresh
+    // again, so the state is made again. (Event statistics older than the events turn a bare
+    // `USING INDEX` into a scan of every graph's events too, but no recipe made that state every
+    // time; the `SEEK` each query must name above is what rules it out.)
+    const links = (
+      await session.run(
+        'MATCH (a:Event)-[r:CAUSES]->(b:Event) RETURN {graphId: a.graphId, cause: a.id, effect: b.id, p: properties(r)} AS l'
+      )
+    ).records.map((r) => r.get('l'));
+    const canary = `MATCH (e:Event {graphId: $graphId}) USING INDEX SEEK e:Event(graphId, timestamp) WHERE e.timestamp IS NOT NULL
+                    OPTIONAL MATCH (e)-[r:CAUSES {graphId: $graphId}]-(:Event {graphId: $graphId})
+                    RETURN e.id, count(r)`;
+    const state = 'links newer than their statistics';
+    let verdict: (() => void) | undefined;
+    for (let attempt = 0; attempt < 5 && verdict === undefined; attempt++) {
+      await session.run('MATCH ()-[r:CAUSES]->() DELETE r');
+      await session.run('CALL db.prepareForReplanning()');
+      await session.run(
+        `UNWIND $links AS l
+         MATCH (a:Event {graphId: l.graphId}) USING INDEX SEEK a:Event(graphId, id) WHERE a.id = l.cause
+         MATCH (b:Event {graphId: l.graphId}) USING INDEX SEEK b:Event(graphId, id) WHERE b.id = l.effect
+         CREATE (a)-[r:CAUSES]->(b) SET r = l.p`,
+        { links }
+      );
+      await session.run('CALL db.clearQueryCaches()');
+      const check = await holdsTo(state);
+      if ((await explain(canary, graph)).some(({ operator }) => wide.test(operator))) verdict = check;
     }
-  });
+    expect(verdict, `${state}: a background sample refreshed the statistics in each of five attempts`).toBeDefined();
+    verdict!();
+  }, 240_000);
 
   it('never reaches another graph through its search, filters, actors or links', async () => {
     const { a, b } = await seed();

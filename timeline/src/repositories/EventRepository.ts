@@ -560,7 +560,23 @@ export class EventRepository {
     }
     const graphMap = graphPatternMap(parameters, this.graphId);
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
-    return `MATCH (e:Event${graphMap})${where}`;
+    return `MATCH (e:Event${graphMap})${this.matchingSeek(filter)}${where}`;
+  }
+
+  /**
+   * The graph-scoped index {@link matchingClause} seeks, as a hint: the
+   * `(graphId, actor)` or `(graphId, target)` index for a list of names
+   * (both, as a union, for `involving`), else `(graphId, timestamp)`. Unhinted,
+   * the planner may scan one of these indexes across every graph while its
+   * statistics are older than its events; `SEEK` rules that out.
+   */
+  private matchingSeek(filter: EventFilter): string {
+    if (this.graphId === undefined) return '';
+    const seek = (property: string) => ` USING INDEX SEEK e:Event(graphId, ${property})`;
+    if (filter.actors !== undefined && filter.actors.length > 0) return seek('actor');
+    if (filter.targets !== undefined && filter.targets.length > 0) return seek('target');
+    if (filter.involving !== undefined && filter.involving.length > 0) return seek('actor') + seek('target');
+    return seek('timestamp');
   }
 
   /**
@@ -623,8 +639,9 @@ export class EventRepository {
     if (ids.length === 0) return [];
     const parameters: Record<string, unknown> = { ids: [...new Set(ids)] };
     const graphMap = graphPatternMap(parameters, this.graphId);
+    const seek = this.graphId === undefined ? '' : ' USING INDEX SEEK e:Event(graphId, id)';
     const query = `
-      MATCH (e:Event${graphMap}) WHERE e.id IN $ids
+      MATCH (e:Event${graphMap})${seek} WHERE e.id IN $ids
       RETURN e
       ORDER BY e.timestamp ASC, e.id ASC
     `;
@@ -710,7 +727,7 @@ export class EventRepository {
     // One row per name an event gives (one for an event whose actor is its target). The hint
     // keeps it to this graph's events: for the `min`/`max` of their times the planner would
     // rather scan the `timestamp` index of every graph's events.
-    const byTime = this.graphId === undefined ? '' : ' USING INDEX e:Event(graphId, timestamp)';
+    const byTime = this.graphId === undefined ? '' : ' USING INDEX SEEK e:Event(graphId, timestamp)';
     const names = `
       MATCH (e:Event${graphMap})${byTime}${graphIndexSeek('e', 'timestamp', this.graphId)}
       UNWIND (CASE WHEN e.actor = e.target THEN [e.actor] ELSE [e.actor, e.target] END) AS name

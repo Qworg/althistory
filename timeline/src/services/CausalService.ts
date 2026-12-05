@@ -1024,7 +1024,7 @@ export class CausalService {
     // `cause.id IS NOT NULL` (every event has one) seeks the `(graphId, id)`
     // index. The hint pins it: unhinted, the planner may read every graph's
     // links by the relationship `graphId` index and filter them.
-    const seek = graphId === undefined ? '' : ' USING INDEX cause:Event(graphId, id) WHERE cause.id IS NOT NULL';
+    const seek = graphId === undefined ? '' : ' USING INDEX SEEK cause:Event(graphId, id) WHERE cause.id IS NOT NULL';
     const session = getDatabaseManager().getNeo4jSession();
     try {
       const result = await session.run(
@@ -1070,10 +1070,14 @@ export class CausalService {
       const parameters: GraphParameters = extra as GraphParameters;
       return { parameters, node: graphNodeMap(parameters, graphId) };
     };
-    // Start from the events named, by the `(graphId, id)` index: on a small
-    // graph the planner would rather read all of the graph's links by their
-    // `graphId` index, which on a large one is the cost a hop must not have.
-    const byId = (alias: string) => (graphId === undefined ? '' : ` USING INDEX ${alias}:Event(graphId, id)`);
+    // Every query starts from a seek of a graph-scoped event index, named by a
+    // hint. Unhinted, the planner may read every graph's links by the
+    // relationship `graphId` index (it does while that index's statistics
+    // are older than its links), which on a large database is the cost a hop
+    // must not have. `SEEK` also rules out a scan of the hinted index.
+    const seekBy = (alias: string, property: 'id' | 'timestamp') =>
+      graphId === undefined ? '' : ` USING INDEX SEEK ${alias}:Event(graphId, ${property})`;
+    const byId = (alias: string) => seekBy(alias, 'id');
 
     return {
       async neighbours(frontier, known, max) {
@@ -1097,9 +1101,15 @@ export class CausalService {
       },
       async mostLinked(max) {
         const { parameters, node } = scoped({ max: int(max) });
+        // Both ends are hinted. The `OPTIONAL MATCH` is planned apart from the
+        // first: with only `e` hinted, it may read every graph's links by the
+        // relationship index and keep those that touch `e`. Hinting `n` too
+        // reads this graph's events once, expands their links and joins them to `e`.
+        const scopedSeek = (alias: string, property: 'id' | 'timestamp') =>
+          graphId === undefined ? '' : `${seekBy(alias, property)} WHERE ${alias}.${property} IS NOT NULL`;
         const result = await run(
-          `MATCH (e:Event${node})${graphId === undefined ? '' : ' USING INDEX e:Event(graphId, timestamp) WHERE e.timestamp IS NOT NULL'}
-           OPTIONAL MATCH (e)-[r:CAUSES${node}]-(:Event${node})
+          `MATCH (e:Event${node})${scopedSeek('e', 'timestamp')}
+           OPTIONAL MATCH (e)-[r:CAUSES${node}]-(n:Event${node})${scopedSeek('n', 'id')}
            WITH e, count(r) AS degree
            RETURN e.id AS id
            ORDER BY degree DESC, e.timestamp ASC, e.id ASC
