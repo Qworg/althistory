@@ -469,44 +469,41 @@ describe('Timeline Component', () => {
   })
 
   describe('Performance', () => {
-    // Performance tests are sanity checks, not strict benchmarks.
-    // Timing varies significantly based on:
-    // - CI vs local environment
-    // - Running in isolation vs full test suite
-    // - System load and available resources
-    it('handles large datasets efficiently', () => {
-      const largeEvents = Array.from({ length: 1000 }, (_, i) => ({
-        id: `event-${i}`,
-        description: `Event ${i}`,
-        actor: `Actor ${i % 10}`,
-        target: `Target ${i % 10}`,
-        timestamp: new Date(2024, 0, 1 + i).toISOString(),
-        created_at: new Date(2024, 0, 1 + i).toISOString(),
-        updated_at: new Date(2024, 0, 1 + i).toISOString()
-      }))
-
-      const largeArcs = Array.from({ length: 100 }, (_, i) => ({
-        id: `arc-${i}`,
-        name: `Arc ${i}`,
-        description: `Arc description ${i}`,
-        start_time: new Date(2024, 0, 1 + i * 10).toISOString(),
-        end_time: new Date(2024, 0, 1 + i * 10 + 5).toISOString(),
-        level: 0,
-        parent_arc_id: null,
-        created_at: new Date(2024, 0, 1 + i * 10).toISOString(),
-        updated_at: new Date(2024, 0, 1 + i * 10).toISOString()
-      }))
-
-      const startTime = performance.now()
-      renderWithProviders(<Timeline events={largeEvents} arcs={largeArcs} />)
-      const endTime = performance.now()
-
-      // Sanity check: rendering should complete, not be a strict performance benchmark.
-      // Using generous 5000ms threshold to avoid flaky failures in CI/full-suite runs.
-      // In isolation this typically runs in ~450ms, but full suite runs can be 3-4x slower.
-      expect(endTime - startTime).toBeLessThan(5000)
-      expect(document.querySelector('svg')).toBeInTheDocument()
-    })
+    it('takes a time to draw that grows with the events, not with their square', () => {
+      const draw = (count: number): number => {
+        const events = Array.from({ length: count }, (_, i) => ({
+          id: `event-${i}`,
+          description: `Event ${i}`,
+          actor: `Actor ${i % 10}`,
+          target: `Target ${i % 10}`,
+          timestamp: new Date(2024, 0, 1 + i).toISOString(),
+          created_at: new Date(2024, 0, 1 + i).toISOString(),
+          updated_at: new Date(2024, 0, 1 + i).toISOString()
+        }))
+        const arcs = Array.from({ length: count / 10 }, (_, i) => ({
+          id: `arc-${i}`,
+          name: `Arc ${i}`,
+          description: `Arc description ${i}`,
+          start_time: new Date(2024, 0, 1 + i * 10).toISOString(),
+          end_time: new Date(2024, 0, 1 + i * 10 + 5).toISOString(),
+          level: 0,
+          parent_arc_id: null,
+          created_at: new Date(2024, 0, 1 + i * 10).toISOString(),
+          updated_at: new Date(2024, 0, 1 + i * 10).toISOString()
+        }))
+        const started = performance.now()
+        const { container, unmount } = renderWithProviders(<Timeline events={events} arcs={arcs} />)
+        const took = performance.now() - started
+        expect(container.querySelectorAll('[data-event-id]')).toHaveLength(count)
+        unmount()
+        return took
+      }
+      // One machine's speed says nothing of another's, or of a busy one: the two are compared, each at its best.
+      const best = (count: number) => Math.min(draw(count), draw(count), draw(count))
+      const [few, many] = [best(100), best(1000)]
+      // Ten times the events take at most ten times as long (some five); a step that grew with their square, 100 times.
+      expect(many / few).toBeLessThan(20)
+    }, 60_000)
   })
 })
 
