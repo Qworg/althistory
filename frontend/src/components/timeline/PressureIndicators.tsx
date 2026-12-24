@@ -15,7 +15,7 @@ import {
 import { formatHistoricalRange } from '@/utils/historicalTime'
 // The arc bar's height (TimelineArc draws it from `yScale(level)` down). A
 // pressure bar sits on the arc's lower edge, inside the arc's own lane.
-import { ARC_BAR_HEIGHT } from './timelineLayout'
+import { ARC_BAR_HEIGHT, arcHandles } from './timelineLayout'
 
 /**
  * A pressure type's mark: circle (economic), square (social), triangle
@@ -73,8 +73,8 @@ const TOOLTIP_WIDTH = 300
  * timeline" ticked, no indicator of a root arc was ever visible. Deeper arcs
  * fared no better, their bars landing on the arc of the lane above. Anchored to
  * the arc's own bar, the indicator is inside the plot for every level, and
- * stacked indicators (calculatePressurePositions moves each overlap 8px up)
- * stay over the arc they describe.
+ * stacked indicators (calculatePressurePositions) stay over the arc they
+ * describe.
  */
 function onArcLane(arcY: number, barHeight: number): number {
   return arcY + ARC_BAR_HEIGHT - barHeight
@@ -135,7 +135,8 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
       const level = arcLevelMap.get(indicator.arc.id) ?? 0
       return { ...indicator, y: onArcLane(yScale(level), indicator.height) }
     })
-    return calculatePressurePositions(rawIndicators)
+    // The bar's ends are the arc's resize handles: the pressures leave them free.
+    return calculatePressurePositions(rawIndicators, { laneHeight: ARC_BAR_HEIGHT, inset: (width) => arcHandles(width).inside })
   }, [pressures, arcs, timeScale, yScale, arcLevelMap])
 
   // Place the tooltip next to a viewport point, relative to the container it
@@ -253,12 +254,11 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
             />
             {/* The type's mark is a shape as well as a colour (see
                 PressureTypeMark), so the types read apart without colour. */}
-            <PressureTypeMark
-              type={d.pressure.pressure_type}
-              cx={d.x + 6}
-              cy={d.y + d.height / 2}
-              color={d.color}
-            />
+            {/* At the bar's right: its left end holds the arc's own
+                expand/collapse square. Left out where it would reach a handle. */}
+            {d.markX - 5 >= d.x && (
+              <PressureTypeMark type={d.pressure.pressure_type} cx={d.markX} cy={d.y + d.height / 2} color={d.color} />
+            )}
             <rect
               className="confidence-indicator"
               x={d.x}

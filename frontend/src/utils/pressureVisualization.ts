@@ -108,7 +108,7 @@ export function generatePressureIndicators(
         arc,
         x: startX,
         y: y - 25, // Position above the arc
-        width: Math.max(endX - startX, 20), // Minimum width for visibility
+        width: Math.max(endX - startX, 0),
         height: 4,
         color: pressure.renderColor,
         opacity: pressure.renderOpacity,
@@ -187,38 +187,28 @@ export function getPressureTypeIconPath(pressureType: string): string {
 }
 
 /**
- * Calculates pressure indicator position to avoid overlaps
+ * Lays the pressures of each arc out inside the arc's bar, so that all of them
+ * can be seen and clicked: one under another from the bar's lower edge up, the
+ * bars made thinner when there are too many. `markX` steps the type marks,
+ * which are taller than the bars, sideways so none covers another. `inset` is
+ * what each end of the bar leaves free, where the arc's resize handles are.
  */
 export function calculatePressurePositions(
-  indicators: PressureIndicatorData[]
-): PressureIndicatorData[] {
-  // Sort indicators by x position
-  const sortedIndicators = [...indicators].sort((a, b) => a.x - b.x)
-  
-  // Adjust y positions to avoid overlaps
-  const adjustedIndicators = sortedIndicators.map((indicator, index) => {
-    let adjustedY = indicator.y
-    
-    // Check for overlaps with previous indicators
-    for (let i = index - 1; i >= 0; i--) {
-      const prevIndicator = sortedIndicators[i]
-      if (!prevIndicator) continue
-
-      const xOverlap = indicator.x < prevIndicator.x + prevIndicator.width + 5
-      const yOverlap = Math.abs(adjustedY - prevIndicator.y) < 8
-
-      if (xOverlap && yOverlap) {
-        adjustedY = prevIndicator.y - 8 // Stack vertically
-      }
-    }
-    
-    return {
-      ...indicator,
-      y: adjustedY
-    }
-  })
-  
-  return adjustedIndicators
+  indicators: PressureIndicatorData[],
+  { laneHeight = 16, inset = () => 0 }: { laneHeight?: number; inset?: (arcWidth: number) => number } = {}
+): Array<PressureIndicatorData & { markX: number }> {
+  const onArc = new Map<string, PressureIndicatorData[]>()
+  for (const indicator of indicators) onArc.set(indicator.arc.id, [...(onArc.get(indicator.arc.id) ?? []), indicator])
+  return [...onArc.values()].flatMap((stack) =>
+    stack.map((indicator, index) => {
+      const height = Math.min(indicator.height, laneHeight / stack.length)
+      const pitch = stack.length > 1 ? Math.min(height + 1, (laneHeight - height) / (stack.length - 1)) : 0
+      const free = inset(indicator.width)
+      const x = indicator.x + free
+      const width = Math.max(0, indicator.width - 2 * free)
+      return { ...indicator, x, width, height, y: indicator.y + indicator.height - height - index * pitch, markX: x + width - 5 - index * 10 }
+    })
+  )
 }
 
 /**

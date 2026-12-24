@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import PressureIndicators, { type PressureIndicatorsProps } from './PressureIndicators'
 import { PressureWithContext } from '@/types/pressure'
 import { Arc } from '@/types'
+import { arcHandles } from './timelineLayout'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 
 const arc: Arc = {
@@ -189,6 +190,39 @@ describe('PressureIndicators', () => {
     // Within the arc bar (top 10, 16px tall), not in the lane above.
     expect(y).toBeGreaterThanOrEqual(10)
     expect(y + height).toBeLessThanOrEqual(10 + 16)
+  })
+
+  // #174: two pressures on one arc were drawn on top of each other, and their
+  // bars covered the arc's resize handles.
+  it.each([2, 3, 5])('keeps %i pressures on one arc apart, inside its bar and off its handles', (count) => {
+    const types = ['economic', 'social', 'political', 'environmental', 'social'] as const
+    const wide = (date: Date) => (date.getTime() - Date.parse(arc.start_time)) / 1e7
+    const { container } = render(
+      <Harness timeScale={wide} pressures={Array.from({ length: count }, (_, i) => pressure(`p${i}`, { pressure_type: types[i] }))} />
+    )
+    const width = wide(new Date(arc.end_time))
+    const box = (element: Element) => ['x', 'y', 'width', 'height'].map((name) => Number(element.getAttribute(name))) as [number, number, number, number]
+    const bars = [...container.querySelectorAll('.pressure-bar')].map(box).sort((a, b) => a[1] - b[1])
+    expect(bars).toHaveLength(count)
+    bars.forEach(([x, y, w, h], index) => {
+      expect(y).toBeGreaterThanOrEqual(40)
+      expect(y + h).toBeLessThanOrEqual(56.001)
+      if (index > 0) expect(y).toBeGreaterThanOrEqual(bars[index - 1]![1] + bars[index - 1]![3] - 0.001)
+      const handle = arcHandles(width).inside
+      expect(handle).toBeGreaterThan(0)
+      expect(x).toBeGreaterThanOrEqual(handle)
+      expect(x + w).toBeLessThanOrEqual(width - handle)
+    })
+    expect(container.querySelectorAll('.pressure-type-indicator')).toHaveLength(count)
+  })
+
+  it('leaves the handles of a short arc free too', () => {
+    const narrow = (date: Date) => (date.getTime() - Date.parse(arc.start_time)) / 2.6e8 // 10 px
+    const { container } = render(<Harness timeScale={narrow} />)
+    const bar = container.querySelector('.pressure-bar')!
+    expect(Number(bar.getAttribute('x'))).toBeCloseTo(3.3, 0)
+    expect(Number(bar.getAttribute('width'))).toBeLessThan(5)
+    expect(container.querySelector('.pressure-type-indicator')).toBeNull()
   })
 
   it('keeps a deeper arc\'s indicator out of the lane above it', () => {
