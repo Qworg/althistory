@@ -325,6 +325,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           description:
             'Automatically infer cause-and-effect relationships among events (on when left out, without the app)',
         },
+        includeAssumedEra: {
+          type: 'boolean',
+          description:
+            'Without the app: also write events whose year has no BC or AD (they are left out and counted otherwise). Ask the author which era they are first',
+        },
         dryRun: {
           type: 'boolean',
           description: 'Preview extracted entities without persisting to graph storage',
@@ -744,7 +749,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_merge_graphs',
     description:
-      'Bring what one graph changed (usually a branch) into another (usually the graph it was made from). Without apply it only reports what would be added, changed and deleted, and the conflicts: show the author that first. With apply it merges; a conflict stops it unless strategy settles them all one way. Rollback undoes it.',
+      'Bring what one graph changed (usually a branch) into another (usually the graph it was made from). Without apply it only reports what would be added, changed and deleted, and the conflicts: show the author that first. With apply it merges; pass the targetVersion and sourceVersion of the preview, so that exactly what was shown is merged. A conflict stops it unless strategy settles them all one way. Rollback undoes it.',
     annotations: { destructiveHint: true },
     inputSchema: {
       type: 'object',
@@ -761,6 +766,20 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: 'boolean',
           description:
             'Merge graphs with no version in common: everything in the source is added, nothing is deleted (default false)',
+        },
+        allowIncompleteHistory: {
+          type: 'boolean',
+          description:
+            'Merge although versions of the history are missing, so the merge may bring back or undo what one of them settled (default false)',
+        },
+        expectedTargetVersion: {
+          type: ['string', 'integer'],
+          description:
+            'The targetVersion the preview reported, as "v3", 3 or "none". If the graph has changed since, nothing is merged',
+        },
+        expectedSourceVersion: {
+          type: ['string', 'integer'],
+          description: 'The sourceVersion the preview reported, in the same way',
         },
       },
       required: ['sourceGraphId', 'targetGraphId'],
@@ -796,6 +815,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: 'array',
           items: { type: 'string' },
           description: 'Only these events from the review (default: those it shows as selected)',
+        },
+        confirmReimport: {
+          type: 'boolean',
+          description:
+            'Only after an approval was refused because a restart cut off an earlier import: write it anyway, once the author has checked the graph',
         },
       },
       required: ['jobId'],

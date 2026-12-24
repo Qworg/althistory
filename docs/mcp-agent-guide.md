@@ -346,11 +346,13 @@ Puts the graph back as it was at an earlier version, as a new version. Destructi
 - `graphId` *(required)*, `version` *(required)*: `"v2"` or `"2"`.
 
 #### `althistory_merge_graphs`
-Brings what one graph changed (usually a branch) into another. Without `apply` it writes nothing and reports what the merge would add, change and delete, its conflicts and its warnings; show that to the author first. Destructive once applied; a rollback undoes it. See [branch-merge-resolver.md](branch-merge-resolver.md).
+Brings what one graph changed (usually a branch) into another. Without `apply` it writes nothing and reports what the merge would add, change and delete, its conflicts, its warnings and the versions it compared; `success` says whether the merge would go through as asked, and `message` what would stop it. Show that to the author first. Destructive once applied; a rollback undoes it. See [branch-merge-resolver.md](branch-merge-resolver.md).
 - `sourceGraphId`, `targetGraphId` *(required)*.
 - `apply`: `true` to merge.
 - `strategy`: `"keep-source"` | `"keep-target"`, for every conflict. Without it a conflict stops the merge.
+- `expectedTargetVersion`, `expectedSourceVersion`: the `targetVersion` and `sourceVersion` of the preview the author saw (`"v3"`, or `"none"`). A graph that has changed since stops the merge.
 - `allowUnrelated`: `true` to merge graphs with no version in common.
+- `allowIncompleteHistory`: `true` to merge although versions of the history are missing.
 
 #### `althistory_set_calendar`
 Give a graph a world calendar, change it, or remove it.
@@ -384,7 +386,7 @@ Draft a new graph whole-cloth. Give **either** `premise` and `divergencePoint`
 (an alternate history) **or** `world` (an invented world), not both.
 - `premise`, `divergencePoint`: the what-if, and where real history turns.
 - `world`: the world in a few sentences. The graph gets a calendar: `epochYear` defaults to the start date's year (give it as an ISO day or in the world's notation), or 1000, so `eraLabel`, `calendarName` and `monthNames` can be given without it. A calendar on an alternate history is refused.
-- `startDate`, `endDate`: ISO 8601 (a date-time without a zone is read as UTC), or year first for an alternate history (`44 BCE`; an `endDate` means the last moment of the day, month or year it names), or for a world a date in its notation. An alternate history starts in the first year from 1000 to 2099 named in the premise or the divergence point (1914 if there is none, so give `startDate` for earlier history) and runs 15 years; a world starts at `startDate`, or its epoch, and runs 300 years (or to `endDate`, however far: the timeline reaches about 285 million years either way, and a year beyond 9999 is written `+300000-01-01`).
+- `startDate`, `endDate`: ISO 8601 (a date-time without a zone is read as UTC), or year first for an alternate history (`44 BCE`; an `endDate` means the last moment of the day, month or year it names), or for a world a date in its notation. Without `startDate`, an alternate history starts at the date the divergence point names (`476`, `44 BC`, `15 March 44 BC`, `18 June 1815`), else one the premise names, and runs 15 years; if neither names one the call is refused, so give `startDate`. Every written event is marked `metadata.generationSource` (`model` or `template`); a world starts at `startDate`, or its epoch, and runs 300 years (or to `endDate`, however far: the timeline reaches about 285 million years either way, and a year beyond 9999 is written `+300000-01-01`).
 - `eventCount` (default 8), `style`: `"academic"` | `"narrative"` | `"concise"`, `dryRun`.
 - The result's `source` is `"model"`, or `"template"` when there was no model key or the model's answer was unusable: a generic skeleton to rewrite, not a history.
 - Through the running app this is a job: the call returns when the draft is written (a model call takes seconds to minutes), the app shows it fill in meanwhile, and cancelling the call stops it with what it wrote kept.
@@ -413,14 +415,16 @@ What one holds: events, arcs, links and problems, with the ids to approve.
 Write it into a graph.
 - `jobId` *(required)*; `graphId`, or `graphName` for a new graph (made by the app, and removed if the import fails);
   `eventIds` (only these events; left out, those the review shows as `selected`).
+- `confirmReimport`: only after a refusal saying an import a restart cut off may already be in the graph.
 
-The app keeps staged jobs in memory: a restart drops them, and only the API key that made a job can see it.
+Staged jobs survive a restart of the app and are dropped after a week; only the API key that made a job can see it. A row whose year was written with no BC or AD shows `metadata.eraAssumed` and is not selected: check it with the author.
 
 #### `althistory_ingest_text`
 Extract events, arcs and causal links from prose. **With the app running it writes nothing**: the result has `pendingReview.jobId` for the two tools above, and `groupArcs` and `inferCauses` must be left out.
 - `text` *(required)*, `graphId` (a new graph when omitted)
 - `mode`: `"pattern"` | `"llm"` | `"hybrid"` (default)
 - `groupArcs`, `inferCauses` (default true), `dryRun`.
+- `includeAssumedEra`: without the app, also write events whose year has no BC or AD; they are otherwise left out and counted in `leftOut`. Not taken by the app, whose review asks.
 
 ### Checking
 

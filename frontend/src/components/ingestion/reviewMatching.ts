@@ -57,9 +57,12 @@ export function matchKnownName(value: string, known: readonly string[]): NameMat
   for (const name of known) {
     const candidate = normalizeName(name)
     if (candidate.length < 3) continue
-    const contains =
-      ` ${candidate} `.includes(` ${normalized} `) || ` ${normalized} `.includes(` ${candidate} `)
-    const score = contains ? 1 : jaccard(valueTokens, tokens(name))
+    const [long, short] = candidate.length > normalized.length ? [candidate, normalized] : [normalized, candidate]
+    const contains = ` ${long} `.includes(` ${short} `)
+    // "Bank of England" is not a way of saying "England", nor is "England and
+    // Wales": a name joined to more is another thing.
+    const another = contains && new RegExp(`\\b(?:of|and|for|in|on) ${short} | ${short} and\\b`).test(` ${long} `)
+    const score = another ? 0 : contains ? 1 : jaccard(valueTokens, tokens(name))
     if (score >= 0.5 && (!best || score > best.score)) best = { name, score }
   }
   return best ? { kind: 'similar', name: best.name } : null

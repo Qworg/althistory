@@ -51,14 +51,17 @@ next merge depends on what it undid:
   either graph, even where the branch has since merged them back in. Merging the
   branch again brings its changes again, and merging the restored graph into the
   branch takes none of the branch's own work away. Restoring the merged version
-  puts the merge back, and it counts again.
+  puts the merge back, and it counts again. Where the branch had merged the graph
+  since, the graph's own deletions and edits from after the undone merge come back
+  through the branch too.
 - *Only edits.* The restore is an edit like any other: what it took away is
   deleted in the next merge, and listed in the preview, as if each record had been
   deleted by hand.
 
 A version of a graph that is lost or cannot be read may have been a merge or a
 restore, which the merge then does not know of. It says so (`HISTORY_INCOMPLETE`)
-and goes on; look over what it is about to change.
+and goes on; look over what it is about to change. The CLI and the agent's tool
+stop there unless told to go on.
 
 ### Two-way merges
 

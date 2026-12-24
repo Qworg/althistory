@@ -25,6 +25,17 @@ describe('review defaults', () => {
   })
 })
 
+describe('a year written with no era', () => {
+  it('never starts ticked, however high it scores', () => {
+    const event = {
+      tempId: 'a', description: 'a', actor: 'A', target: 'B', timestamp: '0476-01-01T00:00:00Z', confidence: 0.9,
+      eraAssumed: 'AD' as const, source: { type: 'text' as const, extractedAt: '' }, selected: true, edited: false,
+    }
+    const extraction = { events: [event], arcs: [], relationships: [] } as unknown as ExtractionResult
+    expect(applyReviewDefaults(extraction, null).events[0]!.selected).toBe(false)
+  })
+})
+
 describe('formatSpan', () => {
   it('writes a real history\'s span as it always was', () => {
     expect(formatSpan(span!)).toBe('1834–1868')
@@ -62,5 +73,39 @@ describe('the out-of-span flag on text a reviewer typed', () => {
     // Prose, and a day the month does not have, name nothing to flag.
     expect(isOutsideSpan('Year 312', span, VAEL)).toBe(false)
     expect(isOutsideSpan('2019-02-31', { start: Date.parse('1800-01-01'), end: Date.parse('1850-01-01') }, null)).toBe(false)
+  })
+})
+
+describe('what starts unticked (#162, #176)', () => {
+  const row = (tempId: string, fields: Record<string, string>) =>
+    ({
+      tempId,
+      description: 'William conquered England',
+      actor: 'William',
+      target: 'England',
+      timestamp: '1066-10-14T00:00:00Z',
+      confidence: 0.9,
+      ...fields,
+    }) as never
+  const extraction = (events: never[]) => ({ events, arcs: [], relationships: [], sources: [] }) as never
+
+  it('is a row with no actor, target or date, and one the graph already holds', () => {
+    const rows = [row('a', {}), row('b', { actor: '' }), row('c', { target: '' }), row('d', { timestamp: '' })]
+    expect(applyReviewDefaults(extraction(rows), null).events.map((event) => event.selected)).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ])
+    const held = [{ description: 'William conquered England', timestamp: '1066-10-14T00:00:00Z' }] as never[]
+    expect(applyReviewDefaults(extraction(rows), null, held).events[0]!.selected).toBe(false)
+  })
+
+  it('dates BCE and early years in words the reader reads', () => {
+    expect(datePhrase('44-03-15 BC')).toBe('On 15 March 44 BC, ')
+    expect(datePhrase('800')).toBe('In 800 AD, ')
+    expect(datePhrase('AD 14')).toBe('In 14 AD, ')
+    expect(datePhrase('1862-05')).toBe('In May 1862, ')
+    expect(datePhrase('0')).toBeNull()
   })
 })

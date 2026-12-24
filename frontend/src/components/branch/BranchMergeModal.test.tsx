@@ -277,8 +277,10 @@ describe('BranchMergeModal', () => {
       dryRun: true,
       manualResolutions: { 'event:e1': 'keep-source', 'arc:a1': 'keep-target' },
     })
+    expect(screen.queryByText('Counting your choices…')).not.toBeInTheDocument()
     fireEvent.click(event.getByLabelText('Keep baseline'))
     expect(screen.getByTestId('merge-summary')).not.toHaveTextContent('With your choices')
+    expect(screen.getByText('Counting your choices…')).toBeInTheDocument()
   })
 
   describe('when a graph changed since the preview, or a preview fails', () => {

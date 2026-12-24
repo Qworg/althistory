@@ -1036,6 +1036,8 @@ export interface ExtractedEvent {
   timestamp: string
   /** How much of the date the source stated; absent means a full date. */
   datePrecision?: 'day' | 'month' | 'year'
+  /** The year was written with no BC or AD and under four digits: the era it was read with. */
+  eraAssumed?: 'BC' | 'AD'
   /** The world calendar a month or year was given in. */
   dateCalendar?: string
   confidence: number
@@ -1090,6 +1092,8 @@ export interface ExtractionResult {
   skippedSentenceTexts?: string[]
   /** Wikidata: results that became no event, counted by reason. Absent when none were left out. */
   droppedRows?: DroppedRows
+  /** Dates written in full that do not exist, left out rather than changed. */
+  impossibleDates?: Array<{ date: string; sentence: string }>
   /**
    * Why the configured language model's reading is missing, or only partly
    * here (a refused key, a retired model, an answer cut off at its token
@@ -1161,6 +1165,7 @@ export interface WikidataIngestRequest {
   parameters?: Record<string, string>
   customQuery?: string
   limit?: number
+  context?: { defaultTimeRange?: { start: string; end: string } }
   /** The graph the extraction is bound for, sent as `X-Graph-Id` (not in the body), as for text. */
   targetGraphId?: string
 }
@@ -1191,6 +1196,8 @@ export interface ApproveIngestionRequest {
   mode?: ImportMode
   conflictResolution?: ConflictResolution
   userId?: string
+  /** Import a review again although an earlier import of it may have written. */
+  confirmReimport?: boolean
 }
 
 export interface IngestionJobStatus {

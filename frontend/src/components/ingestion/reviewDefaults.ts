@@ -1,4 +1,5 @@
 import type { Event, ExtractionResult } from '@/types'
+import { findDuplicateEvent } from './reviewMatching'
 import { historicalYear } from '@/utils/historicalTime'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { type WorldCalendarSet, instantOfMs, readWorldTimestamp, toInstant } from '@althistory/calendar'
@@ -54,15 +55,25 @@ export function formatSpan(span: HistorySpan): string {
  * The review's starting selection. Extractors marked every row selected, so
  * the review began as "untick the junk" and one click on the commit button
  * imported it. A row now starts ticked only when its confidence reaches
- * PRESELECT_THRESHOLD and its date sits within the history it would join.
+ * PRESELECT_THRESHOLD, it has an actor, target and date, its date sits within
+ * the history it would join and the graph does not seem to hold it already.
  * Arcs and links follow the threshold alone.
  */
-export function applyReviewDefaults(extraction: ExtractionResult, span: HistorySpan | null): ExtractionResult {
+export function applyReviewDefaults(
+  extraction: ExtractionResult,
+  span: HistorySpan | null,
+  existing: readonly Event[] = []
+): ExtractionResult {
   return {
     ...extraction,
     events: extraction.events.map((event) => ({
       ...event,
-      selected: event.confidence >= PRESELECT_THRESHOLD && !isOutsideSpan(event.timestamp, span),
+      selected:
+        event.confidence >= PRESELECT_THRESHOLD &&
+        Boolean(event.actor && event.target && event.timestamp) &&
+        !event.eraAssumed &&
+        !isOutsideSpan(event.timestamp, span) &&
+        !findDuplicateEvent(event, existing),
     })),
     arcs: extraction.arcs.map((arc) => ({ ...arc, selected: arc.confidence >= PRESELECT_THRESHOLD })),
     relationships: extraction.relationships.map((relationship) => ({
@@ -77,12 +88,17 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 /**
  * A typed date as the phrase the date reader recognises, or null when it
  * cannot be read: "1862" → "In 1862, ", "1862-05" → "In May 1862, ",
- * "1862-05-03" → "On 3 May 1862, ".
+ * "1862-05-03" → "On 3 May 1862, ", "15 BC" years likewise ("44-03-15 BC"),
+ * and a year before 1000 says its era ("800" → "In 800 AD, ").
  */
 export function datePhrase(input: string): string | null {
-  const match = /^\s*(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?\s*$/.exec(input)
+  const match = /^\s*(?:AD\s+)?(\d{1,4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?\s*(BCE|BC|CE|AD)?\s*$/i.exec(input)
   if (!match) return null
-  const [, year, month, day] = match
+  const [, digits, month, day, era] = match
+  const number = Number(digits)
+  if (number === 0) return null
+  const before = era?.toUpperCase().startsWith('B')
+  const year = before ? `${number} BC` : number < 1000 ? `${number} AD` : String(number)
   if (!month) return `In ${year}, `
   const monthName = MONTHS[Number(month) - 1]
   if (!monthName) return null

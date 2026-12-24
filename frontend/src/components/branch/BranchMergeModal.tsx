@@ -521,6 +521,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   const source = quoted(sourceGraphName)
   const settledNow = settled !== null && settled.answers === answers ? settled : null
   const withAnswers = settledNow?.changes ?? null
+  const counting = phase === 'review' && answers !== null && settledNow === null && anomalies.length === 0
   const changes = withAnswers ?? preview?.changes
   const headVersion = preview?.targetVersion ?? null
   const willDo = changes ? describeChanges(changes, ['adds', 'changes', 'deletes']) : null
@@ -649,6 +650,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
                           : `Nothing changes in ${target} but what you choose below.`}{' '}
                     {conflicts.length > 0 &&
                       withAnswers === null &&
+                      !counting &&
                       (eachInBoth
                         ? `${conflicts.length === 1 ? '1 record exists in both and differs' : `${conflicts.length} records exist in both and differ`}; choose below which version to keep.`
                         : `${conflicts.length === 1 ? '1 record needs' : `${conflicts.length} records need`} a choice; choose below what happens to ${conflicts.length === 1 ? 'it' : 'each'}.`)}
@@ -658,6 +660,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
                       ? `This creates version ${headVersion + 1}; version ${headVersion} stays in Version history and can be restored.`
                       : 'This creates a new version; the current one stays in Version history and can be restored.'}
                   </p>
+                  {counting && <p className="text-ink-secondary">Counting your choices…</p>}
                   {settledNow !== null && withAnswers === null && (
                     <div className="flex flex-wrap items-center gap-3 pt-1">
                       <p>

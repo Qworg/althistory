@@ -86,7 +86,7 @@ function NeighbourList({
               >
                 <span className="min-w-0 flex-1 basis-full text-ink @md:basis-0">{event.description}</span>
                 <span className="shrink-0 text-xs text-ink-muted">
-                  {relationship.relationship_type}{' '}
+                  {relationship.relationship_type}{' · weight '}
                   <span className="font-mono-code" title="Causal weight, 0–1">
                     {relationship.weight.toFixed(2)}
                   </span>
