@@ -161,7 +161,7 @@ export function ImportExecuteStep({
           {/* FIX #8: Handle indeterminate progress (-1) for sync imports */}
           {progress === -1 ? (
             <>
-              <div className="flex justify-between text-sm text-ink-secondary">
+              <div className="flex justify-between gap-3 text-sm text-ink-secondary">
                 <span>Processing...</span>
               </div>
               <div className="w-full bg-line rounded-full h-3 overflow-hidden" role="progressbar" aria-label="Import in progress">
@@ -176,7 +176,7 @@ export function ImportExecuteStep({
             </>
           ) : (
             <>
-              <div className="flex justify-between text-sm text-ink-secondary">
+              <div className="flex justify-between gap-3 text-sm text-ink-secondary">
                 <span>Progress</span>
                 <span>{progress}%</span>
               </div>
