@@ -583,7 +583,7 @@ export function EntityReviewTable({
                             <span className="font-mono-code">
                               {formatEventDate(graphMatches.get(entity.tempId)!.duplicate!)}
                             </span>
-                            . Untick the row to skip it.
+                            . Leave it unticked to skip it.
                           </p>
                         )}
                         {columnIndex === 0 && rowIssues.length > 0 && (

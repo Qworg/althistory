@@ -166,6 +166,8 @@ althistory ingest wikidata Q6534
 refuses internal addresses — including a public-looking name that resolves to
 one — caps the body at 5 MB **decompressed**, and follows at most five
 redirects, checking each hop.
+That is the in-process CLI; the HTTP API (and the CLI against a running app)
+reads Wikipedia articles only.
 
 ## The HTTP API
 

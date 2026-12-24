@@ -304,7 +304,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
                           </span>
                         </span>
                         <span className="mt-0.5 block text-xs text-ink-muted">
-                          Confidence <span className="font-mono-code text-ink-secondary">{formatConfidence(pressure.confidence_score)}</span>
+                          Keyword strength <span className="font-mono-code text-ink-secondary">{formatConfidence(pressure.confidence_score)}</span>
                           {' · '}
                           {pressure.evidenceEvents.length} evidence {pressure.evidenceEvents.length === 1 ? 'event' : 'events'}
                           {/* When it was inferred over, and where that falls. This

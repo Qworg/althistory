@@ -171,7 +171,7 @@ describe('PressureExploration', () => {
     const items = within(list).getAllByRole('button')
     expect(items).toHaveLength(3)
     expect(items[0]).toHaveTextContent('Economic pressure')
-    expect(items[0]).toHaveTextContent('Confidence 0.90')
+    expect(items[0]).toHaveTextContent('Keyword strength 0.90')
 
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
