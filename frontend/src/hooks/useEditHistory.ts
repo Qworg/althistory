@@ -8,9 +8,10 @@ import type { Permission } from '@/types'
  * What an undo or a redo came to: applied; refused or failed (the history stays
  * where it was, so the user can see why and retry); or stood aside, because
  * what it would change was changed elsewhere since. Then the entry goes, and
- * the status line says `standAside`.
+ * the status line says `standAside`. A step whose write waits to be sent is
+ * applied, and `queued` says so for as long as it waits.
  */
-export type EditStepResult = boolean | { standAside: string }
+export type EditStepResult = boolean | { standAside: string } | { queued: () => string | null }
 
 /**
  * One reversible edit. `undo` and `redo` perform the write (and any guardrail
@@ -21,10 +22,11 @@ export interface EditHistoryEntry {
    * What the edit did, in the past tense: `Moved "Hastings" to 14 Oct 1066`.
    * A function is called each time the line is shown, so a date in it is
    * written in the calendar shown then: a world's viewer may pick another of
-   * its calendars after the edit. It is told when it follows "Undone" or
-   * "Redone", where how the edit itself was sent is no longer the news.
+   * its calendars after the edit.
    */
-  description: string | ((takenBack: boolean) => string)
+  description: string | (() => string)
+  /** For an edit whose own write waits to be sent: says so for as long as it does. */
+  queued?: () => string | null
   undo: () => Promise<EditStepResult>
   redo: () => Promise<EditStepResult>
   /** What this browser's key must hold to undo or redo it: it may have lost it, or be another key, since the edit. */
@@ -54,7 +56,7 @@ interface HistoryState {
   past: EditHistoryEntry[]
   future: EditHistoryEntry[]
   /** The latest edit, undo or redo, written out when it is shown, or a line said as it is. */
-  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | { text: string | (() => string | null) } | null
+  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null; queued?: () => string | null } | { text: string | (() => string | null) } | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
   /** The undos and redos asked for while one is under way, run after it in turn. */
@@ -73,15 +75,17 @@ const holders = new Map<string, number>()
 
 const neededBy = (entry: EditHistoryEntry | undefined): Permission[] => (entry?.needs ? [entry.needs] : [])
 
-function describe(entry: EditHistoryEntry, takenBack: boolean): string {
-  return typeof entry.description === 'function' ? entry.description(takenBack) : entry.description
+function describe(entry: EditHistoryEntry): string {
+  return typeof entry.description === 'function' ? entry.description() : entry.description
 }
 
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
   if ('text' in message) return typeof message.text === 'function' ? message.text() : message.text
-  const text = describe(message.entry, message.step !== null)
-  return message.step ? `${message.step}: ${text}` : text
+  const text = describe(message.entry)
+  const waits = message.queued?.()
+  if (!message.step) return waits ? `Queued: ${text}. ${waits}` : text
+  return `${message.step}: ${text}${waits ? `. Queued: ${waits.charAt(0).toLowerCase()}${waits.slice(1)}` : ''}`
 }
 
 /** The history kept under `name` for `key`, or a new one (kept, when named, in its place). */
@@ -120,7 +124,7 @@ async function runStep(held: HistoryState, from: 'past' | 'future'): Promise<boo
   if (result === false) return false
   // By entry, not by place: a change made while this ran is on top of it now.
   held[from] = held[from].filter((other) => other !== entry)
-  if (typeof result === 'object') {
+  if (typeof result === 'object' && 'standAside' in result) {
     held.message = { text: result.standAside }
     return false
   }
@@ -128,7 +132,7 @@ async function runStep(held: HistoryState, from: 'past' | 'future'): Promise<boo
   if (from === 'future') held.past = [...held.past.filter((other) => before.has(other)), entry, ...newer]
   // A change made since is not to be gone back past: as ever, it ends what can be redone.
   else if (newer.length === 0) held.future = [...held.future, entry]
-  held.message = { entry, step: from === 'past' ? 'Undone' : 'Redone' }
+  held.message = { entry, step: from === 'past' ? 'Undone' : 'Redone', ...(typeof result === 'object' ? { queued: result.queued } : {}) }
   return true
 }
 
@@ -220,7 +224,7 @@ export function useEditHistory({
     history.current.future = []
     // What was asked for before this change was made does not mean this change.
     history.current.waiting = []
-    history.current.message = { entry, step: null }
+    history.current.message = { entry, step: null, queued: entry.queued }
     rerender()
   }, [limit, rerender])
 

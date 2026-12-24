@@ -16,6 +16,7 @@ import { WorldCalendarBoundary } from '@/components/layout/WorldCalendarBoundary
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL } from '@/test/fixtures/worldCalendars'
 import { formatHistoricalEnd, formatHistoricalTimestamp } from '@/utils/historicalTime'
+import { clearMutationQueue, enqueueMutation } from '@/offline/mutationQueue'
 import { apiClient } from '@/services/api'
 import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
@@ -762,14 +763,20 @@ describe('TimelineView direct-manipulation handlers', () => {
 
     it('says a move made offline is queued', async () => {
       const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      const queue = async () => ({ delivery: 'queued', mutation: enqueueMutation({ method: 'PUT', url: '/events/e1', entityKey: 'event:e1', graphId: null }) })
+      mocks.updateEvent.mockImplementationOnce(queue).mockImplementationOnce(queue)
       renderView()
       await act(async () => {
         await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
       })
       expect(screen.getByText(/^Queued: moved "Battle of Hastings" to .* It is sent when you are back online$/)).toBeInTheDocument()
-      await ctrlZ()
-      expect(await screen.findByText(/^Undone: moved "Battle of Hastings"/)).toBeInTheDocument()
+      // Back online, and none of it sent: the server is not asked, which has the old date.
       online.mockRestore()
+      vi.mocked(apiClient.events.getById).mockClear()
+      await ctrlZ()
+      expect(await screen.findByText(/^Undone: moved "Battle of Hastings".*Queued: it is not sent yet$/)).toBeInTheDocument()
+      expect(apiClient.events.getById).not.toHaveBeenCalled()
+      clearMutationQueue()
     })
 
     it('keeps what a drag could tell of the date: a year picked over a century', async () => {

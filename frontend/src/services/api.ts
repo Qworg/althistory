@@ -108,6 +108,7 @@ import {
   SimulationResult,
   GraphMergeRequest,
   GraphMergeResponse,
+  DeletedArc,
   RestoredArc,
   RestoredEvent
 } from '@/types'
@@ -873,9 +874,13 @@ class APIClient {
             }
         },
 
-        delete: async (id: string, options?: GraphScope): Promise<void> => {
+        /** Resolves to what the arc let go of. */
+        delete: async (id: string, options?: GraphScope): Promise<DeletedArc> => {
             try {
-                await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
+                const response: AxiosResponse<{ data?: Partial<DeletedArc> } | undefined> =
+                    await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
+                const { movedChildArcs = [], unassignedEvents = [] } = response.data?.data ?? {}
+                return { movedChildArcs, unassignedEvents }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

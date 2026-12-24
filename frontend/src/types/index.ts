@@ -621,6 +621,14 @@ export interface RestoredEvent {
   releasedFromArc?: string
 }
 
+/** What an arc's deletion let go of (`DELETE /api/arcs/:id`), by id. */
+export interface DeletedArc {
+  /** Its child arcs, now where it was. */
+  movedChildArcs: string[]
+  /** Its events, now in no arc. */
+  unassignedEvents: string[]
+}
+
 /** An arc whose deletion was taken back (`POST /api/arcs/:id/restore`). */
 export interface RestoredArc {
   arc: Arc

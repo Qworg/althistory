@@ -17,16 +17,15 @@ const DEFAULT_LINK_WEIGHT: Record<CausalLinkType, number> = {
 export type CreateEventOutcome =
   /** Created, and linked to its cause when one was named and the link was made. */
   | { status: 'created'; event: Event; linked: boolean }
-  /** Offline: the create is queued and its cause link could not be made yet. */
+  /** The create is queued and its cause link could not be made yet. */
   | { status: 'queued'; linkSkipped: boolean }
 
 /**
- * What is said when, offline, the event is queued and the link is not made.
+ * What is said when the event is queued and the link is not made.
  * The hook says it itself, so every door that creates an event says it (the
  * toolbar's New event used to drop the link without a word).
  */
-export const SKIPPED_CAUSE_LINK_NOTICE =
-  'You are offline: the event is queued, but its cause link was not made. Link it once you are back online.'
+export const SKIPPED_CAUSE_LINK_NOTICE = 'The event is queued, but its cause link was not made. Link it once the event is sent.'
 
 /** What is said when the event is saved and the link to its cause is not. */
 export function linkFailedNotice(description: string, error: unknown): string {

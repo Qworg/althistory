@@ -306,7 +306,7 @@ export function CausalGraphView() {
   // The graph's one history of changes, shared with the timeline.
   const editHistory = useGraphEditHistory()
   const { recorded } = editHistory
-  const deleteEventUndoably = useUndoableEventDelete(editHistory.record)
+  const deleteEventUndoably = useUndoableEventDelete(editHistory.record, recorded.queued)
   const nameOfLink = useCallback((link: CausalRelationship) => {
     const name = (id: string) => fetchedEvents.find((event) => event.id === id)?.description
     return linkName(name(link.cause_event_id), name(link.effect_event_id))

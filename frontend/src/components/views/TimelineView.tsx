@@ -108,12 +108,6 @@ function movesWhole(arc: Arc, bounds: { start: Date; end: Date }): boolean {
   return start !== 0 && start === compareInstants(bounds.end, toInstant(arc.end_time))
 }
 
-/** A change made while offline is only queued: the status line says so until it can be sent. */
-function whileOffline(description: string, takenBack: boolean): string {
-  return !takenBack && typeof navigator !== 'undefined' && navigator.onLine === false
-    ? `Queued: ${description}. It is sent when you are back online`
-    : description
-}
 /** No links yet: one array, so the memos that read it stay put. */
 const NO_LINKS: CausalRelationship[] = []
 
@@ -704,7 +698,7 @@ export function TimelineView() {
    * known: a drag puts the event at a day (none), a month or a year, and
    * undoing it restores the one the event was dated to.
    */
-  const writeEventTime = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod): Promise<void> => {
+  const writeEventTime = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod) => {
     // The precision goes with the time: a month an event was dated to no
     // longer applies once it is dragged to an exact instant (left in place it
     // would show the move as "May 1871"). Metadata is sent only when that
@@ -719,7 +713,7 @@ export function TimelineView() {
     // still on its way), and would read as nothing to change.
     const changed = next.datePrecision !== undefined || datePrecision !== next.datePrecision || dateCalendar !== next.dateCalendar
     const metadata = changed ? { ...rest, ...next } : undefined
-    await updateEventMutation.mutateAsync({
+    return updateEventMutation.mutateAsync({
       id: event.id,
       ...inGraph,
       data: { timestamp: newTimestamp.toISOString(), ...(metadata ? { metadata } : {}) },
@@ -727,54 +721,52 @@ export function TimelineView() {
     })
   }, [updateEventMutation, inGraph])
 
-  /** Validate and persist an event moved by hand; resolves to whether it was written. */
-  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<boolean> => {
+  /** Validate and persist an event moved by hand; resolves to what the write came to, null when there was none. */
+  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<{ outcome: unknown } | null> => {
     const reason = eventMoveViolation(event, newTimestamp)
     if (reason) {
       addError({
         type: 'validation',
         message: `Cannot move "${event.description}" ${reason}. The event was left unchanged.`,
       })
-      return false
+      return null
     }
     try {
-      await writeEventTime(event, newTimestamp, period)
-      return true
+      return { outcome: await writeEventTime(event, newTimestamp, period) }
     } catch (error) {
       reportApiError(`Failed to move "${event.description}"`, error)
-      return false
+      return null
     }
   }, [eventMoveViolation, writeEventTime, addError])
 
-  const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }): Promise<void> => {
-    await updateArcMutation.mutateAsync({
+  const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }) => {
+    return updateArcMutation.mutateAsync({
       id: arc.id,
       ...inGraph,
       data: { start_time: bounds.start.toISOString(), end_time: bounds.end.toISOString() },
     })
   }, [updateArcMutation, inGraph])
 
-  /** Validate and persist an arc's new bounds; resolves to whether it was written. */
-  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<boolean> => {
+  /** Validate and persist an arc's new bounds; resolves as {@link moveEvent} does. */
+  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<{ outcome: unknown } | null> => {
     const violation = arcResizeViolation(arc, newBounds)
     if (violation) {
       addError({
         type: 'validation',
         message: `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`,
       })
-      return false
+      return null
     }
     try {
-      await writeArcBounds(arc, newBounds)
-      return true
+      return { outcome: await writeArcBounds(arc, newBounds) }
     } catch (error) {
       reportApiError(`Failed to resize "${arc.name}"`, error)
-      return false
+      return null
     }
   }, [arcResizeViolation, writeArcBounds, addError])
 
   // Deleting an event ends with "Deleted … · Undo" in the status line below.
-  const deleteEventUndoably = useUndoableEventDelete(recordEdit)
+  const deleteEventUndoably = useUndoableEventDelete(recordEdit, recorded.queued)
   // ⌘Z on Apple platforms, Ctrl+Z elsewhere (the handler accepts both).
   const editKeys = useMemo(() => editShortcutLabels(), [])
   // A delete under way, held here: a second click on the button lands before
@@ -796,7 +788,7 @@ export function TimelineView() {
     const now = fetchedArcsRef.current.find((a) => a.id === arc.id) ?? arc
     const outcome = await deleteArcMutation.mutateAsync({ id: arc.id, ...inGraph })
     if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`)
-    else recorded.arcDeleted(now)
+    else recorded.arcDeleted(now, outcome?.value)
   }, [deleteArcMutation, recorded, inGraph])
 
   /**
@@ -824,9 +816,11 @@ export function TimelineView() {
     const calendar = getActiveCalendar()
     const toPeriod: DatePeriod | undefined =
       precision === 'day' ? undefined : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }
-    if (!(await moveEvent(event, newTimestamp, toPeriod))) return
+    const moved = await moveEvent(event, newTimestamp, toPeriod)
+    if (!moved) return
     const by: MovedBy<Event, EventMoment> = {
-      offline: () => moving.current.events.current.find((e) => e.id === event.id),
+      ...moved,
+      copy: () => moving.current.events.current.find((e) => e.id === event.id),
       write: (current, moment) => moving.current.event(current, moment),
     }
     recordEdit(
@@ -836,7 +830,7 @@ export function TimelineView() {
         { timestamp: from, ...fromPeriod },
         { timestamp: to, ...toPeriod },
         // Written when shown, in the calendar shown then (a world's viewer may switch).
-        (takenBack) => whileOffline(`moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`, takenBack),
+        () => `moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`,
         by
       )
     )
@@ -845,9 +839,11 @@ export function TimelineView() {
   const handleArcResize = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }) => {
     const from = { start_time: arc.start_time, end_time: arc.end_time }
     const to = { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
-    if (!(await resizeArc(arc, newBounds))) return
+    const resized = await resizeArc(arc, newBounds)
+    if (!resized) return
     const by: MovedBy<Arc, ArcBounds> = {
-      offline: () => moving.current.arcs.current.find((a) => a.id === arc.id),
+      ...resized,
+      copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
       write: (current, bounds) => moving.current.arc(current, bounds),
     }
     recordEdit(
@@ -856,7 +852,7 @@ export function TimelineView() {
         arc,
         from,
         to,
-        (takenBack) => whileOffline(`${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`, takenBack),
+        () => `${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`,
         by
       )
     )

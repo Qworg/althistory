@@ -52,9 +52,31 @@ describe('the graph’s one history', () => {
     const view = renderHook(() => useGraphEditHistory())
     act(() => useGlobalStore.setState({ pendingMutationCount: 1 }))
     act(() => view.result.current.recorded.queued('create "A"'))
+    expect(view.result.current.lastMessage).toBe('Queued: create "A". It is not sent yet.')
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    expect(view.result.current.lastMessage).toBe('Queued: create "A". It is not sent yet.')
+    act(() => useGlobalStore.setState({ isOnline: false }))
     expect(view.result.current.lastMessage).toBe('Queued: create "A". It is sent when you are back online.')
+    online.mockRestore()
+    act(() => useGlobalStore.setState({ isOnline: true }))
     act(() => useGlobalStore.setState({ pendingMutationCount: 0 }))
     expect(view.result.current.lastMessage).toBeNull()
+    view.unmount()
+  })
+
+  it('says that an edit, or taking one back, is queued for as long as its write waits', async () => {
+    const view = renderHook(() => useGraphEditHistory())
+    let waits: string | null = 'It is not sent yet'
+    const steps = { undo: async () => ({ queued: () => waits }), redo: async () => ({ queued: () => waits }) }
+    act(() => view.result.current.record({ description: 'moved "A"', queued: () => waits, ...steps }))
+    expect(view.result.current.lastMessage).toBe('Queued: moved "A". It is not sent yet')
+    await act(() => view.result.current.undo())
+    expect(view.result.current.lastMessage).toBe('Undone: moved "A". Queued: it is not sent yet')
+    await act(() => view.result.current.redo())
+    expect(view.result.current.lastMessage).toBe('Redone: moved "A". Queued: it is not sent yet')
+    waits = null
+    view.rerender()
+    expect(view.result.current.lastMessage).toBe('Redone: moved "A"')
     view.unmount()
   })
 
