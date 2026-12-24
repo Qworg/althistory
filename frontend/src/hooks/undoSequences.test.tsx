@@ -8,7 +8,7 @@ import { setTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Arc, CausalRelationship, Event } from '@/types'
 import { clearMutationQueue, getQueuedMutations } from '@/offline/mutationQueue'
-import { HttpMutationError, replayQueuedMutations, retryHeldMutations, submitMutation } from '@/offline/offlineSync'
+import { discardHeldMutations, HttpMutationError, replayQueuedMutations, retryHeldMutations, submitMutation } from '@/offline/offlineSync'
 import { eventMoved } from './graphEdits'
 import { useGraphEditHistory } from './useGraphEditHistory'
 import { useUndoableEventDelete } from './useUndoableEventDelete'
@@ -492,6 +492,54 @@ describe('undo and redo, against what the server holds', () => {
         expect(await onServer()).toEqual(states[at])
       }
       waitedInAll += undoneWaiting
+      app.unmount()
+    })
+
+    it.each(seeds)('goes back to the start past moves and undos that were never saved (seed %i)', async (seed) => {
+      const random = randomFrom(seed + 4000)
+      const app = open(HERE)
+      const event = await apiClient.events.create({ description: 'mover', actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z' }, { graphId: HERE })
+      const other = await apiClient.events.create({ description: 'other', actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z' }, { graphId: HERE })
+      const at = async () => (await Promise.all([event, other].map(({ id }) => apiClient.events.getById(id, { graphId: HERE })))).map((e) => e.timestamp)
+      const placed = { [event.id]: event.timestamp, [other.id]: other.timestamp }
+      const update = (id: string, data: { timestamp: string }) =>
+        submitMutation<Event>(
+          { method: 'PUT', url: `/events/${id}`, entityKey: `event:${id}`, graphId: HERE, body: data },
+          { send: () => apiClient.events.update(id, data, { graphId: HERE }), notify: false }
+        )
+      const history = () => app.result.current.history
+      const move = async (year: number) => {
+        const moved = random.of([event, other])
+        const [from, to] = [{ timestamp: placed[moved.id]! }, { timestamp: `${year}-01-01T00:00:00.000Z` }]
+        placed[moved.id] = to.timestamp
+        const outcome = await update(moved.id, to)
+        const write = (_now: Event, moment: { timestamp: string }) => update(moved.id, { timestamp: moment.timestamp })
+        act(() => history().record(eventMoved({ graphId: HERE }, moved, from, to, 'moved it', { outcome, copy: () => moved, write })))
+      }
+      const saved = 1 + random.below(3)
+      for (let i = 0; i < saved; i += 1) await move(1910 + i)
+      const before = await at()
+
+      // Kept from this key: everything from here on waits, and is then discarded.
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      const unsaved = random.below(3)
+      for (let i = 0; i < unsaved; i += 1) await move(1950 + i)
+      for (let i = random.below(5); i > 0; i -= 1) await act(() => (random.chance(0.7) ? history().undo() : history().redo()))
+      online.mockReturnValue(true)
+      replies = 403
+      await act(async () => void (await replay()))
+      const waited = getQueuedMutations().length
+      act(() => void discardHeldMutations())
+      expect(getQueuedMutations()).toEqual([])
+      expect(await at()).toEqual(before)
+
+      const said: Array<string | null> = [history().lastMessage]
+      for (let i = 0; history().canUndo && i < 20; i += 1) {
+        await act(() => history().undo())
+        said.push(history().lastMessage)
+      }
+      expect(said.filter((line) => /elsewhere/.test(line ?? '')), `${waited} waited`).toEqual([])
+      expect(await at()).toEqual([event.timestamp, other.timestamp])
       app.unmount()
     })
 

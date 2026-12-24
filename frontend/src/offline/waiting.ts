@@ -7,7 +7,7 @@
 
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline } from './connectivity'
-import { getQueuedMutations } from './mutationQueue'
+import { getQueuedMutations, wasSent } from './mutationQueue'
 import { mayBeSameGraph } from './mutationReplay'
 import type { OfflineWriteOutcome } from './offlineSync'
 
@@ -23,13 +23,22 @@ export function hasWaiting(graphId: string | null | undefined, entityKey?: strin
 /** When a write that waits is sent, as a sentence without its stop. */
 export const whenSent = (): string => (isOnline() ? 'It is not sent yet' : 'It is sent when you are back online')
 
-/** A line that holds while one write waits in the queue; null once it is sent (or given up). */
-export type WaitingLine = () => string | null
+/** What becomes of a write that was queued. */
+export interface QueuedWrite {
+  /** {@link whenSent}, for as long as it waits; then null. */
+  waits: () => string | null
+  /** It never will be sent: the server refused it, or it was discarded. */
+  dropped: () => boolean
+}
 
-/** The {@link WaitingLine} of a write that was queued; undefined for one that was sent. */
-export function waitingLine(outcome: unknown): WaitingLine | undefined {
+/** The {@link QueuedWrite} of a write that was queued; undefined for one that was sent. */
+export function queuedWrite(outcome: unknown): QueuedWrite | undefined {
   const queued = outcome as OfflineWriteOutcome<unknown> | null | undefined
   if (queued?.delivery !== 'queued') return undefined
-  const id = queued.mutation?.id
-  return () => (getQueuedMutations().some((mutation) => mutation.id === id) ? whenSent() : null)
+  const { id } = queued.mutation
+  const isQueued = () => getQueuedMutations().some((mutation) => mutation.id === id)
+  return {
+    waits: () => (isQueued() ? whenSent() : null),
+    dropped: () => !wasSent(id) && !isQueued(),
+  }
 }

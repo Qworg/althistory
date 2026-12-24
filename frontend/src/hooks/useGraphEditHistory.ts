@@ -1,7 +1,8 @@
 import { useCallback, useContext, useEffect, useMemo } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
 import type { Arc, CausalRelationship, DeletedArc, Event } from '@/types'
-import { whenSent } from '@/offline/waiting'
+import type { OfflineWriteOutcome } from '@/offline/offlineSync'
+import { queuedWrite } from '@/offline/waiting'
 import { BULK_WRITE_EVENT, type BulkWrite } from '@/services/bulkWrites'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useActiveGraphId } from './useGraphs'
@@ -18,16 +19,16 @@ export interface GraphEdits {
   linkEdited: (before: CausalRelationship, after: CausalRelationship, name: string) => void
   linkDeleted: (link: CausalRelationship, name: string) => void
   /** A change that waits in the offline queue: it cannot be undone until it is sent, and nor can what came before it. */
-  queued: (what: string) => void
+  queued: (what: string, outcome: OfflineWriteOutcome<unknown>) => void
 }
 
-/** Says that a change is queued while changes wait to be sent, and goes once none does. */
-function untilSent(what: string): () => string | null {
-  let waited = false
+/** Says that a change is queued while it waits to be sent, and goes once it is; or that it was not saved. */
+function untilSent(what: string, outcome: OfflineWriteOutcome<unknown>): () => string | null {
+  const write = queuedWrite(outcome)
   return () => {
-    const waiting = useGlobalStore.getState().pendingMutationCount > 0
-    waited = waited || waiting
-    return waited && !waiting ? null : `Queued: ${what}. ${whenSent()}.`
+    const waits = write?.waits()
+    if (waits) return `Queued: ${what}. ${waits}.`
+    return write?.dropped() ? `Not saved: ${what}` : null
   }
 }
 
@@ -86,7 +87,7 @@ export function useGraphEditHistory(): GraphEditHistory {
       linkCreated: (link, name) => keep(edits.linkCreated(ctx, link, name)),
       linkEdited: (before, after, name) => keep(edits.linkEdited(ctx, before, after, name)),
       linkDeleted: (link, name) => keep(edits.linkDeleted(ctx, link, name)),
-      queued: (what) => clear(untilSent(what), graphId),
+      queued: (what, outcome) => clear(untilSent(what, outcome), graphId),
     }
   }, [queryClient, record, clear, graphId])
   const recordedIn = useCallback((id: string | null | undefined) => (!id || id === graphId ? recorded : NOT_KEPT), [recorded, graphId])

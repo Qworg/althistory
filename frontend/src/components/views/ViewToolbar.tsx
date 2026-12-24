@@ -991,7 +991,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
               setSelectedEvents([])
               setSelectedArcs([outcome.value.id])
               recorded.arcCreated(outcome.value)
-            } else recorded.queued(`create the arc "${arcData.name}"`)
+            } else recorded.queued(`create the arc "${arcData.name}"`, outcome)
           }}
         />
       )}

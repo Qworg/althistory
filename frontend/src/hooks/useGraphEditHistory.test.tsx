@@ -2,6 +2,7 @@ import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { BULK_WRITE_EVENT } from '@/services/bulkWrites'
 import { setTabGraphId } from '@/services/activeGraph'
+import { enqueueMutation, removeMutation } from '@/offline/mutationQueue'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Arc } from '@/types'
 import { useGraphEditHistory, useKeepGraphEditHistory } from './useGraphEditHistory'
@@ -50,8 +51,9 @@ describe('the graph’s one history', () => {
 
   it('says a change is queued only until it is sent', () => {
     const view = renderHook(() => useGraphEditHistory())
-    act(() => useGlobalStore.setState({ pendingMutationCount: 1 }))
-    act(() => view.result.current.recorded.queued('create "A"'))
+    const create = () => ({ delivery: 'queued' as const, mutation: enqueueMutation({ method: 'POST', url: '/events', graphId: null }) })
+    const [sent, refused] = [create(), create()]
+    act(() => view.result.current.recorded.queued('create "A"', sent))
     expect(view.result.current.lastMessage).toBe('Queued: create "A". It is not sent yet.')
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     expect(view.result.current.lastMessage).toBe('Queued: create "A". It is not sent yet.')
@@ -59,16 +61,21 @@ describe('the graph’s one history', () => {
     expect(view.result.current.lastMessage).toBe('Queued: create "A". It is sent when you are back online.')
     online.mockRestore()
     act(() => useGlobalStore.setState({ isOnline: true }))
-    act(() => useGlobalStore.setState({ pendingMutationCount: 0 }))
+    // Sent, whatever else still waits.
+    act(() => removeMutation(sent.mutation.id, { sent: true }))
     expect(view.result.current.lastMessage).toBeNull()
+    act(() => view.result.current.recorded.queued('create "B"', refused))
+    act(() => removeMutation(refused.mutation.id))
+    expect(view.result.current.lastMessage).toBe('Not saved: create "B"')
     view.unmount()
   })
 
   it('says that an edit, or taking one back, is queued for as long as its write waits', async () => {
     const view = renderHook(() => useGraphEditHistory())
     let waits: string | null = 'It is not sent yet'
-    const steps = { undo: async () => ({ queued: () => waits }), redo: async () => ({ queued: () => waits }) }
-    act(() => view.result.current.record({ description: 'moved "A"', queued: () => waits, ...steps }))
+    let dropped = false
+    const queued = { waits: () => waits, dropped: () => dropped }
+    act(() => view.result.current.record({ description: 'moved "A"', queued, undo: async () => ({ queued }), redo: async () => ({ queued }) }))
     expect(view.result.current.lastMessage).toBe('Queued: moved "A". It is not sent yet')
     await act(() => view.result.current.undo())
     expect(view.result.current.lastMessage).toBe('Undone: moved "A". Queued: it is not sent yet')
@@ -77,6 +84,13 @@ describe('the graph’s one history', () => {
     waits = null
     view.rerender()
     expect(view.result.current.lastMessage).toBe('Redone: moved "A"')
+    dropped = true
+    view.rerender()
+    expect(view.result.current.lastMessage).toBe('Redo not saved: moved "A"')
+    await act(() => view.result.current.undo())
+    expect(view.result.current.lastMessage).toBe('Undo not saved: moved "A"')
+    act(() => view.result.current.record({ description: 'moved "B"', queued, undo: async () => true, redo: async () => true }))
+    expect(view.result.current.lastMessage).toBe('Not saved: moved "B"')
     view.unmount()
   })
 
@@ -101,7 +115,7 @@ describe('the graph’s one history', () => {
     act(() => setTabGraphId('g2'))
     // Writes begun in the first graph end after the second was opened.
     act(() => inFirst.record(entry('moved "A"')))
-    act(() => inFirst.recorded.queued('create "A"'))
+    act(() => inFirst.recorded.queued('create "A"', { delivery: 'sent', value: null }))
     act(() => view.result.current.recordedIn('g1').arcCreated({ name: 'A' } as Arc))
     expect(view.result.current.canUndo).toBe(false)
     expect(view.result.current.lastMessage).toBeNull()

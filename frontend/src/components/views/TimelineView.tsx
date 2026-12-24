@@ -579,7 +579,7 @@ export function TimelineView() {
     if (outcome.delivery === 'sent') {
       recorded.arcCreated(outcome.value)
       setSelectedArc(outcome.value)
-    } else recorded.queued(`create the arc "${data.name}"`)
+    } else recorded.queued(`create the arc "${data.name}"`, outcome)
   }, [createArcMutation, setSelectedArc, recorded, inGraph])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
@@ -788,7 +788,7 @@ export function TimelineView() {
   const deleteArcUndoably = useCallback(async (arc: Arc) => {
     const now = fetchedArcsRef.current.find((a) => a.id === arc.id) ?? arc
     const outcome = await deleteArcMutation.mutateAsync({ id: arc.id, ...inGraph })
-    if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`)
+    if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`, outcome)
     else recorded.arcDeleted(now, outcome?.value)
   }, [deleteArcMutation, recorded, inGraph])
 
@@ -902,7 +902,7 @@ export function TimelineView() {
     })
     const arcName = arcId ? fetchedArcs.find((arc) => arc.id === arcId)?.name : null
     const what = arcName ? `assigned "${latest.description}" to the arc "${arcName}"` : `took "${latest.description}" out of its arc`
-    if (outcome?.delivery === 'queued') recorded.queued(what)
+    if (outcome?.delivery === 'queued') recorded.queued(what, outcome)
     else recorded.eventEdited(latest, { ...latest, metadata }, what)
     setAssignmentTarget(null)
   }, [assignmentTarget, fetchedEvents, fetchedArcs, updateEventMutation, recorded, inGraph])
@@ -999,7 +999,7 @@ export function TimelineView() {
         data: updates,
         ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
       })
-      if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`)
+      if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`, outcome)
       else recorded.eventEdited(before, { ...before, ...updates })
       setEditModal(null)
     }
@@ -1069,7 +1069,7 @@ export function TimelineView() {
       ...inGraph,
       data: updates
     })
-    if (outcome?.delivery === 'queued') recorded.queued(`edit the arc "${arc.name}"`)
+    if (outcome?.delivery === 'queued') recorded.queued(`edit the arc "${arc.name}"`, outcome)
     else recorded.arcEdited(arc, { ...arc, ...updates })
     setEditModal(null)
   }, [editModal, updateArcMutation, arcResizeViolation, recorded, inGraph, editedArcNow])

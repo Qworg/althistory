@@ -3,7 +3,8 @@ import type { QueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { isOnline } from '@/offline/connectivity'
-import { hasWaiting, waitingLine } from '@/offline/waiting'
+import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
+import { hasWaiting, queuedWrite, type QueuedWrite } from '@/offline/waiting'
 import type { Arc, CausalRelationship, DeletedArc, Event, UpdateArcRequest, UpdateEventRequest } from '@/types'
 import type { EditHistoryEntry, EditStepResult } from './useEditHistory'
 import { type EntryNotices, entryNotices } from './undoNotices'
@@ -253,15 +254,20 @@ interface FieldChange<T> {
    * For a write that can wait in the offline queue: the key it waits under, and
    * the copy held here. While offline there is nothing to ask, and while an
    * earlier write to the entity waits the server does not have it yet. Without
-   * this, the change waits until everything before it is sent.
+   * this, the change waits until everything before it is sent. `first` is the
+   * change's own write, if it was queued.
    */
-  queue?: { entityKey: string; copy: () => T | undefined }
+  queue?: { entityKey: string; copy: () => T | undefined; first?: QueuedWrite }
 }
 type Side = 'before' | 'after'
 
 /** The one way a change to an entity's fields is undone and redone: read, check, write. */
-function fieldSteps<T>(ctx: GraphEditContext, name: string, change: FieldChange<T>): Pick<EditHistoryEntry, 'undo' | 'redo'> {
+function fieldSteps<T>(ctx: GraphEditContext, name: string, change: FieldChange<T>): Pick<EditHistoryEntry, 'undo' | 'redo' | 'stands'> {
   const state = entryState(ctx)
+  // Which side each write made, the change's own first. One that was queued
+  // and then refused or discarded made neither: the write before it stands.
+  const writes: Array<{ side: Side; queued?: QueuedWrite }> = [{ side: 'after', queued: change.queue?.first }]
+  const standing = (): Side => writes.filter(({ queued }) => !queued?.dropped()).pop()?.side ?? 'before'
   const apply = (step: Step) => {
     const [left, wanted]: [Side, Side] = step === 'undo' ? ['after', 'before'] : ['before', 'after']
     return attempt(
@@ -276,18 +282,24 @@ function fieldSteps<T>(ctx: GraphEditContext, name: string, change: FieldChange<
         if (!current) return goneSince(step, name)
         let outcome: unknown
         if (!unseen && !change.is(current, left)) {
-          if (!(state.tries.mayBeDone && change.is(current, wanted))) return changedSince(step, name)
+          // There already: an attempt whose answer was lost made it, or what it takes back was never sent.
+          const neverSent = standing() === wanted
+          if (!((state.tries.mayBeDone || neverSent) && change.is(current, wanted))) {
+            return neverSent ? { standAside: `Nothing was ${DONE[step]}: the change to "${name}" was not saved.` } : changedSince(step, name)
+          }
         } else {
           outcome = await state.tries.send(() => change.write(current, wanted))
         }
         refresh(ctx.queryClient)
-        const queued = waitingLine(outcome)
-        return queued ? { queued } : true
+        const queued = queuedWrite(outcome)
+        writes.push({ side: wanted, queued })
+        // Dropped, it matters only if it leaves the other side standing.
+        return queued ? { queued: { ...queued, dropped: () => queued.dropped() && standing() !== wanted } } : true
       },
       change.queue !== undefined
     )
   }
-  return { undo: () => apply('undo'), redo: () => apply('redo') }
+  return { undo: () => apply('undo'), redo: () => apply('redo'), stands: () => standing() === 'after' }
 }
 
 /** Everything read from the graph's contents is read again. */
@@ -376,6 +388,15 @@ export interface MovedBy<T, V> {
   write: (current: T, to: V) => Promise<unknown>
 }
 
+/** The copy is taken as it will be once what waits is sent, so that an undo takes back the precision of a queued move too. */
+function queueOf<T extends { metadata?: unknown }, V>(ctx: GraphEditContext, entityKey: string, by: MovedBy<T, V>): FieldChange<T>['queue'] {
+  const copy = () => {
+    const held = by.copy()
+    return held && withQueuedEdits(held, queuedEditsOf(entityKey, ctx.graphId ?? null))
+  }
+  return { entityKey, copy, first: queuedWrite(by.outcome) }
+}
+
 /** An event was moved on the timeline. */
 export function eventMoved(
   ctx: GraphEditContext,
@@ -389,13 +410,13 @@ export function eventMoved(
   return {
     needs: 'write:events',
     description,
-    queued: waitingLine(by.outcome),
+    queued: queuedWrite(by.outcome),
     ...fieldSteps<Event>(ctx, event.description, {
       read: () => readEvent(event.id, ctx),
       is: (current, side) =>
         sameValue('timestamp', current.timestamp, moments[side].timestamp) && sameValue('datePrecision', current.metadata?.datePrecision, moments[side].datePrecision),
       write: (current, side) => by.write(current, moments[side]),
-      queue: { entityKey: `event:${event.id}`, copy: by.copy },
+      queue: queueOf(ctx, `event:${event.id}`, by),
     }),
   }
 }
@@ -416,12 +437,12 @@ export function arcMoved(
   return {
     needs: 'write:arcs',
     description,
-    queued: waitingLine(by.outcome),
+    queued: queuedWrite(by.outcome),
     ...fieldSteps<Arc>(ctx, arc.name, {
       read: () => readArc(arc.id, ctx),
       is: (current, side) => holds({ ...current }, { ...bounds[side] }),
       write: (current, side) => by.write(current, bounds[side]),
-      queue: { entityKey: `arc:${arc.id}`, copy: by.copy },
+      queue: queueOf(ctx, `arc:${arc.id}`, by),
     }),
   }
 }

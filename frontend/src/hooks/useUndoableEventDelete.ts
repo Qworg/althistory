@@ -5,7 +5,8 @@ import type { CausalRelationship, Event } from '@/types'
 import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isOnline } from '@/offline/connectivity'
-import { hasWaiting, waitingLine } from '@/offline/waiting'
+import type { OfflineWriteOutcome } from '@/offline/offlineSync'
+import { hasWaiting, queuedWrite } from '@/offline/waiting'
 import { changedSince, dropReason, goneSince, linksAt, readEvent, ReadFailed, sameLink, sameValue, Tries } from './graphEdits'
 import { entryNotices } from './undoNotices'
 
@@ -39,7 +40,7 @@ const MAX_NAMED_LINKS = 3
  * replay queue owns it. `queued` is told instead, as nothing before it can be
  * undone until it is sent.
  */
-export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void, queued?: (what: string) => void) {
+export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void, queued?: (what: string, outcome: OfflineWriteOutcome<unknown>) => void) {
   // mutateAsync is stable across renders, so the entries' closures, which
   // outlive this render, keep working.
   const { mutateAsync: deleteEvent } = useDeleteEvent()
@@ -60,7 +61,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       )
       const outcome = await deleteEvent({ id: event.id, ...scope })
       if (outcome.delivery === 'queued') {
-        queued?.(`delete "${event.description}"`)
+        queued?.(`delete "${event.description}"`, outcome)
         return
       }
       // An earlier undo may have restored this event: it is gone again.
@@ -214,14 +215,14 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             // Deleted again (or queued to be, offline): "is back, but…" no longer holds.
             clearState()
             restoredEvents.delete(event.id)
-            const waits = waitingLine(again)
-            if (!waits) return true
+            const write = queuedWrite(again)
+            if (!write) return true
             tell(
               isOnline() ? 'It will be deleted again once the changes before it are sent.' : 'You are offline; it will be deleted again when you reconnect.',
               'failure',
               'network'
             )
-            return { queued: waits }
+            return { queued: write }
           } catch (error) {
             if (statusOf(error) === 404) return goneSince('redo', event.description)
             if (!tries.keeps(error)) {

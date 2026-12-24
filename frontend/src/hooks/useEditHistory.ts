@@ -2,6 +2,8 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { keyAccess, sayWhyNot, useKeyAccess, type KeyAccess } from '@/hooks/useKeyAccess'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { subscribeMutationQueue } from '@/offline/mutationQueue'
+import type { QueuedWrite } from '@/offline/waiting'
 import type { Permission } from '@/types'
 
 /**
@@ -9,9 +11,9 @@ import type { Permission } from '@/types'
  * where it was, so the user can see why and retry); or stood aside, because
  * what it would change was changed elsewhere since. Then the entry goes, and
  * the status line says `standAside`. A step whose write waits to be sent is
- * applied, and `queued` says so for as long as it waits.
+ * applied, and `queued` says what becomes of it.
  */
-export type EditStepResult = boolean | { standAside: string } | { queued: () => string | null }
+export type EditStepResult = boolean | { standAside: string } | { queued: QueuedWrite }
 
 /**
  * One reversible edit. `undo` and `redo` perform the write (and any guardrail
@@ -25,8 +27,10 @@ export interface EditHistoryEntry {
    * its calendars after the edit.
    */
   description: string | (() => string)
-  /** For an edit whose own write waits to be sent: says so for as long as it does. */
-  queued?: () => string | null
+  /** For an edit whose own write waits to be sent: what becomes of it. */
+  queued?: QueuedWrite
+  /** Whether the edit stands although it was undone: the undo waited to be sent, and was refused or discarded. */
+  stands?: () => boolean
   undo: () => Promise<EditStepResult>
   redo: () => Promise<EditStepResult>
   /** What this browser's key must hold to undo or redo it: it may have lost it, or be another key, since the edit. */
@@ -56,7 +60,7 @@ interface HistoryState {
   past: EditHistoryEntry[]
   future: EditHistoryEntry[]
   /** The latest edit, undo or redo, written out when it is shown, or a line said as it is. */
-  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null; queued?: () => string | null } | { text: string | (() => string | null) } | null
+  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null; queued?: QueuedWrite } | { text: string | (() => string | null) } | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
   /** The undos and redos asked for while one is under way, run after it in turn. */
@@ -70,6 +74,9 @@ interface HistoryState {
 const kept = new Map<string, HistoryState>()
 /** The key presses already acted on: the views that share a history all hear each one. */
 const taken = new WeakSet<KeyboardEvent>()
+/** The order the entries were made in. */
+const madeAs = new WeakMap<EditHistoryEntry, number>()
+let made = 0
 /** How many mounted components hold each name. */
 const holders = new Map<string, number>()
 
@@ -79,13 +86,27 @@ function describe(entry: EditHistoryEntry): string {
   return typeof entry.description === 'function' ? entry.description() : entry.description
 }
 
+const NOT_SAVED = { Made: 'Not saved', Undone: 'Undo not saved', Redone: 'Redo not saved' }
+
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
   if ('text' in message) return typeof message.text === 'function' ? message.text() : message.text
   const text = describe(message.entry)
-  const waits = message.queued?.()
+  if (message.queued?.dropped()) return `${NOT_SAVED[message.step ?? 'Made']}: ${text}`
+  const waits = message.queued?.waits()
   if (!message.step) return waits ? `Queued: ${text}. ${waits}` : text
   return `${message.step}: ${text}${waits ? `. Queued: ${waits.charAt(0).toLowerCase()}${waits.slice(1)}` : ''}`
+}
+
+/** Puts edits whose undo was never saved back among those to undo: an older one cannot be taken back from under them. */
+function settle(held: HistoryState): void {
+  // A step under way moves its own entry; it settles when it is done.
+  if (held.busy) return
+  const standing = held.future.filter((entry) => entry.stands?.())
+  if (standing.length === 0) return
+  held.future = held.future.filter((entry) => !standing.includes(entry))
+  // In the order they were made: a discard gives up the writes one by one.
+  held.past = [...held.past, ...standing].sort((a, b) => (madeAs.get(a) ?? 0) - (madeAs.get(b) ?? 0))
 }
 
 /** The history kept under `name` for `key`, or a new one (kept, when named, in its place). */
@@ -198,6 +219,16 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
+  // What waited was sent, or never will be.
+  useEffect(
+    () =>
+      subscribeMutationQueue(() => {
+        settle(history.current)
+        rerender()
+      }),
+    [rerender]
+  )
+
   const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown) => {
     if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
     history.current.past = []
@@ -220,6 +251,7 @@ export function useEditHistory({
 
   const record = useCallback((entry: EditHistoryEntry, madeIn?: unknown) => {
     if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
+    madeAs.set(entry, (made += 1))
     history.current.past = [...history.current.past, entry].slice(-limit)
     history.current.future = []
     // What was asked for before this change was made does not mean this change.
@@ -246,6 +278,7 @@ export function useEditHistory({
       }
     } finally {
       held.busy = false
+      settle(held)
     }
   }, [rerender])
   const undo = useCallback(() => step('past'), [step])

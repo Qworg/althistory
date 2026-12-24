@@ -13,6 +13,7 @@ vi.mock('@/hooks/useAPI', () => ({
 }))
 
 import { useUndoableEventDelete } from './useUndoableEventDelete'
+import type { QueuedWrite } from '@/offline/waiting'
 import { clearMutationQueue, enqueueMutation } from '@/offline/mutationQueue'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -126,7 +127,7 @@ describe('useUndoableEventDelete', () => {
     const { result } = renderHook(() => useUndoableEventDelete(record, queued))
     await act(() => result.current(event, [], []))
     expect(record).not.toHaveBeenCalled()
-    expect(queued).toHaveBeenCalledExactlyOnceWith('delete "Babbage completes the Engine"')
+    expect(queued).toHaveBeenCalledExactlyOnceWith('delete "Babbage completes the Engine"', { delivery: 'queued', mutation: {} })
   })
 
   it('names the links that could not come back by both ends and direction, and why', async () => {
@@ -334,12 +335,14 @@ describe('useUndoableEventDelete', () => {
       const mutation = enqueueMutation({ method: 'DELETE', url: '/events/e1', entityKey: 'event:e1', graphId: null })
       deleteEvent.mockResolvedValueOnce({ delivery: 'queued', mutation })
       const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-      const redone = (await entry.redo()) as { queued: () => string | null }
-      expect(redone.queued()).toBe('It is sent when you are back online')
+      const redone = (await entry.redo()) as { queued: QueuedWrite }
+      expect(redone.queued.waits()).toBe('It is sent when you are back online')
       expect(messages()).toEqual(['You are offline; it will be deleted again when you reconnect.'])
       online.mockRestore()
+      expect(redone.queued.dropped()).toBe(false)
       clearMutationQueue()
-      expect(redone.queued()).toBeNull()
+      expect(redone.queued.waits()).toBeNull()
+      expect(redone.queued.dropped()).toBe(true)
     })
 
     it('takes the "is back" notice down when the restored event is deleted by another route', async () => {

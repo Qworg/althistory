@@ -69,7 +69,7 @@ export function useCreateEventWithCause() {
       const outcome = await createEvent.mutateAsync({ ...data, ...(graphId ? { graphId } : {}) })
       if (outcome.delivery === 'queued') {
         const linkSkipped = Boolean(extras?.cause)
-        recorded.queued(`create "${data.description}"`)
+        recorded.queued(`create "${data.description}"`, outcome)
         if (linkSkipped) useGlobalStore.getState().addError({ type: 'info', message: SKIPPED_CAUSE_LINK_NOTICE })
         return { status: 'queued', linkSkipped }
       }

@@ -3,7 +3,8 @@ import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { setTabGraphId } from '@/services/activeGraph'
 import type { Arc, CausalRelationship, Event } from '@/types'
-import { clearMutationQueue, enqueueMutation, getQueuedMutations } from '@/offline/mutationQueue'
+import { clearMutationQueue, enqueueMutation, getQueuedMutations, removeMutation } from '@/offline/mutationQueue'
+import type { QueuedWrite } from '@/offline/waiting'
 import * as edits from './graphEdits'
 
 /** A graph as a server holds it: the calls an undo makes, on maps. */
@@ -594,20 +595,61 @@ describe('while a change waits in the offline queue and the browser is online', 
   })
   const move = (outcome: unknown, write: (current: Event, to: edits.EventMoment) => Promise<unknown>) =>
     edits.eventMoved(ctx, event('a'), t0, t1, 'moved', { outcome, copy: () => events.get('a'), write })
-  const queuedLine = (result: unknown) => (result as { queued: () => string | null }).queued()
+  const fate = (result: unknown) => (result as { queued: QueuedWrite }).queued
+  const queuedLine = (result: unknown) => fate(result).waits()
 
   it('undoes and redoes a move that is not sent yet behind it, without asking the server', async () => {
     // The server has the date from before the move.
     events.set('a', event('a'))
     const write = vi.fn<(current: Event, to: edits.EventMoment) => Promise<unknown>>(async () => queue('a'))
     const entry = move(queue('a'), write)
-    expect(entry.queued!()).toBe('It is not sent yet')
+    expect(entry.queued!.waits()).toBe('It is not sent yet')
     expect(queuedLine(await entry.undo())).toBe('It is not sent yet')
     expect(queuedLine(await entry.redo())).toBe('It is not sent yet')
     expect(write.mock.calls.map(([, to]) => to)).toEqual([t0, t1])
     expect(apiClient.events.getById).not.toHaveBeenCalled()
+    for (const { id } of getQueuedMutations()) removeMutation(id, { sent: true })
+    expect(entry.queued!.waits()).toBeNull()
+    expect(entry.queued!.dropped()).toBe(false)
+  })
+
+  it('takes a move that was refused or discarded for not made, not for changed elsewhere', async () => {
+    events.set('a', event('a'))
+    const write = vi.fn(async () => queue('a'))
+    const entry = move(queue('a'), write)
     clearMutationQueue()
-    expect(entry.queued!()).toBeNull()
+    expect(entry.queued!.dropped()).toBe(true)
+    // It is where the undo would put it: nothing to send, and it can be made again.
+    expect(await entry.undo()).toBe(true)
+    expect(write).not.toHaveBeenCalled()
+    const again = await entry.redo()
+    expect(write).toHaveBeenCalledOnce()
+    clearMutationQueue()
+    expect(fate(again).dropped()).toBe(true)
+    // Made on top of another that was not saved either: it is not there to be taken back.
+    events.set('a', event('a', { timestamp: '1890-01-01T00:00:00.000Z' }))
+    expect(await entry.undo()).toEqual(standsAside(/the change to "Event a" was not saved/))
+  })
+
+  it('knows a move for standing when its undo was not saved', async () => {
+    events.set('a', event('a', t1))
+    queue('a')
+    const entry = move(undefined, vi.fn(async () => queue('a')))
+    const undone = await entry.undo()
+    expect(entry.stands!()).toBe(false)
+    clearMutationQueue()
+    expect(fate(undone).dropped()).toBe(true)
+    expect(entry.stands!()).toBe(true)
+  })
+
+  it('gives an undo the event as its queued changes make it, with the precision they set', async () => {
+    events.set('a', event('a'))
+    const mutation = enqueueMutation({
+      method: 'PUT', url: '/events/a', entityKey: 'event:a', graphId: 'g1', body: t1, metadataPatch: { set: { datePrecision: 'year' }, remove: [] },
+    })
+    const write = vi.fn<(current: Event, to: edits.EventMoment) => Promise<unknown>>(async () => queue('a'))
+    await move({ delivery: 'queued', mutation }, write).undo()
+    expect(write.mock.calls[0]![0].metadata).toEqual({ datePrecision: 'year' })
   })
 
   it('still asks the server about an event none of whose changes wait', async () => {
