@@ -22,6 +22,47 @@ const years = (text: string): number[] =>
 const MONTHS = ['January', 'March', 'April', 'July', 'October', 'December'];
 const month = (): string => MONTHS[random(0, MONTHS.length - 1)]!;
 
+describe('a year the text only gives as a limit', () => {
+  it('is no date after "before" or "after"', () => {
+    many(() => {
+      const n = random(1000, 1999);
+      for (const sentence of [
+        `Before ${n}, Harold defeated Norway.`,
+        `After ${n}, Germany invaded Poland.`,
+        `Harold ruled England before ${n}.`,
+      ]) {
+        expect([sentence, years(sentence)]).toEqual([sentence, []]);
+      }
+    });
+  });
+
+  it('is never ticked, with any date shape', async () => {
+    const extractor = new TextExtractor();
+    for (const start of ['Until 1940', 'Since 1840', 'After 14 October 1066', 'Before May 1812', 'Until 44 BC']) {
+      const { events } = await extractor.extract({ text: `${start}, France ruled Syria.` });
+      expect([start, events.map((e) => e.selected)]).toEqual([start, [false]]);
+      expect(events[0]!.confidence).toBeLessThan(0.7);
+    }
+    const { events } = await extractor.extract({ text: 'In 1940, France ruled Syria.' });
+    expect(events.map((e) => e.selected)).toEqual([true]);
+  });
+});
+
+describe('a number of four digits before a counted people', () => {
+  it('is no year when the verb begins like a small word', () => {
+    many(() => {
+      const n = random(1000, 1999);
+      for (const sentence of [
+        `In ${n} Norman knights attacked.`,
+        `In ${n} Swiss pikemen advanced.`,
+        `In ${n} Norman knights answered the call.`,
+      ]) {
+        expect([sentence, years(sentence)]).toEqual([sentence, []]);
+      }
+    });
+  });
+});
+
 describe('a number of one to three digits', () => {
   const COUNTED = [
     (n: number) => `There were around ${n},000 men at the gate.`,

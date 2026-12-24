@@ -822,7 +822,7 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
       // The article's title is not the actor of its sentences: an actor or
       // target the sentence does not plainly name is left empty.
       const parties = patternParties(sentence, date.precision, context?.defaultActors?.[0]);
-      const sure = parties.sure && !date.eraAssumed;
+      const sure = parties.sure && !date.eraAssumed && !date.bound;
       const confidence = sure
         ? Math.min(0.95, Number((parties.confidence + bonus).toFixed(2)))
         : Math.min(INCOMPLETE_CONFIDENCE, parties.confidence);

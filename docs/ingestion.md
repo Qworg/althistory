@@ -90,6 +90,11 @@ before it was BC and it follows within 50 years, the text counts no year AD and
 the years around it do not count up; otherwise it is no date. Such a row never
 starts selected.
 
+A date the text gives only as a limit is not when the event happened. A year
+after "before" or "after" is not read (`before 1066`); a full date after them,
+or any date after "until" or "since", is read, but its row never starts
+selected.
+
 An actor or a target is read only when the sentence plainly names it, and is
 left empty otherwise (the article's title is not the actor of its sentences).
 `context.defaultActors` fills in only where no actor was read. A row starts

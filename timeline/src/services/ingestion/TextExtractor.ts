@@ -242,6 +242,8 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
       const parties = patternParties(sentence, date?.precision ?? 'year', defaultActor);
       // An era nobody wrote is for the reviewer to confirm.
       const assumed = date?.eraAssumed;
+      // So is a date the text only gives as a limit ("until 1940").
+      const unsure = Boolean(assumed || date?.bound);
       events.push({
         tempId: newTempId('text'),
         description,
@@ -251,12 +253,12 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
         datePrecision: date?.precision,
         confidence: !date
           ? UNDATED_CONFIDENCE
-          : assumed
+          : unsure
             ? Math.min(INCOMPLETE_CONFIDENCE, parties.confidence)
             : parties.confidence,
         ...(assumed ? { eraAssumed: assumed } : {}),
         source: { type: 'text', extractedAt },
-        selected: parties.sure && date !== null && !assumed,
+        selected: parties.sure && date !== null && !unsure,
         edited: false,
       });
     };

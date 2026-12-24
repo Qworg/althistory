@@ -32,7 +32,13 @@ export interface DateMatch {
   range?: boolean;
   /** A year of one to three digits written with no BC or AD: the era it was read with. */
   eraAssumed?: 'BC' | 'AD';
+  /** "Before 1066", "until 14 May 1940": a limit the text gives, not the date of what happened. */
+  bound?: true;
 }
+
+/** Words that make the date after them a limit. */
+const BOUND_BEFORE =
+  /(?<![\p{L}])(?:before|after|until|till|since)\s+(?:(?:about|around|circa|c\.|the|early|late|mid|AD|A\.D\.)[\s-]+)*$/iu;
 
 /** A sentence longer than this is not read: it is no sentence, and the patterns are not made for it. */
 export const MAX_SENTENCE_LENGTH = 2000;
@@ -130,7 +136,7 @@ const VERBS =
   'found|said|told|showed|put|ran|grew|knew|stood|paid|cut|suggests|contains|shows|says|notes|was|is|had|has|did|would|will|could|might|saw|took|fell|won|lost|began|led|sent|made|became|met|rose|held|fought|beat|drove|broke|brought|built|came|drew|fled|gave|went|left|sold|set|spoke|swore|wrote|struck|sank|slew|rode|sought|overthrew|withdrew|laid|brought|\\p{Ll}+ly|\\p{Ll}+ed';
 /** A word that reads as a plural: what a number would be counting. */
 const PLURAL =
-  '(?:men|women|people|children|troops|cavalry|infantry|(?!(?:was|is|has|does|its|his|as|this|across|towards|besides|perhaps|always|sometimes|thus)(?![\\p{L}]))\\p{Ll}{2,}[^s\\P{L}]s(?![\\p{L}])(?!\\s+(?:the|a|an|his|her|their|\\p{Lu})))';
+  '(?:\\p{Ll}*men(?![\\p{L}])|people|children|troops|cavalry|infantry|(?!(?:was|is|has|does|its|his|as|this|across|towards|besides|perhaps|always|sometimes|thus)(?![\\p{L}]))\\p{Ll}{2,}[^s\\P{L}]s(?![\\p{L}])(?!\\s+(?:(?:the|a|an|as|his|her|their)(?![\\p{L}])|\\p{Lu})))';
 const PUNCTUATION_AFTER =
   '\\s*$|\\s*[.;:!?)\\]"\\u201d\'\\u2019(\\u2013\\u2014](?!\\d)|\\s*-(?!\\s*\\d)|\\s*,(?!\\s*\\d)';
 const AFTER_SHORT_YEAR = new RegExp(`^(?:${PUNCTUATION_AFTER}|\\s+(?:${AFTER_YEAR_WORDS})(?![\\p{L}]))`, 'u');
@@ -457,9 +463,10 @@ function matchDates(text: string): RawMatch[] {
   });
   // A bare year after a temporal word: "In 1862 Parliament repealed\u2026",
   // "\u2026was founded in 1852." Without one a number is too often a count or
-  // an address to read as a year.
+  // an address to read as a year. "Before" and "after" are not among them:
+  // they name a year the event was not in.
   each(
-    `\\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom|[Bb]efore|[Aa]fter|[Cc]irca|c\\.|[Tt]he year)\\s+(1\\d{3}|20\\d{2}|[1-9]\\d{2})\\b${SLASH}${NO_ERA}`,
+    `\\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom|[Cc]irca|c\\.|[Tt]he year)\\s+(1\\d{3}|20\\d{2}|[1-9]\\d{2})\\b${SLASH}${NO_ERA}`,
     '',
     (m) => bare(m, m[1]!)
   );
@@ -583,6 +590,9 @@ export function datesReader(source: string): (sentence: string) => FoundDates {
         precision: match.precision,
         ...(match.range ? { range: true } : {}),
         ...(eraAssumed ? { eraAssumed } : {}),
+        ...(BOUND_BEFORE.test(sentence.slice(Math.max(0, match.index - 40), match.index))
+          ? { bound: true as const }
+          : {}),
       });
     }
     return { dates, impossible };
