@@ -863,3 +863,41 @@ describe('ExportPanel in a world calendar', () => {
     expect(container.querySelectorAll('input[type="date"]')).toHaveLength(2)
   })
 })
+
+describe('ExportPanel, for a graph with records an import would refuse', () => {
+  const adjustments = {
+    counts: { arcsLifted: 1, linksLeftOut: 2 },
+    changed: [{ type: 'arc', id: 'k', reasons: ['Arc "K" does not lie within its parent "P"'], original: { level: 1 } }],
+    leftOut: ['l', 'm'].map((id) => ({ type: 'relationship', id, reasons: [`The cause of link ${id} follows its effect`], record: { id } })),
+  }
+
+  beforeEach(() => {
+    vi.mocked(useActiveGraphId).mockReturnValue('graph1')
+    vi.mocked(useActiveGraph).mockReturnValue(createMockActiveGraphResult(mockActiveGraph))
+  })
+
+  it('says after the download what the file changed, how many, and what to do', async () => {
+    const user = userEvent.setup()
+    const exported = { ...mockExportData, metadata: { ...mockExportData.metadata, adjustments } }
+    vi.mocked(useExportManagement).mockReturnValue(
+      createMockExportManagement({ syncExport: vi.fn().mockResolvedValue({ export: exported, size: 1 }) })
+    )
+    render(<ExportPanel collapsible={false} />)
+    expect(screen.queryByText(/differs from the graph/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Download the whole graph/i }))
+    expect(await screen.findByText('This file differs from the graph')).toBeInTheDocument()
+    expect(screen.getByText('1 arc moved to the top level')).toBeInTheDocument()
+    expect(screen.getByText('2 links left out')).toBeInTheDocument()
+    expect(screen.getByText(/correct the records in the graph and export again/)).toBeInTheDocument()
+    expect(screen.getByText('Arc "K" does not lie within its parent "P"')).toBeInTheDocument()
+  })
+
+  it('says it of a file prepared in the background, and nothing of one that is the graph as it is', () => {
+    const job = { ...mockCompletedJob, result: { ...mockCompletedJob.result, summary: { scope: 'full', adjustments: { linksLeftOut: 1 } } } }
+    vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: [job, { ...mockCompletedJob, id: 'job3' }] }))
+    render(<ExportPanel collapsible={false} />)
+    expect(screen.getAllByText('This file differs from the graph')).toHaveLength(1)
+    expect(screen.getByText('1 link left out')).toBeInTheDocument()
+    expect(screen.queryByText(/object Object/)).not.toBeInTheDocument()
+  })
+})

@@ -60,6 +60,7 @@ Three versions are in play and they mean different things:
 | `graphVersion` | number | The committed version exported (the latest unless `version` pinned one). Versions count from `0`; a graph with no committed version also reads `0`. |
 | `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. Import verifies it when present; a document without one is imported with a `MISSING_CHECKSUM` warning, since nothing could be verified. |
 | `filters` | object? | Present **only** when `scope=filtered`; records the filters that were applied, so a reader can tell a partial export from a full one. |
+| `adjustments` | object? | Present **only** when the graph holds records an import would refuse: what the document changes or leaves out so that it can be imported, with every original. See [What an export settles](#what-an-export-settles). |
 | `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning (the CLI, in `warnings`). |
 
 ## `data`
@@ -224,12 +225,75 @@ into a new graph and exported again gives the same entities. With
 `importJobId` and `importedBy` (the id of the API key that ran the import)
 are in no export.
 
+An import keeps a reference whose graph is not on the server it runs on, with a
+`REFERENCE_NOT_FOUND` warning: it joins nothing. (A *link* to such a graph is
+refused.)
+
 ### `provenance`
 
 Present when `includeProvenance=true`. Mirrors the graph's own provenance:
 how it was created, from what, and by which operation. Its shape is the
 graph's, not the export format's — see `ExportProvenance` in
 `timeline/src/services/ExportService.ts`.
+
+## What an export settles
+
+Every write is held to the importer's rules, so a graph's export imports. A
+graph written to before those rules can break them, and its backup must still
+restore, so an export always writes a document that imports. Where the graph
+breaks a rule the document differs from it, and `metadata.adjustments` holds
+everything it differs in, whole. The graph itself is not changed.
+
+| In the graph | In the document |
+| --- | --- |
+| An arc whose parent is missing, does not hold its span or is, through others, under it; an arc at the top level that names a parent | At the top level (`parent_arc_id: null`, `level: 0`). The arcs under it stay under it and move with it. |
+| An arc at a level that is not one below its parent's (or not 0 without a parent) | At the level that is. |
+| An event dated outside an arc it is placed in | Not placed in that arc. It keeps its date, and any other arc it is in. |
+| A link's `weight` or `confidence` that is not a number from 0 to 1 | What the app shows for it: 0.5 and 0.7. |
+| A date in a form no import reads, `metadata` that is not an object, a cross-graph reference that names no entity, a pressure's ids of events or arcs that are gone | The date in ISO 8601; the rest without what cannot be read. |
+| A link whose event is gone, or is in a graph that is gone; one from an event to itself; one of an unknown type; one whose cause follows its effect; one that closes a loop of links at one moment | Left out. |
+| A record whose `id` a record of another kind has (an event keeps it before an arc, an arc before a link, a link before a pressure) | Left out. |
+| An event or an arc without its required text or a readable date, an arc that does not end after it starts, a pressure of an unknown type | Left out. |
+
+`metadata.adjustments`, present only when there is something in it:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `counts` | object | How many of each: `arcsLifted`, `arcsRelevelled`, `eventsUnplaced`, `scoresReset`, `otherChanges`, `eventsLeftOut`, `arcsLeftOut`, `linksLeftOut`, `pressuresLeftOut`. A count of zero is left out. |
+| `changed` | array | The records the document holds with other values: `type`, `id`, `reasons` (a sentence each) and `original`, the fields that were changed as the graph holds them (`null` for one it does not have). |
+| `leftOut` | array | The records that are not in `data`: `type`, `id`, `reasons`, and `record`, the whole of it (a link's evidence too). |
+
+```json
+"adjustments": {
+  "counts": { "arcsLifted": 1, "linksLeftOut": 1 },
+  "changed": [
+    {
+      "type": "arc",
+      "id": "siege",
+      "reasons": ["Arc \"The siege\" (1950-01-01 to 1960-01-01) does not lie within its parent \"The war\" (1939-01-01 to 1945-01-01)"],
+      "original": { "level": 1, "parent_arc_id": "war", "metadata": { "parentArcId": "war" } }
+    }
+  ],
+  "leftOut": [
+    {
+      "type": "relationship",
+      "id": "link-7",
+      "reasons": ["Link link-7 names the event e9, which is not in the graph"],
+      "record": { "id": "link-7", "cause_event_id": "e1", "effect_event_id": "e9", "evidence": "A letter of 1941", "weight": 0.5, "confidence": 0.5, "relationship_type": "direct" }
+    }
+  ]
+}
+```
+
+The export says so when it is made: in the app under the download, on the CLI's
+stderr (and as `adjustments` in its answer), and as `summary.adjustments` of an
+export job. An import of the document names each entry in its warnings
+(`EXPORT_ADJUSTED`), and the originals are not imported: keep the file, which is
+the only place that has them, or correct the graph and export it again.
+`GET /api/temporal/constraints` names the same records in the graph itself.
+
+The block is in `metadata`, so the checksum does not cover it. An export that
+settles nothing is byte for byte what it was, with the same checksum.
 
 ## The checksum
 
@@ -266,7 +330,7 @@ auth and graph scoping. Query parameters:
 | Parameter | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `scope` | `full` \| `filtered` | `full` | `filtered` applies `filters` and records them in `metadata.filters`. |
-| `filters` | filter object | — | **Required** for `filtered`, **rejected** for `full`. |
+| `filters` | filter object | — | **Required** for `filtered`, **rejected** for `full`. A `timeRange` bound that is a day, a month or a year alone is the whole of it, at either end. |
 | `version` | number | head | Export a committed version instead of the current graph. |
 | `includeProvenance` | boolean | `false` | Add the `provenance` section. |
 | `embedReferences` | boolean | `false` | Embed referenced entities; subject to per-graph authorisation. |

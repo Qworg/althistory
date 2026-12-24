@@ -15,6 +15,7 @@ import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
 import { arcOfEvent, parentOfArc } from '@/services/threeWayMerge';
+import { placeInStore } from '@/test/redateInStore';
 
 type Body = Record<string, unknown>;
 
@@ -208,7 +209,7 @@ describe('taking back a deletion', () => {
         Object.fromEntries(left.map((l) => [l.id, l.reason]));
       expect(reasons(body.data.leftEvents)).toEqual({
         [taken]: 'it is in the arc “other” now',
-        [redated]: 'its date no longer lies within the arc',
+        [redated]: 'its date does not lie within the arc',
         [gone]: 'it no longer exists',
       });
       expect(reasons(body.data.leftChildArcs)).toEqual({ [moves]: 'it was moved to another place since' });
@@ -260,16 +261,54 @@ describe('taking back a deletion', () => {
     });
   });
 
-  it('keeps an event in an arc whose dates it never lay within, whichever of the two is given back', async () => {
+  // As the arc's own dates are held to its events, and a new event to its arc's.
+  it('leaves an event outside the arc out of it, in a graph from before that was refused, and says so', async () => {
     const graph = await newGraph();
     const arc = await addArc(graph, 'arc', 1800, 1900);
-    const event = await addEvent(graph, 'outside it', 1950, arc);
-    const before = await state(graph);
-    await send('delete', `/events/${event}`, graph);
-    expect((await send('post', `/events/${event}/restore`, graph)).body.data).not.toHaveProperty('releasedFromArc');
-    expect(await state(graph)).toEqual(before);
+    const [outside, inside] = [await addEvent(graph, 'outside it', 1950), await addEvent(graph, 'inside', 1850, arc)];
+    await placeInStore(graph, outside, arc);
+    await send('delete', `/events/${outside}`, graph);
+    expect((await send('post', `/events/${outside}/restore`, graph)).body.data).toMatchObject({ releasedFromArc: arc });
+    await placeInStore(graph, outside, arc);
     await send('delete', `/arcs/${arc}`, graph);
+    expect((await restoreArc(graph, arc)).body.data).toMatchObject({
+      events: [inside],
+      leftEvents: [{ id: outside, reason: 'its date does not lie within the arc' }],
+    });
+    expect((await state(graph)).events[outside]![2]).toBeNull();
+  });
+
+  it('puts events back in the older list of arcs too, beside the others', async () => {
+    const graph = await newGraph();
+    const [arc, other] = [await addArc(graph, 'arc', 1800, 1900), await addArc(graph, 'other', 1800, 1900)];
+    const event = await addEvent(graph, 'in both', 1850);
+    await send('put', `/events/${event}`, graph, { metadata: { arc_ids: [arc, other], note: 'kept' } });
+    const before = await state(graph);
+    await send('delete', `/arcs/${arc}`, graph);
+    expect(await state(graph)).not.toEqual(before);
     expect((await restoreArc(graph, arc)).body.data).toMatchObject({ events: [event], leftEvents: [] });
+    expect(await state(graph)).toEqual(before);
+  });
+
+  it('refuses an id that another record of the graph has taken since', async () => {
+    const graph = await newGraph();
+    const arc = await addArc(graph, 'arc', 1800, 1900);
+    const [cause, effect] = [await addEvent(graph, 'cause', 1840), await addEvent(graph, 'effect', 1850)];
+    const link = await addLink(graph, cause, effect);
+    await send('delete', `/arcs/${arc}`, graph);
+    await send('delete', '/causal/link', graph, { causeEventId: cause, effectEventId: effect, id: link });
+    const relationship = { weight: 0.3, confidence: 0.8, evidence: 'because', relationship_type: 'direct' as const };
+    // The API names a new link itself: one with a given id comes by an import, say.
+    const { eventRepository, causalService } = await container.graphScopedRepositories(graph);
+    const ends = [(await eventRepository.findById(cause))!, (await eventRepository.findById(effect))!] as const;
+    const live = await causalService.createCausalLink(...ends, relationship, { id: arc });
+    await container.graphWriteVersioningService.recordRelationship(graph, live, 'create');
+    await send('post', '/arcs', graph, { id: link, name: 'taker', start_time: day(1800), end_time: day(1900) });
+    const before = await state(graph);
+    for (const refused of [await restoreArc(graph, arc), await restoreLink(graph, link)]) {
+      expect(refused.status).toBe(400);
+      expect(refused.text).toContain('already used by');
+    }
     expect(await state(graph)).toEqual(before);
   });
 

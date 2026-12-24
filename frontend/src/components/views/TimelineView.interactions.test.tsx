@@ -390,7 +390,7 @@ describe('TimelineView direct-manipulation handlers', () => {
 
       expect(within(panel).getByText('Contained Events (2)')).toBeInTheDocument()
       expect(
-        await within(panel).findByText(/This range cannot be saved: 1 contained event would fall outside the new range/)
+        await within(panel).findByText(/This range cannot be saved: 1 contained event would fall outside the new range: "[^"]+"/)
       ).toBeInTheDocument()
       expect(mocks.updateArc).not.toHaveBeenCalled()
     })

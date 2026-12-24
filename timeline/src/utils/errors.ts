@@ -206,6 +206,25 @@ export class GraphRepairFailedError extends AppError {
 }
 
 /**
+ * Another write (an import, a merge, a long batch) held the graph for longer
+ * than a request waits for its turn (`withGraphWrite`). Nothing was saved.
+ */
+export class GraphBusyError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'GRAPH_BUSY';
+  readonly passThrough = true;
+
+  constructor(
+    public readonly graphId: string,
+    /** Sent as `Retry-After`. */
+    public readonly retryAfterSeconds: number
+  ) {
+    super('The graph is busy with another change. Nothing was saved. Try again in a few seconds.');
+  }
+}
+
+/**
  * A cloud graph's live data is being rebuilt from its version head, and the
  * last attempt in this process failed (#87): it may be half cleared, so it is
  * not served until a rebuild succeeds. Each request after a short wait tries
@@ -561,6 +580,9 @@ export class ErrorHandler {
     } else if (error instanceof GraphRepairFailedError) {
       details.code = error.code;
       details.graphId = error.graphId;
+    } else if (error instanceof GraphBusyError) {
+      details.graphId = error.graphId;
+      details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;
       details.graphId = error.graphId;

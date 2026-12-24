@@ -428,6 +428,20 @@ describe('EventDetailModal', () => {
       expect(onSave).toHaveBeenCalledTimes(1)
     })
 
+    it('says why on the date field when the date is outside the arc of the event (#159)', async () => {
+      const user = userEvent.setup()
+      const message = 'Event "New Event" falls outside arc "Victorian". Give it a date within the arc.'
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error(message), { status: 400, code: 'TEMPORAL_CONSTRAINT' }))
+      render(<EventDetailModal {...defaultProps} onSave={onSave} isOpen={true} />)
+      await user.type(screen.getByLabelText(/description/i), 'New Event')
+      await user.type(screen.getByLabelText(/actor/i), 'New Actor')
+      await user.type(screen.getByLabelText(/target/i), 'New Target')
+      fireEvent.change(screen.getByLabelText(/^date/i), { target: { value: '2023-01-01T12:00' } })
+      await user.click(screen.getByRole('button', { name: /^(save|create event)$/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('The event was not saved: its date is outside its arc.')
+      expect(document.getElementById('timestamp-error')).toHaveTextContent(message)
+    })
+
     it('closes modal after successful save', async () => {
       const user = userEvent.setup()
       const onSave = vi.fn().mockResolvedValue(undefined)

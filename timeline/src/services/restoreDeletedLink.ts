@@ -5,10 +5,13 @@
  * It is made by the rules a new link is: both its events must be there, in
  * the order a cause takes. A link deleted with one of its events is that
  * event's to bring back; alone it returns only once both are there again.
+ *
+ * Run it as the only write on the graph (`withGraphWrite`): it checks what is
+ * there, then writes.
  */
 
 import type { CausalRelationship } from '../models/relationships';
-import { IntegrityError, NotFoundError } from '../utils/errors';
+import { IntegrityError, NotFoundError, ValidationError } from '../utils/errors';
 import type { StoredCausalRelationship } from './CausalService';
 import type { Container } from '../container';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
@@ -25,7 +28,7 @@ export async function restoreDeletedLink(
   linkId: string
 ): Promise<RestoredLink> {
   const { graphRepository, graphWriteVersioningService: versioning } = container;
-  const { eventRepository, causalService } = await container.graphScopedRepositories(graphId);
+  const { eventRepository, arcRepository, causalService } = await container.graphScopedRepositories(graphId);
   const inHead = await graphRepository.checkoutSelected(graphId, { relationships: [linkId] });
   if (
     entry(inHead.relationships, linkId) ||
@@ -38,6 +41,11 @@ export async function restoreDeletedLink(
     a: 'a causal link',
     resource: 'CausalRelationship',
   });
+  // Ids are one set across a graph.
+  const taken = (await eventRepository.findById(linkId))
+    ? 'an event'
+    : (await arcRepository.findById(linkId)) && 'an arc';
+  if (taken) throw new ValidationError(`The id "${linkId}" is already used by ${taken} in this graph`, 'id', linkId);
   const what = `Causal link ${linkId}`;
   const before = await graphRepository
     .checkoutSelected(graphId, { relationships: [linkId] }, { strict: true }, deletion.from)

@@ -470,6 +470,7 @@ describe('Event API Endpoints', () => {
       target: 'Updated Target',
       timestamp: new Date('2023-01-01T10:00:00Z'),
     });
+    const storedEvent = new Event({ ...mockEvent.toJSON(), description: 'As it was' });
 
     const updateData: UpdateEventRequest = {
       description: 'Updated event',
@@ -477,7 +478,7 @@ describe('Event API Endpoints', () => {
     };
 
     it('should update event successfully', async () => {
-      mockRepository.findById.mockResolvedValue(mockEvent);
+      mockRepository.findById.mockResolvedValue(storedEvent);
       mockRepository.update.mockResolvedValue(mockEvent);
 
       const response = await request(app).put('/events/test-id').send(updateData).expect(200);
@@ -506,7 +507,7 @@ describe('Event API Endpoints', () => {
     });
 
     it('should handle update failure', async () => {
-      mockRepository.findById.mockResolvedValue(mockEvent);
+      mockRepository.findById.mockResolvedValue(storedEvent);
       mockRepository.update.mockResolvedValue(null);
 
       const response = await request(app).put('/events/test-id').send(updateData).expect(500);

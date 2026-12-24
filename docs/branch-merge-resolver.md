@@ -110,7 +110,7 @@ conflict unresolved, so a merge cannot go through with a record nobody looked at
 ## 3. Merging
 
 `conflictResolution` is `keep-target` or `keep-source`, for every conflict at
-once, or `manual`, with a choice for each conflict keyed
+once, or `manual` (when left out), with a choice for each conflict keyed
 `${entityType}:${entityId}`. With `manual` and a conflict left out, nothing is
 written and the answer is the `409` above. A strategy only settles conflicts; it
 never overrides what one side alone changed.
@@ -180,7 +180,7 @@ make it unmergeable.
 | `orphan_relationship` | a link to an event that is not there |
 | `orphan_reference` | an arc in a parent, or a pressure on an event or arc, that is not there |
 | `arc_cycle` | arcs inside each other |
-| `invalid_export` | an export that the importer would refuse for any other reason, such as an event outside its arc. The importer's own checks are asked (`services/mergeExportCheck.ts`), so the two cannot disagree |
+| `invalid_export` | an export that the importer would refuse for any other reason, such as an event outside its arc. The findings an export is settled by are asked (`services/exportable.ts`), so a merge never makes a graph whose export would have to change or leave out a record |
 
 ## 4. Comparing in the app
 
@@ -223,10 +223,11 @@ same for an arc and for a link, with the same `404`, `409` and `500`. An arc
 returns with the events and child arcs its deletion let go of, and its place in
 the pressures that act on it. Only the deletion is taken back: an event put in
 another arc since, or a child arc moved since, stays there, and one whose dates
-no longer fit is left out (`leftEvents`, `leftChildArcs`, each with a reason).
+do not fit is left out (`leftEvents`, `leftChildArcs`, each with a reason).
 An arc whose parent is gone, or no longer covers it, returns at the top level
 (`releasedFromParent`). A link returns only when both its events are in the
-graph (`404`) and still in order (`400`).
+graph (`404`) and still in order (`400`). Either is refused (`400`) when another
+record of the graph has taken its id.
 
 ## 6. Where it lives
 

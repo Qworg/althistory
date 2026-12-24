@@ -6,8 +6,11 @@
  *
  * Only what the deletion did is taken back. An event put in another arc since,
  * or a child arc moved elsewhere, stays where it was put; what the graph no
- * longer allows (a parent that is gone, a date that no longer fits) is left
- * out. Both are said in the answer.
+ * longer allows (a parent that is gone, a date outside the arc) is left out.
+ * Both are said in the answer.
+ *
+ * Run it as the only write on the graph (`withGraphWrite`): it checks what is
+ * there, then writes.
  */
 
 import { compareInstants, toInstant } from '@althistory/calendar';
@@ -19,6 +22,7 @@ import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { ArcHierarchyService } from './ArcHierarchyService';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
+import { arcsOf, assertIdNotALinks, withoutArcs } from './entityRules';
 import { asRecord } from './LiveStoreSyncService';
 import { arcOfEvent, parentOfArc } from './threeWayMerge';
 
@@ -60,7 +64,7 @@ export async function restoreDeletedArc(
 
 async function restoreNow(container: RestoreContainer, graphId: string, arcId: string): Promise<RestoredArc> {
   const { graphRepository, graphWriteVersioningService: versioning } = container;
-  const { eventRepository, arcRepository } = await container.graphScopedRepositories(graphId);
+  const { eventRepository, arcRepository, causalService } = await container.graphScopedRepositories(graphId);
   if (await arcRepository.findById(arcId)) {
     throw new IntegrityError(`Arc ${arcId} is in the graph: there is nothing to restore`, 'arc_exists');
   }
@@ -142,10 +146,12 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
     parent_arc_id: parent,
   };
   const moves = children.map((id) => ({ kind: 'update' as const, id, data: { parent_arc_id: arcId } }));
+  // An event's id is refused by the repository.
+  await assertIdNotALinks(arcId, causalService);
   await session.preflight([{ kind: 'create', data: create }, ...moves]);
 
-  /** Events given back to the arc: as they are now, and the keys to take off again if this is undone. */
-  const members = new Map<string, { event: Event; keys: string[] }>();
+  /** Events given back to the arc, as they are now. */
+  const members = new Map<string, Event>();
   const leftEvents: LeftOut[] = [];
   try {
     const arc = await session.create(create);
@@ -153,26 +159,32 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
     await session.finish();
 
     for (const [id, was] of Object.entries(before.events)) {
-      if (arcOfEvent(was) !== arcId) continue;
+      const spelled = asRecord(was.metadata) ?? {};
+      const single = arcOfEvent(was) === arcId;
+      if (!single && !arcsOf(spelled).includes(arcId)) continue;
       const event = await eventRepository.findById(id);
       if (!event) {
         leftEvents.push({ id, reason: GONE });
         continue;
       }
-      const elsewhere = arcOfEvent({ metadata: event.metadata });
-      const moved = compareInstants(event.timestamp, toInstant(was.timestamp as string)) !== 0;
+      // Its one arc; the older list (`arc_ids`) can hold others beside this one.
+      const elsewhere = single ? arcOfEvent({ metadata: event.metadata }) : null;
       if (elsewhere) {
         const name = arcs.get(elsewhere)?.name;
         leftEvents.push({ id, reason: name ? `it is in the arc “${name}” now` : 'it is in another arc now' });
-      } else if (moved && !contains(span, event.timestamp, event.timestamp)) {
-        leftEvents.push({ id, reason: 'its date no longer lies within the arc' });
+      } else if (!contains(span, event.timestamp, event.timestamp)) {
+        leftEvents.push({ id, reason: 'its date does not lie within the arc' });
       } else {
-        const spelled = asRecord(was.metadata) ?? {};
-        const keys = ['arcId', 'arc_id'].filter((key) => spelled[key] === arcId);
-        const updated = await eventRepository.update(id, {
-          metadata: { ...event.metadata, ...Object.fromEntries(keys.map((key) => [key, arcId])) },
-        });
-        if (updated) members.set(id, { event: updated, keys });
+        const metadata: Entity = { ...event.metadata };
+        for (const key of ['arcId', 'arc_id']) if (spelled[key] === arcId) metadata[key] = arcId;
+        const listed = spelled.arc_ids;
+        if (Array.isArray(listed) && listed.includes(arcId)) {
+          const now = Array.isArray(metadata.arc_ids) ? (metadata.arc_ids as unknown[]) : [];
+          const again = listed.filter((each) => each === arcId || now.includes(each));
+          metadata.arc_ids = [...again, ...now.filter((each) => !again.includes(each))];
+        }
+        const updated = await eventRepository.update(id, { metadata });
+        if (updated) members.set(id, updated);
       }
     }
 
@@ -202,7 +214,7 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
       graphId,
       {
         arcs: written,
-        events: new Map([...members].map(([id, { event }]) => [id, event])),
+        events: members,
         parents,
         pressures,
         versionOnly: new Map([[`arc:${arcId}`, record]]),
@@ -222,14 +234,11 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
   } catch (error) {
     // Not versioned, so not kept: the events and child arcs go back to where they were.
     let undone = true;
-    for (const [id, { keys }] of members) {
+    for (const id of members.keys()) {
       try {
         const event = await eventRepository.findById(id);
         if (!event) continue;
-        const rest = Object.fromEntries(
-          Object.entries(event.metadata ?? {}).filter(([key, value]) => !(keys.includes(key) && value === arcId))
-        );
-        await eventRepository.update(id, { metadata: rest });
+        await eventRepository.update(id, { metadata: withoutArcs(event.metadata, (each) => each === arcId) ?? {} });
       } catch {
         undone = false;
       }

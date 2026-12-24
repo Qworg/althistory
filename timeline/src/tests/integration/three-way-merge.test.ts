@@ -106,13 +106,14 @@ describe('merging a branch', () => {
     Object.values((await head(graph)).events)
       .map((event) => String(event.description))
       .sort();
-  /** The graph's export imports into a new graph, and its live store says what its head does. */
+  /** The graph's export needs no changes and imports into a new graph, and its live store says what its head does. */
   async function expectWhole(graph: string): Promise<void> {
     const { export: document } = await container.exportService.exportGraph({
       graphId: graph,
       scope: 'full',
       includeProvenance: false,
     });
+    expect(document.metadata.adjustments).toBeUndefined();
     // The importer itself: its route takes ten a minute.
     const imported = await importer.executeImport(document, { mode: 'create-new', conflictResolution: 'skip' });
     expect(imported.success, JSON.stringify(imported.errors)).toBe(true);
@@ -440,11 +441,97 @@ describe('merging a branch', () => {
         expect(response.body.conflicts).toEqual([]);
         expect(response.body.anomalies).toHaveLength(1);
         expect(response.body.anomalies[0]).toMatchObject({ type: 'invalid_export' });
-        expect(response.body.anomalies[0].message).toContain(late);
+        expect(response.body.anomalies[0].message).toContain('"late"');
+        expect(response.body.anomalies[0].details).toMatchObject({ rule: 'event_within_arc', entityId: late });
         expect(response.body.anomalies[0].message).toContain('Jan 1, 1890');
         expect(response.body.anomalies[0].message).not.toMatch(/T\d\d:/);
       }
       expect((await container.graphRepository.getVersionHistory(target)).total).toBe(versions);
+    });
+  });
+
+  describe('into a graph that breaks a rule already', () => {
+    /** What an older version could leave behind: written to the history without the checks a write makes now. */
+    const legacy = (graph: string, changes: Body): Promise<unknown> =>
+      container.graphRepository.commitChanges(
+        graph,
+        { added: [], modified: [], deleted: [], ...changes } as never,
+        'update'
+      );
+    const set = async (graph: string, type: 'event' | 'arc', id: string, change: Body): Promise<unknown> => {
+      const data = { ...(await head(graph))[`${type}s`][id], ...change };
+      return legacy(graph, { modified: [{ type, id, data }] });
+    };
+    const already = [{ code: 'TARGET_ALREADY_INVALID' }];
+
+    it('goes on, and says so, when its arcs were a loop before', async () => {
+      const target = await newGraph();
+      const [one, two] = [await addArc(target, 'one', 1800, 1900), await addArc(target, 'two', 1800, 1900)];
+      const other = await addArc(target, 'other', 1800, 1900);
+      await set(target, 'arc', one, { parent_arc_id: two, metadata: { parentArcId: two }, level: 1 });
+      await set(target, 'arc', two, { parent_arc_id: one, metadata: { parentArcId: one }, level: 1 });
+      const branch = await branchOf(target);
+      await set(branch, 'arc', one, { name: 'one, renamed' });
+      const result = await merge(target, branch);
+      expect(result.status, result.text).toBe(200);
+      expect(result.body.warnings).toMatchObject(already);
+      expect((await head(target)).arcs[one].name).toBe('one, renamed');
+
+      // A loop the merge makes is still refused, beside the one that was there.
+      const third = await addArc(target, 'third', 1800, 1900);
+      expect((await merge(branch, target)).status).toBe(200);
+      await set(target, 'arc', other, { parent_arc_id: third, metadata: { parentArcId: third }, level: 1 });
+      await set(branch, 'arc', third, { parent_arc_id: other, metadata: { parentArcId: other }, level: 1 });
+      await set(branch, 'arc', two, { name: 'two, renamed' });
+      const refused = await merge(target, branch, { dryRun: true });
+      expect(refused.status).toBe(409);
+      expect(refused.body.anomalies).toMatchObject([{ type: 'arc_cycle' }]);
+      expect(refused.body.anomalies[0].details.cycle).toContain(third);
+    });
+
+    it('goes on when a record it rewords was wrong before, and refuses one it makes worse', async () => {
+      const target = await newGraph();
+      const arc = await addArc(target, 'arc', 1800, 1850);
+      const outside = await addEvent(target, 'outside', 1840, { metadata: { arcId: arc } });
+      const [cause, effect] = [await addEvent(target, 'cause', 1840), await addEvent(target, 'effect', 1845)];
+      await addLink(target, cause, effect);
+      await set(target, 'event', outside, { timestamp: '1860-01-01T00:00:00.000Z' });
+      await set(target, 'event', cause, { timestamp: '1890-01-01T00:00:00.000Z' });
+      const branch = await branchOf(target);
+      await set(branch, 'event', outside, { description: 'reworded', timestamp: '1855-01-01T00:00:00.000Z' });
+      await set(branch, 'event', cause, { description: 'cause, reworded' });
+      await set(branch, 'arc', arc, { name: 'renamed' });
+      const result = await merge(target, branch);
+      expect(result.status, result.text).toBe(200);
+      expect(result.body.warnings).toMatchObject(already);
+
+      await set(branch, 'event', outside, { timestamp: '1870-01-01T00:00:00.000Z' });
+      const worse = await merge(target, branch);
+      expect(worse.status).toBe(409);
+      expect(worse.body.anomalies).toMatchObject([
+        { type: 'invalid_export', details: { rule: 'event_within_arc', entityId: outside } },
+      ]);
+    });
+
+    it('goes on when the causes were a loop before', async () => {
+      const target = await newGraph();
+      const [one, two] = [await addEvent(target, 'one'), await addEvent(target, 'two')];
+      await addLink(target, one, two);
+      const back = {
+        id: 'back',
+        cause_event_id: two,
+        effect_event_id: one,
+        weight: 0.5,
+        confidence: 0.5,
+        evidence: 'x',
+        relationship_type: 'direct',
+      };
+      await legacy(target, { added: [{ type: 'relationship', id: 'back', data: back }] });
+      const branch = await branchOf(target);
+      await set(branch, 'event', one, { description: 'one, reworded' });
+      const result = await merge(target, branch);
+      expect(result.status, result.text).toBe(200);
+      expect(result.body.warnings).toMatchObject(already);
     });
   });
 
@@ -734,6 +821,49 @@ describe('merging a branch', () => {
       expect(response.status).toBe(500);
       expect(response.text).toContain('version 1');
       expect(await said(graph)).toEqual([]);
+    });
+
+    it('takes it out of every arc that no longer holds it, whatever field names the arc', async () => {
+      const graph = await newGraph();
+      const [kept, cut] = [await addArc(graph, 'kept', 1800, 1900), await addArc(graph, 'cut', 1800, 1900)];
+      const event = await addEvent(graph, 'the event', 1850, { metadata: { arcId: kept, arc_ids: [kept, cut] } });
+      await send('delete', `/events/${event}`, graph);
+      await send('put', `/arcs/${cut}`, graph, { end_time: '1845-01-01T00:00:00.000Z' });
+      expect((await restore(graph, event)).body.data.releasedFromArc).toBe(cut);
+      expect((await head(graph)).events[event].metadata).toMatchObject({ arcId: kept, arc_ids: [kept] });
+      await expectWhole(graph);
+    });
+
+    it('never gives a record an id that another has taken since', async () => {
+      const graph = await newGraph();
+      const make = async (kind: string, record: Body) => {
+        const { body } = await send('post', `/batch/${kind}`, graph, { [kind]: [record] });
+        expect(JSON.stringify(body)).toContain(`"${String(record.id)}"`);
+      };
+      const event = (id: string) =>
+        make('events', { id, description: id, actor: 'A', target: 'B', timestamp: '1850-01-01T00:00:00.000Z' });
+      // As an import would bring it: no request names a link's id.
+      const link = async (id: string, causeId: string, effectId: string): Promise<void> => {
+        const { eventRepository, causalService } = await container.graphScopedRepositories(graph);
+        const [cause, effect] = [await eventRepository.findById(causeId), await eventRepository.findById(effectId)];
+        const said = { weight: 0.5, confidence: 0.5, evidence: 'why', relationship_type: 'direct' as const };
+        const made = await causalService.createCausalLink(cause!, effect!, said, { id });
+        await container.graphWriteVersioningService.recordRelationship(graph, made, 'create');
+      };
+      for (const id of ['one', 'two', 'gone']) await event(id);
+      await link('link', 'one', 'gone');
+      await send('delete', '/events/gone', graph);
+      // Its link's id is an event's now, and then its own is a link's.
+      await event('link');
+      const { body } = await restore(graph, 'gone');
+      expect(body.data).toMatchObject({
+        links: [],
+        lostLinks: [{ id: 'link', reason: 'another record has its id now' }],
+      });
+      await send('delete', '/events/gone', graph);
+      await link('gone', 'one', 'two');
+      expect((await restore(graph, 'gone')).status).toBe(400);
+      await expectWhole(graph);
     });
 
     it('says which links, and which arc, could not come back', async () => {

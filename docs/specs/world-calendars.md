@@ -122,7 +122,10 @@ world's notation (a time there is refused, since a bound written back must
 read as itself), or an ISO 8601 date or date and time (a date alone as an end
 is its last moment); in a world an ISO month or year is refused, as Req 16
 says. The CLI's `--from`/`--to` also take a world date with a time, as that
-moment. Query-string filters of the API take ISO 8601 instants.
+moment. The API's time ranges (the `startTime` and `endTime` of a query, a body's
+`timeRange`, an export's filter) are read the same way: a day, a month or a year
+alone is the whole of it, in ISO 8601 or in the world's notation, and in a world
+an ISO month or year is refused.
 
 **Req 16. Precision.** A date given as a month or a year is stored at its
 period's start, with `datePrecision` recorded, and the calendar it was given

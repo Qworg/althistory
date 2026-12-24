@@ -12,6 +12,7 @@ import { getDatabaseManager, DatabaseManager, LocalDatabaseManager, LocalSession
 import { LocalGraphStore, GraphProperties, GraphParameters, GraphRelationship } from '@/utils/LocalGraphStore';
 import { CausalParadoxError, ValidationError, DatabaseError, NotFoundError } from '@/utils/errors';
 import { overTextLimits } from '@/utils/inputLimits';
+import { isScore } from './entityRules';
 import { getCacheManager, CacheKeyGenerator } from '@/utils/cache';
 import { CacheInvalidationService } from './CacheInvalidationService';
 import { loadConfig } from '@/utils/config';
@@ -216,12 +217,12 @@ export function validateCausalRelationshipFields(
   const errors: string[] = [];
 
   // Validate weight (0.0 to 1.0)
-  if (typeof relationship.weight !== 'number' || relationship.weight < 0.0 || relationship.weight > 1.0) {
+  if (!isScore(relationship.weight)) {
     errors.push('Weight must be a number between 0.0 and 1.0');
   }
 
   // Validate confidence (0.0 to 1.0)
-  if (typeof relationship.confidence !== 'number' || relationship.confidence < 0.0 || relationship.confidence > 1.0) {
+  if (!isScore(relationship.confidence)) {
     errors.push('Confidence must be a number between 0.0 and 1.0');
   }
 
@@ -247,6 +248,20 @@ export function validateCausalRelationshipFields(
     errors.push(...overTextLimits(relationship as unknown as Record<string, unknown>, ['evidence']));
 
   return errors;
+}
+
+/** What a link from an event to itself is refused with. */
+const SELF_LINK = 'An event cannot be causally related to itself';
+
+/** The refusal of a link that would close a loop of links among events at one moment. */
+function cycleError(cause: Event, effect: Event): CausalParadoxError {
+  return new CausalParadoxError(
+    `Causal cycle detected: "${effect.description}" already leads to "${cause.description}", so "${cause.description}" cannot also be its cause`,
+    cause.id,
+    effect.id,
+    cause.timestamp,
+    effect.timestamp
+  );
 }
 
 /**
@@ -410,15 +425,7 @@ export class CausalService {
     // one graph.
     if (isSimultaneous(cause.timestamp, effect.timestamp)) {
       const cycle = await this.findPathBetween(effect.id, cause.id);
-      if (cycle) {
-        throw new CausalParadoxError(
-          `Causal cycle detected: "${effect.description}" already leads to "${cause.description}", so "${cause.description}" cannot also be its cause`,
-          cause.id,
-          effect.id,
-          cause.timestamp,
-          effect.timestamp
-        );
-      }
+      if (cycle) throw cycleError(cause, effect);
     }
 
     // Create the relationship in the database
@@ -428,6 +435,25 @@ export class CausalService {
     await this.cacheInvalidationService.invalidateCausalCache();
 
     return storedRelationship;
+  }
+
+  /**
+   * What {@link createCausalLink} would refuse a link between two stored
+   * events for, beyond its own fields: an event linked to itself, a cause
+   * after its effect, or a loop among events at one moment. For the routes
+   * that check a link before it is written, so they answer as the write would.
+   */
+  async linkProblems(cause: Event, effect: Event): Promise<string[]> {
+    if (cause.id === effect.id) return [SELF_LINK];
+    try {
+      this.preventTemporalParadox(cause, effect);
+    } catch (error) {
+      if (error instanceof CausalParadoxError) return [error.message];
+      throw error;
+    }
+    if (!isSimultaneous(cause.timestamp, effect.timestamp)) return [];
+    const cycle = await this.findPathBetween(effect.id, cause.id);
+    return cycle ? [cycleError(cause, effect).message] : [];
   }
 
   /**
@@ -651,11 +677,11 @@ export class CausalService {
     linkId?: string
   ): Promise<StoredCausalRelationship> {
     // Validate update values
-    if (updates.weight !== undefined && (updates.weight < 0 || updates.weight > 1)) {
-      throw new ValidationError('Weight must be between 0.0 and 1.0', 'weight', updates.weight);
+    if (updates.weight !== undefined && !isScore(updates.weight)) {
+      throw new ValidationError('Weight must be a number between 0.0 and 1.0', 'weight', updates.weight);
     }
-    if (updates.confidence !== undefined && (updates.confidence < 0 || updates.confidence > 1)) {
-      throw new ValidationError('Confidence must be between 0.0 and 1.0', 'confidence', updates.confidence);
+    if (updates.confidence !== undefined && !isScore(updates.confidence)) {
+      throw new ValidationError('Confidence must be a number between 0.0 and 1.0', 'confidence', updates.confidence);
     }
     if (
       updates.relationship_type !== undefined &&
@@ -1504,7 +1530,7 @@ export class CausalService {
 
     // Validate that cause and effect are different events
     if (cause.id === effect.id) {
-      errors.push('An event cannot be causally related to itself');
+      errors.push(SELF_LINK);
     }
 
     // Check for reasonable confidence-weight relationship
