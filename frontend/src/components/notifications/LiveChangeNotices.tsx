@@ -1,4 +1,5 @@
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
+import { SayOnce } from '@/components/a11y/Announcer'
 
 /**
  * Says, for a few seconds, who changed what: "An agent (Claude) added 3 events
@@ -19,17 +20,17 @@ export function LiveChangeNotices() {
 
   return (
     <div
-      aria-live="polite"
+      role="region"
       aria-label="Live changes"
       className="pointer-events-none fixed bottom-4 left-1/2 z-[var(--z-notices)] flex w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2 max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px))]"
     >
       {notices.map((notice) => (
         <div
           key={notice.id}
-          role="status"
           data-testid="live-change-notice"
           className="pointer-events-auto flex items-start gap-3 rounded-lg border border-line bg-card px-4 py-3 text-ink shadow-lg"
         >
+          <SayOnce text={notice.message} />
           <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notice.warning ? 'bg-warning' : 'bg-success'}`} />
           <p className="min-w-0 flex-1 text-sm break-words">{notice.message}</p>
           <button

@@ -50,8 +50,6 @@ export function OfflineIndicator() {
 
   return (
     <div
-      role="status"
-      aria-live="polite"
       data-testid="offline-indicator"
       data-online={isOnline}
       className={

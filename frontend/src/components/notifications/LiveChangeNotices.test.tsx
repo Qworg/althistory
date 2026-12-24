@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, render, screen, fireEvent } from '@testing-library/react'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { LiveChangeNotices } from './LiveChangeNotices'
 import { NOTICE_MS, resetLiveChangesStore, useLiveChangesStore } from '@/stores/liveChangesStore'
 
 describe('LiveChangeNotices', () => {
   beforeEach(() => {
+    resetAnnouncements()
     vi.useFakeTimers()
     resetLiveChangesStore()
   })
@@ -22,12 +24,16 @@ describe('LiveChangeNotices', () => {
   it('says who changed what, politely, for a few seconds', () => {
     render(<LiveChangeNotices />)
     act(() => useLiveChangesStore.getState().addNotices(['An agent (Claude) added 3 events to “The Tide War”']))
-    expect(screen.getByRole('status')).toHaveTextContent('An agent (Claude) added 3 events to “The Tide War”')
-    expect(screen.getByLabelText('Live changes')).toHaveAttribute('aria-live', 'polite')
+    expect(screen.getByTestId('live-change-notice')).toHaveTextContent('An agent (Claude) added 3 events to “The Tide War”')
+    // Said once, by the app's announcer: the notice and the stack are no live
+    // regions, which one inside the other were read twice (#183).
+    expect(currentAnnouncements().map((line) => line.text)).toEqual(['An agent (Claude) added 3 events to “The Tide War”'])
+    const stack = screen.getByRole('region', { name: 'Live changes' })
+    expect(stack.closest('[aria-live]') ?? stack.querySelector('[aria-live], [role="status"]')).toBeNull()
     act(() => {
       vi.advanceTimersByTime(NOTICE_MS + 200)
     })
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('live-change-notice')).not.toBeInTheDocument()
   })
 
   it('can be dismissed, and uses the theme tokens rather than raw colours', () => {
@@ -40,7 +46,7 @@ describe('LiveChangeNotices', () => {
     if (!dismiss) throw new Error('no dismiss button')
     fireEvent.click(dismiss)
     expect(screen.getAllByTestId('live-change-notice')).toHaveLength(1)
-    expect(screen.getByRole('status')).toHaveTextContent('Two')
+    expect(screen.getByTestId('live-change-notice')).toHaveTextContent('Two')
   })
 
   it('shows a warning with the warning colour and keeps it until it is dismissed', () => {
@@ -57,8 +63,8 @@ describe('LiveChangeNotices', () => {
     })
     // The other notice expired; the warning did not.
     expect(screen.getAllByTestId('live-change-notice')).toHaveLength(1)
-    expect(screen.getByRole('status')).toHaveTextContent('outside its parent arc')
+    expect(screen.getByTestId('live-change-notice')).toHaveTextContent('outside its parent arc')
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }))
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('live-change-notice')).not.toBeInTheDocument()
   })
 })

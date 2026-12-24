@@ -6,6 +6,8 @@ import '@/utils/cytoscapeSetup' // Register layout extensions (dagre, cose-bilke
 import { Event, CausalRelationship, CausalRelationshipData, CausalPath, CausalSuggestion, GraphCalendar } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { motionMs } from '@/utils/motion'
+import { useAnnounceSettled } from '@/components/a11y/announcer'
+import { useTouchScreen } from '@/hooks/useMediaQuery'
 import {
   toCytoscapeLayoutOptions,
   mergeLayoutOptions,
@@ -1214,7 +1216,48 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [toolTargetId, focusEventId, selectedEvents, events])
   const toolTargetEventId = toolTargetEvent?.id ?? null
 
+  // The open tool's panel. Opened by its button, the panel's heading takes the
+  // focus once there is something in it; closed, the button has it again. (Not
+  // when another event is picked on the canvas while a tool is open.)
+  const toolPanelRef = useRef<HTMLDivElement>(null)
+  const [focusToolPanel, setFocusToolPanel] = useState(false)
+  const toolLoading = pathExplorationLoading || suggestionsLoading
+  useEffect(() => {
+    if (!focusToolPanel || toolLoading) return
+    // A moment later: the load it waits for starts in this same commit.
+    const timer = setTimeout(() => {
+      const heading = toolPanelRef.current?.querySelector<HTMLElement>('[data-tool-heading]')
+      if (!heading) return
+      heading.focus({ preventScroll: true })
+      setFocusToolPanel(false)
+    }, 50)
+    return () => clearTimeout(timer)
+  }, [focusToolPanel, toolLoading, navigationState.isNavigating, suggestions.length])
+
+  // Each step is said once it holds still, and so is what a tool found.
+  const chainPath = navigationState.isNavigating ? availablePaths[navigationState.currentPathIndex] : undefined
+  const chainStepId = chainPath?.events[navigationState.currentStepIndex]
+  const chainStepEvent = chainStepId ? events.find((event) => event.id === chainStepId) : undefined
+  const pathsLine = !chainPath
+    ? ''
+    : `Path ${navigationState.currentPathIndex + 1} of ${availablePaths.length}, step ${navigationState.currentStepIndex + 1} of ${chainPath.events.length}: ${chainStepEvent ? chainStepEvent.description || formatActorTarget(chainStepEvent) : 'an event not in this graph'}`
+  useAnnounceSettled(
+    activeTool === 'paths' ? `${toolTargetEventId}|${pathsLine}` : '',
+    activeTool === 'paths' && pathExplorationLoading ? null : pathsLine,
+    300
+  )
+  const suggested = drawnSuggestions.length
+  useAnnounceSettled(
+    activeTool === 'suggestions' ? toolTargetEventId ?? '' : '',
+    activeTool !== 'suggestions' ? '' : suggestionsLoading || suggested === 0 ? null : `${suggested} suggested ${suggested === 1 ? 'link' : 'links'}`,
+    300
+  )
+
   const closeTool = useCallback(() => {
+    if (activeTool && toolPanelRef.current?.contains(document.activeElement)) {
+      rootRef.current?.querySelector<HTMLElement>(`[data-graph-tool="${activeTool}"]`)?.focus({ preventScroll: true })
+    }
+    setFocusToolPanel(false)
     if (activeTool === 'paths' || navigationState.isNavigating) {
       stopExploration()
     }
@@ -1230,6 +1273,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     // Opening one tool closes the other.
     if (activeTool === 'paths') stopExploration()
     setActiveTool(tool)
+    setFocusToolPanel(true)
   }, [activeTool, closeTool, toolTargetEventId, stopExploration])
 
   // Run the open tool against its target, and re-run it when the target
@@ -1567,6 +1611,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
   }, [showMobileSidebar])
 
+  const touch = useTouchScreen()
   const nodeTooltipId = useId()
   const keysHintId = useId()
 
@@ -1753,9 +1798,92 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           />
         )}
 
+        {/* Canvas controls, before the panels they open, so that Tab goes on
+            from a button into its panel. */}
+        <div className="pointer-events-none absolute inset-x-4 top-4 z-20 flex flex-col-reverse items-end gap-1.5 sm:flex-row sm:items-start">
+        {/* Draw Link instructions, on the canvas for as long as the mode is on:
+            left of the buttons, or under them where there is no room beside. */}
+        {isCreatingLink && (
+          <div
+            className="pointer-events-auto bg-card border border-selected rounded-md px-3 py-2 text-sm shadow-sm sm:max-w-[50%]"
+            role="status"
+          >
+            <p className="flex items-start gap-2 text-ink">
+              <span className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full bg-selected" aria-hidden="true" />
+              <span>
+                <span className="font-semibold">
+                  {linkCreationSource
+                    ? `Cause: “${eventNodeLabel(linkCreationSource)}”. Now ${touch ? 'tap' : 'click'} the effect`
+                    : `${touch ? 'Tap' : 'Click'} the cause, then the effect`}
+                </span>
+                <span className="text-ink-secondary"> · {touch ? 'Cancel Link stops' : 'Esc to cancel'}</span>
+              </span>
+            </p>
+          </div>
+        )}
+        <div
+          className="pointer-events-auto flex flex-wrap justify-end gap-1.5 sm:ml-auto"
+          role="group"
+          aria-label="Graph tools"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Said on screen, not only in a tooltip: the two tools act on a
+              selected event, and without one they look switched off. */}
+          {!readOnly && !isCreatingLink && !toolTargetEvent && (enablePathExploration || enableSuggestions) && (
+            // Plain text, not a pill: as a rounded chip beside the buttons it
+            // read as one more button.
+            <span id={toolHintId} className="self-center px-1 text-xs italic text-ink-muted">
+              Select an event to use these
+            </span>
+          )}
+          {!readOnly && enablePathExploration && (
+            <CanvasToolButton
+              label="Explore Paths"
+              tool="paths"
+              pressed={activeTool === 'paths'}
+              unavailableReason={toolTargetEvent ? null : 'Select an event on the graph to explore the causal paths leading from it'}
+              describedBy={toolTargetEvent ? undefined : toolHintId}
+              title={toolTargetEvent
+                ? `Explore the causal paths leading from “${eventNodeLabel(toolTargetEvent)}”`
+                : ''}
+              onClick={() => toggleTool('paths')}
+            />
+          )}
+          {!readOnly && enableSuggestions && (
+            <CanvasToolButton
+              label="Suggest Links"
+              tool="suggestions"
+              pressed={activeTool === 'suggestions'}
+              unavailableReason={toolTargetEvent ? null : 'Select an event on the graph to see suggested causal links for it'}
+              describedBy={toolTargetEvent ? undefined : toolHintId}
+              title={toolTargetEvent
+                ? `Suggest causal links for “${eventNodeLabel(toolTargetEvent)}”`
+                : ''}
+              onClick={() => toggleTool('suggestions')}
+            />
+          )}
+          {!readOnly && (
+            <CanvasToolButton
+              label={isCreatingLink ? 'Cancel Link' : 'Draw Link'}
+              pressed={isCreatingLink}
+              // The label already says which state it is in.
+              exposePressed={false}
+              unavailableReason={linking.reason ?? null}
+              title={isCreatingLink
+                ? 'Stop drawing a link (Esc)'
+                : selectedPair
+                  ? `Link the two selected events: “${eventNodeLabel(selectedPair.cause)}” → “${eventNodeLabel(selectedPair.effect)}”, then set its weight, type and evidence (D)`
+                  : 'Draw a causal link: click the cause, then the effect, then set its weight, type and evidence (D)'}
+              onClick={toggleLinkCreationMode}
+            />
+          )}
+        </div>
+        </div>
+
         {/* Path Navigation panel (Explore Paths) */}
         {enablePathExploration && showNavigationControls && activeTool === 'paths' && (
-          <div className="absolute top-14 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2">
+          <div ref={toolPanelRef} role="group" aria-label="Causal paths" className="absolute top-14 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2">
             {/* Mounted while the paths load, so the choice keeps its focus. */}
             <div className="bg-card border border-line rounded-lg shadow-lg px-3 py-2 flex items-center justify-between gap-3 text-sm">
               <label htmlFor={chainDepthId} className="text-ink-secondary">
@@ -1806,7 +1934,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
         {/* Suggestion Manager panel (Suggest Links) */}
         {enableSuggestions && showSuggestionManager && activeTool === 'suggestions' && toolTargetEventId && !suggestionsLoading && (
-          <div className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto">
+          <div ref={toolPanelRef} role="group" aria-label="Suggestions for the selected event" className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto">
             {suggestions.length > 0 || recentlyRejected ? (
               <CausalSuggestionManager
                 suggestions={suggestions}
@@ -1827,26 +1955,6 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
                 No suggested links for this event.
               </ToolEmptyState>
             )}
-          </div>
-        )}
-
-        {/* Draw Link instructions, on the canvas for as long as the mode is on */}
-        {isCreatingLink && (
-          <div
-            className="absolute top-4 left-4 z-20 max-w-[calc(50%-1.5rem)] bg-card border border-selected rounded-md px-3 py-2 text-sm shadow-sm"
-            role="status"
-          >
-            <p className="flex items-start gap-2 text-ink">
-              <span className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full bg-selected" aria-hidden="true" />
-              <span>
-                <span className="font-semibold">
-                  {linkCreationSource
-                    ? `Cause: “${eventNodeLabel(linkCreationSource)}”. Now click the effect`
-                    : 'Click the cause, then the effect'}
-                </span>
-                <span className="text-ink-secondary"> · Esc to cancel</span>
-              </span>
-            </p>
           </div>
         )}
 
@@ -2003,64 +2111,6 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           </div>
         )}
 
-        {/* Canvas controls */}
-        <div
-          className="absolute top-4 right-4 z-20 flex flex-wrap justify-end gap-1.5"
-          role="group"
-          aria-label="Graph tools"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Said on screen, not only in a tooltip: the two tools act on a
-              selected event, and without one they look switched off. */}
-          {!readOnly && !toolTargetEvent && (enablePathExploration || enableSuggestions) && (
-            // Plain text, not a pill: as a rounded chip beside the buttons it
-            // read as one more button.
-            <span id={toolHintId} className="self-center px-1 text-xs italic text-ink-muted">
-              Select an event to use these
-            </span>
-          )}
-          {!readOnly && enablePathExploration && (
-            <CanvasToolButton
-              label="Explore Paths"
-              pressed={activeTool === 'paths'}
-              unavailableReason={toolTargetEvent ? null : 'Select an event on the graph to explore the causal paths leading from it'}
-              describedBy={toolTargetEvent ? undefined : toolHintId}
-              title={toolTargetEvent
-                ? `Explore the causal paths leading from “${eventNodeLabel(toolTargetEvent)}”`
-                : ''}
-              onClick={() => toggleTool('paths')}
-            />
-          )}
-          {!readOnly && enableSuggestions && (
-            <CanvasToolButton
-              label="Suggest Links"
-              pressed={activeTool === 'suggestions'}
-              unavailableReason={toolTargetEvent ? null : 'Select an event on the graph to see suggested causal links for it'}
-              describedBy={toolTargetEvent ? undefined : toolHintId}
-              title={toolTargetEvent
-                ? `Suggest causal links for “${eventNodeLabel(toolTargetEvent)}”`
-                : ''}
-              onClick={() => toggleTool('suggestions')}
-            />
-          )}
-          {!readOnly && (
-            <CanvasToolButton
-              label={isCreatingLink ? 'Cancel Link' : 'Draw Link'}
-              pressed={isCreatingLink}
-              // The label already says which state it is in.
-              exposePressed={false}
-              unavailableReason={linking.reason ?? null}
-              title={isCreatingLink
-                ? 'Stop drawing a link (Esc)'
-                : selectedPair
-                  ? `Link the two selected events: “${eventNodeLabel(selectedPair.cause)}” → “${eventNodeLabel(selectedPair.effect)}”, then set its weight, type and evidence (D)`
-                  : 'Draw a causal link: click the cause, then the effect, then set its weight, type and evidence (D)'}
-              onClick={toggleLinkCreationMode}
-            />
-          )}
-        </div>
-
         {(!isInitialized || pathExplorationLoading || suggestionsLoading) && (
           <div className="absolute inset-0 flex items-center justify-center bg-canvas/75 rounded-lg" role="status">
             <div className="text-center">
@@ -2180,6 +2230,8 @@ const CHAIN_DEPTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
 
 interface CanvasToolButtonProps {
   label: string
+  /** Which tool's panel it opens: where the focus returns when that closes. */
+  tool?: 'paths' | 'suggestions'
   pressed: boolean
   /** Report `pressed` as aria-pressed (false when the label itself changes). */
   exposePressed?: boolean
@@ -2196,11 +2248,12 @@ interface CanvasToolButtonProps {
  * its explanatory title (a `disabled` button shows no tooltip in most
  * browsers), and is marked `aria-disabled`.
  */
-function CanvasToolButton({ label, pressed, exposePressed = true, unavailableReason, describedBy, title, onClick }: CanvasToolButtonProps) {
+function CanvasToolButton({ label, tool, pressed, exposePressed = true, unavailableReason, describedBy, title, onClick }: CanvasToolButtonProps) {
   const unavailable = unavailableReason !== null
   return (
     <button
       type="button"
+      data-graph-tool={tool}
       aria-pressed={exposePressed ? pressed : undefined}
       aria-disabled={unavailable || undefined}
       aria-describedby={describedBy}
@@ -2235,10 +2288,12 @@ function ToolEmptyState({
 }) {
   return (
     <div className="bg-card border border-line rounded-lg shadow-lg p-3 text-sm text-ink-secondary flex items-start justify-between gap-3">
-      {failed ? <LoadFailed {...failed} className="min-w-0 flex-1" /> : <p>{children}</p>}
+      {failed ? <LoadFailed {...failed} className="min-w-0 flex-1" /> : <p data-tool-heading tabIndex={-1} className="focus:outline-none">{children}</p>}
       <button
         type="button"
         onClick={onClose}
+        // A failure is read by its alert; its panel is entered at Close.
+        data-tool-heading={failed ? true : undefined}
         className="text-xs font-medium text-ink-muted hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded"
       >
         Close

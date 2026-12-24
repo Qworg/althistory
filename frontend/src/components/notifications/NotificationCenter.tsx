@@ -1,5 +1,6 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { useEffect, useRef, useState } from 'react'
+import { SayOnce } from '@/components/a11y/Announcer'
 import { ErrorState } from '@/types'
 import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
@@ -107,16 +108,20 @@ export function NotificationCenter() {
 
   return (
     <div
-      aria-live="polite"
+      role="region"
       aria-label="Notifications"
       // Bottom right, not top right: up there a notice covered the header's
       // graph selector, often the very control it was about. On a phone it
       // sits above the bottom navigation bar.
       className="pointer-events-none fixed bottom-4 right-4 z-[var(--z-notices)] flex w-full max-w-md flex-col gap-2 max-lg:inset-x-4 max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] max-lg:w-auto max-h-[calc(100dvh-var(--app-header-h,7rem)-5rem)] overflow-y-auto max-lg:max-h-[calc(100dvh-var(--app-header-h,7rem)-7rem-env(safe-area-inset-bottom,0px))]"
     >
-      <UnscopedPrompt />
-      <HeldPrompt />
-      <OfflineIndicator />
+      {/* Always on the page, so what appears in it is said. Not around the
+          notices below, which are each said by themselves. */}
+      <div aria-live="polite" className="flex flex-col gap-2">
+        <UnscopedPrompt />
+        <HeldPrompt />
+        <OfflineIndicator />
+      </div>
 
       {loadingOperations.size > 0 && (
         <div
@@ -141,7 +146,7 @@ export function NotificationCenter() {
         return (
           <div
             key={error.id}
-            role={error.type === 'info' ? 'status' : 'alert'}
+            role={error.type === 'info' ? undefined : 'alert'}
             data-testid={`notification-${error.type}`}
             onMouseEnter={() => setHeldId(error.id)}
             onMouseLeave={() => setHeldId(null)}
@@ -149,6 +154,7 @@ export function NotificationCenter() {
             onBlur={() => setHeldId(null)}
             className={`pointer-events-auto flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg ${style.container}`}
           >
+            {error.type === 'info' && <SayOnce text={error.message} />}
             {error.passing && <PassingTimer held={heldId === error.id} onDone={() => removeError(error.id)} />}
             {errorIcon(style.icon)}
             <div className="min-w-0 flex-1">

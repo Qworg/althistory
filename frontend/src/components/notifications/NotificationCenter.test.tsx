@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NotificationCenter, PASSING_NOTICE_MS } from './NotificationCenter'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
 
 describe('NotificationCenter', () => {
@@ -44,7 +45,7 @@ describe('NotificationCenter', () => {
         useGlobalStore.getState().addError({ message: 'Created the graph “A”.', type: 'info', passing: true })
         useGlobalStore.getState().addError({ message: 'The tab switched graphs.', type: 'info' })
       })
-      const notice = screen.getByText('Created the graph “A”.').closest('[role="status"]')!
+      const notice = screen.getByText('Created the graph “A”.').closest('[data-testid="notification-info"]')!
       fireEvent.mouseEnter(notice)
       act(() => { vi.advanceTimersByTime(PASSING_NOTICE_MS * 2) })
       expect(screen.getByText('Created the graph “A”.')).toBeInTheDocument()
@@ -55,6 +56,23 @@ describe('NotificationCenter', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  // #183: a role="status" notice inside a polite region was read twice.
+  it('says each notice once: an error is an alert, a notice goes to the announcer, and neither is in a live region', () => {
+    resetAnnouncements()
+    render(<NotificationCenter />)
+    act(() => {
+      useGlobalStore.getState().addError({ message: 'The tab switched graphs.', type: 'info' })
+      useGlobalStore.getState().addError({ message: 'Failed to load events', type: 'network' })
+    })
+    const stack = screen.getByRole('region', { name: 'Notifications' })
+    expect(stack).not.toHaveAttribute('aria-live')
+    for (const id of ['notification-info', 'notification-network']) {
+      expect(screen.getByTestId(id).parentElement?.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull()
+    }
+    expect(screen.getByTestId('notification-info')).not.toHaveAttribute('role')
+    expect(currentAnnouncements().map((line) => line.text)).toEqual(['The tab switched graphs.'])
   })
 
   it('dismisses a single error entry', () => {

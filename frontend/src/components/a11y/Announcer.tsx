@@ -1,4 +1,5 @@
-import { useAnnouncements } from './announcer'
+import { useEffect } from 'react'
+import { announce, useAnnouncements } from './announcer'
 
 /**
  * The app's one polite live region for results (see announcer.ts). It is always
@@ -14,4 +15,14 @@ export function Announcer() {
       ))}
     </div>
   )
+}
+
+/**
+ * Says a notice when it appears. It is no live region itself: a region put on
+ * the page with its text in it is often not read, and one inside another is
+ * read twice.
+ */
+export function SayOnce({ text }: { text: string }) {
+  useEffect(() => announce(text), [text])
+  return null
 }
