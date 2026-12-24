@@ -148,7 +148,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Deleted graph',
     aliases: ['restore', 'undelete', 'delete'],
     definition:
-      'A graph you deleted keeps its events, arcs, links and versions, but is nowhere in the app except the Graph Manager’s Deleted section. Restore it there, or delete it permanently, which cannot be undone.',
+      'A graph you deleted keeps its events, arcs, links and versions, but is nowhere in the app except the Graph Manager’s Deleted section. Restore it there, or delete it permanently, with its backups and exports on the server, which cannot be undone.',
   },
   {
     id: 'bring-in-history',

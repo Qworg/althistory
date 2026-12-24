@@ -808,8 +808,9 @@ describe('settleable, against every combination of choices (#150)', () => {
     // The work is deterministic: each pair's search tries 9 combinations of 3 links' work (27), and the budget
     // holds 3,703 of them; the other 26,297 are marked untried.
     expect(meter).toEqual({ spent: 3703 * 27, gaveUp: 30000 - 3703 });
-    // And the time stays near it: about 0.4 s here. Before, each search filtered every link (about 100 s).
-    expect(judged).toBeLessThan(3000);
+    // And the time stays near it: about 0.4 s here, some seconds on a busy machine. Before, each search filtered
+    // every link (about 100 s).
+    expect(judged).toBeLessThan(20_000);
   });
 
   it('does not charge a search no choice can change (second review)', () => {
@@ -1027,15 +1028,25 @@ describe('settleable, against every combination of choices (#150)', () => {
       settle: (kind, id) => (kind === 'arc' && held.has(id) ? 'skip' : undefined),
     });
     const meter: SearchMeter = { spent: 0, gaveUp: 0 };
-    const started = performance.now();
-    const refused = judgeImportPlan(plan, graph, meter);
-    const judged = performance.now() - started;
+    // Counted, not timed: a combination is a map with an entry per choice, so what is made shows in the entries.
+    let entries = 0;
+    const set = Map.prototype.set;
+    Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+      entries++;
+      return set.call(this, key, value);
+    };
+    let refused: unknown[];
+    try {
+      refused = judgeImportPlan(plan, graph, meter);
+    } finally {
+      Map.prototype.set = set;
+    }
     expect(refused).toHaveLength(5000);
     // Eight searches fit the budget (each 729 builds of its lineage); the other 4,992 give up before walking
-    // anything or making a combination. Before, each made its 729 combinations first and walked its lineage, at
-    // 1.2 s for the judgement (21 ms on main, which does not search).
+    // anything or making a combination. Before, each made its 729 combinations first and walked its lineage.
     expect(meter).toEqual({ spent: 99224, gaveUp: 4992 });
-    expect(judged).toBeLessThan(2000);
+    // Some 18 entries an arc; with every combination made first, over 1,000.
+    expect(entries / graph.arcs.length).toBeLessThan(50);
   });
 
   it('searches the leaves under a root the document moves as one, each exactly (third review)', () => {

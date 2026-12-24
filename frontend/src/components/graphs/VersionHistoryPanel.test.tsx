@@ -11,6 +11,7 @@ import {
   useActiveGraphId,
   useActiveGraph,
   useGraphHeadVersion,
+  useGraphContents,
   useSetVersionLabel,
 } from '@/hooks/useGraphs'
 import { useEvents, useArcs, useCausalRelationships } from '@/hooks/useAPI'
@@ -281,6 +282,7 @@ describe('VersionHistoryPanel', () => {
     vi.mocked(useActiveGraph).mockReturnValue(createMockQueryResult({ data: mockActiveGraph }))
     versionsHook.mockReturnValue(createMockQueryResult({ data: mockVersions }))
     vi.mocked(useGraphHeadVersion).mockReturnValue(3)
+    vi.mocked(useGraphContents).mockReturnValue(createMockQueryResult({ data: { events: [], arcs: [], relationships: [] } }))
     vi.mocked(useRollbackGraph).mockReturnValue(mockRollbackMutation)
     vi.mocked(useEvents).mockReturnValue({ data: mockEvents } as unknown as ReturnType<typeof useEvents>)
     vi.mocked(useArcs).mockReturnValue({ data: [] } as unknown as ReturnType<typeof useArcs>)

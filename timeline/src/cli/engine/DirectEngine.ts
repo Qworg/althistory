@@ -261,7 +261,8 @@ export class DirectEngine implements IEngine {
   /** The service's refusal of a graph, as the CLI answers it. */
   private refuseGraph(error: unknown, id: string): never {
     if (error instanceof NotFoundError) throw new NotFoundErrorCLI(`Graph not found: ${id}`);
-    if (error instanceof GraphBeingCopiedError) throw new CLIError(error.message);
+    if (error instanceof GraphBeingCopiedError)
+      throw new CLIError(error.message, ExitCode.GENERAL_ERROR, 'GRAPH_BEING_COPIED');
     throw error;
   }
 
@@ -396,8 +397,8 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     await this.requireGraph(sourceId);
     await this.requireGraph(targetId);
-    const sourceData = await container.graphRepository.checkout(sourceId);
-    const targetData = await container.graphRepository.checkout(targetId);
+    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { strict: true });
+    const targetData = await container.graphRepository.checkout(targetId, undefined, { strict: true });
 
     const sourceEvents = Object.keys(sourceData.events);
     const targetEvents = Object.keys(targetData.events);
@@ -450,9 +451,9 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(container, await container.graphService.restoreGraph(id));
   }
 
-  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+  async deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }> {
     const container = await this.getInitializedContainer();
-    await container.graphService.deleteGraphPermanently(id, name);
+    return container.graphService.deleteGraphPermanently(id, name);
   }
 
   async createEvent(...[graphId, data]: Parameters<IEngine['createEvent']>): ReturnType<IEngine['createEvent']> {

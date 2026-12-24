@@ -82,6 +82,7 @@ import {
   AlthistoryExport,
   ExportValidationResult,
   GraphContents,
+  UnreadableRecord,
   GraphStatus,
   ImportValidationResult,
   ImportPreview,
@@ -1417,7 +1418,7 @@ class APIClient {
 
         restore: async (id: string): Promise<Graph> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.post(`/graphs/${id}/restore`)
+                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.post(`/graphs/${id}/restore`, undefined, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1425,9 +1426,11 @@ class APIClient {
         },
 
         /** Remove a deleted graph for good. `name` must be its name, and the key an `admin` one. */
-        deletePermanently: async (id: string, name: string): Promise<void> => {
+        deletePermanently: async (id: string, name: string): Promise<boolean> => {
             try {
-                await this.client.post(`/graphs/${id}/delete-permanently`, { name })
+                const response = await this.client.post<{ data?: { complete?: boolean } }>(`/graphs/${id}/delete-permanently`, { name })
+                // False when some of its files are left for the server's next start.
+                return response.data.data?.complete !== false
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1542,10 +1545,10 @@ class APIClient {
          */
         getContents: async (id: string, version: number): Promise<GraphContents> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: GraphContents }> =
+                const response: AxiosResponse<{ success: boolean; data: GraphContents; unreadable?: UnreadableRecord[] }> =
                     await this.client.get(`/graphs/${id}/data`, { params: { version }, timeout: WHOLE_GRAPH_TIMEOUT_MS })
-                const { events, arcs, relationships } = response.data.data
-                return { events, arcs, relationships }
+                const { events, arcs, relationships, pressures } = response.data.data
+                return { events, arcs, relationships, pressures, unreadable: response.data.unreadable ?? [] }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1604,7 +1607,7 @@ class APIClient {
                 // A rollback commits a NEW version whose content is `version`'s;
                 // the route returns that version record alongside the graph.
                 const response: AxiosResponse<{ success: boolean; data: Graph; version?: { version?: number } }> =
-                    await this.client.post(`/graphs/${id}/rollback/${version}`)
+                    await this.client.post(`/graphs/${id}/rollback/${version}`, undefined, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
                 const restoredAsVersion = response.data.version?.version
                 return typeof restoredAsVersion === 'number'
                     ? { ...response.data.data, restoredAsVersion }

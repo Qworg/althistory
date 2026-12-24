@@ -67,11 +67,14 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const [showBranchDialog, setShowBranchDialog] = useState(false)
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
   /** What a deletion or a restore came to, said over the tabs' contents. */
-  const [outcome, setOutcome] = useState<string | null>(null)
+  const [outcome, setOutcomeState] = useState<{ text: string } | null>(null)
+  // A new object each time, so the same words twice are said twice.
+  const setOutcome = useCallback((text: string | null) => setOutcomeState(text === null ? null : { text }), [])
   const outcomeRef = useRef<HTMLDivElement>(null)
-  // The button that asked went with its row: focus comes here rather than to the page.
+  // The button that asked goes with its row, now or when the list is read
+  // again: focus comes here rather than to the page.
   useEffect(() => {
-    if (outcome && !outcomeRef.current?.closest('[role="dialog"]')?.contains(document.activeElement)) outcomeRef.current?.focus()
+    if (outcome) outcomeRef.current?.focus()
   }, [outcome])
   /** The graph being switched to, until the server answers. */
   const [switchingTo, setSwitchingTo] = useState<string | null>(null)
@@ -85,7 +88,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       setOutcome(null)
       setSwitchFailure(null)
     }
-  }, [isOpen])
+  }, [isOpen, setOutcome])
   const [branchName, setBranchName] = useState('')
   const [branchDescription, setBranchDescription] = useState('')
   const [branchError, setBranchError] = useState<string | null>(null)
@@ -210,7 +213,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     } finally {
       setShowDeleteDialog(false)
     }
-  }, [selectedGraph, deleteGraph])
+  }, [selectedGraph, deleteGraph, setOutcome])
 
   const dropBranchDialog = useCallback(() => {
     setShowBranchDialog(false)
@@ -277,7 +280,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         })
         .finally(() => setSwitchingTo(null))
     })
-  }, [leavingEdit, switchGraphAsync, graphs, onClose])
+  }, [leavingEdit, switchGraphAsync, graphs, onClose, setOutcome])
 
   return (
     <ModalBase
@@ -285,6 +288,8 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       onClose={handleClose}
       title="Graph Manager"
       size="4xl"
+      // The deleted graphs are not the open one: what happens to that stops nothing there.
+      graphNotice={activeTab !== 'deleted'}
     >
       {/* Two tabs across the top. As a 12rem column of their own (with a
           repeat of the open graph under them) they left that column mostly
@@ -320,7 +325,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           tabIndex={-1}
           className={outcome ? 'mt-4 rounded-md border border-line bg-subtle p-3 text-sm text-ink focus:outline-none' : 'sr-only'}
         >
-          {outcome}
+          {outcome?.text}
         </div>
         {switchFailure && (
           <p role="alert" className="mt-4 rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-ink">

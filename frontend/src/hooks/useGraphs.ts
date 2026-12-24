@@ -21,6 +21,7 @@ import { newId } from '@/services/clientIdentity'
 import { forgetUnansweredBranch, keepUnansweredBranch, unansweredBranch } from '@/services/unansweredBranches'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
+import { releaseGraphWrites } from '@/offline/offlineSync'
 import { nextOpenGraph } from '@/components/graphs/graphTree'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
@@ -456,6 +457,8 @@ export function useRestoreGraph() {
     mutationFn: (id: string) => apiClient.graphs.restore(id),
     onSuccess: (graph) => {
       refreshAfterDeletion(queryClient, graph.id)
+      // Edits made in it offline waited for this.
+      releaseGraphWrites(graph.id)
       void queryClient.invalidateQueries({ queryKey: graphKeys.detail(graph.id) })
       if (getTabGraphId() === null) void queryClient.invalidateQueries({ queryKey: graphKeys.active() })
     },
@@ -468,7 +471,10 @@ export function useDeleteGraphPermanently() {
 
   return useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) => apiClient.graphs.deletePermanently(id, name),
-    onSuccess: (_, { id }) => refreshAfterDeletion(queryClient, id),
+    onSuccess: (_, { id }) => {
+      refreshAfterDeletion(queryClient, id)
+      releaseGraphWrites(id)
+    },
   })
 }
 

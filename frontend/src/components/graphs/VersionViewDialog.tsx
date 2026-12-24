@@ -2,17 +2,19 @@ import { useDeferredValue, useId, useMemo, useState, type ReactNode } from 'reac
 import { ModalBase } from '@/components/modals/ModalBase'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { countNoun, joinList, PRIMARY_BUTTON, quoted, SECONDARY_BUTTON } from '@/components/branch/branchUi'
-import { describeChanges, describeOtherDifferences, namesOf } from '@/components/branch/differences'
+import { describeChanges, describeOtherDifferences, describeUnreadable, namesOf, withoutRecords } from '@/components/branch/differences'
 import { useGraphContents } from '@/hooks/useGraphs'
+import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import {
   analyzeArcDivergence,
   analyzeEventDivergence,
   analyzeRelationshipDivergence,
+  changesBetween,
   type EventComparisonItem,
 } from '@/utils/divergenceAnalysis'
 import { formatEventDate, formatHistoricalEnd, formatHistoricalRange } from '@/utils/historicalTime'
 import { compareInstants, toInstant } from '@althistory/calendar'
-import type { GraphContents } from '@/types'
+import type { GraphContents, InferredPressure } from '@/types'
 
 /** Rows drawn at a time: a list of thousands is read by filtering it, not by scrolling. */
 const PAGE = 200
@@ -42,9 +44,43 @@ const rowText = (row: Row): string =>
 const byTime = (a: { timestamp: string }, b: { timestamp: string }): number =>
   compareInstants(toInstant(a.timestamp), toInstant(b.timestamp))
 
-/** What differs between the version and the graph now, as rows: events by date, then arcs, then links. */
-function differenceRows(then: GraphContents, now: GraphContents): Row[] {
-  const names = namesOf(then, now)
+/** The pressures that differ. A merge or a rollback can change them alone. */
+function pressureRows(
+  then: readonly InferredPressure[],
+  now: readonly InferredPressure[],
+  names: ReadonlyMap<string, string>
+): Row[] {
+  const before = new Map(then.map((pressure) => [pressure.id, pressure]))
+  const after = new Map(now.map((pressure) => [pressure.id, pressure]))
+  const row = (status: Since, { id, description }: InferredPressure, detail?: string): Row => ({
+    key: `pressure:${id}`,
+    status,
+    title: description,
+    note: 'inferred pressure',
+    detail,
+  })
+  return [
+    ...now.flatMap((pressure) => {
+      const old = before.get(pressure.id)
+      if (!old) return [row('divergent_added', pressure)]
+      const changes = changesBetween(old, pressure)
+      if (changes.length > 0) return [row('modified', pressure, describeChanges(changes, old, pressure, names, {}))]
+      // A field this app has no name for (its period, say).
+      return JSON.stringify(old) === JSON.stringify(pressure) ? [] : [row('modified', pressure)]
+    }),
+    ...then.filter(({ id }) => !after.has(id)).map((pressure) => row('baseline_only', pressure)),
+  ]
+}
+
+/**
+ * What differs between the version and the graph now, as rows: events by date,
+ * then arcs, links and pressures. A record that cannot be read on one side is
+ * left out of both, rather than shown as added or deleted.
+ */
+function differenceRows(thenRead: GraphContents, nowRead: GraphContents): Row[] {
+  const unreadable = [...(thenRead.unreadable ?? []), ...(nowRead.unreadable ?? [])]
+  const names = namesOf(thenRead, nowRead)
+  const [then, now] = [withoutRecords(thenRead, unreadable), withoutRecords(nowRead, unreadable)]
   const events = analyzeEventDivergence(then.events, now.events)
     .items.filter((item): item is EventComparisonItem & { status: Since } => item.status !== 'shared')
     .sort(byTime)
@@ -73,7 +109,7 @@ function differenceRows(then: GraphContents, now: GraphContents): Row[] {
     names,
     {}
   ).map(({ key, status, label, kind, changes }): Row => ({ key, status, title: label, note: kind.toLowerCase(), detail: changes }))
-  return [...events, ...others]
+  return [...events, ...others, ...pressureRows(then.pressures ?? [], now.pressures ?? [], names)]
 }
 
 function eventRows({ events }: GraphContents): Row[] {
@@ -96,6 +132,9 @@ function arcRows({ arcs }: GraphContents): Row[] {
       title: arc.name,
     }))
 }
+
+const heldPressureRows = ({ pressures = [] }: GraphContents): Row[] =>
+  pressures.map(({ id, description }) => ({ key: id, title: description }))
 
 function linkRows(contents: GraphContents): Row[] {
   const names = namesOf(contents)
@@ -150,6 +189,15 @@ function Section({ title, rows, total }: { title: string; rows: Row[]; total: nu
   )
 }
 
+/** Said over what is shown when the files of some records are missing or damaged. */
+export function DamagedNotice({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="break-words rounded-md border border-danger/40 bg-danger/10 p-3 text-ink">
+      {children}
+    </p>
+  )
+}
+
 type View = 'differences' | 'contents'
 
 export interface VersionViewDialogProps {
@@ -182,6 +230,8 @@ export function VersionViewDialog({
 }: VersionViewDialogProps) {
   const isCurrent = version === headVersion
   const [view, setView] = useState<View>(isCurrent ? 'contents' : 'differences')
+  const changing = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   const [query, setQuery] = useState('')
   const needle = useDeferredValue(query.trim().toLowerCase())
   const filterId = useId()
@@ -194,9 +244,12 @@ export function VersionViewDialog({
     [isCurrent, then.data, now.data]
   )
   const contents = useMemo(
-    () => (then.data ? { events: eventRows(then.data), arcs: arcRows(then.data), links: linkRows(then.data) } : null),
+    () => (then.data ? { events: eventRows(then.data), arcs: arcRows(then.data), links: linkRows(then.data), pressures: heldPressureRows(then.data) } : null),
     [then.data]
   )
+  const damaged = then.data?.unreadable ?? []
+  const damagedNow = (!isCurrent && now.data?.unreadable) || []
+  const names = useMemo(() => namesOf(...[then.data, now.data].filter((side) => side !== undefined)), [then.data, now.data])
   const matching = (rows: Row[]): Row[] => (needle ? rows.filter((row) => rowText(row).includes(needle)) : rows)
 
   const failed = then.error ? then : view === 'differences' && now.error ? now : null
@@ -228,12 +281,14 @@ export function VersionViewDialog({
         <>
           <p className="text-ink">
             {differences.length === 0
-              ? 'Nothing differs: the graph holds now what it held at this version.'
+              ? damaged.length + damagedNow.length > 0
+                ? 'Nothing differs in what can be read.'
+                : 'Nothing differs: the graph holds now what it held at this version.'
               : `Since version ${version}: ${joinList([
                   ...count('divergent_added', 'added'),
                   ...count('modified', 'changed'),
                   ...count('baseline_only', 'deleted'),
-                ])}. Restoring it undoes all of this.`}
+                ])}.${damaged.length > 0 ? '' : ' Restoring it undoes all of this.'}`}
           </p>
           {differences.length > 0 &&
             (shown.length > 0 ? (
@@ -247,8 +302,8 @@ export function VersionViewDialog({
   } else if (!contents) {
     body = loading
   } else {
-    const [events, arcs, links] = [matching(contents.events), matching(contents.arcs), matching(contents.links)]
-    const total = contents.events.length + contents.arcs.length + contents.links.length
+    const [events, arcs, links, pressures] = [contents.events, contents.arcs, contents.links, contents.pressures].map(matching) as [Row[], Row[], Row[], Row[]]
+    const total = contents.events.length + contents.arcs.length + contents.links.length + contents.pressures.length
     body = (
       <>
         <p className="text-ink">
@@ -256,15 +311,17 @@ export function VersionViewDialog({
             countNoun(contents.events.length, 'event'),
             countNoun(contents.arcs.length, 'arc'),
             countNoun(contents.links.length, 'causal link'),
+            ...(contents.pressures.length > 0 ? [countNoun(contents.pressures.length, 'inferred pressure')] : []),
           ])}
           .
         </p>
-        {total > 0 && events.length + arcs.length + links.length === 0 && (
+        {total > 0 && events.length + arcs.length + links.length + pressures.length === 0 && (
           <p className="text-ink-muted">Nothing matches “{query.trim()}”.</p>
         )}
         <Section key={`events:${needle}`} title="Events" rows={events} total={contents.events.length} />
         <Section key={`arcs:${needle}`} title="Arcs" rows={arcs} total={contents.arcs.length} />
         <Section key={`links:${needle}`} title="Causal links" rows={links} total={contents.links.length} />
+        <Section key={`pressures:${needle}`} title="Inferred pressures" rows={pressures} total={contents.pressures.length} />
       </>
     )
   }
@@ -278,11 +335,11 @@ export function VersionViewDialog({
       size="4xl"
       footer={
         <div className="flex flex-wrap justify-end gap-3">
-          <button type="button" onClick={onBranch} className={SECONDARY_BUTTON}>
+          <button type="button" onClick={onBranch} disabled={damaged.length > 0} className={SECONDARY_BUTTON} {...gated(making)}>
             Branch from version {version}…
           </button>
           {!isCurrent && (
-            <button type="button" onClick={onRestore} className={PRIMARY_BUTTON}>
+            <button type="button" onClick={onRestore} disabled={damaged.length > 0} className={PRIMARY_BUTTON} {...gated(changing)}>
               Restore version {version}…
             </button>
           )}
@@ -326,6 +383,19 @@ export function VersionViewDialog({
           </div>
         </div>
         {isCurrent && <p className="text-ink-secondary">This is the current version of {graphName ? quoted(graphName) : 'this graph'}.</p>}
+        {damaged.length > 0 && (
+          <DamagedNotice>
+            {countNoun(damaged.length, 'record')} of version {version} can’t be read: {describeUnreadable(damaged, names)}.{' '}
+            {damaged.length === 1 ? 'It is' : 'They are'} left out below, and the version can’t be {isCurrent ? '' : 'restored or '}
+            branched from.
+          </DamagedNotice>
+        )}
+        {damagedNow.length > 0 && (
+          <DamagedNotice>
+            {countNoun(damagedNow.length, 'record')} of the graph as it is now can’t be read: {describeUnreadable(damagedNow, names)}.{' '}
+            {damagedNow.length === 1 ? 'It is' : 'They are'} left out of the differences.
+          </DamagedNotice>
+        )}
         {body}
       </div>
     </ModalBase>

@@ -465,6 +465,15 @@ export interface GraphContents {
   events: Event[]
   arcs: Arc[]
   relationships: CausalRelationship[]
+  /** Left out where only the events, arcs and links are read (Compare branches). */
+  pressures?: InferredPressure[]
+  /** Records the version names whose files are missing or damaged: they are in none of the lists. */
+  unreadable?: UnreadableRecord[]
+}
+
+export interface UnreadableRecord {
+  type: 'event' | 'arc' | 'relationship' | 'pressure'
+  id: string
 }
 
 export interface DeletedParent {

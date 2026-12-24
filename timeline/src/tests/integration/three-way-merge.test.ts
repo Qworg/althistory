@@ -631,6 +631,23 @@ describe('merging a branch', () => {
         [arc('a', 1900, 1800), event('x', 1950, inArc)],
         { modified: [arc('a', 1800, 1900)] },
       ],
+      [
+        'an event without an actor moved further out of its arc',
+        [arc('a', 1800, 1850), event('x', 1870, { ...inArc, actor: '' })],
+        { modified: [event('x', 1890, { ...inArc, actor: '' })] },
+        'invalid_export',
+      ],
+      [
+        'an event placed in an arc that is the wrong way round',
+        [arc('a', 1900, 1800), event('x')],
+        { modified: [event('x', 1850, inArc)] },
+        'invalid_export',
+      ],
+      [
+        'an arc put the right way round in a parent that is not',
+        [arc('p', 1900, 1800), arc('c', 1830, 1820, 1, 'p')],
+        { modified: [arc('c', 1830, 1840, 1, 'p')] },
+      ],
     ])('%s', async (_name, held, did, refusedFor) => {
       const target = await newGraph();
       await legacy(target, { added: held });
@@ -641,6 +658,91 @@ describe('merging a branch', () => {
       if (refusedFor) expect(result.body.anomalies).toMatchObject([{ type: refusedFor }]);
       else expect(result.body.warnings).toMatchObject(already);
     });
+
+    it('says each fault once, and which field an event lacks that a link joins', async () => {
+      const target = await newGraph();
+      await legacy(target, { added: [arc('a', 1800, 1850), event('x', 1870, inArc), event('y')] });
+      const branch = await branchOf(target);
+      await legacy(branch, { modified: [event('x', 1890, { ...inArc, actor: '' })], added: [link('l', 'y', 'x')] });
+      const refused = await merge(target, branch);
+      expect(refused.status).toBe(409);
+      const { anomalies } = refused.body as { anomalies: Array<{ message: string; details: Body }> };
+      expect(anomalies.map(({ details }) => `${details.rule} ${details.entityId}`).sort()).toEqual([
+        'event_fields x',
+        'event_within_arc x',
+        'link_event_missing l',
+      ]);
+      expect(anomalies.find(({ details }) => details.entityId === 'l')?.message).toMatch(
+        /joins an event .*"x" has no usable actor/
+      );
+    });
+  });
+
+  it('brings a link back with its event after a merge that brought it was undone', async () => {
+    const target = await newGraph();
+    const [one, two] = [await addEvent(target, 'one', 1850), await addEvent(target, 'two', 1860)];
+    const branch = await branchOf(target);
+    await addLink(branch, one, two);
+    const before = (await container.graphRepository.getLatestVersion(target))!.version;
+    expect((await merge(target, branch)).status).toBe(200);
+    await send('post', `/graphs/${target}/rollback/${before}`, target);
+    await send('delete', `/events/${one}`, target);
+    await editEvent(branch, one, { description: 'one, reworded' });
+    expect((await merge(target, branch, { conflictResolution: 'keep-target' })).status).toBe(200);
+    expect(Object.keys((await head(target)).relationships)).toEqual([]);
+
+    // The undoing took the link away, not a person: it went with its event, and returns with it.
+    await editEvent(branch, one, { description: 'one, again' });
+    expect((await merge(target, branch, { conflictResolution: 'keep-source' })).status).toBe(200);
+    expect(await said(target)).toEqual(['one, again', 'two']);
+    expect(Object.values((await head(target)).relationships)).toMatchObject([
+      { cause_event_id: one, effect_event_id: two },
+    ]);
+  });
+
+  // A link gone from the target with its event, which a merge then brings back: does the link return with it?
+  // It does, unless somebody deleted it on its own. The steps: `mark:x` names the version now, `M` merges
+  // another branch, `U:x` restores a version, `D` deletes the link and `E` the event.
+  it.each<[string, 'returns' | 'stays deleted', string, boolean?]>([
+    ['only the event deleted', 'returns', 'E'],
+    ['the link deleted, then the event', 'stays deleted', 'D E'],
+    ['the link deleted, a merge undone', 'stays deleted', 'D mark:b M U:b E'],
+    ['the deletion undone with the merge before it', 'returns', 'mark:b M D U:b E'],
+    ['a merge undone, then the link deleted', 'stays deleted', 'mark:b M U:b D E'],
+    ['the deletion undone, then redone with a merge undone', 'stays deleted', 'mark:b D mark:c U:b M U:c E'],
+    ['the link deleted by a merge, undone', 'returns', 'mark:b M U:b E', true],
+    ['the link deleted by a merge, undone and redone', 'stays deleted', 'mark:b M mark:c U:b U:c E', true],
+    ['the link deleted by a merge, a later one undone', 'stays deleted', 'M mark:b M U:b E', true],
+    ['the deletion undone with the merge after it', 'returns', 'mark:b D M U:b E'],
+    ['the version from before the link restored', 'stays deleted', 'U:start E'],
+    ['the version from before the link restored, past a merge', 'stays deleted', 'M U:start E'],
+    ['the link deleted, a merge undone and made again', 'stays deleted', 'D mark:b M U:b M E'],
+    ['the link deleted, a merge undone and redone', 'stays deleted', 'D mark:b M mark:c U:b U:c E'],
+    ['the version from before the link restored after a merge undone', 'stays deleted', 'mark:b M U:b U:start E'],
+  ])('a link whose event a merge brings back, with %s, %s', async (_name, expected, steps, otherDeletesIt = false) => {
+    const target = await newGraph();
+    const [one, two] = [await addEvent(target, 'one', 1850), await addEvent(target, 'two', 1860)];
+    const version = async () => (await container.graphRepository.getLatestVersion(target))!.version;
+    const marks: Record<string, number> = { start: await version() };
+    await addLink(target, one, two);
+    const [branch, other] = [await branchOf(target), await branchOf(target)];
+    const unlink = (graph: string) => send('delete', '/causal/link', graph, { causeEventId: one, effectEventId: two });
+    if (otherDeletesIt) await unlink(other);
+    for (const step of steps.split(' ')) {
+      const [what, mark] = step.split(':');
+      if (what === 'mark') marks[mark] = await version();
+      else if (what === 'U') await send('post', `/graphs/${target}/rollback/${marks[mark]}`, target);
+      else if (what === 'D') await unlink(target);
+      else if (what === 'E') await send('delete', `/events/${one}`, target);
+      else {
+        await addEvent(other, 'on the other branch', 1845);
+        expect((await merge(target, other)).status).toBe(200);
+      }
+    }
+    await editEvent(branch, one, { description: 'one, reworded' });
+    expect((await merge(target, branch, { conflictResolution: 'keep-source' })).status).toBe(200);
+    expect(await said(target)).toContain('one, reworded');
+    expect(Object.keys((await head(target)).relationships)).toHaveLength(expected === 'returns' ? 1 : 0);
   });
 
   it('refuses choices made on a preview of versions that have moved on', async () => {

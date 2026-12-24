@@ -669,8 +669,10 @@ describe('GraphRepository Unit Tests', () => {
       const result = await repository.hardDelete('test-id');
 
       expect(result).toBe(true);
-      expect(mockDeleteGraph).toHaveBeenCalledWith('test-id');
-      expect(fs.promises.unlink).toHaveBeenCalled();
+      // Moved out of the way first, in one step, and only then removed.
+      const removing = path.join(testDataDir, 'graphs-removing', 'test-id');
+      expect(fs.promises.rename).toHaveBeenCalledWith(path.join(testDataDir, 'graphs', 'test-id'), removing);
+      expect(fs.promises.rm).toHaveBeenCalledWith(removing, expect.objectContaining({ recursive: true }));
     });
 
     it('should return false if graph not found', async () => {

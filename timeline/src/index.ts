@@ -280,6 +280,9 @@ class Application {
         // Each reads every record of a graph at a version, a file apiece: thousands in a large graph.
         '/api/graphs/*/data': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
         '/api/graphs/*/branch': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
+        '/api/graphs/*/rollback': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
+        // Only when its live store fell behind its versions, which it is then rebuilt from.
+        '/api/graphs/*/restore': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
       })
     );
     this.app.use(validateJsonRequest);
