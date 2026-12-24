@@ -6,7 +6,7 @@ import { apiClient, APIError } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 import { DeletedGraphPrompt } from './DeletedGraphPrompt'
-import { clearMutationQueue, enqueueMutation, readMutationQueue } from './mutationQueue'
+import { clearMutationQueue, enqueueMutation, readMutationQueue, wasSent } from './mutationQueue'
 import { OfflineIndicator } from './OfflineIndicator'
 import { discardHeldMutations, releaseGraphWrites, startOfflineSync, submitMutation } from './offlineSync'
 
@@ -81,7 +81,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
   })
 
   it('stay, in order, with those of other graphs sent; and are sent once the graph is restored', async () => {
-    queueEvent('first', 'engine')
+    const { id } = queueEvent('first', 'engine')
     queueEvent('second', 'engine')
     queueEvent('elsewhere', 'vael')
     await start()
@@ -104,6 +104,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
 
     await user.click(within(prompt).getByRole('button', { name: 'Restore the graph' }))
     await waitFor(() => expect(sent).toEqual(['elsewhere', 'first', 'second']))
+    expect(wasSent(id)).toBe(true)
     await waitFor(() => expect(screen.queryByRole('group')).not.toBeInTheDocument())
     expect(document.getElementById('main-view')).toHaveFocus()
     expect(waiting()).toEqual([])
@@ -166,17 +167,19 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
   })
 
   it('are reported as lost once the graph is deleted permanently', async () => {
-    queueEvent('first', 'engine')
+    const { id } = queueEvent('first', 'engine')
     await start()
     graphs.engine = 'gone'
     releaseGraphWrites('engine')
     await settle()
     expect(waiting()).toEqual([])
     expect(notices()).toEqual([expect.stringContaining('no longer exists')])
+    // An open form takes it for an unsaved change again.
+    expect(wasSent(id)).toBe(false)
   })
 
   it('go when the person discards them, after a second question', async () => {
-    queueEvent('first', 'engine')
+    const { id } = queueEvent('first', 'engine')
     await start()
     const user = open()
     await user.click(screen.getByRole('button', { name: 'Discard' }))
@@ -184,6 +187,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
     await user.click(screen.getByRole('button', { name: 'Discard 1 change?' }))
     expect(waiting()).toEqual([])
     expect(notices()).toEqual(['Discarded 1 saved change made in “Graph engine”.'])
+    expect(wasSent(id)).toBe(false)
   })
 
   it('stay when the restore fails, which says why; and are sent when someone else restored it', async () => {

@@ -16,6 +16,7 @@ import { useDebounce } from '@/hooks/useDebounce'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
+import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
 import {
   useDeleteEvent,
   useUpdateEvent,
@@ -917,6 +918,12 @@ export function TimelineView() {
     }
   }, [editModal, deleteEventUndoably, relationships, fetchedEvents, selectedEvent, setSelectedEvent, activeGraphId])
 
+  /** The arc in the panel as it is now, with its edits not sent yet, as the panel shows it. */
+  const editedArcNow = useCallback((edited: Arc): Arc => {
+    const now = fetchedArcsRef.current.find((a) => a.id === edited.id) ?? edited
+    return withQueuedEdits(now, queuedEditsOf(`arc:${edited.id}`, activeGraphId))
+  }, [activeGraphId])
+
   /**
    * Why the arc being edited in the panel cannot take the edges changed in
    * it, or null: the rule a drag or a resize is judged by (arcResizeViolation),
@@ -927,19 +934,19 @@ export function TimelineView() {
    */
   const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }, parentArcId: string | null): string | null => {
     if (editModal?.type !== 'arc') return null
-    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    const arc = editedArcNow(editModal.item as Arc)
     return arcResizeViolation({ ...arc, parent_arc_id: parentArcId }, {
       start: changed.start ?? toInstant(arc.start_time),
       end: changed.end ?? toInstant(arc.end_time),
     })?.reason ?? null
-  }, [editModal, arcResizeViolation])
+  }, [editModal, arcResizeViolation, editedArcNow])
 
   // Save arc changes. The panel sends only the fields that were changed, so a
   // rename or resize made meanwhile (a drag, a live update) is not written over.
   const handleArcSave = useCallback(async (updates: UpdateArcRequest) => {
     if (editModal?.type !== 'arc') return
     // Judged against the arc as it is now; the edge not changed keeps its time.
-    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    const arc = editedArcNow(editModal.item as Arc)
     const parentArcId = updates.parent_arc_id !== undefined ? updates.parent_arc_id : arc.parent_arc_id
     const bounds = {
       start: toInstant(updates.start_time ?? arc.start_time),
@@ -965,7 +972,7 @@ export function TimelineView() {
       data: updates
     })
     setEditModal(null)
-  }, [editModal, updateArcMutation, arcResizeViolation, inGraph])
+  }, [editModal, updateArcMutation, arcResizeViolation, inGraph, editedArcNow])
 
   // Delete arc from modal
   const handleArcDelete = useCallback(async () => {
@@ -1604,6 +1611,7 @@ export function TimelineView() {
           containedEvents={editModalArcContents.containedEvents}
           childArcs={editModalArcContents.childArcs}
           arcs={fetchedArcs}
+          arcsAreLoaded={arcsQuery.isSuccess}
           validateTimeRange={editedArcBoundsViolation}
         />
       )}

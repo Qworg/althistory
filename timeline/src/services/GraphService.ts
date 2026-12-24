@@ -1193,14 +1193,20 @@ export class GraphService {
       const now = await this.exportProblems(targetGraph, result.merged);
       // A problem the target has already is not this merge's doing, and refusing
       // every merge for it would make the graph unmergeable rather than repair it.
-      const had =
+      // Both with the faults that a record's first one, or its arc's, hides:
+      // a graph with nothing to settle has none.
+      const [hidden, had] =
         now.length > 0
           ? [
-              ...(await this.exportProblems(targetGraph, targetData)),
-              ...(await this.exportProblems(targetGraph, targetData, true)),
+              await this.exportProblems(targetGraph, result.merged, true),
+              [
+                ...(await this.exportProblems(targetGraph, targetData)),
+                ...(await this.exportProblems(targetGraph, targetData, true)),
+              ],
             ]
-          : [];
-      const { made, kept } = problemsMade(now, had);
+          : [[], []];
+      const { made } = problemsMade([...now, ...hidden], had);
+      const { kept } = problemsMade(now, had);
       const said = new Set(anomalies.map((anomaly) => anomaly.type));
       for (const { rule, entityType, entityId, message } of made) {
         // Named above already, in the terms of the merge.
