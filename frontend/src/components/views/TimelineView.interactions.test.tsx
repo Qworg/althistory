@@ -623,7 +623,7 @@ describe('TimelineView direct-manipulation handlers', () => {
       await ctrlZ()
       await waitFor(() => expect(update).toHaveBeenCalledWith('e1', { actor: 'William' }))
       expect(mocks.updateEvent).not.toHaveBeenCalled()
-      expect(screen.getByText('Undone: edited "Battle of Hastings"')).toBeInTheDocument()
+      expect(await screen.findByText('Undone: edited "Battle of Hastings"')).toBeInTheDocument()
     })
 
     it('says a move made offline is queued', async () => {
@@ -745,6 +745,42 @@ describe('TimelineView direct-manipulation handlers', () => {
           data: { timestamp: '1066-11-01T00:00:00.000Z' },
         })
       )
+    })
+
+    it('puts back an event dragged into an arc, or an arc moved over an event, which a drag could not do', async () => {
+      const late = { ...events[1]!, id: 'late', description: 'Late event', timestamp: '1067-02-01T00:00:00.000Z' }
+      const show = (event: Event, arc: Arc) => {
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [event], isLoading: false, error: null }))
+        vi.mocked(useArcs).mockReturnValue(arcsResult({ data: [arc], isLoading: false, error: null }))
+      }
+      show(late, normanArc)
+      const { rerenderView } = renderView()
+      await act(async () => {
+        await currentTimelineProps().onEventDrag?.(late, new Date('1066-12-01T00:00:00.000Z'))
+      })
+      show({ ...late, timestamp: '1066-12-01T00:00:00.000Z' }, normanArc)
+      rerenderView()
+      const ctrlZ = () => act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
+      })
+      mocks.updateEvent.mockClear()
+      await ctrlZ()
+      await waitFor(() => expect(mocks.updateEvent).toHaveBeenCalledWith({ id: 'late', data: { timestamp: late.timestamp } }))
+
+      show(late, normanArc)
+      rerenderView()
+      const over = { start: new Date('1066-10-01T00:00:00.000Z'), end: new Date('1067-03-01T00:00:00.000Z') }
+      await act(async () => {
+        await currentTimelineProps().onArcResize?.(normanArc, over)
+      })
+      show(late, { ...normanArc, start_time: over.start.toISOString(), end_time: over.end.toISOString() })
+      rerenderView()
+      mocks.updateArc.mockClear()
+      await ctrlZ()
+      await waitFor(() =>
+        expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { start_time: normanArc.start_time, end_time: normanArc.end_time } })
+      )
+      expect(useGlobalStore.getState().errors).toEqual([])
     })
 
     it('undoes an arc resize from the Undo button', async () => {

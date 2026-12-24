@@ -1,6 +1,7 @@
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { BULK_WRITE_EVENT } from '@/services/bulkWrites'
+import { useGlobalStore } from '@/stores/globalStore'
 import { useGraphEditHistory, useKeepGraphEditHistory } from './useGraphEditHistory'
 
 const entry = (description: string, undo = vi.fn(async () => true as const)) => ({ description, undo, redo: async () => true })
@@ -43,6 +44,16 @@ describe('the graph’s one history', () => {
     expect(view.result.current.lastMessage).toMatch(/^Imported into this graph\. .*Versions/)
     view.unmount()
     layout.unmount()
+  })
+
+  it('says a change is queued only until it is sent', () => {
+    const view = renderHook(() => useGraphEditHistory())
+    act(() => useGlobalStore.setState({ pendingMutationCount: 1 }))
+    act(() => view.result.current.recorded.queued('create "A"'))
+    expect(view.result.current.lastMessage).toBe('Queued: create "A". It is sent when you are back online.')
+    act(() => useGlobalStore.setState({ pendingMutationCount: 0 }))
+    expect(view.result.current.lastMessage).toBeNull()
+    view.unmount()
   })
 
   it('drops an entry that stood aside, says why, and leaves the one before it for the next Undo', async () => {

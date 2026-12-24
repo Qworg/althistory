@@ -94,7 +94,36 @@ export const goneSince = (step: Step, name: string): EditStepResult => ({
   standAside: `Nothing was ${DONE[step]}: "${name}" no longer exists.`,
 })
 
-/** Runs a step's writes; a failure is said and leaves the entry where it was. */
+/** Failures that say nothing of the change itself: no connection, no usable key, a server that is busy or away. */
+const NOT_NOW = new Set([0, 401, 403, 408, 429, 502, 503, 504])
+
+/** Why the server would not take a change back, without its ids. */
+function plainReason(error: unknown): string {
+  const text = error instanceof Error ? error.message.replace(/[.\s]+$/, '') : ''
+  if (/^Causal paradox/.test(text)) return 'a cause would come after its effect'
+  if (/^Causal cycle/.test(text)) return 'its causes would run in a loop'
+  return text || 'unknown error'
+}
+
+/**
+ * What a step whose write failed comes to. A failure that is not about the
+ * change (offline, a busy server, a refused key) keeps the entry, to try
+ * again: nothing older could be undone then either. Any other stands aside, so
+ * that one change that cannot be taken back never blocks the ones before it.
+ */
+export function stepFailed(step: Step, name: string, error: unknown): EditStepResult {
+  const status = (error as { status?: unknown } | null)?.status
+  // The entity, or what it hangs on, went between the read and the write.
+  if (status === 404) return goneSince(step, name)
+  if (status === undefined || NOT_NOW.has(status as number)) {
+    const reason = isRefusal(error) ? 'the server is busy, try again shortly' : plainReason(error)
+    useGlobalStore.getState().addError({ type: 'request', message: `The change to "${name}" could not be ${DONE[step]}: ${reason}.` })
+    return false
+  }
+  return { standAside: `Nothing was ${DONE[step]}: "${name}" could not be changed back, because ${plainReason(error)}.` }
+}
+
+/** Runs a step's writes; see {@link stepFailed} for what a failure comes to. */
 async function attempt(step: Step, name: string, write: () => Promise<EditStepResult | void>): Promise<EditStepResult> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     useGlobalStore.getState().addError({ type: 'info', message: `You are offline, so this cannot be ${DONE[step]} yet.` })
@@ -103,11 +132,7 @@ async function attempt(step: Step, name: string, write: () => Promise<EditStepRe
   try {
     return (await write()) ?? true
   } catch (error) {
-    // The entity, or what it hangs on, went between the read and the write.
-    if ((error as { status?: unknown } | null)?.status === 404) return goneSince(step, name)
-    const reason = isRefusal(error) ? 'the server is busy, try again shortly' : error instanceof Error && error.message ? error.message.replace(/[.\s]+$/, '') : 'unknown error'
-    useGlobalStore.getState().addError({ type: 'request', message: `The change to "${name}" could not be ${DONE[step]}: ${reason}.` })
-    return false
+    return stepFailed(step, name, error)
   }
 }
 
@@ -138,6 +163,9 @@ const EVENT_FIELDS = ['description', 'actor', 'target', 'timestamp'] as const
 const ARC_FIELDS = ['name', 'description', 'start_time', 'end_time', 'level', 'parent_arc_id'] as const
 const LINK_FIELDS = ['relationship_type', 'weight', 'confidence', 'evidence'] as const
 
+/** The metadata that belongs to an event's date: its precision, and the calendar that was given in. */
+const DATE_KEYS = ['datePrecision', 'dateCalendar'] as const
+
 const eventValues = (event: Event): Values => ({ ...event })
 const pick = (values: Values, fields: readonly string[]): Values => Object.fromEntries(fields.map((field) => [field, values[field]]))
 
@@ -150,6 +178,13 @@ export function eventEdited(ctx: GraphEditContext, before: Event, after: Event, 
   const fields = difference(eventValues(before), eventValues(after), EVENT_FIELDS)
   const keys = [...new Set([...Object.keys(before.metadata ?? {}), ...Object.keys(after.metadata ?? {})])]
   const metadata = difference(before.metadata ?? {}, after.metadata ?? {}, keys)
+  // How much of a date is known is part of the date: they are judged and written together.
+  if (fields.to.timestamp !== undefined) {
+    for (const key of DATE_KEYS) {
+      metadata.from[key] = before.metadata?.[key]
+      metadata.to[key] = after.metadata?.[key]
+    }
+  }
   if (Object.keys(fields.to).length === 0 && Object.keys(metadata.to).length === 0) return null
 
   const apply = (step: Step) => {
@@ -162,7 +197,8 @@ export function eventEdited(ctx: GraphEditContext, before: Event, after: Event, 
         return changedSince(step, after.description)
       }
       const data: UpdateEventRequest = { ...fields[wanted] }
-      // Metadata is replaced whole: the changed keys go onto what it is now.
+      // Metadata is replaced whole: the changed keys go onto what it is now. A
+      // date sent without any is taken for a day, so the two always go together.
       if (Object.keys(metadata[wanted]).length > 0) data.metadata = metadataWith(current.metadata, arcIdNow(metadata[wanted]))
       await apiClient.events.update(current.id, data)
       refresh(ctx.queryClient)

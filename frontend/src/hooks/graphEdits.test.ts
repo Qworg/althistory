@@ -60,6 +60,11 @@ beforeEach(() => {
   vi.spyOn(apiClient.events, 'getById').mockImplementation(async (id) => held(events, id))
   vi.spyOn(apiClient.events, 'update').mockImplementation(async (id, data) => {
     const next = { ...held(events, id), ...data }
+    // As the server does: a date sent without metadata is taken for a day.
+    if (data.timestamp !== undefined && data.metadata === undefined) {
+      const { datePrecision: _precision, dateCalendar: _calendar, ...rest } = next.metadata ?? {}
+      next.metadata = rest
+    }
     events.set(id, next)
     return next
   })
@@ -130,6 +135,20 @@ describe('an event', () => {
     expect(await entry.redo()).toBe(true)
     expect(events.get('e-edit')).toMatchObject({ actor: 'C', target: 'Theirs', metadata: { arcId: 'x', note: 'theirs' } })
     expect(events.get('e-edit')!.metadata).not.toHaveProperty('datePrecision')
+  })
+
+  it('that was given another date keeps how much of it is known, both ways', async () => {
+    const before = event('e-year', { metadata: { datePrecision: 'year', arcId: 'x' } })
+    const after = { ...before, timestamp: '1915-01-01T00:00:00.000Z' }
+    events.set('e-year', after)
+    const entry = edits.eventEdited({}, before, after)!
+    expect(await entry.undo()).toBe(true)
+    expect(events.get('e-year')).toMatchObject({ timestamp: before.timestamp, metadata: { datePrecision: 'year', arcId: 'x' } })
+    expect(await entry.redo()).toBe(true)
+    expect(events.get('e-year')).toMatchObject({ timestamp: after.timestamp, metadata: { datePrecision: 'year', arcId: 'x' } })
+    // Dated to the day elsewhere since: that date is not this edit's.
+    events.set('e-year', { ...after, metadata: { arcId: 'x' } })
+    expect(await entry.undo()).toEqual(standsAside(/changed elsewhere/))
   })
 
   it('that was edited is left alone when the same field changed elsewhere since, or it is gone', async () => {
@@ -262,4 +281,18 @@ it('keeps the entry, and says why, when the server fails', async () => {
   vi.mocked(apiClient.events.update).mockRejectedValueOnce(new Error('It is raining.'))
   expect(await edits.eventEdited({}, before, { ...before, actor: 'C' })!.undo()).toBe(false)
   expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual(['The change to "Event e-fail" could not be undone: It is raining.'])
+})
+
+it('stands aside with a plain reason when the server will not take the change back', async () => {
+  const before = event('e-refused')
+  events.set('e-refused', { ...before, actor: 'C' })
+  const entry = edits.eventEdited({}, before, { ...before, actor: 'C' })!
+  const refuse = (status: number, message: string) => vi.mocked(apiClient.events.update).mockRejectedValueOnce(Object.assign(new Error(message), { status }))
+  refuse(400, 'Causal paradox detected: cause event "event_17_x" at 1700-01-01T00:00:00.000Z cannot occur after effect event "event_18_y"')
+  expect(await entry.undo()).toEqual({ standAside: 'Nothing was undone: "Event e-refused" could not be changed back, because a cause would come after its effect.' })
+  refuse(500, 'Internal server error')
+  expect(await entry.undo()).toEqual(standsAside(/because Internal server error\.$/))
+  // A server that is away says nothing of the change: it is kept.
+  refuse(503, 'Unavailable')
+  expect(await entry.undo()).toBe(false)
 })

@@ -35,6 +35,7 @@ import { EventArcAssignmentDialog } from '@/components/timeline/EventArcAssignme
 import {
   findContainedEvents,
   findExcludedContainedEvents,
+  findCauseOrderViolations,
   findExcludedContainingArcs,
   findExcludedChildArcs,
   findEscapedParentArc,
@@ -45,7 +46,7 @@ import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, for
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import type { EditStepResult } from '@/hooks/useEditHistory'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
-import { changedSince, idNow, readArc, readEvent, sameValue } from '@/hooks/graphEdits'
+import { changedSince, goneSince, idNow, readArc, readEvent, sameValue, stepFailed } from '@/hooks/graphEdits'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -595,6 +596,8 @@ export function TimelineView() {
   fetchedEventsRef.current = fetchedEvents
   const fetchedArcsRef = useRef(fetchedArcs)
   fetchedArcsRef.current = fetchedArcs
+  const relationshipsRef = useRef(relationships)
+  relationshipsRef.current = relationships
 
   /**
    * Why moving `event` to `newTimestamp` would be refused, or null.
@@ -607,7 +610,11 @@ export function TimelineView() {
    */
   const eventMoveViolation = useCallback((event: Event, newTimestamp: Date): string | null => {
     const excludedArcs = findExcludedContainingArcs(event, newTimestamp, fetchedArcsRef.current)
-    if (excludedArcs.length === 0) return null
+    if (excludedArcs.length === 0) {
+      const [first] = findCauseOrderViolations(event, newTimestamp, relationshipsRef.current, fetchedEventsRef.current)
+      if (!first) return null
+      return `${first.role === 'cause' ? 'before its cause' : 'after its effect'} "${first.other.description}"`
+    }
     return (
       `outside its containing ${excludedArcs.length === 1 ? 'arc' : 'arcs'} ` +
       excludedArcs.map((arc) => `"${arc.name}"`).join(', ')
@@ -671,12 +678,33 @@ export function TimelineView() {
   }, [arcResizeViolation])
 
   /**
-   * Validate and persist an event's new time; resolves to whether it was
-   * written. `precision` is how much of the new time is known: a drag puts
-   * the event at an exact instant (none), and undoing it restores the month
-   * or year the event was dated to.
+   * Persist an event's new time. `restored` is how much of the new time is
+   * known: a drag puts the event at a day (none), a month or a year, and
+   * undoing it restores the one the event was dated to.
    */
-  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod): Promise<boolean> => {
+  const writeEventTime = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod): Promise<void> => {
+    // The precision goes with the time: a month an event was dated to no
+    // longer applies once it is dragged to an exact instant (left in place it
+    // would show the move as "May 1871"). Metadata is sent only when that
+    // changes, and then whole, as the API replaces it.
+    // (Its calendar, the one a month or year was given in, goes with it.)
+    const { datePrecision, dateCalendar, ...rest } = event.metadata ?? {}
+    const next: DatePeriod = restored?.datePrecision
+      ? { datePrecision: restored.datePrecision, ...(restored.dateCalendar ? { dateCalendar: restored.dateCalendar } : {}) }
+      : {}
+    // An undo restoring a month always says so: the copy of the event held
+    // here can be the one from before the move (an offline queue, a refetch
+    // still on its way), and would read as nothing to change.
+    const changed = next.datePrecision !== undefined || datePrecision !== next.datePrecision || dateCalendar !== next.dateCalendar
+    const metadata = changed ? { ...rest, ...next } : undefined
+    await updateEventMutation.mutateAsync({
+      id: event.id,
+      data: { timestamp: newTimestamp.toISOString(), ...(metadata ? { metadata } : {}) },
+    })
+  }, [updateEventMutation])
+
+  /** Validate and persist an event moved by hand; resolves to whether it was written. */
+  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<boolean> => {
     const reason = eventMoveViolation(event, newTimestamp)
     if (reason) {
       addError({
@@ -686,30 +714,20 @@ export function TimelineView() {
       return false
     }
     try {
-      // The precision goes with the time: a month an event was dated to no
-      // longer applies once it is dragged to an exact instant (left in place it
-      // would show the move as "May 1871"). Metadata is sent only when that
-      // changes, and then whole, as the API replaces it.
-      // (Its calendar, the one a month or year was given in, goes with it.)
-      const { datePrecision, dateCalendar, ...rest } = event.metadata ?? {}
-      const next: DatePeriod = restored?.datePrecision
-        ? { datePrecision: restored.datePrecision, ...(restored.dateCalendar ? { dateCalendar: restored.dateCalendar } : {}) }
-        : {}
-      // An undo restoring a month always says so: the copy of the event held
-      // here can be the one from before the move (an offline queue, a refetch
-      // still on its way), and would read as nothing to change.
-      const changed = next.datePrecision !== undefined || datePrecision !== next.datePrecision || dateCalendar !== next.dateCalendar
-      const metadata = changed ? { ...rest, ...next } : undefined
-      await updateEventMutation.mutateAsync({
-        id: event.id,
-        data: { timestamp: newTimestamp.toISOString(), ...(metadata ? { metadata } : {}) },
-      })
+      await writeEventTime(event, newTimestamp, period)
       return true
     } catch (error) {
       reportApiError(`Failed to move "${event.description}"`, error)
       return false
     }
-  }, [eventMoveViolation, updateEventMutation, addError])
+  }, [eventMoveViolation, writeEventTime, addError])
+
+  const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }): Promise<void> => {
+    await updateArcMutation.mutateAsync({
+      id: arc.id,
+      data: { start_time: bounds.start.toISOString(), end_time: bounds.end.toISOString() },
+    })
+  }, [updateArcMutation])
 
   /** Validate and persist an arc's new bounds; resolves to whether it was written. */
   const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<boolean> => {
@@ -722,19 +740,13 @@ export function TimelineView() {
       return false
     }
     try {
-      await updateArcMutation.mutateAsync({
-        id: arc.id,
-        data: {
-          start_time: newBounds.start.toISOString(),
-          end_time: newBounds.end.toISOString(),
-        },
-      })
+      await writeArcBounds(arc, newBounds)
       return true
     } catch (error) {
       reportApiError(`Failed to resize "${arc.name}"`, error)
       return false
     }
-  }, [arcResizeViolation, updateArcMutation, addError])
+  }, [arcResizeViolation, writeArcBounds, addError])
 
   // Deleting an event ends with "Deleted … · Undo" in the status line below.
   const deleteEventUndoably = useUndoableEventDelete(recordEdit)
@@ -767,9 +779,9 @@ export function TimelineView() {
 
   /**
    * Re-apply a recorded event time to the event as it is NOW (it may have been
-   * edited elsewhere since). An event that has since been deleted cannot be
-   * restored; that step is reported and consumed so it does not block the rest
-   * of the history.
+   * edited elsewhere since). It puts back a state the graph was in, so the
+   * rules a drag is held to are not asked again (an event dragged into an arc
+   * could otherwise never go back out); what the server refuses stands aside.
    */
   const reapplyEventTime = useCallback(async (
     step: 'undo' | 'redo',
@@ -784,16 +796,18 @@ export function TimelineView() {
     const id = idNow(eventId)
     const read = await readEvent(id)
     const current = read === undefined ? fetchedEventsRef.current.find((e) => e.id === id) : read
-    if (!current) {
-      addError({ type: 'general', message: `"${description}" no longer exists, so that change cannot be reversed.` })
-      return true
-    }
+    if (!current) return goneSince(step, description)
     // Moved or dated again somewhere else since: that date stays.
     if (read && !(sameValue('timestamp', read.timestamp, left.iso) && read.metadata?.datePrecision === left.period?.datePrecision)) {
       return changedSince(step, description)
     }
-    return moveEvent(current, toInstant(iso), restored)
-  }, [moveEvent, addError])
+    try {
+      await writeEventTime(current, toInstant(iso), restored ?? {})
+      return true
+    } catch (error) {
+      return stepFailed(step, description, error)
+    }
+  }, [writeEventTime])
 
   const reapplyArcBounds = useCallback(async (
     step: 'undo' | 'redo',
@@ -805,15 +819,17 @@ export function TimelineView() {
     const id = idNow(arcId)
     const read = await readArc(id)
     const current = read === undefined ? fetchedArcsRef.current.find((a) => a.id === id) : read
-    if (!current) {
-      addError({ type: 'general', message: `"${name}" no longer exists, so that change cannot be reversed.` })
-      return true
-    }
+    if (!current) return goneSince(step, name)
     if (read && !(sameValue('start_time', read.start_time, left.start) && sameValue('end_time', read.end_time, left.end))) {
       return changedSince(step, name)
     }
-    return resizeArc(current, { start: toInstant(bounds.start), end: toInstant(bounds.end) })
-  }, [resizeArc, addError])
+    try {
+      await writeArcBounds(current, { start: toInstant(bounds.start), end: toInstant(bounds.end) })
+      return true
+    } catch (error) {
+      return stepFailed(step, name, error)
+    }
+  }, [writeArcBounds])
 
   // What an undo entry does, as the view on screen does it: an entry recorded
   // before the view was remounted for another calendar (it keeps the history)

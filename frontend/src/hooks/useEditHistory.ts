@@ -48,14 +48,20 @@ interface HistoryState {
   past: EditHistoryEntry[]
   future: EditHistoryEntry[]
   /** The latest edit, undo or redo, written out when it is shown, or a line said as it is. */
-  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | { text: string } | null
+  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | { text: string | (() => string | null) } | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
+  /** The undos and redos asked for while one is under way, run after it in turn. */
+  waiting: Array<'past' | 'future'>
+  /** Moves on when the history is forgotten, so that a step under way then does not write into the new one. */
+  epoch: number
   /** The mounted components showing this history, re-rendered when it changes. */
   views: Set<() => void>
 }
 
 const kept = new Map<string, HistoryState>()
+/** The key presses already acted on: the views that share a history all hear each one. */
+const taken = new WeakSet<KeyboardEvent>()
 /** How many mounted components hold each name. */
 const holders = new Map<string, number>()
 
@@ -65,7 +71,7 @@ function describe(entry: EditHistoryEntry): string {
 
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
-  if ('text' in message) return message.text
+  if ('text' in message) return typeof message.text === 'function' ? message.text() : message.text
   const text = describe(message.entry)
   return message.step ? `${message.step}: ${text}` : text
 }
@@ -74,9 +80,42 @@ function messageOf(message: HistoryState['message']): string | null {
 function historyFor(name: string | undefined, key: unknown): HistoryState {
   const held = name ? kept.get(name) : undefined
   if (held && Object.is(held.key, key)) return held
-  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, views: new Set() }
+  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, waiting: [], epoch: 0, views: new Set() }
   if (name) kept.set(name, fresh)
   return fresh
+}
+
+/**
+ * Takes back (or makes again) the latest entry. Returns whether it was: a
+ * step that was refused or stood aside is said, and waits for a further key
+ * before the change before it is touched.
+ */
+async function runStep(held: HistoryState, from: 'past' | 'future'): Promise<boolean> {
+  const entry = held[from][held[from].length - 1]
+  if (!entry) return false
+  const { epoch } = held
+  const before = new Set(held.past)
+  let result: EditStepResult
+  try {
+    result = await (from === 'past' ? entry.undo() : entry.redo())
+  } catch {
+    result = { standAside: `Nothing was ${from === 'past' ? 'undone' : 'redone'}: that change could not be applied.` }
+  }
+  // Forgotten meanwhile (an import, another graph): there is nothing to move.
+  if (held.epoch !== epoch) return false
+  if (result === false) return false
+  // By entry, not by place: a change made while this ran is on top of it now.
+  held[from] = held[from].filter((other) => other !== entry)
+  if (typeof result === 'object') {
+    held.message = { text: result.standAside }
+    return false
+  }
+  const newer = held.past.filter((other) => !before.has(other))
+  if (from === 'future') held.past = [...held.past.filter((other) => before.has(other)), entry, ...newer]
+  // A change made since is not to be gone back past: as ever, it ends what can be redone.
+  else if (newer.length === 0) held.future = [...held.future, entry]
+  held.message = { entry, step: from === 'past' ? 'Undone' : 'Redone' }
+  return true
 }
 
 export interface EditHistory {
@@ -87,8 +126,8 @@ export interface EditHistory {
   canRedo: boolean
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
-  /** Forget everything, and say why when given a line: a change that cannot be undone here was made after it. */
-  clear: (because?: string) => void
+  /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. */
+  clear: (because?: string | (() => string | null)) => void
 }
 
 /**
@@ -137,9 +176,11 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
-  const clear = useCallback((because?: string) => {
+  const clear = useCallback((because?: string | (() => string | null)) => {
     history.current.past = []
     history.current.future = []
+    history.current.waiting = []
+    history.current.epoch += 1
     history.current.message = because ? { text: because } : null
     rerender()
   }, [rerender])
@@ -147,6 +188,8 @@ export function useEditHistory({
   // A different graph has different entities: its history does not apply.
   useEffect(() => {
     if (Object.is(history.current.key, resetKey)) return
+    // What waits its turn there is not run once another graph is open.
+    history.current.waiting = []
     history.current = historyFor(keepAs, resetKey)
     if (keepAs) kept.set(keepAs, history.current)
     rerender()
@@ -155,6 +198,8 @@ export function useEditHistory({
   const record = useCallback((entry: EditHistoryEntry) => {
     history.current.past = [...history.current.past, entry].slice(-limit)
     history.current.future = []
+    // What was asked for before this change was made does not mean this change.
+    history.current.waiting = []
     history.current.message = { entry, step: null }
     rerender()
   }, [limit, rerender])
@@ -163,21 +208,15 @@ export function useEditHistory({
   // graph's has been shown since; only that history's views redraw.
   const step = useCallback(async (from: 'past' | 'future') => {
     const held = history.current
-    const entry = held[from][held[from].length - 1]
-    if (!entry || held.busy) return
+    // Keys pressed while a step runs wait their turn: three quick presses undo three changes.
+    if (held.busy) {
+      held.waiting.push(from)
+      return
+    }
     held.busy = true
     try {
-      const result = await (from === 'past' ? entry.undo() : entry.redo())
-      if (typeof result === 'object') {
-        // The latest change could not be taken back: only a further Undo goes on to the one before it.
-        held[from] = held[from].filter((other) => other !== entry)
-        held.message = { text: result.standAside }
-        for (const view of held.views) view()
-      } else if (result) {
-        const to = from === 'past' ? 'future' : 'past'
-        held[from] = held[from].slice(0, -1)
-        held[to] = [...held[to], entry]
-        held.message = { entry, step: from === 'past' ? 'Undone' : 'Redone' }
+      for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
+        if (!(await runStep(held, next))) held.waiting = []
         if (history.current === held) rerender()
         else for (const view of held.views) view()
       }
@@ -193,7 +232,7 @@ export function useEditHistory({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       // Another view of the same history took it.
-      if (event.defaultPrevented) return
+      if (event.defaultPrevented || taken.has(event)) return
       // Text fields have their own undo; a modal dialog owns the keyboard.
       if (shouldIgnoreAppShortcut(event)) return
       const key = event.key.toLowerCase()
@@ -201,9 +240,11 @@ export function useEditHistory({
       const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && event.ctrlKey && !event.shiftKey)
       if (isUndo && history.current.past.length > 0) {
         event.preventDefault()
+        taken.add(event)
         void undo()
       } else if (isRedo && history.current.future.length > 0) {
         event.preventDefault()
+        taken.add(event)
         void redo()
       }
     }

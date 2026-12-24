@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useMemo } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
 import type { Arc, CausalRelationship, Event } from '@/types'
 import { BULK_WRITE_EVENT, type BulkWrite } from '@/services/bulkWrites'
+import { useGlobalStore } from '@/stores/globalStore'
 import { useActiveGraphId } from './useGraphs'
 import { type EditHistory, type EditHistoryEntry, useEditHistory } from './useEditHistory'
 import * as edits from './graphEdits'
@@ -19,6 +20,16 @@ export interface GraphEdits {
   queued: (what: string) => void
 }
 
+/** A line that holds while changes wait to be sent, and goes once none does. */
+function untilSent(line: string): () => string | null {
+  let waited = false
+  return () => {
+    const waiting = useGlobalStore.getState().pendingMutationCount > 0
+    waited = waited || waiting
+    return waited && !waiting ? null : line
+  }
+}
+
 /** How a link is named: its two events. */
 export function linkName(cause: string | undefined, effect: string | undefined): string {
   return `${cause ?? 'an event'} → ${effect ?? 'an event'}`
@@ -33,6 +44,8 @@ export function useGraphEditHistory(): EditHistory & { recorded: GraphEdits } {
   const queryClient = useContext(QueryClientContext)
   const history = useEditHistory({ resetKey: graphId, keepAs: 'graph' })
   const { record, clear } = history
+  // What is said of a queued change is read again as the queue empties.
+  useGlobalStore((state) => state.pendingMutationCount)
 
   const recorded = useMemo<GraphEdits>(() => {
     const ctx = { queryClient }
@@ -48,7 +61,7 @@ export function useGraphEditHistory(): EditHistory & { recorded: GraphEdits } {
       linkCreated: (link, name) => keep(edits.linkCreated(ctx, link, name)),
       linkEdited: (before, after, name) => keep(edits.linkEdited(ctx, before, after, name)),
       linkDeleted: (link, name) => keep(edits.linkDeleted(ctx, link, name)),
-      queued: (what) => clear(`Queued: ${what}. It is sent when you are back online.`),
+      queued: (what) => clear(untilSent(`Queued: ${what}. It is sent when you are back online.`)),
     }
   }, [queryClient, record, clear])
 
