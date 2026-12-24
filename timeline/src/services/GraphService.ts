@@ -2,6 +2,7 @@
  * Graph Service for business logic around multi-graph management
  */
 
+import { assertSafeGraphId } from '../utils/GraphContextStore';
 import {
   IGraph,
   CreateGraphRequest,
@@ -205,6 +206,7 @@ export class GraphService {
     id: string,
     notFound = 'Graph not found'
   ): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
+    assertSafeGraphId(id);
     const graph = await this.graphRepository.findById(id);
     if (!graph) {
       throw new NotFoundError(notFound, 'Graph', id);
@@ -313,6 +315,8 @@ export class GraphService {
    * Delete a graph (soft delete)
    */
   async deleteGraph(id: string): Promise<void> {
+    // An id is a directory name; "../x" is refused before it is looked for.
+    assertSafeGraphId(id);
     // Its name, for the announcement; a graph that cannot be read is still deleted.
     let before: { name: string; status: string } | null | undefined;
     try {

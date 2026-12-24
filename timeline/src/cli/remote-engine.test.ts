@@ -579,7 +579,7 @@ describe('RemoteEngine against a stand-in daemon', () => {
       { id: 'g2', name: 'Empty', headVersion: null },
       { id: 'g3', name: 'Unread' },
     ];
-    expect((await engine.listGraphs()).map((graph) => graph.currentVersion)).toEqual(['0', 'none', 'unknown']);
+    expect((await engine.listGraphs()).map((graph) => graph.currentVersion)).toEqual(['v0', 'none', 'unknown']);
   });
 
   it('names the graph in the header the daemon reads on every graph-scoped request', async () => {
@@ -889,7 +889,8 @@ describe('RemoteEngine against a stand-in daemon', () => {
 
     // Nothing was created: the daemon holds the entities in a review job.
     expect(result.eventsCreated).toBe(0);
-    expect(result.dryRun).toBe(true);
+    // Not a dry run: the caller did not ask for one (#168).
+    expect(result.dryRun).toBe(false);
     expect(result.pendingReview?.jobId).toBe('job-1');
     expect(result.pendingReview?.events).toBe(1);
     expect(result.entities.events).toHaveLength(1);

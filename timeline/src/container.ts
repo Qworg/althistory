@@ -804,7 +804,10 @@ export class Container implements ServiceContainer {
    * `RepairLockHeldError` (the CLI's direct engine, which then writes
    * nothing).
    */
-  async initialize({ whenRepairLocked = 'wait' }: { whenRepairLocked?: 'wait' | 'fail' } = {}): Promise<void> {
+  async initialize({
+    whenRepairLocked = 'wait',
+    createAdminKey = true,
+  }: { whenRepairLocked?: 'wait' | 'fail'; createAdminKey?: boolean } = {}): Promise<void> {
     console.log('🔧 Initializing service container...');
 
     try {
@@ -886,7 +889,8 @@ export class Container implements ServiceContainer {
 
       // Initialize Phase 3: Authentication services (all modes)
       console.log('🔐 Initializing authentication services...');
-      await this.authService.initialize();
+      // (The CLI, working on the files itself, needs no key store.)
+      if (createAdminKey) await this.authService.initialize();
       await this.rateLimitService.initialize();
 
       const mode = this.config.localExecution.enabled ? 'Local Mode' : 'Cloud Mode';

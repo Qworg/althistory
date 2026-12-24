@@ -1107,6 +1107,13 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     auth: 'required',
   },
+  'GET /api/ingest/jobs': {
+    summary:
+      "The key's own extraction jobs, newest first: `{ jobs: [{ id, source, status, createdAt, events, arcs, relationships }] }`.",
+    response: 'GenericObject',
+    envelope: 'bare',
+    auth: 'required',
+  },
   'GET /api/ingest/jobs/:id/preview': {
     summary: 'The entities an extraction found, for review.',
     response: 'IngestPreview',
@@ -1120,7 +1127,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/ingest/jobs/:id/approve': {
-    summary: 'Approve the entities an extraction found, so they are imported.',
+    summary:
+      'Approve the entities an extraction found, so they are imported, into the X-Graph-Id graph or a new one (`graphName`).',
     request: 'IngestApproveRequest',
     response: 'GenericObject',
     envelope: 'bare',
