@@ -323,7 +323,7 @@ Correct an event in place; give only what changes. Its links stay.
 - `graphId`, `eventId` *(required)*; `description`, `timestamp`, `actor`, `target`.
 
 #### `althistory_update_arc`
-- `graphId`, `arcId` *(required)*; `name`, `description`, `startTime`, `endTime`, `parentArcId`.
+- `graphId`, `arcId` *(required)*; `name`, `description`, `startTime`, `endTime`, `parentArcId`, or `removeParent` to take it out of its parent.
 
 #### `althistory_delete_event`
 Removes the event and every link to or from it. Destructive.
@@ -404,7 +404,8 @@ What one holds: events, arcs, links and problems, with the ids to approve.
 
 #### `althistory_approve_ingestion`
 Write it into a graph.
-- `jobId` *(required)*; `graphId`, or `graphName` for a new graph; `eventIds` (only these events).
+- `jobId` *(required)*; `graphId`, or `graphName` for a new graph (made by the app, and removed if the import fails);
+  `eventIds` (only these events; left out, those the review shows as `selected`).
 
 The app keeps staged jobs in memory: a restart drops them, and only the API key that made a job can see it.
 

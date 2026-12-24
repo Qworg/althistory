@@ -275,7 +275,6 @@ describe('CLI and MCP bug bash regressions', () => {
       a.post('/api/ingest/jobs/j1/approve', (_q, res) =>
         res.json({ success: true, graphId: 'g-new', imported: { events: 1 }, errors: [] })
       );
-      a.post('/api/graphs', (req, res) => res.status(201).json({ success: true, data: { id: 'g-new', ...req.body } }));
     };
 
     it('lists, reviews and approves into a new graph', async () => {
@@ -285,21 +284,11 @@ describe('CLI and MCP bug bash regressions', () => {
         expect((await app.engine.getIngestionReview('j1')).events[0].id).toBe('t1');
         const result = await app.engine.approveIngestion('j1', { graphName: 'Rome', eventIds: ['t1'] });
         expect(result.imported.events).toBe(1);
-        const approve = app.requests.find((r) => r.path.endsWith('/approve'))!;
-        expect(approve.graphId).toBe('g-new');
-        expect(approve.body).toEqual({ approvedEventIds: ['t1'] });
-      } finally {
-        await app.close();
-      }
-    });
-
-    it('makes no graph for an event the job does not have', async () => {
-      const app = await fakeApp(daemon);
-      try {
-        await expect(app.engine.approveIngestion('j1', { graphName: 'x', eventIds: ['nope'] })).rejects.toMatchObject({
-          exitCode: 2,
-        });
-        expect(app.requests.some((r) => r.method === 'POST')).toBe(false);
+        // The app makes the graph: one request writes, and no graph is named for it.
+        const writes = app.requests.filter((r) => r.method !== 'GET');
+        expect(writes.map((r) => r.path)).toEqual(['/api/ingest/jobs/j1/approve']);
+        expect(writes[0].graphId).toBeUndefined();
+        expect(writes[0].body).toEqual({ graphName: 'Rome', approvedEventIds: ['t1'] });
       } finally {
         await app.close();
       }

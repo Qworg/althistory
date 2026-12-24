@@ -220,7 +220,7 @@ describe('IngestionOrchestrator.approve', () => {
     await orchestrator.approve(preview.jobId, {
       targetGraphId: 'graph-1',
       approvedEventIds: [first.tempId],
-      approvedArcIds: ['not-an-arc'],
+      approvedArcIds: [],
       approvedRelationshipIds: ['rel-1'],
     });
 
@@ -228,6 +228,35 @@ describe('IngestionOrchestrator.approve', () => {
     expect(call.data.data.events.map((event) => event.id)).toEqual([first.tempId]);
     expect(call.data.data.causalRelationships).toHaveLength(0);
     expect(call.data.data.arcs).toHaveLength(0);
+  });
+
+  it('removes the graph it made for an approval the import refuses or fails', async () => {
+    for (const fails of ['refuses', 'throws'] as const) {
+      const { orchestrator, importExecutor } = makeOrchestrator();
+      const preview = await orchestrator.ingest({ source: 'text', text: { text: 'x' } });
+      vi.spyOn(importExecutor, 'executeImport').mockImplementation(async () => {
+        if (fails === 'throws') throw new Error('disk full');
+        return { success: false, errors: [] } as never;
+      });
+      const removed: string[] = [];
+      const run = orchestrator.approve(preview.jobId, {}, undefined, undefined, {
+        create: async () => 'made',
+        remove: async (id) => void removed.push(id),
+      });
+      await run.catch(() => undefined);
+      expect(removed).toEqual(['made']);
+    }
+  });
+
+  it('refuses a second approval while the first is being written', async () => {
+    const { orchestrator, importExecutor } = makeOrchestrator();
+    const preview = await orchestrator.ingest({ source: 'text', text: { text: 'x' } });
+    const results = await Promise.allSettled([
+      orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' }),
+      orchestrator.approve(preview.jobId, { targetGraphId: 'graph-1' }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect(importExecutor.calls).toHaveLength(1);
   });
 
   it('applies reviewer edits before import', async () => {

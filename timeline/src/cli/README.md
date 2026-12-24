@@ -279,6 +279,10 @@ althistory ingest approve <jobId> -g <graphId>
 althistory ingest approve <jobId> --graph-name "Rome" --events <id>,<id>
 ```
 
+Without `--events` the rows `review` shows as `selected` are written. With
+`--graph-name` the app makes the graph and removes it if the import fails; a lost
+answer leaves what was written, so check `ingest jobs` before trying again.
+
 The app keeps jobs in memory, so a restart drops them, and only the API key
 that made a job can see it. The daemon takes the text or the page and nothing
 about how to read it (but `--mode`), so `--group-arcs`, `--infer-causes`,

@@ -243,6 +243,26 @@ describe('Ingestion routes', () => {
     expect((await request(app).get('/api/ingest/jobs').set('X-API-Key', NO_INGEST_KEY)).status).toBe(403);
   });
 
+  describe('approving (first review)', () => {
+    const approve = (body: Record<string, unknown>) =>
+      request(app)
+        .post('/api/ingest/jobs/job-1/approve')
+        .set('X-API-Key', INGEST_KEY)
+        .set('X-Graph-Id', 'graph-1')
+        .send(body);
+    const status = async () =>
+      (await request(app).get('/api/ingest/jobs/job-1').set('X-API-Key', INGEST_KEY)).body.status;
+
+    it.each([[{ approvedEventIds: [] }], [{ approvedEventIds: ['nope'] }], [{ approvedEventIds: 'event-1' }]])(
+      'refuses %j and keeps the review',
+      async (body) => {
+        await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
+        expect((await approve(body)).status).toBe(400);
+        expect(await status()).toBe('review');
+      }
+    );
+  });
+
   describe('text bound for a graph with a world calendar', () => {
     const calendars: Record<string, GraphCalendar> = {
       'graph-1': {
