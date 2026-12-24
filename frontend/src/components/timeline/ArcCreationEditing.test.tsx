@@ -286,7 +286,7 @@ describe('Arc Creation and Editing', () => {
       fireEvent.click(saveButton)
       
       await waitFor(() => {
-        expect(screen.getByText('Failed to save arc. Please try again.')).toBeInTheDocument()
+        expect(screen.getByText('The arc could not be saved: Save failed. Your changes are still here.')).toBeInTheDocument()
       })
     })
 
@@ -318,9 +318,8 @@ describe('Arc Creation and Editing', () => {
       fireEvent.click(deleteButton)
 
       const confirmation = screen.getByRole('dialog', { name: 'Delete arc' })
-      expect(confirmation).toHaveAccessibleDescription(expect.stringContaining('This arc has 1 child arcs'))
+      expect(confirmation).toHaveAccessibleDescription(expect.stringContaining('Its 1 child arc moves up a level'))
       // The child arcs are kept: they move up to this arc's parent.
-      expect(confirmation).toHaveAccessibleDescription(expect.stringContaining('move up a level'))
       expect(confirmation).not.toHaveAccessibleDescription(expect.stringContaining('also delete'))
     })
 

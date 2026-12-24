@@ -378,7 +378,8 @@ describe('GraphCopyModal', () => {
     // Mock copy name being set
     const mockCopyStateWithName = {
       ...mockUseGraphCopy.copyState,
-      copyName: 'Test Copy'
+      copyName: 'Test Copy',
+      selectedTimeRange: { start: new Date('1800-01-01'), end: new Date('1850-01-01') }
     }
     vi.mocked(useGraphCopy).mockReturnValue({
       ...mockUseGraphCopy,
@@ -398,6 +399,42 @@ describe('GraphCopyModal', () => {
     await user.click(createButton)
 
     expect(mockUseGraphCopy.createTimeRangeCopy).toHaveBeenCalled()
+  })
+
+  it('cannot make a time-range copy without a range, and says what is missing (#180)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useGraphCopy).mockReturnValue({
+      ...mockUseGraphCopy,
+      copyState: { ...mockUseGraphCopy.copyState, copyName: 'Test Copy', selectedTimeRange: null },
+    })
+    render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
+    await user.click(screen.getByLabelText(/Time-range copy/))
+    expect(screen.getByText('Create copy')).toBeDisabled()
+    expect(screen.getByText('Choose a start and an end to make the copy.')).toBeInTheDocument()
+  })
+
+  it('says the filter lists could not be loaded, with a retry, instead of leaving them empty (#161)', async () => {
+    const user = userEvent.setup()
+    const refetch = vi.fn()
+    vi.mocked(useEvents).mockReturnValue({ data: undefined, error: new Error('Network error'), refetch } as unknown as ReturnType<typeof useEvents>)
+    render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
+    await user.click(screen.getByLabelText(/Filtered copy/))
+    expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t load this graph’s actors, targets and arcs.')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks before closing over a typed name (#180)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useGraphCopy).mockReturnValue({
+      ...mockUseGraphCopy,
+      copyState: { ...mockUseGraphCopy.copyState, copyName: 'Test Copy' },
+    })
+    render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
+    await user.keyboard('{Escape}')
+    expect(mockOnClose).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(mockOnClose).toHaveBeenCalledTimes(1)
   })
 
   it('should call createFilteredCopy when creating filtered copy', async () => {

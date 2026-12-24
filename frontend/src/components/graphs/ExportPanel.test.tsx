@@ -133,6 +133,9 @@ const createMockExportManagement = (
   validateExport: vi.fn().mockResolvedValue({ valid: true, errors: [], warnings: [] }),
   setActiveJobId: vi.fn(),
   hasActiveJobs: false,
+  jobsError: null,
+  reloadJobs: vi.fn(),
+  isReloadingJobs: false,
   completedJobs: [mockCompletedJob],
   failedJobs: [],
   ...overrides
@@ -293,7 +296,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Download the whole graph/i }))
       
       await waitFor(() => {
-        expect(notices()).toContain('Export failed: Export failed')
+        expect(notices()).toContain('The export failed, and nothing was changed: Export failed')
       })
       
       consoleSpy.mockRestore()
@@ -409,6 +412,15 @@ describe('ExportPanel', () => {
     })
   })
 
+  it('says the earlier exports could not be listed, with a retry (#161)', async () => {
+    const reloadJobs = vi.fn()
+    vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ jobsError: new Error('Network error'), reloadJobs }))
+    render(<ExportPanel collapsible={false} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t load your recent exports. The server didn’t answer.')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(reloadJobs).toHaveBeenCalledTimes(1)
+  })
+
   describe('Prepare export file', () => {
     it('should display Start Export Job button', async () => {
       render(<ExportPanel />)
@@ -510,7 +522,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Prepare export file/i }))
       
       await waitFor(() => {
-        expect(notices()).toContain('Export failed: Creation failed')
+        expect(notices()).toContain('The export failed, and nothing was changed: Creation failed')
       })
       
       consoleSpy.mockRestore()
@@ -707,6 +719,9 @@ describe('ExportPanel', () => {
       }))
       
       vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({
+        jobsError: null,
+        reloadJobs: vi.fn(),
+        isReloadingJobs: false,
         completedJobs: manyJobs
       }))
       
@@ -720,6 +735,9 @@ describe('ExportPanel', () => {
 
     it('should not show recent exports section when no completed jobs', async () => {
       vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({
+        jobsError: null,
+        reloadJobs: vi.fn(),
+        isReloadingJobs: false,
         completedJobs: []
       }))
       

@@ -32,9 +32,10 @@
  *
  * What this does NOT do
  * ---------------------
- * - No server-side conflict resolution: the server's current state is never
- *   read back, so a queued update can overwrite a newer server-side change
- *   (last write wins by replay order).
+ * - No server-side conflict resolution: a queued update can overwrite a newer
+ *   server-side change to the same field (last write wins by replay order). The
+ *   server's state is read back only to lay an edit of some metadata keys over
+ *   the others (`metadataPatch.ts`).
  * - No idempotency keys: if the server applied a write but the response was
  *   lost, replay can apply it twice.
  * - `Retry-After` is honoured by the sender in `offlineSync.ts`, not here: a

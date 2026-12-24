@@ -520,6 +520,53 @@ describe('IngestionWizard', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('asks before Escape drops pasted text, and keeps it (#180)', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    renderWithProviders(<IngestionWizard isOpen onClose={onClose} />)
+    await user.click(screen.getByRole('tab', { name: 'Text' }))
+    const text = screen.getByLabelText(/Text to extract/)
+    await user.click(text)
+    await user.paste('The Battle of Hastings was fought in 1066.')
+
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(text).toHaveValue('The Battle of Hastings was fought in 1066.')
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['Text', /Text to extract/],
+    ['Wikidata', /Subject Wikidata ID/],
+    ['Wikipedia', /URL/],
+  ])('asks when Escape follows the paste at once, on the %s tab', async (tab, label) => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    renderWithProviders(<IngestionWizard isOpen onClose={onClose} />)
+    await user.click(screen.getByRole('tab', { name: tab }))
+    const field = screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(label)
+    // Outside act(), which would run the work React had put off until after the key.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const was = env.IS_REACT_ACT_ENVIRONMENT
+    env.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, 'Q692')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await Promise.resolve()
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = was
+    }
+    expect(onClose).not.toHaveBeenCalled()
+    expect(await screen.findByRole('dialog', { name: 'Discard your changes?' })).toBeInTheDocument()
+  })
+
   it('closes the source step without asking', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

@@ -78,12 +78,15 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       event: Event,
       relationships: CausalRelationship[],
       /** The graph's events (the caller's query data), to name a link's other end. */
-      graphEvents: readonly Event[]
+      graphEvents: readonly Event[],
+      /** The graph the event is in: the delete, its undo and its redo all go there. */
+      graphId: string | null = getTabGraphId()
     ): Promise<void> => {
+      const scope = graphId ? { graphId } : {}
       const links = relationships.filter(
         (link) => link.cause_event_id === event.id || link.effect_event_id === event.id
       )
-      const outcome = await deleteEvent(event.id)
+      const outcome = await deleteEvent({ id: event.id, ...scope })
       if (outcome.delivery === 'queued') return
       // This event may be a copy an earlier undo restored: it is gone again.
       liveCopies.get(event.id)?.()
@@ -160,6 +163,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
               target: event.target,
               timestamp: event.timestamp,
               metadata: event.metadata,
+              ...scope,
             }
             let withoutArc: string | null = null
             const created = await createEvent(copy).catch((error: unknown) => {
@@ -202,6 +206,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
                     confidence: link.confidence,
                     relationship_type: link.relationship_type,
                   },
+                  ...scope,
                 })
               } catch (linkError) {
                 if (isRefusal(linkError)) {
@@ -252,7 +257,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
           const graph = openGraphId()
           clearFailure()
           try {
-            const again = await deleteEvent(currentId)
+            const again = await deleteEvent({ id: currentId, ...scope })
             // Deleted again (or queued to be, offline): "is back, but…" no longer holds.
             clearState()
             liveCopies.delete(currentId)

@@ -5,8 +5,9 @@
  * Includes validation and loading states.
  */
 
-import { memo, useState, useCallback, useEffect } from 'react'
+import { memo, useState, useCallback, useEffect, useRef } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { CreateGraphRequest } from '@/types'
 import { WorldCalendarFields } from './WorldCalendarFields'
 import { useCalendarDraft } from './useCalendarDraft'
@@ -19,6 +20,8 @@ interface CreateGraphModalProps {
   onClose: () => void
   /** Called when a new graph should be created */
   onCreate: (request: CreateGraphRequest) => void | Promise<void>
+  /** What the name starts as. */
+  initialName?: string
   /** Whether a create operation is in progress */
   isCreating?: boolean
 }
@@ -31,9 +34,10 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   isOpen,
   onClose,
   onCreate,
+  initialName = '',
   isCreating = false,
 }: CreateGraphModalProps) {
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initialName)
   const [description, setDescription] = useState('')
   const [errors, setErrors] = useState<FormErrors>({})
   const [touched, setTouched] = useState<Record<string, boolean>>({})
@@ -43,13 +47,14 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   // Reset form when modal opens
   useEffect(() => {
     if (isOpen) {
-      setName('')
+      setName(initialName)
       setDescription('')
       setErrors({})
       setTouched({})
+      typedName.current = false
       resetCalendar(null)
     }
-  }, [isOpen, resetCalendar])
+  }, [isOpen, initialName, resetCalendar])
 
   // Validation
   const validate = useCallback((): boolean => {
@@ -68,7 +73,11 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   }, [name])
 
   // Handle field blur for validation
+  const typedName = useRef(false)
   const handleBlur = useCallback((field: string) => {
+    // A name not begun is not a mistake yet; and the message appearing as the
+    // button below is pressed moved it from under the pointer, losing the click.
+    if (field === 'name' && !typedName.current) return
     setTouched(prev => ({ ...prev, [field]: true }))
     validate()
   }, [validate])
@@ -101,15 +110,16 @@ export const CreateGraphModal = memo(function CreateGraphModal({
     }
   }, [name, description, validate, calendarDraft, onCreate, onClose, isCreating])
 
-  const handleCancel = useCallback(() => {
-    onClose()
-  }, [onClose])
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(
+    isOpen && (name.trim() !== initialName.trim() || description.trim() !== '' || calendarDraft.dirty),
+    onClose
+  )
 
   const footer = (
     <div className="flex justify-end gap-3">
       <button
         type="button"
-        onClick={handleCancel}
+        onClick={requestClose}
         disabled={isCreating}
         className="px-4 py-2 text-sm text-ink-secondary hover:bg-subtle rounded transition-colors disabled:opacity-50"
       >
@@ -139,11 +149,13 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   return (
     <ModalBase
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={requestClose}
       title="Create New Graph"
       size="md"
+      busy={isCreating}
       footer={footer}
     >
+      {discardDialog}
       <form id="create-graph-form" onSubmit={handleSubmit} className="space-y-4">
         {/* Name Input */}
         <div>
@@ -154,7 +166,10 @@ export const CreateGraphModal = memo(function CreateGraphModal({
             id="graph-name"
             type="text"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              typedName.current = true
+              setName(e.target.value)
+            }}
             onBlur={() => handleBlur('name')}
             placeholder="Enter graph name..."
             className={`

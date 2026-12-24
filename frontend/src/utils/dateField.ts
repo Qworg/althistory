@@ -86,15 +86,6 @@ export function isNativeDateValue(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)?$/.test(value)
 }
 
-/**
- * Whether text is year-first text for a date the picker cannot hold, which
- * the field reads as every other typed date: an era ("44 BCE"), a sign, or a
- * year of five digits or more.
- */
-function isTypedYearText(value: string): boolean {
-  return /\b(?:BCE|BC|CE|AD)\b/i.test(value) || /^[+-]/.test(value.trim()) || /^\d{5,}/.test(value.trim())
-}
-
 export type DateFieldRead = { ok: true; iso: string; precision: DatePrecision } | { ok: false; error: string }
 
 /** A field's value as an instant, or why it names none. */
@@ -106,12 +97,10 @@ export function readDateFieldValue(
   if (world) return readDateEntry(value, world, options.edge ?? 'start')
   const field = readDateField(value)
   if (!field) {
-    // A date the picker cannot hold, typed year first as the rest of the app reads it.
-    if (isTypedYearText(value)) {
-      const typed = readDateEntry(value, null, options.edge ?? 'start')
-      return typed.ok ? { ok: true, iso: typed.iso, precision: typed.precision } : { ok: false, error: typed.error }
-    }
-    return { ok: false, error: 'Give a whole date.' }
+    // Typed, year first, as the event form and the filters read a date: "1843",
+    // "1843-11", "44 BCE". A picker never gives part of a date.
+    const typed = readDateEntry(value, null, options.edge ?? 'start')
+    return typed.ok ? { ok: true, iso: typed.iso, precision: typed.precision } : { ok: false, error: typed.error }
   }
   // A date alone as an end is its last moment (Req 15), as in a world and in a filter.
   const start = toAxisTime(field.date)

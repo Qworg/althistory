@@ -61,7 +61,7 @@ function CountCard({
 const MODE_OPTIONS: ReadonlyArray<{ value: ImportMode; label: string; hint: string }> = [
   { value: 'create-new', label: 'Create New Graph', hint: 'Import into a brand new graph (no conflicts possible)' },
   { value: 'merge', label: 'Merge into Current Graph', hint: 'Add new entities, skip existing ones with same IDs' },
-  { value: 'replace', label: 'Replace Current Graph', hint: 'The graph becomes the document: whatever the document does not name is deleted' },
+  { value: 'replace', label: 'Replace Current Graph', hint: 'Make this graph match the file. Anything not in the file is deleted.' },
 ]
 
 /** The keys that move between (and select) radios in a group. */
@@ -140,7 +140,8 @@ export function ImportPreviewStep({
           colorClass="bg-green-50 text-green-800"
         />
         <CountCard
-          title="To Update"
+          // A replace makes each of these again as the file has it, changed or not.
+          title={mode === 'replace' ? 'Already in the graph' : 'To Update'}
           counts={toUpdate}
           colorClass="bg-blue-50 text-blue-800"
         />

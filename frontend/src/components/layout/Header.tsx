@@ -38,6 +38,8 @@ export function Header({ isMobile, layoutMode }: HeaderProps) {
   }, [])
   const sidebarCollapsed = useGlobalStore((state) => state.uiState.sidebarCollapsed)
   const [isGraphManagerOpen, setIsGraphManagerOpen] = useState(false)
+  // Set when the manager is opened on its New Graph form, with the name typed in the picker.
+  const [newGraph, setNewGraph] = useState<{ name: string } | null>(null)
   const accessProblem = useApiAccess()
   // The not-found page has no view for the toolbar to act on.
   const onView = isViewPath(useLocation().pathname)
@@ -92,7 +94,10 @@ export function Header({ isMobile, layoutMode }: HeaderProps) {
           <div className={`flex items-center min-w-0 ${isMobile ? 'flex-1 justify-end gap-1' : 'gap-4'}`}>
             {/* Req 17.1: the active graph is always switchable from the header. */}
             <GraphSelector
-              onOpenManager={() => setIsGraphManagerOpen(true)}
+              onOpenManager={(options) => {
+                setNewGraph(options?.create ?? null)
+                setIsGraphManagerOpen(true)
+              }}
               sheet={isMobile}
               className={isMobile ? 'min-w-0 flex-1 [&>button]:w-full [&>button]:min-h-11' : ''}
             />
@@ -128,6 +133,7 @@ export function Header({ isMobile, layoutMode }: HeaderProps) {
       {/* Req 17.2-17.5: full graph management, opened from the selector. */}
       <GraphManagerModal
         isOpen={isGraphManagerOpen}
+        newGraph={newGraph}
         onClose={() => setIsGraphManagerOpen(false)}
       />
     </header>
