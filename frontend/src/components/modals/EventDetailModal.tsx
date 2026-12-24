@@ -8,7 +8,7 @@ import { formatHistoricalDateAt, formatEventDate } from '@/utils/historicalTime'
 import { Portal } from '@/components/ui/Portal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { useDialog } from './useDialog'
-import { causalOrderRefusal } from './eventDetailModalUtils'
+import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
 
 /** The fields checked on save, in the order they appear (and are focused). */
 const VALIDATED_FIELDS = ['description', 'actor', 'target', 'timestamp', 'cause-evidence'] as const
@@ -452,10 +452,13 @@ export function EventDetailModal({
       console.error('Failed to save event:', error)
       // A date refused for the event's causal links says why, on the date field (#59).
       const refusal = causalOrderRefusal(error)
+      const outside = outsideArcRefusal(error)
       setErrors(
         refusal
           ? { submit: 'The event was not saved: its new date conflicts with one of its causal links.', timestamp: refusal }
-          : { submit: 'The event could not be saved. Your changes are still here; try again.' }
+          : outside
+            ? { submit: 'The event was not saved: its date is outside its arc.', timestamp: outside }
+            : { submit: 'The event could not be saved. Your changes are still here; try again.' }
       )
     } finally {
       setIsLoading(false)

@@ -72,6 +72,30 @@ describe('useUndoableEventDelete', () => {
     expect(deleteEvent).toHaveBeenLastCalledWith('e1-restored')
   })
 
+  it('brings an event back without its arc when the arc no longer takes it, and says so (#159)', async () => {
+    createEvent.mockRejectedValueOnce(
+      Object.assign(new Error('Event "Babbage" is placed in arc "arc1", which is not an arc of this graph.'), { status: 400 })
+    )
+    const record = vi.fn<(entry: EditHistoryEntry) => void>()
+    const { result } = renderHook(() => useUndoableEventDelete(record))
+    await act(() => result.current(event, [link('l1', 'e0', 'e1')], []))
+    await expect(record.mock.calls[0]![0].undo()).resolves.toBe(true)
+    expect(createEvent).toHaveBeenLastCalledWith(expect.objectContaining({ metadata: { confidence: 0.9 } }))
+    expect(createLink).toHaveBeenCalledTimes(1)
+    expect(messages()).toEqual([
+      '"Babbage completes the Engine" is back, but not in its arc: Event "Babbage" is placed in arc "arc1", which is not an arc of this graph.',
+    ])
+  })
+
+  it('does not try again without the arc when the server failed for another reason', async () => {
+    createEvent.mockRejectedValueOnce(Object.assign(new Error('Server error'), { status: 500 }))
+    const record = vi.fn<(entry: EditHistoryEntry) => void>()
+    const { result } = renderHook(() => useUndoableEventDelete(record))
+    await act(() => result.current(event, [], []))
+    await expect(record.mock.calls[0]![0].undo()).resolves.toBe(false)
+    expect(createEvent).toHaveBeenCalledTimes(1)
+  })
+
   it('records nothing for a delete queued offline', async () => {
     deleteEvent.mockResolvedValue({ delivery: 'queued', mutation: {} })
     const record = vi.fn()

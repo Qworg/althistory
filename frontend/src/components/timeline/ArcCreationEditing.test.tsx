@@ -267,6 +267,16 @@ describe('Arc Creation and Editing', () => {
       expect(screen.queryByText(/Please try again/)).not.toBeInTheDocument()
     })
 
+    it("shows the server's refusal of a range that leaves events outside it (#159)", async () => {
+      const message = 'Arc "Test Arc" cannot run from 1890 to 1900: 1 event in it would fall outside: "First run" (1843).'
+      const refusal = Object.assign(new Error(message), { status: 400, code: 'TEMPORAL_CONSTRAINT' })
+      render(<ArcDetailPanel {...defaultProps} onSave={vi.fn().mockRejectedValue(refusal)} />)
+      fireEvent.change(screen.getByDisplayValue('Test Arc'), { target: { value: 'Renamed' } })
+      fireEvent.click(screen.getByText('Save Changes'))
+      expect(await screen.findByText(message)).toBeInTheDocument()
+      expect(screen.queryByText(/Please try again/)).not.toBeInTheDocument()
+    })
+
     it('should handle save errors', async () => {
       const mockOnSave = vi.fn().mockRejectedValue(new Error('Save failed'))
       render(<ArcDetailPanel {...defaultProps} onSave={mockOnSave} />)
@@ -625,6 +635,17 @@ describe('Arc Creation and Editing', () => {
       await waitFor(() => {
         expect(mockOnAssign).toHaveBeenCalledWith(mockEvent.id, mockArc.id)
       })
+    })
+
+    it("shows the server's reason when it refuses the arc (#159)", async () => {
+      const user = userEvent.setup()
+      mockOnAssign.mockRejectedValue(new Error('Event "Event 1" falls outside arc "Test Arc".'))
+      render(<EventArcAssignment {...assignmentProps} />)
+      await user.click(screen.getByDisplayValue(mockArc.id))
+      await user.click(screen.getByText('Assign'))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'The event was not assigned: Event "Event 1" falls outside arc "Test Arc".'
+      )
     })
   })
 

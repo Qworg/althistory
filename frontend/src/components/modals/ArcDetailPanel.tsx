@@ -9,6 +9,7 @@ import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 import { ArcEditRefused } from './arcEditRefused'
+import { outsideArcRefusal } from './eventDetailModalUtils'
 import { arcSpanContains, parentArcRefusal, possibleParentArcs } from '@/components/views/timelineInteractionUtils'
 import { useDialog } from './useDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -302,9 +303,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       onClose()
     } catch (error) {
       // A refusal says why, where the range is edited; a retry would not help.
+      const refused = error instanceof ArcEditRefused ? error.message : outsideArcRefusal(error)
       setErrors(
-        error instanceof ArcEditRefused
-          ? { time_range: error.message }
+        refused
+          ? { time_range: refused }
           : { general: `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` }
       )
     } finally {

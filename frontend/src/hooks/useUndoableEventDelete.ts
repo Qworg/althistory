@@ -12,6 +12,11 @@ function sentence(error: unknown): string {
   return text.replace(/[.\s]+$/, '')
 }
 
+/** Whether the server refused what was sent (a 400), rather than failing or being out of reach. */
+function isBadRequest(error: unknown): boolean {
+  return error instanceof Error && (error as { status?: unknown }).status === 400
+}
+
 /** The graph this tab has open now, as the rest of the app reads it. */
 function openGraphId(): string | null {
   return getTabGraphId()
@@ -149,12 +154,22 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
           const graph = openGraphId()
           clearFailure()
           try {
-            const created = await createEvent({
+            const copy = {
               description: event.description,
               actor: event.actor,
               target: event.target,
               timestamp: event.timestamp,
               metadata: event.metadata,
+            }
+            let withoutArc: string | null = null
+            const created = await createEvent(copy).catch((error: unknown) => {
+              // Its arc may be gone, or no longer hold its date: bring the event
+              // back without the arc rather than lose it.
+              if (!isBadRequest(error) || !event.metadata?.arcId) throw error
+              const metadata = { ...event.metadata }
+              delete metadata.arcId
+              withoutArc = sentence(error)
+              return createEvent({ ...copy, metadata })
             })
             if (created.delivery === 'queued') {
               tell(graph, 'You are offline, so the deletion cannot be undone yet.', 'failure', 'network')
@@ -165,6 +180,9 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             // A step that re-creates the event follows a delete, which already took
             // down what was said before, so there is nothing to clear here.
             liveCopies.set(restoredId, clearState)
+            if (withoutArc !== null) {
+              tell(graph, `"${event.description}" is back, but not in its arc: ${withoutArc}.`, 'state')
+            }
             let lostLinks = 0
             // After the first refusal (429) no more are sent: the rest would be
             // refused too. They are named in the notice, not retried.

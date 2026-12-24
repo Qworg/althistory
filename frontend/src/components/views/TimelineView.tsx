@@ -96,6 +96,8 @@ type EditModalState = {
 
 /** No events yet: one array, so the memos that read it stay put. */
 const NO_EVENTS: Event[] = []
+/** How many of the events a resize would leave behind its refusal names, as the server's does. */
+const MAX_NAMED_EVENTS = 5
 
 /** How long typing in the search (or changing a filter) must pause before the server is asked. */
 const SERVER_FILTER_SETTLE_MS = 300
@@ -562,10 +564,10 @@ export function TimelineView() {
   /**
    * Why moving `event` to `newTimestamp` would be refused, or null.
    *
-   * Reject rather than save-with-warning: arc membership is derived purely
-   * from time bounds and events carry no explicit arc id, so a saved retime
-   * that leaves an arc silently rewrites which arc contains the event with no
-   * record of intent. Reassignment has its own explicit flow, so drag stays a
+   * Reject rather than save-with-warning: the server refuses an event placed in
+   * an arc (`metadata.arcId`) a date outside it, and for one that is in an arc
+   * by its date alone a saved retime would silently rewrite which arc contains
+   * it. Reassignment has its own explicit flow, so drag stays a
    * within-arc operation; the constraint is surfaced instead of written.
    */
   const eventMoveViolation = useCallback((event: Event, newTimestamp: Date): string | null => {
@@ -590,7 +592,9 @@ export function TimelineView() {
           verb: 'shrink',
           reason:
             `${excludedEvents.length} contained ` +
-            `${excludedEvents.length === 1 ? 'event' : 'events'} would fall outside the new range`,
+            `${excludedEvents.length === 1 ? 'event' : 'events'} would fall outside the new range: ` +
+            excludedEvents.slice(0, MAX_NAMED_EVENTS).map((event) => `"${event.description}"`).join(', ') +
+            (excludedEvents.length > MAX_NAMED_EVENTS ? ` and ${excludedEvents.length - MAX_NAMED_EVENTS} more` : ''),
         }
       }
 
