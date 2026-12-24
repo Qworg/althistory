@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { VersionRepository, UnreadableVersionError } from './VersionRepository';
-import type { PackFile } from '../models/Graph';
+import { openPack, readPackEnvelope, type PackContent, type PackEnvelope } from './treeStorage';
 
 /**
  * The version store on a real directory, after a crash or alongside other
@@ -165,12 +165,13 @@ describe('VersionRepository durability', () => {
   });
 
   describe('packing (#80)', () => {
-    const packsOf = async (): Promise<Array<{ file: string; pack: PackFile; size: number }>> => {
+    const packsOf = async (): Promise<Array<{ file: string; pack: PackEnvelope & PackContent; size: number }>> => {
       const files = await fs.promises.readdir(path.join(graphDir, 'packs'));
       return Promise.all(
         files.map(async (file) => {
           const text = await fs.promises.readFile(path.join(graphDir, 'packs', file), 'utf-8');
-          return { file, pack: JSON.parse(text) as PackFile, size: text.length };
+          const envelope = readPackEnvelope(text);
+          return { file, pack: { ...envelope, ...(await openPack(envelope)) }, size: text.length };
         })
       );
     };

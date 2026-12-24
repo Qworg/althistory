@@ -115,7 +115,7 @@ import {
   datePrecisionOf,
   formatHistoricalDateAt,
 } from '@althistory/calendar';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import type { IGraph } from '@/models/Graph';
 import { validateCausalRelationshipFields } from '@/services/CausalService';
@@ -304,6 +304,11 @@ export class DirectEngine implements IEngine {
         ...(v.label ? { label: v.label } : {}),
       })),
     };
+  }
+
+  async getGraphStorage(id: string): Promise<GraphStorage> {
+    const container = await this.getInitializedContainer();
+    return container.graphService.getStorage(id);
   }
 
   async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {

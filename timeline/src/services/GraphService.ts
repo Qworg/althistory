@@ -9,6 +9,7 @@ import {
   CreateGraphRequest,
   UpdateGraphRequest,
   BranchGraphRequest,
+  GraphStorage,
   MergeGraphRequest,
   MergeChange,
   MergeConflict,
@@ -944,6 +945,13 @@ export class GraphService {
     await this.usableGraph(graphId);
 
     return this.graphRepository.gc(graphId);
+  }
+
+  /** What a graph takes on disk. */
+  async getStorage(graphId: string): Promise<GraphStorage> {
+    await this.usableGraph(graphId);
+
+    return this.graphRepository.getStorage(graphId);
   }
 
   // Private helper methods

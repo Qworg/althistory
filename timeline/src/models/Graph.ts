@@ -478,6 +478,30 @@ export interface PackFile {
   versions: VersionRef[];
 }
 
+/** Files of a graph on disk: how many, and the space they take there. */
+export interface StorageUse {
+  files: number;
+  bytes: number;
+}
+
+/** What a graph takes on disk (backups and exports are not counted). */
+export interface GraphStorage extends StorageUse {
+  /** How much of `bytes` is in files another graph uses too (a branch may share its original's records). */
+  sharedBytes: number;
+  parts: {
+    /** Records, and the trees of the versions not packed yet. */
+    objects: StorageUse;
+    /** The versions not packed yet. */
+    versions: StorageUse;
+    /** Older versions with their trees and records, compressed. */
+    packs: StorageUse;
+    /** The graph as it is now, as local mode serves it. */
+    live: StorageUse;
+    /** Its metadata. */
+    other: StorageUse;
+  };
+}
+
 /**
  * Why a record needs a choice:
  *

@@ -1,0 +1,166 @@
+/**
+ * What reads and writes a graph's version files, on a graph large enough for
+ * its trees to be stored as differences: branch, merge, rollback, restore of a
+ * deleted event, copy, export of a version, import, collection, deletion, and
+ * the size on disk (issue 171).
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import express, { Express } from 'express';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { loadConfig, initializeDatabaseManager } from '@/utils';
+import { initializeContainer, cleanupContainer, Container } from '@/container';
+import { apiRouter } from '@/api/routes';
+import { errorHandler, injectContainer } from '@/api/middleware';
+import { DirectEngine } from '@/cli/engine/DirectEngine';
+import type { GraphStorage } from '@/models/Graph';
+
+type Body = Record<string, unknown>;
+
+describe('version files stored as differences', () => {
+  let app: Express;
+  let container: Container;
+  let dir: string;
+  let graph: string;
+  const key = `ak_storage_${'x'.repeat(32)}`;
+  const SIZE = 80;
+  /** Descriptions by event id, as each version holds them. */
+  const versions: Array<Record<string, string>> = [];
+  const ids: string[] = [];
+
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'version-storage-api-'));
+    process.env.LOCAL_EXECUTION_ENABLED = 'true';
+    process.env.ADMIN_API_KEY = key;
+    process.env.LOCAL_DATA_DIR = dir;
+    process.env.LOCAL_GRAPH_FILE = 'version-storage.json';
+    process.env.LOCAL_BACKUP_ENABLED = 'false';
+    const config = loadConfig();
+    container = initializeContainer(initializeDatabaseManager(config.database), config);
+    await container.initialize();
+    app = express();
+    app.use(express.json({ limit: '20mb' }));
+    app.use(injectContainer);
+    app.use('/api', apiRouter);
+    app.use(errorHandler);
+
+    graph = (await container.graphService.createGraph({ name: 'Large enough' } as never)).id;
+    const said: Record<string, string> = {};
+    for (let i = 0; i < SIZE; i++) {
+      const description = `Event ${i}`;
+      const { body } = await send('post', '/events', graph, {
+        description,
+        actor: 'Actor',
+        target: 'Target',
+        timestamp: `${1800 + i}-01-01T00:00:00.000Z`,
+      });
+      ids.push(body.data.id as string);
+      said[body.data.id as string] = description;
+      versions.push({ ...said });
+    }
+    for (let i = 0; i < 130; i++) {
+      const id = ids[(i * 7) % 5];
+      await send('put', `/events/${id}`, graph, { description: `Edit ${i}` });
+      said[id] = `Edit ${i}`;
+      versions.push({ ...said });
+    }
+    await container.versionRepository.waitForPacking(graph);
+  }, 120_000);
+
+  afterAll(async () => {
+    await cleanupContainer();
+    delete process.env.ADMIN_API_KEY;
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  async function send(method: 'get' | 'post' | 'put' | 'delete', url: string, on: string, body?: Body) {
+    const call = request(app)[method](`/api${url}`).set('X-API-Key', key).set('X-Graph-Id', on);
+    const response = await (body ? call.send(body) : call);
+    if (response.status >= 300) throw new Error(`${method} ${url}: ${response.status} ${response.text}`);
+    return response;
+  }
+  const saidBy = (events: Array<{ id: string; description: string }>) =>
+    Object.fromEntries(events.map(({ id, description }) => [id, description]));
+  const at = async (on: string, version?: number) =>
+    saidBy(
+      (await send('get', `/graphs/${on}/data${version === undefined ? '' : `?version=${version}`}`, on)).body.data
+        .events
+    );
+  const filesOf = (on: string, folder: string) => fs.readdir(path.join(dir, 'graphs', on, folder));
+
+  it('keeps differences and a pack, and reads and exports any version', async () => {
+    expect((await filesOf(graph, 'objects')).some((file) => file.endsWith('.tree'))).toBe(true);
+    expect(await filesOf(graph, 'packs')).not.toHaveLength(0);
+    for (const version of [0, 1, 60, SIZE, 100, 101, 150, versions.length - 1]) {
+      expect(await at(graph, version)).toEqual(versions[version]);
+      const { body } = await send('post', '/export/sync', graph, { graphId: graph, scope: 'full', version });
+      const document = (body.data?.data ? body.data : body) as { data: { events: never[] } };
+      expect(saidBy(document.data.events)).toEqual(versions[version]);
+    }
+  });
+
+  it('branches, edits both, merges back, and rolls back', async () => {
+    const branch = (await send('post', `/graphs/${graph}/branch`, graph, { name: 'Branch' })).body.data.id as string;
+    expect(await at(branch)).toEqual(versions[versions.length - 1]);
+    await send('put', `/events/${ids[50]}`, branch, { description: 'Edited in the branch' });
+    await send('put', `/events/${ids[51]}`, graph, { description: 'Edited in the original' });
+    await send('post', `/graphs/${graph}/merge`, graph, { sourceGraphId: branch, conflictResolution: 'manual' });
+    const merged = {
+      ...versions[versions.length - 1],
+      [ids[50]]: 'Edited in the branch',
+      [ids[51]]: 'Edited in the original',
+    };
+    expect(await at(graph)).toEqual(merged);
+
+    await send('post', `/graphs/${graph}/rollback/90`, graph);
+    expect(await at(graph)).toEqual(versions[90]);
+
+    // The original gone, the branch is whole.
+    const copy = (await send('post', `/graphs/${graph}/branch`, graph, { name: 'Second' })).body.data.id as string;
+    await container.graphRepository.hardDelete(branch);
+    await expect(filesOf(branch, 'objects')).rejects.toThrow('ENOENT');
+    expect(await at(copy)).toEqual(versions[90]);
+    expect(await at(graph, 150)).toEqual(versions[150]);
+  });
+
+  it('restores a deleted event as it was', async () => {
+    const before = await at(graph);
+    await send('delete', `/events/${ids[70]}`, graph);
+    expect(await at(graph)).not.toHaveProperty(ids[70]);
+    await send('post', `/events/${ids[70]}/restore`, graph);
+    expect(await at(graph)).toEqual(before);
+  });
+
+  it('collects garbage without losing a version', async () => {
+    await send('post', `/graphs/${graph}/gc`, graph);
+    for (const version of [0, 79, 101, 170, versions.length - 1])
+      expect(await at(graph, version)).toEqual(versions[version]);
+  });
+
+  it('says what the graph takes on disk, in the API and the CLI', async () => {
+    const { data } = (await send('get', `/graphs/${graph}/storage`, graph)).body as { data: GraphStorage };
+    const parts = Object.values(data.parts);
+    expect(data.files).toBe(parts.reduce((sum, { files }) => sum + files, 0));
+    expect(data.bytes).toBe(parts.reduce((sum, { bytes }) => sum + bytes, 0));
+    expect(data.parts.objects.files).toBe((await filesOf(graph, 'objects')).length);
+    expect(data.parts.packs.files).toBe((await filesOf(graph, 'packs')).length);
+    expect(data.parts.live.files).toBeGreaterThan(0);
+    expect(data.parts.packs.bytes).toBeGreaterThan(0);
+
+    // A file with two names is on disk once: it is said to be shared.
+    const [record] = (await filesOf(graph, 'objects')).filter((file) => file.endsWith('.json'));
+    const file = path.join(dir, 'graphs', graph, 'objects', record);
+    await fs.link(file, path.join(dir, 'also-here.json'));
+    const { blocks } = await fs.stat(file);
+    const engine = new DirectEngine();
+    const said = await engine.getGraphStorage(graph);
+    expect(said.sharedBytes).toBe(data.sharedBytes + blocks * 512);
+    expect(said.bytes).toBe(data.bytes);
+
+    const missing = await request(app).get('/api/graphs/graph_none/storage').set('X-API-Key', key);
+    expect(missing.status).toBe(404);
+  });
+});

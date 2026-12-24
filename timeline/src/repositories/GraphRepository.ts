@@ -8,6 +8,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError } from '@/utils/errors';
+import { GRAPHS_LIVE_DIRECTORY } from '@/utils/GraphContextStore';
+import { syncedSidecarPath } from '@/utils/LocalGraphStore';
 import { logger } from '@/utils/logger';
 import {
   Graph,
@@ -20,6 +22,8 @@ import {
   VersionOperation,
   MergeParent,
   EntityType,
+  GraphStorage,
+  StorageUse,
   TreeObject,
 } from '../models/Graph';
 import {
@@ -886,6 +890,48 @@ export class GraphRepository {
    */
   async gc(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
     return this.versionRepository.gc(graphId);
+  }
+
+  /** What the graph takes on disk. It asks for the size of each file and reads none. */
+  async getStorage(graphId: string): Promise<GraphStorage> {
+    const none = (): StorageUse => ({ files: 0, bytes: 0 });
+    const parts = { objects: none(), versions: none(), packs: none(), live: none(), other: none() };
+    let sharedBytes = 0;
+    const add = async (part: StorageUse, file: string): Promise<void> => {
+      // One removed since it was listed (packed, a temporary file) is not counted.
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (!stat?.isFile()) return;
+      // Small files take a whole block; Windows does not say how many.
+      const bytes = stat.blocks === undefined ? stat.size : stat.blocks * 512;
+      part.files += 1;
+      part.bytes += bytes;
+      if (stat.nlink > 1) sharedBytes += bytes;
+    };
+    const graphDir = path.join(this.dataDir, 'graphs', graphId);
+    for (const [part, dir] of [
+      [parts.objects, path.join(graphDir, 'objects')],
+      [parts.versions, path.join(graphDir, 'versions')],
+      [parts.packs, path.join(graphDir, 'packs')],
+      [parts.other, graphDir],
+    ] as const) {
+      const files = await fs.promises.readdir(dir).catch((error: unknown) => {
+        if (isMissingFile(error)) return [];
+        throw error;
+      });
+      for (let i = 0; i < files.length; i += 100) {
+        await Promise.all(files.slice(i, i + 100).map((file) => add(part, path.join(dir, file))));
+      }
+    }
+    const live = path.join(this.dataDir, GRAPHS_LIVE_DIRECTORY, `${graphId}.json`);
+    for (const file of [live, syncedSidecarPath(live)]) await add(parts.live, file);
+
+    const all = Object.values(parts);
+    return {
+      files: all.reduce((sum, part) => sum + part.files, 0),
+      bytes: all.reduce((sum, part) => sum + part.bytes, 0),
+      sharedBytes,
+      parts,
+    };
   }
 
   // Private helper methods

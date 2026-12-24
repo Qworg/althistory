@@ -24,7 +24,7 @@ import {
   ApproveIngestionOptions,
 } from '../types';
 import type { CausalPathsResult } from '../utils/causalPaths';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 
 /**
  * What a caller can ask of a generation run: to hear how it is going, and to be
@@ -66,6 +66,8 @@ export interface IEngine {
   getGraph(id: string): Promise<GraphSummaryDto>;
   /** The graph's versions, newest first. */
   listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;
+  /** What the graph takes on disk. */
+  getGraphStorage(id: string): Promise<GraphStorage>;
   branchGraph(id: string, name: string): Promise<GraphSummaryDto>;
   /** Merge `sourceId` into `targetId`; refused (a `CLIError`) rather than choosing a side (see `mergeGraphs.ts`). */
   mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome>;

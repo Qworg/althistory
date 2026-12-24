@@ -14,7 +14,7 @@ import {
   storedCalendarSet,
   toInstant,
 } from '@althistory/calendar';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import { IEngine, type GenerationRunHooks } from './IEngine';
 import {
@@ -434,6 +434,15 @@ export class RemoteEngine implements IEngine {
       return this.toGraphSummary(unwrap(res.data));
     } catch (err) {
       return this.handleError(err, `getting graph ${id}`);
+    }
+  }
+
+  async getGraphStorage(id: string): Promise<GraphStorage> {
+    try {
+      const res = await this.client.get(`/api/graphs/${graphSegment(id)}/storage`);
+      return unwrap(res.data) as unknown as GraphStorage;
+    } catch (err) {
+      return this.handleError(err, `reading the size of graph ${id}`);
     }
   }
 

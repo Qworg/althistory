@@ -829,6 +829,9 @@ describe('VersionRepository Unit Tests', () => {
         if (versionMatch) {
           return JSON.stringify(versions[parseInt(versionMatch[1])]);
         }
+        // The pack is read back before anything is removed.
+        const pack = vi.mocked(fs.promises.writeFile).mock.calls.find((call) => String(call[0]).startsWith(pathStr));
+        if (pathStr.includes('packs/') && pack) return pack[1] as string;
         if (pathStr.includes('hash-')) {
           return JSON.stringify({ type: 'event', data: { id: 'e1' } });
         }
@@ -861,6 +864,9 @@ describe('VersionRepository Unit Tests', () => {
         if (versionMatch) {
           return JSON.stringify(versions[parseInt(versionMatch[1])]);
         }
+        // The pack is read back before anything is removed.
+        const pack = vi.mocked(fs.promises.writeFile).mock.calls.find((call) => String(call[0]).startsWith(pathStr));
+        if (pathStr.includes('packs/') && pack) return pack[1] as string;
         throw new Error('ENOENT');
       });
 

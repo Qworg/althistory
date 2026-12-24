@@ -330,6 +330,26 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     });
 
   graphCmd
+    .command('storage <id>')
+    .description('Show what a graph takes on disk, in bytes: its records, its version history and its live store')
+    .action(async (id: string) => {
+      const opts = program.opts<GlobalCLIOptions>();
+      const ctx = context(opts);
+      const start = Date.now();
+      try {
+        const engine = await ctx.getEngine();
+        const res = await engine.getGraphStorage(id);
+        const output = formatOutput(res, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: id,
+        });
+        process.stdout.write(output + '\n');
+      } finally {
+        await ctx.shutdown();
+      }
+    });
+
+  graphCmd
     .command('rollback <id> <version>')
     .description('Roll a graph back to a version ("2" or "v2"; see "graph versions"), as a new version')
     .action(async (id: string, version: string) => {

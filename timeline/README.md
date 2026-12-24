@@ -177,8 +177,9 @@ data/
 │   └── <graphId>/                    # A graph's metadata and version store
 │       ├── current.json              # The head tree
 │       ├── versions/<n>.json         # Recent versions
-│       ├── objects/                  # Content-addressed entities and trees
-│       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed
+│       ├── objects/<hash>.json       # Content-addressed entities and small trees
+│       ├── objects/<hash>.tree       # Large trees, compressed: whole, or as a difference
+│       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed and compressed
 ├── graphs-live/
 │   └── <graphId>.json                # A graph's live store
 └── backups/                          # Automatic backups, one series per graph
@@ -278,10 +279,41 @@ data/
   repair then treats it by its record: a backup that records an older version than the head is rebuilt
   from the head, which undoes the restore. To go back in time use a rollback
   instead; a backup is for a live store lost or damaged.
+- **What the history takes on disk.** Each version adds its record, the
+  entities it changed, and its *tree* (the list of every entity in the graph
+  with the hash of its content). A tree under 4 KB of JSON is stored whole. A
+  larger one is stored as its difference from an earlier whole tree, and a new
+  whole one is written after 64 differences, or once a difference is more than
+  an eighth of the tree. Reading any version takes at most two tree files. In
+  a graph of 4,000 events and 3,000 links, one edit adds about 12 KB of disk
+  while its version is recent (most of it is three small files, a 4 KB block
+  each), and about 5 KB once it is packed; 300 edits added 5 MB. Before this,
+  one edit added about 600 KB, and packing did not reduce it. What does not
+  shrink: each entity of the current graph has its own file (a 4 KB block at
+  least, so 7,000 entities take about 28 MB), and packs an older release wrote
+  stay as they are. `althistory graph storage <id>` and
+  `GET /api/graphs/:id/storage` say what a graph takes.
+- **Damage stays where it is.** A tree is checked against its hash each time
+  it is read. A damaged or missing file is an error that names the file, never
+  an empty or a different graph, and only the versions that need the file
+  cannot be opened: one version for a difference, at most 65 for a whole tree
+  (its own and the 64 stored against it), and the versions of the pack for a
+  pack. Put back from a backup of the data directory, the file brings them
+  back.
+- **Going back to an older release is not supported.** This release reads
+  everything older ones wrote, and does not convert it. An older release
+  cannot read what this one writes: it says "Tree not found" when it opens
+  such a version, and records no new version of the graph (its edits would
+  land in the live store only). To go back, either restore a copy of
+  `LOCAL_DATA_DIR` made before the upgrade, or export each graph with this
+  release (`althistory export <id>`, or **Export** in the app) and import the
+  files into an empty data directory under the older one. An export holds the
+  graph as it is, or one version of it, not its history.
 - **Packing.** Every 100 versions, the versions older than the last 100 that
   are not yet packed are written to one new pack, in the background (the write
-  that set it off is not held up, and other writes carry on), and their loose
-  files are removed. A version that cannot be read is left loose and logged,
+  that set it off is not held up, and other writes carry on). The pack is read
+  back from the disk and compared before their loose files are removed; one
+  that does not read back is discarded and the files stay. A version that cannot be read is left loose and logged,
   and the runs of readable versions on either side of it are packed. A pack is
   never rewritten, and versions a pack already holds are never packed again:
   their own files, left by a crash before they were removed, are removed by
@@ -289,7 +321,8 @@ data/
   the head's: a version an older release numbered over a packed one is kept,
   and logged). Older releases packed from version 0 every time, each pack
   holding the one before it; when the next pack is written, every such pack
-  that another covers is removed, keeping the widest. The version history
+  that another covers is removed, keeping the widest, provided the widest can
+  be read and holds everything the other does. The version history
   lists packed versions as well as loose ones. A garbage collection
   (`POST /api/graphs/:id/gc`) removes the loose copies of objects a pack holds
   that the head does not name, and temporary files a crash left behind.
