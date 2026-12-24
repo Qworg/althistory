@@ -281,6 +281,107 @@ describe('BranchMergeModal', () => {
     expect(screen.getByTestId('merge-summary')).not.toHaveTextContent('With your choices')
   })
 
+  describe('when a graph changed since the preview, or a preview fails', () => {
+    const change = (label: string) => ({ entityType: 'event' as const, entityId: label, change: 'added' as const, label })
+    const plain = { success: false, dryRun: true, conflicts: [conflict], changes: [change('Before')], targetVersion: 5, sourceVersion: 2 }
+    const now = { ...plain, changes: [change('Now, one'), change('Now, two')], sourceVersion: 3 }
+    const withAnswers = { ...plain, success: true, changes: [change('One'), change('Two'), change('Three')] }
+    const isDryRunWithAnswers = (body: { dryRun?: boolean; manualResolutions?: object }) => body.dryRun && body.manualResolutions
+
+    /** Previewed and answered, with the summary that counts the answers there. */
+    const answered = async () => {
+      mergeDetailedMock.mockImplementation(async (_id, body) => (isDryRunWithAnswers(body) ? withAnswers : plain))
+      renderWithProviders(<BranchMergeModal {...defaultProps} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+      await screen.findByTestId('merge-conflict-event:e1')
+      fireEvent.click(screen.getByRole('button', { name: 'Use branch for all' }))
+      await waitFor(() => expect(screen.getByTestId('merge-summary')).toHaveTextContent('With your choices, merging adds 3 events'))
+    }
+
+    it('does not show the summary from before the change as the merge as it is now, and says when the new one cannot be loaded', async () => {
+      await answered()
+      let failing = true
+      mergeDetailedMock.mockImplementation(async (_id, body) => {
+        if (!body.dryRun) return { ...plain, stale: true }
+        if (!isDryRunWithAnswers(body)) return now
+        if (failing) throw new Error('boom')
+        return { ...withAnswers, changes: [change('One')], sourceVersion: 3 }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+      expect(await screen.findByText(/This is the merge as it would be now/)).toBeInTheDocument()
+      const summary = screen.getByTestId('merge-summary')
+      expect(summary).not.toHaveTextContent('With your choices, merging')
+      expect(summary).toHaveTextContent('Merging adds 2 events in “Prime Timeline”.')
+
+      await waitFor(() =>
+        expect(summary).toHaveTextContent('What the merge does with your choices could not be loaded. This is the merge without them.')
+      )
+      failing = false
+      fireEvent.click(within(summary).getByRole('button', { name: 'Try again' }))
+      expect(screen.getByRole('heading', { name: 'What the merge does' })).toHaveFocus()
+      await waitFor(() => expect(summary).toHaveTextContent('With your choices, merging adds 1 event in'))
+      expect(within(summary).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    })
+
+    it('says when a graph changed before the choices could be counted, and previews again keeping them', async () => {
+      let moved = true
+      mergeDetailedMock.mockImplementation(async (_id, body) =>
+        isDryRunWithAnswers(body) ? (moved ? { ...plain, stale: true } : withAnswers) : plain
+      )
+      renderWithProviders(<BranchMergeModal {...defaultProps} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+      await screen.findByTestId('merge-conflict-event:e1')
+      fireEvent.click(screen.getByRole('button', { name: 'Use branch for all' }))
+      expect(
+        await screen.findByText('“Prime Timeline” or “Halifax Branch” changed since this preview, so it does not count your choices.')
+      ).toBeInTheDocument()
+      moved = false
+      fireEvent.click(screen.getByRole('button', { name: 'Preview again' }))
+      await waitFor(() => expect(screen.getByTestId('merge-summary')).toHaveTextContent('With your choices, merging adds 3 events'))
+      expect(screen.getByLabelText('Use branch')).toBeChecked()
+    })
+
+    it('says that nothing was merged when the preview after a refusal fails, and tries again with the choices kept', async () => {
+      await answered()
+      fireEvent.click(screen.getByLabelText('Combine fields'))
+      fireEvent.change(screen.getByLabelText('Custom value for description'), { target: { value: 'Mine' } })
+      let failing = true
+      mergeDetailedMock.mockImplementation(async (_id, body) => {
+        if (!body.dryRun) return { ...plain, stale: true }
+        if (failing) throw new Error('boom')
+        return isDryRunWithAnswers(body) ? { ...withAnswers, sourceVersion: 3 } : now
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+      const lost =
+        'Nothing was merged: “Prime Timeline” or “Halifax Branch” changed since the preview. The merge as it would be now could not be loaded (boom). Your choices are kept.'
+      expect(await screen.findByText(lost)).toBeInTheDocument()
+      // Not the preview from before, nor a merge on the strength of it.
+      expect(screen.queryByRole('heading', { name: 'What the merge does' })).not.toBeInTheDocument()
+      expect(screen.queryByTestId('merge-changes')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Merge branch' })).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
+
+      // Failing once more says the same.
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText(lost)).toBeInTheDocument()
+
+      failing = false
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText(/^Nothing was merged: .* This is the merge as it would be now/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'What the merge does' })).toHaveFocus())
+      expect(screen.getByLabelText('Combine fields')).toBeChecked()
+      expect(screen.getByLabelText('Custom value for description')).toHaveValue('Mine')
+
+      mergeDetailedMock.mockResolvedValue({ success: true, graph: makeGraph(), newVersion: 6 })
+      fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+      await screen.findByRole('heading', { name: 'Merged' })
+      expect(mergeDetailedMock.mock.lastCall![1]).toMatchObject({
+        expectedSourceVersion: 3,
+        manualResolutions: { 'event:e1': { strategy: 'merged', value: { description: 'Mine' } } },
+      })
+    })
+  })
+
   it('moves the focus to the preview, then to the outcome', async () => {
     mergeDetailedMock
       .mockResolvedValueOnce({ success: true, dryRun: true, conflicts: [], changes: [], targetVersion: 5, sourceVersion: 2 })
@@ -288,10 +389,10 @@ describe('BranchMergeModal', () => {
     renderWithProviders(<BranchMergeModal {...defaultProps} presentation="inline" />)
     expect(screen.getByRole('heading', { name: 'Merge branch' })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
-    expect(await screen.findByRole('heading', { name: 'What the merge does' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'What the merge does' })).toHaveFocus())
     expect(screen.getByTestId('merge-summary')).toHaveAttribute('role', 'status')
     fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
-    expect(await screen.findByRole('heading', { name: 'Merged' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Merged' })).toHaveFocus())
   })
 
   it('says once what is wrong with a date it cannot read', async () => {
@@ -520,10 +621,12 @@ describe('BranchMergeModal', () => {
     await screen.findByTestId('merge-outcome')
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore version 47' }))
+    // Each button goes when pressed: the focus goes on to what took its place.
+    expect(screen.getByRole('group', { name: /^Restore “Prime Timeline” to version 47\?/ })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Keep the merge' }))
 
     expect(rollbackMock).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Restore version 47' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Restore version 47' })).toHaveFocus()
   })
 
   it('reports a failed restore and lets the user try again', async () => {

@@ -122,10 +122,14 @@ describe('BranchComparisonModal: sides and failures', () => {
 
   it('says when the sides are the wrong way round, and swaps them', async () => {
     open({ initialBaselineGraphId: 'branch', initialCounterfactualGraphId: 'main' })
-    fireEvent.click(await screen.findByRole('button', { name: 'Swap sides' }))
+    const swap = await screen.findByRole('button', { name: 'Swap sides' })
+    swap.focus()
+    fireEvent.click(swap)
     await waitFor(() => expect(picked('Baseline')).toBe('main'))
     expect(picked('Branch')).toBe('branch')
     expect(screen.queryByRole('button', { name: 'Swap sides' })).not.toBeInTheDocument()
+    // The button is gone: the focus is on the side it changed, not lost.
+    expect(screen.getByRole('combobox', { name: 'Baseline' })).toHaveFocus()
   })
 
   it('does not call two graphs the same when details, arcs or links differ', async () => {
@@ -152,6 +156,30 @@ describe('BranchComparisonModal: sides and failures', () => {
       vi.mocked(apiClient.arcs.getAll).mockResolvedValue([])
       vi.mocked(apiClient.causal.getRelationships).mockResolvedValue([])
     }
+  })
+
+  it('says in words what differs in the details, without what the app records for itself', async () => {
+    const own = { graphId: 'main', batchImport: true, importJobId: 'job-1' }
+    const long = 'x'.repeat(80)
+    const inMain = shared.map((each) => ({ ...each, metadata: own }))
+    getEvery.mockImplementation(async (scope) =>
+      scope?.graphId === 'branch'
+        ? shared.map((each, i) =>
+            i === 3
+              ? { ...each, metadata: { source: { document: 'doc_123', span: [1, 5] }, tags: ['a', 'b'], checked: true, note: long } }
+              : each
+          )
+        : inMain
+    )
+    open()
+    // The other events differ only in what the app recorded.
+    expect(await screen.findByText('The same things happen, but 1 event differs')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Summary' }))
+    const details = screen.getByText(/^Source: /)
+    expect(details).toHaveTextContent(
+      `Source: none → document: doc_123; span: 1, 5 · Tags: none → a, b · Checked: none → yes · Note: none → ${long}`
+    )
+    expect(details.closest('.break-words')).not.toBeNull()
   })
 
   it('calls them the same when nothing at all differs', async () => {

@@ -290,6 +290,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   // Back from the merge step lands on the button that opened it.
   const mergeOpenerRef = useRef<HTMLButtonElement>(null)
   const returnFocusToOpener = useRef(false)
+  const baselineSelectRef = useRef<HTMLSelectElement>(null)
   const backToComparison = useCallback(() => {
     returnFocusToOpener.current = true
     setStep('compare')
@@ -641,6 +642,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 Baseline
               </label>
               <select
+                ref={baselineSelectRef}
                 id={`${baseId}-baseline`}
                 value={baselineGraphId}
                 onChange={e => setBaselineGraphId(e.target.value)}
@@ -732,6 +734,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                   onClick={() => {
                     setBaselineGraphId(counterfactualGraphId)
                     setCounterfactualGraphId(baselineGraphId)
+                    // This button goes with the note: on to what it changed.
+                    baselineSelectRef.current?.focus()
                   }}
                   className={SECONDARY_BUTTON}
                 >
@@ -1038,7 +1042,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 {activeTab === 'summary' && (
                   // The story of the branch in words, not the header's figures
                   // again: where it splits, then what it adds, changes and drops.
-                  <div className="space-y-5 text-sm">
+                  <div className="space-y-5 break-words text-sm">
                     <p className="text-base text-ink [text-wrap:pretty]">
                       {metrics.pointOfDivergence ? (
                         <>

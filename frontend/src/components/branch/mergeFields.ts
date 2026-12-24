@@ -46,10 +46,36 @@ const FIELDS: ReadonlyMap<string, MergeField> = new Map(KNOWN.map(([id, label, k
 const METADATA = 'metadata.'
 /** Recorded with the field they belong to, not on their own. */
 const PART_OF_ANOTHER = new Set(['datePrecision', 'dateCalendar', 'parentArcId', 'arc_id'])
+/**
+ * What the app writes into the metadata for itself: how the record came into
+ * its graph (`IMPORT_STAMPS` in the backend, and the batch routes' own two).
+ */
+const INTERNAL = new Set(
+  [
+    'graphId',
+    'batchImport',
+    'imported',
+    'importedAt',
+    'sourceGraphId',
+    'sourceGraphVersion',
+    'importMode',
+    'importJobId',
+    'importedBy',
+    'originalId',
+    'originalCreatedAt',
+  ].map((key) => METADATA + key)
+)
+
+/** A key in words: `source_url` and `sourceUrl` are "source url". */
+const keyInWords = (key: string): string =>
+  key
+    .replace(/_/g, ' ')
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .toLowerCase()
 
 /** The field of an id: a known one, or one named by its key. */
 export function fieldOf(id: string): MergeField {
-  return FIELDS.get(id) ?? { id, label: id.replace(METADATA, '').replace(/_/g, ' '), kind: 'other' }
+  return FIELDS.get(id) ?? { id, label: keyInWords(id.replace(METADATA, '')), kind: 'other' }
 }
 
 const objectOf = (value: unknown): MergeRecord =>
@@ -89,12 +115,12 @@ export function differingFields({ targetVersion, sourceVersion }: Pick<MergeConf
 
 /**
  * The fields on which two graphs' copies of a record differ, as the API lists
- * them: not when each was written, nor an arc's level, which follows from
- * where it is.
+ * them: not when each was written or how it came into its graph, nor an arc's
+ * level, which follows from where it is.
  */
 export function differencesOf(a: MergeRecord, b: MergeRecord): MergeField[] {
   return differingFields({ targetVersion: a, sourceVersion: b }).filter(
-    ({ id }) => id !== 'level' && (FIELDS.has(id) || id.startsWith(METADATA))
+    ({ id }) => id !== 'level' && !INTERNAL.has(id) && (FIELDS.has(id) || id.startsWith(METADATA))
   )
 }
 
@@ -137,6 +163,22 @@ export function takeDate(
   return into.metadata === undefined && Object.keys(metadata).length === 0 ? next : { ...next, metadata }
 }
 
+/** Any value in words: a list is "a, b", an object "document: The Times; page: 4". */
+function inWords(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'none'
+  if (typeof value === 'boolean') return value ? 'yes' : 'no'
+  if (typeof value !== 'object') return String(value)
+  if (Array.isArray(value)) {
+    const nested = value.some((each) => typeof each === 'object' && each !== null)
+    return value.map(inWords).join(nested ? '; ' : ', ') || 'none'
+  }
+  return (
+    Object.entries(value)
+      .map(([key, each]) => `${keyInWords(key)}: ${inWords(each)}`)
+      .join('; ') || 'none'
+  )
+}
+
 /** A side's value in words. */
 export function showField(
   record: MergeRecord,
@@ -146,7 +188,7 @@ export function showField(
 ): string {
   const value = fieldValue(record, id)
   if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) return 'none'
-  const name = (each: unknown): string => (typeof each === 'string' ? (names.get(each) ?? each) : JSON.stringify(each))
+  const name = (each: unknown): string => (typeof each === 'string' ? (names.get(each) ?? each) : inWords(each))
   switch (kind) {
     case 'date':
       return formatEventDate(
@@ -159,7 +201,7 @@ export function showField(
     case 'reference':
       return Array.isArray(value) ? value.map(name).join(', ') : name(value)
     default:
-      return typeof value === 'object' ? JSON.stringify(value) : String(value)
+      return inWords(value)
   }
 }
 
