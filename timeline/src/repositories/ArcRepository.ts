@@ -153,6 +153,15 @@ function readDate(value: unknown, field: string): Date {
   return readInstantValue(value, field);
 }
 
+/** The filters of an arc list: those given apply together, and either bound may be given alone. */
+export interface ArcFilter {
+  level?: number;
+  /** Arcs still running after this moment. */
+  start?: Date;
+  /** Arcs begun before this moment. */
+  end?: Date;
+}
+
 /**
  * How a write is judged. `validated`: the arc hierarchy has already judged the
  * write (its parent, level and time span, against the state it ends in), or
@@ -332,6 +341,77 @@ export class ArcRepository {
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to find arcs: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * The `MATCH ... WHERE ...` that selects the arcs a filter names, shared by
+   * {@link findMatching} and {@link countMatching} so a page and its total are
+   * of the same arcs. Every field given narrows it; an arc matches a range it
+   * overlaps, either bound of which may be given alone.
+   */
+  private matchingClause(filter: ArcFilter, parameters: Record<string, unknown>): string {
+    const conditions: string[] = [];
+    if (filter.level !== undefined) {
+      parameters.level = filter.level;
+      conditions.push('a.level = $level');
+    }
+    if (filter.end !== undefined) {
+      parameters.endTime = filter.end.toISOString();
+      conditions.push('a.start_time < datetime($endTime)');
+    }
+    if (filter.start !== undefined) {
+      parameters.startTime = filter.start.toISOString();
+      conditions.push('a.end_time > datetime($startTime)');
+    }
+    const graphMap = graphPatternMap(parameters, this.graphId);
+    return `MATCH (a:Arc${graphMap})${conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : ''}`;
+  }
+
+  /** The arcs every given field of `filter` matches, earliest first. */
+  async findMatching(filter: ArcFilter, limit?: number, offset?: number): Promise<Arc[]> {
+    const parameters: Record<string, unknown> = {};
+    let query = `
+      ${this.matchingClause(filter, parameters)}
+      RETURN a
+      ORDER BY a.start_time ASC, a.id ASC
+    `;
+
+    if (limit !== undefined) {
+      query += ` SKIP $offset LIMIT $limit`;
+      parameters.limit = Integer.fromNumber(limit);
+      parameters.offset = Integer.fromNumber(offset || 0);
+    }
+
+    const session = this.getSession();
+    try {
+      const result = await runTemporal(session, query, parameters);
+      return result.records.map((record) => this.mapRecordToArc(record));
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to find arcs: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /** How many arcs {@link findMatching} would find for `filter` without a page. */
+  async countMatching(filter: ArcFilter): Promise<number> {
+    const parameters: Record<string, unknown> = {};
+    const query = `
+      ${this.matchingClause(filter, parameters)}
+      RETURN count(a) as total
+    `;
+
+    const session = this.getSession();
+    try {
+      const result = await runTemporal(session, query, parameters);
+      return readCount(result, 'total');
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to count arcs: ${error}`);
     } finally {
       await session.close();
     }

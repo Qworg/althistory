@@ -6,9 +6,10 @@
 
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { ExportHistoryList } from './ExportHistoryList'
+import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
 import { useExportManagement } from '@/hooks/useExport'
 import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
-import { ExportFilters } from '@/types'
+import { ExportAdjustments, ExportFilters } from '@/types'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
@@ -117,9 +118,13 @@ export const ExportPanel = memo(function ExportPanel({
   const counts = activeGraph?.metadata
   const records = counts ? counts.eventCount + counts.arcCount + counts.relationshipCount + counts.pressureCount : 0
 
+  // What the file last downloaded here changed, by the graph it is of.
+  const [adjusted, setAdjusted] = useState<{ graphId: string; adjustments: ExportAdjustments } | null>(null)
+
   const handleQuickExport = useCallback(async () => {
     if (!activeGraphId) return
     setFailure(null)
+    setAdjusted(null)
     const whole = { scope: 'full', includeProvenance: false } as const
     const name = `${activeGraph?.name || 'export'}_${Date.now()}.json`
     try {
@@ -127,6 +132,8 @@ export const ExportPanel = memo(function ExportPanel({
         try {
           const result = await syncExport(whole)
           saveFile(new Blob([JSON.stringify(result.export, null, 2)], { type: 'application/json' }), name)
+          const { adjustments, graphId } = result.export.metadata
+          if (adjustments) setAdjusted({ graphId, adjustments })
           return
         } catch (error) {
           // Too much for one request after all (a busy server): prepared as a large graph is.
@@ -257,6 +264,7 @@ export const ExportPanel = memo(function ExportPanel({
       {isExpanded && (
         <div className={collapsible ? 'p-4 space-y-4' : 'space-y-4'}>
           {/* Quick Export */}
+          <div>
           <div className="flex gap-2">
             <button
               onClick={handleQuickExport}
@@ -280,6 +288,15 @@ export const ExportPanel = memo(function ExportPanel({
                 </>
               )}
             </button>
+          </div>
+          {/* There before it has anything to say, so that a screen reader reads it out. */}
+          <div role="status">
+            {adjusted && adjusted.graphId === activeGraphId && (
+              <div className="pt-3">
+                <ExportAdjustmentsNotice counts={adjusted.adjustments.counts} records={adjusted.adjustments} />
+              </div>
+            )}
+          </div>
           </div>
 
           {failure && (

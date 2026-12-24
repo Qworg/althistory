@@ -1,4 +1,3 @@
-import { createExportCheck } from './services/mergeExportCheck';
 import * as fs from 'fs';
 import * as path from 'path';
 import { storedCalendarSet } from '@althistory/calendar';
@@ -178,7 +177,6 @@ export class Container implements ServiceContainer {
   private readonly _graphScopedRepositories = new Map<string, GraphScopedRepositoryEntry>();
 
   // Phase 1 I/O services
-  private _exportCheck?: ReturnType<typeof createExportCheck>;
   private _graphService?: GraphService;
   private _exportService?: ExportService;
   private _jobService?: JobService;
@@ -689,10 +687,7 @@ export class Container implements ServiceContainer {
         beforeRestore: (graphId) => this.repairDeletedGraph(graphId),
         removeLiveData: (graphId) => this.removeLiveStore(graphId),
         // A merge never commits a graph whose own export would not import.
-        exportProblems: (graph, data) => {
-          this._exportCheck ??= createExportCheck(this.config.localExecution.dataDirectory);
-          return this._exportCheck(this.exportService.documentOf(graph, data));
-        },
+        exportProblems: (graph, data, everyFault) => this.exportService.problemsOf(graph, data, everyFault),
       });
     }
     return this._graphService;

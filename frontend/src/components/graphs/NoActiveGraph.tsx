@@ -1,6 +1,7 @@
 import { memo, useCallback, useState, type FormEvent } from 'react'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useGraphManagement } from '@/hooks/useGraphs'
+import { useNewGraphAccess } from '@/hooks/useKeyAccess'
 
 /**
  * Stands in for the view when no graph is active.
@@ -23,6 +24,7 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
     error: listError,
   } = useGraphManagement()
   const [name, setName] = useState('')
+  const making = useNewGraphAccess()
   const [error, setError] = useState<string | null>(null)
 
   const handleCreate = useCallback(
@@ -55,7 +57,7 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
         No graph is open
       </h2>
       <p className="mt-1 text-sm text-ink-secondary">
-        Events, arcs and causal links belong to a graph. Open one to see its history, or start a new one.
+        Events, arcs and causal links belong to a graph. Open one to see its history{making.allowed ? ', or start a new one' : ''}.
       </p>
 
       {isLoadingGraphs ? (
@@ -93,7 +95,8 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
         </ul>
       ) : null}
 
-      <form onSubmit={handleCreate} className="mt-5" noValidate>
+      {!making.allowed && <p className="mt-5 text-sm text-ink-muted">{making.reason}</p>}
+      {making.allowed && <form onSubmit={handleCreate} className="mt-5" noValidate>
         <label htmlFor="no-graph-name" className="block text-sm font-medium text-ink">
           New graph
         </label>
@@ -120,7 +123,7 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
             {error}
           </p>
         )}
-      </form>
+      </form>}
     </section>
   )
 })

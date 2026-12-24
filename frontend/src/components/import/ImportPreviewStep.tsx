@@ -5,6 +5,7 @@
  */
 
 import { useId } from 'react'
+import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
 import { ImportPreview, ImportMode, EntityCounts } from '@/types'
 import { ImportWarnings } from './ImportWarnings'
 
@@ -80,6 +81,7 @@ export function ImportPreviewStep({
   const { toCreate, toUpdate, toDelete, toSkip, warnings, errors = [] } = preview
   const openCount = preview.conflicts.filter((conflict) => !conflict.identical).length
   const modeHeadingId = useId()
+  const asNew = useImportAsNewAccess()
 
   return (
     <div className="space-y-6">
@@ -105,16 +107,19 @@ export function ImportPreviewStep({
             if (isLoading && ARROW_KEYS.has(event.key)) event.preventDefault()
           }}
         >
-          {MODE_OPTIONS.map((option) => (
+          {MODE_OPTIONS.map((option) => {
+            const withheld = option.value === 'create-new' && !asNew.allowed
+            return (
             <label
               key={option.value}
-              className={`flex items-start space-x-3 ${isLoading ? 'cursor-wait opacity-60' : 'cursor-pointer'}`}
+              className={`flex items-start space-x-3 ${isLoading ? 'cursor-wait opacity-60' : withheld ? 'cursor-not-allowed' : 'cursor-pointer'}`}
             >
               <input
                 type="radio"
                 name="mode"
                 value={option.value}
                 checked={mode === option.value}
+                disabled={withheld}
                 onChange={() => {
                   if (!isLoading) onModeChange(option.value)
                 }}
@@ -125,11 +130,12 @@ export function ImportPreviewStep({
                 aria-disabled={isLoading || undefined}
               />
               <div>
-                <span className="block text-sm font-medium text-ink">{option.label}</span>
-                <span className="block text-sm text-ink-muted">{option.hint}</span>
+                <span className={`block text-sm font-medium ${withheld ? 'text-ink-muted' : 'text-ink'}`}>{option.label}</span>
+                <span className="block text-sm text-ink-muted">{withheld ? asNew.reason : option.hint}</span>
               </div>
             </label>
-          ))}
+            )
+          })}
         </div>
       </div>
 

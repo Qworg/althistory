@@ -170,3 +170,10 @@ export function causalOrderRefusal(error: unknown): string | null {
   const reason = typeof message === 'string' && message ? ` ${message.replace(/\.$/, '')}.` : ''
   return `This date would put a cause after its effect.${reason} Choose another date, or remove the link first.`
 }
+
+/** The server's refusal of a date outside the arc the event is placed in (#159), in its words; null for any other failure. */
+export function outsideArcRefusal(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null
+  const { status, code, message } = error as { status?: unknown; code?: unknown; message?: unknown }
+  return status === 400 && code === 'TEMPORAL_CONSTRAINT' && typeof message === 'string' && message ? message : null
+}

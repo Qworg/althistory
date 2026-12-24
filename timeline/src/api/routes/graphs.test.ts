@@ -190,7 +190,7 @@ describe('Graph routes (request-level)', () => {
       expect(response.body.error.code).toBe('ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE');
     });
 
-    it('refuses to copy the active graph when the key may not access it', async () => {
+    it('refuses to copy when the key could not open the copy, without naming the active graph', async () => {
       await container.graphService.setActiveGraph(hidden.id);
       const copySpy = vi.spyOn(container.graphCopyService, 'copyFullGraph');
 
@@ -201,7 +201,7 @@ describe('Graph routes (request-level)', () => {
         .expect(403);
 
       expect(JSON.stringify(response.body)).not.toContain(hidden.id);
-      expect(response.body.error.code).toBe('ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE');
+      expect(response.body.error.code).toBe('NEW_GRAPH_OUTSIDE_KEY_SCOPE');
       expect(copySpy).not.toHaveBeenCalled();
     });
   });
@@ -372,7 +372,7 @@ describe('Graph routes (request-level)', () => {
         actor: 'A',
         target: 'B',
         timestamp: 'Thaw 4, 312 AR',
-        metadata: { arcId: 'arc-1', confidence: 0.9 },
+        metadata: { source: 'a chronicle', confidence: 0.9 },
       });
       const step = (data: Record<string, unknown>) =>
         request(app)
@@ -388,7 +388,7 @@ describe('Graph routes (request-level)', () => {
         .set('X-Graph-Id', graphId)
         .expect(200);
       expect(afterMonth.body.data.metadata).toMatchObject({
-        arcId: 'arc-1',
+        source: 'a chronicle',
         confidence: 0.9,
         datePrecision: 'month',
         dateCalendar: 'reckoning',
@@ -399,7 +399,7 @@ describe('Graph routes (request-level)', () => {
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
         .expect(200);
-      expect(afterDay.body.data.metadata).toMatchObject({ arcId: 'arc-1', confidence: 0.9 });
+      expect(afterDay.body.data.metadata).toMatchObject({ source: 'a chronicle', confidence: 0.9 });
       expect(afterDay.body.data.metadata.datePrecision).toBeUndefined();
 
       // A lenient batch skips an item whose date names nothing, and keeps the rest.
@@ -1057,15 +1057,12 @@ describe('Graph routes (request-level)', () => {
       await expect(container.graphService.getGraph(target)).rejects.toThrow();
     });
 
-    it('lets a key limited to some graphs follow a copy it started, and no other key so limited (#47)', async () => {
+    it('lets a key limited to some graphs since it started a copy follow it, and no other key so limited (#47)', async () => {
       const allowed = await container.graphService.createGraph({ name: 'Copy scope source' });
-      const own = (
-        await container.authService.createApiKey({
-          name: 'Copy scope own',
-          permissions: ['read:graphs', 'write:graphs'],
-          allowedGraphs: [allowed.id],
-        })
-      ).key;
+      const { key: own, id: ownId } = await container.authService.createApiKey({
+        name: 'Copy scope own',
+        permissions: ['read:graphs', 'write:graphs'],
+      });
       const other = (
         await container.authService.createApiKey({
           name: 'Copy scope other',
@@ -1089,6 +1086,7 @@ describe('Graph routes (request-level)', () => {
         .expect(202);
       const id = started.body.data.id;
       await Promise.all(runningCopies());
+      await container.authService.updateApiKey(ownId, { allowedGraphs: [allowed.id] });
       const status = await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', own).expect(200);
       expect(status.body.data).toMatchObject({ status: 'completed', name: 'Scoped copy' });
       await request(app).get(`/api/graphs/copy/${id}`).set('X-API-Key', other).expect(403);
@@ -1294,18 +1292,12 @@ describe('Graph routes (request-level)', () => {
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', copyReadKey).expect(403);
     });
 
-    it('lets a key limited to some graphs cancel a copy it started, and no other key so limited (#47)', async () => {
+    it('lets a key limited to some graphs since it started a copy cancel it, and no other key so limited (#47)', async () => {
       const allowed = await container.graphService.createGraph({ name: 'Cancel scope source' });
-      const create = async (name: string) =>
-        (
-          await container.authService.createApiKey({
-            name,
-            permissions: ['read:graphs', 'write:graphs'],
-            allowedGraphs: [allowed.id],
-          })
-        ).key;
-      const own = await create('Cancel scope own');
-      const other = await create('Cancel scope other');
+      const create = (name: string, allowedGraphs: string[] | '*') =>
+        container.authService.createApiKey({ name, permissions: ['read:graphs', 'write:graphs'], allowedGraphs });
+      const { key: own, id: ownId } = await create('Cancel scope own', '*');
+      const { key: other } = await create('Cancel scope other', [allowed.id]);
       const { release } = holdCopy();
       const id = (
         await request(app)
@@ -1314,6 +1306,7 @@ describe('Graph routes (request-level)', () => {
           .send({ sourceGraphId: allowed.id, targetName: 'Scoped cancel' })
           .expect(202)
       ).body.data.id;
+      await container.authService.updateApiKey(ownId, { allowedGraphs: [allowed.id] });
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', other).expect(403);
       await request(app).post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', own).expect(202);
       release();
@@ -1719,7 +1712,8 @@ describe('Graph routes (request-level)', () => {
         .expect(200);
     });
 
-    it('lets an admin key limited to some graphs activate one of them', async () => {
+    it('refuses an admin key limited to some graphs too: it cannot give itself the others', async () => {
+      const before = await container.graphService.getActiveGraph();
       const own = await container.graphService.createGraph({ name: 'Route Test Admin Activate' });
       const admin = await container.authService.createApiKey({
         name: 'Graph Routes Scoped Admin Key',
@@ -1727,8 +1721,9 @@ describe('Graph routes (request-level)', () => {
         allowedGraphs: [own.id],
       });
 
-      await request(app).post(`/api/graphs/${own.id}/activate`).set('X-API-Key', admin.key).expect(200);
-      expect((await container.graphService.getActiveGraph())?.id).toBe(own.id);
+      const refused = await request(app).post(`/api/graphs/${own.id}/activate`).set('X-API-Key', admin.key).expect(403);
+      expect(refused.body.error.code).toBe('ACTIVATION_NEEDS_ALL_GRAPHS');
+      expect((await container.graphService.getActiveGraph())?.id).toBe(before?.id);
     });
   });
 

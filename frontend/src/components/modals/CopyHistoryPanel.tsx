@@ -1,3 +1,4 @@
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, useEffect } from 'react'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { CopyOperation } from '@/types'
@@ -50,6 +51,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
    * -- so it is not something to do on a single click, which is how every
    * other destructive action in the app behaves.
    */
+  const changing = useKeyAccess('write:graphs')
   const [pendingDelete, setPendingDelete] = useState<CopyOperation | null>(null)
 
   /**
@@ -357,6 +359,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
                           onClick={() => setPendingDelete(operation)}
                           className={`${linkButton} text-red-700 hover:text-red-800 dark:text-red-300`}
                           title="Delete this copy"
+                          {...gated(changing)}
                         >
                           Delete
                         </button>

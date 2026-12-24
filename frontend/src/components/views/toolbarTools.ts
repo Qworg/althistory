@@ -6,6 +6,30 @@
  * them, rather than mounting a second copy of each dialog of its own.
  */
 
+import { keyAccess, newGraphAccess, type KeyAccess } from '@/hooks/useKeyAccess'
+import type { ApiKey, Permission } from '@/types'
+
+/** What the key needs for each toolbar action that needs more than reading. */
+export const TOOLBAR_NEEDS: Record<string, readonly Permission[]> = {
+  'create-event': ['write:events'],
+  'create-arc': ['write:arcs'],
+  'copy-graph': ['write:graphs'],
+  'import-data': ['import'],
+  'ingest-data': ['ingest'],
+  'export-data': ['export'],
+  'simulate-forward': ['write:events', 'write:relationships'],
+}
+
+/**
+ * Whether the key may use a toolbar action. A copy is a new graph, and so is
+ * an import with no graph open to import into.
+ */
+export function toolbarAccess(info: ApiKey | null, actionId: string, hasGraph: boolean): KeyAccess {
+  const needs = TOOLBAR_NEEDS[actionId] ?? []
+  const makesGraph = actionId === 'copy-graph' || (actionId === 'import-data' && !hasGraph)
+  return makesGraph ? newGraphAccess(info, ...needs) : keyAccess(info, ...needs)
+}
+
 export type ToolbarTool = 'create-event' | 'ingest' | 'import'
 
 export const OPEN_TOOLBAR_TOOL_EVENT = 'althistory:open-toolbar-tool'

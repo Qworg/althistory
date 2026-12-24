@@ -66,6 +66,25 @@ export interface ScopedGraphServices {
     ) => Promise<unknown>;
     deleteCausalLink: (causeId: string, effectId: string) => Promise<unknown>;
   };
+  /**
+   * Makes one repair, from what it reads to what it writes; again, when another
+   * change held the graph. `stale` says that such a change may have landed since
+   * the graph was read, so the repair reads its records again and works itself
+   * out from them. Without one, nothing else can write during the run.
+   */
+  attempt?: <T>(repair: (stale: boolean) => Promise<T>) => Promise<T>;
+}
+
+/** The arc an event is placed in. */
+const arcOf = (event: Event): string | undefined =>
+  (event.metadata?.arcId || event.metadata?.arc_id) as string | undefined;
+
+/** The dates that would make an arc enclose an event, or null when it does. */
+function expansionOf(arc: Arc, event: Event): { start_time: Date; end_time: Date } | null {
+  const early = compareInstants(event.timestamp, arc.start_time) < 0;
+  const late = compareInstants(event.timestamp, arc.end_time) > 0;
+  if (!early && !late) return null;
+  return { start_time: early ? event.timestamp : arc.start_time, end_time: late ? event.timestamp : arc.end_time };
 }
 
 /**
@@ -458,15 +477,20 @@ export class GraphValidator {
     const write =
       writeArc ??
       ((id: string, updates: { start_time?: Date; end_time?: Date }) => scoped.arcRepository.update(id, updates));
+    const attempt: NonNullable<ScopedGraphServices['attempt']> = scoped.attempt ?? ((repair) => repair(false));
 
     // Step 1: Repair arc temporal inversions (start > end)
     const initialArcs = await scoped.arcRepository.findAll();
     for (const arc of initialArcs) {
       if (arc.start_time && arc.end_time && compareInstants(arc.start_time, arc.end_time) > 0) {
-        const swappedStart = arc.end_time;
-        const swappedEnd = arc.start_time;
         try {
-          await write(arc.id, { start_time: swappedStart, end_time: swappedEnd });
+          const swapped = await attempt(async (stale) => {
+            const now = stale ? await scoped.arcRepository.findById(arc.id) : arc;
+            if (!now || compareInstants(now.start_time, now.end_time) <= 0) return false;
+            await write(arc.id, { start_time: now.end_time, end_time: now.start_time });
+            return true;
+          });
+          if (!swapped) continue;
           repairsApplied.push(`Swapped inverted start and end times for arc "${arc.name}" (${arc.id})`);
         } catch (error) {
           repairFailures.push(
@@ -482,7 +506,7 @@ export class GraphValidator {
     const events = await scoped.eventRepository.findAll();
 
     for (const event of events) {
-      const arcId = (event.metadata?.arcId || event.metadata?.arc_id) as string | undefined;
+      const arcId = arcOf(event);
       if (arcId) {
         const arc = arcMap.get(arcId);
         if (!arc) {
@@ -506,36 +530,35 @@ export class GraphValidator {
             );
           } else {
             // Orphan reference: clean metadata
-            const updatedMeta = { ...(event.metadata || {}) };
-            delete updatedMeta.arcId;
-            delete updatedMeta.arc_id;
-            await scoped.eventRepository.update(event.id, { metadata: updatedMeta });
+            const cleaned = await attempt(async (stale) => {
+              const now = stale ? await scoped.eventRepository.findById(event.id) : event;
+              if (!now || arcOf(now) !== arcId) return false;
+              if (stale && (await scoped.arcRepository.findById(arcId))) return false;
+              const updatedMeta = { ...(now.metadata || {}) };
+              delete updatedMeta.arcId;
+              delete updatedMeta.arc_id;
+              await scoped.eventRepository.update(event.id, { metadata: updatedMeta });
+              return true;
+            });
+            if (!cleaned) continue;
             repairsApplied.push(
               `Removed orphan arc reference "${arcId}" from event "${event.description}" (${event.id})`
             );
           }
         } else {
           // Containment: expand arc bounds if event falls outside
-          let needsUpdate = false;
-          let newStart = arc.start_time;
-          let newEnd = arc.end_time;
-
-          if (compareInstants(event.timestamp, arc.start_time) < 0) {
-            newStart = event.timestamp;
-            needsUpdate = true;
-          }
-          if (compareInstants(event.timestamp, arc.end_time) > 0) {
-            newEnd = event.timestamp;
-            needsUpdate = true;
-          }
-
-          let expanded = needsUpdate;
-          if (needsUpdate) {
+          let expanded: { start_time: Date; end_time: Date } | null = null;
+          if (expansionOf(arc, event)) {
             try {
-              await write(arc.id, { start_time: newStart, end_time: newEnd });
+              expanded = await attempt(async (stale) => {
+                const now = stale ? await scoped.eventRepository.findById(event.id) : event;
+                const around = stale ? await scoped.arcRepository.findById(arcId) : arc;
+                const dates = now && around && arcOf(now) === arcId ? expansionOf(around, now) : null;
+                if (dates) await write(arc.id, dates);
+                return dates;
+              });
             } catch (error) {
               // An arc that cannot grow (it would leave its parent) stays as it is.
-              expanded = false;
               repairFailures.push(
                 `Did not expand arc "${arc.name}" (${arc.id}) to enclose event ${event.id}: ${error instanceof Error ? error.message : String(error)}`
               );
@@ -548,14 +571,13 @@ export class GraphValidator {
                 id: arc.id,
                 name: arc.name,
                 description: arc.description,
-                start_time: newStart,
-                end_time: newEnd,
+                ...expanded,
                 level: arc.level,
                 metadata: arc.metadata,
               })
             );
             repairsApplied.push(
-              `Expanded arc "${arc.name}" (${arc.id}) boundaries to [${this.when(newStart)} - ${this.whenEnd(newEnd)}] to enclose event ${event.id}`
+              `Expanded arc "${arc.name}" (${arc.id}) boundaries to [${this.when(expanded.start_time)} - ${this.whenEnd(expanded.end_time)}] to enclose event ${event.id}`
             );
           }
         }
@@ -573,7 +595,7 @@ export class GraphValidator {
     for (const rel of [...rels]) {
       // Self causation
       if (rel.cause_event_id === rel.effect_event_id) {
-        const outcome = await this.deleteLink(scoped, rel.cause_event_id, rel.effect_event_id);
+        const outcome = await attempt(() => this.deleteLink(scoped, rel.cause_event_id, rel.effect_event_id));
         if (outcome === 'refused') {
           repairFailures.push(
             `Could not delete the self-causation link on event ${rel.cause_event_id}: ` +
@@ -614,7 +636,12 @@ export class GraphValidator {
           );
           continue;
         }
-        const outcome = await this.deleteLink(scoped, rel.cause_event_id, rel.effect_event_id);
+        const outcome = await attempt(async (stale) => {
+          if (stale && (await scoped.eventRepository.findById(missing))) return null;
+          return this.deleteLink(scoped, rel.cause_event_id, rel.effect_event_id);
+        });
+        // The event is there now: the link is no orphan.
+        if (outcome === null) continue;
         if (outcome === 'refused') {
           // The store refused the delete -- the daemon looks its ends up
           // before it deletes a link, and one of them is gone -- so the link
@@ -647,7 +674,19 @@ export class GraphValidator {
             ? rel.relationship_type
             : 'direct';
 
-        const outcome = await this.deleteLink(scoped, rel.cause_event_id, rel.effect_event_id);
+        const outcome = await attempt(async (stale) => {
+          if (stale) {
+            const [from, to] = [
+              await scoped.eventRepository.findById(cause.id),
+              await scoped.eventRepository.findById(effect.id),
+            ];
+            if (!from || !to || !isTemporalInversion(from.timestamp, to.timestamp)) return null;
+          }
+          const deleted = await this.deleteLink(scoped, rel.cause_event_id, rel.effect_event_id);
+          return stale && deleted === 'already-gone' ? null : deleted;
+        });
+        // In order now, or gone: there is nothing to reverse.
+        if (outcome === null) continue;
         if (outcome === 'refused') {
           // The link is still there, so the reversed link would only add a
           // cycle to the one that is already there.
@@ -677,16 +716,18 @@ export class GraphValidator {
 
         try {
           // The stored link's own evidence, however long: a repair is not new text.
-          await scoped.causalService.createCausalLink(
-            effect,
-            cause,
-            {
-              weight: rel.weight,
-              confidence: rel.confidence,
-              evidence: rel.evidence || 'Auto-repaired causal direction',
-              relationship_type: relType,
-            },
-            { storedText: true }
+          await attempt(() =>
+            scoped.causalService.createCausalLink(
+              effect,
+              cause,
+              {
+                weight: rel.weight,
+                confidence: rel.confidence,
+                evidence: rel.evidence || 'Auto-repaired causal direction',
+                relationship_type: relType,
+              },
+              { storedText: true }
+            )
           );
           rels.push({
             id: `reversed-${effect.id}-${cause.id}`,
@@ -727,6 +768,16 @@ export class GraphValidator {
     while (detectedCycles.length > 0 && cyclePass < 10) {
       cyclePass++;
       const cycle = detectedCycles[0];
+      const breakAt = (causeId: string, effectId: string): Promise<DeleteLinkOutcome | null> =>
+        attempt(async (stale) => {
+          if (stale) {
+            const links = await scoped.causalService.getAllRelationships();
+            const isThere = (from: string, to: string): boolean =>
+              links.some((link) => link.cause_event_id === from && link.effect_event_id === to);
+            if (!cycle.slice(1).every((to, at) => isThere(cycle[at], to))) return null;
+          }
+          return this.deleteLink(scoped, causeId, effectId);
+        });
       // Find the weakest link in this cycle
       let weakestRel: (typeof currentRels)[0] | null = null;
       let minScore = Infinity;
@@ -745,7 +796,7 @@ export class GraphValidator {
       }
 
       if (weakestRel) {
-        const outcome = await this.deleteLink(scoped, weakestRel.cause_event_id, weakestRel.effect_event_id);
+        const outcome = await breakAt(weakestRel.cause_event_id, weakestRel.effect_event_id);
         if (outcome === 'refused') {
           repairFailures.push(
             `Could not remove the weakest causal link ${weakestRel.id} (${weakestRel.cause_event_id} -> ${weakestRel.effect_event_id}) to break the cycle: ` +
@@ -753,14 +804,16 @@ export class GraphValidator {
           );
           break;
         }
-        repairsApplied.push(
-          `Removed weakest causal link ${weakestRel.id} (${weakestRel.cause_event_id} -> ${weakestRel.effect_event_id}) to break cycle: ${cycle.join(' -> ')}`
-        );
+        if (outcome !== null) {
+          repairsApplied.push(
+            `Removed weakest causal link ${weakestRel.id} (${weakestRel.cause_event_id} -> ${weakestRel.effect_event_id}) to break cycle: ${cycle.join(' -> ')}`
+          );
+        }
       } else {
         // Break using last edge if not found
         const u = cycle[cycle.length - 2];
         const v = cycle[cycle.length - 1];
-        const outcome = await this.deleteLink(scoped, u, v);
+        const outcome = await breakAt(u, v);
         if (outcome === 'refused') {
           repairFailures.push(
             `Could not remove the causal link (${u} -> ${v}) to break the cycle: ` +
@@ -768,7 +821,7 @@ export class GraphValidator {
           );
           break;
         }
-        repairsApplied.push(`Removed causal link (${u} -> ${v}) to break cycle`);
+        if (outcome !== null) repairsApplied.push(`Removed causal link (${u} -> ${v}) to break cycle`);
       }
 
       currentRels = await scoped.causalService.getAllRelationships();

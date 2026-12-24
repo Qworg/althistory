@@ -19,6 +19,9 @@ import { useActiveGraphId, useActiveGraphReconciler } from '@/hooks/useGraphs'
 import { ErrorBoundary } from '@/components/notifications/ErrorBoundary'
 import { NoActiveGraph } from '@/components/graphs/NoActiveGraph'
 import { ApiKeyRequired } from '@/components/graphs/ApiKeyRequired'
+import { BrowserKeyDialog } from '@/components/api-keys/BrowserKeyDialog'
+import { useBrowserKeySync } from '@/hooks/useBrowserKeySync'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { useWorldCalendarSync } from '@/hooks/useWorldCalendar'
 import { WorldCalendarBoundary } from './WorldCalendarBoundary'
 
@@ -45,7 +48,16 @@ export function MainLayout({ children }: MainLayoutProps) {
 
   // This tab's graph follows the server's active graph, unless the tab opened
   // its own (a key limited to some graphs); see useActiveGraphReconciler
-  const { noActiveGraph, accessProblem } = useActiveGraphReconciler()
+  const { noActiveGraph, accessProblem, opened } = useActiveGraphReconciler()
+
+  // What this browser's key may do. Refused while the app is in use, the key is
+  // asked for over whatever is open, which keeps a half-filled form.
+  useBrowserKeySync()
+  const keyRefused = useBrowserKeyStore((state) => state.refused)
+  const setKeyDialogOpen = useBrowserKeyStore((state) => state.setDialogOpen)
+  useEffect(() => {
+    if (keyRefused && opened) setKeyDialogOpen(true)
+  }, [keyRefused, opened, setKeyDialogOpen])
 
   // A view that throws is caught here, inside the shell, so the header, the
   // graph switcher, the navigation and Feedback stay usable. The boundary is
@@ -178,6 +190,9 @@ export function MainLayout({ children }: MainLayoutProps) {
       {/* Help & reference (shortcuts + glossary): opened from the header, the
           user menu or `?`. */}
       <HelpDialog />
+
+      {/* Which key this browser uses: opened from Settings, or when it is refused. */}
+      <BrowserKeyDialog />
 
       {/* Feedback (issue #49): the dialog, Shift+I, and what a report says about the page. */}
       {FEEDBACK_BUILT_IN && <FeedbackHost />}

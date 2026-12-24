@@ -13,7 +13,14 @@
  */
 
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
-import { AuthenticatedRequest, authenticate, requireAuth, authorize, authorizeGraphAccess } from '../middleware';
+import {
+  AuthenticatedRequest,
+  authenticate,
+  requireAuth,
+  authorize,
+  authorizeGraphAccess,
+  authorizeNewGraph,
+} from '../middleware';
 import {
   ImportService,
   ImportMode,
@@ -32,6 +39,14 @@ import { sendError } from '../errorResponse';
 import { assertSafeGraphId } from '../../utils/GraphContextStore';
 
 const logger = createLogger('ImportRoutes');
+
+/**
+ * The mode of a request that gives none: into the graph it names, else a new
+ * graph. (It used to be a new graph either way, so a target was ignored.)
+ */
+function defaultMode(targetGraphId: unknown): ImportMode {
+  return typeof targetGraphId === 'string' && targetGraphId !== '' ? 'merge' : 'create-new';
+}
 
 export interface ImportRouterConfig {
   dataDir: string;
@@ -464,7 +479,10 @@ function createIdempotencyMiddleware(config: ImportRouterConfig) {
     const originalJson = res.json.bind(res);
     res.json = (body: unknown) => {
       const entry = idempotencyMap.get(idempotencyKey);
-      if (entry) {
+      if (res.statusCode === 408 || res.statusCode === 503) {
+        // Nothing was saved, and the client is told to try again: its retry is a new attempt, not this answer again.
+        idempotencyMap.delete(idempotencyKey);
+      } else if (entry) {
         entry.response = {
           status: res.statusCode,
           body,
@@ -759,6 +777,10 @@ export function createImportRouter(config: ImportRouterConfig): Router {
 
   const targetGraphAccess = createGraphAccessMiddleware(config, 'targetGraphId');
   const graphAccess = createGraphAccessMiddleware(config, 'graphId');
+  // `create-new` makes a graph, and is the mode taken when neither a mode nor a target is given.
+  const newGraphAccess = authorizeNewGraph(
+    ({ body }) => (body?.mode ?? defaultMode(body?.targetGraphId)) === 'create-new'
+  );
   const queryTargetAccess = createGraphAccessMiddleware(config, 'targetGraphId', 'query');
   // A graph a copy is still filling takes no import until the copy completes (#47).
   const notBeingCopied =
@@ -811,7 +833,12 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         // a new graph its own.
         const targetGraphId = typeof req.query.targetGraphId === 'string' ? req.query.targetGraphId : undefined;
         if (targetGraphId !== undefined) assertSafeGraphId(targetGraphId);
-        const mode = req.query.mode === 'merge' || req.query.mode === 'replace' ? req.query.mode : 'create-new';
+        const mode =
+          req.query.mode === 'merge' || req.query.mode === 'replace'
+            ? req.query.mode
+            : req.query.mode === undefined
+              ? defaultMode(targetGraphId)
+              : 'create-new';
         const conflictResolution = resolutionOf(req.query.conflictResolution);
         logger.info('Validating import data', { targetGraphId, mode });
         const { valid, errors, warnings, summary } = await importService.checkImport(data, {
@@ -836,7 +863,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * {
    *   data: AlthistoryExport,
    *   targetGraphId?: string,
-   *   mode: 'merge' | 'replace' | 'create-new',
+   *   mode?: 'merge' | 'replace' | 'create-new',  // merge with a targetGraphId, else create-new
    *   conflictResolution?: 'skip' | 'overwrite' | 'rename' | 'manual',  // default skip, as the import's
    *   manualResolutions?: Record<string, 'skip' | 'overwrite' | 'rename'>
    * }
@@ -847,10 +874,11 @@ export function createImportRouter(config: ImportRouterConfig): Router {
   router.post(
     '/preview',
     targetGraphAccess,
+    newGraphAccess,
     notBeingCopied('targetGraphId'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const { data, targetGraphId, mode = 'create-new' } = documentBody(req.body);
+        const { data, targetGraphId, mode = defaultMode(targetGraphId) } = documentBody(req.body);
 
         if (!data || typeof data !== 'object') {
           throw new ValidationError('Request body must include a valid "data" object');
@@ -892,7 +920,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * {
    *   data: AlthistoryExport,
    *   targetGraphId?: string,
-   *   mode: 'merge' | 'replace' | 'create-new',
+   *   mode?: 'merge' | 'replace' | 'create-new',  // merge with a targetGraphId, else create-new
    *   conflictResolution: 'skip' | 'overwrite' | 'rename' | 'manual',
    *   manualResolutions?: Record<string, 'skip' | 'overwrite' | 'rename'>,
    *   async?: boolean  // Force async execution
@@ -906,6 +934,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
   router.post(
     '/',
     targetGraphAccess,
+    newGraphAccess,
     notBeingCopied('targetGraphId'),
     csrfMiddleware,
     idempotencyMiddleware,
@@ -916,7 +945,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         const {
           data,
           targetGraphId,
-          mode = 'create-new',
+          mode = defaultMode(targetGraphId),
           conflictResolution = 'skip',
           manualResolutions,
           async: forceAsync = false,

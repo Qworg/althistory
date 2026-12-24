@@ -31,6 +31,7 @@ import { resolutionDependentCheck } from './resolutionDependentCheck'
 import { describeWriteFailure } from '@/services/failureText'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
 
 /** FIX #19: Default polling interval for async imports (500ms) */
 export const DEFAULT_POLLING_INTERVAL_MS = 500
@@ -73,8 +74,12 @@ export function ImportWizard({
   targetGraphName,
   targetGraphVersion = null,
 }: ImportWizardProps) {
+  // A key limited to certain graphs could not open a new one: it starts at a merge.
+  const asNew = useImportAsNewAccess()
+  const firstMode: ImportMode = asNew.allowed || !targetGraphId ? initialImportState.mode : 'merge'
   const [state, dispatch] = useReducer(importReducer, {
     ...initialImportState,
+    mode: firstMode,
     targetGraphId,
   })
 
@@ -551,8 +556,9 @@ export function ImportWizard({
       // If going back from execute after completion, reset
       if (state.step === 'execute' && state.result) {
         dispatch({ type: 'RESET' })
+        dispatch({ type: 'SET_MODE', payload: firstMode })
         setLastRefusal(null)
-        shownMode.current = initialImportState.mode
+        shownMode.current = firstMode
         checkSeq.current += 1
         return
       }
@@ -561,7 +567,7 @@ export function ImportWizard({
         dispatch({ type: 'SET_STEP', payload: prevStep })
       }
     }
-  }, [state.step, state.result, hasConflicts])
+  }, [state.step, state.result, hasConflicts, firstMode])
 
   // Handle error
   const handleError = useCallback((message: string) => {

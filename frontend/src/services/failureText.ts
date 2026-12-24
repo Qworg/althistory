@@ -1,3 +1,5 @@
+import { nothingChanged } from './keyRefusals'
+
 /**
  * What a failed request is said to be. A failure reads differently when the
  * server never answered, when it answered with an error, and when it refused
@@ -60,7 +62,7 @@ export function branchFailureText(error: unknown): string {
       ? 'Try again; it never makes a second one.'
       : reason.endsWith('Nothing was changed.')
       ? 'Try again.'
-      : 'Nothing was changed; try again.'
+      : nothingChanged(error)
   return `Couldn't create the branch: ${reason} ${after}`
 }
 

@@ -1,3 +1,4 @@
+import { refusalMessage } from '@/services/keyRefusals'
 import React, { useState } from 'react'
 import { Event, Arc } from '@/types'
 import { formatHistoricalDate, formatEventDate } from '@/utils/historicalTime'
@@ -49,8 +50,10 @@ export const EventArcAssignment: React.FC<EventArcAssignmentProps> = ({
     
     try {
       await onAssign(event.id, selectedArcId)
-    } catch {
-      setError('Failed to assign event to arc. Please try again.')
+    } catch (error) {
+      // The server says why it refused (the event's date is outside the arc now).
+      const reason = error instanceof Error ? error.message.replace(/[.\s]+$/, '') : ''
+      setError(refusalMessage(error) ?? (reason ? `The event was not assigned: ${reason}.` : 'Failed to assign event to arc. Please try again.'))
     } finally {
       setIsLoading(false)
     }
@@ -99,8 +102,8 @@ export const EventArcAssignment: React.FC<EventArcAssignmentProps> = ({
 
       {/* Error Display */}
       {error && (
-        <div className="mb-4 bg-red-50 border border-red-200 rounded-md p-3">
-          <p className="text-sm text-red-600">{error}</p>
+        <div role="alert" className="mb-4 bg-red-50 border border-red-200 rounded-md p-3">
+          <p className="text-sm text-red-600 break-words">{error}</p>
         </div>
       )}
 

@@ -1500,7 +1500,7 @@ describe('GraphService', () => {
       const targetData: ResolvedGraphData = {
         events: {
           e1: { id: 'e1', description: 'E1', timestamp: '2024-01-01T00:00:00Z' },
-          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-02T00:00:00Z' },
+          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-01T00:00:00Z' },
         },
         arcs: {},
         relationships: {
@@ -1511,7 +1511,7 @@ describe('GraphService', () => {
       const sourceData: ResolvedGraphData = {
         events: {
           e1: { id: 'e1', description: 'E1', timestamp: '2024-01-01T00:00:00Z' },
-          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-02T00:00:00Z' },
+          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-01T00:00:00Z' },
         },
         arcs: {},
         relationships: {

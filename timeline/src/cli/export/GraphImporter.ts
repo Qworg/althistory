@@ -18,6 +18,7 @@ import { ValidationError } from '@/utils/errors';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { ImportService, withRecordedParents } from '@/services/ImportService';
 import { type ImportGraphState, type ImportPlan, emptyGraphState, planWarnings } from '@/services/importPlan';
 import { randomUUID } from 'crypto';
@@ -105,7 +106,9 @@ export class GraphImporter {
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
   ): Promise<ImportResultDto> {
     // The live store is saved once, when the import's writes are done, not after each entity (#56).
-    return deferLiveStoreSaves(() => this.importNow(contentOrPath, container, options));
+    const run = () => deferLiveStoreSaves(() => this.importNow(contentOrPath, container, options));
+    // An import into a graph is read, judged and written in one turn on it, as the API's is.
+    return options?.graphId ? withGraphWrite(options.graphId, run) : run();
   }
 
   private async importNow(

@@ -16,6 +16,7 @@ import {
   authorize,
   rateLimit,
   authorizeGraphAccess,
+  authorizeNewGraph,
 } from '../middleware';
 import {
   CreateGraphRequest,
@@ -341,24 +342,29 @@ graphRoutes.get('/', ...readGraphsAuth, async (req: RequestWithContainer, res: R
 /**
  * POST /graphs - Create a new graph
  */
-graphRoutes.post('/', ...writeGraphsAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
-  try {
-    const service = req.container.graphService;
+graphRoutes.post(
+  '/',
+  ...writeGraphsAuth,
+  authorizeNewGraph(),
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const service = req.container.graphService;
 
-    // The service checks the name and description, by type (#86).
-    const request: CreateGraphRequest = req.body;
-    const graph = await service.createGraph(request);
+      // The service checks the name and description, by type (#86).
+      const request: CreateGraphRequest = req.body;
+      const graph = await service.createGraph(request);
 
-    res.status(201).json({
-      success: true,
-      data: await withHeadVersion(req.container, graph),
-      message: 'Graph created successfully',
-      requestId: req.requestId,
-    });
-  } catch (error) {
-    next(error);
+      res.status(201).json({
+        success: true,
+        data: await withHeadVersion(req.container, graph),
+        message: 'Graph created successfully',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 /**
  * POST /graphs/copy - Copy a graph (the active one by default) into a new graph
@@ -372,6 +378,7 @@ graphRoutes.post('/', ...writeGraphsAuth, async (req: RequestWithContainer, res:
 graphRoutes.post(
   '/copy',
   ...writeGraphsAuth,
+  authorizeNewGraph(),
   authorizeGraphAccess((req) => (req as AuthenticatedRequest).body?.sourceGraphId) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
@@ -406,10 +413,7 @@ graphRoutes.post(
         if (!activeGraph) {
           throw new ValidationError('No active graph available to copy', 'sourceGraphId');
         }
-        if (!mayAccessGraph(req, activeGraph.id)) {
-          refuseActiveGraph(req, res);
-          return;
-        }
+        // Any key that gets here may open every graph (authorizeNewGraph).
         sourceGraphId = activeGraph.id;
       }
 
@@ -478,9 +482,9 @@ graphRoutes.post(
  * expired) is finished when its graph is there.
  */
 /**
- * The copy's graph is new, so a key limited to some graphs never lists it:
- * such a key may still follow a copy it started itself, of a graph it can
- * read. Any other key is checked against the copy's graph, as before.
+ * The copy's graph is new, so a key limited to some graphs never lists it. A
+ * key that was limited after it started a copy may still follow that copy, of
+ * a graph it can read. Any other key is checked against the copy's graph.
  */
 const copyRequestedByCaller: RequestHandler = (req, _res, next) => {
   const authed = req as AuthenticatedRequest & RequestWithContainer & { copyRequestedByCaller?: boolean };
@@ -765,12 +769,12 @@ graphRoutes.post(
  * The active graph is process-wide: every request without `X-Graph-Id`, from
  * any client, is scoped to it. A key limited to graph X could activate X and so
  * redirect everyone's header-less requests (#75). Only a key that may access
- * every graph (`allowedGraphs: '*'`), or an admin key (which can give itself
- * that anyway), may change it.
+ * every graph (`allowedGraphs: '*'`) may change it: an admin key too, because
+ * one limited to some graphs cannot give itself the others (see keys.ts).
  */
 function requireServerWideGraphAccess(req: RequestWithContainer, res: Response, next: NextFunction): void {
   const apiKey = (req as AuthenticatedRequest).apiKey;
-  if (apiKey && (apiKey.allowedGraphs === '*' || apiKey.hasPermission('admin'))) {
+  if (apiKey?.allowedGraphs === '*') {
     next();
     return;
   }
@@ -935,6 +939,7 @@ function idempotencyKeyOf(req: Request): string | undefined {
 graphRoutes.post(
   '/:id/branch',
   ...writeGraphAuth,
+  authorizeNewGraph(),
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const service = req.container.graphService;
@@ -1020,10 +1025,9 @@ graphRoutes.post(
         throw new ValidationError('Source graph ID is required', 'sourceGraphId');
       }
 
-      if (
-        !request.conflictResolution ||
-        !['keep-target', 'keep-source', 'manual'].includes(request.conflictResolution)
-      ) {
+      // Without one, a merge that has conflicts is refused with them (409).
+      request.conflictResolution ??= 'manual';
+      if (!['keep-target', 'keep-source', 'manual'].includes(request.conflictResolution)) {
         throw new ValidationError(
           'Conflict resolution must be one of: keep-target, keep-source, manual',
           'conflictResolution'

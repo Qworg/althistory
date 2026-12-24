@@ -658,7 +658,8 @@ export interface ExportJob {
   result?: {
     /** Where to fetch the file once the job has completed: `/api/export/jobs/{id}/download`. */
     downloadUrl?: string
-    summary?: Record<string, unknown>
+    /** `adjustments`: what the file changes or leaves out so that it can be imported. */
+    summary?: { adjustments?: ExportAdjustmentCounts } & Record<string, unknown>
     errors?: string[]
     warnings?: string[]
   }
@@ -671,6 +672,29 @@ export interface CreateExportJobRequest {
   filters?: ExportFilters
   includeProvenance?: boolean
   webhook?: string
+}
+
+/** How many records an export changed or left out, of each kind; none is absent. */
+export type ExportAdjustmentCounts = Partial<
+  Record<
+    | 'arcsLifted'
+    | 'arcsRelevelled'
+    | 'eventsUnplaced'
+    | 'scoresReset'
+    | 'otherChanges'
+    | 'eventsLeftOut'
+    | 'arcsLeftOut'
+    | 'linksLeftOut'
+    | 'pressuresLeftOut',
+    number
+  >
+>
+
+/** What an export changed or left out so that it can be imported, each original whole (docs/export-format.md). */
+export interface ExportAdjustments {
+  counts: ExportAdjustmentCounts
+  changed: Array<{ type: string; id: string; reasons: string[]; original: Record<string, unknown> }>
+  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> }>
 }
 
 /**
@@ -692,6 +716,8 @@ export interface AlthistoryExport {
     filters?: ExportFilters
     /** The exported graph's world calendar, when it has one (docs/export-format.md). */
     calendar?: GraphCalendar
+    /** Present when the graph holds records an import would refuse. */
+    adjustments?: ExportAdjustments
   }
   data: {
     events: Array<{
@@ -921,6 +947,11 @@ export interface ApiKey {
   lastUsedAt?: string
   expiresAt?: string
   isActive: boolean
+  revokedAt?: string
+  /** The id of the key that made this one; absent on older keys. */
+  createdBy?: string
+  /** The server's own key (ADMIN_API_KEY), which no rate limit applies to. */
+  rateLimitExempt?: boolean
   metadata?: Record<string, unknown>
 }
 
@@ -939,6 +970,7 @@ export interface CreateApiKeyResponse {
   name: string
   permissions: Permission[]
   rateLimit: RateLimitConfig
+  allowedGraphs?: string[] | '*'
   createdAt: string
 }
 
@@ -947,6 +979,9 @@ export interface UpdateApiKeyRequest {
   permissions?: Permission[]
   rateLimit?: Partial<RateLimitConfig>
   allowedGraphs?: string[] | '*'
+  /** A new expiry (ISO 8601, with its zone), or null for none. */
+  expiresAt?: string | null
+  /** `false` revokes the key, for good. */
   isActive?: boolean
 }
 

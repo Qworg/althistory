@@ -7,6 +7,7 @@
 
 import { memo, useCallback } from 'react'
 import { ExportJob, ExportJobStatus } from '@/types'
+import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
 
 interface ExportHistoryListProps {
   /** List of export jobs to display */
@@ -200,11 +201,17 @@ export const ExportHistoryList = memo(function ExportHistoryList({
             {/* Result Summary (for completed jobs) */}
             {job.status === 'completed' && job.result?.summary && (
               <div className="mt-2 text-xs text-ink-muted">
-                {Object.entries(job.result.summary).slice(0, 3).map(([key, value]) => (
+                {Object.entries(job.result.summary).filter(([key]) => key !== 'adjustments').slice(0, 3).map(([key, value]) => (
                   <span key={key} className="mr-3">
                     {key}: {String(value)}
                   </span>
                 ))}
+              </div>
+            )}
+
+            {job.status === 'completed' && job.result?.summary?.adjustments && (
+              <div className="mt-2">
+                <ExportAdjustmentsNotice counts={job.result.summary.adjustments} />
               </div>
             )}
 

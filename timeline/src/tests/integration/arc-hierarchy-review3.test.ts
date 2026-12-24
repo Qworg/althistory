@@ -444,7 +444,7 @@ describe('the arc hierarchy, third review', () => {
             [
               {
                 type: 'create_arc',
-                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1802), level: 0 },
+                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1899), level: 0 },
               },
               eventIn('E4', 'N'),
               failing,

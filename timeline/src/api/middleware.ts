@@ -5,6 +5,7 @@ import {
   GraphContextError,
   NotFoundError,
   GraphBeingCopiedError,
+  GraphBusyError,
 } from '@/utils/errors';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { getContainer } from '@/container';
@@ -318,6 +319,7 @@ export function errorHandler(
   // what was wrong (#86: they answered "Internal server error").
   const bodyError = bodyParserError(error);
   const statusCode = bodyError?.status ?? errorResponse.statusCode;
+  if (error instanceof GraphBusyError) res.set('Retry-After', String(error.retryAfterSeconds));
 
   res
     .status(statusCode)
@@ -497,9 +499,15 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
     );
     res.locals.signal = budget.signal;
 
-    const clear = (): void => budget.dispose();
-    res.on('finish', clear);
-    res.on('close', clear);
+    res.on('finish', () => budget.dispose());
+    res.on('close', () => (res.writableFinished ? budget.dispose() : budget.abandon()));
+
+    // The client left while its body was read: `close` has fired already, and
+    // nothing would say so later. There is nobody to answer, so nothing is done.
+    if (res.destroyed || req.socket?.destroyed) {
+      budget.abandon();
+      return;
+    }
 
     budget.start();
     runWithBudget(budget, next);
@@ -835,6 +843,30 @@ export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => 
     }
 
     next();
+  };
+}
+
+/**
+ * Refuse a key limited to certain graphs a request that makes a new graph:
+ * a new graph is not among the key's graphs and is never added to them, so the
+ * key could not open, change or delete what it had made. `makes` says whether
+ * this request does (always, when left out).
+ */
+export function authorizeNewGraph(makes: (req: AuthenticatedRequest) => boolean = () => true): RequestHandler {
+  return (req, res, next) => {
+    const apiKey = (req as AuthenticatedRequest).apiKey;
+    if (!apiKey || apiKey.allowedGraphs === '*' || !makes(req as AuthenticatedRequest)) {
+      next();
+      return;
+    }
+    sendError(
+      req,
+      res,
+      403,
+      'NEW_GRAPH_OUTSIDE_KEY_SCOPE',
+      'This API key is limited to certain graphs, so it could not open a new one. ' +
+        'Use a key that may open every graph.'
+    );
   };
 }
 

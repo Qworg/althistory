@@ -2,6 +2,7 @@ import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BranchMergeModal } from './BranchMergeModal'
 import { renderWithProviders } from '@/test/utils'
+import { READS, setBrowserKey } from '@/test/browserKey'
 import { apiClient } from '@/services/api'
 import type { Graph, MergeConflict } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
@@ -609,6 +610,34 @@ describe('BranchMergeModal', () => {
     )
     expect(rollbackMock).toHaveBeenCalledWith('graph-1', 47)
     expect(onRestored).toHaveBeenCalledWith(47)
+  })
+
+  it('holds the preview, the merge and the restore back from a key that may not change graphs (#178)', async () => {
+    mergeDetailedMock
+      .mockResolvedValueOnce({ success: true, dryRun: true, graph: makeGraph() })
+      .mockResolvedValueOnce({ success: true, graph: makeGraph(), newVersion: 48 })
+    /** Pressed with a key for reading, which does nothing and says why, then with one that may. */
+    const press = (name: string) => {
+      act(() => setBrowserKey(READS))
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toHaveAttribute('title', expect.stringContaining('write:graphs'))
+      fireEvent.click(button)
+      act(() => setBrowserKey(null))
+    }
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    press('Preview merge')
+    expect(mergeDetailedMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    await screen.findByTestId('merge-summary')
+    press('Merge branch')
+    expect(mergeDetailedMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+    await screen.findByTestId('merge-outcome')
+    press('Restore version 47')
+    fireEvent.click(screen.getByRole('button', { name: 'Restore version 47' }))
+    press('Yes, restore version 47')
+    expect(rollbackMock).not.toHaveBeenCalled()
   })
 
   it('keeps the merge when the restore is cancelled', async () => {
