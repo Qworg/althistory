@@ -34,6 +34,7 @@ vi.mock('@/hooks/useGraphs', () => {
     useActiveGraphId: () => 'graph-1',
     useActiveGraph: () => ({ data: graph }),
     useGraphs: () => ({ data: { graphs: [graph, copiedGraph], total: 2 }, isLoading: false }),
+    useVersionsSince: () => undefined,
     useGraphVersions: () => ({ data: [], isLoading: false, error: null }),
     useGraphHeadVersion: () => null,
     useRollbackGraph: () => ({ mutateAsync: vi.fn(), isPending: false }),

@@ -833,7 +833,12 @@ graphRoutes.get(
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
       }
 
-      const result = await service.getVersionHistory(req.params.id, parsedLimit, parsedOffset);
+      const { q = '' } = req.query;
+      if (typeof q !== 'string' || q.length > 200) {
+        throw new ValidationError('q must be text of at most 200 characters', 'q', q);
+      }
+
+      const result = await service.getVersionHistory(req.params.id, parsedLimit, parsedOffset, q);
 
       res.json({
         success: true,

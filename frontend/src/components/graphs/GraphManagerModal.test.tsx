@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -240,6 +240,9 @@ const createMockGraphManagement = (
   ...overrides
 })
 
+// A plain query result is enough here: these lists have no older pages.
+const versionsHook = vi.mocked(useGraphVersions) as unknown as Mock<() => unknown>
+
 describe('GraphManagerModal', () => {
   const user = userEvent.setup()
   const mockOnClose = vi.fn()
@@ -250,7 +253,7 @@ describe('GraphManagerModal', () => {
     vi.mocked(useGraphManagement).mockReturnValue(mockGraphManagement)
     // In these fixtures the history head equals the graph's change counter
     vi.mocked(useGraphHeadVersion).mockImplementation((_id, counter) => counter ?? null)
-    vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({ data: mockVersions }))
+    versionsHook.mockReturnValue(createMockQueryResult({ data: mockVersions }))
     vi.mocked(useGraphBranches).mockReturnValue(createMockQueryResult({ data: [graphAt(1)] }))
   })
 

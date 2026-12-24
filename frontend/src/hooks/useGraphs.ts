@@ -4,7 +4,7 @@
  * React Query hooks for managing multiple graphs, versions, and branching.
  */
 
-import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   apiClient,
@@ -297,14 +297,36 @@ export function useActiveGraph() {
 }
 
 /**
- * Hook to get graph version history
+ * A graph's version history, newest first, `limit` at a time: `data` is what
+ * was read so far, `total` how many there are, and `fetchNextPage` reads the
+ * next older ones. With `q`, only the versions the server finds for that text.
  */
-export function useGraphVersions(id: string | null | undefined, limit?: number) {
-  return useQuery({
-    queryKey: graphKeys.versions(id!),
-    queryFn: () => apiClient.graphs.getVersions(id!, limit),
-    enabled: !!id,
+export function useGraphVersions(id: string | null | undefined, limit?: number, q?: string) {
+  const query = useInfiniteQuery({
+    queryKey: q === undefined ? graphKeys.versions(id!) : ([...graphKeys.versions(id!), 'search', q] as const),
+    queryFn: ({ pageParam }) => apiClient.graphs.getVersionPage(id!, { limit, offset: pageParam, q }),
+    initialPageParam: 0,
+    getNextPageParam: (last, _pages, offset) => {
+      const next = offset + last.versions.length
+      return last.versions.length > 0 && next < last.total ? next : undefined
+    },
+    select: ({ pages }) => {
+      // One saved between two reads moves the rest down a place: listed once.
+      const byNumber = new Map(pages.flatMap((page) => page.versions).map((version) => [version.version, version]))
+      return { versions: [...byNumber.values()], total: pages[pages.length - 1]?.total ?? 0 }
+    },
+    enabled: !!id && q !== '',
   })
+  return { ...query, data: query.data?.versions, total: query.data?.total }
+}
+
+/** The newest `count` versions, to add up what restoring the one below them undoes; the API gives at most 1,000. */
+export function useVersionsSince(id: string | null | undefined, count: number) {
+  return useQuery({
+    queryKey: [...graphKeys.versions(id ?? ''), 'since', count] as const,
+    queryFn: () => apiClient.graphs.getVersions(id!, count),
+    enabled: !!id && count > 0 && count <= 1000,
+  }).data
 }
 
 /**

@@ -1,10 +1,10 @@
 /** Viewing a version and branching from it, with the real hooks over a small server (#184). */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
-import { APIError, apiClient } from '@/services/api'
+import { APIError, apiClient, type GraphVersionWithEntities } from '@/services/api'
 import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
 import type { Arc, CausalRelationship, Event, Graph, GraphContents, GraphVersion } from '@/types'
 
@@ -55,11 +55,73 @@ beforeEach(() => {
   vi.spyOn(api, 'getActive').mockResolvedValue(engine)
   vi.spyOn(api, 'getById').mockResolvedValue(engine)
   vi.spyOn(api, 'getAll').mockResolvedValue({ graphs: [engine], total: 1 })
-  vi.spyOn(api, 'getVersions').mockResolvedValue([version(7), version(3, { label: 'Before the strike' })])
+  const versions = [version(7), version(3, { label: 'Before the strike' })] as GraphVersionWithEntities[]
+  vi.spyOn(api, 'getVersions').mockResolvedValue(versions)
+  vi.spyOn(api, 'getVersionPage').mockResolvedValue({ versions, total: 2 })
   vi.spyOn(api, 'getContents').mockImplementation(async (_id, number) => contents[number]!)
   vi.spyOn(apiClient.events, 'getAll').mockResolvedValue([])
   vi.spyOn(apiClient.arcs, 'getAll').mockResolvedValue([])
   vi.spyOn(apiClient.causal, 'getRelationships').mockResolvedValue([])
+})
+
+describe('a history longer than one page (#171)', () => {
+  const all = Array.from({ length: 23 }, (_, i) =>
+    version(23 - i, {
+      message: 23 - i === 2 ? 'Edited event “THE SALT TREATY is torn up”' : `Edit ${23 - i}`,
+      changes: { eventsAdded: 1 } as GraphVersion['changes'],
+    })
+  ) as GraphVersionWithEntities[]
+  let read: MockInstance<typeof apiClient.graphs.getVersionPage>
+
+  beforeEach(() => {
+    vi.spyOn(apiClient.graphs, 'getVersions').mockImplementation(async (_id, limit) => all.slice(0, limit))
+    read = vi.spyOn(apiClient.graphs, 'getVersionPage').mockImplementation(async (_id, { limit = 50, offset = 0, q = '' }) => {
+      const matching = all.filter((one) => (one.message ?? '').toLowerCase().includes(q.toLowerCase()))
+      return { versions: matching.slice(offset, offset + limit), total: matching.length }
+    })
+  })
+
+  it('says how much of it is listed, and loads the rest', async () => {
+    const user = open()
+    expect(await screen.findByText('Newest 20 of 23')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View version 1' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Load older versions' }))
+    await user.click(await screen.findByRole('button', { name: 'Show 20 earlier edits in this session' }))
+    expect(await screen.findByRole('button', { name: 'View version 1' })).toBeInTheDocument()
+    expect(screen.queryByText(/^Newest/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load older versions' })).not.toBeInTheDocument()
+    expect(read.mock.calls.map(([, page]) => page.offset)).toEqual([0, 20])
+  })
+
+  it('keeps the list and offers another try when the older ones do not come', async () => {
+    const user = open()
+    const button = await screen.findByRole('button', { name: 'Load older versions' })
+    read.mockRejectedValueOnce(new APIError('No answer', 0))
+    await user.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t load older versions.')
+    expect(screen.getByRole('button', { name: 'View version 23' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(screen.queryByText(/^Newest/)).not.toBeInTheDocument()
+  })
+
+  it('finds a version that is not listed yet, and says what restoring it undoes', async () => {
+    const user = open()
+    await user.type(await screen.findByRole('searchbox', { name: 'Find a version' }), 'salt treaty')
+    expect(screen.queryByText(/No version matches/)).not.toBeInTheDocument()
+    expect(await screen.findByText('Edited event “THE SALT TREATY is torn up”')).toBeInTheDocument()
+    expect(read).toHaveBeenLastCalledWith('engine', { limit: 20, offset: 0, q: 'salt treaty' })
+    await user.click(screen.getByRole('button', { name: 'Restore version 2…' }))
+    expect(await screen.findByText('Removes 21 events')).toBeInTheDocument()
+  })
+
+  it('says that nothing matches only once all of it was searched', async () => {
+    const user = open()
+    await user.type(await screen.findByRole('searchbox', { name: 'Find a version' }), 'nowhere')
+    expect(screen.getByText('Searching all 23 versions…')).toBeInTheDocument()
+    expect(screen.queryByText(/No version matches/)).not.toBeInTheDocument()
+    expect(await screen.findByText('No version matches “nowhere”.')).toBeInTheDocument()
+  })
 })
 
 describe('viewing a version (#184)', () => {

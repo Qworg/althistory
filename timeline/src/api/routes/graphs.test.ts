@@ -1604,6 +1604,37 @@ describe('Graph routes (request-level)', () => {
     });
   });
 
+  describe('finding a version (GET /api/graphs/:id/versions?q=, #171)', () => {
+    it('searches the whole history, and counts and pages what it found', async () => {
+      const save = (description: string, operation: 'update' | 'rollback' = 'update') =>
+        container.graphService.commitChanges(
+          sourceGraph.id,
+          { added: [], modified: [], deleted: [] },
+          operation,
+          description
+        );
+      const treaty = await save('Edited event “THE SALT TREATY is torn up”');
+      for (let edit = 0; edit < 5; edit++) await save(`Edited event “Harvest ${edit}”`);
+      const find = (query: Record<string, string | number>) =>
+        request(app).get(`/api/graphs/${sourceGraph.id}/versions`).query(query).set('X-API-Key', readKey);
+
+      const found = await find({ q: ' salt treaty ', limit: 2 }).expect(200);
+      expect(found.body.data.map((version: { version: number }) => version.version)).toEqual([treaty.version]);
+      expect(found.body.pagination).toMatchObject({ total: 1, hasMore: false });
+
+      const second = await find({ q: 'harvest', limit: 2, offset: 2 }).expect(200);
+      expect(second.body.data.map((version: { description: string }) => version.description)).toEqual([
+        'Edited event “Harvest 2”',
+        'Edited event “Harvest 1”',
+      ]);
+      expect(second.body.pagination).toMatchObject({ total: 5, hasMore: true });
+
+      const whole = await find({ limit: 2 }).expect(200);
+      expect((await find({ q: ' ', limit: 2 }).expect(200)).body.data).toEqual(whole.body.data);
+      expect((await find({ q: 'x'.repeat(201) }).expect(400)).body.error.code).toBe('VALIDATION_ERROR');
+    });
+  });
+
   // A branch's parent is read at its branch point (frontend apiClient.graphs.getEventsAt).
   describe('a graph at a version (GET /api/graphs/:id/data?version=)', () => {
     it('answers a version the graph has, and 404 for one it does not', async () => {

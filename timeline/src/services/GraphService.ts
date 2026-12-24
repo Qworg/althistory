@@ -43,6 +43,7 @@ import type { ExportProblem } from './mergeExportCheck';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { checkpoint, isCancellation } from '@/utils/requestBudget';
+import { versionMatches } from '@/utils/versionSearch';
 import {
   type WorldCalendarSet,
   calendarSetFromInput,
@@ -651,10 +652,19 @@ export class GraphService {
   /**
    * Get version history for a graph
    */
-  async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
+  async getVersionHistory(
+    graphId: string,
+    limit = 50,
+    offset = 0,
+    query = ''
+  ): Promise<{ versions: VersionRef[]; total: number }> {
     await this.usableGraph(graphId);
 
-    return this.graphRepository.getVersionHistory(graphId, limit, offset);
+    if (!query.trim()) return this.graphRepository.getVersionHistory(graphId, limit, offset);
+    // Of the whole history: `total`, `limit` and `offset` are of the versions that match.
+    const { versions } = await this.graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
+    const matching = versions.filter((version) => versionMatches(version, query));
+    return { versions: matching.slice(offset, offset + limit), total: matching.length };
   }
 
   /**

@@ -1482,6 +1482,23 @@ class APIClient {
             }
         },
 
+        /** Part of the version history, newest first, and how many there are; `q` keeps those with that text. */
+        getVersionPage: async (
+            id: string,
+            { limit, offset, q }: { limit?: number; offset?: number; q?: string }
+        ): Promise<{ versions: GraphVersionWithEntities[]; total: number }> => {
+            try {
+                const response: AxiosResponse<{ data: ServerVersionRef[] } & Partial<ListPage<unknown>>> =
+                    await this.client.get(`/graphs/${id}/versions`, {
+                        params: { limit, ...(offset ? { offset } : {}), ...(q ? { q } : {}) },
+                    })
+                const versions = response.data.data.map(withChangedEntities)
+                return { versions, total: response.data.pagination?.total ?? (offset ?? 0) + versions.length }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
         /** Name a version (an empty label clears the name). */
         setVersionLabel: async (id: string, version: number, label: string): Promise<void> => {
             try {

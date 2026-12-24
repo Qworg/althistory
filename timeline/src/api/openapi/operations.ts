@@ -264,11 +264,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/versions': {
-    summary: 'The version history of a graph.',
+    summary: 'The version history of a graph, newest first.',
     response: 'GraphVersion',
     responseIsList: true,
     auth: 'required',
-    query: [...LIMIT_OFFSET],
+    query: [
+      ...LIMIT_OFFSET,
+      {
+        name: 'q',
+        type: 'string',
+        description:
+          'Only the versions with this text (at most 200 characters) in their number (`v12`, `version 12`), name, description or counts (`2 links added`). `pagination.total` then counts those.',
+      },
+    ],
   },
   'PUT /api/graphs/:id/versions/:version/label': {
     summary: 'Name a version, so it can be found again; an empty label clears the name.',
