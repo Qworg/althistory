@@ -240,19 +240,43 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   graphCmd
     .command('merge <sourceId> <targetId>')
-    .description('Merge changes from source graph into target graph')
-    .addOption(
-      new Option('--strategy <strategy>', 'Which side wins a conflict')
-        .choices(['keep-source', 'keep-target'])
-        .default('keep-source')
+    .description(
+      'Merge what the source graph changed, added and deleted since the two last had the same history into the target graph. What only one of them changed needs no choice; a record both changed is a conflict, which stops the merge unless --strategy settles it'
     )
+    .addOption(
+      new Option(
+        '--strategy <strategy>',
+        'Which side wins every conflict; without it a conflict stops the merge'
+      ).choices(['keep-source', 'keep-target'])
+    )
+    .option('--dry-run', 'Report what the merge would change, and its conflicts, and write nothing')
+    .option(
+      '--allow-unrelated',
+      'Merge graphs that have no version in common: everything in the source is added, and nothing is deleted'
+    )
+    .option(
+      '--allow-incomplete-history',
+      'Merge although versions of the history are missing: the merge may bring back or undo what one of them settled'
+    )
+    .option(
+      '--expected-target-version <version>',
+      'Merge only if the target is still at this version, as a preview reported it (v3, or none)'
+    )
+    .option('--expected-source-version <version>', 'Merge only if the source is still at this version')
     .action(async (sourceId: string, targetId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const res = await engine.mergeGraph(sourceId, targetId, cmdOpts?.strategy as string | undefined);
+        const res = await engine.mergeGraph(sourceId, targetId, {
+          strategy: cmdOpts?.strategy as string | undefined,
+          dryRun: cmdOpts?.dryRun === true,
+          allowUnrelated: cmdOpts?.allowUnrelated === true,
+          allowIncompleteHistory: cmdOpts?.allowIncompleteHistory === true,
+          expectedTargetVersion: cmdOpts?.expectedTargetVersion as string | undefined,
+          expectedSourceVersion: cmdOpts?.expectedSourceVersion as string | undefined,
+        });
         const output = formatOutput(res, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: targetId,

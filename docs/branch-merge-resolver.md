@@ -1,161 +1,230 @@
-# Interactive Branch Merge & Conflict Resolver
+# Comparing and merging branches
 
-The web UI can merge a counterfactual branch into its baseline graph through a
-Git-style conflict resolver. It is a thin, honest client of the existing
-`POST /graphs/:id/merge` endpoint — no merge semantics live in the browser.
+A merge brings one graph's changes (the *source*, usually a branch) into
+another (the *target*, usually the baseline it was made from). It is done by
+the server, `POST /api/graphs/:id/merge` with the target as `:id`; the app's
+*Compare branches* dialog, the CLI's `althistory graph merge` and the MCP tool
+`althistory_merge_graphs` are ways to ask for it.
 
----
+## 1. What a merge does
 
-## 1. Pre-merge dry run
+A merge is **three-way**. It compares both graphs with the version they last
+had in common, the *base*, record by record:
 
-`POST /graphs/:id/merge` now accepts `dryRun: true`:
+| Since the base | The merge |
+| :--- | :--- |
+| changed, added or deleted in one graph only | takes that, a deletion included |
+| changed the same way in both | keeps it |
+| changed in both, differently | a **conflict** |
+| deleted in one, changed in the other | a **conflict** |
+| deleted in one, given something new in the other (a link, a child arc, an event placed in the arc) | a **conflict**; `dependents` lists what it was given |
+
+What a deletion takes with it is not an edit of its own. Deleting an event
+deletes its links; deleting an arc lets go of its events and lifts its child
+arcs; both release the pressures that name them. Each follows the deletion: if
+the merge keeps the event, it keeps its links too. A link deleted by itself,
+before its event, is a deletion of its own: it stays deleted when the merge keeps
+the event, unless the other side changed the link.
+
+An arc's level follows from its parent, so moving an arc is no change to the arcs
+below it: the other side's edits to them, and the arcs it added there, are taken
+as they are, and the merge sets every level from the top down. A level that was
+already wrong in the target is left alone.
+
+### The base
+
+The versions of all graphs form one history (`services/mergeHistory.ts`). A
+version follows the one before it in its graph, a branch's first version follows
+its parent's at the branch point, and a merge's version also follows the source
+version it merged. The base is the newest version both graphs follow, so:
+
+- the first merge of a branch starts from the branch point;
+- the next starts from what the last merge took in, and does not ask again what
+  was already chosen;
+- a branch of a branch, and two branches of one graph, merge from where their
+  lines meet.
+
+A **restore** of an older version records a new version. What it means for the
+next merge depends on what it undid:
+
+- *A merge.* The versions from that merge on are no longer common history, for
+  either graph, even where the branch has since merged them back in. Merging the
+  branch again brings its changes again, and merging the restored graph into the
+  branch takes none of the branch's own work away. Restoring the merged version
+  puts the merge back, and it counts again. Where the branch had merged the graph
+  since, the graph's own deletions and edits from after the undone merge come back
+  through the branch too.
+- *Only edits.* The restore is an edit like any other: what it took away is
+  deleted in the next merge, and listed in the preview, as if each record had been
+  deleted by hand.
+
+A version of a graph that is lost or cannot be read may have been a merge or a
+restore, which the merge then does not know of. It says so (`HISTORY_INCOMPLETE`)
+and goes on; look over what it is about to change. The CLI and the agent's tool
+stop there unless told to go on.
+
+### Two-way merges
+
+Graphs with no version in common (or whose common version cannot be read) have
+no base, and nobody can say which side changed what. The merge then says so
+(`mode: "two-way"` and an `UNRELATED_HISTORIES` warning), adds what only the
+source has, makes every record that differs a conflict, and deletes nothing.
+
+## 2. Previewing
 
 ```jsonc
-{
-  "sourceGraphId": "graph_branch",
-  "conflictResolution": "manual",
-  "dryRun": true
-}
+POST /api/graphs/<target>/merge
+{ "sourceGraphId": "graph_branch", "conflictResolution": "manual", "dryRun": true }
 ```
 
-A dry run computes the same conflict set a real merge would, then returns
-without committing:
+A preview writes nothing. It answers `200` when the merge could go ahead as it
+is, and `409` (`MERGE_CONFLICTS`) when there are conflicts or anomalies. Every
+answer of the route, preview or not, carries the same report:
 
-| Outcome | Response |
+| Field | Holds |
 | :--- | :--- |
-| conflicts found | `409` `{ "success": false, "conflicts": [...] }` |
-| clean | `200` `{ "success": true, "dryRun": true, "data": <target graph> }` — **no version is written** |
-
-The `dryRun` check runs before the manual-resolution requirement, because a
-preview resolves nothing: requiring a resolution map up front would force the
-caller to decide before it has seen the conflicts. A dry run never allocates a
-version and never calls `commitChanges`.
-
-## 2. Conflict shape
-
-Each conflict names the entity, the two versions, and a suggested side:
+| `mode`, `base` | `three-way` or `two-way`; the common versions, `[{ graphId, version }]`, or `null` |
+| `targetVersion`, `sourceVersion` | The versions compared; `null` for a graph with none |
+| `summary` | Counts of what is `added`, `modified` and `deleted`, by kind of record |
+| `changes` | Each record the merge changes in the target: `{ entityType, entityId, change, label }` |
+| `conflicts` | See below |
+| `anomalies` | What would not hold together in the result; any of them blocks the merge |
+| `warnings` | What to know before going ahead: `UNRELATED_HISTORIES`, `CALENDAR_MISMATCH` (a merge never changes the target's world calendars), `TARGET_ALREADY_INVALID`, `HISTORY_INCOMPLETE` |
+| `upToDate` | The target already has everything in the source |
 
 ```jsonc
 {
   "entityType": "event",            // event | arc | relationship | pressure
   "entityId": "event_...",
-  "targetVersion": { ... },         // baseline record
-  "sourceVersion": { ... },         // branch record
+  "reason": "both-changed",         // both-added | source-deleted | target-deleted | differs
+  "baseVersion": { ... },           // as it was in the base, when it was there
+  "targetVersion": { ... },         // null when the target deleted it
+  "sourceVersion": { ... },         // null when the source deleted it
   "suggestedResolution": "keep-target"
 }
 ```
 
-`suggestedResolution` is advisory. The UI starts every conflict **unresolved**
-rather than pre-selecting the suggestion, so a commit cannot go through with
-entities the caller never reviewed.
+`suggestedResolution` is advisory. The app does not show it and starts every
+conflict unresolved, so a merge cannot go through with a record nobody looked at.
 
-## 3. Resolving and committing
+## 3. Merging
 
-Per conflict the caller picks one side:
-
-- **Keep baseline** → `keep-target`
-- **Use branch** → `keep-source`
-
-“Keep baseline for all” / “Use branch for all” apply a side to every conflict. The
-commit call sends one resolution per conflict, keyed `${entityType}:${entityId}`:
+`conflictResolution` is `keep-target` or `keep-source`, for every conflict at
+once, or `manual`, with a choice for each conflict keyed
+`${entityType}:${entityId}`. With `manual` and a conflict left out, nothing is
+written and the answer is the `409` above. A strategy only settles conflicts; it
+never overrides what one side alone changed.
 
 ```jsonc
 {
   "sourceGraphId": "graph_branch",
   "conflictResolution": "manual",
+  "expectedTargetVersion": 12,      // from the preview
+  "expectedSourceVersion": 5,
   "manualResolutions": {
     "event:event_abc": "keep-target",
-    "arc:arc_xyz": "keep-source"
+    "arc:arc_xyz": "keep-source",
+    "event:event_def": { "strategy": "merged", "value": { "description": "Both at once" } }
   }
 }
 ```
 
-The commit button stays disabled until every conflict has a resolution. If the
-baseline advanced between the dry run and the commit, the server refuses and
-returns a fresh conflict set, which the UI re-renders instead of retrying
-blindly.
+**Send the versions you previewed.** With `expectedTargetVersion` and
+`expectedSourceVersion`, a graph that has changed since is not merged: the
+answer is `409` `MERGE_STALE` with `stale: true` and the report as it is now.
+Without them the choices are applied to whatever the graphs hold when the
+request arrives. The app and the CLI always send them. After a stale answer the
+app previews the merge afresh, keeps the choices whose conflict is unchanged and
+asks for the others again. The report in the stale answer itself is worked out
+with the choices that were sent. A deleted graph is not merged, either way round:
+`404`.
 
-### Combine fields (field-level blending)
+For a conflict with a deletion, the side that deleted the record is the choice
+to delete it.
 
-The merge API and UI support field-level compromises across conflicts. Callers can specify `{ strategy: "merged", value: { ... } }` in `manualResolutions`:
+A key may ask for ten merges a minute (`429` past that); previews are not
+counted.
 
-```jsonc
-{
-  "sourceGraphId": "graph_branch",
-  "conflictResolution": "manual",
-  "manualResolutions": {
-    "event:event_abc": {
-      "strategy": "merged",
-      "value": {
-        "description": "Blended description",
-        "actor": "Branch Actor",
-        "target": "Baseline Target"
-      }
-    }
-  }
-}
-```
+A merge writes one version of the target, whose `mergeParent` is the source
+version it took in. When there is nothing to bring, no version is written.
 
-In `BranchMergeModal.tsx`, choosing **Combine fields** renders an inline field selector allowing users to choose baseline vs. branch values per differing property.
+### Combining fields
 
-A blended payload is applied as `{ ...target, ...payload, id }`, so it can change
-any field of the entity it resolves. Because that is unchecked, the service
-validates the payload before applying it (`services/mergedEntityValidation.ts`)
-and refuses the merge with a message naming the conflict and the field:
+`{ "strategy": "merged", "value": { ... } }` is applied over the target's
+record: `{ ...target, ...value, id }`. The value is read as any other write is,
+and refused with a `400` naming the record and the field:
 
-- the payload may not rename the entity (`id` is fixed by the merge);
-- a field the graph has must keep its kind -- a `timestamp` that becomes a
-  number is a different instant, or no instant at all;
-- a field may not be set to `undefined`, which would drop it;
-- a field may only be cleared to `null` where the data has a null to clear
-  (either side being null means the field is nullable here), so a link cannot
-  be emptied;
-- a field the graph does not have may be added, and must be a JSON value;
-- `__proto__`, `constructor` and `prototype` are not field names an entity may
-  carry.
+- a date is read by the target's calendar rules and stored as ISO 8601; text that
+  is not one (`soon`, `2019-02-31`) is refused;
+- a description, actor, target or name may not be blank, and the limits on
+  length and range are those of the entity routes;
+- the record keeps its `id`, and a field keeps its kind of value;
+- a field may be cleared with `null` only where one side has a `null`, or the
+  source does not have the field;
+- `__proto__`, `constructor` and `prototype` are not field names.
 
-The merge is also refused when the *result* would not hold together. Beyond the
-anomalies below, a blended arc may not name a parent arc that does not exist
-(or name one that is not an arc id at all), and a blended pressure may not name
-events or arcs that do not exist (`orphan_reference`). A blend that makes the
-arc hierarchy circular is refused too (`arc_cycle`), because the importer
-refuses it and the merged graph could not be exported and re-imported.
+In the app, **Combine fields** starts each field on the side that changed it. A
+date and its precision are one field, and so is each entry of the metadata. Text,
+numbers and dates also take a value of your own, checked as you type.
 
-Only entities the merge *changed* are checked for dangling references. A
-reference that was already broken in the target is not this merge's doing --
-deleting an event cascades to relationships but not to pressures -- and
-refusing every merge because of it would make the graph unmergeable rather
-than repairing it.
+### What is checked before anything is written
 
-In `BranchMergeModal.tsx` the field selector also accepts a value of the
-user's own, for a compromise that is neither side.
+The merged graph is checked in the preview and again when merging. Only what the
+merge itself would break is reported: a problem the target had already does not
+make it unmergeable.
 
-### Pre-merge anomaly detection
+| `type` | The result would have |
+| :--- | :--- |
+| `causal_cycle` | causal links that lead back to where they start |
+| `temporal_inversion` | a cause after its effect (the same moment is allowed; the one rule is `utils/causalOrder.ts`) |
+| `orphan_relationship` | a link to an event that is not there |
+| `orphan_reference` | an arc in a parent, or a pressure on an event or arc, that is not there |
+| `arc_cycle` | arcs inside each other |
+| `invalid_export` | an export that the importer would refuse for any other reason, such as an event outside its arc. The importer's own checks are asked (`services/mergeExportCheck.ts`), so the two cannot disagree |
 
-During `dryRun: true` (and verified before committing), `GraphService.mergeGraph` performs a DAG and temporal analysis over the candidate merged graph:
-- **Causal cycle detection**: Ensures combined causal relationships form a strict directed acyclic graph (DAG) without circular dependencies. Only a cycle the merge caused is reported: one that was already in the target is not this merge's doing, and refusing every merge because of it would make the graph unmergeable rather than repairing it. The same scoping applies to the inversion and orphan checks -- a relationship is checked when the merge changed it, or changed one of its endpoints.
-- **Temporal inversions**: Identifies causal relationships where the cause event timestamp occurs *after* the effect event timestamp. Two events with the same timestamp are not an inversion -- the effect does not precede the cause -- and every path accepts them (the rule is `isTemporalInversion` in `timeline/src/utils/causalOrder.ts`).
+## 4. Comparing in the app
 
-  This is the project's single rule: a cause may not follow its effect, but it
-  may happen at the same moment. It lives in `timeline/src/utils/causalOrder.ts`
-  and every path that compares a cause with its effect uses it -- the
-  importer, the merge, `CausalService`, `TemporalService`, `GraphValidator`,
-  `POST /validate/graph` and the CLI. The merge is permissive because
-  refusing to merge an imported graph is the worse failure, and the other
-  paths follow it.
-- **Orphan relationships**: Flags relationships referencing missing cause or effect entities.
-- **Orphan references**: Flags an arc naming a parent arc that does not exist, and a pressure naming events or arcs that do not exist.
-- **Arc hierarchy cycles**: Flags a blend that makes the arc hierarchy circular, which the importer refuses.
+*Compare branches* opens on a branch against the graph it was made from: with a
+branch open, that branch and its parent; with an original open, its newest
+branch. With no such graph the side is left for you to choose. Deleted graphs
+are not offered.
 
-Detected anomalies are returned in `anomalies: MergeAnomaly[]` and surfaced as blocking warnings in `BranchMergeModal.tsx`.
+Both graphs are read whole before anything is said about them. While one is
+loading, or when one could not be read, the dialog shows no figures and offers
+no merge. It says when the two sides are the wrong way round (and swaps them),
+and when they are unrelated.
 
----
+The *point of divergence* is the earliest event that only one graph has, or whose
+text, actor, target or date is not the same in both. An event that differs in
+other ways (its arc, its confidence, a note), an arc or a causal link does not
+split the histories, but it is a difference: it is counted, and listed under
+*Differences* and *Summary*. The two graphs are called the same only when their
+events, arcs and causal links all are.
 
-## 4. Where it lives
+Once every conflict has an answer, the merge step previews the merge again with
+those answers, so the summary and the list of changes are those of the merge
+*Merge branch* makes.
+
+## 5. Taking back a deletion
+
+A record's id is what ties it to the same record in a branch, so undoing the
+deletion of an event brings back the same id:
+`POST /api/events/:id/restore` (with `X-Graph-Id`) finds the version that last
+deleted the event and restores it from the one before, with its links, its arc and its place in the
+pressures that rest on it. A link whose other event is gone, or an arc that no
+longer covers the event, is left out and named in the answer (`lostLinks`,
+`releasedFromArc`). It is `409` when the event is in the graph, and `404` when
+the graph's history has no deletion of it. When the version it would come from
+cannot be read the restore is refused (`500`), rather than bringing back an older
+state of the event. The app takes the `409` as an undo that is already done.
+
+## 6. Where it lives
 
 | Layer | File |
 | :--- | :--- |
-| API client | `apiClient.graphs.mergeDetailed` in `frontend/src/services/api.ts` (returns 409 conflicts instead of throwing) |
-| Resolver UI | `frontend/src/components/branch/BranchMergeModal.tsx` |
-| Entry point | “Merge into baseline…” in the footer of the *Compare branches* dialog (`BranchComparisonModal`), which the toolbar's *Compare branches* action opens |
-| Backend | `dryRun` handling in `GraphService.mergeGraph` and the merge route |
+| The merge | `mergeGraph` in `timeline/src/services/GraphService.ts`; `threeWayMerge.ts`, `mergeHistory.ts`, `mergedEntityValidation.ts` and `mergeExportCheck.ts` beside it |
+| Restoring an event | `timeline/src/services/restoreDeletedEvent.ts` |
+| CLI | `timeline/src/cli/engine/mergeGraphs.ts`; see [`timeline/src/cli/README.md`](../timeline/src/cli/README.md) |
+| API client | `apiClient.graphs.mergeDetailed` in `frontend/src/services/api.ts` (returns a refused merge's report instead of throwing) |
+| Comparison | `BranchComparisonModal.tsx` and `comparePair.ts` in `frontend/src/components/branch/` |
+| Merge step | `BranchMergeModal.tsx`, `CombineFields.tsx` and `mergeFields.ts` there |

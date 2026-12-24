@@ -1,4 +1,5 @@
-import { Event, CausalRelationship, GraphCalendar } from '@/types'
+import { Arc, Event, CausalRelationship, GraphCalendar } from '@/types'
+import { differencesOf, fieldValue, type MergeRecord } from '@/components/branch/mergeFields'
 import { formatEventDate } from '@/utils/historicalTime'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { compareInstants, sameCalendarSet, toInstant } from '@althistory/calendar'
@@ -97,63 +98,59 @@ export interface RelationshipComparisonItem {
   readonly id: string
   readonly baselineRel?: CausalRelationship
   readonly counterfactualRel?: CausalRelationship
-  readonly status: 'shared' | 'added' | 'removed' | 'weight_changed'
+  readonly status: 'shared' | 'added' | 'removed' | 'weight_changed' | 'modified'
+  readonly changes?: FieldChange[]
   readonly causeEventId: string
   readonly effectEventId: string
 }
 
-/**
- * Determine if two events have differences in their core attributes.
- */
-function getEventChanges(base: Event, cf: Event): FieldChange[] {
-  const changes: FieldChange[] = []
-
-  if (base.description !== cf.description) {
-    changes.push({
-      field: 'description',
-      baselineValue: base.description,
-      counterfactualValue: cf.description,
-    })
-  }
-
-  if (base.actor !== cf.actor) {
-    changes.push({
-      field: 'actor',
-      baselineValue: base.actor,
-      counterfactualValue: cf.actor,
-    })
-  }
-
-  if (base.target !== cf.target) {
-    changes.push({
-      field: 'target',
-      baselineValue: base.target,
-      counterfactualValue: cf.target,
-    })
-  }
-
-  if (compareInstants(toInstant(base.timestamp), toInstant(cf.timestamp)) !== 0) {
-    changes.push({
-      field: 'timestamp',
-      baselineValue: base.timestamp,
-      counterfactualValue: cf.timestamp,
-    })
-  }
-
-  return changes
+export interface ArcComparisonItem {
+  readonly id: string
+  readonly baselineArc?: Arc
+  readonly counterfactualArc?: Arc
+  readonly status: 'shared' | 'added' | 'removed' | 'modified'
+  readonly changes?: FieldChange[]
 }
+
+/** Every field two copies of a record differ on, in the order they are shown. */
+function changesBetween(base: object, cf: object): FieldChange[] {
+  const [a, b] = [base as MergeRecord, cf as MergeRecord]
+  return differencesOf(a, b).map(({ id }) => ({
+    field: id,
+    baselineValue: fieldValue(a, id),
+    counterfactualValue: fieldValue(b, id),
+  }))
+}
+
+/** What an event says happened. The rest (its arc, its confidence, any notes) is detail. */
+const HAPPENING: ReadonlySet<string> = new Set(['description', 'actor', 'target', 'timestamp'])
+
+function getEventChanges(base: Event, cf: Event): FieldChange[] {
+  // Most events are the same in both, so the fields are read apart only when something differs.
+  const same =
+    base.description === cf.description &&
+    base.actor === cf.actor &&
+    base.target === cf.target &&
+    compareInstants(toInstant(base.timestamp), toInstant(cf.timestamp)) === 0 &&
+    JSON.stringify(base.metadata ?? {}) === JSON.stringify(cf.metadata ?? {})
+  return same ? [] : changesBetween(base, cf)
+}
+
+/** Whether an event is there in both, telling of the same thing at the same time, whatever its details. */
+const happensInBoth = (item: EventComparisonItem): boolean =>
+  item.status === 'shared' ||
+  (item.status === 'modified' && item.changes !== undefined && !item.changes.some(({ field }) => HAPPENING.has(field)))
 
 /**
  * Find the Point of Divergence (PoD): the earliest point in time where the
- * counterfactual timeline deviates from the baseline timeline.
+ * counterfactual timeline deviates from the baseline timeline. An event that
+ * differs only in its details (its arc, its confidence) does not split them.
  */
 export function findPointOfDivergence(
   items: readonly EventComparisonItem[],
   calendars?: ComparisonCalendars
 ): PointOfDivergence | null {
-  const divergentItems = items.filter(
-    item => item.status === 'divergent_added' || item.status === 'modified' || item.status === 'baseline_only'
-  )
+  const divergentItems = items.filter(item => !happensInBoth(item))
 
   if (divergentItems.length === 0) {
     return null
@@ -184,7 +181,7 @@ export function findPointOfDivergence(
 
   if (earliest.status === 'modified') {
     const event = earliest.counterfactualEvent ?? earliest.baselineEvent ?? null
-    const changesDesc = earliest.changes?.map(c => c.field).join(', ') ?? 'attributes'
+    const changesDesc = earliest.changes?.map(c => c.field).filter(field => HAPPENING.has(field)).join(', ') ?? 'attributes'
     return {
       timestamp,
       event,
@@ -361,11 +358,13 @@ export function analyzeRelationshipDivergence(
       })
     } else {
       const weightDiff = Math.abs(baseRel.weight - cfRel.weight) > 0.001
+      const changes = changesBetween(baseRel, cfRel).filter(({ field }) => field !== 'weight' || weightDiff)
       results.push({
         id: cfRel.id,
         baselineRel: baseRel,
         counterfactualRel: cfRel,
-        status: weightDiff ? 'weight_changed' : 'shared',
+        status: weightDiff ? 'weight_changed' : changes.length > 0 ? 'modified' : 'shared',
+        ...(changes.length > 0 ? { changes } : {}),
         causeEventId: cfRel.cause_event_id,
         effectEventId: cfRel.effect_event_id,
       })
@@ -385,4 +384,26 @@ export function analyzeRelationshipDivergence(
   })
 
   return results
+}
+
+/** Compare the arcs of the two graphs. */
+export function analyzeArcDivergence(
+  baselineArcs: readonly Arc[],
+  counterfactualArcs: readonly Arc[]
+): ArcComparisonItem[] {
+  const baseline = new Map(baselineArcs.map(arc => [arc.id, arc]))
+  const branch = new Set(counterfactualArcs.map(arc => arc.id))
+  return [
+    ...counterfactualArcs.map((arc): ArcComparisonItem => {
+      const was = baseline.get(arc.id)
+      if (!was) return { id: arc.id, counterfactualArc: arc, status: 'added' }
+      const changes = changesBetween(was, arc)
+      return changes.length > 0
+        ? { id: arc.id, baselineArc: was, counterfactualArc: arc, status: 'modified', changes }
+        : { id: arc.id, baselineArc: was, counterfactualArc: arc, status: 'shared' }
+    }),
+    ...baselineArcs
+      .filter(arc => !branch.has(arc.id))
+      .map((arc): ArcComparisonItem => ({ id: arc.id, baselineArc: arc, status: 'removed' })),
+  ]
 }

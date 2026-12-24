@@ -4,6 +4,7 @@ import { Event, Arc, CausalRelationship } from '@/types'
 import { useGraphs, useActiveGraphId, useSwitchGraph } from '@/hooks/useGraphs'
 import { apiClient } from '@/services/api'
 import {
+  analyzeArcDivergence,
   analyzeEventDivergence,
   analyzeRelationshipDivergence,
   comparisonCalendar,
@@ -11,6 +12,7 @@ import {
   formatDivergenceDate,
   type ComparisonCalendars,
   type EventComparisonItem,
+  type FieldChange,
 } from '@/utils/divergenceAnalysis'
 import { useViewOfCalendars, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { sameCalendarSet, storedCalendarSet } from '@althistory/calendar'
@@ -24,8 +26,11 @@ import {
   FOOTER_ROW,
   FOOTER_ACTIONS,
   countNoun,
+  joinList,
   quoted,
 } from './branchUi'
+import { fieldOf, showField, type MergeRecord } from './mergeFields'
+import { comparableGraphs, defaultPair, relationOf } from './comparePair'
 import { CausalGraphComponent } from '@/components/causal-graph/CausalGraphComponent'
 import { formatEventDate } from '@/utils/historicalTime'
 
@@ -54,21 +59,23 @@ type ActiveTab = 'timeline' | 'causal' | 'diff' | 'summary'
 type DiffFilter = 'changes' | 'all' | 'divergent' | 'shared' | 'baseline_only' | 'modified'
 type DiffStatus = 'shared' | 'divergent_added' | 'baseline_only' | 'modified'
 
-interface GraphDataState {
+interface GraphContents {
   events: Event[]
   arcs: Arc[]
   relationships: CausalRelationship[]
-  isLoading: boolean
-  error: string | null
 }
 
-const EMPTY_DATA: GraphDataState = {
-  events: [],
-  arcs: [],
-  relationships: [],
-  isLoading: false,
-  error: null,
-}
+/**
+ * One side of the comparison. `contents` is there only once all of that graph
+ * has been read: with none, or part, nothing can be said about what is the
+ * same, so the comparison shows no figures and offers no merge (#155).
+ */
+type SideState =
+  | { status: 'none' | 'loading'; contents: null }
+  | { status: 'failed'; contents: null; error: string }
+  | { status: 'ready'; contents: GraphContents }
+
+const NOTHING: GraphContents = { events: [], arcs: [], relationships: [] }
 
 const ICON_PROPS = {
   className: 'w-4 h-4 shrink-0',
@@ -128,45 +135,59 @@ const STATUS_BADGES: Record<DiffStatus, { label: string; className: string }> = 
   baseline_only: { label: 'Only in baseline', className: 'border-line bg-subtle text-ink-secondary' },
 }
 
-const FIELD_NAMES: Record<string, string> = {
-  description: 'Reworded',
-  actor: 'Actor',
-  target: 'Target',
-  timestamp: 'Date',
+/**
+ * "Date: Mar 2, 1838 → Jun 1, 1840 · Actor: Peel → Wellington": what differs
+ * between two copies of a record, each side as its own graph shows it.
+ */
+function describeChanges(
+  changes: readonly FieldChange[],
+  baseline: object | undefined,
+  branch: object | undefined,
+  names: ReadonlyMap<string, string>,
+  calendars: ComparisonCalendars
+): string {
+  return changes
+    .map(({ field: id }) => {
+      if (id === 'description') return 'Reworded'
+      const field = fieldOf(id)
+      const show = (record: object | undefined, side: 'baseline' | 'counterfactual') =>
+        showField((record ?? {}) as MergeRecord, field, names, comparisonCalendar(side, calendars))
+      const label = field.label.charAt(0).toUpperCase() + field.label.slice(1)
+      return `${label}: ${show(baseline, 'baseline')} → ${show(branch, 'counterfactual')}`
+    })
+    .join(' · ')
 }
 
 /**
  * What differs, without repeating the event (the Event column already names
- * it): "Date: Mar 2, 1838 → Jun 1, 1840", "Actor: Peel → Wellington".
+ * it).
  */
-function describeDifference(item: EventComparisonItem, calendars: ComparisonCalendars): string {
+function describeDifference(
+  item: EventComparisonItem,
+  names: ReadonlyMap<string, string>,
+  calendars: ComparisonCalendars
+): string {
   switch (item.status) {
     case 'divergent_added':
       return 'Happens only in the branch'
     case 'baseline_only':
-      return 'Dropped by the branch'
+      return 'Not in the branch'
     case 'shared':
       return 'Same in both'
     case 'modified':
-      return (item.changes ?? [])
-        .map((change) => {
-          const name = FIELD_NAMES[change.field] ?? change.field
-          if (change.field === 'description') return name
-          // Each side's date in its own graph's calendar, at the precision that side gives it.
-          const show = (value: unknown, side: 'baseline' | 'counterfactual') =>
-            change.field === 'timestamp' && typeof value === 'string'
-              ? formatEventDate(
-                  { timestamp: value, metadata: (side === 'baseline' ? item.baselineEvent : item.counterfactualEvent)?.metadata },
-                  undefined,
-                  comparisonCalendar(side, calendars)
-                )
-              : String(value)
-          return `${name}: ${show(change.baselineValue, 'baseline')} → ${show(change.counterfactualValue, 'counterfactual')}`
-        })
-        .join(' · ') || 'Changed'
+      return describeChanges(item.changes ?? [], item.baselineEvent, item.counterfactualEvent, names, calendars) || 'Changed'
     default:
-      return item.diffSummary ?? ""
+      return item.diffSummary ?? ''
   }
+}
+
+/** An arc or a causal link that is not the same in both graphs. */
+interface OtherDifference {
+  key: string
+  kind: 'Arc' | 'Causal link'
+  status: Exclude<DiffStatus, 'shared'>
+  label: string
+  what: string
 }
 
 /** One figure in the at-a-glance strip; rules between them from md. */
@@ -181,61 +202,43 @@ function DivergenceDiamond() {
   )
 }
 
-/** Fetch one graph's events, arcs and relationships, unless they were handed in. */
+/** Read the whole of one graph, unless its contents were handed in. */
 function useGraphData(
   isOpen: boolean,
   graphId: string,
   provided: BranchComparisonModalProps['originalData'],
-  reloadToken: number,
-  fallbackError: string
-): GraphDataState {
-  const [data, setData] = useState<GraphDataState>(EMPTY_DATA)
+  reloadToken: number
+): SideState {
+  // What was read, and for which graph: another graph's is never shown as this one's.
+  const [read, setRead] = useState<{ graphId: string; token: number; contents?: GraphContents; error?: string } | null>(null)
 
   useEffect(() => {
-    if (!isOpen) return
-
-    if (provided) {
-      setData({ ...provided, isLoading: false, error: null })
-      return
-    }
-
-    if (!graphId) return
-
+    if (!isOpen || provided || !graphId) return
     let cancelled = false
-    setData(prev => ({ ...prev, isLoading: true, error: null }))
-
+    const keep = (result: { contents?: GraphContents; error?: string }) => {
+      if (!cancelled) setRead({ graphId, token: reloadToken, ...result })
+    }
     Promise.all([
-      apiClient.events.getAll(undefined, { graphId }),
+      apiClient.events.getEvery({ graphId }),
       apiClient.arcs.getAll(undefined, { graphId }),
       apiClient.causal.getRelationships({ graphId }),
     ])
-      .then(([events, arcs, relationships]) => {
-        if (!cancelled) {
-          setData({
-            events: events || [],
-            arcs: arcs || [],
-            relationships: relationships || [],
-            isLoading: false,
-            error: null,
-          })
-        }
-      })
-      .catch(err => {
-        if (!cancelled) {
-          setData(prev => ({
-            ...prev,
-            isLoading: false,
-            error: err instanceof Error ? err.message : fallbackError,
-          }))
-        }
-      })
+      .then(([events, arcs, relationships]) => keep({ contents: { events, arcs, relationships } }))
+      .catch(err => keep({ error: err instanceof Error ? err.message : 'The request failed' }))
 
     return () => {
       cancelled = true
     }
-  }, [isOpen, graphId, provided, reloadToken, fallbackError])
+  }, [isOpen, graphId, provided, reloadToken])
 
-  return data
+  return useMemo((): SideState => {
+    if (provided) return { status: 'ready', contents: provided }
+    if (!graphId) return { status: 'none', contents: null }
+    if (read?.graphId !== graphId || read.token !== reloadToken) return { status: 'loading', contents: null }
+    return read.contents
+      ? { status: 'ready', contents: read.contents }
+      : { status: 'failed', contents: null, error: read.error ?? '' }
+  }, [provided, graphId, read, reloadToken])
 }
 
 /**
@@ -255,7 +258,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
 }) => {
   const activeGraphId = useActiveGraphId()
   const { data: graphsData } = useGraphs()
-  const graphList = useMemo(() => graphsData?.graphs ?? [], [graphsData])
+  const graphList = useMemo(() => comparableGraphs(graphsData?.graphs ?? []), [graphsData])
   const switchGraphMutation = useSwitchGraph()
 
   const baseId = useId()
@@ -288,6 +291,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   // Back from the merge step lands on the button that opened it.
   const mergeOpenerRef = useRef<HTMLButtonElement>(null)
   const returnFocusToOpener = useRef(false)
+  const baselineSelectRef = useRef<HTMLSelectElement>(null)
   const backToComparison = useCallback(() => {
     returnFocusToOpener.current = true
     setStep('compare')
@@ -312,28 +316,24 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
     }
     if (seeded.current.for !== key) seeded.current = { for: key, baseline: false, counterfactual: false }
 
-    if (!seeded.current.baseline) {
-      const baseline = initialBaselineGraphId || activeGraphId || graphList[0]?.id
-      if (baseline) {
-        setBaselineGraphId(baseline)
-        seeded.current.baseline = true
-      }
+    const pair = defaultPair(graphList, activeGraphId, {
+      baseline: initialBaselineGraphId,
+      branch: initialCounterfactualGraphId,
+    })
+    if (!seeded.current.baseline && pair.baseline) {
+      setBaselineGraphId(pair.baseline)
+      seeded.current.baseline = true
     }
-
-    if (!seeded.current.counterfactual) {
-      // Else the first graph that is not the baseline
-      const counterfactual =
-        initialCounterfactualGraphId ||
-        (graphList.length > 1 ? graphList.find(g => g.id !== (initialBaselineGraphId || activeGraphId))?.id : undefined)
-      if (counterfactual) {
-        setCounterfactualGraphId(counterfactual)
-        seeded.current.counterfactual = true
-      }
+    if (!seeded.current.counterfactual && pair.branch) {
+      setCounterfactualGraphId(pair.branch)
+      seeded.current.counterfactual = true
     }
   }, [isOpen, initialBaselineGraphId, initialCounterfactualGraphId, activeGraphId, graphList])
 
-  const baselineData = useGraphData(isOpen, baselineGraphId, originalData, reloadToken, 'Could not load the baseline')
-  const counterfactualData = useGraphData(isOpen, counterfactualGraphId, copiedData, reloadToken, 'Could not load the branch')
+  const baselineSide = useGraphData(isOpen, baselineGraphId, originalData, reloadToken)
+  const counterfactualSide = useGraphData(isOpen, counterfactualGraphId, copiedData, reloadToken)
+  const baselineData = baselineSide.contents ?? NOTHING
+  const counterfactualData = counterfactualSide.contents ?? NOTHING
 
   // Each graph's own world calendar, not the open graph's: comparing two other
   // graphs must not label their dates in a third one's years. A graph of the
@@ -364,7 +364,66 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
     return analyzeRelationshipDivergence(baselineData.relationships, counterfactualData.relationships)
   }, [baselineData.relationships, counterfactualData.relationships])
 
+  const arcDiff = useMemo(
+    () => analyzeArcDivergence(baselineData.arcs, counterfactualData.arcs),
+    [baselineData.arcs, counterfactualData.arcs]
+  )
+
   const { items: eventDiffItems, metrics } = divergenceAnalysis
+
+  /** What the ids in the records are called; the branch's names win, as it is the one described. */
+  const names = useMemo(() => {
+    const known = new Map<string, string>()
+    for (const data of [baselineData, counterfactualData]) {
+      for (const event of data.events) known.set(event.id, event.description)
+      for (const arc of data.arcs) known.set(arc.id, arc.name)
+    }
+    return known
+  }, [baselineData, counterfactualData])
+
+  const otherDifferences = useMemo((): OtherDifference[] => {
+    const nameOf = (id: string) => names.get(id) ?? id
+    const what = (status: OtherDifference['status'], changed: () => string) =>
+      status === 'divergent_added' ? 'Only in the branch' : status === 'baseline_only' ? 'Not in the branch' : changed()
+    const statusOf = (status: 'added' | 'removed' | 'modified' | 'weight_changed'): OtherDifference['status'] =>
+      status === 'added' ? 'divergent_added' : status === 'removed' ? 'baseline_only' : 'modified'
+    return [
+      ...arcDiff.flatMap((item): OtherDifference[] => {
+        if (item.status === 'shared') return []
+        const status = statusOf(item.status)
+        return [{
+          key: `arc:${item.id}`,
+          kind: 'Arc',
+          status,
+          label: (item.counterfactualArc ?? item.baselineArc)?.name ?? item.id,
+          what: what(status, () => describeChanges(item.changes ?? [], item.baselineArc, item.counterfactualArc, names, calendars)),
+        }]
+      }),
+      ...relationshipDiff.flatMap((item): OtherDifference[] => {
+        if (item.status === 'shared') return []
+        const status = statusOf(item.status)
+        return [{
+          key: `link:${item.id}`,
+          kind: 'Causal link',
+          status,
+          label: `${nameOf(item.causeEventId)} → ${nameOf(item.effectEventId)}`,
+          what: what(status, () => describeChanges(item.changes ?? [], item.baselineRel, item.counterfactualRel, names, calendars)),
+        }]
+      }),
+    ]
+  }, [arcDiff, relationshipDiff, names, calendars])
+
+  /** Without a point of divergence the same things happen in both, which is not to say the graphs are the same. */
+  const detailsDiffer = useMemo(() => {
+    const counts = [
+      [metrics.modifiedEventsCount, 'event'],
+      [otherDifferences.filter(each => each.kind === 'Arc').length, 'arc'],
+      [otherDifferences.filter(each => each.kind === 'Causal link').length, 'causal link'],
+    ] as const
+    const total = counts.reduce((sum, [count]) => sum + count, 0)
+    if (total === 0) return null
+    return `${joinList(counts.flatMap(([count, noun]) => (count > 0 ? [countNoun(count, noun)] : [])))} ${total === 1 ? 'differs' : 'differ'}`
+  }, [metrics.modifiedEventsCount, otherDifferences])
 
   // What only the branch has, for the causal tab's diff colouring.
   const branchAddedIds = useMemo(
@@ -420,6 +479,12 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
     }
   }, [eventDiffItems, diffFilter])
 
+  /** The arcs and links the same filter shows; the shared ones are not listed. */
+  const shownOthers = useMemo(
+    () => otherDifferences.filter(each => diffFilter === 'changes' || diffFilter === 'all' || each.status === diffFilter),
+    [otherDifferences, diffFilter]
+  )
+
   // Point of Divergence event ID (if applicable) for CausalGraph highlighting
   const podEventIds = useMemo(() => {
     if (!metrics.pointOfDivergence?.event?.id) return []
@@ -455,13 +520,16 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
 
   if (!isOpen) return null
 
-  const isLoading = baselineData.isLoading || counterfactualData.isLoading
-  const loadError = baselineData.error
-    ? `Could not load ${quoted(resolvedBaselineName)}: ${baselineData.error}`
-    : counterfactualData.error
-      ? `Could not load ${quoted(resolvedCounterfactualName)}: ${counterfactualData.error}`
-      : null
-  const canMerge = Boolean(baselineGraphId && counterfactualGraphId && baselineGraphId !== counterfactualGraphId)
+  const sameGraph = Boolean(baselineGraphId && baselineGraphId === counterfactualGraphId) && !(originalData && copiedData)
+  const failed = [
+    baselineSide.status === 'failed' ? { name: resolvedBaselineName, error: baselineSide.error } : null,
+    counterfactualSide.status === 'failed' ? { name: resolvedCounterfactualName, error: counterfactualSide.error } : null,
+  ].filter(side => side !== null)
+  const isLoading = failed.length === 0 && (baselineSide.status === 'loading' || counterfactualSide.status === 'loading')
+  // Nothing is said about the two, and no merge is offered, until both are read whole.
+  const ready = baselineSide.status === 'ready' && counterfactualSide.status === 'ready' && !sameGraph
+  const relation = relationOf(graphsData?.graphs ?? [], baselineGraphId, counterfactualGraphId)
+  const canMerge = ready && Boolean(baselineGraphId && counterfactualGraphId && baselineGraphId !== counterfactualGraphId)
   const canSwitch = Boolean(counterfactualGraphId && counterfactualGraphId !== activeGraphId)
   const panelId = `${baseId}-panel`
   const tabId = (id: ActiveTab) => `${baseId}-tab-${id}`
@@ -487,7 +555,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             follows carries its own confirmation. */}
         {canMerge && (
           <button ref={mergeOpenerRef} type="button" onClick={() => setStep('merge')} className={SECONDARY_BUTTON} {...gated(merging)}>
-            Merge into baseline…
+            {relation === 'unrelated' ? 'Merge unrelated graph…' : 'Merge into baseline…'}
           </button>
         )}
     </>
@@ -556,7 +624,9 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             sourceGraphName={resolvedCounterfactualName}
             targetData={baselineData}
             sourceData={counterfactualData}
+            calendars={calendars}
             onMerged={reload}
+            onStale={reload}
             onRestored={reload}
           />
         ) : (
@@ -575,12 +645,17 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 Baseline
               </label>
               <select
+                ref={baselineSelectRef}
                 id={`${baseId}-baseline`}
                 value={baselineGraphId}
                 onChange={e => setBaselineGraphId(e.target.value)}
                 disabled={Boolean(originalData)}
                 className={`${FIELD} w-full`}
               >
+                {/* None chosen, or one the list does not hold: the picker says so, not another graph's name. */}
+                {!graphList.some(g => g.id === baselineGraphId) && (
+                  <option value={baselineGraphId}>{baselineGraphId || originalData ? resolvedBaselineName : 'Choose a graph'}</option>
+                )}
                 {graphList.map(g => (
                   <option key={`base-opt-${g.id}`} value={g.id}>
                     {optionLabel(g)}
@@ -600,6 +675,10 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 disabled={Boolean(copiedData)}
                 className={`${FIELD} w-full`}
               >
+                {/* None chosen, or one the list does not hold: the picker says so, not another graph's name. */}
+                {!graphList.some(g => g.id === counterfactualGraphId) && (
+                  <option value={counterfactualGraphId}>{counterfactualGraphId || copiedData ? resolvedCounterfactualName : 'Choose a graph'}</option>
+                )}
                 {graphList.map(g => (
                   <option key={`cf-opt-${g.id}`} value={g.id}>
                     {optionLabel(g)}
@@ -609,18 +688,76 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             </div>
           </div>
 
-          {loadError && (
-            <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-md p-3">
-              {loadError}
+          {failed.length > 0 && (
+            <div role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-md p-3 space-y-2">
+              <p>
+                Couldn’t load {joinList(failed.map(side => quoted(side.name)))}, so there is nothing to compare yet.
+              </p>
+              {failed[0]?.error && <p>{failed[0].error}</p>}
+              <button type="button" onClick={reload} className={SECONDARY_BUTTON}>
+                Try again
+              </button>
+            </div>
+          )}
+
+          {sameGraph && <p className="text-ink-secondary">Choose two different graphs to compare.</p>}
+          {!sameGraph && (baselineSide.status === 'none' || counterfactualSide.status === 'none') && (
+            <p className="text-ink-secondary">
+              {baselineGraphId && !counterfactualGraphId
+                ? `Choose the graph to compare with ${quoted(resolvedBaselineName)}.`
+                : 'Choose the two graphs to compare.'}
             </p>
           )}
 
+          {isLoading && !sameGraph && (
+            <div role="status" className="flex items-center justify-center gap-3 py-24 text-ink-secondary">
+              <svg className="animate-spin h-5 w-5 text-baseline" viewBox="0 0 24 24" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+              </svg>
+              Loading both histories…
+            </div>
+          )}
+
+          {ready && relation === 'unrelated' && (
+            <p role="note" className="rounded-md border border-line bg-subtle p-3 text-ink">
+              {quoted(resolvedCounterfactualName)} is not a branch of {quoted(resolvedBaselineName)}. Merging would pour
+              all of {quoted(resolvedCounterfactualName)} into {quoted(resolvedBaselineName)}.
+            </p>
+          )}
+          {ready && relation === 'reversed' && (
+            <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-subtle p-3 text-ink">
+              <p>
+                This is the other way round: {quoted(resolvedBaselineName)} is the branch, made from{' '}
+                {quoted(resolvedCounterfactualName)}.
+              </p>
+              {!originalData && !copiedData && !originalGraphName && !copiedGraphName && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBaselineGraphId(counterfactualGraphId)
+                    setCounterfactualGraphId(baselineGraphId)
+                    // This button goes with the note: on to what it changed.
+                    baselineSelectRef.current?.focus()
+                  }}
+                  className={SECONDARY_BUTTON}
+                >
+                  Swap sides
+                </button>
+              )}
+            </div>
+          )}
+
+          {ready && (
+          <>
           {/* At-a-glance figures: one rule-separated strip, two columns on a
               phone, four in a row from md */}
           <p className="sm:hidden border-y border-line py-2 text-xs text-ink-secondary">
             {metrics.pointOfDivergence
               ? <>Splits <span className="font-mono-code text-ink">{formatDivergenceDate(metrics.pointOfDivergence, calendarFor(metrics.pointOfDivergence.type))}</span> · {countNoun(metrics.divergentEventsCount, 'event')} added · {countNoun(newCausalLinks, 'new link')}</>
-              : 'No point of divergence: the graphs have the same events.'}
+              : detailsDiffer
+                ? `No point of divergence: the same things happen in both, but ${detailsDiffer}.`
+                : 'No point of divergence: the two graphs are the same.'}
           </p>
           {calendarsDiffer && (
             <p className="text-xs text-ink-muted">
@@ -639,10 +776,12 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                   ? formatDivergenceDate(metrics.pointOfDivergence, calendarFor(metrics.pointOfDivergence.type))
                   : 'None'}
               </dd>
-              <dd className="text-xs text-ink-secondary truncate mt-0.5">
+              <dd className={`text-xs text-ink-secondary mt-0.5 ${metrics.pointOfDivergence ? 'truncate' : ''}`}>
                 {metrics.pointOfDivergence
                   ? metrics.pointOfDivergence.description
-                  : 'The two histories have the same events'}
+                  : detailsDiffer
+                    ? `The same things happen, but ${detailsDiffer}`
+                    : 'The two graphs are the same'}
               </dd>
             </div>
             <div className={STAT}>
@@ -651,7 +790,9 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 <span className="font-mono-code">{metrics.sharedEventsCount}</span>{' '}
                 {metrics.sharedEventsCount === 1 ? 'event' : 'events'}
               </dd>
-              <dd className="text-xs text-ink-secondary mt-0.5">In both, before the split</dd>
+              <dd className="text-xs text-ink-secondary mt-0.5">
+                {metrics.pointOfDivergence ? 'In both, before the split' : 'The same in both'}
+              </dd>
             </div>
             <div className={STAT}>
               <dt className="text-xs text-ink-muted">Branch changes</dt>
@@ -670,7 +811,10 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
               <dd className="mt-1 font-semibold">
                 <span className="font-mono-code">{counterfactualData.relationships.length}</span>
               </dd>
-              <dd className="text-xs text-ink-secondary mt-0.5">{newCausalLinks} new</dd>
+              <dd className="text-xs text-ink-secondary mt-0.5">
+                {newCausalLinks} new · {relationshipDiff.filter(r => r.status === 'weight_changed' || r.status === 'modified').length} changed ·{' '}
+                {relationshipDiff.filter(r => r.status === 'removed').length} only in baseline
+              </dd>
             </div>
           </dl>
 
@@ -726,15 +870,6 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             // sheet itself scrolls, so the panel takes its natural height.
             className="focus:outline-none lg:h-[clamp(20rem,calc(100vh-31rem),32rem)] lg:overflow-y-auto"
           >
-            {isLoading ? (
-              <div role="status" className="flex items-center justify-center py-24 lg:h-full lg:py-0 text-ink-secondary gap-3">
-                <svg className="animate-spin h-5 w-5 text-baseline" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                </svg>
-                Loading both histories…
-              </div>
-            ) : (
               <>
                 {activeTab === 'timeline' && (
                   <CounterfactualTimelineCanvas
@@ -851,7 +986,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                           {filteredEventDiff.length === 0 ? (
                             <tr>
                               <td colSpan={5} className="text-center py-8 text-ink-secondary">
-                                No events match this filter
+                                {diffFilter === 'changes' ? 'No event differs' : 'No events match this filter'}
                               </td>
                             </tr>
                           ) : (
@@ -875,7 +1010,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                                     {event ? `${event.actor} → ${event.target}` : '—'}
                                   </td>
                                   <td className="px-3 py-2 text-ink-secondary">
-                                    {describeDifference(item, calendars)}
+                                    {describeDifference(item, names, calendars)}
                                   </td>
                                 </tr>
                               )
@@ -883,6 +1018,26 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                           )}
                         </tbody>
                       </table>
+                      {shownOthers.length > 0 && (
+                        <section aria-labelledby={`${baseId}-others`}>
+                          <h3 id={`${baseId}-others`} className="border-t border-line px-3 pt-4 pb-2 text-sm font-semibold text-ink">
+                            Arcs and causal links ({shownOthers.length})
+                          </h3>
+                          <ul className="divide-y divide-line border-t border-line text-xs">
+                            {shownOthers.map(each => (
+                              <li key={each.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2">
+                                <span className={`shrink-0 rounded-full border px-2 py-0.5 font-medium ${STATUS_BADGES[each.status].className}`}>
+                                  {STATUS_BADGES[each.status].label}
+                                </span>
+                                <span className="min-w-0 break-words font-medium text-ink">
+                                  {each.label} <span className="font-normal text-ink-muted">({each.kind.toLowerCase()})</span>
+                                </span>
+                                <span className="min-w-0 break-words text-ink-secondary">{each.what}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      )}
                     </div>
                   </div>
                 )}
@@ -890,7 +1045,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 {activeTab === 'summary' && (
                   // The story of the branch in words, not the header's figures
                   // again: where it splits, then what it adds, changes and drops.
-                  <div className="space-y-5 text-sm">
+                  <div className="space-y-5 break-words text-sm">
                     <p className="text-base text-ink [text-wrap:pretty]">
                       {metrics.pointOfDivergence ? (
                         <>
@@ -901,13 +1056,15 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                           {' '}({countNoun(metrics.sharedEventsCount, 'shared event')}), then goes its own way.
                         </>
                       ) : (
-                        'These graphs have the same events, so there is no point of divergence.'
+                        detailsDiffer
+                          ? `The same things happen in both graphs, so there is no point of divergence, but ${detailsDiffer}.`
+                          : 'These graphs are the same: their events, arcs and causal links.'
                       )}
                     </p>
                     {([
                       ['What the branch adds', 'divergent_added'],
-                      ['What it changes', 'modified'],
-                      ['What it drops', 'baseline_only'],
+                      ['What differs', 'modified'],
+                      ['Only in the baseline', 'baseline_only'],
                     ] as const).map(([heading, status]) => {
                       const items = eventDiffItems.filter(i => i.status === status)
                       if (items.length === 0) return null
@@ -923,7 +1080,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                                   <span className="min-w-0 flex-1 text-ink">
                                     {event?.description ?? item.id}
                                     {status === 'modified' && (
-                                      <span className="block text-xs text-ink-secondary">{describeDifference(item, calendars)}</span>
+                                      <span className="block text-xs text-ink-secondary">{describeDifference(item, names, calendars)}</span>
                                     )}
                                   </span>
                                 </li>
@@ -933,11 +1090,25 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                         </section>
                       )
                     })}
+                    {otherDifferences.length > 0 && (
+                      <section>
+                        <h3 className="text-base font-semibold text-ink">Arcs and causal links</h3>
+                        <ul className="mt-2 space-y-1.5 border-l border-line pl-4">
+                          {otherDifferences.map(each => (
+                            <li key={each.key} className="min-w-0 break-words text-ink">
+                              {each.label} <span className="text-ink-muted">({each.kind.toLowerCase()})</span>
+                              <span className="block text-xs text-ink-secondary">{each.what}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
                   </div>
                 )}
               </>
-            )}
           </div>
+          </>
+          )}
         </div>
         )}
       </ModalBase>

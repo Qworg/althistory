@@ -765,6 +765,7 @@ export function TimelineView() {
     recordEdit({
       // Written when shown, in the calendar shown then (a world's viewer may switch).
       description: () => `moved "${event.description}" to ${formatHistoricalTimestamp(to)}`,
+      needs: 'write:events',
       undo: () => reapply.current.eventTime(event.id, event.description, from, fromPeriod),
       redo: () => reapply.current.eventTime(event.id, event.description, to),
     })
@@ -776,6 +777,7 @@ export function TimelineView() {
     if (!(await resizeArc(arc, newBounds))) return
     recordEdit({
       description: () => `resized "${arc.name}" to ${formatHistoricalTimestamp(to.start)} – ${formatHistoricalEnd(to.end)}`,
+      needs: 'write:arcs',
       undo: () => reapply.current.arcBounds(arc.id, arc.name, from),
       redo: () => reapply.current.arcBounds(arc.id, arc.name, to),
     })
@@ -1222,6 +1224,7 @@ export function TimelineView() {
                 onClick={() => void editHistory.undo()}
                 disabled={!editHistory.canUndo}
                 aria-keyshortcuts="Control+Z Meta+Z"
+                {...gated(editHistory.undoAccess)}
                 className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2 py-0.5 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Undo
@@ -1232,6 +1235,7 @@ export function TimelineView() {
                 onClick={() => void editHistory.redo()}
                 disabled={!editHistory.canRedo}
                 aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+                {...gated(editHistory.redoAccess)}
                 className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2 py-0.5 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Redo

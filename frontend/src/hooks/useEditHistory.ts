@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
+import { keyAccess, sayWhyNot, useKeyAccess, type KeyAccess } from '@/hooks/useKeyAccess'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import type { Permission } from '@/types'
 
 /**
  * One reversible edit. `undo` and `redo` perform the write (and any guardrail
@@ -16,6 +19,8 @@ export interface EditHistoryEntry {
   description: string | (() => string)
   undo: () => Promise<boolean>
   redo: () => Promise<boolean>
+  /** What this browser's key must hold to undo or redo it: it may have lost it, or be another key, since the edit. */
+  needs?: Permission
 }
 
 export interface UseEditHistoryOptions {
@@ -49,6 +54,8 @@ interface HistoryState {
 
 const kept = new Map<string, HistoryState>()
 
+const neededBy = (entry: EditHistoryEntry | undefined): Permission[] => (entry?.needs ? [entry.needs] : [])
+
 function describe(entry: EditHistoryEntry): string {
   return typeof entry.description === 'function' ? entry.description() : entry.description
 }
@@ -74,6 +81,9 @@ export interface EditHistory {
   redo: () => Promise<void>
   canUndo: boolean
   canRedo: boolean
+  /** Whether this browser's key may make the write the next undo or redo is, for its button. */
+  undoAccess: KeyAccess
+  redoAccess: KeyAccess
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
   clear: () => void
@@ -146,6 +156,12 @@ export function useEditHistory({
     const held = history.current
     const entry = held[from][held[from].length - 1]
     if (!entry || held.busy) return
+    // The shortcuts come here too, so it is said here, not by the buttons alone.
+    const access = keyAccess(useBrowserKeyStore.getState().info, ...neededBy(entry))
+    if (!access.allowed) {
+      sayWhyNot(access)
+      return
+    }
     held.busy = true
     try {
       if (await (from === 'past' ? entry.undo() : entry.redo())) {
@@ -184,12 +200,17 @@ export function useEditHistory({
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [enableShortcuts, undo, redo])
 
+  const undoAccess = useKeyAccess(...neededBy(history.current.past[history.current.past.length - 1]))
+  const redoAccess = useKeyAccess(...neededBy(history.current.future[history.current.future.length - 1]))
+
   return {
     record,
     undo,
     redo,
     canUndo: history.current.past.length > 0,
     canRedo: history.current.future.length > 0,
+    undoAccess,
+    redoAccess,
     lastMessage: messageOf(history.current.message),
     clear,
   }
