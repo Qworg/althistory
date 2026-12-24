@@ -9,12 +9,20 @@ import { countsText, outcomeText, runTitle, sourceText } from './generationText'
 /** The runs under way and just ended: progress, Cancel, and a way to what they made. */
 export function RunList({ focusId, onLeave }: { focusId: string | null; onLeave: () => void }) {
   const runs = useRuns((state) => state.runs)
+  const [all, setAll] = useState(false)
   if (runs.length === 0) return null
+  // The form is under these: what ended is folded past the first two.
+  const shown = all ? runs : runs.filter((run, index) => index < 2 || run.job.status === 'running')
   return (
     <section aria-label="Runs" className="space-y-3">
-      {runs.map((run) => (
+      {shown.map((run) => (
         <RunCard key={run.job.id} run={run} focus={run.job.id === focusId} onLeave={onLeave} />
       ))}
+      {runs.length > shown.length && (
+        <button type="button" onClick={() => setAll(true)} className={QUIET_BUTTON}>
+          Show {runs.length - shown.length} earlier
+        </button>
+      )}
     </section>
   )
 }
@@ -80,7 +88,11 @@ function Ended({ run, onLeave }: { run: Run; onLeave: () => void }) {
     job.status !== 'running'
       ? outcomeText(run)
       : contact === 'lost'
-        ? `The server no longer knows this run: it was restarted. What it had written by the last report stays: ${countsText(job.written)}.`
+        ? `The server no longer knows this run: it was restarted. ${
+            job.written.events + job.written.arcs + job.written.relationships > 0
+              ? `What it had written stays: ${countsText(job.written)}, or some more.`
+              : 'It had written nothing when last heard of.'
+          }`
         : 'This browser’s key may no longer read this run, so how it went isn’t known here.'
 
   const newArc = job.kind === 'expand' ? job.result?.arcs[0] : undefined

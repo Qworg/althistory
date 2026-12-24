@@ -185,6 +185,28 @@ describe('Generate', () => {
     expect(await screen.findByText('Waiting for another change to this graph to finish…')).toBeInTheDocument()
   })
 
+  it('folds the runs that ended past the first two, and never one that runs', async () => {
+    const ended = (id: string) => job({ id, status: 'completed', updatedAt: new Date().toISOString(), createdAt: `2026-01-0${id}T00:00:00.000Z` })
+    vi.spyOn(apiClient.generation, 'list').mockResolvedValue([ended('5'), ended('4'), ended('3'), job({ id: '2', createdAt: '2026-01-02T00:00:00.000Z' })])
+    get.mockImplementation(async (id) => (id === '2' ? job({ id }) : ended(id)))
+    show()
+    expect(await screen.findAllByRole('article')).toHaveLength(3)
+    expect(screen.getByRole('progressbar')).toBeInTheDocument()
+    await press('Show 1 earlier')
+    expect(screen.getAllByRole('article')).toHaveLength(4)
+  })
+
+  it('says that a restarted server forgot a run, and what is known of it', async () => {
+    start.mockResolvedValue(job({ kind: 'expand' }))
+    get.mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }))
+    show()
+    await choose(/Fill in a stretch/)
+    await press('Add the events')
+    expect(await screen.findByRole('heading', { name: 'New events in The Engine Age' })).toBeInTheDocument()
+    expect(await screen.findByText(/it was restarted\. It had written nothing when last heard of/)).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
   it('opens what a run made', async () => {
     start.mockResolvedValue(
       job({ status: 'completed', graphId: 'graph_2', source: 'template', written: { events: 8, arcs: 1, relationships: 13 } })

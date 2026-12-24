@@ -85,7 +85,7 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
     event.preventDefault()
     if (starting) return
     if (!access.allowed) return sayWhyNot(access)
-    const read = readRequest(draft, { graphId, branchName, calendar })
+    const read = readRequest(draft, { graphId, graphName, branchName, calendar })
     if ('problem' in read) return setError(read.problem)
     setStarting(true)
     setError(null)
@@ -169,7 +169,7 @@ function suggestName(graphName: string, description: string): string {
 /** The request a filled-in form makes and what to call the run, or what is missing from it. */
 function readRequest(
   draft: GenerateDraft,
-  { graphId, branchName, calendar }: { graphId: string | null; branchName: string; calendar: ReturnType<typeof useWorldCalendar> }
+  { graphId, graphName, branchName, calendar }: { graphId: string | null; graphName: string; branchName: string; calendar: ReturnType<typeof useWorldCalendar> }
 ): { request: GenerationRequest; name: string } | { problem: string } {
   if (draft.kind === 'timeline') {
     const { invented } = draft
@@ -215,7 +215,7 @@ function readRequest(
   }
   const body = { eventCount: draft.expandEvents }
   const request = (more: object): GenerationRequest => ({ kind: 'expand', graphId, body: { ...body, ...more } })
-  const name = 'The filled-in stretch'
+  const name = `New events in ${graphName}`
   if (draft.where === 'all') return { name, request: request({}) }
   if (draft.where === 'arc') return draft.arcId ? { name, request: request({ arcId: draft.arcId }) } : { problem: 'Choose an arc.' }
   if (!draft.from.trim() || !draft.to.trim()) return { problem: 'Give both dates.' }
