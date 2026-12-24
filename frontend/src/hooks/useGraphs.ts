@@ -18,9 +18,11 @@ import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscr
 import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
+import { nextOpenGraph } from '@/components/graphs/graphTree'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
   CreateGraphRequest,
+  Graph,
   UpdateGraphRequest,
   BranchGraphRequest,
   MergeGraphRequest,
@@ -370,17 +372,79 @@ export function useUpdateGraph() {
 }
 
 /**
- * Hook to delete a graph
+ * After a graph is deleted, restored or removed for good: the lists, and the
+ * other graphs, whose original it may be (`Graph.deletedParent`).
+ */
+function refreshAfterDeletion(queryClient: QueryClient, graphId: string): void {
+  // One still on screen (the graph is open until the next one is) keeps what it
+  // shows: read again, it would only be not found.
+  queryClient.removeQueries({ queryKey: graphKeys.detail(graphId), type: 'inactive' })
+  void queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
+  void queryClient.invalidateQueries({
+    queryKey: graphKeys.details(),
+    predicate: ({ queryKey }) => !queryKey.includes(graphId),
+  })
+}
+
+/**
+ * Hook to delete a graph. It can be restored (`useRestoreGraph`).
  */
 export function useDeleteGraph() {
   const queryClient = useQueryClient()
 
   return useMutation({
     mutationFn: (id: string) => apiClient.graphs.delete(id),
-    onSuccess: (_, deletedId) => {
-      queryClient.removeQueries({ queryKey: graphKeys.detail(deletedId) })
-      queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
+    onSuccess: (_, deletedId) => refreshAfterDeletion(queryClient, deletedId),
+  })
+}
+
+/** Bring a deleted graph back. The server makes it active when no graph was. */
+export function useRestoreGraph() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (id: string) => apiClient.graphs.restore(id),
+    onSuccess: (graph) => {
+      refreshAfterDeletion(queryClient, graph.id)
+      void queryClient.invalidateQueries({ queryKey: graphKeys.detail(graph.id) })
+      if (getTabGraphId() === null) void queryClient.invalidateQueries({ queryKey: graphKeys.active() })
     },
+  })
+}
+
+/** Remove a deleted graph for good. */
+export function useDeleteGraphPermanently() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => apiClient.graphs.deletePermanently(id, name),
+    onSuccess: (_, { id }) => refreshAfterDeletion(queryClient, id),
+  })
+}
+
+/** How many versions a graph has; null until known. */
+export function useVersionCount(id: string | null): number | null {
+  const query = useQuery({
+    queryKey: [...graphKeys.versions(id ?? ''), 'count'] as const,
+    queryFn: () => apiClient.graphs.countVersions(id!),
+    enabled: !!id,
+  })
+  return query.data ?? null
+}
+
+/**
+ * What a graph holds at one of its versions. A version never changes, so it
+ * is read once, and no refresh of the graphs reads it again: the key is apart
+ * from theirs.
+ */
+export function useGraphContents(id: string, version: number | null) {
+  return useQuery({
+    queryKey: ['graph-contents', id, version] as const,
+    queryFn: () => apiClient.graphs.getContents(id, version!),
+    enabled: version !== null,
+    staleTime: Infinity,
+    // A whole copy of a graph can be large: not kept long once nothing shows it.
+    gcTime: 60_000,
   })
 }
 
@@ -517,6 +581,7 @@ export function useSwitchGraph(options?: { quiet?: boolean }) {
  * Combined hook for graph management with common operations
  */
 export function useGraphManagement(options?: { quiet?: boolean }) {
+  const queryClient = useQueryClient()
   const activeGraphId = useActiveGraphId()
   const { data: graphs, isLoading: isLoadingGraphs, error: graphsError, refetch: refetchGraphs, isFetching: isFetchingGraphs } = useGraphs()
   const { data: activeGraph, isLoading: isLoadingActive } = useActiveGraph()
@@ -554,9 +619,35 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     return updateGraph.mutateAsync(variables)
   }, [updateGraph])
 
-  const handleDeleteGraph = useCallback((graphId: string) => {
-    return deleteGraph.mutateAsync(graphId)
-  }, [deleteGraph])
+  /** Settles once the server has answered: resolved with the graph open, rejected with the reason and nothing changed. */
+  const handleSwitchGraphAsync = useCallback((graphId: string) => switchGraph.mutateAsync(graphId), [switchGraph])
+
+  const allGraphs = graphs?.graphs
+  /**
+   * Deletes the graph and, when this tab has it open, opens the next one
+   * (`nextOpenGraph`). Resolves to the graph opened in its place, null when no
+   * graph is open now, and undefined when it says nothing of that: another
+   * graph is open, or the next one was refused.
+   */
+  const handleDeleteGraph = useCallback(async (graphId: string): Promise<Graph | null | undefined> => {
+    await deleteGraph.mutateAsync(graphId)
+    if (getTabGraphId() !== graphId) return undefined
+    const next = nextOpenGraph(allGraphs ?? [], allGraphs?.find((graph) => graph.id === graphId) ?? { id: graphId })
+    if (next) {
+      try {
+        await switchGraph.mutateAsync(next.id)
+        return next
+      } catch {
+        // Refused: the tab follows the server's active graph instead (useActiveGraphReconciler).
+        void queryClient.invalidateQueries({ queryKey: graphKeys.active() })
+        return undefined
+      }
+    }
+    void queryClient.cancelQueries({ queryKey: graphKeys.active() })
+    queryClient.setQueryData(graphKeys.active(), null)
+    openGraphInTab(queryClient, null)
+    return null
+  }, [deleteGraph, switchGraph, allGraphs, queryClient])
 
   const handleRollback = useCallback((graphId: string, version: number) => {
     return rollbackGraph.mutateAsync({ id: graphId, version })
@@ -592,6 +683,7 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     mergeGraph: mergeGraph.mutate,
     rollbackGraph: handleRollback,
     switchGraph: handleSwitchGraph,
+    switchGraphAsync: handleSwitchGraphAsync,
     
     // Mutation states
     isCreating: createGraph.isPending,

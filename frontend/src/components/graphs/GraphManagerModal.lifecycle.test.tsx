@@ -1,0 +1,224 @@
+/** Deleting, restoring and switching from the Graph Manager, with the real hooks over a small server (#167). */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { GraphManagerModal } from './GraphManagerModal'
+import { apiClient } from '@/services/api'
+import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
+import { useGlobalStore } from '@/stores/globalStore'
+import type { Graph } from '@/types'
+
+const graph = (id: string, name: string, rest: Partial<Graph> = {}): Graph =>
+  ({
+    id,
+    name,
+    description: '',
+    status: 'active',
+    version: 1,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    metadata: { eventCount: 22, arcCount: 4, relationshipCount: 17, pressureCount: 0 },
+    ...rest,
+  }) as Graph
+
+let graphs: Graph[]
+let active: string | null
+const onClose = vi.fn()
+
+function open() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <GraphManagerModal isOpen onClose={onClose} />
+    </QueryClientProvider>
+  )
+  return userEvent.setup()
+}
+
+const row = (name: string) => screen.getByRole('heading', { name }).closest<HTMLElement>('[data-graph-row]')!
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+  onClose.mockReset()
+  graphs = [
+    graph('engine', 'The Engine Age'),
+    graph('clerks', 'Clerks Prevail', { parentGraphId: 'engine', branchPoint: 3 }),
+    graph('vael', 'Vael', { updatedAt: '2026-02-01T00:00:00Z' }),
+  ]
+  active = 'engine'
+  setTabGraphId('engine')
+
+  const withParents = (list: Graph[]) =>
+    list.map((each) => {
+      const parent = graphs.find((other) => other.id === each.parentGraphId)
+      return parent?.status === 'deleted'
+        ? { ...each, deletedParent: { id: parent.id, name: parent.name, restorable: true } }
+        : each
+    })
+  const api = apiClient.graphs
+  vi.spyOn(api, 'getAll').mockImplementation(async (params) => {
+    const list = withParents(graphs.filter((each) => (params?.status === 'deleted') === (each.status === 'deleted')))
+    return { graphs: list, total: list.length }
+  })
+  vi.spyOn(api, 'getActive').mockImplementation(async () => graphs.find((each) => each.id === active) as Graph)
+  vi.spyOn(api, 'getById').mockImplementation(async (id) => {
+    const found = graphs.find((each) => each.id === id && each.status !== 'deleted')
+    if (!found) throw new Error('Graph not found')
+    return found
+  })
+  vi.spyOn(api, 'getBranches').mockResolvedValue([])
+  vi.spyOn(api, 'getVersions').mockResolvedValue([])
+  vi.spyOn(api, 'countVersions').mockResolvedValue(48)
+  vi.spyOn(api, 'switch').mockImplementation(async (id) => {
+    active = id
+    return undefined as never
+  })
+  vi.spyOn(api, 'delete').mockImplementation(async (id) => {
+    graphs = graphs.map((each) =>
+      each.id === id ? { ...each, status: 'deleted', deleted: { at: '2026-03-01T00:00:00Z', from: 'active' } } : each
+    )
+  })
+  vi.spyOn(api, 'restore').mockImplementation(async (id) => {
+    graphs = graphs.map((each) => (each.id === id ? { ...each, status: 'active', deleted: undefined } : each))
+    return graphs.find((each) => each.id === id)!
+  })
+  vi.spyOn(api, 'deletePermanently').mockImplementation(async (id) => {
+    graphs = graphs.filter((each) => each.id !== id)
+  })
+})
+
+describe('deleting a graph (#167)', () => {
+  it('says what goes, what stays, what opens next and how to get it back; then opens the next graph', async () => {
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'The Engine Age' }))
+    await user.click(within(row('The Engine Age')).getByRole('button', { name: 'Delete' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete “The Engine Age”?' })
+    await waitFor(() => expect(dialog).toHaveTextContent('Its 22 events, 4 arcs, 17 causal links and 48 versions go with it.'))
+    expect(dialog).toHaveTextContent('Its branch “Clerks Prevail” stays, but can’t be compared or merged with it while it is deleted.')
+    expect(dialog).toHaveTextContent('This graph is open: “Vael” opens in its place.')
+    expect(dialog).toHaveTextContent('You can restore it from Deleted in the Graph Manager.')
+    expect(dialog).not.toHaveTextContent(/cannot be undone/i)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText(/“The Engine Age” was deleted\. You can restore it from Deleted\. “Vael” is open now\./)).toHaveFocus()
+    expect(getTabGraphId()).toBe('vael')
+    expect(active).toBe('vael')
+    await waitFor(() => expect(row('Clerks Prevail')).toHaveTextContent('Branch of “The Engine Age”, which was deleted'))
+  })
+
+  it('leaves no graph open when it was the only one', async () => {
+    graphs = [graphs[0]!]
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'The Engine Age' }))
+    await user.click(within(row('The Engine Age')).getByRole('button', { name: 'Delete' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete “The Engine Age”?' })
+    expect(dialog).toHaveTextContent('no other is there to open in its place')
+    vi.mocked(apiClient.graphs.getActive).mockResolvedValue(null as never)
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText(/No graph is open now\./)).toBeInTheDocument()
+    expect(getTabGraphId()).toBeNull()
+  })
+})
+
+describe('the Deleted section (#167)', () => {
+  beforeEach(() => {
+    graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, status: 'deleted', deleted: { at: '2026-03-01T00:00:00Z', from: 'active' } } : each))
+  })
+
+  it('restores a graph', async () => {
+    const user = open()
+    await screen.findByRole('button', { name: 'The Engine Age' })
+    expect(screen.queryByRole('heading', { name: 'Vael' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Restore Vael' }))
+    expect(await screen.findByText('“Vael” was restored. It is in Graphs again.')).toBeInTheDocument()
+    expect(await screen.findByText('No deleted graphs.')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'graphs' }))
+    expect(await screen.findByRole('heading', { name: 'Vael' })).toBeInTheDocument()
+  })
+
+  it('says why a restore failed, beside the graph', async () => {
+    vi.mocked(apiClient.graphs.restore).mockRejectedValue(new Error('Its files could not be read.'))
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Restore Vael' }))
+    expect(await within(row('Vael')).findByRole('alert')).toHaveTextContent('Couldn’t restore it: Its files could not be read.')
+  })
+
+  it('deletes for good only once its name is typed, and shows a refusal in the dialog', async () => {
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    let dialog = screen.getByRole('dialog', { name: 'Permanently delete “Vael”?' })
+    expect(dialog).toHaveTextContent('This cannot be undone.')
+    expect(within(dialog).getByRole('textbox')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Delete Vael permanently' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    dialog = screen.getByRole('dialog', { name: 'Permanently delete “Vael”?' })
+    const confirm = within(dialog).getByRole('button', { name: 'Delete permanently' })
+    expect(confirm).toBeDisabled()
+    await user.type(within(dialog).getByRole('textbox'), 'Vae')
+    expect(confirm).toBeDisabled()
+    await user.type(within(dialog).getByRole('textbox'), 'l')
+
+    vi.mocked(apiClient.graphs.deletePermanently).mockRejectedValueOnce(new Error('This needs a key with admin permission'))
+    await user.click(confirm)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This needs a key with admin permission')
+
+    await user.click(confirm)
+    expect(await screen.findByText('“Vael” was permanently deleted.')).toBeInTheDocument()
+    expect(apiClient.graphs.deletePermanently).toHaveBeenLastCalledWith('vael', 'Vael')
+    expect(await screen.findByText('No deleted graphs.')).toBeInTheDocument()
+  })
+})
+
+describe('switching from the manager (#167)', () => {
+  it('waits for the answer, then closes', async () => {
+    let answer: () => void = () => undefined
+    vi.mocked(apiClient.graphs.switch).mockReturnValue(new Promise((resolve) => (answer = () => resolve(undefined as never))))
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'Vael' }))
+    await user.click(screen.getByRole('button', { name: 'Switch to Graph' }))
+    expect(await screen.findByRole('button', { name: 'Switching…' })).toBeDisabled()
+    expect(onClose).not.toHaveBeenCalled()
+    answer()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(getTabGraphId()).toBe('vael')
+  })
+
+  it('says a refusal in the notices when the manager was closed meanwhile, and closes nothing later', async () => {
+    let refuse: () => void = () => undefined
+    vi.mocked(apiClient.graphs.switch).mockReturnValue(new Promise((_, reject) => (refuse = () => reject(new Error('Graph not found')))))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const at = (isOpen: boolean) => (
+      <QueryClientProvider client={client}>
+        <GraphManagerModal isOpen={isOpen} onClose={onClose} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(at(true))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Vael' }))
+    await user.click(screen.getByRole('button', { name: 'Switch to Graph' }))
+    rerender(at(false))
+    rerender(at(true))
+    refuse()
+    await waitFor(() =>
+      expect(useGlobalStore.getState().errors.map((each) => each.message)).toContain('Couldn’t switch to “Vael”: Graph not found')
+    )
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Couldn’t switch/, { selector: 'p[role="alert"]' })).not.toBeInTheDocument()
+  })
+
+  it('stays open and says why when it is refused', async () => {
+    vi.mocked(apiClient.graphs.switch).mockRejectedValue(new Error('Graph not found'))
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'Vael' }))
+    await user.click(screen.getByRole('button', { name: 'Switch to Graph' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t switch to “Vael”: Graph not found')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(getTabGraphId()).toBe('engine')
+  })
+})
