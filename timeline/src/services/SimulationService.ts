@@ -181,7 +181,7 @@ export interface SimulationServiceDependencies {
    * saying what was kept and what was undone.
    */
   recorder?: SimulationWriteRecorder;
-  /** The graph's world calendars, if any, to step a hop of months or years in. */
+  /** The graph's world calendars, if any: a hop of months or years is stepped in them, and dates are named in them. */
   graphCalendar?: (graphId: string) => Promise<WorldCalendarSet | null | undefined>;
 }
 
@@ -268,8 +268,8 @@ export class SimulationService {
   ): Promise<SimulationResult> {
     const graphId = this.requireGraphId(request);
     const { steps, stepDurationMs, step: calendarStep, aggressiveness, domain } = this.resolveOptions(request);
-    // A hop of months or years is taken in the graph's own calendar.
-    const calendar = calendarStep ? ((await this.graphCalendar?.(graphId)) ?? null) : null;
+    // A hop of months or years is taken in the graph's own calendar, and every run names its dates in it.
+    const calendar = (await this.graphCalendar?.(graphId)) ?? null;
 
     const scoped = await this.graphScopedRepositories(graphId);
     const repositories: SimulationRepositories = {
@@ -318,7 +318,7 @@ export class SimulationService {
 
     for (let index = 0; index < steps; index += 1) {
       const window = this.recentWindow(history, generatedEvents, cursorTime);
-      const pressures = this.inferenceService.analyzeEventClusters(window);
+      const pressures = this.inferenceService.analyzeEventClusters(window, calendar ?? undefined);
       observedPressures.push(...pressures);
 
       const stepDomain = domain ?? this.dominantDomain(pressures);
@@ -674,7 +674,9 @@ export class SimulationService {
     const target = this.mostFrequent(input.window.map((e) => e.target)) ?? input.anchor.target;
     const template = DOMAIN_TEMPLATES[input.domain];
 
-    const description = `${template(actor, target)} (${input.pressure.description.toLowerCase()})`;
+    // Its first letter alone is lowered: the rest holds dates ("Seedtide 28, 173 AR", "Mar 17, 1859").
+    const note = input.pressure.description.charAt(0).toLowerCase() + input.pressure.description.slice(1);
+    const description = `${template(actor, target)} (${note})`;
     const importance = this.round(Math.min(1, 0.5 + input.aggressiveness * 0.5));
 
     return new Event({
