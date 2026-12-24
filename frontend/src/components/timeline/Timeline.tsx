@@ -22,6 +22,7 @@ import {
   filterEventsInWindow,
   filterPressuresInWindow
 } from './timelineVirtualization'
+import { pressuresOnDrawnArcs } from '@/utils/pressureVisualization'
 import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { measureLabelInk, measureLabelWidth } from './labelWidth'
 import { useFontEpoch } from './useFontEpoch'
@@ -777,8 +778,8 @@ const Timeline = memo(function Timeline({
   // they need their own windowing pass or the pressure node count keeps scaling
   // with the full arc set however far the view is zoomed in.
   const visiblePressures = useMemo(
-    () => filterPressuresInWindow(pressures, timeWindow),
-    [pressures, timeWindow]
+    () => filterPressuresInWindow(pressuresOnDrawnArcs(pressures, arcs, arcLevelMap), timeWindow),
+    [pressures, arcs, arcLevelMap, timeWindow]
   )
 
   // Y position of an arc row's bar, from the layout's arc top.

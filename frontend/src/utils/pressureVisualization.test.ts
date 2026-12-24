@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   processPressuresWithContext,
+  pressuresOnDrawnArcs,
   calculatePressureOpacity,
   generatePressureIndicators,
   formatPressureTooltip,
@@ -169,6 +170,25 @@ describe('pressureVisualization utils', () => {
     it('handles edge cases', () => {
       expect(calculatePressureOpacity(-0.1)).toBeLessThan(0.2)
       expect(calculatePressureOpacity(1.1)).toBeGreaterThan(0.8)
+    })
+  })
+
+  describe('pressuresOnDrawnArcs', () => {
+    const [top, mid, low] = ([['top', null], ['mid', 'top'], ['low', 'mid']] as const).map(([id, parent]) => ({ ...mockArcs[0]!, id, parent_arc_id: parent }))
+    const on = (...arcs: Arc[]) => [{ ...processPressuresWithContext(mockPressures.slice(0, 1), mockArcs, [])[0]!, affectedArcs: arcs }]
+    const idsOf = (list: PressureWithContext[]) => list[0]!.affectedArcs.map(arc => arc.id)
+
+    it('leaves an arc that is drawn, and stands the nearest drawn one in for one that is not', () => {
+      const all = [top!, mid!, low!]
+      const given = on(low!)
+      expect(pressuresOnDrawnArcs(given, all, new Map([['low', 2]]))).toBe(given)
+      expect(idsOf(pressuresOnDrawnArcs(given, all, new Map([['top', 0], ['mid', 1]])))).toEqual(['mid'])
+      expect(idsOf(pressuresOnDrawnArcs(on(top!, low!), all, new Map([['top', 0]])))).toEqual(['top'])
+    })
+
+    it('drops an arc with nothing drawn around it, and ends on a circle of parents', () => {
+      const circle = [{ ...top!, parent_arc_id: 'mid' }, mid!]
+      expect(idsOf(pressuresOnDrawnArcs(on(circle[0]!), circle, new Map([['other', 0]])))).toEqual([])
     })
   })
 

@@ -90,6 +90,34 @@ export function calculatePressureOpacity(confidenceScore: number): number {
 }
 
 /**
+ * The pressures with each arc they act on as the timeline shows it: an arc
+ * folded away in a collapsed one is stood for by the nearest arc around it
+ * that is drawn, so its pressure still has a mark. An arc drawn itself stays.
+ */
+export function pressuresOnDrawnArcs(
+  pressures: PressureWithContext[],
+  arcs: Arc[],
+  drawn: ReadonlyMap<string, unknown>
+): PressureWithContext[] {
+  if (pressures.every(pressure => pressure.affectedArcs.every(arc => drawn.has(arc.id)))) return pressures
+  const byId = new Map(arcs.map(arc => [arc.id, arc]))
+  const standIn = (arc: Arc): Arc | undefined => {
+    const seen = new Set<string>()
+    let at: Arc | undefined = arc
+    while (at && !drawn.has(at.id)) {
+      if (seen.has(at.id)) return undefined
+      seen.add(at.id)
+      at = at.parent_arc_id ? byId.get(at.parent_arc_id) : undefined
+    }
+    return at
+  }
+  return pressures.map(pressure => ({
+    ...pressure,
+    affectedArcs: [...new Set(pressure.affectedArcs.map(standIn))].filter(arc => arc !== undefined),
+  }))
+}
+
+/**
  * Generates pressure indicator render data for D3 visualization
  */
 export function generatePressureIndicators(
