@@ -71,6 +71,7 @@ export function applyReviewDefaults(
       selected:
         event.confidence >= PRESELECT_THRESHOLD &&
         Boolean(event.actor && event.target && event.timestamp) &&
+        !event.eraAssumed &&
         !isOutsideSpan(event.timestamp, span) &&
         !findDuplicateEvent(event, existing),
     })),

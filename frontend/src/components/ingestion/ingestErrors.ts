@@ -10,6 +10,8 @@ export interface IngestErrorView {
   detail?: string
   /** Whether pasting the text instead would get round it (a fetch failed). */
   offerText: boolean
+  /** An earlier import may have written: offer to import again. */
+  confirmReimport?: boolean
 }
 
 const REMOTE: Partial<Record<IngestSource, string>> = { wikipedia: 'Wikipedia', wikidata: 'Wikidata' }
@@ -42,6 +44,15 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
           : 'This API key may not import history (it needs write access to events). Use a key that can.',
       detail,
       offerText: false,
+    }
+  }
+  if (status === 409 && serverText?.includes('may already have been imported')) {
+    return {
+      message:
+        'This review may already have been imported: the server stopped during its import. Look in the graph before you import it again.',
+      detail,
+      offerText: false,
+      confirmReimport: true,
     }
   }
   if (status === 429) {

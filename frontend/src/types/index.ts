@@ -952,6 +952,8 @@ export interface ExtractedEvent {
   timestamp: string
   /** How much of the date the source stated; absent means a full date. */
   datePrecision?: 'day' | 'month' | 'year'
+  /** The year was written with no BC or AD and under four digits: the era it was read with. */
+  eraAssumed?: 'BC' | 'AD'
   /** The world calendar a month or year was given in. */
   dateCalendar?: string
   confidence: number
@@ -1110,6 +1112,8 @@ export interface ApproveIngestionRequest {
   mode?: ImportMode
   conflictResolution?: ConflictResolution
   userId?: string
+  /** Import a review again although an earlier import of it may have written. */
+  confirmReimport?: boolean
 }
 
 export interface IngestionJobStatus {

@@ -363,7 +363,7 @@ export function IngestionWizard({
           : 2
         : 3
 
-  const handleApprove = useCallback(async () => {
+  const handleApprove = useCallback(async (confirmReimport?: boolean) => {
     if (!jobId || !extraction) return
     if (selectedCount === 0) {
       setError({ message: 'Select at least one row to import.', offerText: false })
@@ -391,6 +391,7 @@ export function IngestionWizard({
       targetGraphId,
       mode: 'merge',
       conflictResolution: 'skip',
+      ...(confirmReimport === true ? { confirmReimport: true } : {}),
     }
 
     setError(null)
@@ -477,7 +478,7 @@ export function IngestionWizard({
           </button>
           <button
             type="button"
-            onClick={handleApprove}
+            onClick={() => void handleApprove()}
             disabled={approveIngestion.isPending || selectedCount === 0}
             className="rounded-md bg-baseline px-4 py-2 text-sm font-medium text-on-accent hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-line"
           >
@@ -814,6 +815,16 @@ export function IngestionWizard({
       {error && (
         <div role="alert" className="mt-4 rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-ink">
           <p>{error.message}</p>
+          {error.confirmReimport && step === 'review' && (
+            <button
+              type="button"
+              onClick={() => void handleApprove(true)}
+              disabled={approveIngestion.isPending}
+              className="mt-2 rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-selected disabled:opacity-50"
+            >
+              Import again
+            </button>
+          )}
           {(error.offerText || error.detail) && (
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5">
               {error.offerText && step === 'source' && activeTab !== 'text' && (

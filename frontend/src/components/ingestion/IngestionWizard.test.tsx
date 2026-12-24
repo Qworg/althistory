@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { renderWithProviders } from '@/test/utils'
 import { IngestionWizard } from './IngestionWizard'
-import { apiClient } from '@/services/api'
+import { APIError as apiErrorClass, apiClient } from '@/services/api'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { ApproveIngestionRequest, ImportResult, IngestResponse } from '@/types'
 import { VAEL } from '@/test/fixtures/worldCalendars'
@@ -704,6 +704,30 @@ describe('IngestionWizard', () => {
       expect(await screen.findByText(/read by text rules, not a language model/)).toBeInTheDocument()
       expect(screen.getByText('31 February 1900')).toBeInTheDocument()
       vi.mocked(apiClient.system.health).mockResolvedValue({})
+    })
+  })
+
+  describe('a review the server may already have imported', () => {
+    it('says the era was assumed, and imports again only when asked to', async () => {
+      const user = userEvent.setup()
+      const preview = makePreview()
+      preview.extraction.events[0]!.eraAssumed = 'BC'
+      mockedText.mockResolvedValue(preview)
+      mockedApprove.mockRejectedValueOnce(
+        Object.assign(new (apiErrorClass as unknown as new (message: string) => Error)('Ingestion job job-1 may already have been imported'), { status: 409 })
+      )
+      mockedApprove.mockResolvedValueOnce(makeImportResult())
+      renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+      await extractFromText(user)
+      expect(screen.getByText(/No BC or AD written: read as BC/)).toBeInTheDocument()
+
+      await user.click(screen.getByLabelText('Select all event entities'))
+      await user.click(screen.getByRole('button', { name: /Import selected|Add \d/ }))
+      expect(await screen.findByText(/Look in the graph before you import it again/)).toBeInTheDocument()
+      expect(firstApproveCall()[1].confirmReimport).toBeUndefined()
+      await user.click(screen.getByRole('button', { name: 'Import again' }))
+      await waitFor(() => expect(mockedApprove).toHaveBeenCalledTimes(2))
+      expect(mockedApprove.mock.calls[1]![1]).toMatchObject({ confirmReimport: true })
     })
   })
 

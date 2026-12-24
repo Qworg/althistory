@@ -115,7 +115,7 @@ const eventColumns: ReviewColumn[] = [
     value: (entity) => ('timestamp' in entity ? entity.timestamp : ''),
     // A date typed over the extracted one says how much it knows itself: the
     // extraction's month (and its calendar) no longer describe it.
-    edit: (raw) => ({ timestamp: raw, datePrecision: undefined, dateCalendar: undefined }),
+    edit: (raw) => ({ timestamp: raw, datePrecision: undefined, dateCalendar: undefined, eraAssumed: undefined }),
   },
   CONFIDENCE_COLUMN,
 ]
@@ -490,6 +490,7 @@ export function EntityReviewTable({
                           {column.label}
                         </span>
                         {edit && column.kind === 'date' ? (
+                          <>
                           <ReviewDateField
                             label={fieldLabel}
                             raw={String(rawValue)}
@@ -500,6 +501,12 @@ export function EntityReviewTable({
                             className={`${fieldClass} font-mono-code`}
                             onChange={(value) => onEdit(entity.tempId, edit(value))}
                           />
+                          {column.key === 'timestamp' && 'eraAssumed' in entity && entity.eraAssumed && (
+                            <p className="mt-1 text-xs text-ink-muted">
+                              No BC or AD written: read as {entity.eraAssumed}. Check it, then tick the row.
+                            </p>
+                          )}
+                          </>
                         ) : edit && column.kind === 'prose' ? (
                           <textarea
                             aria-label={fieldLabel}

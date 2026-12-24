@@ -25,6 +25,17 @@ describe('review defaults', () => {
   })
 })
 
+describe('a year written with no era', () => {
+  it('never starts ticked, however high it scores', () => {
+    const event = {
+      tempId: 'a', description: 'a', actor: 'A', target: 'B', timestamp: '0476-01-01T00:00:00Z', confidence: 0.9,
+      eraAssumed: 'AD' as const, source: { type: 'text' as const, extractedAt: '' }, selected: true, edited: false,
+    }
+    const extraction = { events: [event], arcs: [], relationships: [] } as unknown as ExtractionResult
+    expect(applyReviewDefaults(extraction, null).events[0]!.selected).toBe(false)
+  })
+})
+
 describe('formatSpan', () => {
   it('writes a real history\'s span as it always was', () => {
     expect(formatSpan(span!)).toBe('1834–1868')
