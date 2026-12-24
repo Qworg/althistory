@@ -93,9 +93,9 @@ interface DemoState {
    */
   versions?: Record<string, Record<string, GraphState>>
   /** Events deleted here, by graph and id, with the links that went with each: what undo brings back. */
-  deleted?: Record<string, Record<string, { event: DemoEvent; links: DemoRelationship[] }>>
+  deleted?: Record<string, Record<string, { event: DemoEvent; links: DemoRelationship[]; outsideArc?: boolean }>>
   /** The same for arcs, with the ids of what each held, and for links. */
-  deletedArcs?: Record<string, Record<string, { arc: DemoArc; events: string[]; childArcs: string[] }>>
+  deletedArcs?: Record<string, Record<string, { arc: DemoArc; events: Array<{ id: string; timestamp: string }>; childArcs: string[] }>>
   deletedLinks?: Record<string, Record<string, DemoRelationship>>
   nextId: number
 }
@@ -519,11 +519,18 @@ function events(method: string, path: string, params: URLSearchParams, body: Jso
     const [event] = graph.events.splice(index, 1)
     const touches = (r: DemoRelationship) => r.cause_event_id === id || r.effect_event_id === id
     // Kept, to be taken back by the restore route.
-    ;((state.deleted ??= {})[graphId] ??= {})[id] = { event: event as DemoEvent, links: graph.relationships.filter(touches) }
+    ;((state.deleted ??= {})[graphId] ??= {})[id] = { event: event as DemoEvent, links: graph.relationships.filter(touches), outsideArc: !coversEvent(graph.arcs.find((arc) => arc.id === arcOf(event as DemoEvent)), event as DemoEvent) }
     graph.relationships = graph.relationships.filter((r) => !touches(r))
     return ok({ id, deleted: true })
   }
   return undefined
+}
+
+/** Whether an event lies within an arc's dates. */
+function coversEvent(arc: DemoArc | undefined, event: DemoEvent): boolean {
+  if (!arc) return false
+  const at = toInstant(event.timestamp)
+  return compareInstants(toInstant(arc.start_time), at) <= 0 && compareInstants(at, toInstant(arc.end_time)) <= 0
 }
 
 /** `POST /events/:id/restore`: a deleted event back under its own id, with the links it still can have. */
@@ -534,10 +541,9 @@ function restoreEvent(id: string, graphId: string, graph: GraphState): Reply {
   const event = structuredClone(deleted.event)
   const metadata = (event.metadata ?? {}) as Json
   const arc = graph.arcs.find((a) => a.id === metadata.arcId)
-  const at = toInstant(event.timestamp)
-  const covered =
-    arc && compareInstants(toInstant(arc.start_time), at) <= 0 && compareInstants(at, toInstant(arc.end_time)) <= 0
-  const releasedFromArc = metadata.arcId && !covered ? String(metadata.arcId) : undefined
+  // An event may be put in an arc whose dates it lies outside of: that is no reason to take it out.
+  const stays = arc && (deleted.outsideArc || coversEvent(arc, event))
+  const releasedFromArc = metadata.arcId && !stays ? String(metadata.arcId) : undefined
   if (releasedFromArc) {
     delete metadata.arcId
     event.metadata = metadata
@@ -732,7 +738,7 @@ function arcs(method: string, path: string, params: URLSearchParams, body: Json,
     // Kept, to be taken back by the restore route.
     ;((state.deletedArcs ??= {})[graphId] ??= {})[id] = {
       arc: structuredClone(gone as DemoArc),
-      events: graph.events.filter((event) => arcOf(event) === id).map((event) => event.id),
+      events: graph.events.filter((event) => arcOf(event) === id).map(({ id: eventId, timestamp }) => ({ id: eventId, timestamp })),
       childArcs: graph.arcs.filter((arc) => parentOf(arc) === id).map((arc) => arc.id),
     }
     const above = grandparent ? graph.arcs.find((arc) => arc.id === grandparent) : undefined
@@ -801,21 +807,21 @@ function restoreArc(id: string, graphId: string, graph: GraphState): Reply {
   })
   relevel(graph, id)
   const leftEvents: Array<{ id: string; reason: string }> = []
-  const events = deleted.events.filter((eventId) => {
+  const events = deleted.events.flatMap(({ id: eventId, timestamp }) => {
     const event = graph.events.find((e) => e.id === eventId)
     const reason = !event
       ? 'it no longer exists'
       : arcOf(event)
         ? 'it is in another arc now'
-        : covers(arc, event.timestamp, event.timestamp)
+        : event.timestamp === timestamp || covers(arc, event.timestamp, event.timestamp)
           ? null
           : 'its date no longer lies within the arc'
     if (reason || !event) {
       leftEvents.push({ id: eventId, reason: reason ?? '' })
-      return false
+      return []
     }
     event.metadata = { ...((event.metadata ?? {}) as Json), arcId: id }
-    return true
+    return [eventId]
   })
   delete state.deletedArcs?.[graphId]?.[id]
   return ok({ arc, events, childArcs, leftEvents, leftChildArcs, ...(wasUnder && !parent ? { releasedFromParent: wasUnder } : {}) }, 201)

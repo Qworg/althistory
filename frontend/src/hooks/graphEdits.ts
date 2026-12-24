@@ -347,19 +347,10 @@ function arcSteps(ctx: GraphEditContext, name: string, held: HeldArc) {
   }
 }
 
-const EVENTS_PER_READ = 1000
-
-/** The events assigned to an arc, all of which lie within its dates. */
+/** The events assigned to an arc. (Not every one need lie within its dates, so all are asked for.) */
 async function eventsIn(ctx: GraphEditContext, arc: Arc): Promise<Event[]> {
-  const assigned: Event[] = []
-  for (let offset = 0; ; offset += EVENTS_PER_READ) {
-    const { events, total } = await apiClient.events.getPage(
-      { startTime: arc.start_time, endTime: arc.end_time, limit: EVENTS_PER_READ, offset },
-      ...inGraph(ctx)
-    )
-    assigned.push(...events.filter(({ metadata }) => (metadata?.arcId ?? metadata?.arc_id) === arc.id))
-    if (events.length === 0 || offset + events.length >= total) return assigned
-  }
+  const events = (await read(readNow(() => apiClient.events.getAll(undefined, ...inGraph(ctx))), 'events')) ?? []
+  return events.filter(({ metadata }) => (metadata?.arcId ?? metadata?.arc_id) === arc.id)
 }
 
 // ---------------------------------------------------------------------------

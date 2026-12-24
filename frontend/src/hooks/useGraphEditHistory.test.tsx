@@ -1,7 +1,9 @@
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { BULK_WRITE_EVENT } from '@/services/bulkWrites'
+import { setTabGraphId } from '@/services/activeGraph'
 import { useGlobalStore } from '@/stores/globalStore'
+import type { Arc } from '@/types'
 import { useGraphEditHistory, useKeepGraphEditHistory } from './useGraphEditHistory'
 
 const entry = (description: string, undo = vi.fn(async () => true as const)) => ({ description, undo, redo: async () => true })
@@ -68,5 +70,22 @@ describe('the graph’s one history', () => {
     await act(() => view.result.current.undo())
     expect(older.undo).toHaveBeenCalledTimes(1)
     view.unmount()
+  })
+
+  it('does not take a change made in another graph into its own', () => {
+    act(() => setTabGraphId('g1'))
+    const view = renderHook(() => useGraphEditHistory())
+    const inFirst = view.result.current
+    act(() => setTabGraphId('g2'))
+    // Writes begun in the first graph end after the second was opened.
+    act(() => inFirst.record(entry('moved "A"')))
+    act(() => inFirst.recorded.queued('create "A"'))
+    act(() => view.result.current.recordedIn('g1').arcCreated({ name: 'A' } as Arc))
+    expect(view.result.current.canUndo).toBe(false)
+    expect(view.result.current.lastMessage).toBeNull()
+    act(() => view.result.current.recordedIn('g2').arcCreated({ name: 'B' } as Arc))
+    expect(view.result.current.lastMessage).toBe('created the arc "B"')
+    view.unmount()
+    act(() => setTabGraphId(null))
   })
 })

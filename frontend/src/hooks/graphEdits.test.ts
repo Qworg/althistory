@@ -95,10 +95,7 @@ beforeEach(() => {
     const lost = was.links.filter((each) => !links.has(each))
     return { event: was.event!, links: back.map((each) => each.id), lostLinks: lost.map((each) => ({ id: each, causeEventId: '', effectEventId: '', reason: '' })) }
   })
-  vi.spyOn(apiClient.events, 'getPage').mockImplementation(async (query) => {
-    const inside = [...events.values()].filter((each) => each.timestamp >= query.startTime! && each.timestamp <= query.endTime!)
-    return { events: inside.slice(query.offset, query.offset + query.limit), total: inside.length }
-  })
+  vi.spyOn(apiClient.events, 'getAll').mockImplementation(async () => [...events.values()])
   vi.spyOn(apiClient.arcs, 'getById').mockImplementation(async (id) => held(arcs, id))
   vi.spyOn(apiClient.arcs, 'getAll').mockImplementation(async () => [...arcs.values()])
   vi.spyOn(apiClient.arcs, 'update').mockImplementation(async (id, data) => {
