@@ -360,7 +360,7 @@ export class GraphService {
    * restoring the version before brings back the calendars and the moments
    * alike. Refused (409) when dates would read differently and that was not
    * confirmed, or when dates to be kept as written cannot be (see
-   * `services/calendarChange.ts`). A graph without dates has nothing to
+   * `services/calendarChange.ts`). A graph without a history has nothing to
    * record: its calendar is only set.
    */
   private async changeCalendar(id: string, after: WorldCalendarSet | null, request: UpdateGraphRequest): Promise<void> {
@@ -373,7 +373,6 @@ export class GraphService {
       const written = request.keepDates === 'written';
       const data = await this.graphRepository.checkout(id, latest.version, { strict: written });
       const { report, moves } = planCalendarChange(data, before, after, id);
-      if (report.dates === 0) return;
 
       if (written && !report.writtenDates.possible) {
         const { problems, problemCount } = report.writtenDates;

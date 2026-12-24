@@ -53,7 +53,7 @@ export function CalendarChangeDialog({ graphName, report, onCancel, onSave }: Ca
       <form id={formId} onSubmit={submit} className="space-y-4 text-sm text-ink">
         <div>
           <p>
-            {dates(changed)} of {report.dates.toLocaleString()} in “{graphName}” would read differently:
+            {changed.toLocaleString()} of the {dates(report.dates)} in “{graphName}” would read differently:
           </p>
           <ul aria-label="Dates that would change" className="mt-2 divide-y divide-line rounded border border-line">
             {examples.map((example) => (

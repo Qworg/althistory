@@ -5,7 +5,7 @@
  * either by restoring the version before.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express } from 'express';
 import * as fs from 'fs/promises';
@@ -306,6 +306,42 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       calendar: world(['Lowtide', 'Greymere', 'Thaw', 'Seedtide'], { name: 'the Count' }),
     }).expect(200);
     expect(await versions(graphId)).toBe(total + 1);
+  });
+
+  it('restores the calendar of a version from before the graph was emptied', async () => {
+    const { graphId } = await history();
+    const full = await state(graphId);
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    const { events, arcs, relationships } = await container.graphRepository.checkout(graphId);
+    const all = (type: 'event' | 'arc' | 'relationship', of: object) => Object.keys(of).map((id) => ({ type, id }));
+    await container.graphRepository.commitChanges(
+      graphId,
+      {
+        added: [],
+        modified: [],
+        deleted: [...all('event', events), ...all('arc', arcs), ...all('relationship', relationships)],
+      },
+      'delete',
+      'Emptied it'
+    );
+    // No date to ask about, but a history whose dates were written in the calendar it had.
+    await change(graphId, { calendar: SHORT_DAYS }).expect(200);
+    await call('post', `/api/graphs/${graphId}/rollback/${version}`, graphId, {}).expect(200);
+    expect(await state(graphId)).toEqual(full);
+  });
+
+  it('restores the calendar when another write follows at once', async () => {
+    const { graphId } = await history();
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    await change(graphId, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
+    const repository = container.graphRepository as unknown as { refreshMetadata(id: string): Promise<void> };
+    const refresh = repository.refreshMetadata.bind(repository);
+    vi.spyOn(repository, 'refreshMetadata').mockImplementationOnce(async (id) => {
+      await container.graphRepository.commitChanges(id, { added: [], modified: [], deleted: [] }, 'update', 'Another');
+      return refresh(id);
+    });
+    await container.graphRepository.rollback(graphId, version);
+    expect((await state(graphId)).calendar?.dayLength).toBe(VAEL.dayLength);
   });
 
   it('refuses options that are not what they should be', async () => {

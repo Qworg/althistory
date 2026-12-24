@@ -66,7 +66,7 @@ describe('a calendar that changes dates', () => {
     const { user } = await editCalendar()
     const dialog = await screen.findByRole('dialog', { name: 'This calendar changes dates' })
     expect(apiClient.graphs.previewCalendar).toHaveBeenCalledWith('vael', null)
-    expect(dialog).toHaveTextContent('7 dates of 26 in “Vael” would read differently')
+    expect(dialog).toHaveTextContent('7 of the 26 dates in “Vael” would read differently')
     const rows = within(within(dialog).getByRole('list', { name: 'Dates that would change' })).getAllByRole('listitem')
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('The founding1 AR → becomes 1 YR')
@@ -77,7 +77,7 @@ describe('a calendar that changes dates', () => {
     expect(screen.queryByRole('dialog', { name: 'This calendar changes dates' })).not.toBeInTheDocument()
     expect(apiClient.graphs.update).not.toHaveBeenCalled()
     // Back in the form, with the change still in it.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus()
     expect(screen.getByLabelText('Graph name')).toBeInTheDocument()
   })
 

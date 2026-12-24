@@ -458,6 +458,11 @@ export class GraphRepository {
     // graph's counts keep describing the pre-rollback head, which the export
     // entity-count trigger reads.
     await this.refreshMetadata(graphId);
+    // Another write may have become the head before the metadata was read from
+    // it, and it says nothing of the calendars this version brought back.
+    if (calendarChange && !sameCalendarSet((await this.findById(graphId))?.calendar, calendarChange.after)) {
+      await this.update(graphId, { calendar: calendarChange.after });
+    }
 
     return versionRef;
   }

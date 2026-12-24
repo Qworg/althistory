@@ -146,7 +146,6 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     const calendar = calendarDraft.resolve()
     if (!calendar.ok) return
     savingEditRef.current = true
-    setIsSavingEdit(true)
     try {
       // Only what was changed: a field left alone may have been changed by
       // someone else since the form opened.
@@ -158,9 +157,11 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         // A calendar to set, null to remove it; left out when unchanged.
         ...(calendar.calendar !== undefined ? { calendar: calendar.calendar } : {}),
       }
-      // A calendar that changes how dates read is asked about first.
+      // A calendar that changes how dates read is asked about first. Save is
+      // not disabled meanwhile: the question gives the focus back to it.
       const keep = await askAboutDates(editingGraph, calendar.calendar)
       if (!keep) return
+      setIsSavingEdit(true)
       if (Object.keys(data).length > 0) await updateGraph({ id: editingGraph.id, data: { ...data, ...keep } })
       setEditingGraph(null)
     } catch (error) {
