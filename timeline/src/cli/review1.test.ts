@@ -285,21 +285,33 @@ describe('the first review of the CLI fixes', () => {
     expect(await direct.listEvents(graphId)).toHaveLength(1);
   });
 
-  it('counts the links it passes over, and builds its lists in linear time (finding 13)', () => {
-    const links = Array.from({ length: 600_000 }, (_, i) => ({ causeId: 's', effectId: `dead${i}` }));
-    links.push({ causeId: 's', effectId: 't' });
-    expect(findPaths(links, 's', 't')).toMatchObject({ count: 0, truncated: true });
-  }, 20_000);
+  it('counts the links it passes over as work (finding 13)', () => {
+    // A chain whose every event also has 600 links that lead nowhere.
+    const links = [];
+    for (let i = 0; i < 900; i++) {
+      for (let j = 0; j < 600; j++) links.push({ causeId: `c${i}`, effectId: `dead${j}` });
+      links.push({ causeId: `c${i}`, effectId: `c${i + 1}` });
+    }
+    expect(findPaths(links, 'c0', 'c900', 900)).toMatchObject({ count: 0, truncated: true });
+  });
+
+  it("collects one event's many links in linear time (finding 13)", () => {
+    const links = Array.from({ length: 100_000 }, (_, i) => ({ causeId: 's', effectId: `dead${i}` }));
+    const start = Date.now();
+    findPaths(links, 's', 't');
+    expect(Date.now() - start).toBeLessThan(5000);
+  }, 120_000);
 
   it('writes all of a long answer into a pipe before exiting (finding 14)', () => {
+    // A shell pipe read late, so the writer finds it full: `spawn`'s own stdio does not.
     const run = spawnSync(
-      path.resolve('node_modules/.bin/ts-node'),
-      ['-r', 'tsconfig-paths/register', 'src/cli/index.ts', 'schema'],
+      'sh',
+      ['-c', 'node_modules/.bin/ts-node -r tsconfig-paths/register src/cli/index.ts schema | { sleep 15; cat; }'],
       { encoding: 'utf8', env: { ...process.env, TS_NODE_TRANSPILE_ONLY: 'true' }, maxBuffer: 10_000_000 }
     );
     expect(run.stdout.length).toBeGreaterThan(65_536);
     expect(() => JSON.parse(run.stdout)).not.toThrow();
-  }, 60_000);
+  }, 90_000);
 
   it('describes a calendar in the tool itself, not by a file in the repository (finding 15)', () => {
     expect(JSON.stringify(MCP_TOOLS)).not.toContain('docs/specs');
