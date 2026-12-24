@@ -106,12 +106,18 @@ conflicts are listed, and the command exits 1 with the code `MERGE_CONFLICTS`.
 choose record by record, use the app.
 
 `--dry-run` reports what the merge would change, its conflicts and its
-warnings, and writes nothing. The merge itself previews first and writes only
-what it previewed: a graph that changed in between stops it (`MERGE_STALE`).
+warnings, and writes nothing. Its `success` says whether the merge would go
+through as asked, and its `message` what would stop it. The merge itself
+previews first and writes only what it previewed: a graph that changed in
+between stops it (`MERGE_STALE`). To merge exactly what an earlier `--dry-run`
+showed, give the `targetVersion` and `sourceVersion` it reported as
+`--expected-target-version` and `--expected-source-version`.
 
 Two graphs with no version in common are refused (`MERGE_UNRELATED`) unless
 `--allow-unrelated` is given: everything in the source is then added, and every
-record that differs is a conflict. See
+record that differs is a conflict. A history with versions missing is refused
+too (`MERGE_HISTORY_INCOMPLETE`) unless `--allow-incomplete-history` is given:
+the merge may bring back or undo what a lost version settled. See
 [`docs/branch-merge-resolver.md`](../../../docs/branch-merge-resolver.md).
 
 ## The ingestion modes

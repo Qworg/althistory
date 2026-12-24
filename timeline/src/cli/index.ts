@@ -254,6 +254,15 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       '--allow-unrelated',
       'Merge graphs that have no version in common: everything in the source is added, and nothing is deleted'
     )
+    .option(
+      '--allow-incomplete-history',
+      'Merge although versions of the history are missing: the merge may bring back or undo what one of them settled'
+    )
+    .option(
+      '--expected-target-version <version>',
+      'Merge only if the target is still at this version, as a preview reported it (v3, or none)'
+    )
+    .option('--expected-source-version <version>', 'Merge only if the source is still at this version')
     .action(async (sourceId: string, targetId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -264,6 +273,9 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           strategy: cmdOpts?.strategy as string | undefined,
           dryRun: cmdOpts?.dryRun === true,
           allowUnrelated: cmdOpts?.allowUnrelated === true,
+          allowIncompleteHistory: cmdOpts?.allowIncompleteHistory === true,
+          expectedTargetVersion: cmdOpts?.expectedTargetVersion as string | undefined,
+          expectedSourceVersion: cmdOpts?.expectedSourceVersion as string | undefined,
         });
         const output = formatOutput(res, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,

@@ -29,7 +29,7 @@ import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../reposito
 import { ValidationError, NotFoundError, GraphBeingCopiedError, DataCorruptionError } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
-import { describeChanges, mergeThreeWay, recordKey } from './threeWayMerge';
+import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeWayMerge';
 import type { ExportProblem } from './mergeExportCheck';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
@@ -141,6 +141,38 @@ function readBlend(
     value: read.value,
     problems: read.problems.length > 0 ? [describeMergedEntityProblems(entityType, entityId, read.problems)] : [],
   };
+}
+
+/**
+ * The links of `base` a graph deleted before it deleted an event they joined.
+ * The two versions alone cannot tell them from the links the event took with
+ * it, which come back if the merge keeps the event. `line` is the graph's
+ * versions, newest first, and those of what it was branched from: the link may
+ * have been deleted before the branch was made.
+ */
+function linksDeletedAlone(
+  line: readonly VersionRef[],
+  base: ResolvedGraphData,
+  now: ResolvedGraphData
+): ReadonlySet<string> {
+  const left = new Map<string, string[]>();
+  for (const [id, link] of Object.entries(base.relationships)) {
+    if (hasOwn(now.relationships, id)) continue;
+    const ends = [String(link.cause_event_id), String(link.effect_event_id)];
+    if (ends.some((event) => hasOwn(base.events, event) && !hasOwn(now.events, event))) left.set(id, ends);
+  }
+  const alone = new Set<string>();
+  for (const { changes } of line) {
+    if (left.size === 0) break;
+    const events = new Set(changes.deleted.filter(({ type }) => type === 'event').map(({ id }) => id));
+    for (const { type, id } of changes.deleted) {
+      const ends = type === 'relationship' ? left.get(id) : undefined;
+      if (!ends) continue;
+      if (!ends.some((event) => events.has(event))) alone.add(id);
+      left.delete(id);
+    }
+  }
+  return alone;
 }
 
 function twoWayWarning(reason: 'unrelated' | 'unreadable', target: string, source: string): MergeWarning {
@@ -793,11 +825,11 @@ export class GraphService {
     };
     const result = mergeThreeWay({
       bases,
-      ...(bases
+      ...(bases && found.found
         ? {
             deletedLinks: {
-              target: await this.linksDeletedAlone(targetGraph.id, bases[0], targetData),
-              source: await this.linksDeletedAlone(sourceGraph.id, bases[0], sourceData),
+              target: linksDeletedAlone(found.lines.target, bases[0], targetData),
+              source: linksDeletedAlone(found.lines.source, bases[0], sourceData),
             },
           }
         : {}),
@@ -877,38 +909,6 @@ export class GraphService {
       base: bases && found.found ? found.points.map(({ graphId, version }) => ({ graphId, version })) : null,
       upToDate: found.found && found.upToDate,
     };
-  }
-
-  /**
-   * The links of `base` a graph deleted before it deleted an event they
-   * joined. The two versions alone cannot tell them from the links the event
-   * took with it, which come back if the merge keeps the event.
-   */
-  private async linksDeletedAlone(
-    graphId: string,
-    base: ResolvedGraphData,
-    now: ResolvedGraphData
-  ): Promise<ReadonlySet<string>> {
-    const left = new Map<string, string[]>();
-    for (const [id, link] of Object.entries(base.relationships)) {
-      if (hasOwn(now.relationships, id)) continue;
-      const ends = [String(link.cause_event_id), String(link.effect_event_id)];
-      if (ends.some((event) => hasOwn(base.events, event) && !hasOwn(now.events, event))) left.set(id, ends);
-    }
-    const alone = new Set<string>();
-    if (left.size === 0) return alone;
-    const { versions } = await this.graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
-    for (const { changes } of versions) {
-      if (left.size === 0) break;
-      const events = new Set(changes.deleted.filter(({ type }) => type === 'event').map(({ id }) => id));
-      for (const { type, id } of changes.deleted) {
-        const ends = type === 'relationship' ? left.get(id) : undefined;
-        if (!ends) continue;
-        if (!ends.some((event) => events.has(event))) alone.add(id);
-        left.delete(id);
-      }
-    }
-    return alone;
   }
 
   /**
@@ -1236,14 +1236,9 @@ export class GraphService {
         seen.add(currentId);
         path.push(currentId);
 
-        // The annotations matter: `currentId` is assigned from the arc below,
-        // so without them TypeScript cannot narrow the types and reports a
-        // circular inference.
-        const arc: Record<string, unknown> | undefined = candidateArcs[currentId];
-        if (!arc) break;
-        const parentId: unknown = arc.parent_arc_id;
-        if (typeof parentId !== 'string' || parentId.length === 0) break;
-        currentId = parentId;
+        // Its parent, however it is recorded: the app writes it in the metadata.
+        if (!hasOwn(candidateArcs, currentId)) break;
+        currentId = parentOfArc(candidateArcs[currentId]) ?? undefined;
       }
     }
 

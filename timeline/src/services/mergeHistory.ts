@@ -44,8 +44,13 @@ export type MergeBase = (
       found: true;
       /** The newest common versions, usually one. `readFrom` is the version to read each one's content at. */
       points: Array<HistoryPoint & { readFrom: HistoryPoint }>;
-      /** The target already follows the source's head. */
+      /** The target already follows the source's head, or the source has had no version of its own. */
       upToDate: boolean;
+      /**
+       * Each side's own versions, newest first, then those of the graph it was
+       * branched from up to the branch point, and so on back.
+       */
+      lines: Record<'target' | 'source', VersionRef[]>;
     }
   /** `unrelated`: no version in common. `unreadable`: there is one, but its content cannot be read. */
   | { found: false; reason: 'unrelated' | 'unreadable' }
@@ -62,6 +67,9 @@ interface GraphLine {
 }
 
 const EMPTY: ReadonlySet<number> = new Set();
+/** The version a merge took in; that of a graph with none yet is the empty one before its first. */
+const mergedIn = ({ mergeParent }: VersionRef): HistoryPoint | null =>
+  mergeParent ? { graphId: mergeParent.graphId, version: mergeParent.version ?? -1 } : null;
 const keyOf = ({ graphId, version }: HistoryPoint): string => `${graphId}@${version}`;
 
 /** What a restore restored: its field, or for one recorded before that, its description. */
@@ -115,7 +123,7 @@ function followsOf(refs: readonly VersionRef[]): number[][] {
         follows.push(back);
       }
     }
-    merges.push(typeof ref.mergeParent?.version === 'number' ? new Set([...held, i]) : held);
+    merges.push(mergedIn(ref) ? new Set([...held, i]) : held);
   });
   return follows.map((places) => places.map((place) => refs[place].version));
 }
@@ -215,8 +223,30 @@ class History {
     if (ref.version < version) return [{ graphId, version: ref.version }];
     const found = follows[place].map((each) => ({ graphId, version: each }));
     if (place === 0) found.push((version === 0 && ref.operation === 'branch' && (await this.fork(graphId))) || start);
-    const from = ref.mergeParent;
-    if (from && typeof from.version === 'number') found.push({ graphId: from.graphId, version: from.version });
+    const from = mergedIn(ref);
+    if (from) found.push(from);
+    return found;
+  }
+
+  /** Whether all that a version holds is among `followed`: it is, or it is the empty start of a branch from one that is. */
+  async isIn(followed: ReadonlyMap<string, HistoryPoint>, point: HistoryPoint): Promise<boolean> {
+    if (followed.has(keyOf(point))) return true;
+    const fork = point.version < 0 ? await this.fork(point.graphId) : null;
+    return fork !== null && followed.has(keyOf(fork));
+  }
+
+  /** The versions up to one, newest first: its graph's, then those its graph was branched from, and so on back. */
+  async lineBack(start: HistoryPoint): Promise<VersionRef[]> {
+    const found: VersionRef[] = [];
+    const seen = new Set<string>();
+    let at: HistoryPoint | null = start;
+    while (at && !seen.has(at.graphId)) {
+      seen.add(at.graphId);
+      const { graphId, version }: HistoryPoint = at;
+      const { refs } = await this.line(graphId);
+      for (let place = placeOf(refs, version); place >= 0; place--) found.push(refs[place]);
+      at = await this.fork(graphId);
+    }
     return found;
   }
 
@@ -276,5 +306,11 @@ export async function findMergeBase(
     if (!readFrom) return { found: false, reason: 'unreadable', gaps };
     points.push({ graphId, version, readFrom });
   }
-  return { found: true, points, upToDate: source.version >= 0 && ofTarget.has(keyOf(source)), gaps };
+  return {
+    found: true,
+    points,
+    upToDate: await history.isIn(ofTarget, source),
+    lines: { target: await history.lineBack(target), source: await history.lineBack(source) },
+    gaps,
+  };
 }

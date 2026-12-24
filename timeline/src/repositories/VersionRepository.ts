@@ -232,6 +232,15 @@ async function readPack(packPath: string): Promise<PackFile | null> {
   }
 }
 
+/**
+ * The version records of a pack, without its trees and objects. A pack of a
+ * large graph is far bigger than its records (each version's tree names every
+ * entity), so whoever reads many packs keeps these and lets the rest go.
+ */
+async function readPackedRefs(packPath: string): Promise<VersionRef[]> {
+  return (await readPack(packPath))?.versions ?? [];
+}
+
 /** Whether something read from a version file is a version record (and not `{}`, a number, or torn JSON's remains). */
 function isVersionRef(value: unknown): value is VersionRef {
   if (!value || typeof value !== 'object') return false;
@@ -683,7 +692,9 @@ export class VersionRepository {
   }
 
   /**
-   * Get version history for a graph
+   * Get version history for a graph: the versions' records, newest first. Read
+   * one pack at a time, so a long history costs the memory of its records and
+   * one pack, not of all its packs.
    */
   async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
     // Every version: those with their own file, listed and read first (a
@@ -719,24 +730,20 @@ export class VersionRepository {
 
     const labels = await this.getVersionLabels(graphId);
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
-    // Each pack a page needs is read once, not once per version.
-    const readPacks = new Map<string, Promise<PackFile | null>>();
-    const fromPack = async (version: number): Promise<VersionRef | null> => {
-      for (const pack of packs) {
-        if (version < pack.start || version > pack.end) continue;
-        let read = readPacks.get(pack.file);
-        if (!read) {
-          read = readPack(path.join(packsDir, pack.file));
-          readPacks.set(pack.file, read);
+    // Each pack a page needs is read once, and nothing of it but the records is kept.
+    const wanted = new Set(paginated.filter((version) => !loose.has(version)));
+    const packed = new Map<number, VersionRef>();
+    for (const pack of packs) {
+      if (![...wanted].some((version) => pack.start <= version && version <= pack.end)) continue;
+      for (const ref of await readPackedRefs(path.join(packsDir, pack.file))) {
+        if (ref.version >= pack.start && ref.version <= pack.end && wanted.delete(ref.version)) {
+          packed.set(ref.version, ref);
         }
-        const found = (await read)?.versions.find((v) => v.version === version);
-        if (found) return found;
       }
-      return null;
-    };
+    }
     const versions: VersionRef[] = [];
     for (const vNum of paginated) {
-      const vRef = loose.get(vNum) ?? (await fromPack(vNum));
+      const vRef = loose.get(vNum) ?? packed.get(vNum);
       if (vRef) {
         const label = labels[String(vNum)];
         versions.push(label ? { ...vRef, label } : vRef);

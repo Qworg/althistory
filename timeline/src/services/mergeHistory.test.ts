@@ -146,6 +146,26 @@ describe('findMergeBase', () => {
     expect(found.gaps).toEqual([{ graphId: 'T', missing: 1 }]);
   });
 
+  it('takes a graph with no version for its empty start, in a merge and as the source', async () => {
+    const upToDate = async (graphs: Record<string, Fixture>, target: [string, number], source: [string, number]) => {
+      const [t, s] = [target, source].map(([graphId, version]) => ({ graphId, version }));
+      const found = await findMergeBase(historyOf(graphs), t, s);
+      return found.found && found.upToDate;
+    };
+    // An empty graph's branch, which has no version either.
+    const T: Fixture = { versions: [{}, {}] };
+    const S: Fixture = { parentGraphId: 'T', branchPoint: null, versions: [] };
+    expect(await upToDate({ T, S }, ['T', 1], ['S', -1])).toBe(true);
+    // The empty graph itself, into a branch that has versions.
+    const empty = { T: { versions: [] }, S: { ...S, versions: [{}] } };
+    expect(await upToDate(empty, ['S', 0], ['T', -1])).toBe(true);
+    expect(await upToDate(empty, ['T', -1], ['S', 0])).toBe(false);
+    // A graph of its own that was merged while it was empty, and nothing since.
+    const merged: Fixture = { versions: [{}, { operation: 'merge', mergeParent: { graphId: 'O', version: null } }] };
+    expect(await upToDate({ T: merged, O: { versions: [] } }, ['T', 1], ['O', -1])).toBe(true);
+    expect(await baseOf({ T: merged, O: { versions: [{}] } }, ['T', 1], ['O', 0])).toEqual(['O@-1']);
+  });
+
   it('returns both newest common versions of two branches merged into each other', async () => {
     const from = (graphId: string): Made => ({ operation: 'merge', mergeParent: { graphId, version: 1 } });
     const graphs = {

@@ -3,6 +3,8 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import express from 'express';
+import * as fs from 'fs/promises';
+import * as path from 'path';
 import type { AddressInfo } from 'net';
 import { DirectEngine } from './engine/DirectEngine';
 import { RemoteEngine } from './engine/RemoteEngine';
@@ -84,7 +86,40 @@ describe('graph merge', () => {
     const refused = await call({ ...pair, apply: true });
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toContain('in conflict');
-    expect((await call({ ...pair, apply: true, strategy: 'keep-source' })).isError).toBeFalsy();
+    // In the tool's own words: it has no flags.
+    expect(refused.content[0].text).toContain('strategy "keep-source" or "keep-target"');
+    expect(refused.content[0].text).not.toContain('--');
+
+    // A preview with a conflict says that nothing is merged, and why nothing would be.
+    const preview = JSON.parse((await call(pair)).content[0].text) as Record<string, unknown>;
+    expect(preview).toMatchObject({ success: false, dryRun: true });
+    expect(preview.message).toMatch(
+      /^This is a preview: nothing was merged, and as it is the merge would be refused: 1 /
+    );
+
+    // What was shown is what is merged, or nothing is.
+    const { targetVersion, sourceVersion } = preview;
+    expect([targetVersion, sourceVersion]).toEqual([expect.stringMatching(/^v\d+$/), expect.stringMatching(/^v\d+$/)]);
+    const shown = { expectedTargetVersion: targetVersion, expectedSourceVersion: sourceVersion };
+    const later = await event(branch, 'later');
+    const stale = await call({ ...pair, apply: true, strategy: 'keep-source', ...shown });
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0].text).toMatch(/^Nothing was merged: a graph has changed since the preview/);
+    expect(await said(target)).toEqual(['baseline’s', 'new']);
+    await direct.deleteEvent(branch, later);
+    const now = JSON.parse((await call({ ...pair, strategy: 'keep-source' })).content[0].text) as Record<
+      string,
+      string
+    >;
+    expect(now).toMatchObject({ success: true, message: 'This is a preview: nothing was merged yet.' });
+    const applied = await call({
+      ...pair,
+      apply: true,
+      strategy: 'keep-source',
+      expectedTargetVersion: Number(now.targetVersion.slice(1)),
+      expectedSourceVersion: now.sourceVersion,
+    });
+    expect(applied.isError, applied.content[0].text).toBeFalsy();
     expect(await said(target)).toEqual(['branch’s', 'new']);
   });
 
@@ -128,6 +163,52 @@ describe('graph merge', () => {
       );
       await engine.mergeGraph(branch, target, { strategy: 'keep-source' });
       expect(await said(target)).toEqual(['the branch’s']);
+    }
+  });
+
+  it('does not merge over a gap in the history unless told to, and names what each caller gives', async () => {
+    for (const [name, engine] of engines) {
+      const target = await graph(`Gap ${name}`);
+      for (const each of ['one', 'two', 'three']) await event(target, each);
+      const branch = await branchOf(target);
+      await event(branch, 'four');
+      const { dataDir } = getContainer().graphRepository as unknown as { dataDir: string };
+      await fs.rm(path.join(dataDir, 'graphs', target, 'versions', '1.json'));
+
+      const refusal = {
+        code: 'MERGE_HISTORY_INCOMPLETE',
+        message: expect.stringContaining('--allow-incomplete-history'),
+      };
+      await expect(engine.mergeGraph(branch, target), name).rejects.toMatchObject(refusal);
+      await expect(engine.mergeGraph(branch, target, { caller: 'mcp' })).rejects.toMatchObject({
+        message: expect.stringContaining('allowIncompleteHistory: true'),
+      });
+      expect(await engine.mergeGraph(branch, target, { dryRun: true })).toMatchObject({ success: false });
+      expect(await said(target)).toEqual(['one', 'three', 'two']);
+      expect(await engine.mergeGraph(branch, target, { allowIncompleteHistory: true })).toMatchObject({
+        success: true,
+      });
+      expect(await said(target)).toEqual(['four', 'one', 'three', 'two']);
+    }
+  });
+
+  it('merges only the versions it is told to expect, and refuses one it cannot read', async () => {
+    for (const [name, engine] of engines) {
+      const target = await graph(`Expected ${name}`);
+      const branch = await branchOf(target);
+      await event(branch, 'one');
+      const { targetVersion, sourceVersion } = await engine.mergeGraph(branch, target, { dryRun: true });
+      expect(targetVersion, name).toBe('none');
+      const expected = { expectedTargetVersion: targetVersion, expectedSourceVersion: sourceVersion };
+      await event(target, 'two');
+      await expect(engine.mergeGraph(branch, target, expected)).rejects.toMatchObject({ code: 'MERGE_STALE' });
+      await expect(engine.mergeGraph(branch, target, { expectedSourceVersion: 'latest' })).rejects.toThrow(
+        /--expected-source-version must be a version/
+      );
+      expect(await said(target)).toEqual(['two']);
+      expect(await engine.mergeGraph(branch, target, { expectedSourceVersion: sourceVersion })).toMatchObject({
+        success: true,
+      });
     }
   });
 

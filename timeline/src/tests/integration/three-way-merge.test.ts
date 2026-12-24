@@ -413,6 +413,19 @@ describe('merging a branch', () => {
       await expectWhole(target);
     });
 
+    it('say once, as a loop, that each side moved one under the other', async () => {
+      const target = await newGraph();
+      const [one, two] = [await addArc(target, 'one', 1800, 1900), await addArc(target, 'two', 1800, 1900)];
+      const under = await addArc(target, 'under two', 1800, 1900, { level: 1, metadata: { parentArcId: two } });
+      const branch = await branchOf(target);
+      await send('put', `/arcs/${one}`, target, { metadata: { parentArcId: under } });
+      await send('put', `/arcs/${two}`, branch, { metadata: { parentArcId: one } });
+      const response = await merge(target, branch, { dryRun: true });
+      expect(response.status).toBe(409);
+      expect(response.body.conflicts).toEqual([]);
+      expect(response.body.anomalies).toMatchObject([{ type: 'arc_cycle' }]);
+    });
+
     it('refuse a merge that would leave an event outside its arc', async () => {
       const target = await newGraph();
       const arc = await addArc(target, 'arc', 1800, 1900);
@@ -567,6 +580,21 @@ describe('merging a branch', () => {
     expect((await head(target)).relationships).toEqual({});
   });
 
+  it('keeps a link deleted before the graph was branched off deleted when its event is brought back', async () => {
+    const target = await newGraph();
+    const [a, b] = [await addEvent(target, 'a', 1840), await addEvent(target, 'b', 1850)];
+    await addLink(target, a, b);
+    const middle = await branchOf(target);
+    await send('delete', '/causal/link', middle, { causeEventId: a, effectEventId: b });
+    const source = await branchOf(middle);
+    await send('delete', `/events/${b}`, source);
+    await editEvent(target, b, { description: 'b, edited' });
+    const result = await merge(target, source, { conflictResolution: 'keep-target' });
+    expect(result.status, result.text).toBe(200);
+    expect(await said(target)).toEqual(['a', 'b, edited']);
+    expect((await head(target)).relationships).toEqual({});
+  });
+
   it('refuses a deleted graph, as target and as source', async () => {
     const target = await newGraph();
     await addEvent(target, 'one');
@@ -596,6 +624,18 @@ describe('merging a branch', () => {
     await addEvent(target, 'two');
     const result = await merge(target, branch);
     expect(result.body.mode).toBe('three-way');
+    expect(await said(target)).toEqual(['one', 'two']);
+  });
+
+  it('has nothing to merge from a branch of an empty graph until that has something', async () => {
+    const target = await newGraph();
+    const branch = await branchOf(target);
+    await addEvent(target, 'one');
+    const nothing = await merge(target, branch);
+    expect(nothing.body).toMatchObject({ success: true, upToDate: true, changes: [] });
+    expect(nothing.body.newVersion).toBeUndefined();
+    await addEvent(branch, 'two');
+    expect((await merge(target, branch)).body.upToDate).toBeFalsy();
     expect(await said(target)).toEqual(['one', 'two']);
   });
 

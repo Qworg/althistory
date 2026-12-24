@@ -346,11 +346,13 @@ Puts the graph back as it was at an earlier version, as a new version. Destructi
 - `graphId` *(required)*, `version` *(required)*: `"v2"` or `"2"`.
 
 #### `althistory_merge_graphs`
-Brings what one graph changed (usually a branch) into another. Without `apply` it writes nothing and reports what the merge would add, change and delete, its conflicts and its warnings; show that to the author first. Destructive once applied; a rollback undoes it. See [branch-merge-resolver.md](branch-merge-resolver.md).
+Brings what one graph changed (usually a branch) into another. Without `apply` it writes nothing and reports what the merge would add, change and delete, its conflicts, its warnings and the versions it compared; `success` says whether the merge would go through as asked, and `message` what would stop it. Show that to the author first. Destructive once applied; a rollback undoes it. See [branch-merge-resolver.md](branch-merge-resolver.md).
 - `sourceGraphId`, `targetGraphId` *(required)*.
 - `apply`: `true` to merge.
 - `strategy`: `"keep-source"` | `"keep-target"`, for every conflict. Without it a conflict stops the merge.
+- `expectedTargetVersion`, `expectedSourceVersion`: the `targetVersion` and `sourceVersion` of the preview the author saw (`"v3"`, or `"none"`). A graph that has changed since stops the merge.
 - `allowUnrelated`: `true` to merge graphs with no version in common.
+- `allowIncompleteHistory`: `true` to merge although versions of the history are missing.
 
 #### `althistory_set_calendar`
 Give a graph a world calendar, change it, or remove it.
