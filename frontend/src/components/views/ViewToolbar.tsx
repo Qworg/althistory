@@ -14,6 +14,7 @@ import {
 import { PanelBase } from '@/components/modals/ModalBase'
 import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
 import { useCreateArc } from '@/hooks/useAPI'
+import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { useActiveGraphId, useActiveGraph, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
@@ -178,6 +179,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   // Mutations
   const createEventWithCause = useCreateEventWithCause()
   const createArcMutation = useCreateArc()
+  const { recorded } = useGraphEditHistory()
 
   // Graph-level operations (copy switching/deletion and the import/export tools)
   // all act on the active graph, so they share the same hooks as GraphSelector.
@@ -908,7 +910,12 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
           }
           // An offline create that had to drop its cause link says so itself.
-          await createEventWithCause(createData, extras)
+          const outcome = await createEventWithCause(createData, extras)
+          // Select the new event: each view brings what is selected into view.
+          if (outcome.status === 'created') {
+            setSelectedArcs([])
+            setSelectedEvents([outcome.event.id])
+          }
         }}
       />
 
@@ -923,7 +930,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             if (outcome.delivery === 'sent') {
               setSelectedEvents([])
               setSelectedArcs([outcome.value.id])
-            }
+              recorded.arcCreated(outcome.value)
+            } else recorded.queued(`create the arc "${arcData.name}"`)
           }}
         />
       )}

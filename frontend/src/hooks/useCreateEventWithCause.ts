@@ -1,8 +1,9 @@
 import { useCallback } from 'react'
 import { useCreateCausalLink, useCreateEvent } from './useAPI'
-import type { CreateEventRequest, Event } from '@/types'
+import type { CausalRelationship, CreateEventRequest, Event } from '@/types'
 import type { CausalLinkType, EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useGraphEditHistory } from './useGraphEditHistory'
 
 /** A new link's weight by its kind, until the user tunes it in the causal graph. */
 const DEFAULT_LINK_WEIGHT: Record<CausalLinkType, number> = {
@@ -29,10 +30,12 @@ export const SKIPPED_CAUSE_LINK_NOTICE =
  * Creates an event from the event form, then the link to the cause the form
  * named. The link needs the new event's id, so it follows the create; an
  * offline create is queued, and the link with it cannot be (the caller says so).
+ * Either way the graph's edit history knows: one Undo takes back both.
  */
 export function useCreateEventWithCause() {
   const createEvent = useCreateEvent()
   const createLink = useCreateCausalLink()
+  const { recorded } = useGraphEditHistory()
 
   return useCallback(
     async (data: CreateEventRequest, extras?: EventSaveExtras): Promise<CreateEventOutcome> => {
@@ -44,25 +47,35 @@ export function useCreateEventWithCause() {
       const outcome = await createEvent.mutateAsync(data)
       if (outcome.delivery === 'queued') {
         const linkSkipped = Boolean(extras?.cause)
+        recorded.queued(`create "${data.description}"`)
         if (linkSkipped) useGlobalStore.getState().addError({ type: 'network', message: SKIPPED_CAUSE_LINK_NOTICE })
         return { status: 'queued', linkSkipped }
       }
       const event = outcome.value
       const cause = extras?.cause
-      if (!cause) return { status: 'created', event, linked: false }
+      if (!cause) {
+        recorded.eventCreated(event)
+        return { status: 'created', event, linked: false }
+      }
       const confidence = typeof data.metadata?.confidence === 'number' ? data.metadata.confidence : 0.7
-      await createLink.mutateAsync({
-        causeId: cause.eventId,
-        effectId: event.id,
-        relationship: {
-          relationship_type: cause.type,
-          weight: DEFAULT_LINK_WEIGHT[cause.type],
-          confidence,
-          evidence: cause.evidence.trim(),
-        },
-      })
+      let link: CausalRelationship | undefined
+      try {
+        link = await createLink.mutateAsync({
+          causeId: cause.eventId,
+          effectId: event.id,
+          relationship: {
+            relationship_type: cause.type,
+            weight: DEFAULT_LINK_WEIGHT[cause.type],
+            confidence,
+            evidence: cause.evidence.trim(),
+          },
+        })
+      } finally {
+        // The event is there whether or not its link could be made.
+        recorded.eventCreated(event, link)
+      }
       return { status: 'created', event, linked: true }
     },
-    [createEvent, createLink]
+    [createEvent, createLink, recorded]
   )
 }

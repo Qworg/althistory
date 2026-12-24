@@ -5,6 +5,7 @@ import { reportApiError } from '@/services/rateLimitNotice'
 import { APIError, apiClient } from '@/services/api'
 import { useActiveGraphId } from '@/hooks/useGraphs'
 import { useCreateCausalLink } from '@/hooks/useAPI'
+import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { isTemporalInversion } from '@/utils/causalOrder'
 import { compareInstants, toInstant } from '@althistory/calendar'
 
@@ -86,6 +87,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
   const addError = useGlobalStore(state => state.addError)
   // Accepting saves through the app's mutation, which has the links read again
   const { mutateAsync: createLink } = useCreateCausalLink()
+  const { recorded } = useGraphEditHistory()
   const { events, causalRelationships } = graph
 
   // Everything held here is about one graph: the tab's open one. A request is
@@ -333,6 +335,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
         effectId: suggestion.effect_event_id,
         relationship: relationshipData
       })
+      recorded.linkCreated(newRelationship, linkName(causeEvent.description, effectEvent.description))
 
       pending.delete(suggestion.id)
       accepted.add(suggestion.id)
@@ -361,7 +364,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
 
       throw err
     }
-  }, [addError, createLink])
+  }, [addError, createLink, recorded])
 
   /**
    * Send what the person said to the server, to the graph it was said in.

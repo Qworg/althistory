@@ -17,6 +17,8 @@ vi.mock('@/hooks/useAPI', () => ({
   useDeleteCausalLink: vi.fn(),
   useUpdateCausalLink: vi.fn(),
   useDeleteEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useCreateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useCreateCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useUpdateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
 }))
 vi.mock('@/services/api')

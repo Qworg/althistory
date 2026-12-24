@@ -10,6 +10,8 @@ export interface HeldTimelineView {
   range: TimeRange | null
   /** The filters it was showing (see Timeline's `filterKey`). */
   filterKey: string
+  /** The view from before those filters, which clearing them brings back; null for the whole history. */
+  beforeFilters: TimeRange | null
 }
 
 const held = new Map<string, HeldTimelineView>()

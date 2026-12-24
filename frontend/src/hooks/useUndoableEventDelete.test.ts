@@ -15,6 +15,7 @@ vi.mock('@/hooks/useAPI', () => ({
 }))
 
 import { useUndoableEventDelete } from './useUndoableEventDelete'
+import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 
 /** The notices on screen, from the real store. */
@@ -50,6 +51,8 @@ describe('useUndoableEventDelete', () => {
     deleteEvent.mockResolvedValue({ delivery: 'sent', value: undefined })
     createEvent.mockResolvedValue({ delivery: 'sent', value: { ...event, id: 'e1-restored' } })
     createLink.mockResolvedValue({})
+    // The restored event as it is now, read before a redo: not readable, unless a test says.
+    vi.spyOn(apiClient.events, 'getById').mockRejectedValue(new Error('not readable'))
   })
 
   it('records a delete that undo rebuilds, links and arc included, and redo removes again', async () => {

@@ -45,6 +45,7 @@ import { syncGraphElements, placeNewNodes, eventPositions } from './causalGraphS
 import { layoutKeyOf, layoutNameOf, savedLayoutOf, withPositions, withSavedLayout } from './causalGraphSavedLayouts'
 import { useActiveGraphId } from '@/hooks/useGraphs'
 import { useCreateCausalLink } from '@/hooks/useAPI'
+import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { toInstant } from '@althistory/calendar'
 
 export interface CausalGraphComponentProps {
@@ -286,6 +287,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [updateSessionData])
   const addError = useGlobalStore(state => state.addError)
   const { mutateAsync: createLink } = useCreateCausalLink()
+  const { recorded } = useGraphEditHistory()
 
   // Path exploration hook
   const {
@@ -465,14 +467,15 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
     // Saved through the app's mutation, which has the graph's links read
     // again: the new one is drawn without the caller doing anything.
-    await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData })
+    const link = await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData })
+    recorded.linkCreated(link, linkName(causeEvent.description, effectEvent.description))
 
     // Closed before the link is read back: the form must not flash "already
     // exists" for the link it has just made.
     setPendingLink(null)
 
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [linkProblem, addError, createLink, onCausalLinkCreate])
+  }, [linkProblem, addError, createLink, recorded, onCausalLinkCreate])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return

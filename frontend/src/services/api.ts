@@ -3,6 +3,7 @@ import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
 import { currentApiKey } from './currentApiKey'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
+import { announceBulkWrite } from './bulkWrites'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { compareInstants, toInstant } from '@althistory/calendar'
@@ -517,7 +518,10 @@ class APIClient {
 
         // Response interceptor
         this.client.interceptors.response.use(
-            (response) => response,
+            (response) => {
+                announceBulkWrite(response.config)
+                return response
+            },
             (error: AxiosError) => {
                 // A request the app called off itself (a timeline window
                 // superseded by the next): not a failure to log or report.

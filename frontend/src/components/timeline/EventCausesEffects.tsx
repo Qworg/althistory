@@ -18,6 +18,8 @@ export interface EventCausesEffectsProps {
    */
   hiddenCauses?: number
   hiddenEffects?: number
+  /** Offers "Add cause" and "Add effect" beside the lists (Req 5.1). */
+  onAdd?: (direction: 'cause' | 'effect') => void
 }
 
 /** "2 causes are events not shown." */
@@ -31,6 +33,7 @@ function NeighbourList({
   empty,
   direction,
   onSelectEvent,
+  onAdd,
   hidden = 0,
 }: {
   label: string
@@ -38,6 +41,7 @@ function NeighbourList({
   empty: string
   direction: 'cause' | 'effect'
   onSelectEvent: (event: Event) => void
+  onAdd?: (direction: 'cause' | 'effect') => void
   hidden?: number
 }) {
   const Icon = direction === 'cause' ? ArrowLeftIcon : ArrowRightIcon
@@ -79,6 +83,15 @@ function NeighbourList({
         </ul>
       )}
       {hidden > 0 && <p className="mt-1 text-sm text-ink-muted">{hiddenLine(hidden, direction)}</p>}
+      {onAdd && (
+        <button
+          type="button"
+          onClick={() => onAdd(direction)}
+          className="mt-1.5 rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+        >
+          {direction === 'cause' ? 'Add cause' : 'Add effect'}
+        </button>
+      )}
     </div>
   )
 }
@@ -96,6 +109,7 @@ export function EventCausesEffects({
   layout = 'columns',
   hiddenCauses = 0,
   hiddenEffects = 0,
+  onAdd,
 }: EventCausesEffectsProps) {
   if (isLoading) {
     return <p className="text-sm text-ink-muted" role="status">Loading causal links…</p>
@@ -109,6 +123,7 @@ export function EventCausesEffects({
         direction="cause"
         onSelectEvent={onSelectEvent}
         hidden={hiddenCauses}
+        onAdd={onAdd}
       />
       <NeighbourList
         label="Effects"
@@ -117,6 +132,7 @@ export function EventCausesEffects({
         direction="effect"
         onSelectEvent={onSelectEvent}
         hidden={hiddenEffects}
+        onAdd={onAdd}
       />
     </div>
   )

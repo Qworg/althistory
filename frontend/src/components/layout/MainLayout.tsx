@@ -4,6 +4,7 @@ import { Header } from './Header'
 import { Sidebar } from './Sidebar'
 import { MobileBottomBar } from './MobileBottomBar'
 import { useViewStateManager } from '@/hooks/useViewStateManager'
+import { useKeepGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useViewShortcuts } from '@/hooks/useViewShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
@@ -36,6 +37,8 @@ export function MainLayout({ children }: MainLayoutProps) {
 
   // Initialize view state management
   useViewStateManager()
+  // What can be undone outlives a switch between the views.
+  useKeepGraphEditHistory()
 
   // Register global keyboard shortcuts for view switching (Shift+1/2/3, or Alt+1/2/3)
   useViewShortcuts()

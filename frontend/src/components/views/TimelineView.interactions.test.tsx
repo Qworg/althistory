@@ -14,6 +14,7 @@ import { WorldCalendarBoundary } from '@/components/layout/WorldCalendarBoundary
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL } from '@/test/fixtures/worldCalendars'
 import { formatHistoricalEnd, formatHistoricalTimestamp } from '@/utils/historicalTime'
+import { apiClient } from '@/services/api'
 import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 /**
@@ -161,6 +162,10 @@ function currentTimelineProps(): TimelineProps {
 beforeEach(() => {
   answerGraphReads()
   answerEmptyGraphContent()
+  // What an undo reads before it writes. Not readable unless a test says, so
+  // the view goes by the copy it holds.
+  vi.spyOn(apiClient.events, 'getById').mockRejectedValue(new Error('not readable'))
+  vi.spyOn(apiClient.arcs, 'getById').mockRejectedValue(new Error('not readable'))
 })
 
 describe('TimelineView direct-manipulation handlers', () => {
@@ -571,6 +576,107 @@ describe('TimelineView direct-manipulation handlers', () => {
   })
 
   describe('undo and redo', () => {
+    const ctrlZ = () =>
+      act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
+      })
+
+    // #179: Ctrl+Z reverted whatever was recorded last, over a change made since.
+    it('stands aside when the event was moved elsewhere since, and says so', async () => {
+      renderView()
+      await act(async () => {
+        await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
+      })
+      vi.mocked(apiClient.events.getById).mockResolvedValue({ ...events[0]!, timestamp: '1066-11-05T00:00:00.000Z' })
+      mocks.updateEvent.mockClear()
+      await ctrlZ()
+      expect(await screen.findByText('Nothing was undone: "Battle of Hastings" has been changed elsewhere since.')).toHaveAttribute('role', 'status')
+      expect(mocks.updateEvent).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /^Undo/ })).toBeDisabled()
+    })
+
+    // #179: an edit in the form was not recorded, so Ctrl+Z reverted the move before it.
+    it('takes back an edit made in the form, not the move before it', async () => {
+      const user = userEvent.setup()
+      const update = vi.spyOn(apiClient.events, 'update').mockResolvedValue(events[0]!)
+      renderView()
+      await act(async () => {
+        await currentTimelineProps().onEventDrag?.(events[1]!, new Date('1066-12-20T00:00:00.000Z'))
+      })
+      act(() => currentTimelineProps().onEventContextMenu?.(events[0]!, { x: 1, y: 1 }))
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      const actor = await screen.findByLabelText(/^Actor/)
+      await user.clear(actor)
+      await user.type(actor, 'Duke William')
+      await user.click(screen.getByRole('button', { name: /^Save/ }))
+      expect(await screen.findByText('Edited "Battle of Hastings"')).toBeInTheDocument()
+
+      vi.mocked(apiClient.events.getById).mockResolvedValue({ ...events[0]!, actor: 'Duke William' })
+      mocks.updateEvent.mockClear()
+      await ctrlZ()
+      await waitFor(() => expect(update).toHaveBeenCalledWith('e1', { actor: 'William' }))
+      expect(mocks.updateEvent).not.toHaveBeenCalled()
+      expect(screen.getByText('Undone: edited "Battle of Hastings"')).toBeInTheDocument()
+    })
+
+    it('says a move made offline is queued', async () => {
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      renderView()
+      await act(async () => {
+        await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
+      })
+      expect(screen.getByText(/^Queued: moved "Battle of Hastings" to .* It is sent when you are back online$/)).toBeInTheDocument()
+      online.mockRestore()
+    })
+
+    it('keeps what a drag could tell of the date: a year picked over a century', async () => {
+      renderView()
+      await act(async () => {
+        await currentTimelineProps().onEventDrag?.(events[2]!, new Date('1064-06-01T00:00:00.000Z'), 'month')
+      })
+      expect(mocks.updateEvent).toHaveBeenCalledWith({
+        id: 'e3',
+        data: { timestamp: '1064-06-01T00:00:00.000Z', metadata: { datePrecision: 'month' } },
+      })
+      expect(screen.getByText('Moved "Harold sworn oath" to Jun 1064')).toBeInTheDocument()
+    })
+
+    it('refuses an arc moved from the keyboard as a move, not a shrink', async () => {
+      renderView()
+      await act(async () => {
+        await currentTimelineProps().onArcResize?.(normanArc, { start: new Date('1067-02-01T00:00:00.000Z'), end: new Date('1067-06-01T00:00:00.000Z') })
+      })
+      expect(await screen.findByText(/^Cannot move "Norman Conquest"/)).toBeInTheDocument()
+    })
+  })
+
+  // #179: a second click landed before the first had disabled the button.
+  describe('deleting', () => {
+    it.each(['event', 'arc'] as const)('sends one request for a double click on "Delete %s"', async (kind) => {
+      const user = userEvent.setup()
+      let finish: (value: unknown) => void = () => {}
+      const pending = new Promise((resolve) => (finish = resolve))
+      mocks.deleteEvent.mockReturnValue(pending)
+      mocks.deleteArc.mockReturnValue(pending)
+      renderView()
+      act(() => {
+        if (kind === 'event') currentTimelineProps().onEventContextMenu?.(events[0]!, { x: 1, y: 1 })
+        else currentTimelineProps().onArcContextMenu?.(normanArc, { x: 1, y: 1 })
+      })
+      await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+      const button = screen.getByRole('button', { name: `Delete ${kind}` })
+      act(() => {
+        button.click()
+        button.click()
+      })
+      await act(async () => finish({ delivery: 'sent', value: undefined }))
+      expect(kind === 'event' ? mocks.deleteEvent : mocks.deleteArc).toHaveBeenCalledTimes(1)
+      expect(await screen.findByText(/^Deleted/)).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('undo and redo of a drag', () => {
     it("undoes a drag of a month-dated event by restoring the month as well as the time", async () => {
       const monthEvent = { ...events[0]!, timestamp: '1066-10-01T00:00:00.000Z', metadata: { datePrecision: 'month', arcId: 'a1' } }
       vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [monthEvent, ...events.slice(1)], isLoading: false, error: null }))

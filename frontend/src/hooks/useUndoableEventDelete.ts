@@ -5,6 +5,7 @@ import type { EditHistoryEntry } from '@/hooks/useEditHistory'
 import type { CausalRelationship, Event } from '@/types'
 import { isRefusal } from '@/services/rateLimitNotice'
 import { getTabGraphId } from '@/services/activeGraph'
+import { changedSince, goneSince, idNow, noteReplaced, readEvent, sameValue } from './graphEdits'
 
 /** An error's message as the end of a sentence: no stop of its own, so the caller's does not double it. */
 function sentence(error: unknown): string {
@@ -161,6 +162,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
               return false
             }
             const restoredId = created.value.id
+            noteReplaced(currentId, restoredId)
             currentId = restoredId
             // A step that re-creates the event follows a delete, which already took
             // down what was said before, so there is nothing to clear here.
@@ -176,8 +178,8 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
               }
               try {
                 await createLink({
-                  causeId: link.cause_event_id === event.id ? restoredId : link.cause_event_id,
-                  effectId: link.effect_event_id === event.id ? restoredId : link.effect_event_id,
+                  causeId: link.cause_event_id === event.id ? restoredId : idNow(link.cause_event_id),
+                  effectId: link.effect_event_id === event.id ? restoredId : idNow(link.effect_event_id),
                   relationship: {
                     weight: link.weight,
                     evidence: link.evidence,
@@ -233,6 +235,12 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         redo: async () => {
           const graph = openGraphId()
           clearFailure()
+          // Restored, then changed or deleted somewhere else: that is not this entry's to delete.
+          const now = await readEvent(currentId)
+          if (now === null) return goneSince('redo', event.description)
+          if (now && !(['description', 'actor', 'target', 'timestamp'] as const).every((field) => sameValue(field, now[field], event[field]))) {
+            return changedSince('redo', event.description)
+          }
           try {
             const again = await deleteEvent(currentId)
             // Deleted again (or queued to be, offline): "is back, but…" no longer holds.

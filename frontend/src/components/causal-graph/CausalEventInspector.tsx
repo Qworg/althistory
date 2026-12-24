@@ -24,6 +24,8 @@ export interface CausalEventInspectorProps {
    * was cancelled) tells the list to stop waiting for the link to go.
    */
   onDeleteLink?: (relationship: CausalRelationship) => void | Promise<boolean>
+  /** Link the event to a cause or an effect, picked from a list (Draw Link needs a pointer). */
+  onAddLink?: (event: Event, direction: 'cause' | 'effect') => void
   /** Clear the selection (closes the inspector beside the graph). */
   onClose?: () => void
   isLoading?: boolean
@@ -43,6 +45,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
   onEdit,
   onEditLink,
   onDeleteLink,
+  onAddLink,
   onClose,
   isLoading = false,
 }: CausalEventInspectorProps) {
@@ -126,7 +129,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
 
   const confidence = eventConfidence(event)
   return (
-    <aside aria-label="Selected event" className="space-y-4 text-sm text-ink" data-testid="causal-inspector">
+    <aside aria-label="Selected event" className="space-y-4 text-sm text-ink [overflow-wrap:anywhere]" data-testid="causal-inspector">
       <div className="flex items-start justify-between gap-3">
         <h3 ref={headingRef} tabIndex={-1} className="font-display text-xl font-semibold text-ink focus:outline-none">
           Selected event
@@ -187,6 +190,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
         layout="stacked"
         hiddenCauses={hidden.causes}
         hiddenEffects={hidden.effects}
+        onAdd={onAddLink ? (direction) => onAddLink(event, direction) : undefined}
       />
       {(onEditLink || onDeleteLink) && ownLinks.length > 0 && (
         <section aria-labelledby="causal-inspector-links">

@@ -2,9 +2,16 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 
 /**
+ * What an undo or a redo came to: applied; refused or failed (the history stays
+ * where it was, so the user can see why and retry); or stood aside, because
+ * what it would change was changed elsewhere since. Then the entry goes, and
+ * the status line says `standAside`.
+ */
+export type EditStepResult = boolean | { standAside: string }
+
+/**
  * One reversible edit. `undo` and `redo` perform the write (and any guardrail
- * check) themselves and resolve to whether it was applied; a refused or failed
- * step leaves the history where it was, so the user can see why and retry.
+ * check) themselves and resolve to what it came to.
  */
 export interface EditHistoryEntry {
   /**
@@ -14,8 +21,8 @@ export interface EditHistoryEntry {
    * its calendars after the edit.
    */
   description: string | (() => string)
-  undo: () => Promise<boolean>
-  redo: () => Promise<boolean>
+  undo: () => Promise<EditStepResult>
+  redo: () => Promise<EditStepResult>
 }
 
 export interface UseEditHistoryOptions {
@@ -29,8 +36,9 @@ export interface UseEditHistoryOptions {
    * A name under which the history passes to the component that replaces
    * this one in the same render, while `resetKey` stays the same: a view
    * remounted to show another of the world's calendars (WorldCalendarBoundary)
-   * keeps what can be undone. A view that is simply unmounted takes its
-   * history with it, as before.
+   * keeps what can be undone. Components mounted together under one name share
+   * the one history (every view of a graph, so that Undo always takes back the
+   * latest change, whichever view made it); it goes with the last of them.
    */
   keepAs?: string
 }
@@ -39,8 +47,8 @@ interface HistoryState {
   key: unknown
   past: EditHistoryEntry[]
   future: EditHistoryEntry[]
-  /** The latest edit, undo or redo; written out when it is shown. */
-  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | null
+  /** The latest edit, undo or redo, written out when it is shown, or a line said as it is. */
+  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | { text: string } | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
   /** The mounted components showing this history, re-rendered when it changes. */
@@ -48,6 +56,8 @@ interface HistoryState {
 }
 
 const kept = new Map<string, HistoryState>()
+/** How many mounted components hold each name. */
+const holders = new Map<string, number>()
 
 function describe(entry: EditHistoryEntry): string {
   return typeof entry.description === 'function' ? entry.description() : entry.description
@@ -55,6 +65,7 @@ function describe(entry: EditHistoryEntry): string {
 
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
+  if ('text' in message) return message.text
   const text = describe(message.entry)
   return message.step ? `${message.step}: ${text}` : text
 }
@@ -76,7 +87,8 @@ export interface EditHistory {
   canRedo: boolean
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
-  clear: () => void
+  /** Forget everything, and say why when given a line: a change that cannot be undone here was made after it. */
+  clear: (because?: string) => void
 }
 
 /**
@@ -93,14 +105,21 @@ export function useEditHistory({
   const [initial] = useState(() => historyFor(keepAs, resetKey))
   const history = useRef(initial)
 
-  // Held under its name while mounted. The component that replaces this one
-  // took it while rendering, before this cleanup; its own effect holds it again.
+  // Held under its name while any component shows it. The component that
+  // replaces this one took it while rendering, before this cleanup; its own
+  // effect holds it again.
   useEffect(() => {
     if (!keepAs) return
-    const held = history.current
-    kept.set(keepAs, held)
+    kept.set(keepAs, history.current)
+    holders.set(keepAs, (holders.get(keepAs) ?? 0) + 1)
     return () => {
-      if (kept.get(keepAs) === held) kept.delete(keepAs)
+      const left = (holders.get(keepAs) ?? 1) - 1
+      if (left > 0) {
+        holders.set(keepAs, left)
+        return
+      }
+      holders.delete(keepAs)
+      kept.delete(keepAs)
     }
   }, [keepAs])
   const [, rerenderThis] = useReducer((n: number) => n + 1, 0)
@@ -118,10 +137,10 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
-  const clear = useCallback(() => {
+  const clear = useCallback((because?: string) => {
     history.current.past = []
     history.current.future = []
-    history.current.message = null
+    history.current.message = because ? { text: because } : null
     rerender()
   }, [rerender])
 
@@ -148,7 +167,13 @@ export function useEditHistory({
     if (!entry || held.busy) return
     held.busy = true
     try {
-      if (await (from === 'past' ? entry.undo() : entry.redo())) {
+      const result = await (from === 'past' ? entry.undo() : entry.redo())
+      if (typeof result === 'object') {
+        // The latest change could not be taken back: only a further Undo goes on to the one before it.
+        held[from] = held[from].filter((other) => other !== entry)
+        held.message = { text: result.standAside }
+        for (const view of held.views) view()
+      } else if (result) {
         const to = from === 'past' ? 'future' : 'past'
         held[from] = held[from].slice(0, -1)
         held[to] = [...held[to], entry]
@@ -167,6 +192,8 @@ export function useEditHistory({
     if (!enableShortcuts) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      // Another view of the same history took it.
+      if (event.defaultPrevented) return
       // Text fields have their own undo; a modal dialog owns the keyboard.
       if (shouldIgnoreAppShortcut(event)) return
       const key = event.key.toLowerCase()

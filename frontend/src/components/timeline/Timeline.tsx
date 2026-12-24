@@ -1800,7 +1800,7 @@ const Timeline = memo(function Timeline({
     if (!widthMeasured) return
     if (shownFilterRef.current === null || shownFilterRef.current.view !== viewKey) {
       shownFilterRef.current = { view: viewKey, filter: recalledRef.current?.view?.filterKey ?? '' }
-      beforeFiltersRef.current = null
+      beforeFiltersRef.current = recalledRef.current?.view?.beforeFilters ?? null
     }
     const was = shownFilterRef.current.filter
     if (was === filterKey) return
@@ -1881,7 +1881,7 @@ const Timeline = memo(function Timeline({
     wholeInViewRef.current = nearlySameRange(originalExtent, visibleTimeRange)
     if (viewKey === undefined || !widthMeasured) return
     if (opensZoomedForTouch() && openedRef.current === null) return
-    rememberTimelineView(viewKey, { range: wholeInViewRef.current ? null : visibleTimeRange, filterKey })
+    rememberTimelineView(viewKey, { range: wholeInViewRef.current ? null : visibleTimeRange, filterKey, beforeFilters: beforeFiltersRef.current })
   }, [visibleTimeRange, originalExtent, viewKey, filterKey, widthMeasured])
 
   // Pan/zoom keys of the canvas (arrow keys and PageUp/PageDown pan, +/-
