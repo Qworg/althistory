@@ -196,7 +196,7 @@ describe('ImportPreviewStep', () => {
     it('should truncate warnings list and show count when more than 5', () => {
       const manyWarnings: ImportPreview = createPreviewMock({
         warnings: Array.from({ length: 8 }, (_, i) => ({
-          code: `WARN_${i}`,
+          code: 'RENAMED_ID',
           message: `Warning ${i}`,
           path: `path[${i}]`,
         })),
@@ -204,7 +204,7 @@ describe('ImportPreviewStep', () => {
       renderComponent(manyWarnings)
       
       expect(screen.getByText('Warnings (8)')).toBeInTheDocument()
-      expect(screen.getByText(/And 3 more warnings/)).toBeInTheDocument()
+      expect(screen.getByText('and 3 more like these')).toBeInTheDocument()
     })
   })
 

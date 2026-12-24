@@ -255,7 +255,8 @@ describe('ImportExecuteStep', () => {
       renderComponent({ result: successfulResult })
       
       expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
-      expect(screen.getByText('ORPHAN_REF: Orphan reference resolved')).toBeInTheDocument()
+      expect(screen.getByText('ORPHAN_REF')).toBeInTheDocument()
+      expect(screen.getByText(/^Orphan reference resolved/)).toBeInTheDocument()
     })
 
     it('should show Done button', () => {

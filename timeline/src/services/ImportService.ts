@@ -51,6 +51,7 @@ import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
+import { type ImportWarningGroup, withWarningGroups } from './importWarnings';
 import {
   type ImportGraphState,
   type ImportPlan,
@@ -237,6 +238,8 @@ export interface ImportResult {
   deleted: EntityCounts;
   errors: ImportError[];
   warnings: ImportWarning[];
+  /** The warnings by kind, in an answer of the API: each with its count and the first few. */
+  warningGroups?: ImportWarningGroup[];
   jobId?: string;
 }
 
@@ -1027,11 +1030,13 @@ export class ImportService {
 
   /**
    * FIX A#6: Check if entity metadata fields conflict with auto-added provenance fields
-   * This warns users that their metadata might be overwritten during import
+   * This warns users that their metadata might be overwritten during import.
+   * The importer's own stamps on a record it once imported are not theirs:
+   * they are written afresh, and no one loses anything (#171).
    */
   private validateMetadataProvenanceConflicts(exportData: ExportData, warnings: ImportWarning[]): void {
     const checkMetadata = (metadata: Record<string, unknown> | undefined, path: string): void => {
-      if (!metadata || typeof metadata !== 'object') return;
+      if (!metadata || typeof metadata !== 'object' || metadata.imported === true) return;
 
       for (const field of IMPORT_STAMPS) {
         if (field in metadata) {
@@ -2710,7 +2715,7 @@ export class ImportService {
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
-      result: job.result as ImportResult | undefined,
+      result: job.result ? withWarningGroups(job.result as ImportResult) : undefined,
       error: job.error,
       cancellable: state !== undefined && !state.cancel && !state.tooLate,
       ...(state?.cancel && !state.tooLate ? { cancelling: true } : {}),

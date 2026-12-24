@@ -6,6 +6,7 @@
 
 // React import not needed with new JSX transform
 import { ImportResult, EntityCounts } from '@/types'
+import { ImportWarnings } from './ImportWarnings'
 import { RestoreReplaced } from './RestoreReplaced'
 
 export interface ImportExecuteStepProps {
@@ -233,21 +234,7 @@ export function ImportExecuteStep({
           {/* A replace can be taken back: the graph as it was is the version before. */}
           {replaces && <RestoreReplaced graphId={result.graphId} version={result.graphVersion - 1} />}
 
-          {/* Warnings */}
-          {result.warnings.length > 0 && (
-            <div className="bg-yellow-50 rounded-lg p-4">
-              <h4 className="text-sm font-medium text-yellow-800 mb-2">
-                Warnings ({result.warnings.length})
-              </h4>
-              <ul className="space-y-1 text-sm text-yellow-700 max-h-32 overflow-y-auto">
-                {result.warnings.map((warning, index) => (
-                  <li key={index}>
-                    {warning.code}: {warning.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <ImportWarnings warnings={result.warnings} />
         </div>
       )}
 

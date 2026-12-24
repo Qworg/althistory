@@ -327,6 +327,11 @@ A preview takes the import's own body, `conflictResolution` and
 `toSkip` counts what the graph keeps. Its `errors` say why the import would be
 refused (a wrong checksum, say). A record the graph already holds unchanged is
 listed with `identical: true` and severity `warning`, and needs no choice.
+
+The answers of `/api/import/validate`, `/api/import/preview` and the import
+itself (and its job's `result`) list every warning in `warnings`, and beside it
+`warningGroups`: the same warnings by `code`, each with its `count` and the
+`first` five. Read the groups when a file has thousands of records.
 A `targetGraphId` that does not exist is a `404`, from every import route.
 
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`

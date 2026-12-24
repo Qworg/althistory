@@ -993,7 +993,13 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'Whether a cancel would still stop it: false once it is saving its result, once a cancel was asked for, and once it has ended.',
       },
       cancelling: { type: 'boolean', description: 'A cancel was asked for, and it has not stopped yet.' },
-      result: { type: 'object' },
+      result: {
+        type: 'object',
+        properties: {
+          warnings: { type: 'array', items: { type: 'object' } },
+          warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+        },
+      },
       error: { type: 'string' },
     },
   },
@@ -1164,6 +1170,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       valid: { type: 'boolean' },
       errors: { type: 'array', items: { type: 'object' } },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
     },
     required: ['valid'],
   },
@@ -1623,6 +1630,20 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         items: { type: 'object' },
       },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+    },
+  },
+  ImportWarningGroups: {
+    type: 'array',
+    description: 'The same warnings by their code: how many of each there are, and the first five of them.',
+    items: {
+      type: 'object',
+      properties: {
+        code: { type: 'string' },
+        count: { type: 'integer' },
+        first: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['code', 'count', 'first'],
     },
   },
   ImportCounts: {
