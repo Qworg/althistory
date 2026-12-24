@@ -826,6 +826,18 @@ describe('ImportWizard', () => {
         }
       })
 
+      it('says what the import does once its records are in, instead of counting them again (#171)', async () => {
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 93, progressMessage: 'Building the new graph...' } as never)
+        try {
+          await startAsync()
+          expect(await screen.findByText('Building the new graph...')).toBeInTheDocument()
+        } finally {
+          getJob.mockRestore()
+        }
+      })
+
       it('says a cancelled import imported nothing, not that it failed (#157)', async () => {
         const getJob = vi
           .spyOn(apiClient.import, 'getJob')

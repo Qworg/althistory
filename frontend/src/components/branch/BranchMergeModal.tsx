@@ -76,6 +76,16 @@ const NO_CALENDARS = {}
 /** How long the answers stand still before the summary is read again with them. */
 const SETTLE_MS = 400
 
+/** How long to look for what became of a merge whose answer was lost, while something still runs on its target. */
+const LOST_MERGE_WAIT_MS = 600_000
+
+/** How soon to ask again when the graph is held by another change; null for any other failure. */
+function secondsUntilFree(error: unknown): number | null {
+  const { code, details } = (error ?? {}) as { code?: unknown; details?: { retryAfterSeconds?: unknown } }
+  if (code !== 'GRAPH_BUSY') return null
+  return typeof details?.retryAfterSeconds === 'number' ? details.retryAfterSeconds : 5
+}
+
 /** At most this many changes are listed. */
 const MAX_LISTED = 200
 
@@ -256,6 +266,14 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
    */
   const previewRunRef = useRef(0)
 
+  // Nobody waits any more for what became of a merge.
+  useEffect(
+    () => () => {
+      previewRunRef.current++
+    },
+    []
+  )
+
   // A fresh pair of graphs means a fresh merge: drop the previous analysis.
   useEffect(() => {
     previewRunRef.current++
@@ -314,11 +332,12 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
   /** What the merge would do now, with no answers: those already given say nothing about the graphs. */
   const readPreview = useCallback(
-    () =>
+    (afterWrites = false) =>
       apiClient.graphs.mergeDetailed(targetGraphId, {
         sourceGraphId,
         conflictResolution: 'manual',
         dryRun: true,
+        ...(afterWrites ? { afterWrites } : {}),
       }),
     [targetGraphId, sourceGraphId]
   )
@@ -334,7 +353,21 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     setError(after ? whatHappened : null)
 
     try {
-      const next = await readPreview()
+      let next: GraphMergeResponse | null = null
+      const giveUpAt = Date.now() + LOST_MERGE_WAIT_MS
+      while (!next) {
+        try {
+          // The merge may still be running: only a look that waits for it can say that it was not made.
+          next = await readPreview(after === 'lost')
+        } catch (err) {
+          const seconds = after === 'lost' ? secondsUntilFree(err) : null
+          if (seconds === null || run !== previewRunRef.current) throw err
+          if (Date.now() >= giveUpAt) throw new Error(`a change to ${quoted(targetGraphName)} is still running`)
+          setError(`The server didn’t answer, and a change to ${quoted(targetGraphName)} is still running: it may be the merge.`)
+          await new Promise(resolve => setTimeout(resolve, seconds * 1000))
+          if (run !== previewRunRef.current) return
+        }
+      }
       if (run !== previewRunRef.current) return
       showPreview(next, resolutions, conflicts)
       setUnsettled(null)
@@ -367,7 +400,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setSettled(null)
       setError(
         after === 'lost'
-          ? `${whatHappened} Looking again failed too (${why}). Check again before you merge once more.`
+          ? `${whatHappened} Looking did not tell either (${why}). Check again before you merge once more.`
           : after
           ? `${whatHappened} The merge as it would be now could not be loaded (${why}).${Object.keys(resolutions).length > 0 ? ' Your choices are kept.' : ''}`
           : why
@@ -654,9 +687,13 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         )}
 
         {phase === 'analyzing' && (
-          <Waiting late="Large graphs can take a minute. Nothing is changed by a preview.">
-            Checking what the merge would change…
-          </Waiting>
+          unsettled === 'lost' ? (
+            <Waiting late="A merge of large graphs can take some minutes.">Finding out whether the merge was made…</Waiting>
+          ) : (
+            <Waiting late="Large graphs can take a minute. Nothing is changed by a preview.">
+              Checking what the merge would change…
+            </Waiting>
+          )
         )}
 
         {(phase === 'review' || phase === 'committing' || (phase !== 'done' && conflicts.length > 0)) && (

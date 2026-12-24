@@ -39,6 +39,9 @@ describe('what a failed request is said to be', () => {
     expect(branchFailureText(failed(500, 'The disk is full'))).toBe(
       "Couldn't create the branch: The disk is full. Try again; it never makes a second one."
     )
+    expect(branchFailureText(Object.assign(failed(503, 'x'), { code: 'BRANCH_IN_PROGRESS' }))).toMatch(
+      /^The branch is still being made\. .*never a second\.$/
+    )
     expect(branchFailureText(failed(404, 'Graph not found'))).toBe(
       "Couldn't create the branch: Graph not found. Nothing was changed; try again."
     )

@@ -115,6 +115,30 @@ describe('a history longer than one page (#171)', () => {
     expect(await screen.findByText('Removes 21 events')).toBeInTheDocument()
   })
 
+  it('adds up a restore over more versions than the server gives at once, and says while it does or cannot', async () => {
+    const many = Array.from({ length: 2300 }, (_, i) =>
+      version(2300 - i, { message: i === 2298 ? 'The first draft' : `Edit ${2300 - i}`, changes: { eventsAdded: 1 } as GraphVersion['changes'] })
+    ) as GraphVersionWithEntities[]
+    vi.mocked(apiClient.graphs.getVersions).mockImplementation(async (_id, limit) => many.slice(0, limit))
+    let fail = true
+    read.mockImplementation(async (_id, { limit = 50, offset = 0, q = '' }) => {
+      if (offset === 1000 && fail) throw new APIError('No answer', 0)
+      const matching = many.filter((one) => one.message.includes(q))
+      return { versions: matching.slice(offset, offset + limit), total: matching.length }
+    })
+    const user = open()
+    const restoreOldest = async () => {
+      await user.click(await screen.findByRole('button', { name: 'Restore version 2…' }))
+      return screen.getByRole('dialog', { name: 'Restore version 2?' })
+    }
+    await user.type(await screen.findByRole('searchbox', { name: 'Find a version' }), 'first draft')
+    expect(await within(await restoreOldest()).findByText(/could not be added up/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    fail = false
+    expect(await within(await restoreOldest()).findByText('Removes 2298 events')).toBeInTheDocument()
+    expect(screen.queryByText(/could not be added up/)).not.toBeInTheDocument()
+  })
+
   it('says that nothing matches only once all of it was searched', async () => {
     const user = open()
     await user.type(await screen.findByRole('searchbox', { name: 'Find a version' }), 'nowhere')

@@ -85,6 +85,7 @@ export function ImportWizard({
 
   const [executeProgress, setExecuteProgress] = useState(0)
   const [records, setRecords] = useState<ImportJob['records'] | null>(null)
+  const [doing, setDoing] = useState<string | null>(null)
   const switchGraph = useSwitchGraph({ quiet: true })
   const [openError, setOpenError] = useState<string | null>(null)
   const queryClient = useQueryClient()
@@ -363,6 +364,7 @@ export function ImportWizard({
 
     setExecuteProgress(0)
     setRecords(null)
+    setDoing(null)
     setOpenError(null)
     setWasCancelled(false)
     setIsTooLate(false)
@@ -419,6 +421,7 @@ export function ImportWizard({
               setExecuteProgress(job.progress)
             }
             setRecords(job.records ?? null)
+            setDoing(job.progressMessage ?? null)
             setIsTooLate(job.cancellable === false && !job.cancelling)
             if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
               // Clear interval on completion
@@ -800,6 +803,7 @@ export function ImportWizard({
               isTooLateToCancel={isTooLate}
               isCancelled={wasCancelled}
               records={records}
+              doing={doing}
               newGraph={
                 state.mode === 'create-new' && state.preview
                   ? { name: newName, counts: state.preview.toCreate }

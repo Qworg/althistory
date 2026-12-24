@@ -54,6 +54,9 @@ export function branchFailureText(error: unknown): string {
       'Create it again as it is: if it was made you get that one, never a second.'
     )
   }
+  if ((error as { code?: unknown } | null)?.code === 'BRANCH_IN_PROGRESS') {
+    return 'The branch is still being made. Create it again as it is in a moment: you get that one, never a second.'
+  }
   const message = error instanceof Error ? error.message.trim() : ''
   const reason = !message ? 'The server did not say why.' : /[.!?]$/.test(message) ? message : `${message}.`
   // An error of the server's own can come after the branch was made.

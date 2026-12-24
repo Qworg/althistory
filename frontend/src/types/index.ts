@@ -597,6 +597,8 @@ export interface GraphMergeRequest {
   manualResolutions?: Record<string, ManualResolution>
   /** Preview the merge without committing it. */
   dryRun?: boolean
+  /** With `dryRun`: answered only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while they are not). */
+  afterWrites?: boolean
   /** The versions the preview compared: the merge is refused when either graph has moved on. */
   expectedTargetVersion?: number | null
   expectedSourceVersion?: number | null

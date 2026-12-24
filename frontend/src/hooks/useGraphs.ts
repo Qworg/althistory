@@ -13,11 +13,11 @@ import {
   ACTIVATION_NEEDS_ALL_GRAPHS,
   ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE,
   type ApiAccessProblem,
+  type GraphVersionWithEntities,
 } from '@/services/api'
 import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
 import { newId } from '@/services/clientIdentity'
-import { mayBeDone } from '@/services/failureText'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
 import { nextOpenGraph } from '@/components/graphs/graphTree'
@@ -332,13 +332,26 @@ export function useGraphVersions(id: string | null | undefined, limit?: number, 
   return { ...query, data: query.data?.versions, total: query.data?.total }
 }
 
-/** The newest `count` versions, to add up what restoring the one below them undoes; the API gives at most 1,000. */
+/** The most versions the API gives at once. */
+const VERSIONS_AT_ONCE = 1000
+
+/** The newest `count` versions, however many, to add up what restoring the one below them undoes. */
 export function useVersionsSince(id: string | null | undefined, count: number) {
   return useQuery({
     queryKey: [...graphKeys.versions(id ?? ''), 'since', count] as const,
-    queryFn: () => apiClient.graphs.getVersions(id!, count),
-    enabled: !!id && count > 0 && count <= 1000,
-  }).data
+    queryFn: async () => {
+      // By number: a version saved meanwhile moves the others down a place.
+      const read = new Map<number, GraphVersionWithEntities>()
+      for (let offset = 0; offset < count; offset += VERSIONS_AT_ONCE) {
+        const limit = Math.min(VERSIONS_AT_ONCE, count - offset)
+        const { versions } = await apiClient.graphs.getVersionPage(id!, { limit, offset })
+        for (const version of versions) read.set(version.version, version)
+        if (versions.length < limit) break
+      }
+      return [...read.values()]
+    },
+    enabled: !!id && count > 0,
+  })
 }
 
 /**
@@ -485,29 +498,36 @@ export function useGraphContents(id: string, version: number | null) {
 }
 
 /**
+ * The branches asked for whose outcome nobody knows yet, and the key each was
+ * sent with. Not a component's own: the dialog that asked may be closed, and
+ * the same branch asked for in another.
+ */
+const unansweredBranches = new Map<string, string>()
+
+/**
  * Hook to branch a graph: POST /graphs/:id/branch with `{ name, description? }`.
  * The branch records its parent and fork point, so it can be compared with and
  * merged back into the graph it came from. (A plain copy, `useGraphCopy`, does
  * not.)
  *
- * A branch asked for again after no answer came, unchanged, is sent with the
- * same key: the server answers with the one it made, and makes no second.
+ * A branch asked for again before it is known to be made, unchanged, is sent
+ * with the same key: the server answers with the one it made, and makes no
+ * second. Only a 409 drops the key without one: it cannot make this branch.
  */
 export function useBranchGraph() {
   const queryClient = useQueryClient()
-  const unanswered = useRef<{ asked: string; key: string } | null>(null)
 
   return useMutation({
     mutationFn: async ({ id, data }: { id: string; data: BranchGraphRequest }) => {
       const asked = JSON.stringify([id, data.branchName, data.description, data.version])
-      const key = unanswered.current?.asked === asked ? unanswered.current.key : newId()
-      unanswered.current = { asked, key }
+      const key = unansweredBranches.get(asked) ?? newId()
+      unansweredBranches.set(asked, key)
       try {
         const branch = await apiClient.graphs.branch(id, data, key)
-        unanswered.current = null
+        unansweredBranches.delete(asked)
         return branch
       } catch (error) {
-        if (!mayBeDone(error)) unanswered.current = null
+        if ((error as { status?: unknown } | null)?.status === 409) unansweredBranches.delete(asked)
         throw error
       }
     },

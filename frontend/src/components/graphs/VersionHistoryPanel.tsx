@@ -132,7 +132,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   // What a restore undoes is every version after it, read or not.
   const reaches = restoreTarget === null || (versions?.[versions.length - 1]?.version ?? 0) <= restoreTarget.version
   const since = useVersionsSince(restoreTarget?.graphId, reaches ? 0 : (headVersion ?? 0) - restoreTarget.version)
-  const undone = reaches ? versions : since
+  const undone = reaches ? versions : since.data
   const restorePreview = useMemo(
     () => (restoreTarget === null || !undone ? [] : describeRestore(undone, restoreTarget.version)),
     [undone, restoreTarget]
@@ -390,6 +390,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
           headVersion={headVersion}
           isRestoring={rollbackMutation.isPending}
           preview={restorePreview}
+          counting={undone ? null : since.isError ? 'failed' : 'running'}
           error={restoreError}
           onConfirm={handleRestore}
           onCancel={closeRestore}
@@ -407,6 +408,8 @@ interface RestoreVersionDialogProps {
   isRestoring: boolean
   /** What the restore brings back and removes, from the versions after it. */
   preview: string[]
+  /** While that is still being added up, or could not be. */
+  counting: 'running' | 'failed' | null
   error: string | null
   onConfirm: () => void
   onCancel: () => void
@@ -423,6 +426,7 @@ function RestoreVersionDialog({
   headVersion,
   isRestoring,
   preview,
+  counting,
   error,
   onConfirm,
   onCancel,
@@ -483,6 +487,10 @@ function RestoreVersionDialog({
             ))}
           </ul>
         )}
+        <p role="status" className="empty:hidden">
+          {counting === 'running' && 'Adding up what this brings back and removes…'}
+          {counting === 'failed' && 'What this brings back and removes could not be added up. You can restore the version all the same.'}
+        </p>
         <p>Earlier versions are kept, so you can switch back.</p>
         {error && (
           <p

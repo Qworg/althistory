@@ -120,6 +120,7 @@ const createMockExportManagement = (
   isLoading: false,
   isCreating: false,
   isDownloading: false,
+  downloadProgress: null,
   isCancelling: false,
   isValidating: false,
   isSyncExporting: false,
@@ -670,6 +671,24 @@ describe('ExportPanel', () => {
       await waitFor(() => expect(downloadExport).toHaveBeenCalledTimes(1))
       expect(downloadExport).toHaveBeenCalledWith('whole', expect.stringMatching(/^Main Timeline_\d+\.json$/))
       expect(download()).toBeEnabled()
+    })
+
+    it('says what the file its job made changed, once, and how much of it has come', async () => {
+      let ended!: () => void
+      const slow = vi.fn(() => new Promise<Blob>((resolve) => (ended = () => resolve(new Blob()))))
+      const actions = { createExport, downloadExport: slow }
+      const { rerender } = render(show(actions))
+      await user.click(download())
+      const made = job({ status: 'completed', result: { summary: { adjustments: { linksLeftOut: 2 } } } })
+      rerender(show({ ...actions, activeJob: made, completedJobs: [made], isDownloading: true, downloadProgress: { loaded: 3_100_000, total: 41_000_000 } }))
+      await waitFor(() => expect(slow).toHaveBeenCalledTimes(1))
+      expect(screen.getByText('3.1 of 41.0 MB')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Downloading…' })).toBeDisabled()
+      expect(screen.getAllByText('2 links left out')).toHaveLength(1)
+      ended()
+      rerender(show({ ...actions, activeJob: made, completedJobs: [made] }))
+      await waitFor(() => expect(download()).toBeEnabled())
+      expect(screen.getByRole('status')).toHaveTextContent('2 links left out')
     })
 
     it('says in the drawer why its job failed, and can be asked for again', async () => {

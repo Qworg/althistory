@@ -1,4 +1,4 @@
-import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BranchMergeModal } from './BranchMergeModal'
 import { renderWithProviders } from '@/test/utils'
@@ -745,6 +745,28 @@ describe('BranchMergeModal', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('the merge has not been made')
       expect(screen.getByRole('button', { name: 'Merge branch' })).toBeEnabled()
       expect(onMerged).not.toHaveBeenCalled()
+    })
+
+    it('does not say that the merge was not made while a change to the graph still runs (#193)', async () => {
+      const busy = Object.assign(new Error('busy'), { status: 503, code: 'GRAPH_BUSY', details: { retryAfterSeconds: 0.2 } })
+      const onMerged = await mergeUnheard(busy)
+      expect(mergeDetailedMock.mock.calls[2]![1]).toMatchObject({ dryRun: true, afterWrites: true })
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(/a change to .* is still running: it may be the merge/)
+      expect(alert).not.toHaveTextContent('has not been made')
+      expect(screen.getByRole('status')).toHaveTextContent('Finding out whether the merge was made…')
+      mergeDetailedMock.mockResolvedValueOnce({ ...clean, upToDate: true, targetVersion: 5 })
+      expect(await screen.findByRole('heading', { name: 'Merged' })).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(onMerged).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops asking what became of a merge once it is closed', async () => {
+      const busy = Object.assign(new Error('busy'), { status: 503, code: 'GRAPH_BUSY', details: { retryAfterSeconds: 0.05 } })
+      await mergeUnheard(busy)
+      cleanup()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(mergeDetailedMock).toHaveBeenCalledTimes(3)
     })
 
     it('does not say that nothing was merged while it cannot know', async () => {

@@ -27,6 +27,8 @@ export interface ImportExecuteStepProps {
   isCancelled?: boolean
   /** While the records are being written: how many of them are. */
   records?: { done: number; total: number } | null
+  /** What the import is doing, in the server's words, when it is not counting records. */
+  doing?: string | null
   /** Set when the import makes a new graph: what it will be called, and hold. */
   newGraph?: { name: string; counts: EntityCounts } | null
   /** The graph it is merged into, or replaces. */
@@ -122,6 +124,7 @@ export function ImportExecuteStep({
   isTooLateToCancel = false,
   isCancelled = false,
   records = null,
+  doing = null,
   newGraph = null,
   targetName,
   onOpenGraph,
@@ -193,7 +196,7 @@ export function ImportExecuteStep({
                   ? 'Too late to cancel: the import is being saved and will finish.'
                   : records
                   ? `${records.done.toLocaleString('en-US')} of ${records.total.toLocaleString('en-US')} records`
-                  : 'Processing entities...'}
+                  : (doing ?? 'Processing entities...')}
               </p>
               {/* FIX #17: Cancel button for async imports */}
               {onCancel && !isCancelling && !isTooLateToCancel && (
