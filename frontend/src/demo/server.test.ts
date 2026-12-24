@@ -242,6 +242,30 @@ describe('demo server', () => {
     expect((await respond(request('get', `/graphs/${old.id}`))).data.data.branchPoint).toBeNull()
   })
 
+  it('branches from a version it holds, and refuses one that is not there or that it does not hold (#184)', async () => {
+    const { respond } = await load()
+    const at = { 'X-Graph-Id': 'graph_engine_age' }
+    await respond(request('post', '/events', { description: 'A late addition', actor: 'x', target: 'y', timestamp: '1845-01-01T00:00:00.000Z' }, at))
+    const branch = (await respond(request('post', '/graphs/graph_engine_age/branch', { name: 'Then', version: 46 }))).data.data as { id: string; branchPoint: number }
+    expect(branch.branchPoint).toBe(46)
+    const held = (await respond(request('get', `/graphs/${branch.id}/data`))).data.data.events as Array<{ description: string }>
+    expect(held.map((e) => e.description)).not.toContain('A late addition')
+
+    await expect(respond(request('post', '/graphs/graph_engine_age/branch', { name: 'X', version: 900 }))).rejects.toMatchObject({ response: { status: 404 } })
+    await expect(respond(request('post', '/graphs/graph_engine_age/branch', { name: 'X', version: 'latest' }))).rejects.toMatchObject({ response: { status: 400 } })
+    await expect(respond(request('post', '/graphs/graph_engine_age/branch', { name: 'X', version: 2 }))).rejects.toMatchObject({
+      response: { status: 405, data: { message: expect.stringContaining('Reading a graph as it stood at an earlier version needs the althistory server') } },
+    })
+  })
+
+  it('has no deleted graphs, and says that deleting one needs the server (#167)', async () => {
+    const { respond } = await load()
+    expect((await respond({ ...request('get', '/graphs'), params: { status: 'deleted' } })).data.data).toEqual([])
+    await expect(respond(request('delete', '/graphs/graph_vael'))).rejects.toMatchObject({
+      response: { data: { message: expect.stringContaining('Deleting a graph needs the althistory server') } },
+    })
+  })
+
   it('starts on the graph the app last showed', async () => {
     localStorage.setItem('active_graph_id', 'graph_clerks_prevail')
     try {

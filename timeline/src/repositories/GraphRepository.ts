@@ -38,7 +38,10 @@ export interface GraphRepositoryConfig {
 }
 
 export interface GraphListOptions {
+  /** Only the graphs with this status. Without it, deleted graphs and copies still filling are left out. */
   status?: GraphStatus;
+  /** List the deleted graphs with the others: for what works on every graph on disk, never for a caller's list. */
+  includeDeleted?: boolean;
   /** Keep only the graphs this accepts, before counting and paging. */
   include?: (graphId: string) => boolean;
   limit?: number;
@@ -216,7 +219,7 @@ export class GraphRepository {
    * List all graphs
    */
   async findAll(options: GraphListOptions = {}): Promise<GraphListResult> {
-    const { status, include, limit = 50, offset = 0 } = options;
+    const { status, include, includeDeleted = false, limit = 50, offset = 0 } = options;
     const index = await this.loadIndex();
 
     const graphs: IGraph[] = [];
@@ -228,8 +231,13 @@ export class GraphRepository {
         const metadata = await this.loadGraphMetadata(graphId);
 
         // Filter by status if specified. A copy still filling is listed only
-        // when asked for by its status: it cannot be opened yet (#47).
-        if (status ? metadata.status !== status : metadata.status === 'copying') {
+        // when asked for by its status: it cannot be opened yet (#47). Nor can
+        // a deleted graph, until it is restored (#167).
+        if (
+          status
+            ? metadata.status !== status
+            : metadata.status === 'copying' || (metadata.status === 'deleted' && !includeDeleted)
+        ) {
           continue;
         }
 
@@ -270,7 +278,8 @@ export class GraphRepository {
   }
 
   /**
-   * Soft delete a graph
+   * Soft delete a graph: it keeps its files, and `restore` brings it back. If
+   * it was the active graph, `promoteActiveGraph` says which is active next.
    */
   async delete(id: string): Promise<boolean> {
     await this.requireIndex();
@@ -291,9 +300,24 @@ export class GraphRepository {
       wasActive = true;
       index.activeGraphId = null;
     });
-    if (wasActive) await this.promoteActiveGraph();
+    if (wasActive) await this.promoteActiveGraph(deleted.parentGraphId);
 
     return true;
+  }
+
+  /**
+   * Bring a deleted graph back, with the status it had. It is the active graph
+   * when there is none, as a graph created directly is. Null when there is no
+   * deleted graph of this id.
+   */
+  async restore(id: string): Promise<Graph | null> {
+    await this.requireIndex();
+    const existing = await this.findById(id);
+    if (existing?.status !== 'deleted') return null;
+    // A graph deleted before its status was recorded comes back active.
+    const status = existing.deleted?.from ?? 'active';
+    if (status === 'active') return this.activate(id);
+    return this.update(id, { status });
   }
 
   /**
@@ -330,31 +354,26 @@ export class GraphRepository {
         index.activeGraphId = null;
       }
     });
-    if (wasActive) await this.promoteActiveGraph();
+    if (wasActive) await this.promoteActiveGraph(existing.parentGraphId);
 
     return true;
   }
 
   /**
-   * The active graph went: make the first other graph whose status is
-   * `active` the active one, if there is one and nothing was made active
-   * meanwhile. Never a copy still filling, nor an archived or deleted graph
-   * (#47): the next request without X-Graph-Id would read and write it.
+   * The active graph went: make another graph whose status is `active` the
+   * active one, if there is one and nothing was made active meanwhile. A
+   * branch's original comes first, then the graph changed last. Never a copy
+   * still filling, nor an archived or deleted graph (#47): the next request
+   * without X-Graph-Id would read and write it. (The app names it before a
+   * delete by the same rule: `nextOpenGraph` in the frontend.)
    */
-  private async promoteActiveGraph(): Promise<void> {
-    const index = await this.loadIndex();
-    let successor: string | null = null;
-    for (const graphId of index.graphs) {
-      const graph = await this.findById(graphId).catch(() => null);
-      if (graph?.status === 'active') {
-        successor = graphId;
-        break;
-      }
-    }
-    if (successor === null) return;
+  private async promoteActiveGraph(parentId?: string): Promise<void> {
+    const { graphs } = await this.findAll({ status: 'active', limit: Number.MAX_SAFE_INTEGER });
+    const successor = graphs.find((graph) => graph.id === parentId) ?? graphs[0];
+    if (!successor) return;
     await this.mutateIndex((current) => {
       if (current.activeGraphId !== null) return false;
-      current.activeGraphId = successor;
+      current.activeGraphId = successor.id;
     });
   }
 
@@ -743,9 +762,11 @@ export class GraphRepository {
   }
 
   /**
-   * Branch a graph
+   * Branch a graph, from its newest version or from `version`. That version is
+   * the branch's branch point, and its content the branch's first version, so
+   * a later merge starts from it (`services/mergeHistory.ts`).
    */
-  async branch(sourceGraphId: string, name: string, description?: string): Promise<Graph> {
+  async branch(sourceGraphId: string, name: string, description?: string, version?: number): Promise<Graph> {
     await this.requireIndex();
     const source = await this.findById(sourceGraphId);
     if (!source) {
@@ -758,19 +779,29 @@ export class GraphRepository {
     // first and checking out that exact version makes the branch's initial tree
     // identical to the recorded fork point even if the source advances while the
     // branch is being created.
-    const forkVersion = await this.versionRepository.getLatestVersion(sourceGraphId);
+    const forkVersion =
+      version === undefined
+        ? await this.versionRepository.getLatestVersion(sourceGraphId)
+        : await this.versionRepository.getVersionRef(sourceGraphId, version);
+    if (version !== undefined && !forkVersion) {
+      throw new NotFoundError(`Version ${version} not found`, 'Version', String(version));
+    }
 
     // Create new graph with branch metadata. `null` means the source had no
     // versions, i.e. there is no fork point to recover.
     const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null);
 
+    // Copy the state at the recorded fork point, read before anything is
+    // written. A past version is read strictly: a record left out because it
+    // cannot be read would be taken by a later merge for one the branch deleted.
+    const sourceData = forkVersion
+      ? await this.checkout(sourceGraphId, forkVersion.version, version === undefined ? {} : { strict: true })
+      : await this.checkout(sourceGraphId);
+
     // Initialize version storage
     await this.versionRepository.initializeGraph(branchGraph.id);
+    if (forkVersion) await this.versionRepository.shareObjects(sourceGraphId, forkVersion.version, branchGraph.id);
 
-    // Copy the state at the recorded fork point
-    const sourceData = forkVersion
-      ? await this.checkout(sourceGraphId, forkVersion.version)
-      : await this.checkout(sourceGraphId);
     const changes: EntityChanges = {
       added: [],
       modified: [],

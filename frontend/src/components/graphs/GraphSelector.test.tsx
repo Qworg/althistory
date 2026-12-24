@@ -101,6 +101,7 @@ const createMockGraphManagement = (
   mergeGraph: vi.fn(),
   rollbackGraph: vi.fn().mockResolvedValue(mockGraphs[0]),
   switchGraph: vi.fn(),
+  switchGraphAsync: vi.fn().mockResolvedValue(undefined),
   isCreating: false,
   isUpdating: false,
   isDeleting: false,

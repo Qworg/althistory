@@ -33,6 +33,9 @@ export { asRequestHandler };
  */
 export const SHUTDOWN_FORCE_EXIT_MS = 30000;
 
+/** The least time a request that reads every record of a graph is given. */
+const WHOLE_GRAPH_BUDGET_MS = 60000;
+
 /** The part of `http.Server` the shutdown sequence needs (structural so a test
  * can drive the sequence without a real listener). */
 export interface ShutdownServer {
@@ -213,7 +216,8 @@ class Application {
   private async adoptLegacyCloudData(container: ReturnType<typeof initializeContainer>): Promise<void> {
     const session = getDatabaseManager().getNeo4jSession();
     try {
-      const graphs = await container.graphService.listGraphs({ limit: 1000 });
+      // Deleted graphs too: rows that may be theirs are not another graph's.
+      const graphs = await container.graphService.listGraphs({ limit: 1000, includeDeleted: true });
       await adoptUnattributedCloudData({
         session,
         knownGraphIds: graphs.graphs.map((graph) => graph.id),
@@ -273,6 +277,9 @@ class Application {
           this.config.performance.mergeTimeoutMs ?? 60000,
           this.config.performance.queryTimeoutMs
         ),
+        // Each reads every record of a graph at a version, a file apiece: thousands in a large graph.
+        '/api/graphs/*/data': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
+        '/api/graphs/*/branch': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
       })
     );
     this.app.use(validateJsonRequest);

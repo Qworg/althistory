@@ -226,6 +226,7 @@ const createMockGraphManagement = (
   mergeGraph: vi.fn(),
   rollbackGraph: vi.fn().mockResolvedValue(graphAt(0)),
   switchGraph: vi.fn(),
+  switchGraphAsync: vi.fn().mockResolvedValue(undefined),
   isCreating: false,
   isUpdating: false,
   isDeleting: false,
@@ -416,8 +417,8 @@ describe('GraphManagerModal', () => {
       // Click Switch
       await user.click(screen.getByRole('button', { name: /Switch to Graph/i }))
       
-      expect(mockGraphManagement.switchGraph).toHaveBeenCalledWith('graph2')
-      expect(mockOnClose).toHaveBeenCalled()
+      expect(mockGraphManagement.switchGraphAsync).toHaveBeenCalledWith('graph2')
+      await waitFor(() => expect(mockOnClose).toHaveBeenCalled())
     })
   })
 
@@ -540,8 +541,9 @@ describe('GraphManagerModal', () => {
       await user.click(graphCard!)
       await user.click(screen.getByRole('button', { name: /Delete/i }))
       
-      expect(screen.getByRole('dialog', { name: 'Delete graph' })).toBeInTheDocument()
-      expect(screen.getByText(/Are you sure you want to delete "Alternative Branch"\?/)).toBeInTheDocument()
+      const dialog = screen.getByRole('dialog', { name: 'Delete “Alternative Branch”?' })
+      expect(dialog).toHaveTextContent('You can restore it from Deleted in the Graph Manager.')
+      expect(dialog).not.toHaveTextContent('cannot be undone')
     })
 
     it('should call deleteGraph when confirmed', async () => {
@@ -575,7 +577,7 @@ describe('GraphManagerModal', () => {
       // Click Cancel in dialog
       await user.click(lastOf(screen.getAllByRole('button', { name: /Cancel/i }), 'a cancel button'))
       
-      expect(screen.queryByText(/Are you sure you want to delete/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: /^Delete/ })).not.toBeInTheDocument()
     })
 
     it('should show loading state while deleting', async () => {

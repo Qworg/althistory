@@ -154,6 +154,23 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/** A restore, or a permanent deletion, asked of a graph that is not deleted. */
+export class GraphNotDeletedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(
+    public readonly graphId: string,
+    asked: 'restored' | 'permanently deleted'
+  ) {
+    super(
+      asked === 'restored'
+        ? 'The graph is not deleted: there is nothing to restore'
+        : 'Only a deleted graph can be permanently deleted: delete it first with DELETE /api/graphs/:id'
+    );
+  }
+}
+
 /** Entity ids by kind, as a simulation error reports them. */
 export interface SimulationEntityIds {
   events: string[];
@@ -196,12 +213,13 @@ export class GraphRepairFailedError extends AppError {
   /** Reaches the client as it is through a repository's wrapping `catch` (see `rethrowCancellation`). */
   readonly passThrough = true;
 
-  constructor(public readonly graphId: string) {
-    super(
-      `Graph '${graphId}' cannot be written to: its live store could not be repaired at startup and may be stale ` +
-        '(the server log says why, under "Could not check or rebuild a live store at startup"). Reads still work; ' +
-        'fix the cause and restart the app, which repairs it again.'
-    );
+  constructor(
+    public readonly graphId: string,
+    message = `Graph '${graphId}' cannot be written to: its live store could not be repaired at startup and may be stale ` +
+      '(the server log says why, under "Could not check or rebuild a live store at startup"). Reads still work; ' +
+      'fix the cause and restart the app, which repairs it again.'
+  ) {
+    super(message);
   }
 }
 
@@ -545,7 +563,7 @@ export class ErrorHandler {
     } else if (error instanceof NotFoundError) {
       details.resourceType = error.resourceType;
       details.resourceId = error.resourceId;
-    } else if (error instanceof GraphBeingCopiedError) {
+    } else if (error instanceof GraphBeingCopiedError || error instanceof GraphNotDeletedError) {
       details.graphId = error.graphId;
     } else if (error instanceof NotImplementedError) {
       details.feature = error.feature;

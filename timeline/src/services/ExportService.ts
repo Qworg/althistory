@@ -315,7 +315,7 @@ export class ExportService {
   async exportGraph(options: ExportOptions): Promise<ExportResult> {
     // Get graph metadata
     const graph = await this.graphRepository.findById(options.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 
@@ -448,7 +448,7 @@ export class ExportService {
 
     if (useMetadata) {
       const graph = await this.graphRepository.findById(options.graphId);
-      if (!graph) {
+      if (!graph || graph.status === 'deleted') {
         throw new Error(`Graph not found: ${options.graphId}`);
       }
 
@@ -504,7 +504,7 @@ export class ExportService {
    */
   async exportToFile(options: ExportOptions, outputPath?: string, hooks: ExportHooks = {}): Promise<string> {
     const graph = await this.graphRepository.findById(options.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 
@@ -692,7 +692,7 @@ export class ExportService {
    */
   async estimateExportSize(options: ExportOptions): Promise<number> {
     const graph = await this.graphRepository.findById(options.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 

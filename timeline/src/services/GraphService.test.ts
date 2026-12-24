@@ -305,6 +305,7 @@ describe('GraphService', () => {
 
   describe('setActiveGraph', () => {
     it('should set the active graph successfully', async () => {
+      mockGraphRepository.findById.mockResolvedValue(new Graph({ id: 'graph_123', name: 'Graph' }));
       mockGraphRepository.setActiveGraph.mockResolvedValue(true);
 
       await expect(graphService.setActiveGraph('graph_123')).resolves.not.toThrow();
@@ -312,10 +313,21 @@ describe('GraphService', () => {
     });
 
     it('should throw ValidationError when graph cannot be activated', async () => {
+      mockGraphRepository.findById.mockResolvedValue(new Graph({ id: 'graph_123', name: 'Old', status: 'archived' }));
       mockGraphRepository.setActiveGraph.mockResolvedValue(false);
 
-      await expect(graphService.setActiveGraph('invalid')).rejects.toThrow(ValidationError);
+      await expect(graphService.setActiveGraph('graph_123')).rejects.toThrow(ValidationError);
     });
+
+    it.each([null, new Graph({ id: 'graph_123', name: 'Gone', status: 'deleted' })])(
+      'should answer a graph that is missing or deleted with not found',
+      async (graph) => {
+        mockGraphRepository.findById.mockResolvedValue(graph);
+
+        await expect(graphService.setActiveGraph('graph_123')).rejects.toThrow(NotFoundError);
+        expect(mockGraphRepository.setActiveGraph).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('getVersionHistory', () => {

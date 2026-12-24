@@ -1,6 +1,6 @@
 import type { Graph } from '@/types'
 
-type GraphRef = Pick<Graph, 'id' | 'parentGraphId'> & Partial<Pick<Graph, 'status' | 'updatedAt'>>
+type GraphRef = Pick<Graph, 'id' | 'parentGraphId'> & Partial<Pick<Graph, 'status' | 'updatedAt' | 'deletedParent'>>
 
 /** The graphs that can be compared: not a deleted one, nor a copy still being made. */
 export function comparableGraphs<G extends GraphRef>(graphs: readonly G[]): G[] {
@@ -36,7 +36,11 @@ export function defaultPair(
   const open = openId && usable.some((graph) => graph.id === openId) ? openId : null
   if (!open) return { baseline: '', branch: '' }
   const parent = parentOf(open)
-  return parent ? { baseline: parent, branch: open } : { baseline: open, branch: newestBranchOf(open) ?? '' }
+  if (parent) return { baseline: parent, branch: open }
+  const newest = newestBranchOf(open)
+  // Made from a graph that is deleted: the branch side, beside the note that says so.
+  if (!newest && usable.find((graph) => graph.id === open)?.deletedParent) return { baseline: '', branch: open }
+  return { baseline: open, branch: newest ?? '' }
 }
 
 /**

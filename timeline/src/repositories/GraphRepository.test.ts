@@ -70,6 +70,7 @@ vi.mock('./VersionRepository', () => ({
     getVersionHistory: mockGetVersionHistory,
     getVersionRef: mockGetVersionRef,
     getLatestVersion: mockGetLatestVersion,
+    shareObjects: vi.fn().mockResolvedValue(undefined),
     rollback: mockRollback,
     commit: mockCommit,
     checkout: mockCheckout,

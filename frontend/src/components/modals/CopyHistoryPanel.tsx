@@ -422,7 +422,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
         title="Delete this copy?"
         message={
           pendingDelete
-            ? `"${pendingDelete.name}" is a graph of its own. Deleting it removes the graph and everything in it. This cannot be undone.`
+            ? `"${pendingDelete.name}" is a graph of its own. Deleting it deletes the graph and everything in it. You can restore it from Deleted in the Graph Manager.`
             : ''
         }
         confirmLabel="Delete copy"

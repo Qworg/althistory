@@ -169,14 +169,14 @@ export class GraphImporter {
     // The dates are read with the calendars of the graph they go into (an
     // existing one's, or the one a new graph takes from the document), all of
     // them before anything is written.
-    const findGraph = (id: unknown) =>
-      typeof id === 'string' && id ? container.graphRepository.findById(id).catch(() => null) : Promise.resolve(null);
     // The graph named with -g, and no other: without it the import makes a
     // new graph, as the remote engine (and the API's default mode) does, even
     // when the document names a graph that exists -- re-importing an export
     // used to write back into the graph it came from.
-    const existingTarget = options?.graphId ? await findGraph(options.graphId) : null;
-    if (options?.graphId && !existingTarget) {
+    const existingTarget = options?.graphId
+      ? await container.graphRepository.findById(options.graphId).catch(() => null)
+      : null;
+    if (options?.graphId && (!existingTarget || existingTarget.status === 'deleted')) {
       throw new NotFoundErrorCLI(`Graph not found: ${options.graphId}`);
     }
     // A link that names the target graph for an end names this graph: it is
