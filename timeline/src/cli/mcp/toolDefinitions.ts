@@ -2,25 +2,31 @@
  * Tool definitions and JSON schemas for Model Context Protocol (MCP) server.
  */
 
+import { DEFAULT_PATH_DEPTH, MAX_PATH_DEPTH } from '../utils/causalPaths';
+
+export interface McpToolProperty {
+  type: string | string[];
+  description: string;
+  enum?: string[];
+  default?: unknown;
+  items?: { type: string };
+  minItems?: number;
+  maxItems?: number;
+  minimum?: number;
+  maximum?: number;
+}
+
 export interface McpToolDefinition {
   name: string;
   description: string;
   inputSchema: {
     type: 'object';
-    properties: Record<
-      string,
-      {
-        type: string;
-        description: string;
-        enum?: string[];
-        default?: unknown;
-        items?: { type: string };
-        minItems?: number;
-        maxItems?: number;
-      }
-    >;
+    properties: Record<string, McpToolProperty>;
     required?: string[];
+    additionalProperties?: boolean;
   };
+  /** Hints for the client: whether the tool only reads, or removes or replaces what is there. */
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
 /** The timestamp note every authoring tool carries, so an agent working on an invented world dates correctly. */
@@ -33,6 +39,20 @@ export const STORED_DATE_NOTE =
   'decimal string. In a graph with world calendars, also a date as the ' +
   'world writes it: "Thaw 4, 312 AR", "Thaw 312 AR" (a month), "312 AR" (a year), a time after a comma ' +
   '(althistory_export_context shows how its calendars write dates). A month or a year records that the day is not known.';
+
+/** The calendar set a tool takes, told whole: an MCP client cannot read the spec file. */
+const CALENDAR_SET_NOTE =
+  "{ version: 2, dayLength (seconds in the world's day, 86400 for Earth's), calendars: [{ id, name, " +
+  'parts: [{ name, days, intercalary? }] (months, and festival days that belong to no month, in order; names hold no digit), ' +
+  'leapRules?: [{ every, offset?, part (0-based index into parts), days }], ' +
+  'epoch (the day year 1 begins on, counted in whole days of dayLength from 1970-01-01, NOT a year: 0 is 1970-01-01, ' +
+  '-354285 is 1000-01-01 with 86400-second days), eras?: [{ label, from (year) }], beforeEra? (at most 16 characters), ' +
+  'week?: { days: [names], epochWeekday?, skipsIntercalary? }, time?: { hoursPerDay, minutesPerHour, secondsPerMinute }, ' +
+  'notation?: { date, month, year, festival, time } (templates such as "{month} {day}, {year}", "{month} {year}", ' +
+  '"{year}", "{month}, {year}", "{hour}:{minute}") }], primary (the id shown by default) }. ' +
+  'Example: {"version":2,"dayLength":86400,"primary":"reckoning","calendars":[{"id":"reckoning","name":"The Reckoning",' +
+  '"parts":[{"name":"Thaw","days":180},{"name":"Midyear","days":5,"intercalary":true},{"name":"Frost","days":180}],' +
+  '"epoch":-354285,"eras":[{"label":"AR","from":1}]}]} reads "Thaw 4, 312 AR".';
 
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -82,8 +102,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         calendar: {
           type: 'object',
-          description:
-            "An invented world's own calendars, of any shape, instead of the simple fields above: { version: 2, dayLength (seconds in the world's day, 86400 for Earth's), calendars: [{ id, name, parts: [{ name, days, intercalary? }] (months, and festival days that belong to no month), leapRules?: [{ every, offset?, part, days }], epoch (the timeline day year 1 begins on), eras?: [{ label, from }], beforeEra?, week?: { days, epochWeekday?, skipsIntercalary? }, time?: { hoursPerDay, minutesPerHour, secondsPerMinute }, notation?: { date, month, year, festival, time } }], primary (the id shown by default) }. See docs/specs/world-calendars.md.",
+          description: `An invented world's own calendars, of any shape, instead of the simple fields above: ${CALENDAR_SET_NOTE}`,
         },
       },
       required: ['name'],
@@ -124,8 +143,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         calendar: {
           type: 'object',
-          description:
-            "An invented world's own calendars, of any shape, instead of the simple fields above: { version: 2, dayLength (seconds in the world's day, 86400 for Earth's), calendars: [{ id, name, parts: [{ name, days, intercalary? }] (months, and festival days that belong to no month), leapRules?: [{ every, offset?, part, days }], epoch (the timeline day year 1 begins on), eras?: [{ label, from }], beforeEra?, week?: { days, epochWeekday?, skipsIntercalary? }, time?: { hoursPerDay, minutesPerHour, secondsPerMinute }, notation?: { date, month, year, festival, time } }], primary (the id shown by default) }. See docs/specs/world-calendars.md.",
+          description: `An invented world's own calendars, of any shape, instead of the simple fields above: ${CALENDAR_SET_NOTE}`,
         },
         clear: {
           type: 'boolean',
@@ -255,6 +273,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         weight: {
           type: 'number',
+          minimum: 0,
+          maximum: 1,
           description: 'How strong the link is, from 0 to 1',
           default: 1,
         },
@@ -274,7 +294,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_ingest_text',
     description:
-      'Extract historical events, chronological narrative arcs, and causal connections from unstructured text',
+      'Extract historical events, chronological narrative arcs, and causal connections from unstructured text. ' +
+      'Without the app running this writes to the graph at once. With the app running it writes NOTHING: the result ' +
+      'has pendingReview with a jobId, to check with althistory_review_ingestion and write with althistory_approve_ingestion. ' +
+      'Then groupArcs and inferCauses must be left out (the app does not take them).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -294,13 +317,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         groupArcs: {
           type: 'boolean',
-          description: 'Automatically cluster extracted events into hierarchical narrative arcs',
-          default: true,
+          description:
+            'Automatically cluster extracted events into hierarchical narrative arcs (on when left out, without the app)',
         },
         inferCauses: {
           type: 'boolean',
-          description: 'Automatically infer cause-and-effect relationships among events',
-          default: true,
+          description:
+            'Automatically infer cause-and-effect relationships among events (on when left out, without the app)',
         },
         dryRun: {
           type: 'boolean',
@@ -357,8 +380,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         calendar: {
           type: 'object',
-          description:
-            'For an invented world, instead of the simple fields above: its own calendars, of any shape (the set althistory_create_graph takes; see docs/specs/world-calendars.md). With world.',
+          description: `An invented world's own calendars, of any shape, instead of the simple fields above. With world. ${CALENDAR_SET_NOTE}`,
         },
         startDate: {
           type: 'string',
@@ -371,7 +393,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
             'Where the timeline ends, the last moment of the day, month or year it names: ISO 8601 (or year first for an alternate history), or for an invented world a date in its calendar (an invented world defaults to 300 years after the start)',
         },
         eventCount: {
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
           description: 'Target count of milestone events to generate',
           default: 8,
         },
@@ -392,7 +415,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_branch_timeline',
     description:
-      'Branch a graph at one of its events and draft a different course from there. A branch of an invented world stays in that world and its calendar.',
+      'Branch a graph at one of its events and draft a different course from there. The branch keeps the history up to that event; what came after it is left out of the branch (the source graph is not changed) unless keepLaterEvents is true. A branch of an invented world stays in that world and its calendar.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -413,9 +436,15 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           description: 'Name for the newly created branch timeline',
         },
         eventCount: {
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
           description: 'Number of events to generate after the branch point',
           default: 6,
+        },
+        keepLaterEvents: {
+          type: 'boolean',
+          description: "Keep the source's events after the divergence in the branch, beside the new ones",
+          default: false,
         },
         dryRun: {
           type: 'boolean',
@@ -438,12 +467,15 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           description: 'Timeline graph ID to evolve forward',
         },
         steps: {
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
+          maximum: 10,
           description: 'Number of forward hops to simulate: a whole number from 1 to 10 (anything else is refused)',
           default: 3,
         },
         timeAdvanceMonths: {
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
           description:
             "Whole months advanced per hop, in the graph's own calendar (a world's months when it has world calendars). Default: one year of that calendar",
         },
@@ -458,6 +490,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         aggressiveness: {
           type: 'number',
+          minimum: 0,
+          maximum: 1,
           description: 'Causal pressure bias between 0 and 1',
           default: 0.5,
         },
@@ -476,7 +510,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'althistory_query_causal_path',
-    description: 'Trace all causal pathways connecting a cause event to an effect event across the historical DAG',
+    description:
+      'Trace the causal pathways connecting a cause event to an effect event. The result says truncated: true (with a note) when the search stopped early, so an empty list then does not mean there is no connection.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -491,6 +526,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         toEventId: {
           type: 'string',
           description: 'ID of target downstream effect event',
+        },
+        maxDepth: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_PATH_DEPTH,
+          default: DEFAULT_PATH_DEPTH,
+          description: 'Longest path to follow, in links',
         },
       },
       required: ['graphId', 'fromEventId', 'toEventId'],
@@ -542,4 +584,224 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ['graphId'],
     },
   },
+  {
+    name: 'althistory_list_events',
+    description: "List a graph's events, with their ids, optionally filtered",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph to read' },
+        actor: { type: 'string', description: 'Only the events whose actor is exactly this name' },
+        search: { type: 'string', description: 'Only the events whose description, actor or target holds this text' },
+        from: { type: 'string', description: `On or after this date. ${STORED_DATE_NOTE}` },
+        to: { type: 'string', description: 'On or before this date (a day, month or year means its end)' },
+      },
+      required: ['graphId'],
+    },
+  },
+  {
+    name: 'althistory_get_event',
+    description: 'Read one event by id',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph it is in' },
+        eventId: { type: 'string', description: 'The event' },
+      },
+      required: ['graphId', 'eventId'],
+    },
+  },
+  {
+    name: 'althistory_update_event',
+    description:
+      'Correct an event in place: give only the fields to change. Use this to fix a wrong date or name instead of creating a second event. Its causal links stay.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph it is in' },
+        eventId: { type: 'string', description: 'The event to change' },
+        description: { type: 'string', description: 'New description' },
+        timestamp: { type: 'string', description: `New date. ${STORED_DATE_NOTE}` },
+        actor: { type: 'string', description: 'New actor' },
+        target: { type: 'string', description: 'New target' },
+      },
+      required: ['graphId', 'eventId'],
+    },
+  },
+  {
+    name: 'althistory_delete_event',
+    description:
+      'Delete an event and every causal link to or from it. Destructive: say what will go and have the author agree first. althistory_rollback_graph can restore it.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph it is in' },
+        eventId: { type: 'string', description: 'The event to delete' },
+      },
+      required: ['graphId', 'eventId'],
+    },
+  },
+  {
+    name: 'althistory_unlink_events',
+    description:
+      'Remove the causal link from one event to another; both events stay. Destructive: the link and its evidence are removed.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph they are in' },
+        causeId: { type: 'string', description: 'The cause of the link' },
+        effectId: { type: 'string', description: 'The effect of the link' },
+      },
+      required: ['graphId', 'causeId', 'effectId'],
+    },
+  },
+  {
+    name: 'althistory_list_arcs',
+    description: "List a graph's arcs (ages, periods), with their ids, dates and parents",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: { graphId: { type: 'string', description: 'The graph to read' } },
+      required: ['graphId'],
+    },
+  },
+  {
+    name: 'althistory_update_arc',
+    description: 'Correct an arc in place: give only the fields to change',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph it is in' },
+        arcId: { type: 'string', description: 'The arc to change' },
+        name: { type: 'string', description: 'New name' },
+        description: { type: 'string', description: 'New description' },
+        startTime: { type: 'string', description: `New start. ${STORED_DATE_NOTE}` },
+        endTime: { type: 'string', description: `New end. ${STORED_DATE_NOTE}` },
+        parentArcId: { type: 'string', description: 'The arc it now sits inside' },
+        removeParent: { type: 'boolean', description: 'Take it out of its parent, to the top level' },
+      },
+      required: ['graphId', 'arcId'],
+    },
+  },
+  {
+    name: 'althistory_delete_arc',
+    description:
+      'Delete an arc. Its events stay (in no arc) and its child arcs move up. Destructive: have the author agree first.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph it is in' },
+        arcId: { type: 'string', description: 'The arc to delete' },
+      },
+      required: ['graphId', 'arcId'],
+    },
+  },
+  {
+    name: 'althistory_delete_graph',
+    description:
+      'Permanently delete a whole graph and everything in it, such as a rejected draft. Destructive and not undone by rollback: only when the author has asked for it, naming the graph.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: { graphId: { type: 'string', description: 'The graph to delete' } },
+      required: ['graphId'],
+    },
+  },
+  {
+    name: 'althistory_list_versions',
+    description: "List a graph's versions, newest first: what each write did, to choose one for rollback",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph' },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, default: 50, description: 'Most versions to list' },
+      },
+      required: ['graphId'],
+    },
+  },
+  {
+    name: 'althistory_rollback_graph',
+    description:
+      'Put a graph back as it was at an earlier version. Everything written since leaves the graph (the history keeps it, as the rollback is a new version). Destructive: have the author agree first.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graphId: { type: 'string', description: 'The graph' },
+        version: { type: ['string', 'integer'], description: 'A version from althistory_list_versions, as "v2" or 2' },
+      },
+      required: ['graphId', 'version'],
+    },
+  },
+  {
+    name: 'althistory_merge_graphs',
+    description:
+      'Bring what one graph changed (usually a branch) into another (usually the graph it was made from). Without apply it only reports what would be added, changed and deleted, and the conflicts: show the author that first. With apply it merges; a conflict stops it unless strategy settles them all one way. Rollback undoes it.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceGraphId: { type: 'string', description: 'The graph whose changes are brought in' },
+        targetGraphId: { type: 'string', description: 'The graph that receives them' },
+        apply: { type: 'boolean', description: 'true to merge; otherwise nothing is written (default false)' },
+        strategy: {
+          type: 'string',
+          enum: ['keep-source', 'keep-target'],
+          description: 'Which side wins every conflict. Ask the author; without it a conflict stops the merge',
+        },
+        allowUnrelated: {
+          type: 'boolean',
+          description:
+            'Merge graphs with no version in common: everything in the source is added, nothing is deleted (default false)',
+        },
+      },
+      required: ['sourceGraphId', 'targetGraphId'],
+    },
+  },
+  {
+    name: 'althistory_list_ingestions',
+    description: 'List the extractions waiting in the running app for review (none without it: ingest writes at once)',
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'althistory_review_ingestion',
+    description: 'Show what a staged extraction holds (events, arcs, links, problems) before approving it',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: { jobId: { type: 'string', description: 'The job from pendingReview or the list' } },
+      required: ['jobId'],
+    },
+  },
+  {
+    name: 'althistory_approve_ingestion',
+    description:
+      'Write a staged extraction into a graph. Review it first, and show the author what it holds. Give graphId, or graphName for a new graph.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: 'The job to write' },
+        graphId: { type: 'string', description: 'The graph to write into' },
+        graphName: { type: 'string', description: 'Or the name of a new graph to create for it' },
+        eventIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Only these events from the review (default: those it shows as selected)',
+        },
+      },
+      required: ['jobId'],
+    },
+  },
 ];
+
+// No tool takes an argument its schema does not name.
+for (const tool of MCP_TOOLS) tool.inputSchema.additionalProperties = false;

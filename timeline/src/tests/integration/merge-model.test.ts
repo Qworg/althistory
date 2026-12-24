@@ -45,29 +45,19 @@ describe('merging random histories', () => {
   let app: Express;
   let container: Container;
   let dir: string;
-  let key: string;
+  // The app's own key: no limit on how often it merges.
+  const key = `ak_merges_${'x'.repeat(32)}`;
 
   beforeAll(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'merge-model-'));
     process.env.LOCAL_EXECUTION_ENABLED = 'true';
+    process.env.ADMIN_API_KEY = key;
     process.env.LOCAL_DATA_DIR = dir;
     process.env.LOCAL_GRAPH_FILE = 'merge-model.json';
     process.env.LOCAL_BACKUP_ENABLED = 'false';
     const config = loadConfig();
     container = initializeContainer(initializeDatabaseManager(config.database), config);
     await container.initialize();
-    // The limit on merges is a server's, not this file's.
-    const { rateLimiter } = container.graphService as unknown as { rateLimiter?: { canProceed: () => boolean } };
-    if (rateLimiter) rateLimiter.canProceed = () => true;
-    key = (
-      await container.authService.createApiKey({
-        name: 'Model',
-        permissions: (['events', 'arcs', 'relationships', 'graphs'] as const).flatMap(
-          (kind) => [`read:${kind}`, `write:${kind}`] as const
-        ),
-        rateLimit: { requestsPerMinute: 1e6, requestsPerHour: 1e7, requestsPerDay: 1e8, batchSizeLimit: 1000 },
-      })
-    ).key;
     app = express();
     app.use(express.json({ limit: '20mb' }));
     app.use(injectContainer);
@@ -77,6 +67,7 @@ describe('merging random histories', () => {
 
   afterAll(async () => {
     await cleanupContainer();
+    delete process.env.ADMIN_API_KEY;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   });
 

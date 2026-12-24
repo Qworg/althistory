@@ -20,7 +20,7 @@ export interface MergeOptions {
 export interface MergeOutcome {
   success: boolean;
   dryRun?: boolean;
-  /** The version the merge made; none for a preview, or when there was nothing to merge. */
+  /** The version the merge made (`v3`); none for a preview, or when there was nothing to merge. */
   version?: string;
   upToDate?: boolean;
   mode?: MergeResult['mode'];
@@ -36,7 +36,7 @@ function outcomeOf(result: MergeResult): MergeOutcome {
     record ? String(record.name ?? record.description ?? '') || undefined : undefined;
   return {
     success: result.success,
-    version: result.newVersion !== undefined ? String(result.newVersion) : undefined,
+    version: result.newVersion !== undefined ? `v${result.newVersion}` : undefined,
     ...(result.upToDate ? { upToDate: true } : {}),
     mode: result.mode,
     summary: result.summary,

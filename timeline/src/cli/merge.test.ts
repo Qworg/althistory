@@ -8,6 +8,7 @@ import { DirectEngine } from './engine/DirectEngine';
 import { RemoteEngine } from './engine/RemoteEngine';
 import type { IEngine } from './engine/IEngine';
 import { getContainer } from '@/container';
+import { McpServer } from './mcp/McpServer';
 
 describe('graph merge', () => {
   let direct: DirectEngine;
@@ -60,6 +61,33 @@ describe('graph merge', () => {
     return id;
   };
 
+  it('only previews for an agent until told to apply it', async () => {
+    const server = new McpServer(direct);
+    const call = async (args: Record<string, unknown>) => {
+      const params = { name: 'althistory_merge_graphs', arguments: args };
+      const raw = await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }));
+      return JSON.parse(raw!).result as { isError?: boolean; content: Array<{ text: string }> };
+    };
+    const target = await graph('Baseline for an agent');
+    const both = await event(target, 'both');
+    const branch = await branchOf(target);
+    await event(branch, 'new');
+    const pair = { sourceGraphId: branch, targetGraphId: target };
+
+    expect((await call(pair)).content[0].text).toContain('new');
+    expect(await said(target)).toEqual(['both']);
+    expect((await call({ ...pair, apply: true })).isError).toBeFalsy();
+    expect(await said(target)).toEqual(['both', 'new']);
+
+    await direct.updateEvent(target, both, { description: 'baseline’s' });
+    await direct.updateEvent(branch, both, { description: 'branch’s' });
+    const refused = await call({ ...pair, apply: true });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain('in conflict');
+    expect((await call({ ...pair, apply: true, strategy: 'keep-source' })).isError).toBeFalsy();
+    expect(await said(target)).toEqual(['branch’s', 'new']);
+  });
+
   it('keeps an edit only the baseline made, takes a deletion only the branch made, and previews both', async () => {
     for (const [name, engine] of engines) {
       const target = await graph(`Baseline ${name}`);
@@ -74,7 +102,7 @@ describe('graph merge', () => {
       expect(await said(target)).toEqual(['gone', 'kept, edited']);
 
       const merged = await engine.mergeGraph(branch, target);
-      expect(merged).toMatchObject({ success: true, version: expect.stringMatching(/^\d+$/) });
+      expect(merged).toMatchObject({ success: true, version: expect.stringMatching(/^v\d+$/) });
       expect(await said(target)).toEqual(['kept, edited']);
       expect(await engine.mergeGraph(branch, target)).toMatchObject({ success: true, upToDate: true });
     }

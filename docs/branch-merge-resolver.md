@@ -3,8 +3,8 @@
 A merge brings one graph's changes (the *source*, usually a branch) into
 another (the *target*, usually the baseline it was made from). It is done by
 the server, `POST /api/graphs/:id/merge` with the target as `:id`; the app's
-*Compare branches* dialog and the CLI's `althistory graph merge` are two ways to
-ask for it. There is no MCP tool for merging.
+*Compare branches* dialog, the CLI's `althistory graph merge` and the MCP tool
+`althistory_merge_graphs` are ways to ask for it.
 
 ## 1. What a merge does
 
@@ -138,6 +138,9 @@ with the choices that were sent. A deleted graph is not merged, either way round
 
 For a conflict with a deletion, the side that deleted the record is the choice
 to delete it.
+
+A key may ask for ten merges a minute (`429` past that); previews are not
+counted.
 
 A merge writes one version of the target, whose `mergeParent` is the source
 version it took in. When there is nothing to bring, no version is written.

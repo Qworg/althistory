@@ -2,6 +2,7 @@
  * Graph Service for business logic around multi-graph management
  */
 
+import { assertSafeGraphId } from '../utils/GraphContextStore';
 import {
   Graph,
   IGraph,
@@ -182,41 +183,6 @@ function checkedCalendar(value: unknown): WorldCalendarSet {
   }
 }
 
-class OperationRateLimiter {
-  private operations: Map<string, number[]> = new Map();
-  private readonly maxOperations: number;
-  private readonly windowMs: number;
-
-  constructor(maxOperations: number = 10, windowMs: number = 60000) {
-    this.maxOperations = maxOperations;
-    this.windowMs = windowMs;
-  }
-
-  canProceed(operationType: string): boolean {
-    const now = Date.now();
-    const timestamps = this.operations.get(operationType) || [];
-
-    // Remove old timestamps outside the window
-    const validTimestamps = timestamps.filter((t) => now - t < this.windowMs);
-    this.operations.set(operationType, validTimestamps);
-
-    return validTimestamps.length < this.maxOperations;
-  }
-
-  recordOperation(operationType: string): void {
-    const timestamps = this.operations.get(operationType) || [];
-    timestamps.push(Date.now());
-    this.operations.set(operationType, timestamps);
-  }
-
-  getRemainingQuota(operationType: string): number {
-    const now = Date.now();
-    const timestamps = this.operations.get(operationType) || [];
-    const validTimestamps = timestamps.filter((t) => now - t < this.windowMs);
-    return Math.max(0, this.maxOperations - validTimestamps.length);
-  }
-}
-
 /**
  * Run a graph write, answering the model's own validation failure ("Graph
  * validation failed: ...", a plain Error) as the 400 it is rather than a 500
@@ -266,7 +232,6 @@ export class GraphService {
   private readonly onHeadReplaced?: HeadReplacedHook;
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly exportProblems?: GraphServiceConfig['exportProblems'];
-  private readonly rateLimiter: OperationRateLimiter;
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -276,7 +241,6 @@ export class GraphService {
     this.onGraphChanged = config.onGraphChanged;
     this.exportProblems = config.exportProblems;
     // Allow 10 expensive operations per minute
-    this.rateLimiter = new OperationRateLimiter(10, 60000);
     this.logger = createLogger('GraphService');
   }
 
@@ -348,6 +312,7 @@ export class GraphService {
     id: string,
     notFound = 'Graph not found'
   ): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
+    assertSafeGraphId(id);
     const graph = await this.graphRepository.findById(id);
     if (!graph) {
       throw new NotFoundError(notFound, 'Graph', id);
@@ -456,6 +421,8 @@ export class GraphService {
    * Delete a graph (soft delete)
    */
   async deleteGraph(id: string): Promise<void> {
+    // An id is a directory name; "../x" is refused before it is looked for.
+    assertSafeGraphId(id);
     // Its name, for the announcement; a graph that cannot be read is still deleted.
     let before: { name: string; status: string } | null | undefined;
     try {
@@ -630,16 +597,6 @@ export class GraphService {
    * compared, answered as `stale` with a fresh preview.
    */
   async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
-    // Rate limit merge operations (expensive)
-    if (!this.rateLimiter.canProceed('merge')) {
-      throw new ValidationError(
-        'Too many merge operations. Please wait before trying again.',
-        'rateLimit',
-        `Remaining quota: ${this.rateLimiter.getRemainingQuota('merge')}`
-      );
-    }
-    this.rateLimiter.recordOperation('merge');
-
     if (request.sourceGraphId === targetGraphId) {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }

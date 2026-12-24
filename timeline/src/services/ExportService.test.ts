@@ -1,3 +1,4 @@
+import type { ExportFilters } from '../models/AsyncJob';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { ExportService, AlthistoryExport } from './ExportService';
 import { GraphRepository } from '../repositories/GraphRepository';
@@ -909,6 +910,64 @@ describe('ExportService', () => {
       expect(result.export.data.arcs[0].id).toBe('arc1');
     });
 
+    describe('arcs and events that belong together (#166)', () => {
+      const event = (id: string, actor: string, year: string, metadata?: object) => ({
+        id,
+        description: id,
+        actor,
+        target: 'T',
+        timestamp: `${year}-01-01T00:00:00Z`,
+        ...(metadata ? { metadata } : {}),
+      });
+      const arc = (id: string, start: string, end: string, parent: string | null) => ({
+        id,
+        name: id,
+        description: id,
+        start_time: `${start}-01-01T00:00:00Z`,
+        end_time: `${end}-01-01T00:00:00Z`,
+        level: parent ? 1 : 0,
+        parent_arc_id: parent,
+      });
+      const kept = async (filters: ExportFilters) => {
+        mockGraphRepository.findById.mockResolvedValue(createMockGraph());
+        mockGraphRepository.checkout.mockResolvedValue({
+          events: {
+            a1: event('a1', 'Ada', '1840', { arcId: 'inner' }),
+            a2: event('a2', 'Ada', '1860'),
+            b1: event('b1', 'Babbage', '1842', { arc_ids: ['other'] }),
+          },
+          arcs: {
+            outer: arc('outer', '1800', '1900', null),
+            inner: arc('inner', '1830', '1850', 'outer'),
+            other: arc('other', '1841', '1845', null),
+          },
+          relationships: {},
+          pressures: {},
+        });
+        const { data } = (
+          await exportService.exportGraph({
+            graphId: 'graph_123',
+            scope: 'filtered',
+            filters,
+            includeProvenance: false,
+          })
+        ).export;
+        return [data.events.map((entry) => entry.id).join(), data.arcs.map((entry) => entry.id).join()];
+      };
+
+      it.each([
+        ['an actor: the arcs of the events kept, and those above', { actors: ['Ada'] }, 'a1,a2', 'outer,inner'],
+        ['an event in no arc: no arc', { eventIds: ['a2'] }, 'a2', ''],
+        ['an arc: only its own events', { arcIds: ['inner'] }, 'a1', 'outer,inner'],
+        ['an arc by the older list', { arcIds: ['other'] }, 'b1', 'other'],
+        ['an arc and an actor: both hold', { arcIds: ['inner'], actors: ['Babbage'] }, '', 'outer,inner'],
+        ['from a date on', { timeRange: { start: '1846-01-01' } }, 'a2', 'outer,inner'],
+        ['up to a date', { timeRange: { end: '1840-06-01' } }, 'a1', 'outer,inner'],
+      ] as Array<[string, ExportFilters, string, string]>)('%s', async (_what, filters, events, arcs) => {
+        expect(await kept(filters)).toEqual([events, arcs]);
+      });
+    });
+
     it('should filter arcs by time range overlap', async () => {
       const mockGraph = createMockGraph();
       const mockData: ResolvedGraphData = {
@@ -1333,10 +1392,10 @@ describe('ExportService', () => {
         includeProvenance: false,
       });
 
-      // Filtered ids only name events, so the arc and the pressure survive; the
-      // relationship is dropped because its effect event did not. The point is
-      // that this is the filtered tree (3), not the metadata total (20).
-      expect(count).toBe(3);
+      // The event is in no arc, so no arc comes with it (#166), nor a pressure
+      // on one; the relationship is dropped because its effect event was. The
+      // point is that this is the filtered tree (1), not the metadata total (20).
+      expect(count).toBe(1);
       expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', undefined);
     });
 

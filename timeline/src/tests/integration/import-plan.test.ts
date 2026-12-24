@@ -1669,6 +1669,40 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     expect(Object.keys((await container.graphRepository.checkout(again)).relationships)).toEqual([]);
   });
 
+  it('a child arc made in the app and exported is unchanged when it comes back, and one moved is not', async () => {
+    const graphId = (await container.graphService.createGraph({ name: 'Arcs of the app' })).id;
+    const made = async (name: string, level: number, parent: object): Promise<string> => {
+      const response = await fetch(`${base}/api/arcs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'X-API-Key': await newKey(), 'X-Graph-Id': graphId },
+        body: JSON.stringify({ name, description: name, start_time: Y(1800), end_time: Y(1900), level, ...parent }),
+      });
+      expect(response.status).toBe(201);
+      return ((await response.json()) as { data: { id: string } }).data.id;
+    };
+    const outer = await made('Outer', 0, {});
+    const other = await made('Other', 0, {});
+    const byField = await made('Named by its field', 1, { parent_arc_id: outer });
+    const byMetadata = await made('Named in its metadata', 1, { metadata: { parentArcId: outer } });
+
+    const data = (await container.exportService.exportGraph({ graphId, scope: 'full', includeProvenance: false }))
+      .export;
+    const preview = async (document: AlthistoryExport) =>
+      (
+        await http('POST', '/api/import/preview', { data: document, mode: 'merge', targetGraphId: graphId })
+      ).body.conflicts.map((conflict: { entityId: string; identical?: boolean }) => [
+        conflict.entityId,
+        conflict.identical === true,
+      ]);
+    const same = [outer, other, byField, byMetadata].map((id) => [id, true]);
+    expect((await preview(data)).sort()).toEqual([...same].sort());
+
+    const moved = JSON.parse(JSON.stringify(data)) as AlthistoryExport;
+    delete (moved.metadata as { checksum?: string }).checksum;
+    for (const arc of moved.data.arcs) if (arc.id === byMetadata) arc.parent_arc_id = other;
+    expect((await preview(moved)).sort()).toEqual(same.map(([id]) => [id, id !== byMetadata]).sort());
+  });
+
   it('an import job that is refused says why: its error, and every reason in its result (sixth review, M2)', async () => {
     const graphId = await seeded({ events: { E: 2000 } });
     const { jobId } = await importer.executeImportAsync(documentOf({ N: 1950 }, [ln('n1', 'E', 'N')]), {

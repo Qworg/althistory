@@ -74,6 +74,7 @@ import {
   GraphStatus,
   ImportValidationResult,
   ImportPreview,
+  ImportJob,
   ImportResult,
   ImportMode,
   ConflictResolution,
@@ -1170,12 +1171,11 @@ class APIClient {
                     ...copySource(),
                     targetName,
                     copyType: 'filtered',
-                    // The copy service names the field `eventTypes`; the UI type
-                    // spells it `event_types`.
+                    // Only what was chosen: the server refuses a filter that names nothing.
                     filter: {
-                        actors: filter.actors,
-                        targets: filter.targets,
-                        eventTypes: filter.event_types
+                        ...(filter.actors?.length ? { actors: filter.actors } : {}),
+                        ...(filter.targets?.length ? { targets: filter.targets } : {}),
+                        ...(filter.confidence_threshold ? { minConfidence: filter.confidence_threshold } : {})
                     }
                 })
                 return response.data.data
@@ -1579,16 +1579,7 @@ class APIClient {
             }
         },
 
-        getJob: async (jobId: string): Promise<{
-            id: string
-            status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
-            progress: number
-            createdAt: string
-            startedAt?: string
-            completedAt?: string
-            result?: ImportResult
-            error?: string
-        }> => {
+        getJob: async (jobId: string): Promise<ImportJob> => {
             try {
                 const response = await this.client.get(`/import/jobs/${jobId}`)
                 return response.data
@@ -1597,6 +1588,7 @@ class APIClient {
             }
         },
 
+        /** Refused with a 409 (`IMPORT_NOT_CANCELLABLE`) once the import is saving its result, or has ended. */
         cancelJob: async (jobId: string): Promise<{ message: string; jobId: string }> => {
             try {
                 const response = await this.client.post(`/import/jobs/${jobId}/cancel`)

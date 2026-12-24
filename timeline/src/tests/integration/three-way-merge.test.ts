@@ -6,7 +6,7 @@
  * children) is what the merge has to tell from an edit.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express } from 'express';
 import * as fs from 'fs/promises';
@@ -26,12 +26,14 @@ describe('merging a branch', () => {
   let container: Container;
   let importer: ImportService;
   let dir: string;
-  let key: string;
+  // The app's own key: no limit on how often it merges.
+  const key = `ak_merges_${'x'.repeat(32)}`;
   let count = 0;
 
   beforeAll(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'three-way-merge-'));
     process.env.LOCAL_EXECUTION_ENABLED = 'true';
+    process.env.ADMIN_API_KEY = key;
     process.env.LOCAL_DATA_DIR = dir;
     process.env.LOCAL_GRAPH_FILE = 'three-way-merge.json';
     process.env.LOCAL_BACKUP_ENABLED = 'false';
@@ -40,17 +42,6 @@ describe('merging a branch', () => {
     await container.initialize();
     importer = new ImportService({ dataDir: dir });
     await importer.initialize();
-    key = (
-      await container.authService.createApiKey({
-        name: 'Merge',
-        permissions: [
-          ...(['events', 'arcs', 'relationships', 'graphs'] as const).flatMap(
-            (kind) => [`read:${kind}`, `write:${kind}`] as const
-          ),
-        ],
-        rateLimit: { requestsPerMinute: 1e6, requestsPerHour: 1e7, requestsPerDay: 1e8, batchSizeLimit: 1000 },
-      })
-    ).key;
     app = express();
     app.use(express.json({ limit: '20mb' }));
     app.use(injectContainer);
@@ -58,15 +49,10 @@ describe('merging a branch', () => {
     app.use(errorHandler);
   });
 
-  beforeEach(() => {
-    // Ten merges a minute is a limit on a server, not on this file.
-    const { rateLimiter } = container.graphService as unknown as { rateLimiter: { canProceed: () => boolean } };
-    rateLimiter.canProceed = () => true;
-  });
-
   afterAll(async () => {
     await importer.destroy();
     await cleanupContainer();
+    delete process.env.ADMIN_API_KEY;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   });
 

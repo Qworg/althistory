@@ -42,6 +42,7 @@ import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { SuggestionFeedbackRepository } from '@/repositories/SuggestionFeedbackRepository';
 import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
+import { recoverInterruptedImports } from '@/services/importRecovery';
 import { acquireRepairLock, repairLiveStores, type LiveOnlyPlan } from '@/services/liveStoreRepair';
 import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
 import { GRAPH_SCOPED_LABELS } from '@/repositories/graphScope';
@@ -644,6 +645,16 @@ export class Container implements ServiceContainer {
     }
   }
 
+  /** Remove the live data of a graph that is going for good, in local mode with the file that held it. */
+  async removeLiveStore(graphId: string): Promise<void> {
+    await this.clearLiveStore(graphId);
+    if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
+    const cached = this._graphScopedRepositories.get(graphId);
+    this._graphScopedRepositories.delete(graphId);
+    await cached?.release();
+    await this.graphContextStore.remove(graphId);
+  }
+
   get graphService(): GraphService {
     if (!this._graphService) {
       this._graphService = new GraphService({
@@ -800,7 +811,10 @@ export class Container implements ServiceContainer {
    * `RepairLockHeldError` (the CLI's direct engine, which then writes
    * nothing).
    */
-  async initialize({ whenRepairLocked = 'wait' }: { whenRepairLocked?: 'wait' | 'fail' } = {}): Promise<void> {
+  async initialize({
+    whenRepairLocked = 'wait',
+    createAdminKey = true,
+  }: { whenRepairLocked?: 'wait' | 'fail'; createAdminKey?: boolean } = {}): Promise<void> {
     console.log('🔧 Initializing service container...');
 
     try {
@@ -841,9 +855,20 @@ export class Container implements ServiceContainer {
       // service's startup sweep would fail their jobs and leave the graphs (#47).
       await this.jobRepository.initialize();
       resumeCopies();
-      const removedCopies = await recoverInterruptedCopies(this);
-      if (removedCopies > 0)
-        console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
+      // Only a server runs jobs, so only a server settles those a stopped one
+      // left: a CLI command on the data directory of a running server would
+      // otherwise fail its jobs and remove the graphs they are filling.
+      const settlesJobs = whenRepairLocked === 'wait';
+      let landedIn: string[] = [];
+      if (settlesJobs) {
+        // Imports first: a graph one was filling is hidden like a copy, and
+        // the copy sweep removes what no job accounts for.
+        const imports = await recoverInterruptedImports(this);
+        landedIn = imports.landedIn;
+        const removedCopies = await recoverInterruptedCopies(this);
+        if (removedCopies > 0)
+          console.warn(`Removed ${removedCopies} unfinished graph copies left by a previous process`);
+      }
       // A live store a killed process left behind its version head is rebuilt
       // from the head before anything reads or writes it (#56). After the copy
       // sweep, so a copy it removed is not rebuilt; before the jobs start.
@@ -856,13 +881,23 @@ export class Container implements ServiceContainer {
         } finally {
           await lock.release();
         }
+      } else {
+        // Cloud mode: a crash between an import's version and the marker of
+        // the rebuild that follows it is seen only here.
+        for (const graphId of landedIn) {
+          await this.liveStoreSyncService.materialize(graphId, 'import').catch((error: unknown) => {
+            console.error(`Could not rebuild graph ${graphId} from the import a previous process saved:`, error);
+          });
+        }
       }
-      await this.jobService.initialize();
+      if (settlesJobs) await this.repairMetadata();
+      await this.jobService.initialize({ settleOthers: settlesJobs });
       this.jobService.start();
 
       // Initialize Phase 3: Authentication services (all modes)
       console.log('🔐 Initializing authentication services...');
-      await this.authService.initialize();
+      // (The CLI, working on the files itself, needs no key store.)
+      if (createAdminKey) await this.authService.initialize();
       await this.rateLimitService.initialize();
 
       const mode = this.config.localExecution.enabled ? 'Local Mode' : 'Cloud Mode';
@@ -909,6 +944,20 @@ export class Container implements ServiceContainer {
       graphContextStore: this.graphContextStore,
       graphRepository: this.graphRepository,
     });
+  }
+
+  /** Bring the counts of each graph up to its head where a killed process left them behind it. */
+  private async repairMetadata(): Promise<void> {
+    const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
+    for (const graph of graphs) {
+      try {
+        if (await this.graphRepository.repairMetadata(graph.id)) {
+          console.warn(`Recounted graph ${graph.id}: its counts were behind its version head`);
+        }
+      } catch (error) {
+        console.error(`Could not check the counts of graph ${graph.id}:`, error);
+      }
+    }
   }
 
   /** See `repairLiveStores` (`@/services/liveStoreRepair`). */

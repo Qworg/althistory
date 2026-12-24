@@ -75,7 +75,7 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
 3. WHEN LLM extraction is selected THEN the CLI SHALL allow specifying `--provider openai|anthropic`, `--model <name>`, and `--temperature <val>`.
 4. WHEN `--group-arcs` is passed THEN the system SHALL automatically cluster extracted events by temporal proximity and actor continuity into hierarchical Arcs.
 5. WHEN `--infer-causes` is passed THEN the system SHALL run causal inference to detect cause-and-effect relationships among extracted events.
-6. WHEN `--graph <id>` is provided THEN the extracted entities SHALL be committed to that graph; WHEN omitted, a new graph SHALL be created named after the source.
+6. WHEN `-g, --graph-id <id>` is provided THEN the extracted entities SHALL be committed to that graph; WHEN omitted, a new graph SHALL be created named after the source.
 7. WHEN `--dry-run` is specified THEN the CLI SHALL output the extracted events, arcs, and relationships to `stdout` without saving to storage.
 8. WHEN `--min-confidence <threshold>` is passed THEN entities below the confidence threshold SHALL be filtered out.
 
@@ -89,7 +89,7 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
 
 1. WHEN invoking `althistory ingest url <url>` THEN the CLI SHALL extract historical events from the target Wikipedia or web page using the SSRF-hardened HTTP client.
 2. WHEN `--follow-links` is passed THEN the CLI SHALL follow internal links up to `--depth <n>` (default 1) subject to `--max-pages <m>` and regex filtering `--filter <regex>`.
-3. WHEN invoking `althistory ingest wikidata` THEN the CLI SHALL accept a predefined query (`--preset battles|wars|reigns`) or custom SPARQL query (`--sparql "<query>"`).
+3. WHEN invoking `althistory ingest wikidata` THEN the CLI SHALL accept a predefined query (`--preset historical-events|person-timeline`) or custom SPARQL query (`--sparql "<query>"`).
 4. WHEN external ingestion completes THEN the system SHALL record provenance data (source URL, extractor, extraction timestamp) on all created entities.
 
 ---
@@ -125,12 +125,12 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
 #### Acceptance Criteria
 
 1. WHEN invoking `althistory generate branch` THEN the CLI SHALL accept:
-   - `--source-graph <id>`: Existing graph to fork.
+   - `-g, --source-graph-id <id>`: Existing graph to fork.
    - `--diverge-at-event <eventId>`: Anchor event where history changes.
-   - `--counterfactual "<prompt>"`: Description of what happens differently at this pivot point.
+   - `-p, --counterfactual-prompt "<prompt>"`: Description of what happens differently at this pivot point.
    - `--branch-name "<name>"`: Name of the new branched graph.
 2. WHEN a branch is generated THEN the system SHALL:
-   - Create a new branch sharing historical ancestors up to the divergence event.
+   - Create a new branch sharing historical ancestors up to the divergence event. What came after it is left out of the branch unless `--keep-later-events` is given.
    - Generate counterfactual successor events and causal links downstream of the divergence point.
    - Preserve untouched parallel branches in other arcs.
 3. WHEN invoking `althistory generate expand` with `--arc <arcId>` or `--time-window <start>..<end>` THEN the generator SHALL zoom in on that period, synthesizing granular sub-events and sub-arcs without altering parent boundaries.
@@ -154,20 +154,20 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
    - `althistory graph rollback <id> <version>`
    - `althistory graph delete <id>`
 2. WHEN managing events THEN the CLI SHALL support:
-   - `althistory event add --graph <id> --desc <desc> --time <iso> [--actor <a>] [--target <t>]`
-   - `althistory event list --graph <id> [--actor <a>] [--from <t>] [--to <t>]`
-   - `althistory event get <id> --graph <id>`
-   - `althistory event update <id> --graph <id> [--desc <d>] [--time <t>]`
-   - `althistory event delete <id> --graph <id>`
+   - `althistory event add -g <id> --desc <desc> -t <iso> [--actor <a>] [--target <t>]`
+   - `althistory event list -g <id> [--actor <a>] [--from <t>] [--to <t>]`
+   - `althistory event get <id> -g <id>`
+   - `althistory event update <id> -g <id> [--desc <d>] [-t <t>]`
+   - `althistory event delete <id> -g <id>`
 3. WHEN managing arcs THEN the CLI SHALL support:
-   - `althistory arc create --graph <id> --name <name> --start <iso> --end <iso> [--parent <arcId>]`
-   - `althistory arc list --graph <id>`
-   - `althistory arc assign --graph <id> --arc <arcId> --event <eventId>`
+   - `althistory arc create -g <id> --name <name> --start <iso> --end <iso> [--parent <arcId>]`
+   - `althistory arc list -g <id>`
+   - `althistory arc assign <eventId> -g <id> -a <arcId>`
 4. WHEN managing causal relationships THEN the CLI SHALL support:
-   - `althistory causal link --graph <id> --cause <evt1> --effect <evt2> [--weight <w>] [--type <type>]`
-   - `althistory causal unlink --graph <id> --cause <evt1> --effect <evt2>`
-   - `althistory causal list --graph <id>`
-   - `althistory causal paths --graph <id> --from <evt1> --to <evt2>` (finds all causal chains between two events)
+   - `althistory causal link -g <id> --cause <evt1> --effect <evt2> [--weight <w>] [--type <type>]`
+   - `althistory causal unlink -g <id> --cause <evt1> --effect <evt2>`
+   - `althistory causal list -g <id>`
+   - `althistory causal paths -g <id> --from <evt1> --to <evt2>` (finds all causal chains between two events)
 
 ---
 
@@ -200,7 +200,6 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
    - `markdown`: Chronologically formatted Markdown table with hierarchical arc headings, actor callouts, and causal antecedent annotations.
    - `dot`: Graphviz DOT format for graph rendering.
    - `graphml`: Standard GraphML format for network analysis tools.
-   - `ndjson`: Stream of entity objects.
 2. WHEN `--output <file>` is provided THEN output SHALL be written to the file; WHEN omitted, output SHALL be written to `stdout`.
 3. WHEN invoking `althistory import <file>` THEN the CLI SHALL parse and validate the file, apply conflict resolutions (`--strategy skip|overwrite|rename`), and commit to storage.
 

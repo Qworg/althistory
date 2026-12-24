@@ -72,6 +72,21 @@ export interface TreeSelection {
 }
 
 /**
+ * Lets the job that commits a large change follow it and stop it. Nothing of
+ * a commit counts until its version is recorded, so throwing from either call
+ * leaves the graph exactly as it was.
+ */
+export interface CommitControl {
+  /** Called as each change is written, before the version is recorded. */
+  onProgress?(done: number, total: number): void;
+  /**
+   * Called once, with everything written but the version: the last chance to
+   * refuse. When it returns, the version is recorded.
+   */
+  beforeRecord?(planned: { version: number; treeHash: string }): Promise<void> | void;
+}
+
+/**
  * Thrown by `commit` when the caller supplied an `expectedParentVersion` that no
  * longer matches the graph's head. It means another commit landed between the
  * caller reading the graph and committing to it, so the changes were computed
@@ -412,6 +427,7 @@ export class VersionRepository {
     userId?: string,
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null,
+    control?: CommitControl,
     restoredVersion?: number
   ): Promise<VersionRef> {
     const refused = this.shared.refused.get(graphId);
@@ -430,6 +446,7 @@ export class VersionRepository {
         userId,
         mergeParent,
         expectedParentVersion,
+        control,
         restoredVersion
       );
     } finally {
@@ -462,6 +479,7 @@ export class VersionRepository {
     userId?: string,
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null,
+    control?: CommitControl,
     restoredVersion?: number
   ): Promise<VersionRef> {
     // Get current state. The latest version's tree is the parent: `current.json`
@@ -500,8 +518,12 @@ export class VersionRepository {
       deleted: [],
     };
 
+    const total = changes.added.length + changes.modified.length + changes.deleted.length;
+    let written = 0;
+
     // Handle added entities
     for (const entity of changes.added) {
+      control?.onProgress?.(written++, total);
       const hash = await this.storeObject(graphId, {
         type: entity.type,
         data: entity.data,
@@ -516,6 +538,7 @@ export class VersionRepository {
 
     // Handle modified entities
     for (const entity of changes.modified) {
+      control?.onProgress?.(written++, total);
       const prevHash = this.getEntityHash(currentTree, entity.type, entity.id);
       const hash = await this.storeObject(graphId, {
         type: entity.type,
@@ -573,6 +596,7 @@ export class VersionRepository {
     await this.flushObjects(graphId);
     checkpoint();
     await commitSection(async () => {
+      await control?.beforeRecord?.({ version: newVersion, treeHash: newTreeHash });
       // Store version ref
       await this.storeVersionRef(graphId, versionRef);
 
@@ -790,6 +814,7 @@ export class VersionRepository {
       // Read in Version history; the app speaks of restoring, not rolling back.
       `Restored version ${targetVersion}`,
       userId,
+      undefined,
       undefined,
       undefined,
       targetVersion
