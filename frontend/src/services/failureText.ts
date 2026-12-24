@@ -87,6 +87,8 @@ export function branchFailureText(error: unknown, name: string): string {
   }
   const message = error instanceof Error ? error.message.trim() : ''
   const reason = !message ? 'The server did not say why.' : /[.!?]$/.test(message) ? message : `${message}.`
+  // A damaged record stays damaged, and the server says that no branch was made.
+  if ((error as { code?: unknown } | null)?.code === 'DATA_CORRUPTION') return `Couldn't create the branch: ${reason}`
   // An error of the server's own can come after the branch was made.
   const after =
     mayBeDone(error)

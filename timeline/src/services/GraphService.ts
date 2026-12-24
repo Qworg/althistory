@@ -942,11 +942,13 @@ export class GraphService {
 
   private async branchAs(id: string, sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
     const made = (await this.graphRepository.exists(id)) ? await this.graphRepository.findById(id) : null;
-    if (!made) return this.branchGraph(sourceGraphId, request, id);
-    if (made.status === 'deleted') {
+    // One made again under the id of a graph that is being removed would lose its data to that removal.
+    const removed = !made && (await this.graphRepository.wasRemoved(id));
+    if (!made && !removed) return this.branchGraph(sourceGraphId, request, id);
+    if (!made || made.status === 'deleted') {
       throw new IdempotencyKeyReusedError(
         'The branch this Idempotency-Key made has been deleted since; send a new key',
-        { id, name: made.name, deleted: true }
+        { id, name: made?.name ?? String(request.name), deleted: true }
       );
     }
     const name: unknown = request.name;
