@@ -348,7 +348,7 @@ describe('ImportWizard', () => {
   describe('a refused import', () => {
     it("lists each problem the server gave, not only the first, up to a cap", async () => {
       const { APIError: RealAPIError } = await vi.importActual<typeof import('@/services/api')>('@/services/api')
-      const errors = Array.from({ length: 25 }, (_, i) => ({ path: `$.data.events[${i}]`, code: 'MISSING_FIELD', message: `description is required (${i})` }))
+      const errors = Array.from({ length: 25 }, (_, i) => ({ path: `$.data.events[${i}].description`, code: 'MISSING_FIELD', message: `description is required (${i})` }))
       vi.mocked(mockExecuteMutation.mutateAsync).mockRejectedValueOnce(
         new RealAPIError('The import was refused: description is required (0) (and 24 more)', 400, 'IMPORT_REFUSED', { errors })
       )
@@ -361,16 +361,19 @@ describe('ImportWizard', () => {
 
       const list = await screen.findByRole('list', { name: 'Why the import was refused' })
       const items = within(list).getAllByRole('listitem')
-      expect(items).toHaveLength(21)
-      expect(items[0]).toHaveTextContent('$.data.events[0]: description is required (0)')
-      expect(items[19]).toHaveTextContent('$.data.events[19]: description is required (19)')
-      expect(items[20]).toHaveTextContent('and 5 more')
+      // One line for the kind, then the records it is about, folded (#185).
+      expect(items).toHaveLength(22)
+      expect(items[0]).toHaveTextContent('25 events have no description.')
+      expect(items[1]).toHaveTextContent('description is required (0)')
+      expect(items[20]).toHaveTextContent('description is required (19)')
+      expect(items[21]).toHaveTextContent('and 5 more')
+      expect(list).not.toHaveTextContent('$.data')
     })
 
     // Review of #143: a step starts clean, so Back took the reasons away just
     // as the user went back to act on them; and the list stayed under a later,
     // different error.
-    const refuseOnce = async () => {
+    const refuseOnce = async (props = {}) => {
       const { APIError: RealAPIError } = await vi.importActual<typeof import('@/services/api')>('@/services/api')
       const errors = [
         { path: '$.data.events[0]', code: 'ARC_HIERARCHY_VIOLATION', message: 'Event "e1" falls outside arc "Early"' },
@@ -379,7 +382,7 @@ describe('ImportWizard', () => {
       vi.mocked(mockExecuteMutation.mutateAsync).mockRejectedValueOnce(
         new RealAPIError('The import was refused: Event "e1" falls outside arc "Early" (and 1 more)', 400, 'IMPORT_REFUSED', { errors })
       )
-      renderComponent()
+      renderComponent(props)
       fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(validExportData) } })
       await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
       await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
@@ -395,8 +398,8 @@ describe('ImportWizard', () => {
       expect(screen.getByText('Import Preview')).toBeInTheDocument()
       // Focus goes to the note, inside the dialog, not to <body> with the Back button that left.
       expect(note()).toHaveFocus()
-      expect(note()).toHaveTextContent('$.data.events[0]: Event "e1" falls outside arc "Early"')
-      expect(note()).toHaveTextContent('$.data.causalRelationships[0]: Causal paradox')
+      expect(note()).toHaveTextContent('1 event is dated outside the arc it is in.')
+      expect(note()).toHaveTextContent('1 link has a cause that is later than its effect.')
       // The list that belonged to the error on the import step is not repeated.
       expect(screen.queryByRole('list', { name: 'Why the import was refused' })).not.toBeInTheDocument()
 
@@ -412,11 +415,14 @@ describe('ImportWizard', () => {
     })
 
     it('drops the note when the mode changes', async () => {
-      await refuseOnce()
+      await refuseOnce({ targetGraphId: 'vael' })
       expect(note()).toBeInTheDocument()
-      await user.click(screen.getByRole('radio', { name: /Create New Graph/ }))
-      await user.click(screen.getByRole('radio', { name: /Merge into Current Graph/ }))
-      await waitFor(() => expect(note()).not.toBeInTheDocument())
+      // The mode is chosen on the Validate step, one back.
+      await user.click(screen.getByRole('button', { name: 'Back' }))
+      await user.click(screen.getByRole('radio', { name: 'Merged into this graph' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Preview' }))
+      expect(await screen.findByText('Import Preview')).toBeInTheDocument()
+      expect(note()).not.toBeInTheDocument()
     })
   })
 
@@ -528,6 +534,23 @@ describe('ImportWizard', () => {
       expect(screen.getByRole('radio', { name: 'Merged into this graph' })).toBeChecked()
     })
 
+    it('names the graph the import makes, or the one it changes, in the header (#185)', async () => {
+      renderComponent({ targetGraphId: 'vael', targetGraphName: 'Vael' })
+      await paste()
+      await screen.findByText('Validation Results')
+      expect(screen.getByText(/^Makes a new graph,/)).toHaveTextContent(/^Makes a new graph, “.+”; Vael stays as it is\.$/)
+      await user.click(screen.getByRole('radio', { name: 'Replacing this graph' }))
+      expect(await screen.findByText(/^Replaces/)).toHaveTextContent('Replaces Vael')
+    })
+
+    it('says why a key that may not import cannot (#185)', () => {
+      setBrowserKey(['read:events'])
+      renderComponent({ targetGraphId: 'vael' })
+      expect(screen.queryByLabelText('Export file contents')).not.toBeInTheDocument()
+      expect(screen.getByText(/key/)).toBeInTheDocument()
+      setBrowserKey(null)
+    })
+
     it('offers no choice without a graph to import into', async () => {
       renderComponent()
       await paste()
@@ -572,13 +595,23 @@ describe('ImportWizard', () => {
       vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue(conflictOnE)
       await checkMerge()
       // Shown, as a warning the chosen resolution may settle; not an error.
-      expect(await screen.findByText(/Causal paradox: cause event \(E\) occurs after effect event \(N\), at the dates the graph keeps/)).toBeInTheDocument()
+      expect(await screen.findByText(/^1 link has a cause that is later than its effect, at the dates the graph has now\. Your choices under Conflicts may put that right\.$/)).toBeInTheDocument()
       const toPreview = screen.getByRole('button', { name: 'Continue to Preview' })
       expect(toPreview).toBeEnabled()
       await user.click(toPreview)
       await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
       await user.click(await screen.findByRole('button', { name: 'Overwrite All' }))
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue({
+        ...conflictOnE,
+        toCreate: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+        toUpdate: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+      })
       await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      // The last step says what those choices come to (#185).
+      expect(mockPreviewMutation.mutateAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({ manualResolutions: { 'conflict-event-E': 'overwrite' } })
+      )
+      expect((await screen.findByText('To Update')).parentElement).toHaveTextContent('1 event')
       await user.click(await screen.findByRole('button', { name: 'Start Import' }))
       await waitFor(() =>
         expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledWith(
@@ -631,6 +664,17 @@ describe('ImportWizard', () => {
           expect.objectContaining({ manualResolutions: { 'conflict-event-E': 'overwrite' } })
         )
       )
+    })
+
+    it('goes on to the import when what the choices come to cannot be worked out', async () => {
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValueOnce(conflictOnE).mockRejectedValueOnce(new Error('network down'))
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      await user.click(await screen.findByRole('button', { name: 'Skip All' }))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      expect(await screen.findByRole('button', { name: 'Start Import' })).toBeEnabled()
+      expect(screen.queryByText('To Create')).not.toBeInTheDocument()
     })
 
     it('goes straight to the import when every record is the same', async () => {
@@ -802,8 +846,8 @@ describe('ImportWizard', () => {
         try {
           await startAsync()
           const list = await screen.findByRole('list', { name: 'Why the import was refused' })
-          expect(list).toHaveTextContent('$.data.causalRelationships[0]: Causal paradox: cause event (E0) occurs after effect event (N0)')
-          expect(list).toHaveTextContent('$.data.causalRelationships[19]: Causal paradox: cause event (E19)')
+          expect(list).toHaveTextContent('22 links have a cause that is later than its effect.')
+          expect(list).toHaveTextContent('Causal paradox: cause event (E19)')
           expect(list).not.toHaveTextContent('E20)')
           expect(list).toHaveTextContent('and 2 more')
           // The Back that follows goes one step, to the choices: not "Start Over".

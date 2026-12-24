@@ -876,6 +876,9 @@ export interface ImportResult {
   graphId: string
   graphVersion: number
   imported: EntityCounts
+  /** `imported` as what is new and what the graph held already. */
+  created?: EntityCounts
+  updated?: EntityCounts
   skipped: EntityCounts
   deleted: EntityCounts
   errors: ImportError[]

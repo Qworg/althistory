@@ -1,3 +1,4 @@
+import { setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -118,7 +119,7 @@ describe('ImportValidationStep', () => {
       expect(screen.getByText('10')).toBeInTheDocument()
       expect(screen.getByText('Arcs')).toBeInTheDocument()
       expect(screen.getByText('3')).toBeInTheDocument()
-      expect(screen.getByText('Relationships')).toBeInTheDocument()
+      expect(screen.getByText('Links')).toBeInTheDocument()
       expect(screen.getByText('5')).toBeInTheDocument()
       expect(screen.getByText('Pressures')).toBeInTheDocument()
       expect(screen.getByText('2')).toBeInTheDocument()
@@ -175,31 +176,26 @@ describe('ImportValidationStep', () => {
     it('should show error count', () => {
       renderComponent(invalidValidation)
       
-      expect(screen.getByText('2 error(s), 1 warning(s)')).toBeInTheDocument()
+      expect(screen.getByText('2 problems and 1 warning, listed below.')).toBeInTheDocument()
     })
 
     it('should display all errors', () => {
       renderComponent(invalidValidation)
       
-      expect(screen.getByText('Errors (2)')).toBeInTheDocument()
-      expect(screen.getByText('MISSING_FIELD')).toBeInTheDocument()
-      expect(screen.getByText(': Event description is required')).toBeInTheDocument()
-      expect(screen.getByText('INVALID_DATE')).toBeInTheDocument()
-      expect(screen.getByText(': Invalid timestamp format')).toBeInTheDocument()
+      const why = screen.getByRole('region', { name: 'Why it cannot be imported' })
+      expect(within(why).getByText('1 event has no description.')).toBeInTheDocument()
+      expect(within(why).getByText('Invalid timestamp format')).toBeInTheDocument()
     })
 
-    it('should display error paths', () => {
-      renderComponent(invalidValidation)
-      
-      expect(screen.getByText('data.events[0].description')).toBeInTheDocument()
-      expect(screen.getByText('data.events[1].timestamp')).toBeInTheDocument()
+    it('shows no codes and no paths (#185)', () => {
+      const { container } = renderComponent(invalidValidation)
+      expect(container).not.toHaveTextContent(/[A-Z]+_[A-Z]+|data\.events/)
     })
 
     it('should display warnings', () => {
       renderComponent(invalidValidation)
       
       expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
-      expect(screen.getByText('ORPHAN_REFERENCE')).toBeInTheDocument()
     })
 
     it('should disable continue button when validation failed', () => {
@@ -215,15 +211,14 @@ describe('ImportValidationStep', () => {
       renderComponent(validationWithWarningsOnly)
       
       expect(screen.getByText('Validation Passed')).toBeInTheDocument()
-      expect(screen.getByText('0 error(s), 1 warning(s)')).toBeInTheDocument()
+      expect(screen.getByText('1 warning, listed below.')).toBeInTheDocument()
     })
 
     it('should display warnings section', () => {
       renderComponent(validationWithWarningsOnly)
       
       expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
-      expect(screen.getByText('Notes the import may overwrite')).toBeInTheDocument()
-      expect(screen.getByText(/Field "oldField" is deprecated/)).toBeInTheDocument()
+      expect(screen.getByText('1 event has notes that the import may overwrite.')).toBeInTheDocument()
     })
 
     it('lists thousands of warnings by kind, with a count and the first few of each (#171)', () => {
@@ -234,13 +229,12 @@ describe('ImportValidationStep', () => {
         warnings: [...many('DEPRECATED_FIELD', 'Overwritten', 30561), ...many('RENAMED_ID', 'Renamed', 2)],
       })
       const warnings = screen.getByRole('region', { name: 'Warnings' })
-      expect(within(warnings).getByText('Warnings (30,563)')).toBeInTheDocument()
-      expect(within(warnings).getByText('(30,561)')).toBeInTheDocument()
-      expect(within(warnings).getByText('and 30,556 more like these')).toBeInTheDocument()
-      expect(within(warnings).getAllByText(/^Overwritten/)).toHaveLength(5)
+      expect(within(warnings).getByText('Warnings (2)')).toBeInTheDocument()
+      expect(within(warnings).getByText('30,561 events have notes that the import may overwrite.')).toBeInTheDocument()
+      expect(within(warnings).getByText('and 30,541 more')).toBeInTheDocument()
+      expect(within(warnings).getAllByText(/Overwritten/)).toHaveLength(20)
       // The other kind is not buried under the first.
-      expect(within(warnings).getByText('Links given a new id')).toBeInTheDocument()
-      expect(within(warnings).getAllByText(/^Renamed/)).toHaveLength(2)
+      expect(within(warnings).getByText('2 events are given a new id, because another has the same one.')).toBeInTheDocument()
     })
 
     it('should still enable continue button', () => {
@@ -248,6 +242,27 @@ describe('ImportValidationStep', () => {
       
       const continueButton = screen.getByRole('button', { name: 'Continue to Preview' })
       expect(continueButton).not.toBeDisabled()
+    })
+  })
+
+  describe('How it is imported (#185)', () => {
+    it('is chosen here, with what each way does', async () => {
+      const onModeChange = vi.fn()
+      renderComponent(validValidation, { mode: 'create-new', onModeChange })
+      expect(screen.getByRole('radio', { name: 'As a new graph' })).toBeChecked()
+      expect(screen.getByRole('radio', { name: 'Replacing this graph' })).toHaveAccessibleDescription(/not in the file is deleted/)
+      await user.click(screen.getByRole('radio', { name: 'Merged into this graph' }))
+      expect(onModeChange).toHaveBeenCalledWith('merge')
+    })
+
+    it('withholds a new graph from a key limited to certain graphs, with the reason (#178)', () => {
+      setBrowserKey(['import'], { allowedGraphs: ['g1'] })
+      renderComponent(validValidation, { mode: 'merge', onModeChange: vi.fn() })
+      const asNew = screen.getByRole('radio', { name: 'As a new graph' })
+      expect(asNew).toBeDisabled()
+      expect(asNew).toHaveAccessibleDescription(/limited to certain graphs/)
+      expect(screen.getByRole('radio', { name: 'Merged into this graph' })).toBeEnabled()
+      setBrowserKey(null)
     })
   })
 

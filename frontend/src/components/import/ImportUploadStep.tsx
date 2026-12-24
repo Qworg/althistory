@@ -54,8 +54,9 @@ export function ImportUploadStep({
     [maxFileSize, onError]
   )
 
+  /** `source` is the file's name, or null for pasted text. */
   const parseAndValidate = useCallback(
-    (content: string, source: string) => {
+    (content: string, source: string | null) => {
       try {
         const parsed = JSON.parse(content)
         
@@ -81,8 +82,14 @@ export function ImportUploadStep({
         }
 
         onUpload(parsed as AlthistoryExport)
-      } catch (err) {
-        onError(`${source} isn’t valid JSON (${err instanceof Error ? err.message : 'it could not be read'}). Check that the whole file was pasted.`)
+      } catch {
+        onError(
+          source === null
+            ? 'The pasted text is not JSON. Paste the whole of a file made with Graph › Export.'
+            : content.trimStart().startsWith('{')
+              ? `${source} is damaged or cut off, and cannot be read. Export the graph again with Graph › Export.`
+              : `${source} is not a JSON file. Choose a file made with Graph › Export.`
+        )
       }
     },
     [onUpload, onError]
@@ -164,10 +171,10 @@ export function ImportUploadStep({
 
   const handlePaste = useCallback(() => {
     if (!jsonInput.trim()) {
-      onError('Please enter JSON data')
+      onError('Paste the contents of an export file first.')
       return
     }
-    parseAndValidate(jsonInput, 'The pasted text')
+    parseAndValidate(jsonInput, null)
   }, [jsonInput, parseAndValidate, onError])
 
   const handleBrowseClick = useCallback(() => {

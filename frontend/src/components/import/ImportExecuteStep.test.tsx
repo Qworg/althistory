@@ -245,16 +245,47 @@ describe('ImportExecuteStep', () => {
     it('should display imported counts', () => {
       renderComponent({ result: successfulResult })
       
-      // Check for imported events count
-      expect(screen.getByText('10')).toBeInTheDocument()
-      expect(screen.getAllByText('events').length).toBeGreaterThan(0)
+      expect(screen.getByText('10 events, 3 arcs, 5 links and 2 pressures')).toBeInTheDocument()
+    })
+
+    it('tells what was created from what was updated, one as one (#185)', () => {
+      const none = { events: 0, arcs: 0, relationships: 0, pressures: 0 }
+      const { container } = renderComponent({
+        result: {
+          ...successfulResult,
+          imported: { ...none, events: 3 },
+          created: { ...none, events: 1 },
+          updated: { ...none, events: 2 },
+          skipped: { ...none, relationships: 1 },
+        },
+      })
+      expect(screen.queryByText('Imported')).not.toBeInTheDocument()
+      const said = [...container.querySelectorAll('dl > div')].map((row) => row.textContent)
+      expect(said).toEqual(['Created1 event', 'Updated2 events', 'Skipped1 link'])
+    })
+
+    it('says before it starts what it will do to the graph, and why it would be refused (#185)', () => {
+      const none = { events: 0, arcs: 0, relationships: 0, pressures: 0 }
+      const { container } = renderComponent({
+        changes: {
+          toCreate: { ...none, events: 1 },
+          toUpdate: { ...none, events: 2 },
+          toDelete: none,
+          toSkip: { ...none, arcs: 4 },
+          errors: [{ code: 'CAUSAL_PARADOX', message: 'x', path: '$.data.causalRelationships[0]' }],
+        },
+      })
+      const said = [...container.querySelectorAll('dl > div')].map((row) => row.textContent)
+      expect(said).toEqual(['To Create1 event', 'To Update2 events', 'Already in the Graph, Kept4 arcs'])
+      expect(screen.getByRole('region', { name: 'This import would be refused' })).toHaveTextContent(
+        '1 link has a cause that is later than its effect.'
+      )
     })
 
     it('should display warnings when present', () => {
       renderComponent({ result: successfulResult })
       
       expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
-      expect(screen.getByText('ORPHAN_REF')).toBeInTheDocument()
       expect(screen.getByText(/^Orphan reference resolved/)).toBeInTheDocument()
     })
 
@@ -316,8 +347,8 @@ describe('ImportExecuteStep', () => {
     it('should display detailed errors from result', () => {
       renderComponent({ result: failedResult })
       
-      expect(screen.getByText('Errors (2)')).toBeInTheDocument()
-      expect(screen.getByText('CONSTRAINT_VIOLATION:')).toBeInTheDocument()
+      expect(screen.getByText('Database write failed')).toBeInTheDocument()
+      expect(screen.queryByText(/CONSTRAINT_VIOLATION/)).not.toBeInTheDocument()
       expect(screen.getByText('Temporal constraint violated')).toBeInTheDocument()
     })
 

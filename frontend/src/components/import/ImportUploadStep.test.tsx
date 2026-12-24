@@ -175,8 +175,17 @@ describe('ImportUploadStep', () => {
       const parseButton = screen.getByRole('button', { name: 'Check pasted file' })
       await user.click(parseButton)
       
-      expect(mockOnError).toHaveBeenCalled()
+      expect(mockOnError).toHaveBeenCalledWith('The pasted text is not JSON. Paste the whole of a file made with Graph › Export.')
       expect(mockOnUpload).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['bad2.json', 'not json { ', 'bad2.json is not a JSON file. Choose a file made with Graph › Export.'],
+      ['cut.json', '{"version": "1.0", "data": {', 'cut.json is damaged or cut off, and cannot be read. Export the graph again with Graph › Export.'],
+    ])('says what is wrong with a file that is not JSON, without the parser’s words: %s (#185)', async (name, text, said) => {
+      const { container } = renderComponent()
+      await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File([text], name, { type: 'application/json' }))
+      await waitFor(() => expect(mockOnError).toHaveBeenCalledWith(said))
     })
 
     it('should call onError when JSON is not an object', async () => {

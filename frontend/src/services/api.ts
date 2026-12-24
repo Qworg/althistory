@@ -1782,10 +1782,21 @@ class APIClient {
             }
         },
 
-        preview: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportPreview> => {
+        /** With `manualResolutions`: what the import does with those choices, not with every conflict skipped. */
+        preview: async (
+            data: AlthistoryExport,
+            targetGraphId?: string,
+            mode: ImportMode = 'create-new',
+            manualResolutions?: Record<string, ConflictResolution>
+        ): Promise<ImportPreview> => {
             try {
                 const response: AxiosResponse<ImportPreview> = 
-                    await transfer((config) => this.client.post('/import/preview', { data, targetGraphId, mode }, config))
+                    await transfer((config) => this.client.post('/import/preview', {
+                        data,
+                        targetGraphId,
+                        mode,
+                        ...(manualResolutions ? { conflictResolution: 'manual', manualResolutions } : {}),
+                    }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)

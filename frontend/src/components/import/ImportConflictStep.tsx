@@ -5,6 +5,7 @@
  */
 
 import { ImportConflict, ConflictResolution } from '@/types'
+import { counted } from './importCounts'
 import { ConflictResolutionRow } from './ConflictResolutionRow'
 
 export interface ImportConflictStepProps {
@@ -45,7 +46,8 @@ export function ImportConflictStep({
       <div className="text-center">
         <h3 className="text-lg font-medium text-ink">Resolve Conflicts</h3>
         <p className="mt-1 text-sm text-ink-muted">
-          {conflicts.length} conflict(s) found. Resolve errors to continue.
+          {counted(conflicts.length, 'record')} in the file {conflicts.length === 1 ? 'clashes' : 'clash'} with the graph. Skip
+          keeps the graph’s version, Overwrite takes the file’s, Rename keeps both.
         </p>
       </div>
 
@@ -66,14 +68,14 @@ export function ImportConflictStep({
           />
         </div>
         {!allErrorsResolved && errorConflicts.length > 0 && (
-          <p className="mt-2 text-xs text-red-600">
-            {errorConflicts.length - errorResolvedCount} error(s) still need resolution
+          <p className="mt-2 text-xs text-ink-secondary">
+            {errorConflicts.length - errorResolvedCount} still to choose
           </p>
         )}
       </div>
 
       {/* Bulk Actions */}
-      <div className="flex items-center justify-between bg-subtle rounded-lg p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-subtle rounded-lg p-3">
         <span className="text-sm text-ink-secondary">Apply to all conflicts:</span>
         <div className="flex space-x-2">
           <button
@@ -103,8 +105,8 @@ export function ImportConflictStep({
       {/* Error Conflicts */}
       {errorConflicts.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium text-red-800 mb-2">
-            Errors ({errorConflicts.length}) - Must Resolve
+          <h4 className="text-sm font-medium text-ink mb-2">
+            Needs a choice ({errorConflicts.length})
           </h4>
           <div className="space-y-3 max-h-64 overflow-y-auto">
             {errorConflicts.map((conflict) => (
@@ -122,8 +124,8 @@ export function ImportConflictStep({
       {/* Warning Conflicts */}
       {warningConflicts.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium text-yellow-800 mb-2">
-            Warnings ({warningConflicts.length}) - Optional
+          <h4 className="text-sm font-medium text-ink mb-2">
+            Optional ({warningConflicts.length})
           </h4>
           <div className="space-y-3 max-h-64 overflow-y-auto">
             {warningConflicts.map((conflict) => (

@@ -106,6 +106,9 @@ what an earlier one held and what differs from now, and branches from it or
 restores it. A deleted graph stays under *Deleted* in the Graph Manager until
 you restore it or delete it permanently.
 
+*Graph › Export* writes the graph as a file another althistory can import
+(.json), or as something to read: a document (.md) or a page to print (.html).
+
 ## 8. The same, from a script
 
 Everything in the interface is also a CLI command and an MCP tool, so agents
@@ -116,7 +119,7 @@ and scripts can build histories too:
 ./bin/althistory ingest url "https://en.wikipedia.org/wiki/Analytical_engine" -g <graphId>
 # With the app running that only stages it; write it with:
 ./bin/althistory ingest approve <jobId> -g <graphId>
-./bin/althistory export <graphId> --format markdown
+./bin/althistory export <graphId> --format readable   # or json, html, ...
 ./bin/althistory mcp          # stdio MCP server for Claude, Cursor and others
 ```
 

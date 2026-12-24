@@ -6,9 +6,12 @@
 
 // React import not needed with new JSX transform
 import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
-import { ImportValidationResult, ImportError, GraphCalendar, ImportMode } from '@/types'
+import { ImportValidationResult, GraphCalendar, ImportMode } from '@/types'
 import { formatHistoricalDate } from '@/utils/historicalTime'
+import { counted } from './importCounts'
+import { ImportErrors } from './ImportProblems'
 import { ImportWarnings } from './ImportWarnings'
+import { NO_NAMES, problemKinds } from './importProblems'
 
 export interface ImportValidationStepProps {
   validation: ImportValidationResult
@@ -23,7 +26,7 @@ export interface ImportValidationStepProps {
   /**
    * With a graph to import into: how it is imported, and a change of it. The
    * dates are checked as that mode reads them (a new graph's own calendars,
-   * or the target's), so the choice is offered here as well as at preview.
+   * or the target's), so this is where it is chosen.
    */
   mode?: ImportMode
   onModeChange?: (mode: ImportMode) => void
@@ -35,23 +38,10 @@ const MODE_LABELS: Record<ImportMode, string> = {
   replace: 'Replacing this graph',
 }
 
-function ErrorItem({ error }: { error: ImportError }) {
-  return (
-    <li className="flex items-start space-x-2">
-      <svg className="h-5 w-5 text-red-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-        <path
-          fillRule="evenodd"
-          d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-          clipRule="evenodd"
-        />
-      </svg>
-      <div>
-        <span className="font-medium text-red-800">{error.code}</span>
-        <span className="text-red-700">: {error.message}</span>
-        <span className="text-red-500 text-sm block">{error.path}</span>
-      </div>
-    </li>
-  )
+const MODE_HINTS: Record<ImportMode, string> = {
+  'create-new': 'Your other graphs stay as they are.',
+  merge: 'Adds what the graph does not have. Where the two differ, you choose; what is the same is left alone.',
+  replace: 'Makes the graph match the file. What is not in the file is deleted.',
 }
 
 export function ImportValidationStep({
@@ -65,6 +55,12 @@ export function ImportValidationStep({
 }: ImportValidationStepProps) {
   const { valid, errors, warnings, summary } = validation
   const asNew = useImportAsNewAccess()
+  const problems = problemKinds(errors, NO_NAMES).length
+  const notes = problemKinds(warnings, NO_NAMES).length
+  const found = [
+    ...(problems > 0 ? [counted(problems, 'problem')] : []),
+    ...(notes > 0 ? [counted(notes, 'warning')] : []),
+  ].join(' and ')
 
   return (
     <div className="space-y-6">
@@ -73,26 +69,34 @@ export function ImportValidationStep({
         // keyboard focus stays on the group.
         <fieldset className="rounded-md border border-line p-3" aria-busy={isLoading || undefined}>
           <legend className="px-1 text-sm font-medium text-ink-secondary">Import</legend>
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
+          <div className="space-y-2">
             {(Object.keys(MODE_LABELS) as ImportMode[]).map((option) => (
-              <label
-                key={option}
-                className={`flex items-center gap-2 text-sm ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
-              >
+              <div key={option} className="flex items-start gap-2 text-sm">
                 <input
                   type="radio"
+                  id={`validation-mode-${option}`}
                   name="validation-mode"
                   value={option}
                   checked={mode === option}
                   disabled={option === 'create-new' && !asNew.allowed}
                   onChange={() => onModeChange(option)}
-                  className="h-4 w-4 text-baseline border-line focus:ring-selected"
+                  aria-describedby={`validation-mode-${option}-hint`}
+                  className="mt-0.5 h-4 w-4 flex-shrink-0 text-baseline border-line focus:ring-selected"
                 />
-                {MODE_LABELS[option]}
-              </label>
+                <div>
+                  <label
+                    htmlFor={`validation-mode-${option}`}
+                    className={`font-medium ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
+                  >
+                    {MODE_LABELS[option]}
+                  </label>
+                  <p id={`validation-mode-${option}-hint`} className="text-ink-muted">
+                    {option === 'create-new' && !asNew.allowed ? asNew.reason : MODE_HINTS[option]}
+                  </p>
+                </div>
+              </div>
             ))}
           </div>
-          {!asNew.allowed && <p className="mt-2 text-xs text-ink-muted">{asNew.reason}</p>}
         </fieldset>
       )}
       <div className="text-center">
@@ -137,7 +141,7 @@ export function ImportValidationStep({
               {valid ? 'Validation Passed' : 'Validation Failed'}
             </h3>
             <p className={`mt-1 text-sm ${valid ? 'text-green-700' : 'text-red-700'}`}>
-              {errors.length.toLocaleString('en-US')} error(s), {warnings.length.toLocaleString('en-US')} warning(s)
+              {found ? `${found}, listed below.` : 'No problems found.'}
             </p>
           </div>
         </div>
@@ -156,7 +160,7 @@ export function ImportValidationStep({
             <dd className="text-2xl font-semibold text-ink">{summary.arcCount}</dd>
           </div>
           <div>
-            <dt className="text-sm text-ink-muted">Relationships</dt>
+            <dt className="text-sm text-ink-muted">Links</dt>
             <dd className="text-2xl font-semibold text-ink">{summary.relationshipCount}</dd>
           </div>
           <div>
@@ -186,21 +190,9 @@ export function ImportValidationStep({
         )}
       </div>
 
-      {/* Errors */}
-      {errors.length > 0 && (
-        <div className="bg-red-50 rounded-lg p-4">
-          <h4 className="text-sm font-medium text-red-800 mb-2">
-            Errors ({errors.length})
-          </h4>
-          <ul className="space-y-2 max-h-48 overflow-y-auto">
-            {errors.map((error, index) => (
-              <ErrorItem key={index} error={error} />
-            ))}
-          </ul>
-        </div>
-      )}
+      <ImportErrors title="Why it cannot be imported" errors={errors} />
 
-      <ImportWarnings warnings={warnings} />
+      <ImportWarnings warnings={warnings} settleable={mode === 'merge'} />
 
       {/* Actions */}
       <div className="flex justify-between pt-4 border-t border-line">

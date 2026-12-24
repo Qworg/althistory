@@ -82,7 +82,7 @@ describe('ImportConflictStep', () => {
       renderComponent([errorConflict])
       
       expect(screen.getByText('Resolve Conflicts')).toBeInTheDocument()
-      expect(screen.getByText('1 conflict(s) found. Resolve errors to continue.')).toBeInTheDocument()
+      expect(screen.getByText(/^1 record in the file clashes with the graph\. Skip/)).toBeInTheDocument()
     })
 
     it('should show resolution progress', () => {
@@ -106,27 +106,23 @@ describe('ImportConflictStep', () => {
     it('should group errors separately from warnings', () => {
       renderComponent([errorConflict, warningConflict, anotherErrorConflict])
       
-      expect(screen.getByText('Errors (2) - Must Resolve')).toBeInTheDocument()
-      expect(screen.getByText('Warnings (1) - Optional')).toBeInTheDocument()
+      expect(screen.getByText('Needs a choice (2)')).toBeInTheDocument()
+      expect(screen.getByText('Optional (1)')).toBeInTheDocument()
     })
 
     it('should display conflict details', () => {
       renderComponent([errorConflict])
       
-      expect(screen.getByText('error')).toBeInTheDocument()
-      expect(screen.getByText('event')).toBeInTheDocument()
-      expect(screen.getByText('duplicate-id')).toBeInTheDocument()
-      expect(screen.getByText('event-1')).toBeInTheDocument()
-      expect(screen.getByText('Event with this ID already exists in the graph')).toBeInTheDocument()
+      expect(screen.getByRole('group', { name: 'New imported event' })).toBeInTheDocument()
+      expect(screen.getByText('The graph has this event already, and it differs from the file’s.')).toBeInTheDocument()
     })
 
     it('should show entity comparison for duplicate-id conflicts', () => {
       renderComponent([errorConflict])
       
-      expect(screen.getByText('Existing')).toBeInTheDocument()
-      expect(screen.getByText('Incoming')).toBeInTheDocument()
-      expect(screen.getByText(/Existing event/)).toBeInTheDocument()
-      expect(screen.getByText(/New imported event/)).toBeInTheDocument()
+      expect(screen.getByRole('group')).toHaveTextContent(
+        'Description: “Existing event” in the graph, “New imported event” in the file'
+      )
     })
 
     it('should show suggested resolution hint', () => {
@@ -221,7 +217,7 @@ describe('ImportConflictStep', () => {
     it('should show error count when errors not resolved', () => {
       renderComponent([errorConflict, anotherErrorConflict])
       
-      expect(screen.getByText('2 error(s) still need resolution')).toBeInTheDocument()
+      expect(screen.getByText('2 still to choose')).toBeInTheDocument()
     })
 
     it('should not show error count when all errors resolved', () => {
@@ -230,7 +226,7 @@ describe('ImportConflictStep', () => {
         { 'conflict-1': 'skip' } // error resolved, warning not
       )
       
-      expect(screen.queryByText(/error\(s\) still need resolution/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/still to choose/)).not.toBeInTheDocument()
     })
   })
 
@@ -297,7 +293,7 @@ describe('ImportConflictStep', () => {
     it('should handle empty conflicts array', () => {
       renderComponent([])
       
-      expect(screen.getByText('0 conflict(s) found. Resolve errors to continue.')).toBeInTheDocument()
+      expect(screen.getByText(/^0 records in the file/)).toBeInTheDocument()
       // Continue should be enabled when no conflicts
       const continueButton = screen.getByRole('button', { name: 'Continue to Import' })
       expect(continueButton).not.toBeDisabled()
@@ -306,8 +302,8 @@ describe('ImportConflictStep', () => {
     it('should handle warnings only (no errors)', () => {
       renderComponent([warningConflict])
       
-      expect(screen.queryByText(/Errors \(/)).not.toBeInTheDocument()
-      expect(screen.getByText('Warnings (1) - Optional')).toBeInTheDocument()
+      expect(screen.queryByText(/Needs a choice/)).not.toBeInTheDocument()
+      expect(screen.getByText('Optional (1)')).toBeInTheDocument()
       
       // Continue should be enabled since no errors
       const continueButton = screen.getByRole('button', { name: 'Continue to Import' })
