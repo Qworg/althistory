@@ -377,14 +377,21 @@ const QUEUED_WRITE_ORDERED_MESSAGE =
  * Add a notification unless the identical message is already showing, so a
  * burst of offline writes does not stack up identical notices.
  */
-function addNotification(message: string, type: 'network' | 'request' = 'network'): void {
+function addNotification(message: string, type: 'info' | 'network' | 'request' | 'general' = 'request', passing = false): void {
   const { errors, addError } = useGlobalStore.getState()
   if (errors.some((error) => error.message === message)) return
-  addError({ type, message })
+  addError({ type, message, ...(passing ? { passing } : {}) })
 }
 
+/** Passing: the count of unsent changes stays on screen (`OfflineIndicator`). */
 function notifyQueuedWrite(isOffline: boolean): void {
-  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE)
+  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE, 'info', true)
+}
+
+/** "You are offline" is untrue once the connection is back. */
+function dropOfflineNotice(): void {
+  const { errors, removeError } = useGlobalStore.getState()
+  for (const error of errors) if (error.message === OFFLINE_TRANSITION_MESSAGE) removeError(error.id)
 }
 
 /** The error code and message in a refused answer's body, where it has them. */
@@ -693,7 +700,7 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     },
     onStorageError: (error) => {
       // The write was sent but is still on disk, so it may be sent again.
-      addNotification(error.message)
+      addNotification(error.message, 'general')
     },
   })
     .catch((error: unknown) => {
@@ -756,12 +763,13 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
     state.setOnline(online)
 
     if (!online && wasOnline) {
-      addNotification(OFFLINE_TRANSITION_MESSAGE)
+      addNotification(OFFLINE_TRANSITION_MESSAGE, 'info')
       // Nothing can be sent while offline; drop any pending retry.
       cancelScheduledReplay()
     }
 
     if (online && !wasOnline) {
+      dropOfflineNotice()
       retryAttempt = 0
       // It may have been restored meanwhile.
       deletedGraphs.clear()

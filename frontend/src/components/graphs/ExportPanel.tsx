@@ -11,6 +11,8 @@ import { useExportManagement } from '@/hooks/useExport'
 import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
 import type { TransferProgress } from '@/services/api'
 import { ExportAdjustmentCounts, ExportAdjustments, ExportFilters, ExportJob } from '@/types'
+import { hasActiveFilters } from '@/components/filters/filterUtils'
+import { useGlobalStore } from '@/stores/globalStore'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
@@ -71,6 +73,7 @@ export const ExportPanel = memo(function ExportPanel({
   const [scope, setScope] = useState<'full' | 'filtered'>('full')
   const [includeProvenance, setIncludeProvenance] = useState(false)
   const [filters, setFilters] = useState<ExportFilters>({})
+  const filtered = useGlobalStore((state) => hasActiveFilters(state.activeFilters))
   const [showFilters, setShowFilters] = useState(false)
   // The range as typed: a date picker's value, or in a world its notation.
   // What is sent is the instant each names (an end, the end of its day,
@@ -282,6 +285,12 @@ export const ExportPanel = memo(function ExportPanel({
       {/* Content */}
       {isExpanded && (
         <div className={collapsible ? 'p-4 space-y-4' : 'space-y-4'}>
+          {filtered && (
+            <p className="rounded-md bg-subtle px-3 py-2 text-sm text-ink-secondary">
+              Your on-screen filters are not applied. To export part of the graph, pick “Only some events” below.
+            </p>
+          )}
+
           {/* Quick Export */}
           <div>
           <div className="flex gap-2">

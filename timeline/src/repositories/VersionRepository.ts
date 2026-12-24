@@ -1104,7 +1104,11 @@ export class VersionRepository {
     const result: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
     const wanted = KINDS.flatMap((kind) => {
       const ids = selection === undefined ? 'all' : (selection[kind] ?? []);
-      return (ids === 'all' ? Object.keys(tree[kind] ?? {}) : ids.filter((id) => tree[kind][id])).map((id) => ({
+      return (
+        ids === 'all'
+          ? Object.keys(tree[kind] ?? {})
+          : ids.filter((id) => Object.prototype.hasOwnProperty.call(tree[kind], id))
+      ).map((id) => ({
         kind,
         id,
       }));

@@ -16,6 +16,9 @@ vi.mock('@/hooks/useAPI', () => ({
   useDeleteCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useUpdateCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useDeleteEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useRestoreEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useCreateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useCreateCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useUpdateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
 }))
 
@@ -294,15 +297,15 @@ describe('CausalGraphView', () => {
 describe('CausalGraphView with a key that may only read (#178)', () => {
   afterEach(() => setBrowserKey(null))
 
-  it('holds back editing and deleting in the menus, with the reason', () => {
+  it('holds back editing, linking and deleting in the menus, with the reasons', () => {
     setBrowserKey(READS)
     mockUseEvents.mockReturnValue({ data: sampleEvents, isLoading: false } as unknown as ReturnType<typeof useEvents>)
     mockUseCausalRelationships.mockReturnValue({ data: sampleRelationships, isLoading: false } as unknown as ReturnType<typeof useCausalRelationships>)
     render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>)
     fireEvent.click(screen.getByTestId('context-first-event'))
-    for (const name of [/^Edit/, /^Delete/]) {
+    for (const name of [/^Edit/, /^Add cause/, /^Add effect/, /^Delete/]) {
       expect(screen.getByRole('menuitem', { name })).toBeDisabled()
     }
-    expect(screen.getByRole('menu')).toHaveAccessibleDescription('This browser’s key can’t change events (it needs write:events).')
+    expect(screen.getByRole('menu')).toHaveAccessibleDescription('This browser’s key can’t change events (it needs write:events). This browser’s key can’t change links (it needs write:relationships).')
   })
 })

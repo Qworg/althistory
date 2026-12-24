@@ -160,6 +160,8 @@ belongs to the time before it and may repeat in the next second), and a first
 tick inside its second by both ("14:30:05+250ms"). No millisecond tick falls
 closer than its step to the next second's start, where it would crowd that
 second's tick.
+Where any tick is a time of day, or there is none, the day or days in view are
+named under the axis in the calendar's notation.
 
 **Req 18. Everywhere.** Every surface that shows or accepts a date in a world
 graph uses the graph's calendar set: the app, the API, the CLI and MCP tools,

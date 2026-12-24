@@ -1,14 +1,17 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback, useId, memo } from 'react'
 import * as d3 from 'd3'
-import { instantScale, rescaleInstantX, type InstantScale } from '@/utils/timeScale'
-import { allowedX, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
+import { instantScale, type InstantScale } from '@/utils/timeScale'
+import { allowedX, canGlide, plotXOf, rangeShown, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { type ArcWithUIState, calculateArcHierarchy, processArcsWithUIState } from './arcHierarchyUtils'
 import { axisTicks, fitAxis, formatDuration } from '@/utils/d3Calculations'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
+import { maxZoomFor, paddedExtent, rangeAroundEvent } from './timelineExtent'
+import { recallTimelineView, rememberTimelineView } from './timelineViewMemory'
 import EventArcAssignment from './EventArcAssignment'
 import PressureIndicators from './PressureIndicators'
+import { atLeast, pickMoment, stepOfView, withinHalfStep, type PickedMoment } from './snapToView'
 import { TimelineEvent } from './TimelineEvent'
 import { TimelineArc, type ArcResizeEdge } from './TimelineArc'
 import { useTimelineScales } from '@/hooks/useTimelineScales'
@@ -19,7 +22,7 @@ import {
   filterEventsInWindow,
   filterPressuresInWindow
 } from './timelineVirtualization'
-import { formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
+import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { measureLabelInk, measureLabelWidth } from './labelWidth'
 import { useFontEpoch } from './useFontEpoch'
 import { PLATE_MIN_FONT_SIZE, PLATE_ONLY_ASCENT, PLATE_PAD, type PlacedLabelBox, type PlateSize } from './pinnedLabel'
@@ -63,8 +66,9 @@ import {
   arcMarkKey,
   type MarkKey,
   type NavMove,
+  type TimeStep,
 } from './timelineNavigation'
-import { addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
+import { type DatePrecision, datePrecisionOf, addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
 import { restartTouch, type TouchPoint } from './touchRestart'
 
 /**
@@ -106,6 +110,20 @@ export interface TimelineProps {
   height?: number
   margin?: { top: number; right: number; bottom: number; left: number }
   fitToViewTrigger?: number
+  /**
+   * What this timeline is a view of (the graph's id). Its stretch of time in
+   * view is kept under this name, so the same history opens where it was left
+   * after another view was open; under another name the view starts afresh.
+   */
+  viewKey?: string
+  /**
+   * The filters behind `events`, as text; empty for none. When it changes and
+   * a match is out of view, the view moves to show every match, and the view
+   * from before the filters comes back once they are cleared.
+   */
+  filterKey?: string
+  /** Zoom to this event and its nearest neighbour in time, once per `token`. */
+  zoomTo?: { eventId: string; token: number } | null
   onEventSelect?: (event: Event) => void
   onArcSelect?: (arc: Arc) => void
   onPressureSelect?: (pressure: PressureWithContext) => void
@@ -115,8 +133,13 @@ export interface TimelineProps {
    * the extent does). `atMaxZoom`: the timeline cannot zoom in further.
    */
   onTimeRangeChange?: (range: TimeRange, view?: { atMaxZoom: boolean }) => void
-  onEventCreate?: (timestamp: Date) => void
-  onEventDrag?: (event: Event, newTimestamp: Date) => void
+  /**
+   * A new event at a point of the canvas, and an event moved to one. The date
+   * is a round one, as fine as the zoom can tell apart, and `precision` says
+   * how much of it that is (a year picked over a century is only a year).
+   */
+  onEventCreate?: (timestamp: Date, precision?: DatePrecision) => void
+  onEventDrag?: (event: Event, newTimestamp: Date, precision?: DatePrecision) => void
   onArcExpand?: (arc: Arc) => void
   onArcCollapse?: (arc: Arc) => void
   onArcCreate?: (timeRange: TimeRange) => void
@@ -179,7 +202,7 @@ type TimelineDrag =
  * releasing. Positions are inner-SVG coordinates.
  */
 type DragPreview =
-  | { kind: 'event'; event: Event; x: number; timestamp: Date; violation: string | null }
+  | { kind: 'event'; event: Event; x: number; timestamp: Date; precision: DatePrecision; violation: string | null }
   | {
       kind: 'arc-resize'
       arc: Arc
@@ -190,6 +213,12 @@ type DragPreview =
       bounds: { start: Date; end: Date }
       violation: string | null
     }
+
+/** What is known of a date moved by whole steps: the finer of what was known of it and the step's own unit. */
+function finerPrecision(known: DatePrecision, unit: TimeStep['unit']): DatePrecision {
+  if (known === 'day' || (unit !== 'year' && unit !== 'month')) return 'day'
+  return known === 'month' || unit === 'month' ? 'month' : 'year'
+}
 
 /** Clamp an arc resize so the moved edge never crosses the other one. */
 function resizedBounds(arc: Arc, edge: ArcResizeEdge, timestamp: Date): { start: Date; end: Date } {
@@ -216,9 +245,8 @@ function opensZoomedForTouch(): boolean {
 /** Pointer travel (px) required before a mousedown is treated as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 3
 
-/** How far the timeline zooms out and in, from the whole extent (1). */
+/** How far the timeline zooms out, from the whole extent (1). How far it zooms in is maxZoomFor's to say. */
 const MIN_ZOOM = 0.5
-const MAX_ZOOM = 20
 
 /** Two ranges within a thousandth of the first's span of each other, at both ends. */
 function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
@@ -226,30 +254,36 @@ function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
   return Math.abs(msApart(a.start, b.start)) <= slack && Math.abs(msApart(a.end, b.end)) <= slack
 }
 
+/** Glides (or, from very far in, jumps) back to the whole extent. */
+function zoomToWhole(svgEl: SVGSVGElement, zoom: d3.ZoomBehavior<SVGSVGElement, unknown>): void {
+  const svg = d3.select(svgEl)
+  if (canGlide(d3.zoomTransform(svgEl), d3.zoomIdentity)) svg.transition().duration(300).call(zoom.transform, d3.zoomIdentity)
+  else svg.call(zoom.transform, d3.zoomIdentity)
+}
+
 /**
  * The view to keep when the extent changes under a zoomed or panned
  * timeline: the same stretch of time, now `k` times the new extent, at the
  * transform (`k`, `x`) that shows it. Where the zoom's limits do not allow
  * that transform (too far in, or past the new extent's edge), the nearest
- * they allow. Null when the view was the whole extent (it follows the new
- * one) or the stretch no longer meets the extent.
+ * they allow. Null when the stretch no longer meets the extent. (A view of
+ * the whole extent is not kept: it follows the new one.)
  */
-function keptView(
+function viewOf(
   visible: TimeRange,
-  previous: TimeRange,
   next: TimeRange,
-  innerWidth: number
+  innerWidth: number,
+  maxZoom: number
 ): { range: TimeRange; k: number; x: number } | null {
-  if (nearlySameRange(previous, visible)) return null
   if (compareInstants(visible.end, next.start) <= 0 || compareInstants(next.end, visible.start) <= 0) return null
   const nextSpan = msApart(next.start, next.end)
   let span = msApart(visible.start, visible.end)
   if (!(nextSpan > 0) || !(span > 0) || !(innerWidth > 0)) return null
   let range = visible
   let k = nextSpan / span
-  if (k > MAX_ZOOM || k < MIN_ZOOM) {
+  if (k > maxZoom || k < MIN_ZOOM) {
     // Past what the zoom allows on the new extent: the nearest it allows, about the same centre.
-    k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k))
+    k = Math.min(maxZoom, Math.max(MIN_ZOOM, k))
     const centre = addInstantMs(visible.start, span / 2)
     span = nextSpan / k
     const start = addInstantMs(centre, -span / 2)
@@ -363,6 +397,9 @@ const Timeline = memo(function Timeline({
   height,
   margin = DEFAULT_TIMELINE_MARGIN,
   fitToViewTrigger = 0,
+  viewKey,
+  filterKey = '',
+  zoomTo = null,
   onEventSelect,
   onArcSelect,
   onPressureSelect,
@@ -494,8 +531,15 @@ const Timeline = memo(function Timeline({
   const clipTop = layout.plateTopLimit < 0 ? layout.plateTopLimit - 2 : 0
 
   // On a phone or a touch screen the timeline opens zoomed in (see the zoom
-  // effect); applied once per extent.
-  const narrowZoomAppliedRef = useRef<string | null>(null)
+  // effect); applied once per history (and point of divergence), not once per
+  // extent: applied again whenever an edit changed the extent, it threw away a
+  // Fit to View and could leave the event just saved out of view (#165).
+  const openedRef = useRef<string | null>(null)
+  // The view this history was left at, read once per history.
+  const recalledRef = useRef<{ key: string | undefined; view: ReturnType<typeof recallTimelineView> } | null>(null)
+  if (recalledRef.current === null || recalledRef.current.key !== viewKey) {
+    recalledRef.current = { key: viewKey, view: recallTimelineView(viewKey) }
+  }
   const domainEventCount = domainEvents.length
 
   // State for visible time range (for zoom/pan)
@@ -506,6 +550,14 @@ const Timeline = memo(function Timeline({
     start: xDomain[0],
     end: xDomain[1]
   }), [xDomain])
+
+  const maxZoom = useMemo(
+    () => maxZoomFor(domainEvents, arcs, originalExtent, innerWidth),
+    [domainEvents, arcs, originalExtent, innerWidth]
+  )
+  const maxZoomRef = useRef(maxZoom)
+  maxZoomRef.current = maxZoom
+  const atMaxZoom = (k: number) => k >= maxZoomRef.current * 0.999
 
   // The zoom factor d3 holds now (kept by the zoom handler): keyboard pan
   // steps are divided by it, so they are the same distance on screen at any zoom.
@@ -522,6 +574,8 @@ const Timeline = memo(function Timeline({
   visibleTimeRangeRef.current = visibleTimeRange
   /** The view was kept across the latest extent change (the narrow-canvas zoom then stays out). */
   const viewKeptRef = useRef(false)
+  /** The view was the whole extent when it was last drawn. */
+  const wholeInViewRef = useRef(true)
   /** The range shown once the extent changed, to report upwards. */
   const shownRangeRef = useRef<TimeRange | null>(null)
   /** The user has zoomed or panned since the view last showed the whole extent. */
@@ -539,7 +593,15 @@ const Timeline = memo(function Timeline({
   const quietZoomRef = useRef(false)
   /** The extent laid over the plot's pixels in the SVG, that d3's transform rescales (see the zoom effect). */
   const zoomBaseScaleRef = useRef<InstantScale | null>(null)
+  const viewKeyRef = useRef(viewKey)
   useEffect(() => {
+    // Another history opened in place: nothing of the last one's view is kept.
+    if (viewKeyRef.current !== viewKey) {
+      viewKeyRef.current = viewKey
+      previousExtentRef.current = null
+      openedRef.current = null
+      userZoomedRef.current = false
+    }
     const previous = previousExtentRef.current
     previousExtentRef.current = originalExtent
     // The transform set here is in pixels of this width and margin, kept or
@@ -547,7 +609,13 @@ const Timeline = memo(function Timeline({
     transformWidthRef.current = innerWidth
     transformMarginRef.current = marginLeft
     const visible = visibleTimeRangeRef.current
-    const kept = previous && visible ? keptView(visible, previous, originalExtent, innerWidth) : null
+    const wanted =
+      previous === null
+        ? recalledRef.current?.view?.range ?? null
+        : visible && !nearlySameRange(previous, visible)
+          ? visible
+          : null
+    const kept = wanted ? viewOf(wanted, originalExtent, innerWidth, maxZoomRef.current) : null
     viewKeptRef.current = kept !== null
     if (kept) {
       shownRangeRef.current = kept.range
@@ -563,7 +631,7 @@ const Timeline = memo(function Timeline({
     if (svgRef.current) setZoomQuietly(svgRef.current, d3.zoomIdentity, quietZoomRef)
     // innerWidth and the margin are read, not watched: a resize alone is the next effect's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [originalExtent])
+  }, [originalExtent, viewKey])
 
   // A resize keeps the stretch in view, and d3 must agree: its transform is
   // in pixels of the old width, so its x is scaled to the new one (its k, a
@@ -585,8 +653,7 @@ const Timeline = memo(function Timeline({
     setZoomQuietly(svgEl, zoomTransformAt(x, current.k, marginLeft), quietZoomRef)
     if (x !== scaled) {
       const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
-      const [start, end] = rescaleInstantX(d3.zoomIdentity.translate(x, 0).scale(current.k), base).domain()
-      if (start && end) setVisibleTimeRange({ start, end })
+      setVisibleTimeRange(rangeShown(d3.zoomIdentity.translate(x, 0).scale(current.k), base))
     }
     // Only a change of width or margin moves it; the extent's own changes are the effect above's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -600,10 +667,7 @@ const Timeline = memo(function Timeline({
       // Reset zoom
       setVisibleTimeRange(originalExtent)
       if (svgRef.current && zoomRef.current) {
-        const svg = d3.select(svgRef.current)
-        svg.transition()
-          .duration(300)
-          .call(zoomRef.current.transform, d3.zoomIdentity)
+        zoomToWhole(svgRef.current, zoomRef.current)
       }
     }
   }, [fitToViewTrigger, originalExtent])
@@ -627,7 +691,7 @@ const Timeline = memo(function Timeline({
   // never share a label. A set before 1 CE writes long labels ("9000-03-01
   // BCE"): an end label is anchored inside the SVG, ticks that would overprint
   // are dropped, and times of day get a caption naming their day. Any other
-  // set is drawn whole, as it always was. Memoised on the scale, so it is
+  // set is drawn whole, with a caption for what its labels leave unsaid. Memoised on the scale, so it is
   // fitted again when the view zooms or pans, not on every render.
   const marginRight = margin.right
   const { ticks: axisTickMarks, caption: axisCaption, captionFull: axisCaptionFull, captionX: axisCaptionX } = useMemo(() => {
@@ -647,8 +711,9 @@ const Timeline = memo(function Timeline({
   //
   // It is NOT a bound on the mounted count independent of the dataset: the
   // window admits (local mark density) x (window span), which stays
-  // proportional to N. d3-zoom is capped at 20x below, so even fully zoomed a
-  // uniform dataset of N events still mounts about N/10. Nothing is culled
+  // proportional to N. d3-zoom stops where the two closest events stand apart
+  // (maxZoomFor), 20x at the least, so a uniform dataset of N events mounts at
+  // most about N/10 when fully zoomed. Nothing is culled
   // while the window still covers the whole extent (about 2x with the default
   // overscan, a little earlier off-centre). See timelineVirtualization.ts.
   const timeWindow = useMemo(() => computeTimeWindow(currentRange), [currentRange])
@@ -665,7 +730,7 @@ const Timeline = memo(function Timeline({
   // When the extent changes this is the range shown (kept, or the new whole).
   useEffect(() => {
     const shown = shownRangeRef.current ?? { start: startDomain, end: endDomain }
-    onTimeRangeChangeRef.current?.(shown, { atMaxZoom: zoomScaleRef.current >= MAX_ZOOM * 0.999 })
+    onTimeRangeChangeRef.current?.(shown, { atMaxZoom: atMaxZoom(zoomScaleRef.current) })
   }, [startDomain, endDomain])
 
   // Refs keep pointer handlers stable across renders so the memoized mark
@@ -679,6 +744,8 @@ const Timeline = memo(function Timeline({
   const marginLeftRef = useRef(margin.left)
   marginLeftRef.current = margin.left
 
+  const onEventCreateRef = useRef(onEventCreate)
+  onEventCreateRef.current = onEventCreate
   const onEventDragRef = useRef(onEventDrag)
   onEventDragRef.current = onEventDrag
   const onArcResizeRef = useRef(onArcResize)
@@ -946,6 +1013,22 @@ const Timeline = memo(function Timeline({
     return new Map([...eventLabels].filter(([id]) => !hidden.has(id)))
   }, [eventLabels, pinned])
 
+  // The event a drag or a key is moving, until its new date is drawn.
+  const movedEventRef = useRef<{ id: string; from: string } | null>(null)
+
+  // A mark deleted (or moved) under a still pointer gives no mouseleave, so its
+  // tooltip stayed, describing what was no longer there. It is drawn only while
+  // its mark is where it was, and dropped with it.
+  const hoveredDrawn = (() => {
+    if (!hovered) return false
+    if (hovered.kind === 'event') return eventsById.get(hovered.event.id)?.timestamp === hovered.event.timestamp
+    const arc = arcsById.get(hovered.arc.id)
+    return arc !== undefined && arc.start_time === hovered.arc.start_time && arc.end_time === hovered.arc.end_time
+  })()
+  useEffect(() => {
+    if (hovered && !hoveredDrawn) setHovered(null)
+  }, [hovered, hoveredDrawn])
+
   // The mark that last had focus; the tab stop follows it.
   const [activeMarkKey, setActiveMarkKey] = useState<MarkKey | null>(null)
 
@@ -981,11 +1064,27 @@ const Timeline = memo(function Timeline({
   const timeScaleWrapper = useCallback((d: Date) => xScale(d), [xScale])
   const yScaleWrapper = useCallback((level: number) => yScale(level), [yScale])
 
+  // A pixel stands for days or centuries, so what is put down by hand lands on
+  // a round date of the units the zoom can tell apart (snapToView.ts), in the
+  // calendar the axis is in, not on the millisecond the pixel works out to.
+  const calendarRef = useRef(worldCalendar)
+  calendarRef.current = worldCalendar
+  const viewStep = useCallback(() => {
+    const [d0, d1] = xScaleRef.current.domain()
+    return stepOfView(msApart(d0, d1), innerWidthRef.current, calendarRef.current)
+  }, [])
+
+  // A double-click's date, as round as a drag's.
+  const handlePointCreate = useCallback((raw: Date) => {
+    const picked = pickMoment(raw, viewStep(), calendarRef.current)
+    onEventCreateRef.current?.(picked.date, picked.precision)
+  }, [viewStep])
+
   // Use custom hook for stable event handlers
   const { handleEventClick, handleArcClick, handleSvgDoubleClick } = useTimelineEventHandlers({
     onEventSelect,
     onArcSelect,
-    onEventCreate,
+    onEventCreate: onEventCreate ? handlePointCreate : undefined,
     xScale,
     margin,
     innerWidth
@@ -1120,18 +1219,48 @@ const Timeline = memo(function Timeline({
   // A retime preserves the grab offset: the mark keeps its distance from the
   // pointer that started the gesture, instead of snapping its start to the
   // cursor. The new time is the original time advanced by the pointer's own
-  // travel, converted through the same scale.
+  // travel, converted through the same scale, at the nearest round date: no
+  // finer than what is known of the event's own (one dated to a year moves by
+  // years), and its own again where the pointer has not gone half a unit.
   const draggedTime = useCallback(
-    (event: Event, startClientX: number, clientX: number): Date | null => {
+    (event: Event, startClientX: number, clientX: number): PickedMoment | null => {
       const scale = xScaleRef.current
       const startInnerX = clientXToInnerX(startClientX)
       const currentInnerX = clientXToInnerX(clientX)
       if (!scale || startInnerX === null || currentInnerX === null) return null
       const originInnerX = scale(toInstant(event.timestamp))
       const nextInnerX = originInnerX + (currentInnerX - startInnerX)
-      return scale.invert(clampInnerX(nextInnerX, innerWidthRef.current))
+      const from = toInstant(event.timestamp)
+      const raw = scale.invert(clampInnerX(nextInnerX, innerWidthRef.current))
+      const known = datePrecisionOf(event.metadata)
+      const step = atLeast(viewStep(), known)
+      if (withinHalfStep(from, raw, step, calendarRef.current)) return { date: from, precision: known }
+      return pickMoment(raw, step, calendarRef.current, {
+        refused: (date) => Boolean(getEventDragViolationRef.current?.(event, date)),
+      })
     },
-    [clientXToInnerX]
+    [clientXToInnerX, viewStep]
+  )
+
+  // The bounds an edge dragged to `clientX` gives an arc.
+  const draggedBounds = useCallback(
+    (arc: Arc, edge: ArcResizeEdge, clientX: number): { start: Date; end: Date } | null => {
+      const raw = clientXToDate(clientX)
+      if (!raw) return null
+      const step = viewStep()
+      const from = toInstant(edge === 'start' ? arc.start_time : arc.end_time)
+      const picked = withinHalfStep(from, raw, step, calendarRef.current)
+        ? from
+        : pickMoment(raw, step, calendarRef.current, {
+            end: edge === 'end',
+            refused: (date) => {
+              const bounds = resizedBounds(arc, edge, date)
+              return compareInstants(bounds.start, bounds.end) >= 0 || Boolean(getArcResizeViolationRef.current?.(arc, bounds))
+            },
+          }).date
+      return resizedBounds(arc, edge, picked)
+    },
+    [clientXToDate, viewStep]
   )
 
   // A mousedown only becomes a drag once the pointer travels past a threshold,
@@ -1165,19 +1294,20 @@ const Timeline = memo(function Timeline({
     const computePreview = (clientX: number): DragPreview | null => {
       const scale = xScaleRef.current
       if (drag.type === 'event') {
-        const timestamp = draggedTime(drag.event, startClientX, clientX)
-        if (!timestamp) return null
+        const moved = draggedTime(drag.event, startClientX, clientX)
+        if (!moved) return null
+        const timestamp = moved.date
         return {
           kind: 'event',
           event: drag.event,
           x: scale(timestamp),
           timestamp,
+          precision: moved.precision,
           violation: getEventDragViolationRef.current?.(drag.event, timestamp) ?? null,
         }
       }
-      const timestamp = clientXToDate(clientX)
-      if (!timestamp) return null
-      const bounds = resizedBounds(drag.arc, drag.edge, timestamp)
+      const bounds = draggedBounds(drag.arc, drag.edge, clientX)
+      if (!bounds) return null
       return {
         kind: 'arc-resize',
         arc: drag.arc,
@@ -1210,17 +1340,22 @@ const Timeline = memo(function Timeline({
 
     const commit = (clientX: number) => {
       if (drag.type === 'event') {
-        const timestamp = draggedTime(drag.event, startClientX, clientX)
-        if (!timestamp) return
+        const moved = draggedTime(drag.event, startClientX, clientX)
+        if (!moved) return
         // Move away and back lands on the original timestamp; that write would
         // change nothing, so it is skipped rather than sent to the API.
-        if (compareInstants(timestamp, toInstant(drag.event.timestamp)) === 0) return
-        onEventDragRef.current?.(drag.event, timestamp)
+        if (compareInstants(moved.date, toInstant(drag.event.timestamp)) === 0) return
+        movedEventRef.current = { id: drag.event.id, from: drag.event.timestamp }
+        onEventDragRef.current?.(drag.event, moved.date, moved.precision)
         return
       }
-      const timestamp = clientXToDate(clientX)
-      if (!timestamp) return
-      onArcResizeRef.current?.(drag.arc, resizedBounds(drag.arc, drag.edge, timestamp))
+      const bounds = draggedBounds(drag.arc, drag.edge, clientX)
+      if (!bounds) return
+      if (
+        compareInstants(bounds.start, toInstant(drag.arc.start_time)) === 0 &&
+        compareInstants(bounds.end, toInstant(drag.arc.end_time)) === 0
+      ) return
+      onArcResizeRef.current?.(drag.arc, bounds)
     }
 
     const handleMouseMove = (native: MouseEvent) => {
@@ -1343,7 +1478,7 @@ const Timeline = memo(function Timeline({
     window.addEventListener('keydown', handleKeyDown, true)
     window.addEventListener('blur', handleBlur)
     dragCleanupRef.current = cleanup
-  }, [clientXToDate, draggedTime])
+  }, [draggedBounds, draggedTime])
 
   // A finger on a mark: held still for TOUCH_HOLD_MS it picks the mark up
   // (beginDrag in touch mode); moved sooner, lifted sooner or joined by a
@@ -1414,7 +1549,11 @@ const Timeline = memo(function Timeline({
       const scale = xScaleRef.current
       const other = clientXToDate(clientX)
       if (!other) return null
-      const [start, end] = compareInstants(other, startDate) < 0 ? [other, startDate] : [startDate, other]
+      const [from, to] = compareInstants(other, startDate) < 0 ? [other, startDate] : [startDate, other]
+      const calendar = calendarRef.current
+      const start = pickMoment(from, viewStep(), calendar).date
+      // Drawn within one unit, the span ends in a finer one.
+      const end = pickMoment(to, viewStep(), calendar, { end: true, refused: (date) => compareInstants(date, start) <= 0 }).date
       return { x1: scale(start), x2: scale(end), start, end }
     }
     const flush = () => {
@@ -1461,7 +1600,7 @@ const Timeline = memo(function Timeline({
     window.addEventListener('keydown', handleKeyDown, true)
     window.addEventListener('blur', handleBlur)
     dragCleanupRef.current = cleanup
-  }, [clientXToDate])
+  }, [clientXToDate, viewStep])
 
   const handleSvgMouseDown = useCallback((native: React.MouseEvent<SVGSVGElement>) => {
     if (!native.shiftKey || native.button !== 0 || !onArcCreateRef.current) return
@@ -1508,41 +1647,11 @@ const Timeline = memo(function Timeline({
     setEventAssignmentModal({ isOpen: false, event: null, position: null })
   }, [])
 
-  // Keep the selected event on screen. Selecting one from the inspector, a
-  // list or the keyboard (or during the fit animation) could leave it outside
-  // the zoomed window; the window pans to centre it, keeping the zoom level.
-  useEffect(() => {
-    if (!selectedEventId || !svgRef.current || !zoomRef.current) return
-    const selected = events.find((ev) => ev.id === selectedEventId)
-    if (!selected) return
-    // In view or not, exactly; the pan is a pixel, measured from the extent's start.
-    const t = toInstant(selected.timestamp)
-    if (Number.isNaN(t.getTime()) || (compareInstants(t, currentRange.start) >= 0 && compareInstants(t, currentRange.end) <= 0)) return
-    const span = msApart(currentRange.start, currentRange.end)
-    const fullSpan = msApart(originalExtent.start, originalExtent.end)
-    const offset = Math.min(Math.max(msApart(originalExtent.start, t) - span / 2, 0), Math.max(0, fullSpan - span))
-    const from = addInstantMs(originalExtent.start, offset)
-    const k = fullSpan / span
-    // An extent that names no span (an invalid edge, or none at all) has nowhere to pan to.
-    if (axisOf(from) === null || !Number.isFinite(k) || k <= 0) return
-    const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
-    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    d3.select(svgRef.current)
-      .transition()
-      .duration(reduce ? 0 : 300)
-      .call(zoomRef.current.transform, zoomTransformAt(-base(from) * k, k, marginLeft))
-    // Only on a new selection: panning away afterwards is the user's choice.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedEventId])
-
   // Reset zoom handler
   const handleResetZoom = useCallback(() => {
     setVisibleTimeRange(originalExtent)
     if (svgRef.current && zoomRef.current) {
-      const svg = d3.select(svgRef.current)
-      svg.transition()
-        .duration(300)
-        .call(zoomRef.current.transform, d3.zoomIdentity)
+      zoomToWhole(svgRef.current, zoomRef.current)
     }
   }, [originalExtent])
 
@@ -1568,7 +1677,7 @@ const Timeline = memo(function Timeline({
     zoomBaseScaleRef.current = baseTimeScale
 
     const zoom = d3.zoom<SVGSVGElement, unknown>()
-      .scaleExtent([MIN_ZOOM, MAX_ZOOM])
+      .scaleExtent([MIN_ZOOM, maxZoom])
       .translateExtent([[plotLeft, 0], [plotRight, svgHeight]])
       .extent([[plotLeft, 0], [plotRight, svgHeight]])
       .on('zoom', (event) => {
@@ -1584,18 +1693,9 @@ const Timeline = memo(function Timeline({
         userZoomedRef.current = !openingZoomRef.current && !(transform.k === 1 && transform.x === 0)
 
         // Calculate new domain from the ORIGINAL scale
-        const newTimeScale = rescaleInstantX(transform, zoomBaseScaleRef.current ?? baseTimeScale)
-        const newDomain = newTimeScale.domain()
-
-        setVisibleTimeRange({
-          start: newDomain[0],
-          end: newDomain[1]
-        })
-
-        onTimeRangeChangeRef.current?.(
-          { start: newDomain[0], end: newDomain[1] },
-          { atMaxZoom: transform.k >= MAX_ZOOM * 0.999 }
-        )
+        const shown = rangeShown(transform, zoomBaseScaleRef.current ?? baseTimeScale)
+        setVisibleTimeRange(shown)
+        onTimeRangeChangeRef.current?.(shown, { atMaxZoom: atMaxZoom(transform.k) })
       })
 
     // Keep a mouse pan from starting on a timeline mark: otherwise d3 calls
@@ -1624,18 +1724,20 @@ const Timeline = memo(function Timeline({
 
     // A phone fitted the whole history into ~300px: nineteen marks in 230px,
     // overlapping, too close to tap. On a phone or a touch screen open zoomed
-    // in to about a touch target per event, once per extent; panning reaches
+    // in to about a touch target per event, once per history; panning reaches
     // the rest and Fit to View still shows it all. A desktop opens on the
     // whole extent however narrow its panels leave the canvas, because a
     // mouse needs no touch targets (#142). A branch opens on its point of
     // divergence, a third of the way in, because that is where it differs from
     // the history it came from; anything else opens at the start.
-    const extentKey = `${toAxisTime(originalExtent.start)}-${toAxisTime(originalExtent.end)}-${divergenceTime ?? ''}`
+    const openingKey = `${viewKey ?? ''}|${divergenceTime ?? ''}`
+    // A history left at some view opens there again, not at its start.
+    if (openedRef.current === null && recalledRef.current?.view) openedRef.current = openingKey
     // Not before the canvas is measured: once applied (or found not to
-    // apply) for an extent, it is not tried again at the real width.
-    if (widthMeasured && opensZoomedForTouch() && narrowZoomAppliedRef.current !== extentKey) {
-      narrowZoomAppliedRef.current = extentKey
-      const k = Math.min(MAX_ZOOM, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
+    // apply) for a history, it is not tried again at the real width.
+    if (widthMeasured && opensZoomedForTouch() && openedRef.current !== openingKey) {
+      openedRef.current = openingKey
+      const k = Math.min(maxZoom, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
       // Not over a view the user zoomed or panned to: one the extent change
       // kept, or one zoomed on a wide canvas that a resize has made narrow.
       if (k > 1.2 && !viewKeptRef.current && !userZoomedRef.current) {
@@ -1658,7 +1760,122 @@ const Timeline = memo(function Timeline({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured])
+  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey])
+
+  // The stretch d3's transform shows now. It is ahead of `visibleTimeRange`
+  // inside a commit that changed the extent: the effects above have set it.
+  const viewNow = (): TimeRange => {
+    const whole = { start: originalExtent.start, end: originalExtent.end }
+    const transform = svgRef.current ? (d3.zoomTransform(svgRef.current) as d3.ZoomTransform | undefined) : undefined
+    if (!transform || !(innerWidth > 0)) return whole
+    const base = instantScale().domain([whole.start, whole.end]).range([marginLeft, marginLeft + innerWidth])
+    const { start, end } = rangeShown(transform, base)
+    return start && end ? { start, end } : whole
+  }
+
+  const showRange = (range: TimeRange, animate = false) => {
+    const zoom = zoomRef.current
+    const view = viewOf(range, originalExtent, innerWidth, maxZoomRef.current)
+    if (!svgRef.current || !zoom || !view) return
+    const svg = d3.select(svgRef.current)
+    const transform = view.k === 1 ? d3.zoomIdentity : zoomTransformAt(view.x, view.k, marginLeft)
+    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (animate && !reduce && canGlide(d3.zoomTransform(svgRef.current), transform)) svg.transition().duration(300).call(zoom.transform, transform)
+    else svg.call(zoom.transform, transform)
+  }
+
+  // Filters: every match is in view when they change, whatever was zoomed to
+  // before (a phone's opening zoom showed an empty chart over "1 event"), and
+  // the view from before them comes back when they are cleared.
+  const shownFilterRef = useRef<{ view: string | undefined; filter: string } | null>(null)
+  const beforeFiltersRef = useRef<TimeRange | null>(null)
+  useEffect(() => {
+    if (!widthMeasured) return
+    if (shownFilterRef.current === null || shownFilterRef.current.view !== viewKey) {
+      shownFilterRef.current = { view: viewKey, filter: recalledRef.current?.view?.filterKey ?? '' }
+      beforeFiltersRef.current = recalledRef.current?.view?.beforeFilters ?? null
+    }
+    const was = shownFilterRef.current.filter
+    if (was === filterKey) return
+    shownFilterRef.current.filter = filterKey
+    if (was === '') {
+      // As it was last drawn, before the matches replaced the events; null for the whole.
+      const drawn = visibleTimeRangeRef.current
+      beforeFiltersRef.current = drawn && !wholeInViewRef.current ? drawn : null
+    }
+    if (filterKey === '') {
+      showRange(beforeFiltersRef.current ?? originalExtent)
+      beforeFiltersRef.current = null
+      return
+    }
+    const view = viewNow()
+    const hidden = events.some((ev) => {
+      const at = toInstant(ev.timestamp)
+      return compareInstants(at, view.start) < 0 || compareInstants(at, view.end) > 0
+    })
+    const matches = hidden ? paddedExtent(events, [], worldCalendar) : null
+    if (matches) showRange(matches)
+    // Only a change of the filters moves the view; the events are the matches it came with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey, viewKey, widthMeasured])
+
+  // Keep the selected event on screen, and the one just moved. Selecting one
+  // from the inspector, a list or the keyboard, saving a new one or giving one
+  // another date could leave it outside the zoomed window; the window pans to
+  // centre it, keeping the zoom level. Once per selection and date: panning
+  // away afterwards is the user's choice. A new event is selected before the
+  // read that brings it, so this waits for it.
+  const revealedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!widthMeasured) return
+    const reveal = (id: string): string | null => {
+      const ev = events.find((candidate) => candidate.id === id)
+      if (!ev) return null
+      const key = `${ev.id}|${ev.timestamp}`
+      const t = toInstant(ev.timestamp)
+      const view = viewNow()
+      if (axisOf(t) === null || (compareInstants(t, view.start) >= 0 && compareInstants(t, view.end) <= 0)) return key
+      const half = msApart(view.start, view.end) / 2
+      showRange({ start: addInstantMs(t, -half), end: addInstantMs(t, half) }, true)
+      return key
+    }
+    if (!selectedEventId) revealedRef.current = null
+    else {
+      const ev = events.find((candidate) => candidate.id === selectedEventId)
+      if (ev && revealedRef.current !== `${ev.id}|${ev.timestamp}`) revealedRef.current = reveal(selectedEventId)
+    }
+    const moved = movedEventRef.current
+    if (moved && moved.id !== selectedEventId) {
+      const ev = events.find((candidate) => candidate.id === moved.id)
+      if (ev && ev.timestamp !== moved.from) {
+        movedEventRef.current = null
+        reveal(moved.id)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEventId, events, widthMeasured])
+
+  // Zoom to one event and its nearest neighbour (the event's own menu).
+  const zoomedToRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!zoomTo || zoomedToRef.current === zoomTo.token) return
+    const ev = events.find((candidate) => candidate.id === zoomTo.eventId)
+    if (!ev) return
+    zoomedToRef.current = zoomTo.token
+    const range = rangeAroundEvent(ev, events, worldCalendar)
+    if (range) showRange(range, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoomTo, events])
+
+  // What is shown is kept for the next time this history's timeline opens. Not
+  // before its opening zoom: a phone's first draw is the whole history.
+  useEffect(() => {
+    if (!visibleTimeRange) return
+    wholeInViewRef.current = nearlySameRange(originalExtent, visibleTimeRange)
+    if (viewKey === undefined || !widthMeasured) return
+    if (opensZoomedForTouch() && openedRef.current === null) return
+    rememberTimelineView(viewKey, { range: wholeInViewRef.current ? null : visibleTimeRange, filterKey, beforeFilters: beforeFiltersRef.current })
+  }, [visibleTimeRange, originalExtent, viewKey, filterKey, widthMeasured])
 
   // Pan/zoom keys of the canvas (arrow keys and PageUp/PageDown pan, +/-
   // zoom, 0 resets). Returns whether the key was one of them.
@@ -1814,7 +2031,8 @@ const Timeline = memo(function Timeline({
     if (parsed.kind === 'event') {
       const ev = eventsById.get(parsed.id)
       if (!ev) return
-      onEventDragRef.current?.(ev, offsetByStep(toInstant(ev.timestamp), step, direction))
+      movedEventRef.current = { id: ev.id, from: ev.timestamp }
+      onEventDragRef.current?.(ev, offsetByStep(toInstant(ev.timestamp), step, direction), finerPrecision(datePrecisionOf(ev.metadata), step.unit))
       return
     }
     const arc = arcsById.get(parsed.id)
@@ -2532,10 +2750,11 @@ const Timeline = memo(function Timeline({
           {/* Time axis */}
           <g transform={`translate(0,${axisY})`}>
             <line x1={0} y1={0} x2={innerWidth} y2={0} style={{ stroke: 'var(--text-muted)' }} strokeWidth={1} />
-            {axisTickMarks.map(({ x, label, anchor }, i) => (
+            {axisTickMarks.map(({ x, label, anchor, dx, bare }, i) => (
               <g key={i} transform={`translate(${x},0)`}>
                 <line y1={0} y2={6} style={{ stroke: 'var(--text-muted)' }} strokeWidth={1} />
-                <text
+                {!bare && <text
+                  x={dx}
                   y={20}
                   textAnchor={anchor}
                   fontSize={LABEL_FONT_SIZE}
@@ -2543,7 +2762,7 @@ const Timeline = memo(function Timeline({
                   style={{ fill: 'var(--text-muted)' }}
                 >
                   {label}
-                </text>
+                </text>}
               </g>
             ))}
             {axisCaption && (
@@ -2590,7 +2809,7 @@ const Timeline = memo(function Timeline({
           : dragPreview.edge === 'start' ? dragPreview.x1 : dragPreview.x2
         const anchorY = dragPreview.kind === 'event' ? eventY - 44 : dragPreview.y - 30
         const label = dragPreview.kind === 'event'
-          ? formatHistoricalTimestamp(dragPreview.timestamp)
+          ? formatHistoricalDateAt(dragPreview.timestamp, dragPreview.precision)
           : `${formatHistoricalTimestamp(dragPreview.bounds.start)} – ${formatHistoricalEnd(dragPreview.bounds.end)}`
         return (
           <div
@@ -2618,13 +2837,13 @@ const Timeline = memo(function Timeline({
         )
       })()}
 
-      {hovered && !dragPreview && !rangePreview && (
+      {hovered && hoveredDrawn && !dragPreview && !rangePreview && (
         <div
           role="tooltip"
           // The same readout as the causal graph's: a card on the theme's
           // surfaces, not a fixed dark slab, so a hover looks the same in
           // every lens and in both themes.
-          className="timeline-tooltip pointer-events-none absolute z-10 max-w-xs rounded-md border border-line bg-card px-3 py-2 text-xs text-ink shadow-lg"
+          className="timeline-tooltip pointer-events-none absolute z-10 max-w-xs [overflow-wrap:anywhere] rounded-md border border-line bg-card px-3 py-2 text-xs text-ink shadow-lg"
           style={tooltipPlacement(
             hovered,
             margin,

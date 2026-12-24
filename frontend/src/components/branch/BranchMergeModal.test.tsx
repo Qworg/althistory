@@ -4,6 +4,7 @@ import { BranchMergeModal } from './BranchMergeModal'
 import { renderWithProviders } from '@/test/utils'
 import { READS, setBrowserKey } from '@/test/browserKey'
 import { apiClient } from '@/services/api'
+import { BULK_WRITE_EVENT } from '@/services/bulkWrites'
 import type { Graph, MergeConflict } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
 
@@ -732,8 +733,12 @@ describe('BranchMergeModal', () => {
     }
 
     it('finds out whether a merge it had no answer to was made: it was', async () => {
+      const heard = vi.fn()
+      window.addEventListener(BULK_WRITE_EVENT, heard, { once: true })
       const onMerged = await mergeUnheard({ ...clean, upToDate: true, targetVersion: 5 })
       expect(await screen.findByRole('heading', { name: 'Merged' })).toBeInTheDocument()
+      // The edit history is told, as by the answer that was lost.
+      expect((heard.mock.calls[0]![0] as CustomEvent).detail).toEqual({ what: 'Merged a graph into this one', graphId: defaultProps.targetGraphId })
       expect(screen.getByTestId('merge-summary')).toHaveTextContent('The merge was made')
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Merge branch' })).not.toBeInTheDocument()

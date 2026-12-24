@@ -4,6 +4,7 @@ import { useRollbackGraph, useInvalidateGraphData } from '@/hooks/useGraphs'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { Waiting } from '@/components/ui/Waiting'
+import { announceLateMerge } from '@/services/bulkWrites'
 import { outcomeUnknown } from '@/services/failureText'
 import type {
   GraphCalendar,
@@ -386,6 +387,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         )
         setLateMerge(made)
         if (made) {
+          announceLateMerge(targetGraphId)
           invalidateGraphData(targetGraphId)
           onMerged?.(next)
         }

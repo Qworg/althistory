@@ -1,4 +1,7 @@
 import * as d3 from 'd3'
+import { addInstantMs, msApart } from '@althistory/calendar'
+import type { TimeRange } from '@/types'
+import { type InstantScale, rescaleInstantX } from '@/utils/timeScale'
 
 /**
  * d3-zoom on a chart whose plot sits inside the SVG, a margin from its left
@@ -53,4 +56,30 @@ export function setZoomQuietly(svgEl: SVGSVGElement, transform: d3.ZoomTransform
   } finally {
     quiet.current = false
   }
+}
+
+/** Zoomed in past this, a stretch's two ends reckoned apart no longer agree on its width. */
+const DEEP_ZOOM = 2 ** 20
+
+/**
+ * The stretch of time a transform shows of `base` (the whole extent over the
+ * plot). Zoomed far into a long history an end is right only to a part in
+ * 10^16 of the whole (seconds, of 500 million years), so the width is taken
+ * from the zoom and the far end from the near one: a pan there moves the
+ * marks without stretching them.
+ */
+export function rangeShown(transform: d3.ZoomTransform, base: InstantScale): TimeRange {
+  const [start, end] = rescaleInstantX(transform, base).domain() as [Date, Date]
+  if (!(transform.k > DEEP_ZOOM)) return { start, end }
+  const [first, last] = base.domain() as [Date, Date]
+  return { start, end: addInstantMs(start, msApart(first, last) / transform.k) }
+}
+
+/**
+ * Whether d3 can glide from one zoom to another: between two very far apart
+ * its interpolation divides nothing by nothing, and every frame is NaN.
+ */
+export function canGlide(from: { k: number } | undefined, to: { k: number }): boolean {
+  if (!from) return true
+  return Math.max(from.k / to.k, to.k / from.k) <= DEEP_ZOOM
 }

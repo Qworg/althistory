@@ -13,6 +13,7 @@ import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { outOfTimeText, serverErrorText } from './failureText'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
+import { announceBulkWrite } from './bulkWrites'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { compareInstants, toInstant } from '@althistory/calendar'
@@ -109,6 +110,8 @@ import {
   SimulationResult,
   GraphMergeRequest,
   GraphMergeResponse,
+  DeletedArc,
+  RestoredArc,
   RestoredEvent
 } from '@/types'
 
@@ -636,6 +639,7 @@ class APIClient {
         // Response interceptor
         this.client.interceptors.response.use(
             (response) => {
+                announceBulkWrite(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
                 return response
@@ -931,9 +935,25 @@ class APIClient {
             }
         },
 
-        delete: async (id: string, options?: GraphScope): Promise<void> => {
+        /** Resolves to what the arc let go of. */
+        delete: async (id: string, options?: GraphScope): Promise<DeletedArc> => {
             try {
-                await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
+                const response: AxiosResponse<{ data?: Partial<DeletedArc> } | undefined> =
+                    await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
+                const { movedChildArcs = [], unassignedEvents = [] } = response.data?.data ?? {}
+                return { movedChildArcs, unassignedEvents }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Take back an arc's deletion: it returns under the same id, with the events and arcs it held. */
+        restore: async (id: string, options?: GraphScope): Promise<RestoredArc> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: RestoredArc }> =
+                    await this.client.post(`/arcs/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
+                const restored = response.data.data
+                return { ...restored, arc: arcFromServer(restored.arc) }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1062,6 +1082,15 @@ class APIClient {
                     data: { causeEventId, effectEventId, ...(linkId ? { id: linkId } : {}) },
                     ...scopedTo(options)
                 })
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Take back a link's deletion: it returns under the same id. */
+        restoreLink: async (id: string, options?: GraphScope): Promise<void> => {
+            try {
+                await this.client.post(`/causal/link/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

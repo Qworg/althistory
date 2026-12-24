@@ -11,6 +11,8 @@ import {
   newCalendarDraft,
   newWorldDraft,
   readWorldDraft,
+  shapeOf,
+  withShape,
   calendarSetIssues,
   calendarSetShapeIssues,
   sameCalendarSet,
@@ -72,6 +74,44 @@ describe('the world calendar editor', () => {
     draft.dayHours = '48'
     const longer = readWorldDraft(draft)
     expect(longer.ok && longer.set.calendars[0]!.epoch).toBe(1)
+  })
+
+  it('shows year 1 as a date a person can read, and reads it back as the same day', () => {
+    expect(newWorldDraft().calendars[0]!.epoch).toBe('0001-01-01')
+    const days = fc.integer({ min: -3_000_000, max: 4_000_000 })
+    fc.assert(
+      fc.property(days, fc.constantFrom(86_400, 108_000, 43_200, 1000), (epoch, dayLength) => {
+        const world = readWorldDraft(newWorldDraft())
+        if (!world.ok) throw new Error('a new world checks out')
+        const set = { ...world.set, dayLength, calendars: [{ ...world.set.calendars[0]!, epoch, time: { hoursPerDay: 1, minutesPerHour: 1, secondsPerMinute: 1 } }] }
+        const draft = draftFromSet(set)
+        const read = readWorldDraft(draft)
+        if (read.ok) expect(read.set.calendars[0]!.epoch).toBe(epoch)
+        // In Earth's days, a date of the common era is always written as one.
+        const inEra = epoch >= -719_162 && epoch < 2_932_897
+        if (dayLength === 86_400) expect(/^\d{4}-\d\d-\d\d$/.test(draft.calendars[0]!.epoch)).toBe(inEra)
+      }),
+      arb.runs(500)
+    )
+  })
+
+  it('starts a calendar from either shape, keeping all else about it', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.constantFrom('gregorian' as const, 'even' as const), (set, shape) => {
+        const draft = draftFromSet(set)
+        const [first] = draft.calendars
+        const shaped = withShape(first!, shape)
+        expect(shapeOf(shaped)).toBe(shape)
+        expect({ ...shaped, parts: [], leapRules: [] }).toEqual({ ...first, parts: [], leapRules: [] })
+        expect(shapeOf({ ...shaped, parts: shaped.parts.slice(1) })).toBeNull()
+      }),
+      arb.runs(200)
+    )
+    const world = newWorldDraft()
+    world.calendars[0] = withShape(world.calendars[0]!, 'even')
+    const read = readWorldDraft(world)
+    expect(read.ok && read.set.calendars[0]!.parts.reduce((days, part) => days + part.days, 0)).toBe(360)
+    expect(read.ok && read.set.calendars[0]!.leapRules).toBeFalsy()
   })
 
   it('files every problem under a field it has, as a sentence', () => {

@@ -399,13 +399,18 @@ describe('offline sync', () => {
     expect(useGlobalStore.getState().isOnline).toBe(false)
     const errors = useGlobalStore.getState().errors
     const offlineNotice = errors.find(
-      (error) => error.type === 'network' && error.message.includes('offline'),
+      (error) => error.type === 'info' && error.message.includes('offline'),
     )
     expect(offlineNotice).toBeDefined()
     // The claim names the writes the queue actually receives, and says plainly
     // that the rest are not saved.
     expect(offlineNotice?.message).toContain('Event and arc edits are saved on this device')
     expect(offlineNotice?.message).toContain('NOT saved')
+
+    // Back online it is no longer true, so it goes (#179).
+    mockedIsOnline.mockReturnValue(true)
+    connectivityListener?.(true)
+    expect(useGlobalStore.getState().errors).toEqual([])
 
     stop()
   })
