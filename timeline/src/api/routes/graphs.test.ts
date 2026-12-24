@@ -1977,11 +1977,12 @@ describe('Graph routes (request-level)', () => {
         expect(created.currentVersion).toBe(await read(created.id));
         expect(created.currentVersion).not.toBe('unknown');
         const branch = await engine.branchGraph(graph.id, 'Numbered branch');
-        expect(branch.currentVersion).toMatch(/^\d+$/);
+        expect(branch.currentVersion).toMatch(/^v\d+$/);
         expect(branch.currentVersion).toBe(await read(branch.id));
         expect(await engine.rollbackGraph(graph.id, info.currentVersion)).toEqual({
           success: true,
-          currentVersion: String(newest + 1),
+          restoredVersion: `v${newest}`,
+          currentVersion: `v${newest + 1}`,
         });
       } finally {
         await new Promise((resolve) => server.close(resolve));
