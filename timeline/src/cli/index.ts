@@ -240,11 +240,19 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   graphCmd
     .command('merge <sourceId> <targetId>')
-    .description('Merge changes from source graph into target graph')
+    .description(
+      'Merge what the source graph changed, added and deleted since the two last had the same history into the target graph. What only one of them changed needs no choice; a record both changed is a conflict, which stops the merge unless --strategy settles it'
+    )
     .addOption(
-      new Option('--strategy <strategy>', 'Which side wins a conflict')
-        .choices(['keep-source', 'keep-target'])
-        .default('keep-source')
+      new Option(
+        '--strategy <strategy>',
+        'Which side wins every conflict; without it a conflict stops the merge'
+      ).choices(['keep-source', 'keep-target'])
+    )
+    .option('--dry-run', 'Report what the merge would change, and its conflicts, and write nothing')
+    .option(
+      '--allow-unrelated',
+      'Merge graphs that have no version in common: everything in the source is added, and nothing is deleted'
     )
     .action(async (sourceId: string, targetId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -252,7 +260,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const res = await engine.mergeGraph(sourceId, targetId, cmdOpts?.strategy as string | undefined);
+        const res = await engine.mergeGraph(sourceId, targetId, {
+          strategy: cmdOpts?.strategy as string | undefined,
+          dryRun: cmdOpts?.dryRun === true,
+          allowUnrelated: cmdOpts?.allowUnrelated === true,
+        });
         const output = formatOutput(res, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: targetId,

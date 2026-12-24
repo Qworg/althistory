@@ -268,7 +268,7 @@ sentence undated (nothing is created without a review), so use a model.
 
 ## 4. Available MCP Tools Reference
 
-The server exposes 28 tools. `althistory schema --mcp` prints their JSON
+The server exposes 29 tools. `althistory schema --mcp` prints their JSON
 schemas. A required argument that is missing is refused by name. Every
 `timestamp` a tool returns is an ISO 8601 stored date (see the calendar
 above; a year beyond 0000-9999 is signed with six digits or more), and the same
@@ -344,6 +344,13 @@ Removes a whole graph for good, such as a rejected draft. Destructive; a rollbac
 #### `althistory_rollback_graph`
 Puts the graph back as it was at an earlier version, as a new version. Destructive.
 - `graphId` *(required)*, `version` *(required)*: `"v2"` or `"2"`.
+
+#### `althistory_merge_graphs`
+Brings what one graph changed (usually a branch) into another. Without `apply` it writes nothing and reports what the merge would add, change and delete, its conflicts and its warnings; show that to the author first. Destructive once applied; a rollback undoes it. See [branch-merge-resolver.md](branch-merge-resolver.md).
+- `sourceGraphId`, `targetGraphId` *(required)*.
+- `apply`: `true` to merge.
+- `strategy`: `"keep-source"` | `"keep-target"`, for every conflict. Without it a conflict stops the merge.
+- `allowUnrelated`: `true` to merge graphs with no version in common.
 
 #### `althistory_set_calendar`
 Give a graph a world calendar, change it, or remove it.

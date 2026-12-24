@@ -456,6 +456,15 @@ export class McpServer {
           break;
         }
 
+        case 'althistory_merge_graphs': {
+          toolOutput = await this.engine.mergeGraph(String(args.sourceGraphId), String(args.targetGraphId), {
+            strategy: optionalString(args.strategy),
+            dryRun: args.apply !== true,
+            allowUnrelated: args.allowUnrelated === true,
+          });
+          break;
+        }
+
         case 'althistory_list_ingestions': {
           toolOutput = await this.engine.listIngestionJobs();
           break;

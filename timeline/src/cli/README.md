@@ -92,6 +92,28 @@ not create an admin key: the app does that when it first starts.
 In `status`, `data.executionMode` is `direct` or `remote` (as `meta.mode`), and
 `data.mode` is how the store is kept (`local` files or `cloud`).
 
+### Merging a branch
+
+`graph merge <branch> <baseline>` brings into the baseline what the branch
+changed, added and deleted since the two last had the same history. What only
+one of them changed applies by itself, in either direction: an edit made on the
+baseline alone stays, and an event the branch deleted goes.
+
+A record both changed, or one changed and the other deleted, is a conflict.
+Without `--strategy` a conflict stops the merge: nothing is written, the
+conflicts are listed, and the command exits 1 with the code `MERGE_CONFLICTS`.
+`--strategy keep-source` (or `keep-target`) settles every conflict one way. To
+choose record by record, use the app.
+
+`--dry-run` reports what the merge would change, its conflicts and its
+warnings, and writes nothing. The merge itself previews first and writes only
+what it previewed: a graph that changed in between stops it (`MERGE_STALE`).
+
+Two graphs with no version in common are refused (`MERGE_UNRELATED`) unless
+`--allow-unrelated` is given: everything in the source is then added, and every
+record that differs is a conflict. See
+[`docs/branch-merge-resolver.md`](../../../docs/branch-merge-resolver.md).
+
 ## The ingestion modes
 
 `ingest text --mode` selects how the text is read, and the three modes are

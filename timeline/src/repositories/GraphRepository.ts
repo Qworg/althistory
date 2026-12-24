@@ -18,6 +18,7 @@ import {
   VersionOperation,
   MergeParent,
   EntityType,
+  TreeObject,
 } from '../models/Graph';
 import {
   CommitControl,
@@ -27,6 +28,7 @@ import {
   ResolveOptions,
   TreeSelection,
 } from './VersionRepository';
+import { NotFoundError } from '../utils/errors';
 import { removeSuggestionFeedback } from './SuggestionFeedbackRepository';
 
 export interface GraphRepositoryConfig {
@@ -606,11 +608,55 @@ export class GraphRepository {
   async checkoutSelected(
     graphId: string,
     selection: TreeSelection,
-    options: ResolveOptions = {}
+    options: ResolveOptions = {},
+    /** The version to read; the head when left out. */
+    version?: number
   ): Promise<ResolvedGraphData> {
-    const latest = await this.versionRepository.getLatestVersion(graphId);
-    if (!latest) return { events: {}, arcs: {}, relationships: {}, pressures: {} };
-    return this.versionRepository.checkoutSelected(graphId, latest.version, selection, options);
+    const at = version ?? (await this.versionRepository.getLatestVersion(graphId))?.version;
+    if (at === undefined) return { events: {}, arcs: {}, relationships: {}, pressures: {} };
+    return this.versionRepository.checkoutSelected(graphId, at, selection, options);
+  }
+
+  /** The tree of one version (what it names, by object hash), or null when it cannot be read. No objects are read. */
+  async getTreeAt(graphId: string, version: number): Promise<TreeObject | null> {
+    try {
+      const ref = await this.versionRepository.getVersionRef(graphId, version);
+      return ref ? await this.versionRepository.getTree(graphId, ref.treeHash, { keep: false }) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * One version whole, reading only the objects `held` does not have yet (by
+   * hash; what is read is added to it). A branch shares nearly all of its
+   * objects with its parent, so comparing the two costs one graph and the
+   * differences. Strict: an entity whose object cannot be read throws, since a
+   * merge would take it for a deleted one.
+   */
+  async checkoutSharing(
+    graphId: string,
+    version: number,
+    held: Map<string, Record<string, unknown>>
+  ): Promise<ResolvedGraphData> {
+    const ref = await this.versionRepository.getVersionRef(graphId, version);
+    if (!ref) throw new NotFoundError(`Version ${version} not found for graph ${graphId}`, 'Version', String(version));
+    const tree = await this.versionRepository.getTree(graphId, ref.treeHash, { keep: false });
+    const kinds = ['events', 'arcs', 'relationships', 'pressures'] as const;
+    const selection: TreeSelection = {};
+    for (const kind of kinds) {
+      selection[kind] = Object.keys(tree[kind]).filter((id) => !held.has(tree[kind][id]));
+    }
+    const read = await this.versionRepository.checkoutSelected(graphId, version, selection, { strict: true });
+    const whole: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
+    for (const kind of kinds) {
+      for (const [id, hash] of Object.entries(tree[kind])) {
+        const data = held.get(hash) ?? read[kind][id];
+        whole[kind][id] = data;
+        held.set(hash, data);
+      }
+    }
+    return whole;
   }
 
   /** How many entities of each kind the head names (no objects are read). */

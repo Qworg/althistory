@@ -427,7 +427,8 @@ export class VersionRepository {
     userId?: string,
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null,
-    control?: CommitControl
+    control?: CommitControl,
+    restoredVersion?: number
   ): Promise<VersionRef> {
     const refused = this.shared.refused.get(graphId);
     if (refused) throw refused;
@@ -445,7 +446,8 @@ export class VersionRepository {
         userId,
         mergeParent,
         expectedParentVersion,
-        control
+        control,
+        restoredVersion
       );
     } finally {
       release();
@@ -477,7 +479,8 @@ export class VersionRepository {
     userId?: string,
     mergeParent?: MergeParent,
     expectedParentVersion?: number | null,
-    control?: CommitControl
+    control?: CommitControl,
+    restoredVersion?: number
   ): Promise<VersionRef> {
     // Get current state. The latest version's tree is the parent: `current.json`
     // is written after the version ref, so it can lag the ref (a crash between
@@ -580,6 +583,9 @@ export class VersionRepository {
 
     if (mergeParent) {
       versionRef.mergeParent = mergeParent;
+    }
+    if (restoredVersion !== undefined) {
+      versionRef.restoredVersion = restoredVersion;
     }
 
     // The last point at which a timed-out request can still be refused (the
@@ -807,7 +813,11 @@ export class VersionRepository {
       'rollback',
       // Read in Version history; the app speaks of restoring, not rolling back.
       `Restored version ${targetVersion}`,
-      userId
+      userId,
+      undefined,
+      undefined,
+      undefined,
+      targetVersion
     );
   }
 

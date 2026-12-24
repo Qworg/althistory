@@ -1,3 +1,5 @@
+import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
+import type { MergeGraphRequest, MergeResult } from '../../models/Graph';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { randomUUID } from 'crypto';
 import axios, { AxiosInstance } from 'axios';
@@ -463,25 +465,20 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async mergeGraph(
-    sourceId: string,
-    targetId: string,
-    strategy: string = 'keep-source'
-  ): Promise<{ success: boolean; version?: string }> {
-    try {
-      const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, {
-        sourceGraphId: sourceId,
-        conflictResolution: strategy === 'keep-target' ? 'keep-target' : 'keep-source',
-      });
-      const body = isRecord(res.data) ? res.data : {};
-      const newVersion = body.newVersion;
-      return {
-        success: body.success !== false,
-        version: typeof newVersion === 'number' ? `v${newVersion}` : undefined,
-      };
-    } catch (err) {
-      return this.handleError(err, `merging graphs ${sourceId} -> ${targetId}`);
-    }
+  async mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome> {
+    const merge = async (request: MergeGraphRequest): Promise<MergeResult> => {
+      try {
+        const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, request);
+        return res.data as MergeResult;
+      } catch (err) {
+        // A refused merge answers 409 with its whole report beside the error.
+        const body: unknown = axios.isAxiosError(err) && err.response?.status === 409 ? err.response.data : undefined;
+        if (isRecord(body) && Array.isArray(body.conflicts))
+          return { ...body, success: false } as unknown as MergeResult;
+        return this.handleError(err, `merging graphs ${sourceId} -> ${targetId}`);
+      }
+    };
+    return mergeGraphs(merge, sourceId, options);
   }
 
   /**
