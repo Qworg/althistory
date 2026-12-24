@@ -338,6 +338,9 @@ describe('partial graph copies in local mode', () => {
       await api().post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', ADMIN_KEY).expect(202);
       expect((await pollUntil(id, () => false)).status.status).toBe('cancelled');
       expect(await container.graphRepository.exists(id)).toBe(false);
+      const files = await fs.readdir(path.join(testDataDir, 'graphs-live'));
+      expect(files).toContain(`${source}.json`);
+      expect(files.filter((file) => file.startsWith(id))).toEqual([]);
     });
   });
 

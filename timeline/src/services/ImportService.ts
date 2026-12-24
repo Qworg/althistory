@@ -58,6 +58,7 @@ import {
   type StoredRecord,
   emptyGraphState,
   judgeImportPlan,
+  parentOf,
   planImport,
   planWarnings,
 } from './importPlan';
@@ -392,14 +393,15 @@ const TIME_FIELDS: ReadonlySet<string> = new Set(['timestamp', 'start_time', 'en
 
 /**
  * Whether the graph's record says what the document's does. What only the
- * storing of it added is left aside: an import's stamps, the parent an arc
- * records in its metadata beside its field, and the references the document
- * lists apart.
+ * storing of it added is left aside: an import's stamps, and the references
+ * the document lists apart. An arc's parent is the one it names, in its field
+ * or (an arc made in the app) in its metadata alone.
  */
 function sameRecord(kind: ImportConflict['entityType'], held: object, given: object): boolean {
   const comparable = (record: object): string =>
     JSON.stringify(
       RECORD_FIELDS[kind].map((field) => {
+        if (field === 'parent_arc_id') return parentOf(record as Record<string, unknown>);
         const value = (record as Record<string, unknown>)[field];
         if (value === undefined || value === null || value === '') return null;
         if (TIME_FIELDS.has(field)) {

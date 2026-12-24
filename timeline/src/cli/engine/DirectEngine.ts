@@ -101,14 +101,21 @@ export interface DirectEngineOptions {
   httpClient?: HttpClient;
 }
 
-/** A graph record as the CLI's summary shape, with the newest version of its history. */
+/**
+ * A graph record as the CLI's summary shape, with the newest version of its
+ * history: `none` when it has none, `unknown` when it cannot be read, so one
+ * damaged graph does not hide the others.
+ */
 async function toGraphSummary(container: Container, graph: IGraph): Promise<GraphSummaryDto> {
-  const head = await container.versionRepository.getLatestVersion(graph.id);
+  const currentVersion = await container.versionRepository.getLatestVersion(graph.id).then(
+    (head) => (head ? String(head.version) : 'none'),
+    () => 'unknown'
+  );
   return {
     id: graph.id,
     name: graph.name,
     description: graph.description,
-    currentVersion: head ? String(head.version) : 'none',
+    currentVersion,
     parentGraphId: graph.parentGraphId,
     branchPointVersion: undefined,
     createdAt: graph.createdAt,

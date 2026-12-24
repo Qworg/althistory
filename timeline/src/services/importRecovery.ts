@@ -18,7 +18,7 @@ import type { AsyncJob } from '../models/AsyncJob';
 import { discardCopy } from './graphCopyJobs';
 import { importJobMetadata, type ImportJobMetadata } from './ImportService';
 
-type RecoveryContainer = Pick<Container, 'jobRepository' | 'clearLiveStore' | 'graphRepository' | 'graphService'>;
+type RecoveryContainer = Pick<Container, 'jobRepository' | 'removeLiveStore' | 'graphRepository' | 'graphService'>;
 
 export const INTERRUPTED_IMPORT =
   'The server stopped during the import, so nothing was imported. Import the file again.';

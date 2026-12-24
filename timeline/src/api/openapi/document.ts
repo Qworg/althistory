@@ -274,7 +274,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'integer',
         nullable: true,
         description:
-          'The newest version of its history, as GET /api/graphs/:id/versions numbers them and a rollback takes them; null when it has none. In the answers of the list, a read and a rollback.',
+          'The newest version of its history, as GET /api/graphs/:id/versions numbers them and a rollback takes them; null when it has none, left out when it could not be read. In the answers of the list, a read, a create, an update, a branch and a rollback.',
       },
       parentGraphId: { type: 'string' },
       createdAt: { type: 'string', format: 'date-time' },

@@ -45,7 +45,7 @@ const onHeadReplaced: HeadReplacedHook = async (graphId, reason, control) => {
 };
 const importHooks = {
   onHeadReplaced,
-  clearLiveStore: (graphId: string): Promise<void> => getContainer().clearLiveStore(graphId),
+  clearLiveStore: (graphId: string): Promise<void> => getContainer().removeLiveStore(graphId),
   // Announced as any graph made is, so the open apps list it.
   onGraphCreated: (graph: { id: string; name: string }): void => {
     getContainer().changeFeedService.publish(graph.id, {

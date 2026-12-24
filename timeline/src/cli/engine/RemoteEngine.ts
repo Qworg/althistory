@@ -325,12 +325,14 @@ export class RemoteEngine implements IEngine {
   /** Map a graph record from the daemon to the CLI's summary shape. */
   private toGraphSummary(raw: unknown): GraphSummaryDto {
     const graph = isRecord(raw) ? raw : {};
+    // Null says it has no version; a field left out, that the daemon could not read it (or is an older one).
+    const head = graph.headVersion;
     return {
       id: readString(graph.id),
       name: readString(graph.name),
       description: readOptionalString(graph.description),
       // Not `graph.version`, which counts changes to the record: a rollback refuses that number.
-      currentVersion: typeof graph.headVersion === 'number' ? String(graph.headVersion) : 'none',
+      currentVersion: typeof head === 'number' ? String(head) : head === null ? 'none' : 'unknown',
       parentGraphId: readOptionalString(graph.parentGraphId),
       branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),

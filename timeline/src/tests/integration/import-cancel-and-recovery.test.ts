@@ -37,7 +37,7 @@ describe('an import job that is cancelled, or whose server dies', () => {
       onHeadReplaced: async (graphId, reason, control) => {
         await container.liveStoreSyncService.materialize(graphId, reason, control);
       },
-      clearLiveStore: (graphId) => container.clearLiveStore(graphId),
+      clearLiveStore: (graphId) => container.removeLiveStore(graphId),
       ...config,
     });
     await made.initialize();
@@ -273,6 +273,9 @@ describe('an import job that is cancelled, or whose server dies', () => {
 
   it('answers other work while it builds a new graph, and can be cancelled there', async () => {
     const before = await everything();
+    const liveFiles = async (): Promise<string[]> =>
+      (await fs.readdir(path.join(dataDir, 'graphs-live')).catch(() => [])).sort();
+    const files = await liveFiles();
     let building: () => void = () => undefined;
     const begun = new Promise<void>((resolve) => (building = resolve));
     const slow = await makeService({
@@ -292,6 +295,7 @@ describe('an import job that is cancelled, or whose server dies', () => {
     await done;
     expect((await slow.getImportJob(jobId))?.status).toBe('cancelled');
     expect(await everything()).toEqual(before);
+    expect(await liveFiles()).toEqual(files);
   });
 
   it('one that runs too long is stopped, and is not marked failed while it still writes', async () => {

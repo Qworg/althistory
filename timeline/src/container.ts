@@ -643,6 +643,16 @@ export class Container implements ServiceContainer {
     }
   }
 
+  /** Remove the live data of a graph that is going for good, in local mode with the file that held it. */
+  async removeLiveStore(graphId: string): Promise<void> {
+    await this.clearLiveStore(graphId);
+    if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
+    const cached = this._graphScopedRepositories.get(graphId);
+    this._graphScopedRepositories.delete(graphId);
+    await cached?.release();
+    await this.graphContextStore.remove(graphId);
+  }
+
   get graphService(): GraphService {
     if (!this._graphService) {
       this._graphService = new GraphService({

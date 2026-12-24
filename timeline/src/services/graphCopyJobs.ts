@@ -39,7 +39,7 @@ type CopyContainer = Pick<
   | 'graphScopedRepositories'
   | 'graphWriteVersioningService'
   | 'liveStoreSyncService'
-  | 'clearLiveStore'
+  | 'removeLiveStore'
   | 'graphService'
   | 'suggestionFeedbackRepository'
 >;
@@ -443,12 +443,12 @@ async function settle(container: CopyContainer, job: AsyncJob, end: (job: AsyncJ
  * removed is logged, and the copy's own error is the one the caller sees.
  */
 export async function discardCopy(
-  container: Pick<CopyContainer, 'clearLiveStore' | 'graphRepository' | 'graphService'>,
+  container: Pick<CopyContainer, 'removeLiveStore' | 'graphRepository' | 'graphService'>,
   graphId: string
 ): Promise<boolean> {
   let removed = true;
   try {
-    await container.clearLiveStore(graphId);
+    await container.removeLiveStore(graphId);
   } catch (error) {
     removed = false;
     console.error(`Could not remove the live data of the failed copy ${graphId}:`, error);
@@ -480,7 +480,7 @@ export async function findCopyJob(
  * every job no process owns (which would leave the partial graph).
  */
 export async function recoverInterruptedCopies(
-  container: Pick<CopyContainer, 'jobRepository' | 'clearLiveStore' | 'graphRepository' | 'graphService'>
+  container: Pick<CopyContainer, 'jobRepository' | 'removeLiveStore' | 'graphRepository' | 'graphService'>
 ): Promise<number> {
   const jobs = (await container.jobRepository.findAll({ type: 'copy' })).filter((job) => !running.has(job.id));
   const unfinished = jobs.filter((job) => job.status === 'pending' || job.status === 'processing');

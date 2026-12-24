@@ -49,6 +49,7 @@ export interface GraphSummaryDto {
   id: string;
   name: string;
   description?: string;
+  /** The newest version of its history; `none` when it has none, `unknown` when it could not be read. */
   currentVersion: string;
   parentGraphId?: string;
   branchPointVersion?: string;

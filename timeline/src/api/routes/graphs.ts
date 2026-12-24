@@ -182,6 +182,8 @@ function copyFilterOf(value: unknown): EntityFilter {
     throw new ValidationError('filter must be an object', 'filter');
   }
   const { actors, targets, arcLevels, minConfidence, ...unknown } = value as Record<string, unknown>;
+  // An app page opened before the filter was dropped sends it empty with every filtered copy: it asks for nothing.
+  if (Array.isArray(unknown.eventTypes) && unknown.eventTypes.length === 0) delete unknown.eventTypes;
   const unknownKeys = Object.keys(unknown);
   if (unknownKeys.length > 0) {
     throw new ValidationError(
@@ -329,7 +331,7 @@ graphRoutes.post('/', ...writeGraphsAuth, async (req: RequestWithContainer, res:
 
     res.status(201).json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       message: 'Graph created successfully',
       requestId: req.requestId,
     });
@@ -659,7 +661,7 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
 
     res.json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       message: 'Graph updated successfully',
       requestId: req.requestId,
     });
@@ -855,7 +857,7 @@ graphRoutes.post(
 
       res.status(201).json({
         success: true,
-        data: branchGraph,
+        data: await withHeadVersion(req.container, branchGraph),
         message: 'Branch created successfully',
         requestId: req.requestId,
       });
