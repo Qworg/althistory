@@ -40,6 +40,8 @@ export interface ImportWizardProps {
   pollingIntervalMs?: number
   /** Name of the graph the import writes into, shown so the destination is never a guess. */
   targetGraphName?: string
+  /** The version that graph is at in Version history: what a replace can be taken back to. */
+  targetGraphVersion?: number | null
 }
 
 type WizardStep = 'upload' | 'validate' | 'preview' | 'conflicts' | 'execute' | 'complete'
@@ -65,6 +67,7 @@ export function ImportWizard({
   targetGraphId,
   pollingIntervalMs = DEFAULT_POLLING_INTERVAL_MS,
   targetGraphName,
+  targetGraphVersion = null,
 }: ImportWizardProps) {
   const [state, dispatch] = useReducer(importReducer, {
     ...initialImportState,
@@ -583,6 +586,7 @@ export function ImportWizard({
     <ModalBase
       isOpen={isOpen}
       onClose={onClose}
+      graphId={targetGraphId}
       title="Import an export file"
       size="2xl"
       busy={isBusy}
@@ -591,7 +595,22 @@ export function ImportWizard({
       <div className="space-y-5">
         {targetGraphName && (
           <p className="text-sm text-ink-secondary">
-            Imports into <span className="font-medium text-ink">{targetGraphName}</span>
+            {/* What will happen to which graph. Until a file is read no mode has been chosen. */}
+            {state.step === 'upload' ? (
+              <>
+                Into <span className="font-medium text-ink">{targetGraphName}</span> or as a new graph: you choose once the
+                file is read.
+              </>
+            ) : state.mode === 'create-new' ? (
+              <>
+                Makes a new graph; <span className="font-medium text-ink">{targetGraphName}</span> stays as it is.
+              </>
+            ) : (
+              <>
+                {state.mode === 'replace' ? 'Replaces' : 'Imports into'}{' '}
+                <span className="font-medium text-ink">{targetGraphName}</span>
+              </>
+            )}
           </p>
         )}
 
@@ -734,6 +753,15 @@ export function ImportWizard({
               isCancelling={isCancelling}
               isTooLateToCancel={isTooLate}
               isCancelled={wasCancelled}
+              replaces={
+                state.mode === 'replace' && state.preview
+                  ? {
+                      graphName: targetGraphName ?? 'the open graph',
+                      deletes: state.preview.toDelete,
+                      currentVersion: targetGraphVersion,
+                    }
+                  : null
+              }
             />
           )}
         </div>

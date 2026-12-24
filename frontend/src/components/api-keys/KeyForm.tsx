@@ -356,7 +356,9 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
           </p>
         )}
         <p className="text-xs text-ink-muted mb-2">
-          {mode === 'create' ? 'Leave a limit empty for the server’s default.' : 'Leave a limit empty to keep it as it is.'}
+          {mode === 'create' ? 'Leave a limit empty for the server’s default.' : 'Leave a limit empty to keep it as it is.'}{' '}
+          The default of 60 a minute is small for a browser: opening this app takes about 16 requests. Give a key a
+          person will use here 600 or more.
         </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {LIMIT_FIELDS.map(({ key, label }) => {

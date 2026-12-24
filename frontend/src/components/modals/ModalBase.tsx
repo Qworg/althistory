@@ -1,6 +1,8 @@
 import React, { useId, useCallback } from 'react'
 import { useDialog } from './useDialog'
 import { Portal } from '@/components/ui/Portal'
+import { DialogNotices } from './DialogNotices'
+import { GraphChangedNotice } from './GraphChangedNotice'
 
 /**
  * Desktop widths. Below `lg` every size is a full-screen sheet, so the caps
@@ -47,6 +49,10 @@ export interface ModalBaseProps {
    * on Escape alone left × as a way round it.
    */
   busy?: boolean
+  /** The graph the dialog writes to, taken as it opened (`useBoundGraphId`). */
+  graphId?: string | null
+  /** The title's id, when something else names it. */
+  titleId?: string
 }
 
 /**
@@ -69,9 +75,12 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
   footer,
   showCloseButton = true,
   closeLabel = 'Close modal',
-  busy = false
+  busy = false,
+  graphId,
+  titleId: givenTitleId
 }) => {
-  const titleId = useId()
+  const ownTitleId = useId()
+  const titleId = givenTitleId ?? ownTitleId
   // Focus in and back out, Tab kept inside, Escape closing only the topmost
   // dialog (swallowed while closeOnEscape is false), and the page held still.
   const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy })
@@ -103,7 +112,7 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
         {/* Content */}
         <div
           ref={focusTrapRef}
-          className={`relative flex flex-col w-full h-dvh bg-card text-ink shadow-xl lg:h-auto lg:rounded-lg lg:border lg:border-line lg:mx-4 lg:my-8 ${sizeClasses[size]}`}
+          className={`relative flex flex-col w-full h-dvh bg-card text-ink shadow-xl lg:h-auto lg:max-h-[calc(100dvh-4rem)] lg:rounded-lg lg:border lg:border-line lg:mx-4 lg:my-8 ${sizeClasses[size]}`}
           style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
         >
           {/* Header (stays put: only the body scrolls) */}
@@ -127,12 +136,15 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
             )}
           </div>
 
+          <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />
+          <DialogNotices className="mx-4 mt-3 shrink-0" />
+
           {/* Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:flex-none lg:max-h-[calc(100vh-200px)]">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:flex-initial">
             {children}
           </div>
 
-          {/* Footer (stays put on a phone, in thumb reach) */}
+          {/* Footer (stays put: the body gives way, so it is always on screen) */}
           {footer && (
             <div className="shrink-0 border-t border-line p-4 bg-subtle lg:rounded-b-lg">
               {footer}
@@ -163,6 +175,12 @@ export interface PanelBaseProps {
   className?: string
   /** Footer content (buttons, etc.) */
   footer?: React.ReactNode
+  /** A write is in flight that closing would abandon (see ModalBase). */
+  busy?: boolean
+  /** The graph the panel writes to, taken as it opened (`useBoundGraphId`). */
+  graphId?: string | null
+  /** The title's id, when something else names it. */
+  titleId?: string
 }
 
 /**
@@ -178,11 +196,15 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
   width = '24rem',
   closeOnEscape = true,
   className = '',
-  footer
+  footer,
+  busy = false,
+  graphId,
+  titleId: givenTitleId
 }) => {
-  const titleId = useId()
+  const ownTitleId = useId()
+  const titleId = givenTitleId ?? ownTitleId
   // A side panel leaves the page scrollable; otherwise as ModalBase.
-  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape, lockScroll: false })
+  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy, lockScroll: false })
 
   if (!isOpen) return null
 
@@ -207,15 +229,19 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
             <button
               type="button"
               onClick={onClose}
+              disabled={busy}
               aria-label="Close panel"
               data-modal-close
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center lg:h-auto lg:w-auto lg:p-2 hover:bg-subtle rounded-md transition-colors text-ink-muted hover:text-ink"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center lg:h-auto lg:w-auto lg:p-2 hover:bg-subtle rounded-md transition-colors text-ink-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
           </div>
+
+          <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />
+          <DialogNotices className="mx-4 mt-3 shrink-0" />
 
           {/* Body */}
           <div className="flex-1 overflow-y-auto p-4">

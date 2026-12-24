@@ -1,5 +1,7 @@
 import { Portal } from '@/components/ui/Portal'
 import { useDialog } from '@/components/modals/useDialog'
+import { GraphChangedNotice } from '@/components/modals/GraphChangedNotice'
+import { DialogNotices } from '@/components/modals/DialogNotices'
 import { EventArcAssignment, type EventArcAssignmentProps } from './EventArcAssignment'
 
 /**
@@ -8,7 +10,10 @@ import { EventArcAssignment, type EventArcAssignmentProps } from './EventArcAssi
  * its own surface; this is only the dialog around it. Rendered only while
  * open (an `aria-modal` element left mounted would mute the app's shortcuts).
  */
-export function EventArcAssignmentDialog(props: Omit<EventArcAssignmentProps, 'className'>) {
+export function EventArcAssignmentDialog({
+  graphId,
+  ...props
+}: Omit<EventArcAssignmentProps, 'className'> & { graphId?: string | null }) {
   const dialogRef = useDialog(true, props.onCancel)
   return (
     <Portal>
@@ -21,6 +26,8 @@ export function EventArcAssignmentDialog(props: Omit<EventArcAssignmentProps, 'c
           tabIndex={-1}
           className="w-full max-w-md outline-none"
         >
+          <GraphChangedNotice graphId={graphId} className="mb-2" />
+          <DialogNotices className="mb-2 rounded-lg bg-card p-2" />
           <EventArcAssignment {...props} className="w-full shadow-xl" />
         </div>
       </div>

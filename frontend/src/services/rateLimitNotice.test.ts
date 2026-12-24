@@ -142,7 +142,7 @@ describe('noticeRateLimited', () => {
     reportApiError(null, new APIError('Bad field', 400), 'network', add)
     reportApiError(null, new APIError('Network error - please check your connection', 0, 'NETWORK_ERROR'), 'network', add)
     reportApiError(null, new APIError('Internal error', 500), 'network', add)
-    expect(add.mock.calls.map(([e]) => e.type)).toEqual(['request', 'validation', 'network', 'network'])
+    expect(add.mock.calls.map(([e]) => e.type)).toEqual(['request', 'validation', 'network', 'server'])
   })
 
   it('never merges text into a notice: addError only adds', () => {

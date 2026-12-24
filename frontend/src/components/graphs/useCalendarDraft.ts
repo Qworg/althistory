@@ -28,6 +28,8 @@ export interface CalendarDraftState {
   errors: WorldDraftErrors
   /** True once the form tried to submit, so an empty field is shown as missing. */
   submitted: boolean
+  /** Whether anything was changed since the form opened (so closing it would lose it). */
+  dirty: boolean
   /** Whether the graph had a calendar when the form opened (so turning it off removes it). */
   hadCalendar: boolean
   /** Start over from a graph's calendars (or none). */
@@ -50,13 +52,20 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
   const [draft, setDraft] = useState<WorldDraft>(() => draftOf(initial))
   const [submitted, setSubmitted] = useState(false)
   const [blocked, setBlocked] = useState<string | null>(null)
+  const [touched, setTouched] = useState(false)
 
   // Checked on a deferred copy, so typing never waits on a large set's check.
   const checked = useDeferredValue(draft)
   const errors = useMemo(() => (enabled ? worldDraftErrors(checked) : {}), [enabled, checked])
 
-  const update = useCallback((change: (draft: WorldDraft) => WorldDraft) => setDraft(change), [])
-  const replace = useCallback((set: WorldCalendarSet) => setDraft(draftFromSet(set)), [])
+  const update = useCallback((change: (draft: WorldDraft) => WorldDraft) => {
+    setTouched(true)
+    setDraft(change)
+  }, [])
+  const replace = useCallback((set: WorldCalendarSet) => {
+    setTouched(true)
+    setDraft(draftFromSet(set))
+  }, [])
 
   const reset = useCallback((calendar?: GraphCalendar | null) => {
     setOriginal(calendar ?? null)
@@ -64,7 +73,11 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
     setDraft(draftOf(calendar))
     setSubmitted(false)
     setBlocked(null)
+    setTouched(false)
   }, [])
+
+  // Anything entered or switched since the form opened on `original`.
+  const dirty = enabled !== Boolean(original) || touched || blocked !== null
 
   const resolve = useCallback((): ReturnType<CalendarDraftState['resolve']> => {
     setSubmitted(true)
@@ -75,5 +88,5 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
     return { ok: true, calendar: original && sameCalendarSet(original, read.set) ? undefined : read.set }
   }, [enabled, draft, original, blocked])
 
-  return { enabled, setEnabled, draft, update, replace, blocked, setBlocked, errors, submitted, hadCalendar: original !== null, reset, resolve }
+  return { enabled, setEnabled, draft, update, replace, blocked, setBlocked, errors, submitted, dirty, hadCalendar: original !== null, reset, resolve }
 }

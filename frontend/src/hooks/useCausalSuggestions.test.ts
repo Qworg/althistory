@@ -113,7 +113,8 @@ describe('useCausalSuggestions', () => {
       confidence: 0.8,
       relationship_type: 'contributory',
       evidence: 'Why a led to b'
-    })
+      // To the graph the suggestion was made in, named in the request (#156).
+    }, { graphId: 'graph-1' })
     // Only the accepted one leaves the list.
     expect(result.current.suggestions.map(s => s.id)).toEqual(['a->c'])
   })

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { renderWithProviders } from '@/test/utils'
@@ -57,6 +57,35 @@ describe('ArcDetailPanel', () => {
       )
       const dialog = screen.getByRole('dialog')
       expectDialogAccessibility(dialog)
+    })
+  })
+
+  describe('while the arc changes elsewhere, and on closing (#158, #180)', () => {
+    it('takes the new value of an untouched field, keeps an edited one, says so, and saves only the edit', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const arc = createMockArc({ name: 'Old name', description: 'Old words' })
+      // The arc as it was opened, and the graph's arcs as they are now.
+      const panel = (now: typeof arc) => <ArcDetailPanel {...defaultProps} arc={arc} arcs={[now]} isOpen onSave={onSave} />
+      const { rerender } = render(panel(arc))
+      await user.type(screen.getByDisplayValue('Old name'), ' II')
+      rerender(panel({ ...arc, name: 'Theirs', description: 'New words' }))
+      expect(await screen.findByDisplayValue('New words')).toBeInTheDocument()
+      expect(screen.getByDisplayValue('Old name II')).toBeInTheDocument()
+      expect(screen.getByTestId('changed-elsewhere-notice')).toHaveTextContent('Theirs')
+      await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'Old name II' }))
+    })
+
+    it('asks before Escape drops a typed arc', async () => {
+      const user = userEvent.setup()
+      const onClose = vi.fn()
+      renderWithProviders(<ArcDetailPanel {...defaultProps} arc={null} isOpen onClose={onClose} />)
+      await user.type(screen.getByLabelText(/name/i), 'The long peace')
+      await user.keyboard('{Escape}')
+      expect(onClose).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Discard' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -312,7 +341,7 @@ describe('ArcDetailPanel', () => {
       await user.click(saveButton)
 
       await waitFor(() => {
-        expect(screen.getByText('Failed to save arc. Please try again.')).toBeInTheDocument()
+        expect(screen.getByText('The arc could not be saved: Save failed. Your changes are still here.')).toBeInTheDocument()
       })
     })
 
@@ -384,7 +413,7 @@ describe('ArcDetailPanel', () => {
 
       onSave.mockClear()
       renderWithProviders(
-        <ArcDetailPanel {...defaultProps} onSave={onSave} arc={{ ...arc, parent_arc_id: 'parent', level: 1 }} arcs={[parentArc, arc]} isOpen={true} />
+        <ArcDetailPanel {...defaultProps} onSave={onSave} arc={{ ...arc, parent_arc_id: 'parent', level: 1 }} arcs={[parentArc, { ...arc, parent_arc_id: 'parent', level: 1 }]} isOpen={true} />
       )
       await user.selectOptions(screen.getByLabelText('Parent arc'), '')
       await user.click(screen.getByRole('button', { name: /save changes/i }))

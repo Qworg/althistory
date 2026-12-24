@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { useActiveGraphReconciler, useActiveGraphId, useRollbackGraph, useSwitchGraph, graphKeys } from './useGraphs'
 import { APIError, apiClient, storeApiKey } from '@/services/api'
 import { getTabGraphId, isTabOwnChoice } from '@/services/activeGraph'
+import { getWaitingSwitch, holdGraphSwitch } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 
@@ -53,6 +54,28 @@ describe('useActiveGraphReconciler', () => {
     await waitFor(() => expect(result.current.reconcile.noActiveGraph).toBe(true))
     expect(result.current.activeGraphId).toBeNull()
     expect(localStorage.getItem('active_graph_id')).toBeNull()
+  })
+
+  it('keeps the view while a dialog holds its graph, though the server has none active any more (#156)', async () => {
+    localStorage.setItem('active_graph_id', 'g1')
+    getActive.mockResolvedValue(graph('g1'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const own = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result } = renderHook(useBoth, { wrapper: own })
+    await waitFor(() => expect(getActive).toHaveBeenCalled())
+
+    let release = () => {}
+    act(() => void (release = holdGraphSwitch()))
+    getActive.mockResolvedValue(null)
+    await act(() => client.invalidateQueries({ queryKey: graphKeys.active() }))
+    await waitFor(() => expect(getWaitingSwitch()).toEqual({ id: null, name: null }))
+    // The layout replaces the view, and the form in it, when this is true.
+    expect(result.current.reconcile.noActiveGraph).toBe(false)
+    expect(result.current.activeGraphId).toBe('g1')
+
+    act(() => release())
+    await waitFor(() => expect(result.current.reconcile.noActiveGraph).toBe(true))
+    expect(result.current.activeGraphId).toBeNull()
   })
 
   it('leaves an agreeing id alone', async () => {

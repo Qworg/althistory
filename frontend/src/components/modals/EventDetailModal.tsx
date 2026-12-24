@@ -1,14 +1,19 @@
-import { useState, useEffect, useContext, useMemo, useRef } from 'react'
+import { useCallback, useState, useEffect, useContext, useMemo, useRef } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
 import { Arc, CausalRelationship, Event, type GraphCalendar } from '@/types'
 import { useEvents } from '@/hooks/useAPI'
 import { type DateEntryRead, type DatePrecision, dateCalendarOf, datePrecisionOf, formatDateEntry, readDateEntry, compareInstants, toAxisTime, toInstant, worldBoundExamples } from '@althistory/calendar'
 import { getActiveCalendar, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { formatHistoricalDateAt, formatEventDate } from '@/utils/historicalTime'
-import { Portal } from '@/components/ui/Portal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { useDialog } from './useDialog'
+import { ModalBase } from './ModalBase'
+import { useBoundGraphId } from './useBoundGraphId'
+import { useDiscardGuard } from './useDiscardGuard'
+import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
+import { EventLiveValues } from './EventLiveValues'
+import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
 import { causalOrderRefusal } from './eventDetailModalUtils'
+import { describeWriteFailure } from '@/services/failureText'
 
 /** The fields checked on save, in the order they appear (and are focused). */
 const VALIDATED_FIELDS = ['description', 'actor', 'target', 'timestamp', 'cause-evidence'] as const
@@ -190,6 +195,16 @@ function confidenceField(event: Event | null): string {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
 }
 
+/** The metadata with the edited keys put onto it. */
+function withMetadataPatch(metadata: Record<string, unknown> | undefined, patch: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...(metadata ?? {}), ...patch }
+  for (const key of Object.keys(patch)) if (patch[key] === undefined) delete next[key]
+  return next
+}
+
+/** A field's stored value, short enough for a notice. */
+const shorten = (value: string) => (value.length > 120 ? `${value.slice(0, 119)}…` : value)
+
 function metadataText(event: Event | null, key: string): string {
   const value = event?.metadata?.[key]
   return typeof value === 'string' ? value : ''
@@ -201,13 +216,23 @@ export type CausalLinkType = 'direct' | 'indirect' | 'contributory'
 export interface EventSaveExtras {
   /** `evidence` is why the cause led to the new event: required, a link has none without it. */
   cause?: { eventId: string; type: CausalLinkType; evidence: string }
+  /**
+   * Editing: the metadata keys the person changed (`undefined` removes one).
+   * The server replaces metadata whole, so the write puts these onto the
+   * event's metadata as it is then, not as it was when the form opened.
+   */
+  metadataPatch?: Record<string, unknown>
 }
 
 interface EventDetailModalProps {
   event: Event | null
   isOpen: boolean
   onClose: () => void
-  /** `extras.cause` is set when the user named what caused a new event. */
+  /**
+   * Editing, `updates` holds only the fields that were changed. A failure is
+   * thrown, not reported: the form stays open and says why itself.
+   * `extras.cause` is set when the user named what caused a new event.
+   */
   onSave: (updates: Partial<Event>, extras?: EventSaveExtras) => Promise<void>
   onDelete?: () => Promise<void>
   relatedArcs?: Arc[]
@@ -218,6 +243,10 @@ interface EventDetailModalProps {
    * point the user chose rather than at an empty field.
    */
   initialTimestamp?: string
+  /** The graph the form writes to; left out, the one the tab had open as the form opened. */
+  graphId?: string | null
+  /** How many causal links go with the event if it is deleted, when the caller knows. */
+  linkCount?: number
   className?: string
 }
 
@@ -250,6 +279,32 @@ const EMPTY_FORM: EventFormData = {
   causeEvidence: '',
 }
 
+/** What each field is called in the notice of a change made elsewhere. */
+const FIELD_NAMES: Partial<Record<keyof EventFormData, string>> = {
+  description: 'description',
+  actor: 'actor',
+  target: 'target',
+  timestamp: 'date',
+  event_type: 'event type',
+  confidence: 'confidence',
+  evidence: 'evidence',
+}
+
+/** The form as `event` fills it, its date written in `calendar`. */
+function formOf(event: Event, calendar: GraphCalendar | null): EventFormData {
+  return {
+    ...EMPTY_FORM,
+    description: event.description || '',
+    actor: event.actor || '',
+    target: event.target || '',
+    timestamp: toDateField(event.timestamp || '', datePrecisionOf(event.metadata), calendar, dateCalendarOf(event.metadata)),
+    // Kept in the event's metadata, where the timeline reads confidence.
+    event_type: metadataText(event, 'eventType'),
+    confidence: confidenceField(event),
+    evidence: metadataText(event, 'evidence'),
+  }
+}
+
 export function EventDetailModal({
   event,
   isOpen,
@@ -259,8 +314,12 @@ export function EventDetailModal({
   relatedArcs = [],
   causalRelationships = [],
   initialTimestamp,
+  graphId,
+  linkCount,
   className = ''
 }: EventDetailModalProps) {
+  const openedOn = useBoundGraphId(isOpen)
+  const boundGraphId = graphId ?? openedOn
   const [formData, setFormData] = useState<EventFormData>(EMPTY_FORM)
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -280,11 +339,14 @@ export function EventDetailModal({
     setPendingFocus(null)
   }, [pendingFocus])
 
-  // The date as the form first showed it, and the calendar it is written in.
-  // A date left as shown is saved as it was stored: the text names the whole
-  // day, month or year it falls in (in the calendar shown), not the instant.
-  const shownDate = useRef('')
+  // What the form was filled with, kept in step with the event when it changes
+  // elsewhere: a field that differs from it is one the person edited, and only
+  // those are sent. A date left as shown is not sent at all: its text names
+  // the whole day, month or year (in the calendar shown), not the instant.
+  const baseForm = useRef<EventFormData>(EMPTY_FORM)
+  const baseEvent = useRef<Event | null>(event)
   const fieldCalendar = useRef(worldCalendar)
+  const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
 
   // The date as it is now, for the switch below (read, not set, in an effect).
   // Declared before the load below: when the event and the calendar change
@@ -305,51 +367,82 @@ export function EventDetailModal({
     fieldCalendar.current = worldCalendar
     const current = dateText.current
     let next: string | null = null
-    if (event && current === shownDate.current) {
-      shownDate.current = toDateField(event.timestamp || '', datePrecisionOf(event.metadata), worldCalendar, dateCalendarOf(event.metadata))
-      next = shownDate.current
+    const base = baseForm.current
+    const known = baseEvent.current
+    const untouched = current === base.timestamp
+    const stored = known && formOf(known, worldCalendar).timestamp
+    if (untouched && stored !== null) {
+      next = stored
     } else {
       const read = current.trim() ? fromDateField(current, previous) : null
       if (read?.ok) next = toDateField(read.iso, read.precision, worldCalendar, read.calendar)
     }
+    if (stored !== null) baseForm.current = { ...base, timestamp: stored }
+    else if (untouched && next !== null) baseForm.current = { ...base, timestamp: next }
     if (next === null) return
     const rewritten = next
     dateText.current = rewritten
     setFormData((form) => ({ ...form, timestamp: rewritten }))
   }, [worldCalendar, event])
 
-  // Update form data when event changes
+  const formNow = useRef(formData)
+  useEffect(() => {
+    formNow.current = formData
+  }, [formData])
+
+  // Fill the form when it opens, or when it is given another event.
+  const eventId = event?.id ?? null
+  const givenEvent = useRef(event)
+  givenEvent.current = event
   useEffect(() => {
     const calendar = fieldCalendar.current
-    if (event) {
-      shownDate.current = toDateField(event.timestamp || '', datePrecisionOf(event.metadata), calendar, dateCalendarOf(event.metadata))
-      setFormData({
-        ...EMPTY_FORM,
-        description: event.description || '',
-        actor: event.actor || '',
-        target: event.target || '',
-        timestamp: shownDate.current,
-        // Kept in the event's metadata, where the timeline reads confidence.
-        event_type: metadataText(event, 'eventType'),
-        confidence: confidenceField(event),
-        evidence: metadataText(event, 'evidence'),
-      })
-    } else {
-      shownDate.current = ''
-      setFormData({
-        ...EMPTY_FORM,
-        timestamp: initialTimestamp ? toDateField(initialTimestamp, 'day', calendar) : '',
-      })
-    }
+    const filledFrom = givenEvent.current
+    const filled = filledFrom
+      ? formOf(filledFrom, calendar)
+      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, 'day', calendar) : '' }
+    baseEvent.current = filledFrom
+    baseForm.current = filled
+    formNow.current = filled
+    setFormData(filled)
+    setElsewhere(NO_CHANGE_ELSEWHERE)
     setErrors({})
     setShowDeleteConfirm(false)
-  }, [event, isOpen, initialTimestamp])
+  }, [eventId, isOpen, initialTimestamp])
 
+  // The event as it is now, while the form is open: the caller's copy, or one
+  // read again. An untouched field follows it; an edited one is kept, and the
+  // notice says what a save would replace.
+  const followEvent = useCallback((now: Event) => {
+    const known = baseEvent.current
+    if (!known || known === now || known.id !== now.id) return
+    const next = formOf(now, fieldCalendar.current)
+    const { form, followed, kept } = followChange(formNow.current, baseForm.current, next)
+    baseEvent.current = now
+    baseForm.current = next
+    if (followed.length > 0) {
+      formNow.current = form
+      setFormData(form)
+    }
+    if (followed.length === 0 && kept.length === 0) return
+    setElsewhere((before) =>
+      withChange(
+        before,
+        followed.map((field) => FIELD_NAMES[field] ?? field),
+        kept.map((field) => ({ field: FIELD_NAMES[field] ?? field, now: shorten(next[field]) }))
+      )
+    )
+  }, [])
+  useEffect(() => {
+    if (event) followEvent(event)
+  }, [event, followEvent])
+  const markDeleted = useCallback(() => setElsewhere((before) => ({ ...before, deleted: true })), [])
 
-  // Focus in and back to the opener, Tab kept inside, and Escape closing
-  // only the topmost dialog: on the delete confirmation it closes that, not
-  // the form with its unsaved edits.
-  const dialogRef = useDialog(isOpen, onClose)
+  // Escape, ×, the backdrop and Cancel ask before dropping what was typed.
+  // (The cause's kind alone, with no cause, is not input.)
+  const dirtyFields = changedFields(formData, baseForm.current).filter(
+    (field) => field !== 'causeType' || formData.causeId !== ''
+  )
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(isOpen && dirtyFields.length > 0, onClose)
 
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {}
@@ -416,46 +509,56 @@ export function EventDetailModal({
 
     setIsLoading(true)
     try {
-      // Only pass fields that exist on Event type
-      // Convert datetime-local format to ISO string for API
       const parsedDate = fromDateField(formData.timestamp, worldCalendar)
-      const dateUntouched = Boolean(event) && formData.timestamp === shownDate.current
-      // The rest of the metadata is the event's own; only the fields this form
-      // edits are replaced (an empty one is removed rather than saved blank).
-      const metadata: Record<string, unknown> = { ...(event?.metadata ?? {}) }
-      const setOrDrop = (key: string, value: unknown) => {
-        if (value === '' || value === undefined) delete metadata[key]
-        else metadata[key] = value
+      const edited = new Set(changedFields(formData, baseForm.current))
+      const typed = (field: keyof EventFormData) => !event || edited.has(field)
+      // Nothing was changed: nothing to write.
+      if (event && edited.size === 0) {
+        onClose()
+        return
       }
-      setOrDrop('confidence', formData.confidence.trim() === '' ? undefined : Number(formData.confidence))
-      setOrDrop('evidence', formData.evidence.trim())
-      setOrDrop('eventType', formData.event_type.trim())
-      // The field states the date's precision ("1871-03" a month), and shows
-      // an event at the precision it is known to (toDateField), so saving it
-      // untouched keeps a month a month and a day on the 1st a day.
-      if (parsedDate.ok && !dateUntouched) {
-        setOrDrop('datePrecision', parsedDate.precision === 'day' ? undefined : parsedDate.precision)
-        setOrDrop('dateCalendar', parsedDate.precision === 'day' ? undefined : parsedDate.calendar)
+      // The metadata keys this form edits; an empty one is removed rather
+      // than saved blank. The rest of the metadata is the event's own.
+      const patch: Record<string, unknown> = {}
+      if (typed('confidence')) patch.confidence = formData.confidence.trim() === '' ? undefined : Number(formData.confidence)
+      if (typed('evidence')) patch.evidence = formData.evidence.trim() || undefined
+      if (typed('event_type')) patch.eventType = formData.event_type.trim() || undefined
+      // The field states the date's precision ("1871-03" a month).
+      if (parsedDate.ok && typed('timestamp')) {
+        patch.datePrecision = parsedDate.precision === 'day' ? undefined : parsedDate.precision
+        patch.dateCalendar = parsedDate.precision === 'day' ? undefined : parsedDate.calendar
       }
+      const metadataChanged = !event || Object.keys(patch).length > 0
       const eventData: Partial<Event> = {
-        description: formData.description,
-        actor: formData.actor,
-        target: formData.target,
-        timestamp: dateUntouched && event ? toInstant(event.timestamp).toISOString() : parsedDate.ok ? parsedDate.iso : '',
-        metadata,
+        ...(typed('description') ? { description: formData.description } : {}),
+        ...(typed('actor') ? { actor: formData.actor } : {}),
+        ...(typed('target') ? { target: formData.target } : {}),
+        ...(typed('timestamp') ? { timestamp: parsedDate.ok ? parsedDate.iso : '' } : {}),
+        ...(metadataChanged ? { metadata: withMetadataPatch(baseEvent.current?.metadata, patch) } : {}),
       }
-      const extras: EventSaveExtras | undefined =
-        !event && formData.causeId ? { cause: { eventId: formData.causeId, type: formData.causeType, evidence: formData.causeEvidence.trim() } } : undefined
+      const extras: EventSaveExtras | undefined = event
+        ? metadataChanged ? { metadataPatch: patch } : undefined
+        : formData.causeId ? { cause: { eventId: formData.causeId, type: formData.causeType, evidence: formData.causeEvidence.trim() } } : undefined
       await (extras ? onSave(eventData, extras) : onSave(eventData))
       onClose()
     } catch (error) {
       console.error('Failed to save event:', error)
       // A date refused for the event's causal links says why, on the date field (#59).
       const refusal = causalOrderRefusal(error)
+      const status = (error as { status?: unknown } | null)?.status
+      if (event && status === 404) {
+        // Its notice says so.
+        markDeleted()
+        setErrors({})
+        return
+      }
+      const reason = describeWriteFailure(error)
       setErrors(
         refusal
           ? { submit: 'The event was not saved: its new date conflicts with one of its causal links.', timestamp: refusal }
-          : { submit: 'The event could not be saved. Your changes are still here; try again.' }
+          : reason
+            ? { submit: `The event could not be saved: ${reason} Your changes are still here.` }
+            : {}
       )
     } finally {
       setIsLoading(false)
@@ -470,345 +573,315 @@ export function EventDetailModal({
       onClose()
     } catch (error) {
       console.error('Failed to delete event:', error)
-      setErrors({ submit: 'The event could not be deleted. Try again.' })
+      const reason = describeWriteFailure(error)
+      setErrors(reason ? { submit: `The event could not be deleted: ${reason}` } : {})
     } finally {
       setIsLoading(false)
       setShowDeleteConfirm(false)
     }
   }
 
-  const handleBackdropClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) {
-      onClose()
-    }
-  }
+  const linksGoing = linkCount ?? causalRelationships.length
 
   if (!isOpen) {
     return null
   }
 
   return (
-    <Portal>
-      <div
-        className={`fixed inset-0 z-50 overflow-y-auto ${className}`}
-        aria-labelledby="event-modal-title"
-        role="dialog"
-        aria-modal="true"
-      >
-        <div
-          className="flex items-center justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0"
-          onClick={handleBackdropClick}
-        >
-          <div className="fixed inset-0 bg-black/60 transition-opacity" aria-hidden="true" />
+    <ModalBase
+      isOpen={isOpen}
+      onClose={requestClose}
+      title={event ? 'Edit Event' : 'Create Event'}
+      titleId="event-modal-title"
+      size="2xl"
+      busy={isLoading}
+      graphId={boundGraphId}
+      className={className}
+      footer={
+        <div className="flex flex-wrap items-center gap-2">
+          {event && !elsewhere.deleted && (
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              className="inline-flex justify-center rounded-md border border-danger/40 bg-card px-4 py-2 text-sm font-medium text-danger hover:bg-danger/10 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger"
+            >
+              Delete
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={requestClose}
+            disabled={isLoading}
+            className="ml-auto inline-flex justify-center rounded-md border border-line bg-card px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="event-form"
+            disabled={isLoading || elsewhere.deleted}
+            className="inline-flex justify-center rounded-md border border-transparent bg-baseline px-4 py-2 text-sm font-medium text-on-accent hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {event ? (isLoading ? 'Saving…' : 'Save') : isLoading ? 'Creating…' : 'Create Event'}
+          </button>
+        </div>
+      }
+    >
+      {event && hasQueryClient && boundGraphId && (
+        <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} />
+      )}
+      <ChangedElsewhereNotice what="event" change={elsewhere} />
+      {/* noValidate: the browser's own "Please fill out this field."
+          bubbles are replaced by the messages under each field. */}
+      <form id="event-form" onSubmit={handleSubmit} noValidate>
+        {errors.submit && (
+          <div className="mb-4 p-3 bg-red-100 border border-red-400 text-red-700 rounded" role="alert">
+            {errors.submit}
+          </div>
+        )}
 
-          <span className="hidden sm:inline-block sm:align-middle sm:h-screen" aria-hidden="true">
-            &#8203;
-          </span>
+        <div className="space-y-4">
+          {/* Description */}
+          <div>
+            <label htmlFor="description" className="block text-sm font-medium text-ink-secondary">
+              Description <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              id="description"
+              rows={3}
+              value={formData.description}
+              onChange={(e) => handleInputChange('description', e.target.value)}
+              aria-required="true"
+              aria-invalid={!!errors.description}
+              aria-describedby={errors.description ? 'description-error' : undefined}
+              className={`mt-1 block w-full border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
+                errors.description ? 'border-red-300' : 'border-line'
+              }`}
+              placeholder="What happened?"
+              required
+            />
+            {errors.description && (
+              <p id="description-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.description}</p>
+            )}
+          </div>
 
-          <div ref={dialogRef} className="relative z-10 inline-block align-bottom bg-card rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-2xl sm:w-full">
-            {/* noValidate: the browser's own "Please fill out this field."
-                bubbles are replaced by the messages under each field. */}
-            <form onSubmit={handleSubmit} noValidate>
-              <div className="bg-card px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
-                <div className="sm:flex sm:items-start">
-                  <div className="w-full">
-                    <div className="flex items-center justify-between mb-4">
-                      <h2 className="font-display text-xl font-semibold text-ink" id="event-modal-title">
-                        {event ? 'Edit Event' : 'Create Event'}
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={onClose}
-                        className="rounded-md text-ink-muted hover:text-ink-secondary focus:outline-none focus:ring-2 focus:ring-selected"
-                        aria-label="Close modal"
-                        data-modal-close
-                      >
-                        <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
+          {/* Actor and Target */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="actor" className="block text-sm font-medium text-ink-secondary">
+                Actor <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                id="actor"
+                value={formData.actor}
+                onChange={(e) => handleInputChange('actor', e.target.value)}
+                list={hasQueryClient ? PARTY_SUGGESTIONS_ID : undefined}
+                autoComplete="off"
+                aria-required="true"
+                aria-invalid={!!errors.actor}
+                aria-describedby={errors.actor ? 'actor-error' : undefined}
+                className={`mt-1 block w-full border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
+                  errors.actor ? 'border-red-300' : 'border-line'
+                }`}
+                placeholder="Who acted"
+                required
+              />
+              {errors.actor && (
+                <p id="actor-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.actor}</p>
+              )}
+            </div>
 
-                    {errors.submit && (
-                      <div className="mb-4 p-3 bg-red-100 border border-red-400 text-red-700 rounded" role="alert">
-                        {errors.submit}
+            <div>
+              <label htmlFor="target" className="block text-sm font-medium text-ink-secondary">
+                Target <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                id="target"
+                value={formData.target}
+                onChange={(e) => handleInputChange('target', e.target.value)}
+                list={hasQueryClient ? PARTY_SUGGESTIONS_ID : undefined}
+                autoComplete="off"
+                aria-required="true"
+                aria-invalid={!!errors.target}
+                aria-describedby={errors.target ? 'target-error' : undefined}
+                className={`mt-1 block w-full border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
+                  errors.target ? 'border-red-300' : 'border-line'
+                }`}
+                placeholder="Who or what was acted upon"
+                required
+              />
+              {hasQueryClient && <PartySuggestions />}
+              {errors.target && (
+                <p id="target-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.target}</p>
+              )}
+            </div>
+          </div>
+
+          {/* Timestamp and Event Type */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="timestamp" className="block text-sm font-medium text-ink-secondary">
+                Date <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                id="timestamp"
+                inputMode="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={formData.timestamp}
+                onChange={(e) => handleInputChange('timestamp', e.target.value)}
+                aria-required="true"
+                aria-invalid={!!errors.timestamp}
+                aria-describedby={`timestamp-hint${errors.timestamp ? ' timestamp-error' : ''}`}
+                className={`mt-1 block w-full font-mono-code border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
+                  errors.timestamp ? 'border-red-300' : 'border-line'
+                }`}
+                required
+              />
+              <p id="timestamp-hint" className="mt-1 text-xs text-ink-muted">
+                {(() => {
+                  const parsed = formData.timestamp.trim() ? fromDateField(formData.timestamp, worldCalendar) : null
+                  return parsed?.ok
+                    ? `Reads as ${formatHistoricalDateAt(parsed.iso, parsed.precision, undefined, worldCalendar, parsed.calendar)}.`
+                    : dateFieldHint(worldCalendar)
+                })()}
+              </p>
+              {errors.timestamp && (
+                <p id="timestamp-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.timestamp}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="event_type" className="block text-sm font-medium text-ink-secondary">
+                Event Type
+              </label>
+              <input
+                type="text"
+                id="event_type"
+                value={formData.event_type}
+                onChange={(e) => handleInputChange('event_type', e.target.value)}
+                className="mt-1 block w-full border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
+              />
+              <p className="mt-1 text-xs text-ink-muted">Optional, e.g. treaty, battle, invention.</p>
+            </div>
+          </div>
+
+          {/* Confidence: optional, so a new event makes no claim it was not given */}
+          <div>
+            <label htmlFor="confidence" className="block text-sm font-medium text-ink-secondary">
+              Confidence <span className="font-normal text-ink-muted">(optional, 0 to 1)</span>
+            </label>
+            <input
+              type="number"
+              id="confidence"
+              min={0}
+              max={1}
+              step={0.05}
+              inputMode="decimal"
+              value={formData.confidence}
+              onChange={(e) => handleInputChange('confidence', e.target.value)}
+              aria-invalid={!!errors.confidence}
+              aria-describedby={`confidence-hint${errors.confidence ? ' confidence-error' : ''}`}
+              className="mt-1 block w-32 font-mono-code border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
+            />
+            <p id="confidence-hint" className="mt-1 text-xs text-ink-muted">
+              How sure the history is that this happened. Empty means not stated. The timeline draws
+              an event below 0.75 as probable and below 0.4 as speculative.
+            </p>
+            {errors.confidence && (
+              <p id="confidence-error" role="alert" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.confidence}</p>
+            )}
+          </div>
+
+          {/* The event's own evidence, before the cause picker: once a cause
+              is picked it asks for the link's evidence, and the two boxes are
+              told apart by their place and their labels (#111). */}
+          <div>
+            <label htmlFor="evidence" className="block text-sm font-medium text-ink-secondary">
+              Evidence for the event
+            </label>
+            <textarea
+              id="evidence"
+              rows={3}
+              value={formData.evidence}
+              onChange={(e) => handleInputChange('evidence', e.target.value)}
+              aria-describedby="evidence-hint"
+              className="mt-1 block w-full border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
+            />
+            <p id="evidence-hint" className="mt-1 text-xs text-ink-muted">Optional: the source that records this event, or the reasoning behind it.</p>
+          </div>
+
+          {/* What caused it: a new event can be linked to its cause as it is made */}
+          {!event && hasQueryClient && (
+            <CausePicker
+              causeId={formData.causeId}
+              causeType={formData.causeType}
+              causeEvidence={formData.causeEvidence}
+              evidenceError={errors['cause-evidence'] || undefined}
+              timestampText={formData.timestamp}
+              onChange={(causeId, causeType) => setFormData((prev) => ({ ...prev, causeId, causeType }))}
+              onEvidenceChange={(causeEvidence) => {
+                setFormData((prev) => ({ ...prev, causeEvidence }))
+                if (errors['cause-evidence'] && causeEvidence.trim()) setErrors((prev) => ({ ...prev, 'cause-evidence': '' }))
+              }}
+            />
+          )}
+
+          {/* Related Information */}
+          {event && (relatedArcs.length > 0 || causalRelationships.length > 0) && (
+            <div className="border-t border-line pt-4">
+              <h3 className="text-base font-semibold text-ink mb-3">Related Information</h3>
+            
+              {relatedArcs.length > 0 && (
+                <div className="mb-3">
+                  <h4 className="text-sm font-semibold text-ink-secondary mb-2">Related Arcs</h4>
+                  <div className="space-y-1">
+                    {relatedArcs.map((arc) => (
+                      <div key={arc.id} className="text-sm text-ink-secondary bg-subtle px-2 py-1 rounded">
+                        {arc.name}
                       </div>
-                    )}
-
-                    <div className="space-y-4">
-                      {/* Description */}
-                      <div>
-                        <label htmlFor="description" className="block text-sm font-medium text-ink-secondary">
-                          Description <span className="text-red-500">*</span>
-                        </label>
-                        <textarea
-                          id="description"
-                          rows={3}
-                          value={formData.description}
-                          onChange={(e) => handleInputChange('description', e.target.value)}
-                          aria-required="true"
-                          aria-invalid={!!errors.description}
-                          aria-describedby={errors.description ? 'description-error' : undefined}
-                          className={`mt-1 block w-full border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
-                            errors.description ? 'border-red-300' : 'border-line'
-                          }`}
-                          placeholder="What happened?"
-                          required
-                        />
-                        {errors.description && (
-                          <p id="description-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.description}</p>
-                        )}
-                      </div>
-
-                      {/* Actor and Target */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label htmlFor="actor" className="block text-sm font-medium text-ink-secondary">
-                            Actor <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            id="actor"
-                            value={formData.actor}
-                            onChange={(e) => handleInputChange('actor', e.target.value)}
-                            list={hasQueryClient ? PARTY_SUGGESTIONS_ID : undefined}
-                            autoComplete="off"
-                            aria-required="true"
-                            aria-invalid={!!errors.actor}
-                            aria-describedby={errors.actor ? 'actor-error' : undefined}
-                            className={`mt-1 block w-full border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
-                              errors.actor ? 'border-red-300' : 'border-line'
-                            }`}
-                            placeholder="Who acted"
-                            required
-                          />
-                          {errors.actor && (
-                            <p id="actor-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.actor}</p>
-                          )}
-                        </div>
-
-                        <div>
-                          <label htmlFor="target" className="block text-sm font-medium text-ink-secondary">
-                            Target <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            id="target"
-                            value={formData.target}
-                            onChange={(e) => handleInputChange('target', e.target.value)}
-                            list={hasQueryClient ? PARTY_SUGGESTIONS_ID : undefined}
-                            autoComplete="off"
-                            aria-required="true"
-                            aria-invalid={!!errors.target}
-                            aria-describedby={errors.target ? 'target-error' : undefined}
-                            className={`mt-1 block w-full border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
-                              errors.target ? 'border-red-300' : 'border-line'
-                            }`}
-                            placeholder="Who or what was acted upon"
-                            required
-                          />
-                          {hasQueryClient && <PartySuggestions />}
-                          {errors.target && (
-                            <p id="target-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.target}</p>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Timestamp and Event Type */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label htmlFor="timestamp" className="block text-sm font-medium text-ink-secondary">
-                            Date <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            id="timestamp"
-                            inputMode="text"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={formData.timestamp}
-                            onChange={(e) => handleInputChange('timestamp', e.target.value)}
-                            aria-required="true"
-                            aria-invalid={!!errors.timestamp}
-                            aria-describedby={`timestamp-hint${errors.timestamp ? ' timestamp-error' : ''}`}
-                            className={`mt-1 block w-full font-mono-code border rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected ${
-                              errors.timestamp ? 'border-red-300' : 'border-line'
-                            }`}
-                            required
-                          />
-                          <p id="timestamp-hint" className="mt-1 text-xs text-ink-muted">
-                            {(() => {
-                              const parsed = formData.timestamp.trim() ? fromDateField(formData.timestamp, worldCalendar) : null
-                              return parsed?.ok
-                                ? `Reads as ${formatHistoricalDateAt(parsed.iso, parsed.precision, undefined, worldCalendar, parsed.calendar)}.`
-                                : dateFieldHint(worldCalendar)
-                            })()}
-                          </p>
-                          {errors.timestamp && (
-                            <p id="timestamp-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.timestamp}</p>
-                          )}
-                        </div>
-
-                        <div>
-                          <label htmlFor="event_type" className="block text-sm font-medium text-ink-secondary">
-                            Event Type
-                          </label>
-                          <input
-                            type="text"
-                            id="event_type"
-                            value={formData.event_type}
-                            onChange={(e) => handleInputChange('event_type', e.target.value)}
-                            className="mt-1 block w-full border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
-                          />
-                          <p className="mt-1 text-xs text-ink-muted">Optional, e.g. treaty, battle, invention.</p>
-                        </div>
-                      </div>
-
-                      {/* Confidence: optional, so a new event makes no claim it was not given */}
-                      <div>
-                        <label htmlFor="confidence" className="block text-sm font-medium text-ink-secondary">
-                          Confidence <span className="font-normal text-ink-muted">(optional, 0 to 1)</span>
-                        </label>
-                        <input
-                          type="number"
-                          id="confidence"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          inputMode="decimal"
-                          value={formData.confidence}
-                          onChange={(e) => handleInputChange('confidence', e.target.value)}
-                          aria-invalid={!!errors.confidence}
-                          aria-describedby={`confidence-hint${errors.confidence ? ' confidence-error' : ''}`}
-                          className="mt-1 block w-32 font-mono-code border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
-                        />
-                        <p id="confidence-hint" className="mt-1 text-xs text-ink-muted">
-                          How sure the history is that this happened. Empty means not stated. The timeline draws
-                          an event below 0.75 as probable and below 0.4 as speculative.
-                        </p>
-                        {errors.confidence && (
-                          <p id="confidence-error" role="alert" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.confidence}</p>
-                        )}
-                      </div>
-
-                      {/* The event's own evidence, before the cause picker: once a cause
-                          is picked it asks for the link's evidence, and the two boxes are
-                          told apart by their place and their labels (#111). */}
-                      <div>
-                        <label htmlFor="evidence" className="block text-sm font-medium text-ink-secondary">
-                          Evidence for the event
-                        </label>
-                        <textarea
-                          id="evidence"
-                          rows={3}
-                          value={formData.evidence}
-                          onChange={(e) => handleInputChange('evidence', e.target.value)}
-                          aria-describedby="evidence-hint"
-                          className="mt-1 block w-full border border-line rounded-md shadow-sm px-3 py-2 focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
-                        />
-                        <p id="evidence-hint" className="mt-1 text-xs text-ink-muted">Optional: the source that records this event, or the reasoning behind it.</p>
-                      </div>
-
-                      {/* What caused it: a new event can be linked to its cause as it is made */}
-                      {!event && hasQueryClient && (
-                        <CausePicker
-                          causeId={formData.causeId}
-                          causeType={formData.causeType}
-                          causeEvidence={formData.causeEvidence}
-                          evidenceError={errors['cause-evidence'] || undefined}
-                          timestampText={formData.timestamp}
-                          onChange={(causeId, causeType) => setFormData((prev) => ({ ...prev, causeId, causeType }))}
-                          onEvidenceChange={(causeEvidence) => {
-                            setFormData((prev) => ({ ...prev, causeEvidence }))
-                            if (errors['cause-evidence'] && causeEvidence.trim()) setErrors((prev) => ({ ...prev, 'cause-evidence': '' }))
-                          }}
-                        />
-                      )}
-
-                      {/* Related Information */}
-                      {event && (relatedArcs.length > 0 || causalRelationships.length > 0) && (
-                        <div className="border-t border-line pt-4">
-                          <h3 className="text-base font-semibold text-ink mb-3">Related Information</h3>
-                        
-                          {relatedArcs.length > 0 && (
-                            <div className="mb-3">
-                              <h4 className="text-sm font-semibold text-ink-secondary mb-2">Related Arcs</h4>
-                              <div className="space-y-1">
-                                {relatedArcs.map((arc) => (
-                                  <div key={arc.id} className="text-sm text-ink-secondary bg-subtle px-2 py-1 rounded">
-                                    {arc.name}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {causalRelationships.length > 0 && (
-                            <div>
-                              <h4 className="text-sm font-semibold text-ink-secondary mb-2">Causal Relationships</h4>
-                              <div className="space-y-1">
-                                {causalRelationships.map((rel) => (
-                                  <div key={rel.id} className="text-sm text-ink-secondary bg-subtle px-2 py-1 rounded">
-                                    {rel.relationship_type} (Weight: {rel.weight})
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    ))}
                   </div>
                 </div>
-              </div>
+              )}
 
-              <div className="bg-subtle px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse">
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-baseline text-base font-medium text-on-accent hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected sm:ml-3 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isLoading ? 'Saving…' : 'Save'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="mt-3 w-full inline-flex justify-center rounded-md border border-line shadow-sm px-4 py-2 bg-card text-base font-medium text-ink-secondary hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected sm:mt-0 sm:ml-3 sm:w-auto sm:text-sm"
-                >
-                  Cancel
-                </button>
-
-                {event && (
-                  <button
-                    type="button"
-                    onClick={() => setShowDeleteConfirm(true)}
-                    className="mt-3 w-full inline-flex justify-center rounded-md border border-red-300 shadow-sm px-4 py-2 bg-card text-base font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger sm:mt-0 sm:w-auto sm:text-sm"
-                  >
-                    Delete
-                  </button>
-                )}
-              </div>
-            </form>
-          </div>
+              {causalRelationships.length > 0 && (
+                <div>
+                  <h4 className="text-sm font-semibold text-ink-secondary mb-2">Causal Relationships</h4>
+                  <div className="space-y-1">
+                    {causalRelationships.map((rel) => (
+                      <div key={rel.id} className="text-sm text-ink-secondary bg-subtle px-2 py-1 rounded">
+                        {rel.relationship_type} (Weight: {rel.weight})
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+      </form>
 
-        {/* Delete confirmation: a dialog of its own, on top of the form */}
-        <ConfirmDialog
-          isOpen={showDeleteConfirm}
-          title="Delete Event"
-          message={`“${event?.description ?? ''}”${
-            causalRelationships.length > 0
-              ? ` and its ${causalRelationships.length} causal ${causalRelationships.length === 1 ? 'link' : 'links'} will be removed.`
-              : ' will be removed.'
-          } Version history can restore the graph to before the deletion.`}
-          confirmLabel="Delete event"
-          onConfirm={handleDelete}
-          onCancel={() => setShowDeleteConfirm(false)}
-          isLoading={isLoading}
-          loadingLabel="Deleting…"
-        />
-      </div>
-    </Portal>
+      {/* Delete confirmation: a dialog of its own, on top of the form */}
+      <ConfirmDialog
+        isOpen={showDeleteConfirm}
+        title="Delete Event"
+        message={`“${event?.description ?? ''}”${
+          linksGoing > 0
+            ? ` and its ${linksGoing} causal ${linksGoing === 1 ? 'link' : 'links'} will be removed.`
+            : ' will be removed.'
+        } Version history can restore the graph to before the deletion.`}
+        confirmLabel="Delete event"
+        onConfirm={handleDelete}
+        onCancel={() => setShowDeleteConfirm(false)}
+        isLoading={isLoading}
+        loadingLabel="Deleting…"
+        graphId={boundGraphId}
+      />
+      {discardDialog}
+    </ModalBase>
   )
 }

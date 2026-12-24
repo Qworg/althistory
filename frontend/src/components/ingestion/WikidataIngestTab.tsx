@@ -6,7 +6,7 @@
  * needs.
  */
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import type { WikidataIngestRequest, WikidataQueryType } from '@/types'
 
 export interface WikidataIngestTabProps {
@@ -19,9 +19,11 @@ export interface WikidataIngestTabProps {
   formId: string
   /** Reports whether the form can be submitted as it stands. */
   onCanSubmitChange?: (canSubmit: boolean) => void
+  /** Reports whether anything was typed or pasted, which closing would lose. */
+  onTypedChange?: (typed: boolean) => void
 }
 
-export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange }: WikidataIngestTabProps) {
+export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange, onTypedChange }: WikidataIngestTabProps) {
   const [queryType, setQueryType] = useState<WikidataQueryType>('historical-events')
   const [personId, setPersonId] = useState('')
   const [subjectId, setSubjectId] = useState('')
@@ -34,6 +36,12 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
   useEffect(() => {
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
+  const typed = [personId, subjectId, customQuery].some((field) => field.trim() !== '')
+  // A layout effect, so the wizard knows before the next key: an Escape right
+  // after a paste would otherwise still close it.
+  useLayoutEffect(() => {
+    onTypedChange?.(typed)
+  }, [typed, onTypedChange])
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()

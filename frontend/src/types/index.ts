@@ -319,8 +319,9 @@ export interface ErrorState {
    * `info` is a notice, not a failure: the app changed something the user
    * should know about. `request` is a request the server refused as it stands
    * (a 4xx other than a malformed one: forbidden, not found, a conflict).
+   * `server` is a request the server answered with an error of its own (5xx).
    */
-  type: 'network' | 'validation' | 'request' | 'visualization' | 'general' | 'info'
+  type: 'network' | 'server' | 'validation' | 'request' | 'visualization' | 'general' | 'info'
   timestamp: Date
   /**
    * Set on a rate-limit notice: what was refused (its identity: a repeat
