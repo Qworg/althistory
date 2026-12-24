@@ -256,7 +256,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/graphs/:id/delete-permanently': {
     summary:
       'Remove a deleted graph for good: its contents, its versions, its backups and the finished exports made from it. ' +
-      'Needs `admin`, and the name of the graph in the body.',
+      'Needs `admin`, and the name of the graph in the body. `data.complete` is `false` when the graph is gone but some ' +
+      'of its files could not be removed: the same request again tries them, and so does the next start of the server.',
     request: 'PermanentDeletionRequest',
     requestRequired: true,
     response: 'GenericObject',

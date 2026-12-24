@@ -754,9 +754,10 @@ graphRoutes.post(
 
       res.json({
         success: true,
+        data: { complete },
         message: complete
           ? 'Graph permanently deleted'
-          : 'Graph permanently deleted. Some of its files could not be removed; the server removes them when it next starts',
+          : 'Graph permanently deleted. Some of its files could not be removed; ask again, or the server removes them when it next starts',
         requestId: req.requestId,
       });
     } catch (error) {

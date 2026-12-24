@@ -451,9 +451,9 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(container, await container.graphService.restoreGraph(id));
   }
 
-  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+  async deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }> {
     const container = await this.getInitializedContainer();
-    await container.graphService.deleteGraphPermanently(id, name);
+    return container.graphService.deleteGraphPermanently(id, name);
   }
 
   async createEvent(...[graphId, data]: Parameters<IEngine['createEvent']>): ReturnType<IEngine['createEvent']> {

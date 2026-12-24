@@ -257,7 +257,12 @@ describe('what a replay sends and says', () => {
 
   it('says the graph no longer exists when a 404 is the graph, not the item', async () => {
     enqueueMutation({ method: 'PUT', url: '/events/e9', body: {}, graphId: 'graph-gone' })
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 404 })))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) =>
+        String(url).includes('status=deleted') ? new Response('{"data":[]}', { status: 200 }) : new Response('{}', { status: 404 }),
+      ),
+    )
     const result = await replayQueuedMutations()
     expect(result.rejected).toHaveLength(1)
     expect(useGlobalStore.getState().errors[0]!.message).toContain('graph it was made in no longer exists')
@@ -289,7 +294,7 @@ describe('what a replay sends and says', () => {
     expect(useGlobalStore.getState().errors[0]!.message).toContain('graph it was made in no longer exists')
   })
 
-  it.each([403, 500])('does not call the graph gone when the probe answers %i', async (probeStatus) => {
+  it.each([403, 500])('keeps the change, and does not call the graph gone, when the probe answers %i', async (probeStatus) => {
     enqueueMutation({ method: 'PUT', url: '/events/e9', body: {}, graphId: 'graph-x' })
     vi.stubGlobal(
       'fetch',
@@ -297,7 +302,7 @@ describe('what a replay sends and says', () => {
         String(url).includes('/graphs/') ? new Response('{}', { status: probeStatus }) : new Response('{}', { status: 404 }),
       ),
     )
-    await replayQueuedMutations()
-    expect(useGlobalStore.getState().errors[0]!.message).not.toContain('no longer exists')
+    expect(await replayQueuedMutations()).toMatchObject({ remaining: 1, rejected: [] })
+    expect(useGlobalStore.getState().errors).toEqual([])
   })
 })

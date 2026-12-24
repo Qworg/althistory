@@ -618,9 +618,10 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+  async deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }> {
     try {
-      await this.client.post(`/api/graphs/${graphSegment(id)}/delete-permanently`, { name });
+      const { data } = await this.client.post(`/api/graphs/${graphSegment(id)}/delete-permanently`, { name });
+      return { complete: data?.data?.complete !== false };
     } catch (err) {
       return this.handleError(err, `permanently deleting graph ${id}`);
     }

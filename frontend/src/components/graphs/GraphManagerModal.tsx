@@ -276,6 +276,8 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       onClose={handleClose}
       title="Graph Manager"
       size="4xl"
+      // The deleted graphs are not the open one: what happens to that stops nothing there.
+      graphNotice={activeTab !== 'deleted'}
     >
       {/* Two tabs across the top. As a 12rem column of their own (with a
           repeat of the open graph under them) they left that column mostly

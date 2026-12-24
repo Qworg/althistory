@@ -366,6 +366,8 @@ export class GraphService {
   private readonly exportProblems?: GraphServiceConfig['exportProblems'];
   private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
   private readonly removeGraphData?: GraphServiceConfig['removeGraphData'];
+  /** The graphs a call is removing for good now. */
+  private readonly removing = new Set<string>();
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -684,19 +686,35 @@ export class GraphService {
    * would end with part of it.
    *
    * `complete: false` when the graph is gone but some of its files could not
-   * be removed: the next start removes them (`finishRemovals`).
+   * be removed: the same call again tries them, and so does the next start
+   * (`finishRemovals`).
    */
   async deleteGraphPermanently(id: string, name: unknown): Promise<{ complete: boolean }> {
     assertSafeGraphId(id);
+    const checkName = (of: string): void => {
+      if (typeof name === 'string' && typedName(name) === typedName(of)) return;
+      throw new ValidationError('name must be the name of the graph, exactly as it is written', 'name', name);
+    };
+    // Asked again for one whose files would not all go the last time.
+    const left = this.removing.has(id)
+      ? undefined
+      : (await this.graphRepository.unfinishedRemovals()).find((each) => each.id === id);
+    if (left && !this.removing.has(id)) {
+      if (left.name !== undefined) checkName(left.name);
+      return { complete: await this.finishRemoval(id) };
+    }
     return withGraphWrite(id, async () => {
       const graph = await this.requireDeleted(id, 'permanently deleted');
-      if (typeof name !== 'string' || typedName(name) !== typedName(graph.name)) {
-        throw new ValidationError('name must be the name of the graph, exactly as it is written', 'name', name);
+      checkName(graph.name);
+      this.removing.add(id);
+      try {
+        if (!(await this.graphRepository.beginRemoval(id))) throw new NotFoundError('Graph not found', 'Graph', id);
+        const complete = await this.finishRemoval(id);
+        this.announceRemoved(id, graph.name);
+        return { complete };
+      } finally {
+        this.removing.delete(id);
       }
-      if (!(await this.graphRepository.beginRemoval(id))) throw new NotFoundError('Graph not found', 'Graph', id);
-      const complete = await this.finishRemoval(id);
-      this.announceRemoved(id, graph.name);
-      return { complete };
     });
   }
 
