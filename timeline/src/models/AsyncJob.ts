@@ -86,7 +86,8 @@ export interface ExportJobParams {
 }
 
 export interface ExportFilters {
-  timeRange?: { start: string; end: string };
+  /** An end left out is open. */
+  timeRange?: { start?: string; end?: string };
   actors?: string[];
   targets?: string[];
   arcIds?: string[];

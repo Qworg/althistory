@@ -166,7 +166,57 @@ interface CopyGraphRequest {
   sourceGraphId?: string;
   copyType?: 'full' | 'time_range' | 'filtered';
   timeRange?: { start?: string; end?: string };
-  filter?: EntityFilter;
+  filter?: unknown;
+}
+
+/**
+ * What a filtered copy goes by, checked: a filter this server does not know,
+ * or one that names nothing, used to copy the whole graph and call it
+ * filtered (#166).
+ */
+function copyFilterOf(value: unknown): EntityFilter {
+  if (value === undefined || value === null) {
+    throw new ValidationError('filter is required for a filtered copy', 'filter');
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new ValidationError('filter must be an object', 'filter');
+  }
+  const { actors, targets, arcLevels, minConfidence, ...unknown } = value as Record<string, unknown>;
+  const unknownKeys = Object.keys(unknown);
+  if (unknownKeys.length > 0) {
+    throw new ValidationError(
+      `Unknown filter: ${unknownKeys.join(', ')}. A copy is filtered by actors, targets, arcLevels and minConfidence`,
+      `filter.${unknownKeys[0]}`
+    );
+  }
+  const names = (list: unknown, field: string): string[] | undefined => {
+    if (list === undefined) return undefined;
+    if (!Array.isArray(list) || !list.every((name) => typeof name === 'string')) {
+      throw new ValidationError(`${field} must be an array of strings`, `filter.${field}`);
+    }
+    return list.length > 0 ? list : undefined;
+  };
+  if (arcLevels !== undefined && !(Array.isArray(arcLevels) && arcLevels.every((level) => Number.isInteger(level)))) {
+    throw new ValidationError('arcLevels must be an array of whole numbers', 'filter.arcLevels');
+  }
+  if (minConfidence !== undefined && !(typeof minConfidence === 'number' && minConfidence >= 0 && minConfidence <= 1)) {
+    throw new ValidationError('minConfidence must be a number from 0 to 1', 'filter.minConfidence', minConfidence);
+  }
+  const byActor = names(actors, 'actors');
+  const byTarget = names(targets, 'targets');
+  const filter: EntityFilter = {
+    ...(byActor ? { actors: byActor } : {}),
+    ...(byTarget ? { targets: byTarget } : {}),
+    ...(arcLevels?.length ? { arcLevels } : {}),
+    ...(minConfidence ? { minConfidence } : {}),
+  };
+  if (Object.keys(filter).length === 0) {
+    throw new ValidationError(
+      'The filter names nothing to filter by: give actors, targets, arcLevels or a minConfidence above 0, or make a full copy',
+      'filter'
+    );
+  }
+  return filter;
 }
 
 /**
@@ -315,6 +365,16 @@ graphRoutes.post(
       if (!['full', 'time_range', 'filtered'].includes(copyType)) {
         throw new ValidationError('Copy type must be one of: full, time_range, filtered', 'copyType', copyType);
       }
+      // Part of a graph asked for, and the whole of it copied, is not an answer.
+      for (const [field, type] of [
+        ['timeRange', 'time_range'],
+        ['filter', 'filtered'],
+      ] as const) {
+        if (request[field] != null && copyType !== type) {
+          throw new ValidationError(`${field} is only for a copy with copyType "${type}"`, field);
+        }
+      }
+      const filter = copyType === 'filtered' ? copyFilterOf(request.filter) : undefined;
 
       let sourceGraphId = request.sourceGraphId;
       if (sourceGraphId) {
@@ -353,11 +413,6 @@ graphRoutes.post(
           throw new ValidationError('timeRange.start and timeRange.end must be valid dates', 'timeRange');
         }
       }
-
-      if (copyType === 'filtered' && !request.filter) {
-        throw new ValidationError('filter is required for a filtered copy', 'filter');
-      }
-      const filter: EntityFilter | undefined = copyType === 'filtered' ? request.filter : undefined;
 
       // Not listed, opened or written until the copy completes (#47).
       const targetGraph = await graphService.createGraph(

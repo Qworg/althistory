@@ -896,6 +896,13 @@ GET /api/graphs/copy/:id            # in_progress (with progress), completed, fa
 POST /api/graphs/copy/:id/cancel    # 202: still in_progress, with cancelling: true
 ```
 
+`copyType` is `full` (the default), `time_range` (with a `timeRange`) or
+`filtered` (with a `filter`). A filter takes `actors`, `targets`, `arcLevels`
+and `minConfidence` (0 to 1): an event is kept when an actor or a target names
+it, with the arcs it is in and those above them, and a causal link when both
+its events are kept and it is at least that sure. An unknown filter, an empty
+one, or a `timeRange` or `filter` sent with another `copyType` is a `400`.
+
 The copy's `id` is the id of the graph it makes. That graph exists as soon as
 the copy starts, with the status `copying`, and it fills while the copy runs.
 Until the copy completes it is not listed by `GET /api/graphs` (ask for

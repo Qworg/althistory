@@ -295,9 +295,15 @@ async function copyInto(
   let versionedNodes = 0;
   const beforeCopy = async (selected: ReadonlySet<string> | null): Promise<CopyPlan> => {
     checkCancel();
-    const versioned = await versionCopyFromHead(container, sourceGraphId, target.id, sourceName, selected, {
-      onProgress: during(0, VERSIONED_AT),
-    });
+    const versioned = await versionCopyFromHead(
+      container,
+      sourceGraphId,
+      target.id,
+      sourceName,
+      selected,
+      { onProgress: during(0, VERSIONED_AT) },
+      copyType === 'filtered' ? filter?.minConfidence : undefined
+    );
     versionedNodes = versioned.versionedNodes ?? 0;
     return versioned;
   };

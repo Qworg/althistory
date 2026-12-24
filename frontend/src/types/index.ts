@@ -287,7 +287,7 @@ export interface GraphCopyState {
 export interface EntityFilter {
   actors?: string[]
   targets?: string[]
-  event_types?: string[]
+  /** Causal links less sure than this are left out of the copy. */
   confidence_threshold?: number
 }
 
@@ -564,7 +564,7 @@ export interface GraphMergeResponse {
 export type ExportJobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
 
 export interface ExportFilters {
-  timeRange?: { start: string; end: string }
+  timeRange?: { start?: string; end?: string }
   actors?: string[]
   targets?: string[]
   arcIds?: string[]

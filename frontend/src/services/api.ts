@@ -1143,12 +1143,11 @@ class APIClient {
                     ...copySource(),
                     targetName,
                     copyType: 'filtered',
-                    // The copy service names the field `eventTypes`; the UI type
-                    // spells it `event_types`.
+                    // Only what was chosen: the server refuses a filter that names nothing.
                     filter: {
-                        actors: filter.actors,
-                        targets: filter.targets,
-                        eventTypes: filter.event_types
+                        ...(filter.actors?.length ? { actors: filter.actors } : {}),
+                        ...(filter.targets?.length ? { targets: filter.targets } : {}),
+                        ...(filter.confidence_threshold ? { minConfidence: filter.confidence_threshold } : {})
                     }
                 })
                 return response.data.data

@@ -209,7 +209,8 @@ its links are judged at the document's dates alone.
 
 A cross-graph reference is stored on the entity it describes (in
 `metadata.crossGraphRefs`) and hoisted here on export. There is no separate
-registry.
+registry. Althistory itself has no way to make one: a reference comes into a
+graph only with an imported document that has it.
 
 ### What an import records, and an export leaves out
 
@@ -269,6 +270,19 @@ auth and graph scoping. Query parameters:
 | `version` | number | head | Export a committed version instead of the current graph. |
 | `includeProvenance` | boolean | `false` | Add the `provenance` section. |
 | `embedReferences` | boolean | `false` | Embed referenced entities; subject to per-graph authorisation. |
+
+The filter object takes any of these, and an event must satisfy each one given:
+
+| Filter | Keeps |
+| --- | --- |
+| `timeRange` | `{ "start", "end" }`, ISO 8601: the events within it and the arcs that overlap it. Leave out one end to leave it open. |
+| `actors`, `targets` | The events by any of the actors, on any of the targets. |
+| `eventIds` | Those events. |
+| `arcIds` | Those arcs, and the events directly in one of them. |
+
+A filter not listed here, or a `filters` that names nothing, is a `400`: it
+is never read as "everything". An event comes with the arcs it is in, so when
+events are chosen by actor, target or id, the document holds only those arcs.
 
 A filtered export is a document the importer accepts. It holds the links
 whose two events it holds, each arc's ancestors as well as the arc (an arc's

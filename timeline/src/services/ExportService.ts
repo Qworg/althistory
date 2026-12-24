@@ -3,7 +3,7 @@
  */
 
 import { toAxisTime } from '@althistory/calendar';
-import type { WorldCalendarSet } from '@althistory/calendar';
+import type { AxisTime, WorldCalendarSet } from '@althistory/calendar';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -14,6 +14,7 @@ import { ResolvedGraphData } from '../repositories/VersionRepository';
 import { ExportFilters } from '../models/AsyncJob';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
+import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { createLogger, ILogger } from '../utils/logger';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import { type ExportVersion, READABLE_EXPORT_VERSIONS, exportVersionOf } from '../utils/exportVersion';
@@ -261,6 +262,20 @@ function parentArcIdOf(field: unknown, metadata: unknown): string | null {
   const recorded =
     metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
   return typeof recorded === 'string' && recorded ? recorded : null;
+}
+
+/** Whether a range that begins at `start` (open when absent) has begun by `moment`. */
+function startsBy(start: string | undefined, moment: AxisTime): boolean {
+  if (start === undefined) return true;
+  const from = toAxisTime(start);
+  return from !== null && from <= moment;
+}
+
+/** Whether a range that ends at `end` (open when absent) has not ended before `moment`. */
+function endsFrom(end: string | undefined, moment: AxisTime): boolean {
+  if (end === undefined) return true;
+  const until = toAxisTime(end);
+  return until !== null && until >= moment;
 }
 
 export class ExportService {
@@ -795,33 +810,42 @@ export class ExportService {
       pressures: {},
     };
 
+    // Each arc's parent, and which arcs are asked for: those named, or with
+    // no arc named, the ones the range overlaps. With the events chosen some
+    // other way, only the arcs those events need.
+    const parents = new Map(
+      Object.entries(data.arcs).map(([id, arc]) => {
+        const { parent_arc_id: parent, metadata } = arc as Record<string, unknown>;
+        return [id, parentArcIdOf(parent, metadata)] as const;
+      })
+    );
+    const named = filters.arcIds?.length ? new Set(filters.arcIds) : undefined;
+    const byEvent = Boolean(filters.actors?.length || filters.targets?.length || filters.eventIds?.length);
+
     // Filter events
     for (const [id, event] of Object.entries(data.events)) {
-      if (this.eventMatchesFilters(event as Record<string, unknown>, filters)) {
+      const record = event as Record<string, unknown>;
+      if (named && !arcsOfEvent(record.metadata).some((arcId) => named.has(arcId))) continue;
+      if (this.eventMatchesFilters(record, filters)) {
         result.events[id] = event;
       }
     }
 
-    // Filter arcs
+    // Filter arcs. An event comes with its arcs, and an arc with its
+    // ancestors: the importer refuses an arc whose parent is not in the
+    // document, so without them a filtered export could not be imported (#81).
+    const kept = arcsNeededBy(
+      Object.values(result.events).map((event) => (event as Record<string, unknown>).metadata),
+      parents
+    );
     for (const [id, arc] of Object.entries(data.arcs)) {
-      if (this.arcMatchesFilters(arc as Record<string, unknown>, filters)) {
-        result.arcs[id] = arc;
+      if (named ? !named.has(id) : byEvent) continue;
+      if (this.arcOverlapsRange(arc as Record<string, unknown>, filters.timeRange)) {
+        for (const needed of arcsNeededBy([{ arcId: id }], parents)) kept.add(needed);
       }
     }
-
-    // An arc comes with its ancestors: the importer refuses an arc whose
-    // parent is not in the document, so without them a filtered export could
-    // not be imported again (#81).
-    for (const id of Object.keys(result.arcs)) {
-      const seen = new Set<string>([id]);
-      let arc = result.arcs[id] as Record<string, unknown>;
-      for (;;) {
-        const parentId = parentArcIdOf(arc.parent_arc_id, arc.metadata);
-        if (parentId === null || seen.has(parentId) || data.arcs[parentId] === undefined) break;
-        seen.add(parentId);
-        result.arcs[parentId] = data.arcs[parentId];
-        arc = data.arcs[parentId] as Record<string, unknown>;
-      }
+    for (const [id, arc] of Object.entries(data.arcs)) {
+      if (kept.has(id)) result.arcs[id] = arc;
     }
 
     // Keep relationships that reference included events
@@ -869,10 +893,8 @@ export class ExportService {
     if (filters.timeRange) {
       // Exactly, on the axis: a double cannot order moments a second apart past ±285,000 years.
       const timestamp = toAxisTime(event.timestamp);
-      const start = toAxisTime(filters.timeRange.start);
-      const end = toAxisTime(filters.timeRange.end);
-
-      if (timestamp === null || start === null || end === null || timestamp < start || timestamp > end) {
+      const { start, end } = filters.timeRange;
+      if (timestamp === null || !startsBy(start, timestamp) || !endsFrom(end, timestamp)) {
         return false;
       }
     }
@@ -894,29 +916,13 @@ export class ExportService {
     return true;
   }
 
-  private arcMatchesFilters(arc: Record<string, unknown>, filters: ExportFilters): boolean {
-    // Check specific arc IDs
-    if (filters.arcIds && filters.arcIds.length > 0) {
-      if (!filters.arcIds.includes(arc.id as string)) {
-        return false;
-      }
-    }
-
-    // Check time range (arc must overlap with filter range)
-    if (filters.timeRange) {
-      const arcStart = toAxisTime(arc.start_time);
-      const arcEnd = toAxisTime(arc.end_time);
-      const filterStart = toAxisTime(filters.timeRange.start);
-      const filterEnd = toAxisTime(filters.timeRange.end);
-      if (arcStart === null || arcEnd === null || filterStart === null || filterEnd === null) return false;
-
-      // Arc overlaps if it starts before filter ends and ends after filter starts
-      if (arcEnd < filterStart || arcStart > filterEnd) {
-        return false;
-      }
-    }
-
-    return true;
+  /** Whether an arc and the range asked for have a moment in common; an end left out is open. */
+  private arcOverlapsRange(arc: Record<string, unknown>, range: ExportFilters['timeRange']): boolean {
+    if (!range) return true;
+    const arcStart = toAxisTime(arc.start_time);
+    const arcEnd = toAxisTime(arc.end_time);
+    if (arcStart === null || arcEnd === null) return false;
+    return startsBy(range.start, arcEnd) && endsFrom(range.end, arcStart);
   }
 
   /** The graph's data without what an import wrote about itself in it (see `importStamps.ts`). */

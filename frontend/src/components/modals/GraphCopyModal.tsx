@@ -22,8 +22,7 @@ type CopyType = 'branch' | 'full' | 'time_range' | 'filtered'
 const EMPTY_FILTER: EntityFilter = {
   actors: [],
   targets: [],
-  event_types: [],
-  confidence_threshold: 0.5
+  confidence_threshold: 0
 }
 
 /**
@@ -84,7 +83,13 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const isBranch = selectedCopyType === 'branch'
   const isBusy = isCreatingCopy || branchGraph.isPending
   const trimmedName = copyState.copyName.trim()
-  const canSubmit = trimmedName.length > 0 && !isBusy && (!isBranch || !!activeGraph)
+  // A filter that names nothing would be the whole graph: that is a full copy.
+  const filterIsEmpty =
+    selectedCopyType === 'filtered' &&
+    !filterConfig.actors?.length &&
+    !filterConfig.targets?.length &&
+    !filterConfig.confidence_threshold
+  const canSubmit = trimmedName.length > 0 && !isBusy && (!isBranch || !!activeGraph) && !filterIsEmpty
 
   const handleCreateBranch = useCallback(async () => {
     if (!activeGraph) return
@@ -144,7 +149,6 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const currentFilter: EntityFilter = {
       actors: activeFilters.actors,
       targets: activeFilters.targets,
-      event_types: activeFilters.eventTypes,
       confidence_threshold: activeFilters.confidenceThreshold
     }
     setFilterConfig(currentFilter)
@@ -182,7 +186,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     {
       value: 'filtered',
       label: 'Filtered copy',
-      detail: 'Only the events matching actors, targets and a confidence threshold, as an independent graph.'
+      detail: 'Only the events of the actors or targets you choose, with their arcs and the links between them, as an independent graph.'
     }
   ]
 
@@ -400,7 +404,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 {/* Confidence Threshold */}
                 <div>
                   <label htmlFor="confidence-threshold" className="block text-sm font-medium text-ink mb-2">
-                    Confidence threshold: <span className="font-mono-code">{filterConfig.confidence_threshold}</span>
+                    Least confidence a link needs: <span className="font-mono-code">{(filterConfig.confidence_threshold ?? 0).toFixed(1)}</span>
                   </label>
                   <input
                     id="confidence-threshold"
@@ -408,24 +412,31 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     min="0"
                     max="1"
                     step="0.1"
-                    value={filterConfig.confidence_threshold || 0.5}
+                    value={filterConfig.confidence_threshold ?? 0}
                     onChange={(e) => setFilterConfig(prev => ({
                       ...prev,
                       confidence_threshold: parseFloat(e.target.value)
                     }))}
-                    aria-valuemin={0}
-                    aria-valuemax={1}
-                    aria-valuenow={filterConfig.confidence_threshold || 0.5}
+                    aria-describedby="confidence-help"
                     className="w-full accent-[var(--accent-selected)]"
                     disabled={isBusy}
                   />
                   <div className="flex justify-between text-xs text-ink-muted mt-1">
-                    <span className="font-mono-code">0.0 (low)</span>
-                    <span className="font-mono-code">1.0 (high)</span>
+                    <span className="font-mono-code">0.0 (every link)</span>
+                    <span className="font-mono-code">1.0 (certain)</span>
                   </div>
+                  <p id="confidence-help" className="text-xs text-ink-muted mt-1">
+                    Causal links less sure than this are left out. It does not leave out events.
+                  </p>
                 </div>
               </div>
             </fieldset>
+          )}
+
+          {filterIsEmpty && (
+            <p role="status" className="text-sm text-ink-secondary">
+              Choose an actor, a target or a confidence to filter by. To copy everything, choose Full copy.
+            </p>
           )}
         </div>
       )}

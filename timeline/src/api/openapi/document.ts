@@ -325,7 +325,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         description: 'The graph to copy. Without it the active graph is copied. The key must be allowed to read it.',
       },
-      copyType: { type: 'string', enum: ['full', 'time_range', 'filtered'], description: '`full` by default.' },
+      copyType: {
+        type: 'string',
+        enum: ['full', 'time_range', 'filtered'],
+        description: '`full` by default; a `timeRange` or a `filter` needs its own type.',
+      },
       timeRange: {
         type: 'object',
         description:
@@ -333,7 +337,24 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         properties: { start: { type: 'string' }, end: { type: 'string' } },
         required: ['start', 'end'],
       },
-      filter: { type: 'object', description: 'Required for a `filtered` copy: which entities to keep.' },
+      filter: {
+        type: 'object',
+        description:
+          'Required for a `filtered` copy: what to keep. At least one must be given, and one not listed here is a 400. An event is kept when any of actors and targets names it, with the arcs it is in and those above them.',
+        additionalProperties: false,
+        properties: {
+          actors: { type: 'array', items: { type: 'string' } },
+          targets: { type: 'array', items: { type: 'string' } },
+          arcLevels: { type: 'array', items: { type: 'integer' }, description: 'Keep the arcs of these levels.' },
+          minConfidence: {
+            type: 'number',
+            minimum: 0,
+            maximum: 1,
+            description:
+              'Leave out the causal links less sure than this (a link that records no confidence counts as 0.7). Given alone, every event and arc is kept.',
+          },
+        },
+      },
     },
     required: ['targetName'],
   },
@@ -750,7 +771,23 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       graphId: { type: 'string' },
       scope: { type: 'string', enum: ['full', 'filtered'] },
-      filters: { type: 'object' },
+      filters: {
+        type: 'object',
+        description:
+          'Required for `filtered`, refused for `full`. At least one must be given, and one not listed here is a 400; an event must satisfy each. An event comes with the arcs it is in.',
+        additionalProperties: false,
+        properties: {
+          timeRange: {
+            type: 'object',
+            description: 'ISO 8601; an end left out is open.',
+            properties: { start: { type: 'string' }, end: { type: 'string' } },
+          },
+          actors: { type: 'array', items: { type: 'string' } },
+          targets: { type: 'array', items: { type: 'string' } },
+          arcIds: { type: 'array', items: { type: 'string' } },
+          eventIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
       includeProvenance: { type: 'boolean' },
       embedReferences: { type: 'boolean' },
       version: { type: 'integer' },
