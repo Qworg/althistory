@@ -7,7 +7,7 @@
  *
  * In a graph with a world calendar the server tells the model how the world
  * dates things, so "141 AR" lands on the stored year 1140; the pattern reader
- * cannot read invented dates, and the tab says so. The time range takes stored
+ * reads only the world's own notation, and the tab says so. The time range takes stored
  * dates, with the world date under each.
  */
 
@@ -26,13 +26,24 @@ export interface TextIngestTabProps {
   formId: string
   /** Reports whether the form can be submitted as it stands. */
   onCanSubmitChange?: (canSubmit: boolean) => void
+  /** False when the server has no language model; undefined while unknown. */
+  modelAvailable?: boolean
   /** Reports whether anything was typed or pasted, which closing would lose. */
   onTypedChange?: (typed: boolean) => void
 }
 
-export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange, onTypedChange }: TextIngestTabProps) {
+export function TextIngestTab({
+  onSubmit,
+  isSubmitting,
+  formId,
+  onCanSubmitChange,
+  modelAvailable,
+  onTypedChange,
+}: TextIngestTabProps) {
   const [text, setText] = useState('')
-  const [useLLM, setUseLLM] = useState(true)
+  const [wantsLLM, setUseLLM] = useState(true)
+  const noModel = modelAvailable === false
+  const useLLM = wantsLLM && !noModel
   const [defaultActors, setDefaultActors] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
@@ -163,11 +174,18 @@ export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChang
         <input
           type="checkbox"
           checked={useLLM}
+          disabled={noModel}
+          aria-describedby={noModel ? 'ingest-text-no-model' : undefined}
           onChange={(event) => setUseLLM(event.target.checked)}
-          className="h-4 w-4 rounded border-line text-baseline focus:ring-selected"
+          className="h-4 w-4 rounded border-line text-baseline focus:ring-selected disabled:opacity-50"
         />
         Use LLM extraction
       </label>
+      {noModel && (
+        <p id="ingest-text-no-model" className="text-xs text-ink-secondary">
+          No language model is set up on this server, so the text is read by pattern rules.
+        </p>
+      )}
 
     </form>
   )
@@ -176,7 +194,7 @@ export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChang
 /**
  * What a world's calendars mean for the text: the model is told them and
  * reads its dates in them (as the range above is written); the pattern
- * reader knows only Gregorian dates.
+ * reader reads only the world's notation.
  */
 function WorldCalendarNote({ calendar, useLLM }: { calendar: GraphCalendar; useLLM: boolean }) {
   const name = calendarIn(calendar).definition.name
@@ -191,8 +209,8 @@ function WorldCalendarNote({ calendar, useLLM }: { calendar: GraphCalendar; useL
         </>
       ) : (
         <>
-          This graph keeps {name}, but the pattern reader only reads Gregorian dates, which this world does not
-          use. Use LLM extraction to read dates like “{example}”.
+          This graph keeps {name}. Without a language model only dates written in its own way (“{example}”) are
+          read; other sentences arrive undated, for you to date in the review.
         </>
       )}
     </p>

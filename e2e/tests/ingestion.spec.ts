@@ -39,7 +39,7 @@ test.describe('ingestion wizard', () => {
     await expect(dialog.getByRole('heading', { name: 'Arcs (1/1 selected)' })).toBeVisible()
     await expect(dialog.getByLabel('Select event evt-1')).toBeChecked()
     await expect(dialog.getByLabel('Select event evt-2')).not.toBeChecked()
-    await expect(dialog.getByLabel('Description for event evt-1')).toHaveValue('Battle of Hastings')
+    await expect(dialog.getByLabel('Description for event evt-1')).toHaveValue('Harold is killed at Hastings')
     await expect(dialog.getByLabel('Actor for event evt-1')).toHaveValue('Harold Godwinson')
     await expect(dialog.getByText('1 validation issue')).toBeVisible()
 

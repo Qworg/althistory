@@ -997,7 +997,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       jobId: { type: 'string' },
-      status: { type: 'string' },
+      status: {
+        type: 'string',
+        description:
+          "The job's status. `imported` means the entities are in a graph already, and the extraction is empty.",
+      },
       extraction: {
         type: 'object',
         properties: {
@@ -1142,7 +1146,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       anchorEventId: { type: 'string', description: 'The event the simulation continues from.' },
-      seedContext: { type: 'string', description: 'What to steer the simulation by, in words.' },
+      seedContext: {
+        type: 'string',
+        description:
+          'Recorded on every simulated event. It does not change what is generated (no language model is used).',
+      },
       steps: { type: 'integer', minimum: 1 },
       stepDurationMs: { type: 'integer', minimum: 1, description: 'The time between steps, in milliseconds.' },
       aggressiveness: { type: 'number', minimum: 0, maximum: 1 },
@@ -1269,6 +1277,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       targetGraphId: { type: 'string' },
       mode: { type: 'string', enum: ['merge', 'replace', 'create-new'] },
       conflictResolution: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+      confirmReimport: {
+        type: 'boolean',
+        description:
+          'Approve a job whose earlier import was cut off by a restart (`interrupted`) and may already be in the graph.',
+      },
     },
   },
   Suggestions: {
@@ -1830,6 +1843,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       timestamp: { type: 'string', format: 'date-time' },
       service: { type: 'string' },
+      languageModel: {
+        type: 'object',
+        properties: { configured: { type: 'boolean' } },
+        description:
+          'Whether a language model is set up. Without one, ingestion and generation use rules and templates.',
+      },
     },
     required: ['status'],
   },

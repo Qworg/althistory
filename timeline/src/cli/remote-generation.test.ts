@@ -402,6 +402,7 @@ describe('RemoteEngine generation against the real routes', () => {
     const base = await engine.generateTimeline({
       premise: 'Base',
       divergencePoint: 'A turning',
+      startDate: '1914-06-28',
       eventCount: 4,
       graphName: 'Base',
     });

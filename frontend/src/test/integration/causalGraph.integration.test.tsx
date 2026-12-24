@@ -208,7 +208,7 @@ describe('Causal Graph Integration Tests', () => {
         </TestProviders>
       )
 
-      expect(screen.queryByText('AI Suggestions')).not.toBeInTheDocument()
+      expect(screen.queryByText('Suggested links')).not.toBeInTheDocument()
     })
 
     it('lists a row for each suggestion between the events it is given', () => {
@@ -226,7 +226,7 @@ describe('Causal Graph Integration Tests', () => {
         </TestProviders>
       )
 
-      expect(screen.getByText('AI Suggestions')).toBeInTheDocument()
+      expect(screen.getByText('Suggested links')).toBeInTheDocument()
       expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(3)
     })
   })

@@ -20,7 +20,10 @@
  * cannot be imported twice.
  */
 
-import { type WorldCalendarSet, parseIsoInstant, readWorldTimestamp } from '@althistory/calendar';
+import { type WorldCalendarSet, parseIsoInstant, readWorldTimestamp, toAxisTime } from '@althistory/calendar';
+import * as fs from 'fs';
+import * as path from 'path';
+import { createLogger } from '../../utils/logger';
 import { exportVersionOf } from '../../utils/exportVersion';
 import * as crypto from 'crypto';
 import { AppError, ValidationError } from '../../utils/errors';
@@ -61,13 +64,21 @@ export interface ImportExecutor {
   destroy?(): Promise<void>;
 }
 
+const logger = createLogger('IngestionOrchestrator');
+
 /** Editable fields, spanning both event and arc shapes. */
 export type ExtractedEdit = Partial<ExtractedEvent> & Partial<ExtractedArc>;
 
 export interface IngestionJob {
   id: string;
   source: ExtractionResultSource;
-  status: 'extracting' | 'review' | 'imported' | 'failed';
+  status: 'extracting' | 'review' | 'importing' | 'imported' | 'failed';
+  /** The server stopped while this review was being imported: it may be in the graph already. */
+  interrupted?: boolean;
+  /** The graph an import under way is writing into ('' when it names none); absent before there is one. */
+  writingInto?: string;
+  /** The graphs that imports cut off by a restart were writing into. */
+  maybeImportedInto?: string[];
   progress?: number;
   createdAt: string;
   updatedAt: string;
@@ -92,32 +103,204 @@ export interface IngestionJobStore {
   delete(id: string): boolean;
 }
 
-/** Bounded in-memory store. Evicted oldest-first once `maxJobs` is reached. */
+/** A review is dropped a week after it last changed. */
+const JOB_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+/** The most the saved reviews take on disk; the oldest go first. */
+const MAX_SAVED_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Bounded in-memory store. Evicted oldest-first once `maxJobs` is reached, and
+ * a job past its week is gone at the next read or write.
+ */
 export class InMemoryIngestionJobStore implements IngestionJobStore {
   private readonly jobs = new Map<string, IngestionJob>();
 
-  constructor(private readonly maxJobs: number = 200) {}
+  constructor(
+    private readonly maxJobs: number = 200,
+    protected readonly now: () => Date = () => new Date()
+  ) {}
 
   set(job: IngestionJob): void {
+    this.expire();
     this.jobs.delete(job.id);
     this.jobs.set(job.id, job);
-    while (this.jobs.size > this.maxJobs) {
-      const oldest = this.jobs.keys().next().value;
-      if (oldest === undefined) break;
-      this.jobs.delete(oldest);
+    for (const [id, held] of this.jobs) {
+      if (this.jobs.size <= this.maxJobs) break;
+      // One being imported is never dropped.
+      if (held.status !== 'importing' && id !== job.id) this.delete(id);
     }
   }
 
   get(id: string): IngestionJob | undefined {
-    return this.jobs.get(id);
+    const job = this.jobs.get(id);
+    if (job && this.isExpired(job)) {
+      this.delete(id);
+      return undefined;
+    }
+    return job;
   }
 
   list(): IngestionJob[] {
+    this.expire();
     return [...this.jobs.values()];
   }
 
   delete(id: string): boolean {
     return this.jobs.delete(id);
+  }
+
+  protected ids(): string[] {
+    return [...this.jobs.keys()];
+  }
+
+  protected isImporting(id: string): boolean {
+    return this.jobs.get(id)?.status === 'importing';
+  }
+
+  protected isExpired(job: IngestionJob): boolean {
+    // One being imported is in use, however old.
+    return job.status !== 'importing' && this.now().getTime() - Date.parse(job.updatedAt) > JOB_LIFETIME_MS;
+  }
+
+  private expire(): void {
+    for (const job of [...this.jobs.values()]) if (this.isExpired(job)) this.delete(job.id);
+  }
+}
+
+/**
+ * The in-memory store, kept as one file per job, so a review survives a
+ * restart. The files hold pasted text, so they live in the data directory with
+ * the graphs. A file that cannot be read is set aside as `<name>.bad` and never
+ * stops the server.
+ */
+export class FileIngestionJobStore extends InMemoryIngestionJobStore {
+  private readonly sizes = new Map<string, number>();
+
+  constructor(
+    private readonly directory: string,
+    maxJobs: number = 200,
+    now: () => Date = () => new Date(),
+    private readonly maxBytes: number = MAX_SAVED_BYTES
+  ) {
+    super(maxJobs, now);
+    this.load();
+  }
+
+  override set(job: IngestionJob): void {
+    super.set(job);
+    this.save(job);
+    let total = [...this.sizes.values()].reduce((sum, size) => sum + size, 0);
+    for (const id of this.ids()) {
+      if (total <= this.maxBytes) break;
+      if (id === job.id || this.isImporting(id)) continue;
+      total -= this.sizes.get(id) ?? 0;
+      this.delete(id);
+    }
+  }
+
+  override delete(id: string): boolean {
+    if (this.sizes.delete(id)) this.attempt('removed', () => fs.rmSync(this.fileOf(id), { force: true }));
+    return super.delete(id);
+  }
+
+  private fileOf(id: string): string {
+    return path.join(this.directory, `${id}.json`);
+  }
+
+  private load(): void {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(this.directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logger.warn('Saved ingestion reviews could not be read', { directory: this.directory });
+      }
+    }
+    const found: Array<{ job: IngestionJob; size: number }> = [];
+    for (const name of names) {
+      const file = path.join(this.directory, name);
+      if (name.endsWith('.tmp')) this.attempt('removed', () => fs.rmSync(file, { force: true }));
+      if (!name.endsWith('.json')) continue;
+      const read = readJob(file, name.slice(0, -'.json'.length));
+      if (!read) {
+        logger.warn('A saved ingestion review could not be read; it is kept aside', { file: `${file}.bad` });
+        this.attempt('set aside', () => fs.renameSync(file, `${file}.bad`));
+      } else {
+        found.push(read);
+      }
+    }
+    found.sort((a, b) => a.job.updatedAt.localeCompare(b.job.updatedAt));
+    for (const { job, size } of found) {
+      this.sizes.set(job.id, size);
+      // An extraction cut off by the restart is never finished.
+      if (job.status === 'extracting' || this.isExpired(job)) {
+        this.delete(job.id);
+        continue;
+      }
+      // An import cut off by it may have written: only a confirmed approval runs it again.
+      super.set(job.status === 'importing' ? cutOffImport(job) : job);
+    }
+  }
+
+  /** Whole or not at all. A write that fails leaves the job in memory, as before. */
+  private save(job: IngestionJob): void {
+    if (!SAFE_JOB_ID.test(job.id)) return;
+    this.attempt('saved', () => {
+      const text = JSON.stringify(job);
+      fs.mkdirSync(this.directory, { recursive: true });
+      const temporary = `${this.fileOf(job.id)}.${process.pid}.tmp`;
+      fs.writeFileSync(temporary, text, { mode: 0o600 });
+      fs.renameSync(temporary, this.fileOf(job.id));
+      this.sizes.set(job.id, Buffer.byteLength(text));
+    });
+  }
+
+  private attempt(done: string, run: () => void): void {
+    try {
+      run();
+    } catch (error) {
+      logger.warn(`An ingestion review could not be ${done}`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+/** A job whose import a restart cut off, awaiting review again. */
+function cutOffImport({ writingInto, ...job }: IngestionJob): IngestionJob {
+  // With no graph yet, nothing can have been written.
+  if (writingInto === undefined) return { ...job, status: 'review' };
+  return {
+    ...job,
+    status: 'review',
+    interrupted: true,
+    maybeImportedInto: [...(job.maybeImportedInto ?? []), writingInto],
+  };
+}
+
+const SAFE_JOB_ID = /^[A-Za-z0-9_-]+$/;
+
+const JOB_STATUSES: ReadonlySet<unknown> = new Set(['extracting', 'review', 'importing', 'imported', 'failed']);
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The job a file holds, or null when it is not one. */
+function readJob(file: string, id: string): { job: IngestionJob; size: number } | null {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    const job: unknown = JSON.parse(text);
+    if (!isObject(job) || job.id !== id || !SAFE_JOB_ID.test(id) || !JOB_STATUSES.has(job.status)) return null;
+    if (typeof job.updatedAt !== 'string' || !parseIsoInstant(job.updatedAt)) return null;
+    const { extraction } = job;
+    if (!isObject(extraction) || !Array.isArray(job.validationIssues) || !Array.isArray(extraction.sources))
+      return null;
+    for (const list of [extraction.events, extraction.arcs, extraction.relationships]) {
+      if (!Array.isArray(list) || !list.every((item) => isObject(item) && typeof item.tempId === 'string')) return null;
+    }
+    return { job: job as unknown as IngestionJob, size: Buffer.byteLength(text) };
+  } catch {
+    return null;
   }
 }
 
@@ -145,8 +328,24 @@ export class IngestionJobStateError extends AppError {
 
 /** A graph made for one approval, and removed again if the import does not go in. */
 export interface NewTargetGraph {
+  /** Make the graph, hidden. */
   create(): Promise<string>;
+  /** Show it: the import into it has succeeded. */
+  release(graphId: string): Promise<void>;
   remove(graphId: string): Promise<void>;
+}
+
+/** Remove a graph made for an import that did not go in. A failure here never hides why it did not. */
+async function discard(graph: NewTargetGraph, graphId: string): Promise<void> {
+  try {
+    await graph.remove(graphId);
+  } catch (error) {
+    // Left hidden: the next start removes it.
+    logger.warn('A graph made for a failed import could not be removed', {
+      graphId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export class IngestionValidationError extends Error {
@@ -168,6 +367,8 @@ export interface ApproveIngestionRequest {
   mode?: ImportMode;
   conflictResolution?: ConflictResolution;
   userId?: string;
+  /** Import a review again although an earlier import of it may have written. */
+  confirmReimport?: boolean;
 }
 
 export interface IngestionOrchestratorDeps {
@@ -178,6 +379,10 @@ export interface IngestionOrchestratorDeps {
   };
   importExecutor: ImportExecutor;
   jobStore?: IngestionJobStore;
+  /** The events a graph already holds, so an approval can say which it repeats. */
+  /** Whether a graph is there to be opened: asked after a restart cut off an import into it. */
+  graphKept?: (graphId: string) => Promise<boolean>;
+  existingEvents?: (graphId: string) => Promise<Array<{ description: string; timestamp: string | Date }>>;
   now?: () => Date;
   idFactory?: () => string;
 }
@@ -186,6 +391,8 @@ export class IngestionOrchestrator {
   private readonly extractors: IngestionOrchestratorDeps['extractors'];
   private readonly importExecutor: ImportExecutor;
   private readonly jobStore: IngestionJobStore;
+  private readonly existingEvents: IngestionOrchestratorDeps['existingEvents'];
+  private readonly graphKept: IngestionOrchestratorDeps['graphKept'];
   private readonly now: () => Date;
   private readonly idFactory: () => string;
   private initPromise: Promise<void> | null = null;
@@ -194,7 +401,9 @@ export class IngestionOrchestrator {
   constructor(deps: IngestionOrchestratorDeps) {
     this.extractors = deps.extractors;
     this.importExecutor = deps.importExecutor;
-    this.jobStore = deps.jobStore ?? new InMemoryIngestionJobStore();
+    this.jobStore = deps.jobStore ?? new InMemoryIngestionJobStore(200, deps.now);
+    this.existingEvents = deps.existingEvents;
+    this.graphKept = deps.graphKept;
     this.now = deps.now ?? (() => new Date());
     this.idFactory = deps.idFactory ?? (() => newTempId('ingest'));
   }
@@ -294,7 +503,7 @@ export class IngestionOrchestrator {
     const job = this.requireJob(jobId, ownerKeyId);
     return {
       jobId: job.id,
-      status: 'review',
+      status: job.status,
       extraction: job.extraction,
       validationIssues: job.validationIssues,
     };
@@ -303,6 +512,9 @@ export class IngestionOrchestrator {
   /** False for an unknown job, or one owned by a different API key. */
   deleteJob(jobId: string, ownerKeyId?: string): boolean {
     if (!this.getJob(jobId, ownerKeyId)) return false;
+    if (this.approving.has(jobId)) {
+      throw new IngestionJobStateError(`Ingestion job ${jobId} is being imported and cannot be discarded now`);
+    }
     return this.jobStore.delete(jobId);
   }
 
@@ -326,6 +538,11 @@ export class IngestionOrchestrator {
     /** Makes the graph to write into, once the approval has passed every check. */
     newGraph?: NewTargetGraph
   ): Promise<ImportResult> {
+    // Awaited only for a review a restart cut off, and before the job is looked
+    // at: an ordinary approval is saved as `importing` in the turn it arrives.
+    const pending = this.requireJob(jobId, ownerKeyId);
+    const cutOff =
+      request.confirmReimport !== true && pending.maybeImportedInto ? await this.mayBeImported(pending) : false;
     const job = this.requireJob(jobId, ownerKeyId);
     // A second approval while the first is still writing would import twice.
     if (this.approving.has(job.id)) {
@@ -333,6 +550,12 @@ export class IngestionOrchestrator {
     }
     if (job.status !== 'review') {
       throw new IngestionJobStateError(`Ingestion job ${job.id} is not awaiting review (status: ${job.status})`);
+    }
+    if (cutOff) {
+      throw new IngestionJobStateError(
+        `Ingestion job ${job.id} may already have been imported: the server stopped during its import. ` +
+          'Check the graph, then approve again with "confirmReimport": true.'
+      );
     }
     const unknown = unknownIds(job.extraction, request);
     if (unknown.length > 0) {
@@ -356,44 +579,104 @@ export class IngestionOrchestrator {
       throw new ValidationError('Nothing was chosen to import', 'approvedEventIds');
     }
 
+    // Saved before anything is awaited, so a restart knows an import had begun.
     this.approving.add(job.id);
+    job.writingInto = newGraph ? undefined : (request.targetGraphId ?? '');
+    this.record(job, 'importing');
     try {
       await this.ensureInitialized();
+      // Hidden until the import succeeds: a server stopped before then removes it at its next start.
       const created = newGraph ? await newGraph.create() : undefined;
       const graphId = created ?? request.targetGraphId;
       let result: ImportResult;
       try {
+        if (created) {
+          job.writingInto = created;
+          this.record(job, 'importing');
+        }
         const exportData = toAlthistoryExport(selected, {
           graphId,
           graphName: 'Ingestion import',
           userId: request.userId,
           now: this.now,
         });
+        // Read before the import, which would otherwise match itself.
+        const repeated = await this.countRepeats(selected, graphId);
         result = await this.importExecutor.executeImport(exportData, {
           graphId,
           mode: request.mode ?? 'merge',
           conflictResolution: request.conflictResolution ?? 'skip',
           userId: request.userId,
         });
+        if (result.success && repeated > 0) {
+          result.warnings = [
+            ...(result.warnings ?? []),
+            {
+              path: 'data.events',
+              code: 'ALREADY_IN_GRAPH',
+              message:
+                repeated === 1
+                  ? '1 imported event repeats one already in the graph (same description and date)'
+                  : `${repeated} imported events repeat ones already in the graph (same description and date)`,
+            },
+          ];
+        }
+        if (created && result.success) await newGraph!.release(created);
       } catch (error) {
-        if (created) await newGraph!.remove(created);
+        if (created) await discard(newGraph!, created);
         throw error;
       }
+      delete job.writingInto;
       if (created && !result.success) {
         // As for a thrown error: nothing is left, and the review can be approved again.
-        await newGraph!.remove(created);
+        await discard(newGraph!, created);
+        this.record(job, 'review');
         return result;
       }
 
       job.importResult = result;
-      job.status = result.success ? 'imported' : 'failed';
-      job.updatedAt = this.now().toISOString();
-      this.jobStore.set(job);
+      // What was imported is in the graph now; the text need not be kept.
+      if (result.success) {
+        job.extraction = { events: [], arcs: [], relationships: [], sources: [], overallConfidence: 0 };
+        job.validationIssues = [];
+      }
+      delete job.interrupted;
+      delete job.maybeImportedInto;
+      this.record(job, result.success ? 'imported' : 'failed');
 
       return result;
+    } catch (error) {
+      delete job.writingInto;
+      this.record(job, 'review');
+      throw error;
     } finally {
       this.approving.delete(job.id);
     }
+  }
+
+  private record(job: IngestionJob, status: IngestionJob['status']): void {
+    job.status = status;
+    job.updatedAt = this.now().toISOString();
+    this.jobStore.set(job);
+  }
+
+  /** Whether an import a restart cut off may be in a graph that is still there. */
+  private async mayBeImported(job: IngestionJob): Promise<boolean> {
+    for (const graphId of job.maybeImportedInto ?? []) {
+      // No graph named, or one that cannot be read, counts as there.
+      if (!graphId || !this.graphKept || (await this.graphKept(graphId).catch(() => true))) return true;
+    }
+    return false;
+  }
+
+  /** How many chosen events the graph already holds, by description and date. A graph that cannot be read has none. */
+  private async countRepeats(selected: ExtractionResult, graphId: string | undefined): Promise<number> {
+    if (!graphId || !this.existingEvents) return 0;
+    const key = (description: string, timestamp: string | Date): string =>
+      `${description.trim().toLowerCase()}\u0000${toAxisTime(timestamp)}`;
+    const held = await this.existingEvents(graphId).catch(() => []);
+    const known = new Set(held.map((event) => key(event.description, event.timestamp)));
+    return selected.events.filter((event) => known.has(key(event.description, event.timestamp))).length;
   }
 
   async destroy(): Promise<void> {
@@ -558,7 +841,9 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
       issues.push(issue(event.tempId, 'event', 'error', 'Event target is required'));
     }
     const time = strictTime(event.timestamp, calendar);
-    if (time === null) {
+    if (!event.timestamp.trim()) {
+      issues.push(issue(event.tempId, 'event', 'error', 'No date yet: give one to import this row'));
+    } else if (time === null) {
       issues.push(issue(event.tempId, 'event', 'error', `Invalid event timestamp: ${event.timestamp}`));
     } else if (!calendar && time > BigInt(Date.now())) {
       // (An invented world's timeline has no "now".)
@@ -643,6 +928,11 @@ function issue(
   return { entityTempId, entityType, severity, message };
 }
 
+/** How an entity was read: by a language model, by text rules, or taken from structured data. */
+export function extractionMethodOf(type: ExtractionResultSource): 'model' | 'rules' | 'data' {
+  return type === 'llm' ? 'model' : type === 'wikidata' ? 'data' : 'rules';
+}
+
 export interface ExportConversionOptions {
   graphId?: string;
   graphName: string;
@@ -666,6 +956,7 @@ export function toAlthistoryExport(extraction: ExtractionResult, options: Export
         ? { datePrecision: event.datePrecision, ...(event.dateCalendar ? { dateCalendar: event.dateCalendar } : {}) }
         : {}),
       extractionSource: event.source.type,
+      extractionMethod: extractionMethodOf(event.source.type),
       aiGenerated: event.source.type === 'llm',
       sourceUrl: event.source.url,
       articleTitle: event.source.articleTitle,

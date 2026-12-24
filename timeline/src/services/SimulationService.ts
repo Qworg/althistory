@@ -65,18 +65,42 @@ const DOMAIN_PRESSURE: Record<SimulationDomain, PressureType> = {
   environmental: 'environmental',
 };
 
-/** Domain-specific sentence frames used to describe a synthesised milestone. */
-const DOMAIN_TEMPLATES: Record<SimulationDomain, (actor: string, target: string) => string> = {
-  political: (actor, target) =>
-    `${actor} consolidates political control over ${target} as rival factions are marginalised`,
-  military: (actor, target) => `${actor} mobilises armed forces against ${target}, escalating a regional confrontation`,
-  economic: (actor, target) =>
-    `${actor} restructures trade and industry with ${target}, redirecting the flow of resources`,
-  scientific: (actor, target) =>
-    `${actor} achieves a technological breakthrough that reshapes its standing with ${target}`,
-  social: (actor, target) => `${actor} undergoes sweeping social change that redefines its relationship with ${target}`,
-  environmental: (actor, target) =>
-    `${actor} is forced to adapt as environmental pressures reshape its dealings with ${target}`,
+/**
+ * Fill-in-the-blank sentences, taken in turn so that the hops of a run do not
+ * repeat one another. No language model writes them, and the events say so
+ * (`metadata.generationSource: 'template'`).
+ */
+const DOMAIN_TEMPLATES: Record<SimulationDomain, Array<(actor: string, target: string) => string>> = {
+  political: [
+    (actor, target) => `${actor} gains political control over ${target} as rival factions are pushed aside`,
+    (actor, target) => `${actor} presses a new settlement on ${target}`,
+    (actor, target) => `Opposition to ${actor} gathers around ${target}`,
+  ],
+  military: [
+    (actor, target) => `${actor} mobilises armed forces against ${target}`,
+    (actor, target) => `Fighting spreads between ${actor} and ${target}`,
+    (actor, target) => `${actor} and ${target} agree an uneasy truce`,
+  ],
+  economic: [
+    (actor, target) => `${actor} restructures trade with ${target}`,
+    (actor, target) => `Money and goods move from ${target} towards ${actor}`,
+    (actor, target) => `${actor} and ${target} dispute taxes and tariffs`,
+  ],
+  scientific: [
+    (actor, target) => `${actor} makes a technical advance that changes dealings with ${target}`,
+    (actor, target) => `${target} takes up methods first used by ${actor}`,
+    (actor, target) => `${actor} and ${target} compete to build on new knowledge`,
+  ],
+  social: [
+    (actor, target) => `Social change around ${actor} alters relations with ${target}`,
+    (actor, target) => `Unrest grows between ${actor} and ${target}`,
+    (actor, target) => `${actor} introduces reforms that reach ${target}`,
+  ],
+  environmental: [
+    (actor, target) => `Environmental strain changes how ${actor} deals with ${target}`,
+    (actor, target) => `${actor} and ${target} compete for scarcer resources`,
+    (actor, target) => `${actor} recovers ground lost to hard conditions, with help from ${target}`,
+  ],
 };
 
 /** How aggressively the engine should push each forward step. */
@@ -332,6 +356,7 @@ export class SimulationService {
         anchor,
         aggressiveness,
         seedContext: request.seedContext,
+        step: index,
       });
 
       const validation = this.validationService.validateCreateEvent({
@@ -669,12 +694,17 @@ export class SimulationService {
     anchor: Event;
     aggressiveness: number;
     seedContext?: string;
+    step: number;
   }): Event {
     const actor = this.mostFrequent(input.window.map((e) => e.actor)) ?? input.anchor.actor;
-    const target = this.mostFrequent(input.window.map((e) => e.target)) ?? input.anchor.target;
-    const template = DOMAIN_TEMPLATES[input.domain];
+    // Never the actor again: the busiest other party, or nobody named.
+    const target =
+      this.mostFrequent(input.window.map((e) => e.target).filter((name) => name !== actor)) ??
+      [input.anchor.target, input.anchor.actor].find((name) => name !== actor) ??
+      'others';
+    const templates = DOMAIN_TEMPLATES[input.domain];
 
-    const description = `${template(actor, target)} (${input.pressure.description.toLowerCase()})`;
+    const description = templates[input.step % templates.length]!(actor, target);
     const importance = this.round(Math.min(1, 0.5 + input.aggressiveness * 0.5));
 
     return new Event({
@@ -684,6 +714,8 @@ export class SimulationService {
       timestamp: input.timestamp,
       metadata: {
         simulated: true,
+        generationSource: 'template',
+        pressureNote: input.pressure.description,
         domain: input.domain,
         pressureType: input.pressure.pressure_type,
         pressureConfidence: input.pressure.confidence_score,
