@@ -41,8 +41,6 @@ export interface AlthistoryExport {
   provenance?: ExportProvenance;
 }
 
-/** What a graph has but whose record cannot be read: the export names each as left out. */
-
 export interface ExportMetadata {
   graphId: string;
   graphName: string;
