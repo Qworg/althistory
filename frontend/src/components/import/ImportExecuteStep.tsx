@@ -20,6 +20,10 @@ export interface ImportExecuteStepProps {
   onCancel?: () => void
   /** FIX #17: Whether cancellation is in progress */
   isCancelling?: boolean
+  /** The import is saving its result and will finish: Cancel is no longer offered. */
+  isTooLateToCancel?: boolean
+  /** The last attempt was cancelled, and imported nothing. */
+  isCancelled?: boolean
 }
 
 function CountSummary({ title, counts }: { title: string; counts: EntityCounts }) {
@@ -65,6 +69,8 @@ export function ImportExecuteStep({
   onComplete,
   onCancel,
   isCancelling = false,
+  isTooLateToCancel = false,
+  isCancelled = false,
 }: ImportExecuteStepProps) {
   const hasStarted = isExecuting || result !== null || error !== null
   const isSuccess = result?.success === true
@@ -74,13 +80,16 @@ export function ImportExecuteStep({
     <div className="space-y-6">
       <div className="text-center">
         <h3 className="text-lg font-medium text-ink">
-          {!hasStarted && 'Ready to Import'}
+          {!hasStarted && (isCancelled ? 'Import Cancelled' : 'Ready to Import')}
           {isExecuting && 'Importing...'}
           {isSuccess && 'Import Complete'}
           {isFailed && 'Import Failed'}
         </h3>
         <p className="mt-1 text-sm text-ink-muted">
-          {!hasStarted && 'Click the button below to start the import process'}
+          {!hasStarted &&
+            (isCancelled
+              ? 'Nothing was imported. Your graphs are as they were.'
+              : 'Click the button below to start the import process')}
           {isExecuting && 'Please wait while your data is being imported'}
           {isSuccess && 'Your data has been successfully imported'}
           {isFailed && 'There was an error during the import process'}
@@ -119,10 +128,14 @@ export function ImportExecuteStep({
                 />
               </div>
               <p className="text-sm text-ink-muted text-center">
-                {isCancelling ? 'Cancelling import...' : 'Processing entities...'}
+                {isCancelling
+                  ? 'Cancelling import...'
+                  : isTooLateToCancel
+                  ? 'Too late to cancel: the import is being saved and will finish.'
+                  : 'Processing entities...'}
               </p>
               {/* FIX #17: Cancel button for async imports */}
-              {onCancel && !isCancelling && (
+              {onCancel && !isCancelling && !isTooLateToCancel && (
                 <div className="flex justify-center mt-2">
                   <button
                     type="button"
@@ -243,7 +256,7 @@ export function ImportExecuteStep({
       )}
 
       {/* Pre-execute State */}
-      {!hasStarted && (
+      {!hasStarted && !isCancelled && (
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
           <div className="flex">
             <svg
@@ -286,7 +299,7 @@ export function ImportExecuteStep({
             onClick={onExecute}
             className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-on-accent bg-success hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500"
           >
-            Start Import
+            {isCancelled ? 'Import Again' : 'Start Import'}
           </button>
         )}
 

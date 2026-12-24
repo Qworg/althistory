@@ -253,6 +253,7 @@ generateRoutes.post(
       ...(model.provider ? { provider: model.provider } : {}),
       ...(model.model ? { model: model.model } : {}),
       dryRun: readBoolean(body, 'dryRun') ?? false,
+      keepLaterEvents: readBoolean(body, 'keepLaterEvents') ?? false,
     };
     start(req, res, { kind: 'branch', options }, model);
   })
@@ -269,10 +270,18 @@ generateRoutes.post(
     const body = bodyOf(req);
     const graphId = requireGraphId(req);
     checkNamedGraph(body, 'graphId', graphId);
+    const arcId = readString(body, 'arcId', 200);
+    // The arc to expand has to exist, or the run would expand something else.
+    if (arcId) {
+      const { arcRepository } = await getContainer().graphScopedRepositories(graphId);
+      if (!(await arcRepository.findById(arcId))) {
+        throw new NotFoundError(`Arc '${arcId}' not found in graph '${graphId}'`, 'arc', arcId);
+      }
+    }
     const model = readModel(body);
     const options: GenerateExpandOptions = {
       graphId,
-      arcId: readString(body, 'arcId', 200),
+      arcId,
       timeWindow: readString(body, 'timeWindow', 400),
       eventCount: readInteger(body, 'eventCount'),
       ...(model.provider ? { provider: model.provider } : {}),

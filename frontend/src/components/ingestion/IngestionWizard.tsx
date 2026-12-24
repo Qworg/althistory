@@ -363,10 +363,8 @@ export function IngestionWizard({
 
     const selectedEdits: Record<string, ExtractedEdit> = {}
     // Carry the reviewer's field edits, and state each event/arc's selection
-    // explicitly. `parseApproveRequest` maps an empty approved-id array to
-    // `undefined`, after which the orchestrator falls back to the entity's
-    // stored `selected` flag; without these flags, importing an arc while every
-    // event is unticked would still import the events.
+    // explicitly. The approved-id lists say what to import, an empty one
+    // nothing; the flags say the same of each row.
     for (const event of extraction.events) {
       selectedEdits[event.tempId] = { ...edits[event.tempId], selected: event.selected }
     }

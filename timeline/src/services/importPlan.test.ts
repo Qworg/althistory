@@ -604,6 +604,8 @@ describe('settleable, against every combination of choices (#150)', () => {
       // The graph the import goes into, as the service would read it from the store.
       (service as unknown as { loadExistingGraph: () => Promise<ImportGraphState> }).loadExistingGraph = async () =>
         graph;
+      // It is held: a check of an import into a graph that is not there is a 404.
+      (service as unknown as { requireTarget: () => Promise<void> }).requireTarget = async () => undefined;
       const holds = (kind: string, id: string): boolean =>
         (kind === 'event' ? graph.events : kind === 'arc' ? graph.arcs : graph.relationships).some(
           (entity) => entity.id === id

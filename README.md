@@ -188,6 +188,8 @@ write the same files.
 
 # Real and alternate history
 ./bin/althistory ingest url "https://en.wikipedia.org/wiki/Battle_of_Hastings" -g <graphId>
+# With the app running that only stages it; write it with:
+./bin/althistory ingest approve <jobId> -g <graphId>
 ./bin/althistory generate timeline --premise "Byzantium wins at Manzikert" --divergence-point "1071-08-26"
 ./bin/althistory generate simulate -g <graphId> --steps 3 --months 12
 ./bin/althistory validate <graphId> --auto-repair

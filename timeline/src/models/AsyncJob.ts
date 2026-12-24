@@ -86,7 +86,8 @@ export interface ExportJobParams {
 }
 
 export interface ExportFilters {
-  timeRange?: { start: string; end: string };
+  /** An end left out is open. */
+  timeRange?: { start?: string; end?: string };
   actors?: string[];
   targets?: string[];
   arcIds?: string[];
@@ -183,7 +184,7 @@ export class AsyncJob implements IAsyncJob {
     this.type = data.type;
     this.status = data.status || 'pending';
     this.progress = 0;
-    this.createdAt = new Date().toISOString();
+    this.createdAt = data.createdAt || new Date().toISOString();
     this.expiresAt = data.expiresAt || this.calculateExpiry();
     // SAFETY: Callers that omit `parameters` only supply a generic `metadata`
     // bag (see CreateJobData); the cast is the model's existing escape hatch
@@ -296,6 +297,7 @@ export class AsyncJob implements IAsyncJob {
       parameters: data.parameters,
       webhookUrl: data.webhookUrl,
       expiresAt: data.expiresAt,
+      createdAt: data.createdAt,
     });
     job.status = data.status;
     job.progress = data.progress;
@@ -331,6 +333,8 @@ export interface CreateJobData {
   metadata?: Record<string, unknown>;
   webhookUrl?: string;
   expiresAt?: string;
+  /** When a job read back from its file was made; now when absent. */
+  createdAt?: string;
 }
 
 /**

@@ -266,7 +266,16 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         description:
           '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes.',
       },
-      version: { type: 'integer' },
+      version: {
+        type: 'integer',
+        description: 'A count of changes to the graph record. Not a version of its history: see headVersion.',
+      },
+      headVersion: {
+        type: 'integer',
+        nullable: true,
+        description:
+          'The newest version of its history, as GET /api/graphs/:id/versions numbers them and a rollback takes them; null when it has none, left out when it could not be read. In the answers of the list, a read, a create, an update, a branch and a rollback.',
+      },
       parentGraphId: { type: 'string' },
       createdAt: { type: 'string', format: 'date-time' },
       updatedAt: { type: 'string', format: 'date-time' },
@@ -316,7 +325,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         description: 'The graph to copy. Without it the active graph is copied. The key must be allowed to read it.',
       },
-      copyType: { type: 'string', enum: ['full', 'time_range', 'filtered'], description: '`full` by default.' },
+      copyType: {
+        type: 'string',
+        enum: ['full', 'time_range', 'filtered'],
+        description: '`full` by default; a `timeRange` or a `filter` needs its own type.',
+      },
       timeRange: {
         type: 'object',
         description:
@@ -324,7 +337,24 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         properties: { start: { type: 'string' }, end: { type: 'string' } },
         required: ['start', 'end'],
       },
-      filter: { type: 'object', description: 'Required for a `filtered` copy: which entities to keep.' },
+      filter: {
+        type: 'object',
+        description:
+          'Required for a `filtered` copy: what to keep. At least one must be given, and one not listed here is a 400. An event is kept when any of actors and targets names it, with the arcs it is in and those above them.',
+        additionalProperties: false,
+        properties: {
+          actors: { type: 'array', items: { type: 'string' } },
+          targets: { type: 'array', items: { type: 'string' } },
+          arcLevels: { type: 'array', items: { type: 'integer' }, description: 'Keep the arcs of these levels.' },
+          minConfidence: {
+            type: 'number',
+            minimum: 0,
+            maximum: 1,
+            description:
+              'Leave out the causal links less sure than this (a link that records no confidence counts as 0.7). Given alone, every event and arc is kept.',
+          },
+        },
+      },
     },
     required: ['targetName'],
   },
@@ -741,7 +771,23 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       graphId: { type: 'string' },
       scope: { type: 'string', enum: ['full', 'filtered'] },
-      filters: { type: 'object' },
+      filters: {
+        type: 'object',
+        description:
+          'Required for `filtered`, refused for `full`. At least one must be given, and one not listed here is a 400; an event must satisfy each. An event comes with the arcs it is in.',
+        additionalProperties: false,
+        properties: {
+          timeRange: {
+            type: 'object',
+            description: 'ISO 8601; an end left out is open.',
+            properties: { start: { type: 'string' }, end: { type: 'string' } },
+          },
+          actors: { type: 'array', items: { type: 'string' } },
+          targets: { type: 'array', items: { type: 'string' } },
+          arcIds: { type: 'array', items: { type: 'string' } },
+          eventIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
       includeProvenance: { type: 'boolean' },
       embedReferences: { type: 'boolean' },
       version: { type: 'integer' },
@@ -766,7 +812,15 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       id: { type: 'string' },
       status: { type: 'string' },
       progress: { type: 'number' },
+      progressMessage: { type: 'string' },
+      cancellable: {
+        type: 'boolean',
+        description:
+          'Whether a cancel would still stop it: false once it is saving its result, once a cancel was asked for, and once it has ended.',
+      },
+      cancelling: { type: 'boolean', description: 'A cancel was asked for, and it has not stopped yet.' },
       result: { type: 'object' },
+      error: { type: 'string' },
     },
   },
 
@@ -1180,7 +1234,17 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     description: 'What to keep of a reviewed ingestion, and where to put it.',
     properties: {
-      approvedEventIds: { type: 'array', items: { type: 'string' } },
+      graphName: {
+        type: 'string',
+        description:
+          'Write into a new graph of this name instead of the X-Graph-Id one (not both). Needs `write:graphs`; the graph is removed if the import fails.',
+      },
+      approvedEventIds: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Only these events; left out, those staged as selected; empty, none. An unknown id, or nothing chosen, is a 400 and leaves the job in review.',
+      },
       approvedArcIds: { type: 'array', items: { type: 'string' } },
       approvedRelationshipIds: { type: 'array', items: { type: 'string' } },
       edits: {
@@ -1337,8 +1401,51 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         description:
           'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
       },
+      conflictResolution: {
+        type: 'string',
+        enum: ['skip', 'overwrite', 'rename', 'manual'],
+        description: 'How a merge settles an id the graph already holds; replace has no conflicts to settle',
+      },
+      manualResolutions: {
+        type: 'object',
+        additionalProperties: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+        description:
+          'Under manual: the choice for each conflict the preview lists, by its id. A cause after its effect is not such a conflict: no choice makes it valid, and the import is refused (CAUSAL_PARADOX).',
+      },
     },
-    required: ['targetGraphId', 'data'],
+    required: ['data'],
+  },
+  ImportPreview: {
+    type: 'object',
+    description:
+      'What the import with the same body would do. Its counts are the ones the import ends with; a document that could not be planned counts nothing and says why in errors.',
+    properties: {
+      toCreate: { $ref: '#/components/schemas/ImportCounts' },
+      toUpdate: { $ref: '#/components/schemas/ImportCounts' },
+      toSkip: { $ref: '#/components/schemas/ImportCounts' },
+      toDelete: { $ref: '#/components/schemas/ImportCounts' },
+      conflicts: {
+        type: 'array',
+        description:
+          'Each record the graph and the document both hold, or that does not fit the graph. One with identical: true is a warning and needs no choice.',
+        items: { type: 'object' },
+      },
+      errors: {
+        type: 'array',
+        description: 'Why the import would be refused; empty when it would go in.',
+        items: { type: 'object' },
+      },
+      warnings: { type: 'array', items: { type: 'object' } },
+    },
+  },
+  ImportCounts: {
+    type: 'object',
+    properties: {
+      events: { type: 'integer' },
+      arcs: { type: 'integer' },
+      relationships: { type: 'integer' },
+      pressures: { type: 'integer' },
+    },
   },
   ImportRequest: {
     type: 'object',
@@ -1515,6 +1622,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       sourceGraphId: { type: 'string', description: 'Optional; when given it must be the graph `X-Graph-Id` names.' },
       divergeAtEventId: { type: 'string' },
       counterfactualPrompt: { type: 'string' },
+      keepLaterEvents: {
+        type: 'boolean',
+        description: "Keep the source's events after the point of divergence in the branch. Default false.",
+      },
       branchName: { type: 'string' },
       eventCount: { type: 'integer' },
       provider: { type: 'string', enum: ['openai', 'anthropic'] },

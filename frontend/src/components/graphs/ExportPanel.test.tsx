@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ExportPanel } from './ExportPanel'
 import { useExportManagement } from '@/hooks/useExport'
@@ -529,6 +529,43 @@ describe('ExportPanel', () => {
     })
   })
 
+  describe('what a filtered export is by (#166)', () => {
+    const open = async () => {
+      const createExport = vi.fn().mockResolvedValue({ jobId: 'j', status: 'pending' })
+      vi.mocked(useExportManagement).mockReturnValue({ ...vi.mocked(useExportManagement)(undefined), createExport })
+      render(<ExportPanel />)
+      await user.click(screen.getByRole('button', { name: /Export/i }))
+      await user.click(screen.getByText('Only some events'))
+      await user.click(screen.getByText('Choose which events'))
+      return { createExport, prepare: screen.getByRole('button', { name: /Prepare export file/i }) }
+    }
+    const from = () => screen.getByLabelText('Export from')
+
+    it('asks for a date or an actor first', async () => {
+      const { prepare } = await open()
+      expect(prepare).toBeDisabled()
+      expect(screen.getByText(/Choose a date or an actor/)).toBeInTheDocument()
+    })
+
+    it('sends a range with one end, and leaves the other open', async () => {
+      const { createExport, prepare } = await open()
+      fireEvent.change(from(), { target: { value: '1840-01-01' } })
+      await user.click(prepare)
+      const { filters } = createExport.mock.calls[0]![0]
+      expect(filters).toEqual({ timeRange: { start: expect.stringMatching(/^1840-01-01T/) } })
+    })
+
+    it('sends no range once both ends are cleared', async () => {
+      const { createExport, prepare } = await open()
+      fireEvent.change(from(), { target: { value: '1840-01-01' } })
+      fireEvent.change(from(), { target: { value: '' } })
+      expect(prepare).toBeDisabled()
+      await user.type(screen.getByLabelText(/Actors/), 'Ada')
+      await user.click(prepare)
+      expect(createExport.mock.calls[0]![0].filters).toEqual({ actors: ['Ada'] })
+    })
+  })
+
   describe('Progress Display', () => {
     it('should show progress bar when there is an active job', async () => {
       vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({
@@ -795,6 +832,8 @@ describe('ExportPanel in a world calendar', () => {
     expect(screen.getByText(/not one this graph can read/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Prepare export file/i })).toBeDisabled()
     await user.clear(start)
+    expect(screen.queryByText(/not one this graph can read/)).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText(/Actors/), 'Seren')
     expect(screen.getByRole('button', { name: /Prepare export file/i })).toBeEnabled()
   })
 

@@ -90,7 +90,7 @@ Every tool that takes a date takes it as the world's calendar writes it: a day (
 
 4. Link the causes. For each event, link the earlier events that brought it about with althistory_link_events: "direct", "indirect" or "contributory", with a sentence of evidence, which is required. A cause cannot come after its effect, and the tool refuses one that does. Treat that refusal as a question about the history, not just a typo.
 
-5. Check it. Run althistory_validate_graph and fix what it reports: an event outside its age, a cause after its effect, a cycle.
+5. Check it. Run althistory_validate_graph and fix what it reports: an event outside its age, a cause after its effect, a cycle. Correct a wrong date or name with althistory_update_event or althistory_update_arc (never by creating a second copy), and remove a wrong link with althistory_unlink_events. Ask the author before deleting an event or an arc (althistory_delete_event, althistory_delete_arc).
 
 6. Read it back. althistory_export_context returns the whole history as Markdown, dated in the world's calendar. Read it as a reader would, and look for ages with nothing in them, threads that go nowhere and actors who appear once and vanish.
 
@@ -117,9 +117,9 @@ Althistory keeps the history as a graph of events, arcs (periods) and causal lin
 
 1. Draft. althistory_generate_timeline with premise and divergencePoint creates a graph with a first draft. Its result says who wrote it: "source": "model" when a model key is set where the drafting runs (in the app, while the app is running), or "template", a generic skeleton. With a template, build the draft yourself instead: althistory_create_graph, then althistory_create_arc, althistory_create_event and althistory_link_events.
 
-2. Ground it. Before the divergence, the history is real. Where the draft gets real events wrong, correct them with althistory_create_event, or ingest a summary of what actually happened with althistory_ingest_text.
+2. Ground it. Before the divergence, the history is real. Where the draft gets real events wrong, correct them with althistory_update_event (althistory_list_events gives their ids), add what is missing with althistory_create_event, or ingest a summary of what actually happened with althistory_ingest_text. With the app running, ingestion only stages: check it with althistory_review_ingestion, show the author, and write it with althistory_approve_ingestion.
 
-3. Make the consequences earn their place. For each event after the divergence, ask what real constraints apply, such as geography, logistics, the people alive at the time and what they wanted. Link each consequence to its causes with althistory_link_events and a sentence of evidence (required), and cut what nothing caused.
+3. Make the consequences earn their place. For each event after the divergence, ask what real constraints apply, such as geography, logistics, the people alive at the time and what they wanted. Link each consequence to its causes with althistory_link_events and a sentence of evidence (required). Cut what nothing caused, with the author's agreement, using althistory_unlink_events or althistory_delete_event.
 
 4. Check it. Run althistory_validate_graph and fix what it reports.
 
@@ -139,7 +139,7 @@ function growHistory(args: Record<string, string>): string {
 
 2. Choose where to grow. Ask the author which thread to follow, or propose one. To write what happens next yourself, use althistory_create_event and althistory_link_events. To let the engine propose it, use althistory_simulate_timeline with dryRun true first, show the author what it would add, and run it again without dryRun only if they want it. The simulation is a mechanical model of pressures between actors, not a writer: its events are terse and repetitive, so treat them as prompts for what to write, not as finished history.
 
-3. Check it. Run althistory_validate_graph after every change, and fix what it reports.
+3. Check it. Run althistory_validate_graph after every change, and fix what it reports with althistory_update_event, althistory_update_arc or althistory_unlink_events. To undo a change that went wrong, pick a version with althistory_list_versions and, with the author's agreement, use althistory_rollback_graph.
 
 4. Branch instead of overwriting. When the author is torn between two courses, branch at the event where they part with althistory_branch_timeline, and keep both.`;
 }
