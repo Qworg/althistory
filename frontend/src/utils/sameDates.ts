@@ -31,7 +31,9 @@ function movedTo(
   const at = toAxisTime(toInstant(value))
   if (at === null) return null
   const known = field === 'timestamp' ? { precision: datePrecisionOf(metadata), calendar: dateCalendarOf(metadata) } : { end: field === 'end_time' }
-  const there = sameDateIn({ at, ...known }, from, to)
+  // Both sets read through one calendar where they share it, whichever each shows first.
+  const shared = to.calendars.some(({ id }) => id === from.primary) ? { ...to, primary: from.primary } : to
+  const there = sameDateIn({ at, ...known }, from, shared)
   return there.ok ? there.at : null
 }
 

@@ -154,6 +154,8 @@ describe('a calendar that changes dates', () => {
     const dialog = screen.getByRole('dialog', DIALOG)
     expect(within(dialog).getByRole('button', { name: 'Saving…' })).toBeDisabled()
     expect(within(dialog).getByRole('button', { name: 'Keep editing' })).toBeDisabled()
+    // The button pressed is disabled now: the keyboard stays in the dialog (#177, L7).
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveFocus())
     await waitFor(() => expect(within(dialog).getByText(/Still working/)).toBeInTheDocument(), { timeout: 5000 })
     act(() => done(vael))
     await waitFor(() => expect(screen.queryByRole('dialog', DIALOG)).not.toBeInTheDocument())

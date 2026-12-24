@@ -47,6 +47,21 @@ export interface ElsewhereChange {
 
 export const NO_CHANGE_ELSEWHERE: ElsewhereChange = { deleted: false, followed: [], kept: [] }
 
+/** What was said, without a word of these fields: a graph's new calendar moved its dates, and nobody changed them. */
+export function withoutFields(before: ElsewhereChange, fields: readonly string[]): ElsewhereChange {
+  return {
+    ...before,
+    followed: before.followed.filter((field) => !fields.includes(field)),
+    kept: before.kept.filter(({ field }) => !fields.includes(field)),
+  }
+}
+
+/** Said in a form when the graph was given another calendar while the form was open. */
+export const newCalendarNote = (typed: boolean): string =>
+  typed
+    ? 'This graph has a new calendar. The date you typed is kept, and is read in the new calendar: check it before you save.'
+    : 'This graph has a new calendar. The date is shown in it.'
+
 /** A later change joins what was already said; a kept field shows the latest value. */
 export function withChange(
   before: ElsewhereChange,

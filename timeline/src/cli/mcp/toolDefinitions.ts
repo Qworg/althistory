@@ -145,6 +145,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: 'object',
           description: `An invented world's own calendars, of any shape, instead of the simple fields above: ${CALENDAR_SET_NOTE}`,
         },
+        fromGraphId: {
+          type: 'string',
+          description:
+            'Give it the calendars this other graph has, instead of any of the above (with keepDates "written", what lets two graphs merge again after one was given a new calendar)',
+        },
         clear: {
           type: 'boolean',
           description: 'Remove the calendar, so years show as stored',

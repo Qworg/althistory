@@ -92,6 +92,25 @@ answer of the route, preview or not, carries the same report:
 | `warnings` | What to know before going ahead: `UNRELATED_HISTORIES`, `CALENDAR_MISMATCH` (a merge never changes the target's world calendars), `TARGET_ALREADY_INVALID`, `HISTORY_INCOMPLETE` |
 | `upToDate` | The target already has everything in the source |
 
+### Graphs with different world calendars
+
+A stored date is a moment, and a merge compares and copies moments. Where one
+graph was given a new calendar and its events stayed where they are, the
+moments of both still mean the same place on the timeline: the merge goes ahead
+and warns (`CALENDAR_MISMATCH`), since what it brings over is then shown in the
+target's calendar.
+
+Where a new calendar **kept the dates as written**, every moment of that graph
+moved. Merged with a graph that did not make the change, its old moments would
+be other dates. So if either side has moved its dates since the merge base and
+the calendars differ, the merge is refused: `409` `MERGE_CALENDARS_DIFFER`, for
+a preview too, and nothing is written. `error.details` says what to do: give
+the graph `giveCalendarTo` the calendar of `calendarFrom`, with `keepDates` as
+named (`written`), and merge again. The merge dialog has a button for it. Both
+graphs' dates are then where the same calendar puts them, and only what someone
+edited is a change. A change that was rolled back, and one both graphs made
+alike, stop nothing; a branch counts the changes it was made from.
+
 ```jsonc
 {
   "entityType": "event",            // event | arc | relationship | pressure

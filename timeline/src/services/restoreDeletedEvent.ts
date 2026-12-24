@@ -32,6 +32,7 @@ import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { asRecord } from './LiveStoreSyncService';
 import { type ArcSpan, arcSpan, arcsOf, assertIdNotALinks, distanceOutside, withoutArcs } from './entityRules';
+import { recordAsDatedNow } from './dateMoves';
 import { arcOfEvent } from './threeWayMerge';
 
 export interface RestoredEvent {
@@ -103,11 +104,11 @@ export async function restoreDeletedEvent(
       throw unreadable(graphId, eventId, from, error);
     });
   const { pressures: currentPressures } = await graphRepository.checkoutSelected(graphId, { pressures: 'all' });
-  const stored = before.events[eventId];
-  const timestamp = stored ? toInstant(stored.timestamp as string) : undefined;
-  if (!stored || !timestamp || Number.isNaN(timestamp.getTime())) {
-    throw unreadable(graphId, eventId, from);
-  }
+  const held = before.events[eventId];
+  if (!held || Number.isNaN(toInstant(held.timestamp as string).getTime())) throw unreadable(graphId, eventId, from);
+  // A calendar changed since, its dates kept as written, has moved every date but this one.
+  const stored = recordAsDatedNow(versions, from, 'event', eventId, held);
+  const timestamp = toInstant(stored.timestamp as string);
 
   let record: Entity = { ...stored, id: eventId, metadata: asRecord(stored.metadata) };
   let releasedFromArc: string | undefined;

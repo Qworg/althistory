@@ -1,6 +1,6 @@
-import { useEffect } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
-import { sameCalendarSet } from '@althistory/calendar'
+import { useEffect, useRef } from 'react'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { calendarsAgree, storedCalendarSet } from '@althistory/calendar'
 import { graphKeys, useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { onCalendarOutdated } from '@/services/graphCalendar'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
@@ -25,6 +25,11 @@ import { queryKeys } from './useAPI'
  * date. When the server says this tab has old calendars, the graph is read
  * again.
  *
+ * Its new calendars are taken only once its events and arcs have been read
+ * again too: until then this app holds moments of the old ones, and says so
+ * with every write (`X-Graph-Calendar`), so a date it sends meanwhile is
+ * refused rather than read as another day.
+ *
  * Mount once, at the layout.
  */
 export function useWorldCalendarSync(): void {
@@ -37,6 +42,9 @@ export function useWorldCalendarSync(): void {
   // graph that is gone (404) or was never loaded has no calendar.
   const graphGone = error ? isNotFound(error) : false
   const hasGraph = Boolean(graph && graph.id === activeGraphId)
+  const queryClient = useQueryClient()
+  /** Counts the calendars heard of, so that only the last is taken. */
+  const heard = useRef(0)
 
   useEffect(() => {
     if (!activeGraphId || graphGone || (error && !hasGraph)) {
@@ -44,22 +52,56 @@ export function useWorldCalendarSync(): void {
       return
     }
     if (!graph || graph.id !== activeGraphId) return
+    const calendar = storedCalendarSet(graph.calendar ?? null)
     const { owner, set } = useWorldCalendarStore.getState()
-    if (owner === graph.id && !sameCalendarSet(set, graph.calendar ?? null)) clearEditHistories(graph.id, NO_UNDO_PAST_A_CALENDAR)
-    setCalendar(graph.calendar ?? null, graph.id)
-  }, [activeGraphId, graph, error, graphGone, hasGraph, setCalendar])
+    // Other names for the same dates move nothing: what was read, and an undo, still hold.
+    if (owner !== graph.id || calendarsAgree(set, calendar)) {
+      setCalendar(calendar, graph.id)
+      return
+    }
+    const turn = ++heard.current
+    void readDatesAgain(queryClient, () => heard.current === turn).then((read) => {
+      if (!read) return
+      clearEditHistories(graph.id, NO_UNDO_PAST_A_CALENDAR)
+      setCalendar(calendar, graph.id)
+    })
+    return () => {
+      // Another graph, another calendar, or the app is gone.
+      if (heard.current === turn) heard.current += 1
+    }
+  }, [activeGraphId, graph, error, graphGone, hasGraph, setCalendar, queryClient])
 
-  const queryClient = useQueryClient()
   useEffect(
     () =>
       onCalendarOutdated((graphId) => {
         void queryClient.invalidateQueries({ queryKey: graphKeys.detail(graphId) })
-        for (const queryKey of [queryKeys.events.all, queryKeys.arcs.all, queryKeys.causal.all]) {
-          void queryClient.invalidateQueries({ queryKey })
-        }
       }),
     [queryClient]
   )
+}
+
+/** How long after a failed read of the events they are read again, and at most. */
+const FIRST_RETRY_MS = 1_000
+const LAST_RETRY_MS = 30_000
+
+/**
+ * Read what is on screen of the graph's events, arcs and links again, until it
+ * was read or `wanted` says that nobody waits for it any more; whether it was.
+ * What is not on screen is forgotten: it holds moments of the old calendars.
+ */
+async function readDatesAgain(queryClient: QueryClient, wanted: () => boolean): Promise<boolean> {
+  const dated = [queryKeys.events.all, queryKeys.arcs.all, queryKeys.causal.all]
+  for (let wait = FIRST_RETRY_MS; wanted(); wait = Math.min(wait * 2, LAST_RETRY_MS)) {
+    try {
+      await Promise.all(dated.map((queryKey) => queryClient.refetchQueries({ queryKey, type: 'active' }, { throwOnError: true })))
+      if (!wanted()) return false
+      for (const queryKey of dated) queryClient.removeQueries({ queryKey, type: 'inactive' })
+      return true
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, wait))
+    }
+  }
+  return false
 }
 
 /** Said where the latest edit is told of. */

@@ -67,6 +67,28 @@ const ASKS = {
   },
 } as const;
 
+/** A merge refused because a new calendar moved the dates of one graph, with how this caller gives the other that calendar. */
+function withCalendarWay(error: unknown, caller: 'cli' | 'mcp'): unknown {
+  const { code, message, report, details } = (error ?? {}) as {
+    code?: unknown;
+    message?: string;
+    report?: unknown;
+    details?: unknown;
+  };
+  const said = (report ?? details) as
+    | { calendarFrom?: string; giveCalendarTo?: string; keepDates?: string }
+    | undefined;
+  if (code !== 'MERGE_CALENDARS_DIFFER' || !said?.calendarFrom || !said.giveCalendarTo) return error;
+  const written = said.keepDates !== 'moments';
+  const how =
+    caller === 'mcp'
+      ? `Call althistory_set_calendar with graphId "${said.giveCalendarTo}", fromGraphId "${said.calendarFrom}" and ` +
+        (written ? 'keepDates "written".' : 'confirmDateChanges: true.')
+      : `Run: graph calendar ${said.giveCalendarTo} --from-graph ${said.calendarFrom} ` +
+        (written ? '--keep-written-dates' : '--confirm-date-changes');
+  return new CLIError(`${message} ${how}`, ExitCode.GENERAL_ERROR, code, said);
+}
+
 const shownVersion = (version: number | null | undefined): string | undefined =>
   version === undefined ? undefined : version === null ? 'none' : `v${version}`;
 
@@ -155,12 +177,16 @@ const refuse = ({ code, why }: Refusal, outcome: MergeOutcome): CLIError =>
 
 /** `merge` posts one request; it answers with the report whether or not the merge was refused. */
 export async function mergeGraphs(
-  merge: (request: MergeGraphRequest) => Promise<MergeResult>,
+  ask: (request: MergeGraphRequest) => Promise<MergeResult>,
   sourceGraphId: string,
   options: MergeOptions = {}
 ): Promise<MergeOutcome> {
   const { strategy, dryRun, caller = 'cli' } = options;
   const asks = ASKS[caller];
+  const merge = (request: MergeGraphRequest): Promise<MergeResult> =>
+    ask(request).catch((error: unknown) => {
+      throw withCalendarWay(error, caller);
+    });
   if (strategy !== undefined && strategy !== 'keep-source' && strategy !== 'keep-target') {
     throw new ValidationErrorCLI(`${asks.strategy} must be keep-source or keep-target, not "${strategy}"`);
   }
@@ -174,7 +200,14 @@ export async function mergeGraphs(
     dryRun: true,
     ...(expectedTargetVersion !== undefined ? { expectedTargetVersion } : {}),
     ...(expectedSourceVersion !== undefined ? { expectedSourceVersion } : {}),
+  }).catch((error: unknown) => {
+    if (dryRun && error instanceof CLIError && error.code === 'MERGE_CALENDARS_DIFFER') return error;
+    throw error;
   });
+  if (preview instanceof CLIError) {
+    const message = `This is a preview: nothing was merged, and as it is the merge would be refused: ${preview.message}`;
+    return { success: false, dryRun: true, message, conflicts: [], anomalies: [], warnings: [] };
+  }
   const seen = outcomeOf(preview);
   if (preview.stale) {
     throw refuse(

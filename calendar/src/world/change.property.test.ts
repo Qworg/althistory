@@ -7,6 +7,7 @@ import {
   type WorldCalendarSet,
   calendarIn,
   calendarSetIssues,
+  calendarsAgree,
   dateAt,
   positionOf,
   sameDateIn,
@@ -146,5 +147,71 @@ describe('a date the new calendar does not have', () => {
     expect(shownMoment({ at: 0n }, null)).toBe('Jan 1, 1970')
     expect(shownMoment({ at: 0n, precision: 'month' }, null)).toBe('Jan 1970')
     expect(shownMoment({ at: 86_400_000n - 1n, end: true }, null)).toBe('Jan 1, 1970')
+  })
+
+  /** A set, and the same calendars with other names for some parts and eras: their own, new ones, or two that changed places. */
+  const renamed = fc
+    .tuple(warb.calendarSet, fc.infiniteStream(fc.nat(9)))
+    .map(([from, draws]): [WorldCalendarSet, WorldCalendarSet] => {
+      const draw = () => draws.next().value as number
+      const calendars = from.calendars.map((definition) => {
+        const parts = definition.parts.map((part) => (draw() < 2 ? { ...part, name: `${part.name}new` } : part))
+        const [one, other] = [draw() % parts.length, draw() % parts.length]
+        if (draw() < 4) [parts[one], parts[other]] = [{ ...parts[one]!, name: parts[other]!.name }, { ...parts[other]!, name: parts[one]!.name }]
+        const eras = definition.eras?.map((era) => (era.label && draw() < 2 ? { ...era, label: `${era.label} new` } : era))
+        return { ...definition, parts, ...(eras ? { eras } : {}), notation: draw() < 5 ? {} : definition.notation }
+      })
+      return [from, { ...from, calendars }]
+    })
+    .filter(([, to]) => calendarSetIssues(to).length === 0)
+
+  it('agrees with a set of other names only when no date they both write is elsewhere', () => {
+    fc.assert(
+      fc.property(renamed, moment, ([from, to], shown) => {
+        const agree = calendarsAgree(from, to)
+        expect(calendarsAgree(to, from)).toBe(agree)
+        // A month the other lacks is read as none here, not as the start of a longer name.
+        const names = (set: WorldCalendarSet) => new Set(set.calendars.flatMap(({ parts }) => parts.map(({ name }) => name.toLowerCase())))
+        const known = [...names(from)].every((name) => names(to).has(name))
+        const moved = sameDateIn(shown, from, to)
+        if (agree && known && moved.ok && (shown.precision ?? 'day') === 'day') expect(moved.at).toBe(shown.at)
+      }),
+      arb.runs(1000)
+    )
+  })
+
+  it('agrees with itself shown and written another way, and with no set laid out otherwise', () => {
+    fc.assert(
+      fc.property(pair, fc.nat(2), ([from, to], first) => {
+        const shown = { ...from, primary: from.calendars[first % from.calendars.length]!.id }
+        expect(calendarsAgree(from, shown)).toBe(true)
+        expect(calendarsAgree(from, null)).toBe(false)
+        const alike =
+          from.dayLength === to.dayLength &&
+          from.calendars.every(({ epoch, parts }, index) => {
+            const other = to.calendars[index]!
+            return epoch === other.epoch && parts.every(({ days }, place) => days === other.parts[place]!.days)
+          })
+        expect(calendarsAgree(from, to)).toBe(alike)
+      }),
+      arb.runs(300)
+    )
+    expect(calendarsAgree(null, null)).toBe(true)
+  })
+
+  it('does not agree when two months or two eras change places', () => {
+    const set = (parts: string[], eras: string[]): WorldCalendarSet => ({
+      version: 2,
+      dayLength: 86_400,
+      primary: 'one',
+      calendars: [
+        { id: 'one', name: 'One', epoch: 0, parts: parts.map((name) => ({ name, days: 30 })), eras: eras.map((label, index) => ({ label, from: 1 + index * 100 })) },
+      ],
+    })
+    const own = set(['Thaw', 'Reap'], ['AR', 'BR'])
+    expect(calendarsAgree(own, set(['Melt', 'Reap'], ['AR', 'BR']))).toBe(true)
+    expect(calendarsAgree(own, set(['Thaw', 'Reap'], ['AR', 'CR']))).toBe(true)
+    expect(calendarsAgree(own, set(['Reap', 'Thaw'], ['AR', 'BR']))).toBe(false)
+    expect(calendarsAgree(own, set(['Thaw', 'Reap'], ['BR', 'AR']))).toBe(false)
   })
 })

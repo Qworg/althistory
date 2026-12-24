@@ -498,6 +498,13 @@ form left open, a queue) can have the same check made: send `X-Graph-Calendar`
 with the write, the `calendarStamp` of the calendars it read the dates with
 ([`calendar/`](../calendar/README.md); `gregorian` for a graph without any).
 The header is optional, and says nothing about a write that gives no instant.
+A change of names or of the notation alone moves no date, so what was read
+before it is still taken.
+
+Restoring a deleted event puts it back at the date it had, in the calendar the
+graph has now; where that calendar lacks the date it is refused
+(`CALENDAR_DATES_NOT_KEPT`). An extraction approved after the change has its
+dates read again in the new calendar ([ingestion](ingestion.md)).
 
 An older version keeps the calendars it had: `GET /api/graphs/:id/data?version=`
 answers its `calendar` beside its contents, and an export of a version names its
@@ -863,11 +870,12 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
 | `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
 | `MERGE_STALE` | `409` | A merge named the versions it previewed (`expectedTargetVersion`, `expectedSourceVersion`) and one of the graphs has moved on. Nothing was merged; the body is the preview as it is now. |
+| `MERGE_CALENDARS_DIFFER` | `409` | One of the graphs moved its dates with a new calendar since the two were the same, and the other has another calendar. Nothing was merged; `details` names the graph to give the calendar to ([more](branch-merge-resolver.md#graphs-with-different-world-calendars)). |
 | `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
-| `CALENDAR_CHANGED` | `409` | A date in the request was read with other world calendars than the graph has now. Nothing was saved; read the graph again ([above](#dates)). |
+| `CALENDAR_CHANGED` | `409` | A date in the request, or in the review to approve, was read with other world calendars than the graph has now. Nothing was saved; read the graph again ([above](#dates)). |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |

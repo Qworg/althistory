@@ -68,7 +68,7 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     submitMutation({ method: 'PUT', url, body, graphId: 'vael' }, { send: vi.fn(), notify: false })
 
   /** Made offline in the old calendar; then the connection returns. */
-  async function heldEdits() {
+  async function heldEdits(because = 'has been given a new calendar') {
     vi.mocked(connectivity.isOnline).mockReturnValue(false)
     await write('/events/e1', { timestamp: iso(OLD, 'Thaw 4, 312 AR'), description: 'The flood' })
     await write('/arcs/a1', { name: 'The Age of Salt', start_time: iso(OLD, '300 AR'), end_time: iso(OLD, 'Thaw 10, 312 AR', 'end') })
@@ -83,7 +83,7 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
       </QueryClientProvider>
     )
     const prompt = await screen.findByTestId('calendar-held-prompt')
-    await waitFor(() => expect(prompt).toHaveTextContent('3 changes saved on this device were not sent. “Vael” has been given a new calendar'))
+    await waitFor(() => expect(prompt).toHaveTextContent(`3 changes saved on this device were not sent. “Vael” ${because}`))
     return prompt
   }
 
@@ -118,21 +118,48 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
 
   it('say why a date cannot be kept, and send nothing', async () => {
     atServer = world(86_400, ['Lowtide', 'Greywater', 'Melt'])
-    await heldEdits()
-    fireEvent.click(screen.getByRole('button', { name: 'The dates as written' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The dates can’t be kept as they were written: the change to the event “The flood” is dated Thaw 4, 312 AR: the Reckoning has no month "Thaw". Nothing was sent.'
+    const prompt = await heldEdits()
+    await waitFor(() =>
+      expect(prompt).toHaveTextContent(
+        'The dates can’t be kept as they were written: the change to the event “The flood” is dated Thaw 4, 312 AR: the Reckoning has no month "Thaw".'
+      )
     )
+    // The choice that cannot be made is not offered; the other one is the main button.
+    expect(screen.queryByRole('button', { name: 'The dates as written' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Keep the place on the timeline' })).toHaveClass('bg-ink')
     expect(saved).toEqual([])
     expect(readMutationQueue()).toHaveLength(3)
   })
 
-  it('can be discarded, and are named', async () => {
-    await heldEdits()
+  it('can be discarded, and are named; an edit without a date is sent (#177, L6)', async () => {
+    const prompt = await heldEdits()
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Discard 3 changes?' }))
-    expect(readMutationQueue()).toEqual([])
-    expect(useGlobalStore.getState().errors[0]?.message).toContain('the change to the event “The flood”')
+    expect(prompt).toHaveTextContent('The other change gives no date and is sent.')
+    fireEvent.click(screen.getByRole('button', { name: 'Discard 2 changes?' }))
+    await waitFor(() => expect(readMutationQueue()).toEqual([]))
+    expect(saved).toEqual([{ description: 'No date' }])
+    const { message } = useGlobalStore.getState().errors[0]!
+    expect(message).toContain('Discarded 2 changes')
+    expect(message).toContain('the change to the event “The flood”')
+  })
+
+  it('say that the graph has no calendar any more, and offer their place (#177, L5)', async () => {
+    atServer = null
+    const prompt = await heldEdits('no longer has the calendar it had')
+    expect(prompt).not.toHaveTextContent('new calendar')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep the place on the timeline' }))
+    await waitFor(() => expect(saved).toHaveLength(3))
+    expect(saved[0]).toMatchObject({ timestamp: iso(OLD, 'Thaw 4, 312 AR') })
+  })
+
+  it('keep the keyboard in the prompt while a discard is confirmed (#177, L7)', async () => {
+    await heldEdits()
+    const discard = screen.getByRole('button', { name: 'Discard' })
+    discard.focus()
+    fireEvent.click(discard)
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: 'Discard' })).toHaveFocus()
   })
 
   it('go at once when the calendar is the one they were made with', async () => {

@@ -531,12 +531,26 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
     })
   );
 
-  /** GET /api/ingest/jobs/:id/preview — extracted entities for review. */
+  /**
+   * GET /api/ingest/jobs/:id/preview — extracted entities for review. With an
+   * `X-Graph-Id`, dated as an approval into that graph would write them.
+   */
+  const whenGraphNamed =
+    (handler: RequestHandler): RequestHandler =>
+    (req, res, next: NextFunction) => {
+      if (req.get(GRAPH_ID_HEADER)) handler(req, res, next);
+      else next();
+    };
   router.get(
     '/jobs/:id/preview',
+    whenGraphNamed(resolveGraphContext()),
+    whenGraphNamed(authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       try {
-        res.status(200).json(orchestrator.getPreview(req.params.id, ownerKeyId(req)));
+        const target = req.get(GRAPH_ID_HEADER)
+          ? { calendar: storedCalendarSet(await graphCalendar(requireGraphId(req))) ?? undefined }
+          : undefined;
+        res.status(200).json(orchestrator.getPreview(req.params.id, ownerKeyId(req), target));
       } catch (error) {
         if (error instanceof IngestionJobNotFoundError) {
           throw new NotFoundError('Ingestion job not found', 'ingestionJob', req.params.id);

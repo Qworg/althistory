@@ -24,6 +24,7 @@ import {
   type AxisTime,
   calendarIn,
   calendarStamp,
+  calendarsAgree,
   compareInstants,
   instantOfAxisTime,
   isoOfAxisTime,
@@ -83,7 +84,26 @@ export function givesInstants(body: unknown): boolean {
  */
 export async function assertCalendarAsRead(req: Request): Promise<void> {
   const stamp = req.get(CALENDAR_HEADER);
-  if (stamp && stamp !== calendarStamp(await requestCalendar(req))) throw new CalendarChangedError(String(req.graphId));
+  if (!stamp || stamp === calendarStamp(await requestCalendar(req))) return;
+  if (!(await hadSameDates(req, stamp))) throw new CalendarChangedError(String(req.graphId));
+}
+
+/**
+ * Whether the calendars named by `stamp` are ones the graph had, and only
+ * names or the notation have changed since: each date is then where it was.
+ */
+async function hadSameDates(req: Request, stamp: string): Promise<boolean> {
+  const { versions } = await req.container.graphRepository.getVersionHistory(
+    String(req.graphId),
+    Number.MAX_SAFE_INTEGER,
+    0
+  );
+  for (const { calendarChange } of versions) {
+    if (!calendarChange) continue;
+    if (!calendarsAgree(calendarChange.before, calendarChange.after)) return false;
+    if (stamp === calendarStamp(calendarChange.before)) return true;
+  }
+  return false;
 }
 
 export interface RequestTime {

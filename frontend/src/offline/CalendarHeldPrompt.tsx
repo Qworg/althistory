@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
 import { describeWriteFailure } from '@/services/failureText'
 import { useGraph } from '@/hooks/useGraphs'
 import { useGlobalStore } from '@/stores/globalStore'
-import { discardHeldDates, settleHeldDates } from './offlineSync'
+import { discardHeldDates, settleHeldDates, whyNotAsWritten } from './offlineSync'
 import { countOfChanges } from './queuedChange'
 
 /**
@@ -19,15 +19,29 @@ export function CalendarHeldPrompt() {
   return first ? <PromptBody key={first.graphId} {...first} /> : null
 }
 
-function PromptBody({ graphId, count }: { graphId: string; count: number }) {
+function PromptBody({ graphId, count, dated }: { graphId: string; count: number; dated: number }) {
   const { data: graph } = useGraph(graphId)
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const one = count === 1
+  const now = graph ? storedCalendarSet(graph.calendar) : undefined
+  // Where the dates cannot be kept as written, the choice is not offered, and why is said.
+  const lost = now === undefined ? null : whyNotAsWritten(graphId, now)
+
+  // Asking about the discard, and going back, each take the button pressed away.
+  const cancelButton = useRef<HTMLButtonElement>(null)
+  const discardButton = useRef<HTMLButtonElement>(null)
+  const asked = useRef(false)
+  useEffect(() => {
+    if (confirming) cancelButton.current?.focus()
+    else if (asked.current) discardButton.current?.focus()
+    asked.current = confirming
+  }, [confirming])
 
   const button =
     'rounded-md px-3 py-1.5 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-offset-2 disabled:opacity-50'
+  const primary = `${button} bg-ink text-canvas hover:opacity-90`
   const quiet = `${button} border border-line text-ink hover:bg-subtle`
   // As in UnscopedPrompt: the prompt goes with its decision, so focus goes to the page.
   const leave = () => document.getElementById('main-view')?.focus({ preventScroll: true })
@@ -57,9 +71,16 @@ function PromptBody({ graphId, count }: { graphId: string; count: number }) {
       className="pointer-events-auto rounded-lg border border-line bg-card px-4 py-3 text-sm text-ink shadow-lg"
     >
       <p className="[overflow-wrap:anywhere]">
-        {countOfChanges(count)} saved on this device {one ? 'was' : 'were'} not sent. {graph ? `“${graph.name}”` : 'The graph'} has been given
-        a new calendar since, so {one ? 'its date' : 'their dates'} would read differently. What should stay the same?
+        {countOfChanges(count)} saved on this device {one ? 'was' : 'were'} not sent. {graph ? `“${graph.name}”` : 'The graph'}{' '}
+        {now === null ? 'no longer has the calendar it had' : 'has been given a new calendar since'}, so {one ? 'its date' : 'their dates'}{' '}
+        would read differently.{' '}
+        {lost ? `The dates can’t be kept as they were written: ${lost}.` : 'What should stay the same?'}
       </p>
+      {confirming && count > dated && (
+        <p className="mt-2">
+          {count - dated === 1 ? 'The other change gives no date and is sent.' : `The other ${count - dated} give no date and are sent.`}
+        </p>
+      )}
       {problem && (
         <p role="alert" className="mt-2 text-danger [overflow-wrap:anywhere]">
           {problem}
@@ -71,27 +92,28 @@ function PromptBody({ graphId, count }: { graphId: string; count: number }) {
             <button
               type="button"
               onClick={() => {
-                setConfirming(false)
                 discardHeldDates(graphId)
                 leave()
               }}
               className={`${button} border border-danger bg-danger/10 text-danger hover:bg-danger/20`}
             >
-              Discard {countOfChanges(count)}?
+              Discard {countOfChanges(dated)}?
             </button>
-            <button type="button" onClick={() => setConfirming(false)} className={quiet}>
+            <button ref={cancelButton} type="button" onClick={() => setConfirming(false)} className={quiet}>
               Cancel
             </button>
           </>
         ) : (
           <>
-            <button type="button" disabled={busy} onClick={() => void keep('written')} className={`${button} bg-ink text-canvas hover:opacity-90`}>
-              The dates as written
+            {!lost && (
+              <button type="button" disabled={busy} onClick={() => void keep('written')} className={primary}>
+                The dates as written
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={() => void keep('moments')} className={lost ? primary : quiet}>
+              {lost ? 'Keep the place on the timeline' : 'The place on the timeline'}
             </button>
-            <button type="button" disabled={busy} onClick={() => void keep('moments')} className={quiet}>
-              The place on the timeline
-            </button>
-            <button type="button" disabled={busy} onClick={() => setConfirming(true)} className={quiet}>
+            <button ref={discardButton} type="button" disabled={busy} onClick={() => setConfirming(true)} className={quiet}>
               Discard
             </button>
           </>

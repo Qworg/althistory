@@ -1157,6 +1157,49 @@ describe('invented worlds', () => {
       expect((await engine.getEvent(id, event.id)).timestamp).toBe('1411-01-01T00:00:00.000Z');
     });
 
+    it('refuses to merge after a change that moved the dates of one graph, and says what to run (#177)', async () => {
+      const make = async (...args: string[]) => {
+        const id = (await cli(['graph', ...args])).body.data.id as string;
+        created.push(id);
+        return id;
+      };
+      const trunk = await make('create', 'Trunk', '--epoch-year', '1000', '--era-label', 'AR');
+      await engine.createEvent(trunk, { description: 'The rising', timestamp: '312 AR' });
+      const twig = await make('branch', trunk, 'Twig');
+      const added = await engine.createEvent(twig, { description: 'The flood', timestamp: '315 AR' });
+      const kept = await cli([
+        'graph',
+        'calendar',
+        trunk,
+        '--epoch-year',
+        '1100',
+        '--era-label',
+        'AR',
+        '--keep-written-dates',
+      ]);
+      expect(kept.code).toBe(ExitCode.SUCCESS);
+
+      const way = ['graph', 'calendar', twig, '--from-graph', trunk, '--keep-written-dates'];
+      const refused = await cli(['graph', 'merge', twig, trunk]);
+      expect(refused.code).toBe(ExitCode.GENERAL_ERROR);
+      expect(refused.body.error.code).toBe('MERGE_CALENDARS_DIFFER');
+      expect(refused.body.error.message).toContain(`Run: ${way.join(' ')}`);
+      const dry = await cli(['graph', 'merge', twig, trunk, '--dry-run']);
+      expect(dry.body.data).toMatchObject({ success: false, message: expect.stringContaining('Nothing was merged.') });
+      await expect(
+        callTool(server, 'althistory_merge_graphs', { sourceGraphId: twig, targetGraphId: trunk, apply: true })
+      ).rejects.toThrow(
+        `althistory_set_calendar with graphId "${twig}", fromGraphId "${trunk}" and keepDates "written"`
+      );
+
+      expect((await cli([...way, '--clear'])).code).toBe(ExitCode.VALIDATION_FAILED);
+      expect((await cli(way)).code).toBe(ExitCode.SUCCESS);
+      // Nothing left to do, whichever way it is asked for.
+      await callTool(server, 'althistory_set_calendar', { graphId: twig, fromGraphId: trunk, keepDates: 'written' });
+      expect((await cli(['graph', 'merge', twig, trunk])).code).toBe(ExitCode.SUCCESS);
+      expect((await engine.getEvent(trunk, added.id)).timestamp).toBe('1414-01-01T00:00:00.000Z');
+    });
+
     it('names the months from --month-names, and refuses the wrong count', async () => {
       const months = 'Thaw,Seedfall,Greening,Highsun,Brine,Harvest,Ember,Ashfall,Gale,Dimming,Frost,Deepwinter';
       const made = await cli(['graph', 'create', 'Months', '--epoch-year', '1000', '--month-names', months]);

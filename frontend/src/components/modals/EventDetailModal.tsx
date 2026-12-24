@@ -4,7 +4,7 @@ import { useKeyAccess } from '@/hooks/useKeyAccess'
 import { Arc, CausalRelationship, Event, type GraphCalendar } from '@/types'
 import { useEvents } from '@/hooks/useAPI'
 import { type DateEntryRead, type DatePrecision, dateCalendarOf, datePrecisionOf, formatDateEntry, readDateEntry, compareInstants, toAxisTime, toInstant, worldBoundExamples } from '@althistory/calendar'
-import { getActiveCalendar, useWorldCalendar } from '@/stores/worldCalendarStore'
+import { getActiveCalendar, useCalendarSwitch, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { formatHistoricalDateAt, formatEventDate } from '@/utils/historicalTime'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ModalBase } from './ModalBase'
@@ -12,7 +12,7 @@ import { useBoundGraphId } from './useBoundGraphId'
 import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
 import { EventLiveValues } from './EventLiveValues'
-import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
+import { changedFields, followChange, newCalendarNote, NO_CHANGE_ELSEWHERE, withChange, withoutFields, type ElsewhereChange } from './changedElsewhere'
 import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
 import { describeWriteFailure } from '@/services/failureText'
 
@@ -349,6 +349,9 @@ export function EventDetailModal({
   const baseForm = useRef<EventFormData>(EMPTY_FORM)
   const baseEvent = useRef<Event | null>(event)
   const fieldCalendar = useRef(worldCalendar)
+  const takeSwitch = useCalendarSwitch()
+  /** The graph was given another calendar while the form was open. */
+  const [calendarNote, setCalendarNote] = useState<string | null>(null)
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
 
   // The date as it is now, for the switch below (read, not set, in an effect).
@@ -363,20 +366,28 @@ export function EventDetailModal({
   // Another calendar shown rewrites the date in it (and only the date): text
   // in the old calendar could read as another day in the new one. The new
   // text is worked out here, once; the state update only sets it (React may
-  // run an updater twice).
+  // run an updater twice). When it is the graph that was given another
+  // calendar, a date typed stays as it was typed: its moment may be another day now.
   useEffect(() => {
-    const previous = fieldCalendar.current
-    if (previous === worldCalendar) return
+    const switched = takeSwitch()
+    if (!switched) return
+    const { from: previous, redated } = switched
     fieldCalendar.current = worldCalendar
     const current = dateText.current
     let next: string | null = null
     const base = baseForm.current
+    // The event as it is now: it is read again, and followed below, before the
+    // graph's new calendar is taken (useWorldCalendarSync).
     const known = baseEvent.current
     const untouched = current === base.timestamp
+    if (redated) {
+      setElsewhere((before) => withoutFields(before, [FIELD_NAMES.timestamp!]))
+      if (current.trim()) setCalendarNote(newCalendarNote(!untouched || !known))
+    }
     const stored = known && formOf(known, worldCalendar).timestamp
     if (untouched && stored !== null) {
       next = stored
-    } else {
+    } else if (!redated) {
       const read = current.trim() ? fromDateField(current, previous) : null
       if (read?.ok) next = toDateField(read.iso, read.precision, worldCalendar, read.calendar)
     }
@@ -385,8 +396,9 @@ export function EventDetailModal({
     if (next === null) return
     const rewritten = next
     dateText.current = rewritten
+    formNow.current = { ...formNow.current, timestamp: rewritten }
     setFormData((form) => ({ ...form, timestamp: rewritten }))
-  }, [worldCalendar, event])
+  }, [worldCalendar, takeSwitch])
 
   const formNow = useRef(formData)
   useEffect(() => {
@@ -408,6 +420,7 @@ export function EventDetailModal({
     formNow.current = filled
     setFormData(filled)
     setElsewhere(NO_CHANGE_ELSEWHERE)
+    setCalendarNote(null)
     setErrors({})
     setShowDeleteConfirm(false)
   }, [eventId, isOpen, initialTimestamp])
@@ -424,6 +437,8 @@ export function EventDetailModal({
     baseForm.current = next
     if (followed.length > 0) {
       formNow.current = form
+      // For a calendar that comes in the same commit: the switch above then finds this text, not the one before it.
+      dateText.current = form.timestamp
       setFormData(form)
     }
     if (followed.length === 0 && kept.length === 0) return
@@ -755,6 +770,9 @@ export function EventDetailModal({
                     : dateFieldHint(worldCalendar)
                 })()}
               </p>
+              {calendarNote && (
+                <p role="status" className="mt-1 text-sm text-ink">{calendarNote}</p>
+              )}
               {errors.timestamp && (
                 <p id="timestamp-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.timestamp}</p>
               )}

@@ -120,7 +120,12 @@ Two graphs with no version in common are refused (`MERGE_UNRELATED`) unless
 `--allow-unrelated` is given: everything in the source is then added, and every
 record that differs is a conflict. A history with versions missing is refused
 too (`MERGE_HISTORY_INCOMPLETE`) unless `--allow-incomplete-history` is given:
-the merge may bring back or undo what a lost version settled. See
+the merge may bring back or undo what a lost version settled.
+
+A graph given a new calendar with `--keep-written-dates` has moved its dates on
+the timeline. Until the other graph has that calendar too, a merge of the two is
+refused (`MERGE_CALENDARS_DIFFER`), and the message gives the command to run:
+`graph calendar <other> --from-graph <this one> --keep-written-dates`. See
 [`docs/branch-merge-resolver.md`](../../../docs/branch-merge-resolver.md).
 
 ## The ingestion modes
@@ -241,7 +246,8 @@ twelve months the world's names, January's first, separated by commas, one per
 line, or as a JSON list. A month name cannot contain a comma, a `|`, brackets,
 a double quote, or a control character; an era label cannot contain a digit.
 `graph create`, `graph calendar` and `generate timeline --world` take these
-flags, and all three take `--calendar-file` instead. `graph calendar`
+flags, and all three take `--calendar-file` instead; `graph calendar` also takes
+`--from-graph <id>`, for the calendar another graph has. `graph calendar`
 replaces the whole calendar, so give everything you want to keep.
 
 A stored date is a moment on the timeline, so another calendar writes the same

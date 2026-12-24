@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useId, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import type { CalendarChangeReport } from '@/types'
@@ -49,6 +49,11 @@ export function CalendarChangeDialog({ graphName, report, saving = false, onCanc
   const formId = useId()
   const access = useKeyAccess('write:graphs')
   const long = useLong(saving)
+  // Saving disables the button pressed: what says that it goes on takes the focus, so it stays in the dialog.
+  const progress = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (saving) progress.current?.focus()
+  }, [saving])
   const { changed, examples, writtenDates } = report
   const unshown = changed - examples.length
   const moreProblems = writtenDates.problemCount - writtenDates.problems.length
@@ -70,8 +75,8 @@ export function CalendarChangeDialog({ graphName, report, saving = false, onCanc
       size="lg"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-3">
-          <p role="status" className="min-w-0 flex-1 text-sm text-ink-secondary">
-            {long && 'Still working. A large graph can take a minute.'}
+          <p ref={progress} role="status" tabIndex={-1} className="min-w-0 flex-1 text-sm text-ink-secondary focus:outline-none">
+            {long ? 'Still working. A large graph can take a minute.' : saving && <span className="sr-only">Saving…</span>}
           </p>
           <button
             type="button"

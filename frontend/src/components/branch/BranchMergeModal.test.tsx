@@ -12,6 +12,8 @@ vi.mock('@/services/api', () => ({
     graphs: {
       mergeDetailed: vi.fn(),
       rollback: vi.fn(),
+      getById: vi.fn(),
+      update: vi.fn(),
     },
   },
 }))
@@ -74,6 +76,53 @@ describe('BranchMergeModal', () => {
   it('does not render when closed', () => {
     renderWithProviders(<BranchMergeModal {...defaultProps} isOpen={false} />)
     expect(screen.queryByText('Merge branch')).not.toBeInTheDocument()
+  })
+
+  describe('when a new calendar moved the dates of one graph (#177)', () => {
+    const refused = (details: object) =>
+      Object.assign(new Error('“Halifax Branch” was given another calendar. Give “Prime Timeline” the same calendar first.'), {
+        status: 409,
+        code: 'MERGE_CALENDARS_DIFFER',
+        details,
+      })
+    const calendar = storedCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
+
+    it('gives the other graph that calendar, its dates as written, and previews again', async () => {
+      const onStale = vi.fn()
+      mergeDetailedMock
+        .mockRejectedValueOnce(refused({ moved: ['graph-2'], calendarFrom: 'graph-2', giveCalendarTo: 'graph-1', keepDates: 'written' }))
+        .mockResolvedValueOnce({ success: false, conflicts: [conflict], dryRun: true })
+      vi.mocked(apiClient.graphs.getById).mockResolvedValue({ ...makeGraph(), id: 'graph-2', calendar } as Graph)
+      vi.mocked(apiClient.graphs.update).mockResolvedValue(makeGraph())
+      renderWithProviders(<BranchMergeModal {...defaultProps} onStale={onStale} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Give “Prime Timeline” the same calendar first.')
+      expect(screen.getByText(/“Prime Timeline” gets the same calendar, its dates read as they do now/)).toBeInTheDocument()
+      const give = screen.getByRole('button', { name: 'Change its calendar and preview' })
+      expect(give).toHaveFocus()
+      fireEvent.click(give)
+
+      await screen.findByTestId('merge-conflict-event:e1')
+      expect(vi.mocked(apiClient.graphs.update)).toHaveBeenCalledWith('graph-1', { calendar, keepDates: 'written' })
+      expect(onStale).toHaveBeenCalled()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('says why the calendar could not be given, and lets the person try again', async () => {
+      mergeDetailedMock.mockRejectedValueOnce(refused({ moved: ['graph-1'], calendarFrom: 'graph-1', giveCalendarTo: 'graph-2', keepDates: 'written' }))
+      vi.mocked(apiClient.graphs.getById).mockResolvedValue({ ...makeGraph(), calendar } as Graph)
+      vi.mocked(apiClient.graphs.update).mockRejectedValue(
+        Object.assign(new Error('“The flood” (Thaw 4): the Reckoning has no month "Thaw".'), { status: 409, code: 'CALENDAR_DATES_NOT_KEPT' })
+      )
+      renderWithProviders(<BranchMergeModal {...defaultProps} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Change its calendar and preview' }))
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('has no month "Thaw"'))
+      expect(vi.mocked(apiClient.graphs.update).mock.calls[0]![0]).toBe('graph-2')
+      expect(screen.getByRole('button', { name: 'Change its calendar and preview' })).toBeEnabled()
+      expect(mergeDetailedMock).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('previews conflicts in a dry run and requires a resolution for each', async () => {

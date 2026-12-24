@@ -3,7 +3,7 @@ import { differencesOf, fieldValue, type MergeRecord } from '@/components/branch
 import { formatEventDate } from '@/utils/historicalTime'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { type WorldCalendarSet, compareInstants, sameCalendarSet, toInstant } from '@althistory/calendar'
-import { isSameDate } from '@/utils/sameDates'
+import { alignDates, isSameDate } from '@/utils/sameDates'
 
 /**
  * The world calendars of the two graphs compared. Each is the graph's own
@@ -29,6 +29,25 @@ function datedIn(calendars: ComparisonCalendars = {}): { a: WorldCalendarSet | n
 }
 
 /**
+ * Where to put the counterfactual's events beside the baseline's, by id, when
+ * one graph's new calendar kept its dates as written: its moments are then
+ * other dates in the other graph, so each goes where the baseline's calendar
+ * writes the date it has. Null when both graphs' moments go together as they are.
+ */
+export function counterfactualPlaces(
+  baselineEvents: readonly Event[],
+  counterfactualEvents: readonly Event[],
+  calendars?: ComparisonCalendars
+): ReadonlyMap<string, string> | null {
+  const { a, b } = datedIn(calendars)
+  const placed = alignDates(counterfactualEvents, b, baselineEvents, a)
+  return placed === counterfactualEvents ? null : new Map(placed.map(({ id, timestamp }) => [id, timestamp]))
+}
+
+/** Where a date is among those of both graphs. */
+const placeOf = ({ place, timestamp }: { place?: string; timestamp: string }): Date => toInstant(place ?? timestamp)
+
+/**
  * The calendar a date in a comparison is shown in. A date from one side (an
  * event only the branch has, or only the baseline) reads in that graph's
  * calendar. A date both share -- the axis, a shared or modified event --
@@ -46,6 +65,18 @@ export function comparisonCalendar(
   return sameCalendarSet(baseline, counterfactual) ? baseline : null
 }
 
+/**
+ * The calendar an item's date, or a point of divergence's, is shown in. Where
+ * the two graphs are lined up by their dates (it has a `place`), its moment is
+ * one of the counterfactual, whose calendar writes the date both mean.
+ */
+export function calendarOfItem(
+  { status, place }: { status: EventComparisonItem['status'] | DivergenceType; place?: string },
+  calendars: ComparisonCalendars = {}
+): GraphCalendar | null {
+  return comparisonCalendar(place === undefined ? comparisonSide(status) : 'counterfactual', calendars)
+}
+
 /** Which side an item's date belongs to. */
 export function comparisonSide(
   status: EventComparisonItem['status'] | DivergenceType
@@ -59,6 +90,8 @@ export type DivergenceType = 'event_added' | 'event_modified' | 'event_removed' 
 
 export interface PointOfDivergence {
   readonly timestamp: string
+  /** Where it is on the baseline's timeline, when that is not its timestamp (see {@link counterfactualPlaces}). */
+  readonly place?: string
   readonly event: Event | null
   readonly type: DivergenceType
   readonly description: string
@@ -89,6 +122,8 @@ export interface EventComparisonItem {
   readonly counterfactualEvent?: Event
   readonly status: 'shared' | 'divergent_added' | 'baseline_only' | 'modified'
   readonly timestamp: string
+  /** Where it is on the baseline's timeline, when that is not its timestamp (see {@link counterfactualPlaces}). */
+  readonly place?: string
   readonly diffSummary?: string
   readonly changes?: FieldChange[]
 }
@@ -178,20 +213,20 @@ export function findPointOfDivergence(
   }
 
   // Sort divergent items chronologically to pinpoint the earliest deviation
-  const sorted = [...divergentItems].sort((a, b) => {
-    return compareInstants(toInstant(a.timestamp), toInstant(b.timestamp))
-  })
+  const sorted = [...divergentItems].sort((a, b) => compareInstants(placeOf(a), placeOf(b)))
 
   const earliest = sorted[0]
   if (!earliest) {
     return null
   }
   const timestamp = earliest.timestamp
+  const placed = earliest.place === undefined ? {} : { place: earliest.place }
 
   if (earliest.status === 'divergent_added') {
     const event = earliest.counterfactualEvent ?? null
     return {
       timestamp,
+      ...placed,
       event,
       type: 'event_added',
       description: event
@@ -205,6 +240,7 @@ export function findPointOfDivergence(
     const changesDesc = earliest.changes?.map(c => c.field).filter(field => HAPPENING.has(field)).join(', ') ?? 'attributes'
     return {
       timestamp,
+      ...placed,
       event,
       type: 'event_modified',
       description: `Altered event (${changesDesc}): "${event?.description ?? earliest.id}"`,
@@ -244,6 +280,8 @@ export function analyzeEventDivergence(
   let divergentCount = 0
   let baselineOnlyCount = 0
   let modifiedCount = 0
+  const places = counterfactualPlaces(baselineEvents, counterfactualEvents, calendars)
+  const placed = ({ id }: Event) => (places?.has(id) ? { place: places.get(id)! } : {})
 
   // 1. Process counterfactual events
   counterfactualEvents.forEach(cfEvent => {
@@ -257,6 +295,7 @@ export function analyzeEventDivergence(
         counterfactualEvent: cfEvent,
         status: 'divergent_added',
         timestamp: cfEvent.timestamp,
+        ...placed(cfEvent),
         diffSummary: `Added in counterfactual: "${cfEvent.description}"`,
       })
     } else {
@@ -270,6 +309,7 @@ export function analyzeEventDivergence(
           counterfactualEvent: cfEvent,
           status: 'modified',
           timestamp: cfEvent.timestamp,
+          ...placed(cfEvent),
           diffSummary: `Modified fields: ${changes.map(c => c.field).join(', ')}`,
           changes,
         })
@@ -281,6 +321,7 @@ export function analyzeEventDivergence(
           counterfactualEvent: cfEvent,
           status: 'shared',
           timestamp: cfEvent.timestamp,
+          ...placed(cfEvent),
           diffSummary: 'Identical across both timelines',
         })
       }
@@ -302,7 +343,7 @@ export function analyzeEventDivergence(
   })
 
   // Sort items chronologically
-  items.sort((a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)))
+  items.sort((a, b) => compareInstants(placeOf(a), placeOf(b)))
 
   // Find Point of Divergence
   const pointOfDivergence = findPointOfDivergence(items, calendars)
@@ -314,7 +355,7 @@ export function analyzeEventDivergence(
   let postDivergenceCounterfactualCount = 0
 
   if (pointOfDivergence) {
-    const podTime = toInstant(pointOfDivergence.timestamp)
+    const podTime = placeOf(pointOfDivergence)
     baselineEvents.forEach(e => {
       if (compareInstants(toInstant(e.timestamp), podTime) < 0) {
         preDivergenceCount++
@@ -323,7 +364,7 @@ export function analyzeEventDivergence(
       }
     })
     counterfactualEvents.forEach(e => {
-      if (compareInstants(toInstant(e.timestamp), podTime) >= 0) {
+      if (compareInstants(placeOf({ ...placed(e), timestamp: e.timestamp }), podTime) >= 0) {
         postDivergenceCounterfactualCount++
       }
     })

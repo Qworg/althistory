@@ -15,7 +15,7 @@ import { PanelBase } from './ModalBase'
 import { useBoundGraphId } from './useBoundGraphId'
 import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
-import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
+import { changedFields, followChange, newCalendarNote, NO_CHANGE_ELSEWHERE, withChange, withoutFields, type ElsewhereChange } from './changedElsewhere'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 export interface ArcDetailPanelProps {
@@ -109,7 +109,9 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   // Another calendar shown rewrites the dates (and only the dates) in it. The
   // new text is worked out here, once; the update only sets it (React may run
   // an updater twice).
-  const { takeSwitch, rewrite } = dates
+  const { takeSwitch, rewrite, keep } = dates
+  /** The graph was given another calendar while the panel was open. */
+  const [calendarNote, setCalendarNote] = useState<string | null>(null)
   useEffect(() => {
     const switched = takeSwitch()
     if (!switched) return
@@ -118,8 +120,18 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     // second rewrite of the same text need not agree: the first one moves the
     // field's memory of the time it shows.)
     const initial = initialForm.current
+    // The arc as it is now: with the graph's dates kept as written through a
+    // new calendar, it has moved.
+    const held = known.current
+    const stored = switched.redated && held ? arcsNow.current.find(({ id }) => id === held.id) ?? held : null
+    if (stored && held) known.current = { ...held, start_time: stored.start_time, end_time: stored.end_time }
     const both = (edge: 'start' | 'end') => {
       const shown = dateTexts.current[edge]
+      if (switched.redated) {
+        // What was typed is read in the new calendar; only what is stored is written in it.
+        const first = stored ? toField(stored[`${edge}_time`], edge) : (keep(edge), initial[`${edge}_time`] || '')
+        return { now: stored && shown === (initial[`${edge}_time`] || '') ? first : shown, first }
+      }
       const first = initial[`${edge}_time`] || ''
       const now = rewrite(shown, edge, switched.from)
       return { now, first: first === shown ? now : rewrite(first, edge, switched.from) }
@@ -128,10 +140,15 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     const end = both('end')
     const start_time = start.now
     const end_time = end.now
+    if (switched.redated) {
+      setElsewhere((before) => withoutFields(before, [FIELD_NAMES.start_time!, FIELD_NAMES.end_time!]))
+      if (start_time || end_time) setCalendarNote(newCalendarNote(!stored || start_time !== start.first || end_time !== end.first))
+    }
     dateTexts.current = { start: start_time, end: end_time }
+    formNow.current = { ...formNow.current, start_time, end_time }
     initialForm.current = { ...initial, start_time: start.first, end_time: end.first }
     setFormData((current) => ({ ...current, start_time, end_time }))
-  }, [takeSwitch, rewrite])
+  }, [takeSwitch, rewrite, keep, toField])
 
   // Update form data when arc changes or reset for create mode
   useEffect(() => {
@@ -160,6 +177,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
     setErrors({})
     setElsewhere(NO_CHANGE_ELSEWHERE)
+    setCalendarNote(null)
     known.current = arc
   }, [arc, isOpen, toField, initialRange])
 
@@ -189,6 +207,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     initialForm.current = next
     if (followed.length > 0) {
       formNow.current = form
+      dateTexts.current = { start: form.start_time || '', end: form.end_time || '' }
       setFormData(form)
     }
     if (followed.length === 0 && kept.length === 0) return
@@ -468,6 +487,9 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       >
           <div className="space-y-6">
             <ChangedElsewhereNotice what="arc" change={change} />
+            {calendarNote && (
+              <p role="status" className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">{calendarNote.replace('The date is', 'The dates are')}</p>
+            )}
             {/* General Error */}
             {errors.general && (
               <div className="bg-red-50 border border-red-200 rounded-md p-3" role="alert">

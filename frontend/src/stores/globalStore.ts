@@ -49,7 +49,8 @@ interface GlobalState {
   heldMutations: { count: number; reason: string } | null
   // The graphs with queued writes dated in calendars they no longer have, and
   // how many each: the person says what their dates should be.
-  datedMutations: { graphId: string; count: number }[]
+  // `dated` of them give a date; the rest only wait for their turn.
+  datedMutations: { graphId: string; count: number; dated: number }[]
   // True while a replay pass is walking the queue. The indicator uses it to say
   // "Syncing" only when a pass is actually running.
   syncInProgress: boolean
@@ -100,7 +101,7 @@ interface GlobalState {
   setPendingMutationCount: (count: number) => void
   setUnscopedMutationCount: (count: number) => void
   setHeldMutations: (held: { count: number; reason: string } | null) => void
-  setDatedMutations: (dated: { graphId: string; count: number }[]) => void
+  setDatedMutations: (dated: { graphId: string; count: number; dated: number }[]) => void
   setSyncInProgress: (inProgress: boolean) => void
   
   // Persistence actions

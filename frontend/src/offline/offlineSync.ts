@@ -484,7 +484,7 @@ function discard(held: readonly QueuedMutation[], from: Hold['for']): number {
   return held.length
 }
 
-/** The queued writes of a graph that wait for a decision about their dates. */
+/** The queued writes of a graph that wait, those that give a date and those that came after one of them. */
 const heldForCalendar = (graphId: string): QueuedMutation[] =>
   getQueuedMutations().filter((mutation) => holdOn(mutation) === 'calendar' && mayBeSameGraph(mutation.graphId, graphId))
 
@@ -495,7 +495,7 @@ const heldForCalendar = (graphId: string): QueuedMutation[] =>
  * the dates cannot be kept, with nothing changed.
  */
 export function settleHeldDates(graphId: string, calendar: WorldCalendarSet | null, keep: 'written' | 'moments'): string | null {
-  const dated = heldForCalendar(graphId).filter((mutation) => mutation.calendar !== undefined)
+  const dated = datedOf(graphId)
   const settled: QueuedMutation[] = []
   for (const mutation of dated) {
     const next = keep === 'written' ? withDatesIn(mutation, calendar) : { ok: true as const, mutation: withPlaceIn(mutation, calendar) }
@@ -511,8 +511,27 @@ export function settleHeldDates(graphId: string, calendar: WorldCalendarSet | nu
   return null
 }
 
-/** The person gave up a graph's writes that were dated in its old calendars. */
-export const discardHeldDates = (graphId: string): number => discard(heldForCalendar(graphId), 'calendar')
+/** The held writes that give a date in the graph's old calendars. */
+const datedOf = (graphId: string): QueuedMutation[] => heldForCalendar(graphId).filter((mutation) => mutation.calendar !== undefined)
+
+/** Why the graph's held writes cannot keep their dates as written in `calendar`, or null when they can. */
+export function whyNotAsWritten(graphId: string, calendar: WorldCalendarSet | null): string | null {
+  for (const mutation of datedOf(graphId)) {
+    const next = withDatesIn(mutation, calendar)
+    if (!next.ok) return next.reason
+  }
+  return null
+}
+
+/**
+ * The person gave up a graph's writes that were dated in its old calendars.
+ * The rest waited only for their turn, and is sent.
+ */
+export function discardHeldDates(graphId: string): number {
+  const given = discard(datedOf(graphId), 'calendar')
+  if (isOnline() && getQueueSize() > 0) void replayQueuedMutations(activeSyncOptions ?? {})
+  return given
+}
 
 /** Mirror the queue's size, how much of it predates graph recording and how much is held, into the store. */
 function syncQueueCounts(): void {
@@ -529,7 +548,7 @@ function syncQueueCounts(): void {
   }
   const dated = [...heldGraphs()].flatMap(([graphId, hold]) => {
     const waiting = hold.for === 'calendar' && graphId ? heldForCalendar(graphId).length : 0
-    return waiting > 0 ? [{ graphId: graphId!, count: waiting }] : []
+    return waiting > 0 ? [{ graphId: graphId!, count: waiting, dated: datedOf(graphId!).length }] : []
   })
   if (JSON.stringify(dated) !== JSON.stringify(state.datedMutations)) state.setDatedMutations(dated)
 }

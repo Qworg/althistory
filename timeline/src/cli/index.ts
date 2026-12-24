@@ -382,6 +382,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       '--calendar-file <path>',
       "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags"
     )
+    .option('--from-graph <id>', 'Give it the calendar another graph has, instead of the flags above')
     .option('--clear', 'Remove the calendar, so years show as stored')
     .option('--dry-run', 'Show how many dates would read differently, with examples, and change nothing')
     .option(
@@ -401,6 +402,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           calendarName?: string;
           monthNames?: string;
           calendarFile?: string;
+          fromGraph?: string;
           clear?: boolean;
           dryRun?: boolean;
           confirmDateChanges?: boolean;
@@ -412,20 +414,22 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const start = Date.now();
         try {
           const calendar = calendarFrom(withCalendarFile(cmdOpts));
-          if (cmdOpts.clear && calendar) {
-            throw new ValidationErrorCLI('Give either --clear or a calendar, not both');
+          if ([cmdOpts.clear, calendar, cmdOpts.fromGraph !== undefined].filter(Boolean).length > 1) {
+            throw new ValidationErrorCLI('Give either --clear, --from-graph or a calendar, not both');
           }
-          if (!cmdOpts.clear && !calendar) {
+          if (!cmdOpts.clear && !calendar && cmdOpts.fromGraph === undefined) {
             throw new ValidationErrorCLI(
-              'Give --epoch-year (with --era-label, --calendar-name and --month-names if wanted), --calendar-file, or --clear'
+              'Give --epoch-year (with --era-label, --calendar-name and --month-names if wanted), --calendar-file, --from-graph, or --clear'
             );
           }
-          const engine = await ctx.getEngine();
           if (cmdOpts.confirmDateChanges && cmdOpts.keepWrittenDates) {
             throw new ValidationErrorCLI('Give either --confirm-date-changes or --keep-written-dates, not both');
           }
+          const engine = await ctx.getEngine();
+          const given =
+            cmdOpts.fromGraph === undefined ? calendar : (await engine.getGraph(cmdOpts.fromGraph)).calendar;
           const graph = await engine
-            .setGraphCalendar(id, cmdOpts.clear ? null : (calendar ?? null), {
+            .setGraphCalendar(id, given ?? null, {
               ...(cmdOpts.dryRun ? { dryRun: true } : {}),
               ...(cmdOpts.keepWrittenDates ? { keepDates: 'written' as const } : {}),
               ...(cmdOpts.confirmDateChanges ? { confirmDateChanges: true } : {}),

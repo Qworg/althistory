@@ -1,7 +1,7 @@
 import { useCallback, useRef } from 'react'
 import { type DateBoundEdge, isoOfAxisTime, toAxisTime } from '@althistory/calendar'
 import type { GraphCalendar } from '@/types'
-import { useWorldCalendar } from '@/stores/worldCalendarStore'
+import { useCalendarSwitch, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { type DateFieldKind, dateFieldIso, dateFieldValue } from '@/utils/dateField'
 
 type Shown = { text: string; iso: string } | null
@@ -15,6 +15,9 @@ type Shown = { text: string; iso: string } | null
  * filled from, and only an edited field is read. When another calendar is
  * shown, `takeSwitch` says which calendar the fields were written in, and
  * `rewrite` writes each in the new one (an edited field by what it read as).
+ * When the graph was given another calendar (`redated`), the instants the
+ * fields were filled from are gone: fill each from what is stored now, and
+ * `keep` the text of an edited one, which is then read in the new calendar.
  */
 export function useDateFieldText(kind: DateFieldKind) {
   const calendar = useWorldCalendar()
@@ -40,12 +43,17 @@ export function useDateFieldText(kind: DateFieldKind) {
   }, [])
 
   /** When the calendar shown has changed since the fields were written: the one they were written in. */
-  const takeSwitch = useCallback((): { from: GraphCalendar | null } | null => {
-    if (fieldCalendar.current === calendar) return null
-    const from = fieldCalendar.current
-    fieldCalendar.current = calendar
-    return { from }
-  }, [calendar])
+  const readSwitch = useCalendarSwitch()
+  const takeSwitch = useCallback((): { from: GraphCalendar | null; redated: boolean } | null => {
+    const switched = readSwitch()
+    if (switched) fieldCalendar.current = calendar
+    return switched
+  }, [calendar, readSwitch])
+
+  /** A field's text as it is, no longer that of the instant it was filled from. */
+  const keep = useCallback((edge: DateBoundEdge): void => {
+    shown.current[edge] = null
+  }, [])
 
   /** A field's text in the calendar now shown (see `takeSwitch`). */
   const rewrite = useCallback(
@@ -58,5 +66,5 @@ export function useDateFieldText(kind: DateFieldKind) {
     [fill, kind]
   )
 
-  return { calendar, fill, toIso, takeSwitch, rewrite }
+  return { calendar, fill, toIso, takeSwitch, rewrite, keep }
 }

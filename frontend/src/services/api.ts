@@ -25,6 +25,7 @@ import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentit
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { type WorldCalendarSet, compareInstants, storedCalendarSet, toInstant } from '@althistory/calendar'
 import type { ServerEventFilter } from './eventFilter'
+import type { IngestionPreview } from '@/types'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 import { API_BASE_URL } from './apiBaseUrl'
 
@@ -1880,6 +1881,18 @@ class APIClient {
                 const response: AxiosResponse<IngestResponse> = await this.client.post('/ingest/wikidata', body, {
                     timeout: INGEST_REQUEST_TIMEOUT_MS,
                     ...(targetGraphId ? { headers: { 'X-Graph-Id': targetGraphId } } : {}),
+                })
+                return response.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** A review again, its dates in the calendars the graph has now. */
+        preview: async (jobId: string, graphId: string): Promise<IngestionPreview> => {
+            try {
+                const response: AxiosResponse<IngestionPreview> = await this.client.get(`/ingest/jobs/${jobId}/preview`, {
+                    headers: { 'X-Graph-Id': graphId },
                 })
                 return response.data
             } catch (error) {

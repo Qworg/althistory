@@ -323,7 +323,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       400: 'The request cannot be read, or a combined value is not one its field can hold (a date that is not a date, say).',
       409:
         'Nothing was merged, and the body holds the whole report (`MergeReport`). `MERGE_CONFLICTS`: conflicts that ' +
-        'need a choice, or anomalies in the result. `MERGE_STALE`: a graph is no longer at the version expected.',
+        'need a choice, or anomalies in the result. `MERGE_STALE`: a graph is no longer at the version expected. ' +
+        '`MERGE_CALENDARS_DIFFER`, without the report: a change of calendar that kept the written dates has moved ' +
+        'those of one graph since the two were the same, and the other has another calendar. `details` names the ' +
+        'graph to give the calendar to (`giveCalendarTo`), whose (`calendarFrom`) and what to keep (`keepDates`).',
       429: 'The key asked for more than 10 merges in a minute. A preview (dryRun) is not counted.',
     },
   },
@@ -438,7 +441,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 201,
     responses: {
       404: 'The graph’s history has no deletion of an event with this id.',
-      409: 'The event is in the graph already.',
+      409:
+        'The event is in the graph already; or (`CALENDAR_DATES_NOT_KEPT`) the graph has had another calendar since, ' +
+        'which does not have the date the event had.',
     },
   },
   'GET /api/events/stats/count': {
@@ -1210,6 +1215,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'GET /api/ingest/jobs/:id/preview': {
     summary: 'The entities an extraction found, for review.',
+    headers: [
+      {
+        name: 'X-Graph-Id',
+        description:
+          'The graph the review goes into: its dates are then answered as an approval would write them, in the ' +
+          'calendars that graph has now. One they do not have is left empty, with a `validationIssues` entry. Optional: ' +
+          'without it, as extracted.',
+      },
+    ],
     response: 'IngestPreview',
     envelope: 'bare',
     auth: 'required',
@@ -1230,6 +1244,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
     responses: {
       403: `The key lacks \`ingest\` or may not access the graph; or, for a new graph, ${NEW_GRAPH_REFUSAL}`,
+      409:
+        'The review is not awaiting approval; or (`CALENDAR_CHANGED`) the graph has other calendars than the text was ' +
+        'read with, and they do not have the dates in `details.dates`: give those rows a date in `edits`, or leave them out.',
     },
   },
   'DELETE /api/ingest/jobs/:id': {

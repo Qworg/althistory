@@ -1,4 +1,5 @@
 import React, { useId, useCallback } from 'react'
+import { useCalendarHold } from '@/components/layout/calendarHold'
 import { useDialog } from './useDialog'
 import { Portal } from '@/components/ui/Portal'
 import { DialogNotices } from './DialogNotices'
@@ -84,6 +85,7 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
   // Focus in and back out, Tab kept inside, Escape closing only the topmost
   // dialog (swallowed while closeOnEscape is false), and the page held still.
   const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy })
+  useCalendarHold(isOpen)
 
   // Handle backdrop click
   const handleBackdropClick = useCallback((e: React.MouseEvent) => {
@@ -205,6 +207,7 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
   const titleId = givenTitleId ?? ownTitleId
   // A side panel leaves the page scrollable; otherwise as ModalBase.
   const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy, lockScroll: false })
+  useCalendarHold(isOpen)
 
   if (!isOpen) return null
 

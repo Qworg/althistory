@@ -8,7 +8,7 @@ import {
   analyzeEventDivergence,
   analyzeRelationshipDivergence,
   comparisonCalendar,
-  comparisonSide,
+  calendarOfItem,
   formatDivergenceDate,
   type ComparisonCalendars,
   type EventComparisonItem,
@@ -358,10 +358,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   }, [graphList, baselineGraphId, counterfactualGraphId, activeCalendar, viewOf])
   const calendarsDiffer = !sameCalendarSet(calendars.baseline, calendars.counterfactual)
   /** The calendar for a date from one side, or one both share (see comparisonCalendar). */
-  const calendarFor = useCallback(
-    (status: Parameters<typeof comparisonSide>[0]) => comparisonCalendar(comparisonSide(status), calendars),
-    [calendars]
-  )
+  const calendarFor = useCallback((item: Parameters<typeof calendarOfItem>[0]) => calendarOfItem(item, calendars), [calendars])
 
   // Compute divergence analysis between baseline and counterfactual datasets
   const divergenceAnalysis = useMemo(() => {
@@ -762,15 +759,16 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
               phone, four in a row from md */}
           <p className="sm:hidden border-y border-line py-2 text-xs text-ink-secondary">
             {metrics.pointOfDivergence
-              ? <>Splits <span className="font-mono-code text-ink">{formatDivergenceDate(metrics.pointOfDivergence, calendarFor(metrics.pointOfDivergence.type))}</span> · {countNoun(metrics.divergentEventsCount, 'event')} added · {countNoun(newCausalLinks, 'new link')}</>
+              ? <>Splits <span className="font-mono-code text-ink">{formatDivergenceDate(metrics.pointOfDivergence, calendarFor({ status: metrics.pointOfDivergence.type, place: metrics.pointOfDivergence.place }))}</span> · {countNoun(metrics.divergentEventsCount, 'event')} added · {countNoun(newCausalLinks, 'new link')}</>
               : detailsDiffer
                 ? `No point of divergence: the same things happen in both, but ${detailsDiffer}.`
                 : 'No point of divergence: the two graphs are the same.'}
           </p>
           {calendarsDiffer && (
             <p className="text-xs text-ink-muted">
-              These graphs count years differently: each graph’s own events show its calendar’s years, and dates
-              they share show stored years.
+              {eventDiffItems.some(({ place }) => place !== undefined)
+                ? 'These graphs have different calendars, which write the same dates at other times. Events are lined up by their dates.'
+                : 'These graphs count years differently: each graph’s own events show its calendar’s years, and dates they share show stored years.'}
             </p>
           )}
           <dl className="max-sm:hidden grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 py-3 border-y border-line md:gap-x-0 md:divide-x md:divide-line">
@@ -781,7 +779,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
               </dt>
               <dd className="mt-1 font-semibold font-mono-code truncate">
                 {metrics.pointOfDivergence
-                  ? formatDivergenceDate(metrics.pointOfDivergence, calendarFor(metrics.pointOfDivergence.type))
+                  ? formatDivergenceDate(metrics.pointOfDivergence, calendarFor({ status: metrics.pointOfDivergence.type, place: metrics.pointOfDivergence.place }))
                   : 'None'}
               </dd>
               <dd className={`text-xs text-ink-secondary mt-0.5 ${metrics.pointOfDivergence ? 'truncate' : ''}`}>
@@ -1004,7 +1002,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                               return (
                                 <tr key={`diff-row-${item.id}`} className="hover:bg-subtle">
                                   <td className="px-3 py-2 text-ink-secondary whitespace-nowrap font-mono-code">
-                                    {formatEventDate(event ?? item, undefined, calendarFor(item.status))}
+                                    {formatEventDate(event ?? item, undefined, calendarFor(item))}
                                   </td>
                                   <td className="px-3 py-2 whitespace-nowrap">
                                     <span className={`px-2 py-0.5 rounded-full text-xs font-medium border ${badge.className}`}>
@@ -1059,7 +1057,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                         <>
                           {quoted(resolvedCounterfactualName)} follows {quoted(resolvedBaselineName)} until{' '}
                           <strong className="font-mono-code">
-                            {formatDivergenceDate(metrics.pointOfDivergence, calendarFor(metrics.pointOfDivergence.type))}
+                            {formatDivergenceDate(metrics.pointOfDivergence, calendarFor({ status: metrics.pointOfDivergence.type, place: metrics.pointOfDivergence.place }))}
                           </strong>
                           {' '}({countNoun(metrics.sharedEventsCount, 'shared event')}), then goes its own way.
                         </>
@@ -1084,7 +1082,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                               const event = item.counterfactualEvent || item.baselineEvent
                               return (
                                 <li key={item.id} className="flex flex-wrap gap-x-3">
-                                  <span className="w-24 shrink-0 font-mono-code text-ink-muted">{formatEventDate(event ?? item, undefined, calendarFor(item.status))}</span>
+                                  <span className="w-24 shrink-0 font-mono-code text-ink-muted">{formatEventDate(event ?? item, undefined, calendarFor(item))}</span>
                                   <span className="min-w-0 flex-1 text-ink">
                                     {event?.description ?? item.id}
                                     {status === 'modified' && (

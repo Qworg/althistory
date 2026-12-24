@@ -174,6 +174,30 @@ export class CalendarChangeError extends AppError {
   }
 }
 
+/**
+ * A merge of two graphs of which one has moved its dates with its calendar
+ * since they were the same: a moment of one is another date in the other. The
+ * details name the graph to give the other's calendar to first.
+ */
+export class MergeCalendarError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+  readonly code = 'MERGE_CALENDARS_DIFFER';
+
+  constructor(
+    message: string,
+    public readonly report: {
+      moved: Array<'target' | 'source'>;
+      calendarFrom: string;
+      giveCalendarTo: string;
+      /** What that change is to keep. */
+      keepDates: 'written' | 'moments';
+    }
+  ) {
+    super(message);
+  }
+}
+
 /** Entity ids by kind, as a simulation error reports them. */
 export interface SimulationEntityIds {
   events: string[];
@@ -255,10 +279,16 @@ export class CalendarChangedError extends AppError {
   readonly code = 'CALENDAR_CHANGED';
   readonly passThrough = true;
 
-  constructor(public readonly graphId: string) {
+  constructor(
+    public readonly graphId: string,
+    message?: string,
+    /** The dates that cannot be read in the graph's calendars, when it is known which. */
+    public readonly dates?: readonly object[]
+  ) {
     super(
-      "The graph's calendar has changed since this date was read, so it could now name another day. " +
-        'Nothing was saved. Check the date and try again.'
+      message ??
+        "The graph's calendar has changed since this date was read, so it could now name another day. " +
+          'Nothing was saved. Check the date and try again.'
     );
   }
 }
@@ -605,7 +635,7 @@ export class ErrorHandler {
       details.resourceId = error.resourceId;
     } else if (error instanceof GraphBeingCopiedError) {
       details.graphId = error.graphId;
-    } else if (error instanceof CalendarChangeError) {
+    } else if (error instanceof CalendarChangeError || error instanceof MergeCalendarError) {
       Object.assign(details, error.report);
     } else if (error instanceof NotImplementedError) {
       details.feature = error.feature;
@@ -623,6 +653,7 @@ export class ErrorHandler {
       details.graphId = error.graphId;
     } else if (error instanceof CalendarChangedError) {
       details.graphId = error.graphId;
+      if (error.dates) details.dates = error.dates;
     } else if (error instanceof GraphBusyError) {
       details.graphId = error.graphId;
       details.retryAfterSeconds = error.retryAfterSeconds;

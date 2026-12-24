@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setTabGraphId } from '@/services/activeGraph'
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { memo, useRef, type ReactNode } from 'react'
 import { useWorldCalendarSync } from './useWorldCalendar'
+import { queryKeys } from './useAPI'
 import { graphKeys } from './useGraphs'
 import { useEditHistory } from './useEditHistory'
 import { announceCalendarOutdated } from '@/services/graphCalendar'
@@ -47,11 +48,11 @@ describe('useWorldCalendarSync', () => {
       if (id === 'earth') return graph('earth')
       throw new Error('not found')
     })
-    useWorldCalendarStore.getState().setCalendar(null)
+    useWorldCalendarStore.getState().setCalendar(null, null)
   })
 
   afterEach(() => {
-    useWorldCalendarStore.getState().setCalendar(null)
+    useWorldCalendarStore.getState().setCalendar(null, null)
   })
 
   it("takes the selected graph's calendar", async () => {
@@ -93,6 +94,61 @@ describe('useWorldCalendarSync', () => {
     expect(result.current.lastMessage).toMatch(/^This graph has a new calendar.*open Versions/)
     await act(() => result.current.undo())
     expect(undo).not.toHaveBeenCalled()
+  })
+
+  it('keeps an undo when only the names of the calendar changed (#177)', async () => {
+    localStorage.setItem('active_graph_id', 'vael')
+    renderHook(() => useWorldCalendarSync(), { wrapper })
+    await waitFor(() => expect(activeCalendar()).toEqual(AR))
+    const { result } = renderHook(() => useEditHistory({ resetKey: 'vael', keepAs: 'timeline' }))
+    act(() => result.current.record({ description: 'Moved “Hastings”', undo: async () => true, redo: async () => true }))
+    const renamed = { ...AR, calendars: AR.calendars.map((calendar) => ({ ...calendar, name: 'Another name' })) }
+    act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', renamed)))
+    await waitFor(() => expect(activeCalendar()?.calendars[0]?.name).toBe('Another name'))
+    expect(result.current.canUndo).toBe(true)
+    act(() => result.current.clear())
+  })
+
+  it('takes a new calendar only once the events have been read again (#177, L4)', async () => {
+    localStorage.setItem('active_graph_id', 'vael')
+    const answers: Array<(events: string) => void> = []
+    const read = vi.fn(() => new Promise<string>((resolve) => answers.push(resolve)))
+    renderHook(
+      () => {
+        useWorldCalendarSync()
+        return useQuery({ queryKey: queryKeys.events.all, queryFn: read })
+      },
+      { wrapper }
+    )
+    await waitFor(() => expect(activeCalendar()).toEqual(AR))
+    act(() => answers.shift()!('old'))
+    await waitFor(() => expect(client.getQueryData(queryKeys.events.all)).toBe('old'))
+
+    act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', { ...AR, dayLength: 100_000 })))
+    await waitFor(() => expect(answers).toHaveLength(1))
+    // Until then a write says that its dates were read with the old one.
+    expect(activeCalendar()).toEqual(AR)
+    act(() => answers.shift()!('new'))
+    await waitFor(() => expect(activeCalendar()?.dayLength).toBe(100_000))
+    expect(client.getQueryData(queryKeys.events.all)).toBe('new')
+  })
+
+  it('reads the events again until it can, before it takes a new calendar (#177, L4)', async () => {
+    localStorage.setItem('active_graph_id', 'vael')
+    const read = vi.fn(async () => 'events')
+    renderHook(
+      () => {
+        useWorldCalendarSync()
+        return useQuery({ queryKey: queryKeys.events.all, queryFn: read })
+      },
+      { wrapper }
+    )
+    await waitFor(() => expect(client.getQueryData(queryKeys.events.all)).toBe('events'))
+    read.mockRejectedValueOnce(new Error('Service unavailable'))
+    act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', { ...AR, dayLength: 100_000 })))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(activeCalendar()).toEqual(AR)
+    await waitFor(() => expect(activeCalendar()?.dayLength).toBe(100_000), { timeout: 4000 })
   })
 
   it('reads the graph again when the server says its calendars are others', async () => {

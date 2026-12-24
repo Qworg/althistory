@@ -204,4 +204,14 @@ one whose date was read before the change is refused rather than guessed at.
 In the app the edits made before the change can no longer be undone one by one
 (the version before it can be restored), in every tab, and it says so. Edits
 with dates that were waiting for a connection are held until the person chooses
-again: the dates as written, the place on the timeline, or neither.
+again: the dates as written, the place on the timeline, or neither. A form left
+open keeps the text typed into it, which is read in the new calendar.
+
+Where the dates were kept as written, the moments of a version from before the
+change, or of a branch that did not make it, are other dates now. So an event
+whose deletion is undone comes back at the date it had, not the moment, and is
+refused where the calendar no longer has that date; a review extracted before
+the change is dated in the new calendar in the same way; and two graphs of which
+one has moved its dates since they were the same are not merged until both have
+the same calendar. A change of names or of the notation alone moves nothing and
+stops nothing.

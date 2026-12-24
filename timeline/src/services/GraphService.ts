@@ -32,6 +32,7 @@ import {
   GraphBeingCopiedError,
   DataCorruptionError,
   CalendarChangeError,
+  MergeCalendarError,
 } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
@@ -43,11 +44,13 @@ import { isTemporalInversion } from '@/utils/causalOrder';
 import {
   type WorldCalendarSet,
   calendarSetFromInput,
+  calendarsAgree,
   sameCalendarSet,
   storedCalendarSet,
   toAxisTime,
 } from '@althistory/calendar';
 import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
+import { type DateMove, movedRecord, movesBetween } from './dateMoves';
 import { noteCalendarChange, withGraphWrite } from '@/utils/graphWriteLock';
 import { checkpoint } from '@/utils/requestBudget';
 import { shortName } from '@/utils/shortName';
@@ -215,6 +218,43 @@ function twoWayWarning(reason: 'unrelated' | 'unreadable', target: string, sourc
       `${why}, so the merge cannot tell what each side changed. Everything that is only in “${source}” is added, ` +
       `even if it was once deleted from “${target}”; every record that differs needs a choice; nothing is deleted.`,
   };
+}
+
+/** A version two graphs share, with its dates where both have since moved them: a record only one of them edited is no conflict. */
+function withDatesMoved(base: ResolvedGraphData, moves: readonly DateMove[]): ResolvedGraphData {
+  const all = (type: 'event' | 'arc', records: ResolvedGraphData['events']): ResolvedGraphData['events'] =>
+    Object.fromEntries(
+      Object.entries(records).map(([id, record]) => {
+        const moved = movedRecord(type, id, record, moves);
+        return [id, moved.ok ? moved.data : record];
+      })
+    );
+  return { ...base, events: all('event', base.events), arcs: all('arc', base.arcs) };
+}
+
+/** Why a merge is refused after a calendar moved the dates of one side, and what makes it possible. */
+function calendarsRefusal(
+  target: IGraph,
+  source: IGraph,
+  moved: ReadonlyArray<'target' | 'source'>
+): MergeCalendarError {
+  // The side that kept its dates where they were can follow the other.
+  const [keeps, follows] = moved.includes('target') ? [target, source] : [source, target];
+  const [first, second] = [shortName(keeps.name), shortName(follows.name)];
+  const same = keeps.calendar
+    ? `Give “${second}” the calendar of “${first}”, keeping its dates as they are written, and merge again.`
+    : `Remove the calendar of “${second}”, and merge again.`;
+  return new MergeCalendarError(
+    `The dates of ${moved.length > 1 ? `“${first}” and “${second}” have both` : `“${first}” have`} moved on the timeline with a new ` +
+      `calendar since the two graphs were the same, and “${second}” has another. Merged, the same moment would be a ` +
+      `different date in each. Nothing was merged. ${same}`,
+    {
+      moved: [...moved],
+      calendarFrom: keeps.id,
+      giveCalendarTo: follows.id,
+      keepDates: keeps.calendar ? 'written' : 'moments',
+    }
+  );
 }
 
 function calendarWarning(target: IGraph, source: IGraph): MergeWarning {
@@ -561,7 +601,7 @@ export class GraphService {
       if (sameCalendarSet(before, after)) return false;
       const latest = await this.graphRepository.getLatestVersion(id);
       if (!latest) {
-        noteCalendarChange(id);
+        if (!calendarsAgree(before, after)) noteCalendarChange(id);
         return false;
       }
       // Moving some of the dates and not one that could not be read would break their order unseen.
@@ -617,7 +657,8 @@ export class GraphService {
         else await this.onVersionOnly?.(id, version);
       } finally {
         // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
-        noteCalendarChange(id);
+        // Other names for the same dates change nothing that was read.
+        if (!calendarsAgree(before, after)) noteCalendarChange(id);
       }
       return true;
     }
@@ -740,7 +781,8 @@ export class GraphService {
     try {
       await this.onHeadReplaced?.(graphId, 'rollback');
     } finally {
-      if (versionRef.calendarChange) noteCalendarChange(graphId);
+      const { calendarChange } = versionRef;
+      if (calendarChange && !calendarsAgree(calendarChange.before, calendarChange.after)) noteCalendarChange(graphId);
     }
     if (versionRef.calendarChange) {
       const name = (await this.graphRepository.findById(graphId))?.name ?? graphId;
@@ -1001,6 +1043,10 @@ export class GraphService {
       }
     }
 
+    // Both sides moved the shared dates to one place: that is where they are compared.
+    const together = found.found && found.bothMoved ? movesBetween(found.bothMoved.from, found.bothMoved.to) : null;
+    if (bases && together && together.length > 0) bases = bases.map((base) => withDatesMoved(base, together));
+
     // A blended payload can change any field of the record it resolves, so it
     // is read and checked before it is applied. Only a manual merge reads the
     // map at all: a leftover entry in a `keep-source` request is ignored.
@@ -1041,6 +1087,15 @@ export class GraphService {
         request.manualResolutions,
         problems
       );
+    }
+
+    const sameCalendars = calendarsAgree(
+      storedCalendarSet(targetGraph.calendar),
+      storedCalendarSet(sourceGraph.calendar)
+    );
+    const somethingToMerge = result.conflicts.length > 0 || !isEmpty(result.changes);
+    if (found.datesMoved.length > 0 && !sameCalendars && somethingToMerge) {
+      throw calendarsRefusal(targetGraph, sourceGraph, found.datesMoved);
     }
 
     const anomalies = this.detectMergeAnomalies(result.merged, result.changes, targetData);

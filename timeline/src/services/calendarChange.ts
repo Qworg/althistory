@@ -109,7 +109,7 @@ const MOST_SHOWN = 5;
 
 type Entity = Record<string, unknown>;
 
-interface StoredDate extends ShownMoment {
+export interface StoredDate extends ShownMoment {
   type: 'event' | 'arc';
   id: string;
   name: string;
@@ -120,7 +120,7 @@ const metadataOf = (entity: Entity): Record<string, unknown> | undefined =>
   entity.metadata && typeof entity.metadata === 'object' ? (entity.metadata as Record<string, unknown>) : undefined;
 
 /** Every date of a graph that can be read, with what decides how it is shown. */
-function datesOf({ events, arcs }: Pick<ResolvedGraphData, 'events' | 'arcs'>): StoredDate[] {
+export function datesOf({ events, arcs }: Pick<ResolvedGraphData, 'events' | 'arcs'>): StoredDate[] {
   const dates: StoredDate[] = [];
   for (const [id, event] of Object.entries(events)) {
     const at = toAxisTime(event.timestamp);

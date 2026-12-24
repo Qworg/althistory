@@ -5,7 +5,7 @@
  * either by restoring the version before.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express } from 'express';
 import * as fs from 'fs/promises';
@@ -20,6 +20,8 @@ import {
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
+import { createIngestRouter } from '@/api/routes/ingest';
+import type { HeadReplacedHook } from '@/services/LiveStoreSyncService';
 import { errorHandler, injectContainer, requestTimeout } from '@/api/middleware';
 
 const world = (months: string[], change: object = {}, dayLength = 108_000): WorldCalendarSet => ({
@@ -58,7 +60,20 @@ describe("a graph's calendar changed under its dates (#177)", () => {
     const config = loadConfig();
     container = initializeContainer(initializeDatabaseManager(config.database), config);
     await container.initialize();
-    key = (
+    key = await newKey();
+    app = express();
+    app.use(express.json());
+    app.use(injectContainer);
+    // Over this test's own data: the API's was made when its module loaded.
+    const onHeadReplaced: HeadReplacedHook = (id, reason, control) =>
+      container.liveStoreSyncService.materialize(id, reason, control).then(() => undefined);
+    app.use('/api/ingest', createIngestRouter({ dataDir, onHeadReplaced }));
+    app.use('/api', apiRouter);
+    app.use(errorHandler);
+  });
+
+  const newKey = async (): Promise<string> =>
+    (
       await container.authService.createApiKey({
         name: 'Calendar change',
         permissions: ['admin'],
@@ -70,12 +85,6 @@ describe("a graph's calendar changed under its dates (#177)", () => {
         },
       })
     ).key;
-    app = express();
-    app.use(express.json());
-    app.use(injectContainer);
-    app.use('/api', apiRouter);
-    app.use(errorHandler);
-  });
 
   afterAll(async () => {
     await cleanupContainer();
@@ -582,6 +591,268 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       spy.mockRestore();
     }
     expect((await state(graphId)).calendar?.dayLength).toBe(SHORT_DAYS.dayLength);
+  });
+
+  it('takes a date read before a change of names or notation alone (L3)', async () => {
+    const { graphId, rise } = await history();
+    const { moments } = await state(graphId);
+    const put = (body: object) =>
+      call('put', `/api/events/${rise}`, graphId, body).set('X-Graph-Calendar', calendarStamp(VAEL));
+    const day = { timestamp: moments['The waters rise'] };
+    const [waited] = await during(
+      () => change(graphId, { calendar: world(['Low', 'Grey', 'Melt', 'Seed']), confirmDateChanges: true }).expect(200),
+      () => [call('put', `/api/events/${rise}`, graphId, day)]
+    );
+    expect(waited!.status).toBe(200);
+    const notation = { notation: { date: '{day} {month} {year}' } };
+    await change(graphId, { calendar: world(MONTHS, notation), confirmDateChanges: true }).expect(200);
+    await put(day).expect(200);
+    // Two names changing places is another matter, as are days of another length.
+    const swapped = world(['Greywater', 'Lowtide', 'Thaw', 'Seedtide']);
+    await change(graphId, { calendar: swapped, confirmDateChanges: true }).expect(200);
+    await put(day).expect(409);
+  });
+
+  describe('undoing a deletion from before the change (M1)', () => {
+    const remove = (graphId: string, id: string) =>
+      request(app).delete(`/api/events/${id}`).set('X-API-Key', key).set('X-Graph-Id', graphId).expect(200);
+    const restore = (graphId: string, id: string) => call('post', `/api/events/${id}/restore`, graphId, {});
+
+    it('puts the event back at the date it had, in its arc, when the dates were kept as written', async () => {
+      const { graphId, flood, census } = await history();
+      const before = await state(graphId);
+      await remove(graphId, flood);
+      await remove(graphId, census);
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      const { body } = await restore(graphId, flood).expect(201);
+      expect(body.releasedFromArc).toBeUndefined();
+      await restore(graphId, census).expect(201);
+      expect((await state(graphId)).dates).toEqual(before.dates);
+      expect((await container.graphRepository.checkout(graphId)).events[census]!.metadata).toMatchObject({
+        datePrecision: 'year',
+        dateCalendar: 'vael',
+      });
+    });
+
+    it('leaves the moment where the moments were kept, or the change was taken back', async () => {
+      const { graphId, flood } = await history();
+      const before = await state(graphId);
+      await remove(graphId, flood);
+      const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+      await change(graphId, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
+      await restore(graphId, flood).expect(201);
+      expect((await state(graphId)).moments).toEqual(before.moments);
+
+      await call('post', `/api/graphs/${graphId}/rollback/${version}`, graphId, {}).expect(200);
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      await call('post', `/api/graphs/${graphId}/rollback/${version}`, graphId, {}).expect(200);
+      await restore(graphId, flood).expect(201);
+      expect(await state(graphId)).toEqual(before);
+    });
+
+    it('refuses, changing nothing, when the calendar no longer has the date', async () => {
+      const { graphId, flood } = await history();
+      await remove(graphId, flood);
+      // Only the deleted event and the age's end were in Thaw.
+      const { body } = await call('get', '/api/arcs?limit=5', graphId).expect(200);
+      await call('put', `/api/arcs/${body.data[0].id}`, graphId, { end_time: 'Lowtide 10, 313 AR' }).expect(200);
+      const renamed = world(['Lowtide', 'Greywater', 'Melt', 'Seedtide'], {}, 86_400);
+      await change(graphId, { calendar: renamed, keepDates: 'written' }).expect(200);
+      const total = await versions(graphId);
+      const refused = await restore(graphId, flood).expect(409);
+      expect(refused.body.error.code).toBe('CALENDAR_DATES_NOT_KEPT');
+      expect(refused.body.error.message).toContain('“The low city floods” (Thaw 4, 312 AR)');
+      expect(await versions(graphId)).toBe(total);
+    });
+  });
+
+  describe('merging after a change that moved the dates (H1)', () => {
+    // A key may merge ten times a minute.
+    beforeEach(async () => {
+      key = await newKey();
+    });
+    const merge = (target: string, sourceGraphId: string, more: object = {}) =>
+      call('post', `/api/graphs/${target}/merge`, target, {
+        sourceGraphId,
+        conflictResolution: 'keep-source',
+        ...more,
+      });
+    const written = (graphId: string, calendar: WorldCalendarSet = SHORT_DAYS) =>
+      change(graphId, { calendar, keepDates: 'written' }).expect(200);
+    /** A graph and its branch, each with an event of its own, and one redated in the branch. */
+    async function branched() {
+      const made = await history();
+      const { graphId } = made;
+      const branch = (await call('post', `/api/graphs/${graphId}/branch`, graphId, { name: 'Twig' }).expect(201)).body
+        .data.id as string;
+      const add = (to: string, description: string, timestamp: string) =>
+        call('post', '/api/events', to, { description, actor: 'A', target: 'B', timestamp }).expect(201);
+      await add(graphId, 'In the trunk', 'Thaw 20, 312 AR');
+      await add(branch, 'In the branch', 'Thaw 12, 312 AR');
+      await call('put', `/api/events/${made.flood}`, branch, { timestamp: 'Thaw 6, 312 AR' }).expect(200);
+      return { ...made, branch };
+    }
+    const MERGED = {
+      'The waters rise': 'Lowtide 4, 312 AR, 13:50',
+      'The low city floods': 'Thaw 6, 312 AR',
+      'In the trunk': 'Thaw 20, 312 AR',
+      'In the branch': 'Thaw 12, 312 AR',
+    };
+
+    it.each(['target', 'source'] as const)(
+      'refuses when the %s moved its dates, then takes the way it names',
+      async (side) => {
+        const { graphId, branch } = await branched();
+        const moved = side === 'target' ? graphId : branch;
+        const other = side === 'target' ? branch : graphId;
+        await written(moved);
+        const before = [await state(graphId), await state(branch)];
+        const total = await versions(graphId);
+        for (const more of [
+          { dryRun: true, conflictResolution: 'manual' },
+          {},
+          { conflictResolution: 'keep-target' },
+        ]) {
+          const { body } = await merge(graphId, branch, more).expect(409);
+          expect(body.error).toMatchObject({
+            code: 'MERGE_CALENDARS_DIFFER',
+            details: { moved: [side], calendarFrom: moved, giveCalendarTo: other },
+          });
+          expect(body.error.message).toContain('keeping its dates as they are written');
+        }
+        expect([await state(graphId), await state(branch)]).toEqual(before);
+        expect(await versions(graphId)).toBe(total);
+
+        await written(other);
+        const { body } = await merge(graphId, branch, { dryRun: true, conflictResolution: 'manual' }).expect(200);
+        // Only what someone edited: not every date that both moved.
+        expect(body.conflicts).toEqual([]);
+        const trunk = await state(graphId);
+        await merge(graphId, branch).expect(200);
+        expect((await state(graphId)).dates).toMatchObject(MERGED);
+        // Undoing the merge still works.
+        const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+        await call('post', `/api/graphs/${graphId}/rollback/${version - 1}`, graphId, {}).expect(200);
+        expect(await state(graphId)).toEqual(trunk);
+      }
+    );
+
+    it('refuses when both moved theirs, each its own way', async () => {
+      const { graphId, branch } = await branched();
+      await written(graphId);
+      await written(branch, world(MONTHS, {}, 129_600));
+      const { body } = await merge(graphId, branch).expect(409);
+      expect(body.error.details).toEqual({
+        moved: ['target', 'source'],
+        calendarFrom: graphId,
+        giveCalendarTo: branch,
+        keepDates: 'written',
+      });
+      await written(branch);
+      await merge(graphId, branch).expect(200);
+      expect((await state(graphId)).dates).toMatchObject(MERGED);
+    });
+
+    it('merges with a warning where the moments were kept, and as ever where the change was taken back', async () => {
+      const { graphId, branch } = await branched();
+      const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+      await written(graphId);
+      await call('post', `/api/graphs/${graphId}/rollback/${version}`, graphId, {}).expect(200);
+      const plain = await merge(graphId, branch, { dryRun: true }).expect(200);
+      expect(plain.body.warnings ?? []).toEqual([]);
+
+      await change(graphId, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
+      const warned = await merge(graphId, branch).expect(200);
+      expect(warned.body.warnings.map(({ code }: { code: string }) => code)).toContain('CALENDAR_MISMATCH');
+    });
+
+    it('knows the change a branch was made from, and one made there and back', async () => {
+      const { graphId, branch } = await branched();
+      await written(graphId);
+      const later = (await call('post', `/api/graphs/${graphId}/branch`, graphId, { name: 'Later' }).expect(201)).body
+        .data.id as string;
+      // Both follow the moved dates.
+      await merge(graphId, later, { dryRun: true }).expect(200);
+      // A branch of the moved graph, and one from before.
+      await merge(branch, later).expect(409);
+      // The same dates in the same places again, by another change.
+      await written(graphId, VAEL);
+      await merge(graphId, branch).expect(200);
+      expect((await state(graphId)).dates).toMatchObject(MERGED);
+    });
+  });
+
+  describe('approving a review whose text was read before the change (M2)', () => {
+    const TEXT =
+      'On Thaw 9, 312 AR, the flood destroyed the lower city. On Seedtide 2, 325 AR, the guild attacked the citadel.';
+    interface Preview {
+      extraction: { events: Array<{ tempId: string; timestamp: string }> };
+      validationIssues: Array<{ entityTempId: string; severity: string; message: string }>;
+    }
+    async function review() {
+      const { graphId } = await history();
+      const { body } = await call('post', '/api/ingest/text', graphId, { text: TEXT, targetGraphId: graphId });
+      const jobId = body.jobId as string;
+      const { events } = (body as Preview).extraction;
+      expect(events).toHaveLength(2);
+      const preview = async () =>
+        (await call('get', `/api/ingest/jobs/${jobId}/preview`, graphId).expect(200)).body as Preview;
+      const approve = (edits: Record<string, object> = {}, approvedEventIds = events.map((event) => event.tempId)) =>
+        call('post', `/api/ingest/jobs/${jobId}/approve`, graphId, {
+          approvedEventIds,
+          edits: Object.fromEntries(
+            events.map(({ tempId }) => [tempId, { actor: 'x', target: 'y', ...edits[tempId] }])
+          ),
+        });
+      return { graphId, events, preview, approve };
+    }
+    const shown = (events: Array<{ timestamp: string }>, calendar: WorldCalendarSet) =>
+      events.map(({ timestamp }) => formatHistoricalTimestamp(timestamp, 'en-US', calendar));
+    const DATES = ['Thaw 9, 312 AR', 'Seedtide 2, 325 AR'];
+
+    it.each([{ keepDates: 'written' }, { confirmDateChanges: true }])(
+      'imports the dates the text gives (%o)',
+      async (how) => {
+        const { graphId, events, preview, approve } = await review();
+        await change(graphId, { calendar: SHORT_DAYS, ...how }).expect(200);
+        expect(shown((await preview()).extraction.events, SHORT_DAYS)).toEqual(DATES);
+        // A client that sends each row's date back as it had it changes nothing by that.
+        const { body } = await approve({ [events[0]!.tempId]: { timestamp: events[0]!.timestamp } }).expect(200);
+        expect(body.imported.events).toBe(2);
+        const { dates } = await state(graphId);
+        expect(Object.values(dates)).toEqual(expect.arrayContaining(DATES));
+        expect((body.warnings ?? []).map(({ code }: { code: string }) => code)).not.toContain('CALENDAR_MISMATCH');
+      }
+    );
+
+    it('imports into the world it was read for without a warning of other calendars (L2)', async () => {
+      const { approve } = await review();
+      const { body } = await approve().expect(200);
+      expect((body.warnings ?? []).map(({ code }: { code: string }) => code)).not.toContain('CALENDAR_MISMATCH');
+    });
+
+    it('refuses a date the calendar no longer has until it is written again or left out', async () => {
+      const { graphId, events, preview, approve } = await review();
+      const renamed = world(['Lowtide', 'Greywater', 'Melt', 'Seedtide'], {}, 86_400);
+      await change(graphId, { calendar: renamed, confirmDateChanges: true }).expect(200);
+      const total = await versions(graphId);
+      const [flood, attack] = events.map((event) => event.tempId) as [string, string];
+      const seen = await preview();
+      expect(seen.extraction.events[0]!.timestamp).toBe('');
+      expect(
+        seen.validationIssues.filter((issue) => issue.entityTempId === flood && /date/i.test(issue.message))
+      ).toEqual([expect.objectContaining({ severity: 'error', message: expect.stringContaining('“Thaw 9, 312 AR”') })]);
+      const { body } = await approve().expect(409);
+      expect(body.error).toMatchObject({
+        code: 'CALENDAR_CHANGED',
+        details: { graphId, dates: [{ tempId: flood, written: 'Thaw 9, 312 AR' }] },
+      });
+      expect(await versions(graphId)).toBe(total);
+      await approve({ [flood]: { timestamp: 'Melt 9, 312 AR' } }, [flood, attack]).expect(200);
+      expect(Object.values((await state(graphId)).dates)).toEqual(
+        expect.arrayContaining(['Melt 9, 312 AR', 'Seedtide 2, 325 AR'])
+      );
+    });
   });
 
   it('refuses options that are not what they should be', async () => {
