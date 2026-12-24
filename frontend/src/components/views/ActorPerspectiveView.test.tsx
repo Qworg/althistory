@@ -551,6 +551,21 @@ describe('ActorPerspectiveView', () => {
       }
     })
 
+    it('leaves the border of the card out of the chart’s width, which cut its edge off', async () => {
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 560, 400))
+      const real = window.getComputedStyle.bind(window)
+      const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) =>
+        Object.assign(Object.create(real(element, pseudo)) as CSSStyleDeclaration, { paddingLeft: '24px', paddingRight: '24px', borderLeftWidth: '1px', borderRightWidth: '1px' })
+      )
+      try {
+        renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Charlie')
+        await waitFor(() => expect(screen.getByTestId('timeline-width')).toHaveTextContent('510'))
+      } finally {
+        style.mockRestore()
+        rect.mockRestore()
+      }
+    })
+
     it('writes the actor picked into the address', async () => {
       renderWithQueryClient(<ActorPerspectiveView />)
       fireEvent.change(screen.getByTestId('actor-select'), { target: { value: 'Bob' } })

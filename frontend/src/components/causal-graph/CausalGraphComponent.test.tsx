@@ -506,6 +506,8 @@ describe('CausalGraphComponent', () => {
         const styles = (mockedCytoscape.mock.calls[0]?.[0]?.style ?? []) as Array<{ selector: string; style: Record<string, unknown> }>
         expect(styles.find((e) => e.selector === 'node.label-culled')?.style['text-opacity']).toBe(0)
         expect(styles.find((e) => e.selector.includes('node.label-culled:selected'))?.style['text-opacity']).toBe(1)
+        // but not for every traced event: a neighbourhood's all are, and piled up (#181)
+        expect(styles.some((e) => /label-culled\S*\.ripple/.test(e.selector) && e.style['text-opacity'] === 1)).toBe(false)
       } finally {
         raf.mockRestore()
       }
@@ -521,6 +523,28 @@ describe('CausalGraphComponent', () => {
 
       getEventHandlers(mockCy, 'layoutstop')[0]!()
 
+      expect(mockCy.fit).toHaveBeenCalledWith(undefined, FIT_PADDING)
+    })
+
+    // #181: a neighbourhood was framed half-way through its layout.
+    it('waits for the last of the layouts running before it saves and frames the graph', async () => {
+      render(<Graph />)
+      await waitFor(() => {
+        expect(getEventHandlers(mockCy, 'layoutstop').length).toBeGreaterThan(0)
+      })
+      const [start, stop] = [getEventHandlers(mockCy, 'layoutstart')[0]!, getEventHandlers(mockCy, 'layoutstop')[0]!]
+      const [ofNothing, real] = [{ options: { name: 'dagre' } }, { options: { name: 'dagre' } }]
+      start({ layout: ofNothing })
+      start({ layout: real })
+      mockCy.fit.mockClear()
+      const state = getMockStoreState()
+      state.updateSessionData.mockClear()
+
+      stop({ layout: ofNothing })
+      expect(mockCy.fit).not.toHaveBeenCalled()
+      expect(state.updateSessionData).not.toHaveBeenCalled()
+
+      stop({ layout: real })
       expect(mockCy.fit).toHaveBeenCalledWith(undefined, FIT_PADDING)
     })
 

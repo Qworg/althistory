@@ -31,8 +31,8 @@ export interface TimelineMargin {
 
 export const DEFAULT_TIMELINE_MARGIN: TimelineMargin = { top: 16, right: 16, bottom: 40, left: 56 }
 
-/** The actor timeline's default margin. */
-export const DEFAULT_ACTOR_MARGIN: TimelineMargin = { top: 20, right: 20, bottom: 60, left: 80 }
+/** The actor timeline's default margin: the right holds half of the last tick's label (Wed 05). */
+export const DEFAULT_ACTOR_MARGIN: TimelineMargin = { top: 20, right: 26, bottom: 60, left: 80 }
 
 /** The most ticks the main timeline's axis draws: 12px monospace labels need about 96px each. */
 export function mainAxisMaxTicks(innerWidth: number): number {

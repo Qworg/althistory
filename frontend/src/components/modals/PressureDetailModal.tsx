@@ -90,7 +90,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
         onClick={handleBackdropClick}
         data-testid="pressure-detail-modal"
       >
-        <div ref={dialogRef} className="bg-card text-ink border border-line rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden">
+        <div ref={dialogRef} className="bg-card text-ink border border-line rounded-lg shadow-xl max-w-4xl w-full mx-4 flex max-h-[90dvh] flex-col overflow-hidden">
           {/* Header */}
           <div className="flex items-center justify-between p-6 border-b border-line">
             <div className="flex items-center space-x-3">
@@ -137,7 +137,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
           </div>
 
           {/* Content */}
-          <div className="p-6 overflow-y-auto max-h-[calc(90vh-120px)]">
+          <div className="min-h-0 flex-1 overflow-y-auto p-6">
             {/* Description */}
             <div className="mb-6">
               <h3 className="text-base font-semibold text-ink mb-2">Description</h3>

@@ -69,8 +69,11 @@ function fromWhereItDiffers(text: string, others: readonly string[], max: number
   }
   // From the start of the word that differs.
   const from = text.lastIndexOf(' ', shared) + 1
-  const head = truncateLabel(text.slice(0, from), 12)
-  return `${head.endsWith('…') ? head : `${head}…`} ${truncateLabel(text.slice(from), max - head.length - 2)}`
+  const shown = text.slice(0, from).trim()
+  // Its first words, whole where they fit.
+  const words = shown.length <= 16 ? shown : shown.slice(0, Math.max(shown.lastIndexOf(' ', 16), 0)) || shown.slice(0, 15)
+  const rest = truncateLabel(text.slice(from), Math.max(16, max - words.length - 2))
+  return words === '' ? rest : `${words}… ${rest}`
 }
 
 export interface NodeLabel {

@@ -715,7 +715,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         run()
       }
     }
-    cy.on('zoom', scheduleLabelSizing)
+    // 'ripple': applyRipple changed which events are traced, and so whose label goes first
+    cy.on('zoom ripple', scheduleLabelSizing)
     cy.on('add', 'node', scheduleLabelSizing)
     // Moving a node or changing the selection changes which labels collide
     cy.on('dragfree select unselect', 'node', scheduleLabelSizing)
@@ -781,6 +782,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         scheduleLabelSizing()
         return
       }
+      // Another layout still moves the events (one run over the empty canvas
+      // ends while the first real one runs): where they are now is neither
+      // their place nor what to frame. That layout's own end does both.
+      layoutEnded(event?.layout)
+      if (runningLayouts.size > 0) return
       // A force layout settles into a round cloud; spread it to the canvas's
       // aspect first, so the fit below fills the canvas rather than its middle.
       const layoutName = (event?.layout as { options?: { name?: string } } | undefined)?.options?.name
@@ -791,8 +797,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       // The events' positions, merged into the saved ones (an event filtered
       // off the canvas keeps its own). A full layout is no hand arrangement.
       savePositions(eventPositions(cy.nodes()), false)
-      layoutEnded(event?.layout)
       if (cy.nodes().length === 0) return
+      // A pan to the selected event may still be running, begun when the event
+      // stood where the layout had not yet moved it: it would undo the fit.
+      cy.stop?.(true)
       cy.fit(undefined, FIT_PADDING)
     })
 
@@ -1178,6 +1186,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         element.addClass(keep.has(element.id()) ? 'ripple' : 'ripple-faded')
       })
     })
+    cy.emit?.('ripple')
   }, [isInitialized])
 
 

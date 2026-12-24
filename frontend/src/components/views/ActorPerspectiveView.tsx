@@ -178,10 +178,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
     const measure = () => {
       const rect = container.getBoundingClientRect()
       if (rect.width > 0) {
-        // The card's padding changes with the breakpoint, so read it.
+        // The card's padding changes with the breakpoint, so read it, and its
+        // border, which the box includes: the chart was cut off by its width.
         const style = window.getComputedStyle(container)
-        const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
-        setTimelineWidth(Math.max(300, Math.floor(rect.width - padding)))
+        const around = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+          .reduce((sum, width) => sum + (parseFloat(width) || 0), 0)
+        setTimelineWidth(Math.max(300, Math.floor(rect.width - around)))
       }
     }
     const timeoutId = setTimeout(measure, 0)
@@ -604,7 +606,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
               {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
               {actorStats.relationshipMetrics.asTarget.toLocaleString()} as target
               {actorStats.timeSpan && (
-                <> · {historicalYear(actorStats.timeSpan.start)}–{historicalYear(actorStats.timeSpan.end)}</>
+                <> · {[...new Set([historicalYear(actorStats.timeSpan.start), historicalYear(actorStats.timeSpan.end)])].join('–')}</>
               )}
               {' '}· {relevantArcs.length} {relevantArcs.length === 1 ? 'arc' : 'arcs'}
             </div>

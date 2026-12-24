@@ -204,9 +204,9 @@ describe('ActorTimeline', () => {
       for (const tick of container.querySelectorAll('.x-axis .tick')) {
         const text = tick.querySelector('text')!
         const x = left + Number(/translate\(([-\d.]+)/.exec(tick.getAttribute('transform')!)![1]) + Number(text.getAttribute('x') ?? 0)
-        const length = (text.textContent ?? '').length * 6.6
+        const length = (text.textContent ?? '').length * 7.2 // as drawn, 6.6 to 7.1 a character
         const right = text.getAttribute('text-anchor') === 'end' ? x : text.getAttribute('text-anchor') === 'start' ? x + length : x + length / 2
-        expect(right).toBeLessThanOrEqual(width + 0.5)
+        expect(right).toBeLessThanOrEqual(width - 1)
       }
       unmount()
     }

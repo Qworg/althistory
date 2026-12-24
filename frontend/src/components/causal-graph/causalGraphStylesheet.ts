@@ -202,9 +202,11 @@ export function buildCausalGraphStylesheet(theme: GraphCanvasTheme): StylesheetS
         'text-background-opacity': 0
       }
     },
-    // ...unless its node is the one being looked at
+    // ...unless its node is the one being looked at. A traced event's label
+    // goes before the others (its priority), but not over another traced one:
+    // in a neighbourhood every event is traced.
     {
-      selector: 'node.label-culled:selected, node.label-culled.highlighted, node.label-culled.ripple',
+      selector: 'node.label-culled:selected, node.label-culled.highlighted',
       style: {
         'text-opacity': 1,
         'text-background-opacity': 0.9,

@@ -247,8 +247,8 @@ describe('eventYear and the canvas label', () => {
       at('2', '1872-01-01T00:00:00Z', 'The Calculating Offices close in the southern counties'),
       at('3', '1882-01-01T00:00:00Z', 'Peace'),
     ])
-    expect(labels[0]).toBe('1862\nThe Calcula… northern coun…')
-    expect(labels[1]).toBe('1872\nThe Calcula… southern coun…')
+    expect(labels[0]).toBe('1862\nThe Calculating… northern counti…')
+    expect(labels[1]).toBe('1872\nThe Calculating… southern counti…')
   })
 
   it('has more of the name for a node with room for it', () => {
