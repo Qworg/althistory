@@ -60,6 +60,7 @@ Three versions are in play and they mean different things:
 | `graphVersion` | number | The committed version exported (the latest unless `version` pinned one). Versions count from `0`; a graph with no committed version also reads `0`. |
 | `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. Import verifies it when present; a document without one is imported with a `MISSING_CHECKSUM` warning, since nothing could be verified. |
 | `filters` | object? | Present **only** when `scope=filtered`; records the filters that were applied, so a reader can tell a partial export from a full one. |
+| `adjustments` | object? | Present **only** when the export had to settle something for the document to be importable (see [What an export settles](#what-an-export-settles)): how many events left their arc (`eventsUnplaced`), links were left out (`linksLeftOut`) and links had a score replaced (`scoresReset`). A count of zero is left out. |
 | `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning (the CLI, in `warnings`). |
 
 ## `data`
@@ -218,6 +219,24 @@ how it was created, from what, and by which operation. Its shape is the
 graph's, not the export format's — see `ExportProvenance` in
 `timeline/src/services/ExportService.ts`.
 
+## What an export settles
+
+Every write is held to the importer's rules, so a graph's export imports. A
+graph written to before those rules can break them, and its backup must still
+restore, so the export settles three things in the document. The graph itself is
+not changed, and `metadata.adjustments` counts them:
+
+- **An event dated outside the arc it is placed in** is written without that arc.
+  `metadata.unplacedArcId` keeps the arc's id. Dropping the date or stretching the
+  arc would change the history; this only loosens a grouping.
+- **A link whose event is gone** is left out: it joins nothing.
+- **A `weight` or a `confidence` that is not a number from 0 to 1** is written as
+  what the app shows for it: 0.5 and 0.7.
+
+`GET /api/temporal/constraints` names each of them in the graph, so it can be put
+right there. An export that settles nothing is byte for byte what it was, with
+the same checksum.
+
 ## The checksum
 
 `metadata.checksum` is the lowercase hex SHA-256 of the **serialised `data`
@@ -253,7 +272,7 @@ auth and graph scoping. Query parameters:
 | Parameter | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `scope` | `full` \| `filtered` | `full` | `filtered` applies `filters` and records them in `metadata.filters`. |
-| `filters` | filter object | — | **Required** for `filtered`, **rejected** for `full`. |
+| `filters` | filter object | — | **Required** for `filtered`, **rejected** for `full`. A `timeRange` bound that is a day, a month or a year alone is the whole of it, at either end. |
 | `version` | number | head | Export a committed version instead of the current graph. |
 | `includeProvenance` | boolean | `false` | Add the `provenance` section. |
 | `embedReferences` | boolean | `false` | Embed referenced entities; subject to per-graph authorisation. |

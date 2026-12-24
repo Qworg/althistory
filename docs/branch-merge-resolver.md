@@ -26,6 +26,10 @@ without committing:
 | conflicts found | `409` `{ "success": false, "conflicts": [...] }` |
 | clean | `200` `{ "success": true, "dryRun": true, "data": <target graph> }` — **no version is written** |
 
+`conflictResolution` may be left out: it is then `manual`, so a merge with nothing
+in conflict needs only `sourceGraphId`, and one with conflicts is a `409` that
+names them.
+
 The `dryRun` check runs before the manual-resolution requirement, because a
 preview resolves nothing: requiring a resolution map up front would force the
 caller to decide before it has seen the conflicts. A dry run never allocates a

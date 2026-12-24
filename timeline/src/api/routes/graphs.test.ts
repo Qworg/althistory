@@ -372,7 +372,7 @@ describe('Graph routes (request-level)', () => {
         actor: 'A',
         target: 'B',
         timestamp: 'Thaw 4, 312 AR',
-        metadata: { arcId: 'arc-1', confidence: 0.9 },
+        metadata: { source: 'a chronicle', confidence: 0.9 },
       });
       const step = (data: Record<string, unknown>) =>
         request(app)
@@ -388,7 +388,7 @@ describe('Graph routes (request-level)', () => {
         .set('X-Graph-Id', graphId)
         .expect(200);
       expect(afterMonth.body.data.metadata).toMatchObject({
-        arcId: 'arc-1',
+        source: 'a chronicle',
         confidence: 0.9,
         datePrecision: 'month',
         dateCalendar: 'reckoning',
@@ -399,7 +399,7 @@ describe('Graph routes (request-level)', () => {
         .set('X-API-Key', key)
         .set('X-Graph-Id', graphId)
         .expect(200);
-      expect(afterDay.body.data.metadata).toMatchObject({ arcId: 'arc-1', confidence: 0.9 });
+      expect(afterDay.body.data.metadata).toMatchObject({ source: 'a chronicle', confidence: 0.9 });
       expect(afterDay.body.data.metadata.datePrecision).toBeUndefined();
 
       // A lenient batch skips an item whose date names nothing, and keeps the rest.

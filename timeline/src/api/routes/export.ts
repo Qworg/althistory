@@ -23,7 +23,7 @@ import { CreateExportJobRequest, JobStatusResponse, publicJobResult, ExportFilte
 import { AlthistoryExport, ExportOptions } from '../../services/ExportService';
 import type { AsyncJob, ExportJobParams } from '../../models/AsyncJob';
 import { ValidationError, NotFoundError } from '../../utils/errors';
-import { queryInstant } from '../worldDates';
+import { requestBound } from '../worldDates';
 import { compareInstants } from '@althistory/calendar';
 
 export const exportRoutes = Router();
@@ -52,7 +52,7 @@ exportRoutes.post(
     try {
       const service = req.container.jobService;
 
-      const request = parseExportBody(req.body, requireGraphId(req));
+      const request = await parseExportBody(req, requireGraphId(req));
 
       // The job runs later and may embed referenced entities, so it records who
       // asked: the access check is made again, from the key, when it runs.
@@ -92,7 +92,7 @@ exportRoutes.get(
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const graphId = requireGraphId(req);
-      const request = parseExportQuery(req.query, graphId);
+      const request = await parseExportQuery(req, graphId);
       const service = req.container.exportService;
 
       // Whether the caller may read a referenced graph. Embedding copies
@@ -357,7 +357,7 @@ exportRoutes.post(
     try {
       const service = req.container.exportService;
 
-      const request = parseExportBody(req.body, requireGraphId(req));
+      const request = await parseExportBody(req, requireGraphId(req));
       const version = request.version;
       const exportOptions = {
         graphId: request.graphId,
@@ -503,17 +503,10 @@ function reconcileGraphId(request: CreateExportJobRequest, resolvedGraphId: stri
   }
 }
 
-function validateFilters(filters: ExportFilters): void {
+async function validateFilters(req: RequestWithContainer, filters: ExportFilters): Promise<void> {
   if (filters.timeRange) {
-    const start = queryInstant(filters.timeRange.start);
-    const end = queryInstant(filters.timeRange.end);
-
-    if (isNaN(start.getTime())) {
-      throw new ValidationError('Invalid start date in timeRange', 'filters.timeRange.start', filters.timeRange.start);
-    }
-    if (isNaN(end.getTime())) {
-      throw new ValidationError('Invalid end date in timeRange', 'filters.timeRange.end', filters.timeRange.end);
-    }
+    const start = await requestBound(req, filters.timeRange.start, 'start', 'filters.timeRange.start');
+    const end = await requestBound(req, filters.timeRange.end, 'end', 'filters.timeRange.end');
     if (compareInstants(start, end) > 0) {
       throw new ValidationError('Start date must be before end date', 'filters.timeRange');
     }
@@ -616,7 +609,8 @@ function graphAccessCheck(req: RequestWithContainer): (graphId: string) => boole
  * both share `normalizeFilters`, so a value that is a 400 as a query parameter
  * is a 400 as a body field too.
  */
-function parseExportBody(body: unknown, resolvedGraphId: string): CreateExportJobRequest {
+async function parseExportBody(req: RequestWithContainer, resolvedGraphId: string): Promise<CreateExportJobRequest> {
+  const body: unknown = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new ValidationError('Request body must be a JSON object', 'body');
   }
@@ -647,7 +641,7 @@ function parseExportBody(body: unknown, resolvedGraphId: string): CreateExportJo
     throw new ValidationError('Filters are only applied when scope is "filtered"', 'filters');
   }
   if (filters) {
-    validateFilters(filters);
+    await validateFilters(req, filters);
   }
 
   // `requestedBy` is stripped: it names the API key whose access the job will
@@ -703,7 +697,8 @@ function normalizeFilters(value: unknown): ExportFilters {
  * `graphId` follows the `reconcileGraphId` rule used by the body variants: it is
  * optional, but when present it must agree with the resolved scope.
  */
-function parseExportQuery(query: RequestWithContainer['query'], resolvedGraphId: string): ExportOptions {
+async function parseExportQuery(req: RequestWithContainer, resolvedGraphId: string): Promise<ExportOptions> {
+  const { query } = req;
   const rawGraphId = query.graphId;
   if (rawGraphId !== undefined && typeof rawGraphId !== 'string') {
     throw new ValidationError('graphId must be a single value', 'graphId');
@@ -731,7 +726,7 @@ function parseExportQuery(query: RequestWithContainer['query'], resolvedGraphId:
     throw new ValidationError('Filters are only applied when scope is "filtered"', 'filters');
   }
   if (filters) {
-    validateFilters(filters);
+    await validateFilters(req, filters);
   }
 
   return {

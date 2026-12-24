@@ -1,6 +1,5 @@
-import { readRequestTime, queryInstant } from '../worldDates';
+import { queryText, readRequestTime, readTimeBounds } from '../worldDates';
 import { Router, Request, Response, NextFunction } from 'express';
-import { compareInstants } from '@althistory/calendar';
 import { CreateEventRequest, UpdateEventRequest } from '@/models/Event';
 import type { EventFilter } from '@/repositories/EventRepository';
 import { checkTextLimits, SEARCH_TEXT_LIMIT } from '@/utils/inputLimits';
@@ -9,6 +8,14 @@ import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { createLogger } from '@/utils/logger';
 import { newDateMetadata } from '../worldDates';
+import { assertUpdateBody, graphWrite, placementReaders } from '../entityWrites';
+import {
+  assertEntityFields,
+  assertEventPlacement,
+  assertIdNotALinks,
+  placedEvent,
+  sameValue,
+} from '@/services/entityRules';
 
 const logger = createLogger('EventRoutes');
 
@@ -29,31 +36,6 @@ eventRoutes.use(resolveGraphContext());
 // The per-key graph restriction, which these groups did not apply: a key
 // issued for one graph could name any graph in `X-Graph-Id`.
 mountEntityGraphAccess(eventRoutes);
-
-/** A query parameter given once, as text; `undefined` when absent or empty. */
-function queryText(query: Request['query'], name: string): string | undefined {
-  const value = query[name];
-  if (value === undefined || value === '') return undefined;
-  if (typeof value !== 'string') {
-    throw new ValidationError(`${name} must be given once, as text`, name, value);
-  }
-  return value;
-}
-
-/** A time bound of the query (`startTime`, `endTime`): an ISO 8601 instant, or a 400. */
-function queryBound(query: Request['query'], name: 'startTime' | 'endTime'): Date | undefined {
-  const text = queryText(query, name);
-  if (text === undefined) return undefined;
-  const at = queryInstant(text);
-  if (isNaN(at.getTime())) {
-    throw new ValidationError(
-      `Invalid date format for ${name}: give an ISO 8601 date or date and time, such as 1843-11-20 or 1843-11-20T14:30:00Z`,
-      name,
-      text
-    );
-  }
-  return at;
-}
 
 /** The most names one list filter (`actor`, `target`, `involving`) takes. */
 export const MAX_FILTER_NAMES = 100;
@@ -98,7 +80,8 @@ function querySearch(query: Request['query']): string | undefined {
  * or target holds `q` (in any case), and it lies within the bounds, either of
  * which may be given alone.
  */
-function readEventFilter(query: Request['query']): EventFilter {
+async function readEventFilter(req: Request): Promise<EventFilter> {
+  const { query } = req;
   const actors = queryList(query, 'actor');
   const targets = queryList(query, 'target');
   const involving = queryList(query, 'involving');
@@ -109,30 +92,8 @@ function readEventFilter(query: Request['query']): EventFilter {
     ...(involving ? { involving } : {}),
     ...(text !== undefined ? { text } : {}),
     // Bounds are inclusive: equal ones are the events at that instant.
-    ...readTimeBounds(query, { allowEqual: true }),
+    ...(await readTimeBounds(req, { allowEqual: true })),
   };
-}
-
-/**
- * A query's `startTime` and `endTime`, either alone or both, as every route
- * that takes a range in its query reads them: ISO 8601, and a start before
- * the end (or at it, with `allowEqual`: the event list's bounds are
- * inclusive). A date alone is its first moment, at either end.
- */
-export function readTimeBounds(
-  query: Request['query'],
-  options: { allowEqual?: boolean } = {}
-): { start?: Date; end?: Date } {
-  const start = queryBound(query, 'startTime');
-  const end = queryBound(query, 'endTime');
-  const order = start && end ? compareInstants(start, end) : -1;
-  if (order > 0 || (order === 0 && !options.allowEqual)) {
-    throw new ValidationError('startTime must be before endTime', 'timeRange', {
-      startTime: query.startTime,
-      endTime: query.endTime,
-    });
-  }
-  return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
 }
 
 /** A list filter as the request gave it: null for none, the name given once, or the names. */
@@ -157,6 +118,9 @@ function echoFilters(query: Request['query']) {
 /** The most entries a page of `GET /events` or `GET /events/stats/actors` holds. */
 const MAX_PAGE = 1000;
 
+/** The fields of an event an update can change. */
+const EVENT_FIELDS = ['description', 'actor', 'target', 'timestamp', 'metadata'] as const;
+
 /** A page's `limit` (1 to 1000, `fallback` when absent) and `offset` (0 or more). */
 function readPage(query: Request['query'], fallback: number): { limit: number; offset: number } {
   const { limit = String(fallback), offset = '0' } = query;
@@ -177,7 +141,7 @@ function readPage(query: Request['query'], fallback: number): { limit: number; o
 eventRoutes.post(
   '/',
   ...entityPermission('write:events'),
-  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+  graphWrite(async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const eventData: CreateEventRequest = req.body;
 
@@ -193,6 +157,7 @@ eventRoutes.post(
         );
       }
       checkTextLimits(eventData, ['description', 'actor', 'target']);
+      assertEntityFields(eventData, { isNew: true });
 
       // ISO 8601, or in a graph with world calendars a date in the world's
       // notation or as fields; a month or a year alone records its precision.
@@ -209,7 +174,14 @@ eventRoutes.post(
       if (eventData.metadata !== undefined || Object.keys(dated).length > 0) eventData.metadata = dated;
 
       // Repositories bound to this request's graph; never the global store.
-      const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const {
+        eventRepository: repository,
+        arcRepository,
+        causalService,
+      } = await req.container.graphScopedRepositories(requireGraphId(req));
+      await assertIdNotALinks(eventData.id, causalService);
+      // An arc it names must be one of the graph's, and hold its date.
+      await assertEventPlacement(placementReaders(req, arcRepository), placedEvent(eventData));
       const event = await repository.create(eventData);
 
       // Mirror the write into the active graph's version store so version history
@@ -251,7 +223,7 @@ eventRoutes.post(
         next(error);
       }
     }
-  }
+  })
 );
 
 /**
@@ -266,7 +238,7 @@ eventRoutes.get(
       const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
 
       const { limit: parsedLimit, offset: parsedOffset } = readPage(req.query, 50);
-      const filter = readEventFilter(req.query);
+      const filter = await readEventFilter(req);
       const events = await repository.findMatching(filter, parsedLimit, parsedOffset);
       const totalCount = await repository.countMatching(filter);
 
@@ -297,7 +269,7 @@ eventRoutes.get(
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
-      const count = await repository.countMatching(readEventFilter(req.query));
+      const count = await repository.countMatching(await readEventFilter(req));
 
       res.json({
         success: true,
@@ -384,7 +356,7 @@ eventRoutes.get(
 eventRoutes.put(
   '/:id',
   ...entityPermission('write:events'),
-  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+  graphWrite(async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
       const updates: UpdateEventRequest = req.body;
@@ -392,6 +364,7 @@ eventRoutes.put(
       if (!id || id.trim().length === 0) {
         throw new ValidationError('Event ID is required', 'id', id);
       }
+      assertUpdateBody(updates, EVENT_FIELDS);
       checkTextLimits(updates, ['description', 'actor', 'target']);
 
       // Read as on create; a world date at month or year precision records it.
@@ -408,13 +381,16 @@ eventRoutes.put(
         read = { precision: time.precision ?? 'day', calendar: time.calendar };
       }
 
-      const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const { eventRepository: repository, arcRepository } = await req.container.graphScopedRepositories(
+        requireGraphId(req)
+      );
 
       // Check if event exists first
       const existingEvent = await repository.findById(id);
       if (!existingEvent) {
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
+      assertEntityFields(updates, { isNew: false, existing: existingEvent.metadata });
       // A new date replaces what was known of the old one: its precision is the
       // new date's (a world month or year), the one the request's metadata
       // states, or none (a day).
@@ -425,6 +401,29 @@ eventRoutes.put(
         const { causalService } = await req.container.graphScopedRepositories(requireGraphId(req));
         await causalService.assertRetimingKeepsCausalOrder(existingEvent, updates.timestamp);
       }
+
+      // Nothing it holds would change: no write, and no version that says one was made.
+      if (EVENT_FIELDS.every((field) => sameValue(updates[field] ?? existingEvent[field], existingEvent[field]))) {
+        res.json({
+          success: true,
+          data: existingEvent.toJSON(),
+          message: 'Nothing to change: the event already holds these values',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      // Nor may a new date, or a new arc, leave it outside the arc it is in.
+      await assertEventPlacement(
+        placementReaders(req, arcRepository),
+        placedEvent({
+          id,
+          description: updates.description ?? existingEvent.description,
+          timestamp: updates.timestamp ?? existingEvent.timestamp,
+          metadata: updates.metadata ?? existingEvent.metadata,
+        }),
+        placedEvent(existingEvent)
+      );
 
       const updatedEvent = await repository.update(id, updates);
 
@@ -465,7 +464,7 @@ eventRoutes.put(
         next(error);
       }
     }
-  }
+  })
 );
 
 /**
@@ -474,7 +473,7 @@ eventRoutes.put(
 eventRoutes.delete(
   '/:id',
   ...entityPermission('write:events'),
-  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+  graphWrite(async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
 
@@ -507,5 +506,5 @@ eventRoutes.delete(
     } catch (error) {
       next(error);
     }
-  }
+  })
 );

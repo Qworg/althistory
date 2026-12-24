@@ -6,7 +6,12 @@ import { IArc, Arc } from '@/models/Arc';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
-import { queryInstant, requestCalendar } from '../worldDates';
+import { queryText, readTimeBounds, requestCalendar } from '../worldDates';
+import { afterBound } from '@/utils/rangeBound';
+import { momentText } from '@/services/ArcHierarchyService';
+import { arcSpan, distanceOutside, placedEvent, placementMessage, placementProblems } from '@/services/entityRules';
+import { arcGaps, eventGaps } from '@/services/temporalGaps';
+import type { DanglingLink } from '@/services/GraphWriteVersioningService';
 
 export const temporalRoutes = Router();
 
@@ -30,7 +35,6 @@ mountEntityGraphAccess(temporalRoutes);
 interface TimelineView {
   events: IEvent[];
   arcs: IArc[];
-  granularity: string;
   timeRange: TimeRange;
 }
 
@@ -49,8 +53,18 @@ interface DensityView {
 
 /** One way the stored graph breaks a temporal rule (GET /temporal/constraints). */
 interface TemporalViolation {
-  rule: 'arc_order' | 'arc_parent_missing' | 'arc_within_parent' | 'arc_level' | 'causal_order';
-  entityType: 'arc' | 'relationship';
+  rule:
+    | 'arc_order'
+    | 'arc_parent_missing'
+    | 'arc_within_parent'
+    | 'arc_level'
+    | 'event_arc_missing'
+    | 'event_within_arc'
+    | 'causal_order'
+    | 'causal_cycle'
+    | 'link_event_missing'
+    | 'link_score';
+  entityType: 'event' | 'arc' | 'relationship';
   entityId: string;
   message: string;
   details?: Record<string, unknown>;
@@ -65,14 +79,23 @@ function parentArcIdOf(arc: Arc): string | undefined {
 /**
  * The temporal rules the write routes enforce, checked over a graph as stored:
  * an arc starts before it ends; a child arc names a parent that exists, sits
- * one level below it and lies within its span; and a causal link's cause does
+ * one level below it and lies within its span; an event placed in an arc
+ * names one that exists and is dated within it; and a causal link's cause does
  * not follow its effect. A graph rebuilt from its history may hold data
- * written before a rule, which is what this reports.
+ * written before a rule, which is what this reports. What only the recorded
+ * history shows (`unsound`: a link to an event that is gone, a score that is
+ * no number from 0 to 1) is reported with it, as are loops of links.
  */
 function temporalViolations(
   arcs: Arc[],
   events: Event[],
-  links: Array<{ id: string; cause_event_id: string; effect_event_id: string }>
+  links: Array<{ id: string; cause_event_id: string; effect_event_id: string }>,
+  unsound: {
+    dangling: DanglingLink[];
+    scores: Array<{ id: string; field: 'weight' | 'confidence'; value: unknown }>;
+  },
+  cycles: string[][],
+  when: (date: Date | undefined) => string
 ): TemporalViolation[] {
   const violations: TemporalViolation[] = [];
   const arcById = new Map(arcs.map((arc) => [arc.id, arc]));
@@ -122,6 +145,27 @@ function temporalViolations(
       });
     }
   }
+  for (const event of events) {
+    const problems = placementProblems(placedEvent(event), (id) => {
+      const arc = arcById.get(id);
+      return arc && arcSpan(arc);
+    });
+    for (const problem of problems) {
+      violations.push({
+        rule: problem.kind === 'missing' ? 'event_arc_missing' : 'event_within_arc',
+        entityType: 'event',
+        entityId: event.id,
+        message: placementMessage(problem, when),
+        details: {
+          arcId: problem.arcId,
+          timestamp: event.timestamp.toISOString(),
+          ...(problem.arc
+            ? { span: { start_time: problem.arc.start?.toISOString(), end_time: problem.arc.end?.toISOString() } }
+            : {}),
+        },
+      });
+    }
+  }
   const eventById = new Map(events.map((event) => [event.id, event]));
   for (const link of links) {
     const cause = eventById.get(link.cause_event_id);
@@ -135,6 +179,33 @@ function temporalViolations(
         details: { causeTimestamp: cause.timestamp.toISOString(), effectTimestamp: effect.timestamp.toISOString() },
       });
     }
+  }
+  for (const cycle of cycles) {
+    violations.push({
+      rule: 'causal_cycle',
+      entityType: 'event',
+      entityId: cycle[0]!,
+      message: `Causal links lead from event ${cycle[0]} back to itself`,
+      details: { eventIds: cycle },
+    });
+  }
+  for (const { id, missing } of unsound.dangling) {
+    violations.push({
+      rule: 'link_event_missing',
+      entityType: 'relationship',
+      entityId: id,
+      message: `Link ${id} names the event ${missing}, which is not in the graph`,
+      details: { eventId: missing },
+    });
+  }
+  for (const { id, field, value } of unsound.scores) {
+    violations.push({
+      rule: 'link_score',
+      entityType: 'relationship',
+      entityId: id,
+      message: `The ${field} of link ${id} is not a number between 0 and 1`,
+      details: { field, value },
+    });
   }
   return violations;
 }
@@ -153,6 +224,21 @@ const DENSITY_UNIT_MS: Record<string, number> = {
   month: 30.436875 * 24 * 60 * 60 * 1000,
 };
 
+/** The `startTime` and `endTime` a query must give, both (`readTimeBounds`). */
+async function requiredRange(req: Request, options: { allowEqual?: boolean } = {}): Promise<TimeRange> {
+  const { startTime, endTime } = req.query;
+  const { start, end } = await readTimeBounds(req, options);
+  if (!start || !end) {
+    throw new ValidationError('startTime and endTime are required', 'timeRange', { startTime, endTime });
+  }
+  return { start, end };
+}
+
+/** The first moment after a query's range: past the whole of an end that names a day, a month or a year. */
+async function afterRange(req: Request, range: TimeRange): Promise<Date> {
+  return afterBound(queryText(req.query, 'endTime'), range.end, await requestCalendar(req));
+}
+
 /**
  * GET /temporal/timeline - Get timeline view of events and arcs
  */
@@ -164,40 +250,13 @@ temporalRoutes.get(
       const {
         startTime,
         endTime,
-        granularity = 'day', // 'hour', 'day', 'week', 'month', 'year'
         includeArcs = 'true',
         includeEvents = 'true',
         limit = '100',
         offset = '0',
       } = req.query;
 
-      // Validate time range
-      if (!startTime || !endTime) {
-        throw new ValidationError('startTime and endTime are required', 'timeRange', { startTime, endTime });
-      }
-
-      const timeRange: TimeRange = {
-        start: queryInstant(startTime as string),
-        end: queryInstant(endTime as string),
-      };
-
-      if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', { startTime, endTime });
-      }
-
-      if (compareInstants(timeRange.start, timeRange.end) >= 0) {
-        throw new ValidationError('startTime must be before endTime', 'timeRange', { startTime, endTime });
-      }
-
-      // Validate granularity
-      const validGranularities = ['hour', 'day', 'week', 'month', 'year'];
-      if (!validGranularities.includes(granularity as string)) {
-        throw new ValidationError(
-          `Granularity must be one of: ${validGranularities.join(', ')}`,
-          'granularity',
-          granularity
-        );
-      }
+      const timeRange = await requiredRange(req);
 
       const parsedLimit = parseInt(limit as string, 10);
       const parsedOffset = parseInt(offset as string, 10);
@@ -222,7 +281,6 @@ temporalRoutes.get(
           includeArcs === 'true'
             ? (await arcRepository.findOverlappingArcs(timeRange, parsedLimit, parsedOffset)).map((a) => a.toJSON())
             : [],
-        granularity: granularity as string,
         timeRange,
       };
 
@@ -231,7 +289,6 @@ temporalRoutes.get(
         data: timeline,
         filters: {
           timeRange: { startTime, endTime },
-          granularity,
           includeArcs: includeArcs === 'true',
           includeEvents: includeEvents === 'true',
         },
@@ -286,18 +343,22 @@ temporalRoutes.post(
         })
       );
 
-      // Validate temporal constraints through the graph-scoped service, which is
-      // built from this request's repositories rather than the global store.
-      const { temporalService } = await req.container.graphScopedRepositories(requireGraphId(req));
-      const validations = arcs.map((arc) => ({
-        arc: arc.toJSON(),
-        isValid: temporalService.validateEventInArc(event, arc),
-        timestamp: event.timestamp,
-        arcTimeRange: {
-          start: arc.start_time,
-          end: arc.end_time,
-        },
-      }));
+      // One answer per arc, by the rule the write routes apply.
+      const when = momentText(await requestCalendar(req));
+      const validations = arcs.map((arc) => {
+        const placed = { ...placedEvent(event), arcs: [arc.id] };
+        const [problem] = placementProblems(placed, () => arcSpan(arc));
+        return {
+          arc: arc.toJSON(),
+          isValid: problem === undefined,
+          ...(problem ? { message: placementMessage(problem, when) } : {}),
+          timestamp: event.timestamp,
+          arcTimeRange: {
+            start: arc.start_time,
+            end: arc.end_time,
+          },
+        };
+      });
 
       res.json({
         success: true,
@@ -345,9 +406,12 @@ temporalRoutes.post(
         throw new NotFoundError(`Child arc with ID ${childArcId} not found`, 'Arc', childArcId);
       }
 
-      // Validate nesting through the graph-scoped service.
-      const { temporalService } = await req.container.graphScopedRepositories(requireGraphId(req));
-      const isValid = temporalService.validateArcNesting(parentArc, childArc);
+      const parentSpan = arcSpan(parentArc);
+      const isValid =
+        distanceOutside(childArc.start_time, parentSpan) === 0n &&
+        distanceOutside(childArc.end_time, parentSpan) === 0n;
+      const when = momentText(await requestCalendar(req));
+      const span = (arc: Arc) => `(${when(arc.start_time)} to ${when(arc.end_time)})`;
 
       res.json({
         success: true,
@@ -355,6 +419,11 @@ temporalRoutes.post(
           parent: parentArc.toJSON(),
           child: childArc.toJSON(),
           isValid,
+          ...(isValid
+            ? {}
+            : {
+                message: `Arc "${childArc.name}" ${span(childArc)} does not lie within arc "${parentArc.name}" ${span(parentArc)}`,
+              }),
           parentTimeRange: {
             start: parentArc.start_time,
             end: parentArc.end_time,
@@ -382,19 +451,7 @@ temporalRoutes.get(
     try {
       const { startTime, endTime, level, limit = '50', offset = '0' } = req.query;
 
-      // Validate time range
-      if (!startTime || !endTime) {
-        throw new ValidationError('startTime and endTime are required', 'timeRange', { startTime, endTime });
-      }
-
-      const timeRange: TimeRange = {
-        start: queryInstant(startTime as string),
-        end: queryInstant(endTime as string),
-      };
-
-      if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', { startTime, endTime });
-      }
+      const timeRange = await requiredRange(req, { allowEqual: true });
 
       const parsedLimit = parseInt(limit as string, 10);
       const parsedOffset = parseInt(offset as string, 10);
@@ -417,12 +474,10 @@ temporalRoutes.get(
 
       // Use the graph-scoped arc repository directly
       const { arcRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-      let overlaps = await arcRepository.findOverlappingArcs(timeRange, parsedLimit, parsedOffset);
-
-      // Filter by level if specified
-      if (parsedLevel !== undefined) {
-        overlaps = overlaps.filter((arc) => arc.level === parsedLevel);
-      }
+      // The level is part of what is paged, so a page is short only at the end.
+      const filter = { ...timeRange, ...(parsedLevel === undefined ? {} : { level: parsedLevel }) };
+      const overlaps = await arcRepository.findMatching(filter, parsedLimit, parsedOffset);
+      const total = await arcRepository.countMatching(filter);
 
       res.json({
         success: true,
@@ -434,6 +489,8 @@ temporalRoutes.get(
         pagination: {
           limit: parsedLimit,
           offset: parsedOffset,
+          total,
+          hasMore: parsedOffset + parsedLimit < total,
         },
         requestId: req.requestId,
       });
@@ -444,7 +501,8 @@ temporalRoutes.get(
 );
 
 /**
- * GET /temporal/gaps - Find temporal gaps between events or arcs
+ * GET /temporal/gaps - The stretches of a range in which no event happens, or
+ * no arc runs (`services/temporalGaps.ts`)
  */
 temporalRoutes.get(
   '/gaps',
@@ -460,19 +518,7 @@ temporalRoutes.get(
         offset = '0',
       } = req.query;
 
-      // Validate time range
-      if (!startTime || !endTime) {
-        throw new ValidationError('startTime and endTime are required', 'timeRange', { startTime, endTime });
-      }
-
-      const timeRange: TimeRange = {
-        start: queryInstant(startTime as string),
-        end: queryInstant(endTime as string),
-      };
-
-      if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', { startTime, endTime });
-      }
+      const timeRange = await requiredRange(req, { allowEqual: true });
 
       const parsedMinGapDuration = parseInt(minGapDuration as string, 10);
       if (isNaN(parsedMinGapDuration) || parsedMinGapDuration < 0) {
@@ -498,16 +544,22 @@ temporalRoutes.get(
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
       }
 
-      // Simple gap analysis - would need more sophisticated implementation
-      const gaps = {
-        gaps: [],
-        note: 'Temporal gap analysis not fully implemented - would require additional service methods',
-        parameters: { timeRange, minGapDuration: parsedMinGapDuration, type },
-      };
+      const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const within = { start: timeRange.start, end: await afterRange(req, timeRange) };
+      const all =
+        type === 'events'
+          ? eventGaps(
+              await eventRepository.findMatching(timeRange),
+              within,
+              parsedMinGapDuration,
+              await requestCalendar(req)
+            )
+          : arcGaps(await arcRepository.findMatching(timeRange), within, parsedMinGapDuration);
+      const gaps = all.slice(parsedOffset, parsedOffset + parsedLimit);
 
       res.json({
         success: true,
-        data: gaps,
+        data: { gaps },
         filters: {
           timeRange: { startTime, endTime },
           minGapDuration: parsedMinGapDuration,
@@ -516,6 +568,8 @@ temporalRoutes.get(
         pagination: {
           limit: parsedLimit,
           offset: parsedOffset,
+          total: all.length,
+          hasMore: parsedOffset + parsedLimit < all.length,
         },
         requestId: req.requestId,
       });
@@ -540,24 +594,7 @@ temporalRoutes.get(
         type = 'events', // 'events', 'arcs', or 'both'
       } = req.query;
 
-      // Validate time range
-      if (!startTime || !endTime) {
-        throw new ValidationError('startTime and endTime are required', 'timeRange', { startTime, endTime });
-      }
-
-      const timeRange: TimeRange = {
-        start: queryInstant(startTime as string),
-        end: queryInstant(endTime as string),
-      };
-
-      if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-        throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', { startTime, endTime });
-      }
-
-      // A density is per day of the range: an empty range would divide by zero.
-      if (compareInstants(timeRange.start, timeRange.end) >= 0) {
-        throw new ValidationError('startTime must be before endTime', 'timeRange', { startTime, endTime });
-      }
+      const timeRange = await requiredRange(req);
 
       // Validate granularity
       const validGranularities = ['hour', 'day', 'week', 'month'];
@@ -588,7 +625,7 @@ temporalRoutes.get(
         const unitMs = calendar
           ? meanUnitMs(calendarIn(calendar), granularity as 'hour' | 'day' | 'week' | 'month')
           : DENSITY_UNIT_MS[granularity as string];
-        density.eventDensity = events.length / (msApart(timeRange.start, timeRange.end) / unitMs);
+        density.eventDensity = events.length / (msApart(timeRange.start, await afterRange(req, timeRange)) / unitMs);
         density.densityUnit = `events per ${granularity as string}`;
       }
 
@@ -634,12 +671,21 @@ temporalRoutes.get(
       const { eventRepository, arcRepository, causalService } = await req.container.graphScopedRepositories(
         requireGraphId(req)
       );
-      const [arcs, events, links] = await Promise.all([
+      const [arcs, events, links, unsound, cycles] = await Promise.all([
         arcRepository.findAll(),
         eventRepository.findAll(),
         causalService.getAllRelationships(),
+        req.container.graphWriteVersioningService.unsoundLinks(requireGraphId(req)),
+        causalService.detectCausalCycles(),
       ]);
-      const violations = temporalViolations(arcs, events, links);
+      const violations = temporalViolations(
+        arcs,
+        events,
+        links,
+        unsound,
+        cycles.map((cycle) => cycle.events),
+        momentText(await requestCalendar(req))
+      );
       const withDetails = includeDetails === 'true';
 
       const constraints = {

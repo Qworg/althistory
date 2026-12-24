@@ -15,6 +15,7 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
+import { placeInStore } from '@/test/redateInStore';
 import { ImportService } from '@/services/ImportService';
 
 type Kind = 'cli' | 'imported';
@@ -226,9 +227,11 @@ describe('the arc hierarchy, fifth review', () => {
               actor: 'A',
               target: 'B',
               timestamp: iso(1850),
-              metadata: { arcId: 'future', note: 'n' },
+              metadata: { note: 'n' },
             })
             .expect(201);
+          // Naming an arc before it exists is refused now: as an older graph holds it.
+          await placeInStore(graphId, 'planned', 'future');
         }
 
         for (const atomic of [false, true]) {
@@ -324,9 +327,9 @@ describe('the arc hierarchy, fifth review', () => {
               actor: 'A',
               target: 'B',
               timestamp: iso(1850),
-              metadata: { arcId: 'future' },
             })
             .expect(201);
+          await placeInStore(graphId, 'planned', 'future');
           // Another event step names an existing arc, so the batch does write arc references.
           await transaction(
             graphId,
@@ -362,7 +365,7 @@ describe('the arc hierarchy, fifth review', () => {
             [
               {
                 type: 'create_arc',
-                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1802), level: 0 },
+                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1899), level: 0 },
               },
               {
                 type: 'create_event',
@@ -395,7 +398,7 @@ describe('the arc hierarchy, fifth review', () => {
             [
               {
                 type: 'create_arc',
-                data: { id: 'NEW2', name: 'NEW2', start_time: iso(1820), end_time: iso(1840), level: 0 },
+                data: { id: 'NEW2', name: 'NEW2', start_time: iso(1820), end_time: iso(1860), level: 0 },
               },
               {
                 type: 'create_event',
@@ -425,7 +428,7 @@ describe('the arc hierarchy, fifth review', () => {
             [
               {
                 type: 'create_arc',
-                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1802), level: 0 },
+                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1899), level: 0 },
               },
               { type: 'update_event', data: { id: 'E7', metadata: { arcId: 'N' } } },
               noSuchEvent,

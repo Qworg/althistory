@@ -6,7 +6,8 @@ import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from
 import { EventRepository } from '@/repositories/EventRepository';
 import { CausalService } from '@/services/CausalService';
 import { createLogger } from '@/utils/logger';
-import { isTemporalInversion } from '@/utils/causalOrder';
+import { graphWrite } from '@/api/entityWrites';
+import { isScore } from '@/services/entityRules';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import { LINK_TYPE_MESSAGE, checkTextLimits, overTextLimits, readLinkType } from '@/utils/inputLimits';
 import { requestCalendar } from '@/api/worldDates';
@@ -70,11 +71,6 @@ async function graphScopedCausalService(req: Request): Promise<CausalService> {
   return new CausalService({ graphStore: store, graphId: requireGraphId(req) });
 }
 
-/** A score (strength, weight, confidence): a number from 0 to 1. */
-function isScore(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
-}
-
 /**
  * The link a request describes, checked by the one rule `POST /causal/link`
  * writes by and `POST /causal/validate` checks by (#86: the two used to
@@ -129,7 +125,7 @@ function readLinkId(value: unknown): string | undefined {
 causalRoutes.post(
   '/link',
   ...entityPermission('write:relationships'),
-  async (req: Request, res: Response, next: NextFunction) => {
+  graphWrite(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { causeEventId, effectEventId, relationship } = req.body;
 
@@ -221,7 +217,7 @@ causalRoutes.post(
     } catch (error) {
       next(error);
     }
-  }
+  })
 );
 
 /**
@@ -656,13 +652,11 @@ causalRoutes.post(
           : [],
       };
 
-      // The route's own temporal check: the cause may not follow the effect,
-      // but it may happen at the same moment. The rule lives in
-      // `@/utils/causalOrder`, which every other path uses too.
-      if (isTemporalInversion(causeEvent.timestamp, effectEvent.timestamp)) {
-        validation.isValid = false;
-        validation.errors.push(`Cause event ${causeEventId} occurs after effect event ${effectEventId}`);
-      }
+      // And what the write refuses a link for beyond its fields: an event
+      // linked to itself, a cause after its effect, a loop at one moment.
+      const causalService = await graphScopedCausalService(req);
+      validation.errors.push(...(await causalService.linkProblems(causeEvent, effectEvent)));
+      validation.isValid = validation.errors.length === 0;
 
       res.json({
         success: true,
@@ -869,7 +863,7 @@ causalRoutes.get(
 causalRoutes.put(
   '/link',
   ...entityPermission('write:relationships'),
-  async (req: Request, res: Response, next: NextFunction) => {
+  graphWrite(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { causeEventId, effectEventId, relationship } = req.body;
       const linkId = readLinkId(req.body.id);
@@ -897,6 +891,27 @@ causalRoutes.put(
       if (typeInput !== undefined && readLinkType(typeInput) === undefined) {
         throw new ValidationError(LINK_TYPE_MESSAGE, 'relationship.type', typeInput);
       }
+      // Either name, as on create, and the same rule: a number from 0 to 1.
+      const strength = relationship.strength ?? relationship.weight ?? undefined;
+      const confidence = relationship.confidence ?? undefined;
+      if (strength !== undefined && !isScore(strength)) {
+        throw new ValidationError(
+          'strength (or weight) must be a number between 0 and 1',
+          'relationship.strength',
+          strength
+        );
+      }
+      if (confidence !== undefined && !isScore(confidence)) {
+        throw new ValidationError('confidence must be a number between 0 and 1', 'relationship.confidence', confidence);
+      }
+
+      if ([strength, confidence, relationship.evidence, typeInput].every((value) => value === undefined)) {
+        throw new ValidationError(
+          'Nothing to update: relationship must give a strength (or weight), confidence, evidence or type to change',
+          'relationship',
+          relationship
+        );
+      }
 
       // Get events from the request's graph to verify they exist.
       const eventRepository = await graphScopedEventRepository(req);
@@ -916,8 +931,8 @@ causalRoutes.put(
         causeEventId,
         effectEventId,
         {
-          weight: relationship.weight,
-          confidence: relationship.confidence,
+          weight: strength,
+          confidence,
           evidence: readLinkEvidence(relationship.evidence),
           relationship_type: relationship.type || relationship.relationship_type,
         },
@@ -943,7 +958,7 @@ causalRoutes.put(
     } catch (error) {
       next(error);
     }
-  }
+  })
 );
 
 /**
@@ -952,7 +967,7 @@ causalRoutes.put(
 causalRoutes.delete(
   '/link',
   ...entityPermission('write:relationships'),
-  async (req: Request, res: Response, next: NextFunction) => {
+  graphWrite(async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { causeEventId, effectEventId } = req.body;
       const linkId = readLinkId(req.body.id);
@@ -972,6 +987,27 @@ causalRoutes.delete(
       const causeEvent = await eventRepository.findById(causeEventId);
       const effectEvent = await eventRepository.findById(effectEventId);
 
+      // A link one of whose events is gone is in the version head alone (and
+      // so in an export): it is removed from there, rather than not at all.
+      if (!causeEvent || !effectEvent) {
+        const versioning = req.container.graphWriteVersioningService;
+        const dangling = (await versioning.danglingLinks(requireGraphId(req))).find(
+          (link) =>
+            link.cause_event_id === causeEventId &&
+            link.effect_event_id === effectEventId &&
+            (linkId === undefined || link.id === linkId)
+        );
+        if (dangling) {
+          await versioning.recordDeletion(requireGraphId(req), 'relationship', dangling.id);
+          res.json({
+            success: true,
+            message: 'Causal link removed successfully',
+            data: { id: dangling.id, cause: causeEvent?.toJSON() ?? null, effect: effectEvent?.toJSON() ?? null },
+            requestId: req.requestId,
+          });
+          return;
+        }
+      }
       if (!causeEvent) {
         throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
       }
@@ -1003,5 +1039,5 @@ causalRoutes.delete(
     } catch (error) {
       next(error);
     }
-  }
+  })
 );

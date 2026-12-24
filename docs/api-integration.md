@@ -279,11 +279,13 @@ Clients that must not depend on the active graph should always send
 
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
-that is omitted. A key restricted to some graphs gets `403` for a
+that is omitted (or `mode` is `create-new`). A key restricted to some graphs gets `403` for a
 `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
 
-**What an import's `mode` does.** `create-new` makes a new graph from the
+**What an import's `mode` does.** Left out, it is `merge` when `targetGraphId` is
+given and `create-new` when it is not (it used to be `create-new` either way, so
+the target was ignored). A target that does not exist is a `404`. `create-new` makes a new graph from the
 document. `merge` adds the document to `targetGraphId`: an id the graph already
 holds is a conflict, settled by `conflictResolution` (`skip` keeps the graph's
 own, `overwrite` takes the document's, `rename` imports the document's under a
@@ -383,7 +385,8 @@ records its date's precision the same way. Only an ISO day keeps a
 precision its form read); a month, a year or a date in the world's notation
 states its own. Responses give each date's place on the
 timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
-the temporal and inference routes take those ISO instants.
+the temporal and inference routes take those, a date alone, and in a graph with
+world calendars a date in the world's notation.
 
 **A time range is spelled one way.** In a body it is an object with
 `startTime` and `endTime` (`start` and `end` are read as the same thing), as
@@ -395,21 +398,38 @@ read, but is deprecated. The OpenAPI document names the body form `TimeRange`.
 Either query bound may be given alone (from a moment on, or up to one), and a
 start that is not before the end is a `400`.
 
-> **A date alone is its first moment, at either end of a range.** A filter or
-> range bound of `1900` or `1900-01-01` means `1900-01-01T00:00:00Z`, so
-> `endTime=1900` keeps events *before* 1900 and leaves out one at
-> `1900-01-01T12:00`. To include all of a day, month or year, give the first
-> moment after it as `endTime` (`endTime=1901`), or a time
-> (`endTime=1900-12-31T23:59:59.999Z`). Only an arc's stored `end_time` is read
-> as the last moment of the period it names.
+> **A day, a month or a year alone is the whole of it, at either end of a
+> range.** As a start, `1900` is `1900-01-01T00:00:00Z`; as an end it is the last
+> moment of 1900, so `startTime=1900&endTime=1900` is that year and
+> `endTime=1900-06-15` includes the 15th. A bound with a time is that moment. An
+> arc's `end_time` is read the same way, and so are an export's
+> `filters.timeRange` and a copy's `timeRange`. (An end used to be its first
+> moment, which left the day it named out.) In a graph with world calendars a
+> bound may be written in the world's notation (`Thaw 312 AR`), and an ISO month
+> or year, which is no period of that world, is a `400`.
 
 ## What a write is checked for
 
 Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
 `/api/causal/link`, every `POST /api/batch/*` route and the [write stream](#writing-over-a-websocket))
-applies the same rules, and `POST /api/causal/validate` and
+applies the same rules, which are the importer's too, and
+`POST /api/causal/validate`, `POST /api/validate/graph` and
 `POST /api/validate/incremental` check by them, so a check passes exactly what a
-write would store:
+write would store, and what a graph holds its export can restore:
+
+- **An event lies within the arc it is placed in.** `metadata.arcId` names an arc
+  of the graph (a `400` otherwise), and the event's date is within its span
+  (`TEMPORAL_CONSTRAINT`, `400`, naming the event, the arc and its dates). A
+  change to an arc's dates that would leave events of it outside is refused the
+  same way, naming up to five of them. A batch is judged by the state it ends in,
+  so one transaction can move an arc and its events together. A graph from
+  before this rule can hold events outside their arc: they can still be edited,
+  as long as the edit does not take them further out, `GET
+  /api/temporal/constraints` lists them, and an export
+  [writes them without the arc](export-format.md#what-an-export-settles).
+- **An `id` a client gives is usable text**: not empty, no space at its ends, at
+  most 200 characters, no slash, backslash or control character. `metadata`, if
+  given, is an object.
 
 - **Text has a length limit**, in characters: an event's `description` 50,000,
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
@@ -461,7 +481,19 @@ write would store:
   `events`, `arcs` and/or `relationships` lists); an empty body is a `400`, not
   a pass. It reports, as conflicts, what a write would refuse: missing fields,
   text over its limit, a link without evidence or of an unknown type, and a
-  link whose cause follows its effect.
+  link whose cause follows its effect; an event outside its arc, or an arc outside
+  its parent, among the additions or in the graph; an unusable or repeated `id`;
+  and a link from an event to itself, or one that closes a loop. An item that is
+  not an object is a `400`.
+- **Writes to one graph take turns.** Each request reads, checks and writes as
+  the only write on its graph, so what it checked still holds when it writes: a
+  link created while one of its events is deleted is either removed with the
+  event or a `404`. Writes to different graphs do not wait for each other. (A link
+  left without its event by an earlier version can be removed with `DELETE
+  /api/causal/link`.)
+- **An update that changes nothing records no version.** It answers `200` with the
+  entity as it is; a body that is not an object, or names no field that can be
+  changed, is a `400`.
 
 ## Arc hierarchy
 
@@ -615,7 +647,7 @@ first:
 | `target` | its target is this name; repeated, any of them. With `actor`, both must match. |
 | `involving` | its actor **or** its target is this name (an actor's own events, on either side); repeated, any of them. |
 | `q` | its description, actor or target holds this text, in any case (`q=treaty` finds "The Treaty of Paris"). |
-| `startTime`, `endTime` | it is at or after, at or before, the instant. Either may be given alone (`filters.timeRange` echoes the missing one as `null`); equal, they are the events at that instant. |
+| `startTime`, `endTime` | it is within them. A day, a month or a year alone is the whole of it, so the same day as both is that day (see [Dates](#dates)). Either may be given alone (`filters.timeRange` echoes the missing one as `null`). |
 
 Names are trimmed, as stored names are. "In any case" means both sides are
 lowercased: there is no Unicode case folding, so `q=strasse` does not find
@@ -625,6 +657,15 @@ echoes each list as the name when one was given and the list when several
 were. No index serves `q`: it reads every event of the graph the other filters
 leave, so on a very large graph a search costs a pass over its events (in cloud
 mode a seek of the graph's events by time, then a test of each).
+
+`GET /api/arcs` applies `level`, `startTime` and `endTime` together in the same way:
+an arc matches a range it overlaps. `GET /api/temporal/overlaps` pages the same
+arcs. `GET /api/temporal/gaps` answers the stretches of a range with no event
+(`type=events`, the default) or no arc (`type=arcs`), in order, each with its
+`start`, `end`, `durationMs` and what is on either side (`previous` and `next`:
+an `id` and a `name`, or `null` at an end of the range). `minGapDuration` is in
+milliseconds (an hour by default). An event dated to a month or a year is taken
+to fill it.
 
 `GET /api/events/stats/actors` lists the names the events give as actor or
 target, the most involved first, each with how many events it is in

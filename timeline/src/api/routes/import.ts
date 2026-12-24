@@ -23,12 +23,20 @@ import {
 } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import { AlthistoryExport } from '../../services/ExportService';
-import { GraphBeingCopiedError, ValidationError } from '../../utils/errors';
+import { GraphBeingCopiedError, NotFoundError, ValidationError } from '../../utils/errors';
 import { createLogger } from '../../utils/logger';
 import { sendError } from '../errorResponse';
 import { assertSafeGraphId } from '../../utils/GraphContextStore';
 
 const logger = createLogger('ImportRoutes');
+
+/**
+ * The mode of a request that gives none: into the graph it names, else a new
+ * graph. (It used to be a new graph either way, so a target was ignored.)
+ */
+function defaultMode(targetGraphId: unknown): ImportMode {
+  return typeof targetGraphId === 'string' && targetGraphId !== '' ? 'merge' : 'create-new';
+}
 
 export interface ImportRouterConfig {
   dataDir: string;
@@ -758,6 +766,14 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         .catch(next);
     };
 
+  /** Refuse, with a 404, an import into a graph that is not there. */
+  const assertTargetExists = async (mode: ImportMode, targetGraphId: unknown): Promise<void> => {
+    if (mode === 'create-new' || typeof targetGraphId !== 'string') return;
+    if (!(await importService.hasGraph(targetGraphId))) {
+      throw new NotFoundError(`Graph ${targetGraphId} not found`, 'Graph', targetGraphId);
+    }
+  };
+
   // FIX #6: Apply CSRF protection to state-changing routes
   const csrfMiddleware = createCsrfMiddleware(config);
 
@@ -794,7 +810,12 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         // a new graph its own.
         const targetGraphId = typeof req.query.targetGraphId === 'string' ? req.query.targetGraphId : undefined;
         if (targetGraphId !== undefined) assertSafeGraphId(targetGraphId);
-        const mode = req.query.mode === 'merge' || req.query.mode === 'replace' ? req.query.mode : 'create-new';
+        const mode =
+          req.query.mode === 'merge' || req.query.mode === 'replace'
+            ? req.query.mode
+            : req.query.mode === undefined
+              ? defaultMode(targetGraphId)
+              : 'create-new';
         const conflictResolution = resolutionOf(req.query.conflictResolution);
         logger.info('Validating import data', { targetGraphId, mode });
         const { valid, errors, warnings, summary } = await importService.checkImport(data, {
@@ -819,7 +840,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * {
    *   data: AlthistoryExport,
    *   targetGraphId?: string,
-   *   mode: 'merge' | 'replace' | 'create-new'
+   *   mode?: 'merge' | 'replace' | 'create-new'  // merge with a targetGraphId, else create-new
    * }
    *
    * Response: ImportPreview
@@ -830,7 +851,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
     notBeingCopied('targetGraphId'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const { data, targetGraphId, mode = 'create-new' } = req.body;
+        const { data, targetGraphId, mode = defaultMode(targetGraphId) } = req.body;
 
         if (!data || typeof data !== 'object') {
           throw new ValidationError('Request body must include a valid "data" object');
@@ -846,6 +867,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         if ((mode === 'merge' || mode === 'replace') && !targetGraphId) {
           throw new ValidationError(`targetGraphId is required for mode: ${mode}`);
         }
+        await assertTargetExists(mode, targetGraphId);
 
         logger.info('Generating import preview', { mode, targetGraphId });
 
@@ -871,7 +893,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * {
    *   data: AlthistoryExport,
    *   targetGraphId?: string,
-   *   mode: 'merge' | 'replace' | 'create-new',
+   *   mode?: 'merge' | 'replace' | 'create-new',  // merge with a targetGraphId, else create-new
    *   conflictResolution: 'skip' | 'overwrite' | 'rename' | 'manual',
    *   manualResolutions?: Record<string, 'skip' | 'overwrite' | 'rename'>,
    *   async?: boolean  // Force async execution
@@ -895,7 +917,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         const {
           data,
           targetGraphId,
-          mode = 'create-new',
+          mode = defaultMode(targetGraphId),
           conflictResolution = 'skip',
           manualResolutions,
           async: forceAsync = false,
@@ -923,6 +945,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         if ((mode === 'merge' || mode === 'replace') && !targetGraphId) {
           throw new ValidationError(`targetGraphId is required for mode: ${mode}`);
         }
+        await assertTargetExists(mode, targetGraphId);
 
         // For manual resolution, manualResolutions map is required if there are conflicts
         if (conflictResolution === 'manual' && !manualResolutions) {
