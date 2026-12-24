@@ -5,6 +5,7 @@ import {
   GraphContextError,
   NotFoundError,
   GraphBeingCopiedError,
+  GraphBusyError,
 } from '@/utils/errors';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { getContainer } from '@/container';
@@ -318,6 +319,7 @@ export function errorHandler(
   // what was wrong (#86: they answered "Internal server error").
   const bodyError = bodyParserError(error);
   const statusCode = bodyError?.status ?? errorResponse.statusCode;
+  if (error instanceof GraphBusyError) res.set('Retry-After', String(error.retryAfterSeconds));
 
   res
     .status(statusCode)
@@ -497,9 +499,15 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
     );
     res.locals.signal = budget.signal;
 
-    const clear = (): void => budget.dispose();
-    res.on('finish', clear);
-    res.on('close', clear);
+    res.on('finish', () => budget.dispose());
+    res.on('close', () => (res.writableFinished ? budget.dispose() : budget.abandon()));
+
+    // The client left while its body was read: `close` has fired already, and
+    // nothing would say so later. There is nobody to answer, so nothing is done.
+    if (res.destroyed || req.socket?.destroyed) {
+      budget.abandon();
+      return;
+    }
 
     budget.start();
     runWithBudget(budget, next);

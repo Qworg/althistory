@@ -34,6 +34,7 @@ import { JobRepository } from '../repositories/JobRepository';
 import { CommitControl, ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
 import type { AsyncJob } from '../models/AsyncJob';
 import { detachedFromRequest, rethrowPassThrough } from '../utils/requestBudget';
+import { adjustmentWarnings } from './exportable';
 import {
   AlthistoryExport,
   ExportData,
@@ -51,6 +52,7 @@ import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
+import { withGraphWrite } from '../utils/graphWriteLock';
 import {
   type ImportGraphState,
   type ImportPlan,
@@ -146,6 +148,8 @@ export type ImportWarningCode =
   | 'LINK_LEFT_OUT'
   | 'PRESSURE_LEFT_OUT'
   | 'ARC_LEFT_OUT'
+  | 'EXPORT_ADJUSTED'
+  | 'REFERENCE_NOT_FOUND'
   | 'ALREADY_IN_GRAPH'
   | 'LIVE_STORE_NOT_REBUILT';
 
@@ -272,6 +276,8 @@ export type ImportCancelRequest =
 /** An import this process is running as a job. */
 interface ActiveImport {
   cancel: boolean;
+  /** Aborted with `cancel`, so an import still waiting for its graph leaves the queue at once. */
+  stopped: AbortController;
   /** Set when the service itself stopped it (a timeout, a shutdown): the job ends failed, saying so. */
   stoppedBecause?: string;
   /** Past the point of no return: what it writes now counts. */
@@ -540,6 +546,7 @@ export class ImportService {
     if (state.tooLate || state.cancel) return;
     state.cancel = true;
     state.stoppedBecause = because;
+    state.stopped.abort(new ImportStoppedError());
   }
 
   /**
@@ -774,6 +781,8 @@ export class ImportService {
 
     // Validate metadata
     this.validateMetadata(importData.metadata, errors, warnings);
+    for (const warning of adjustmentWarnings(importData.metadata))
+      warnings.push({ ...warning, code: 'EXPORT_ADJUSTED' });
 
     // Validate data section
     if (!importData.data || typeof importData.data !== 'object') {
@@ -880,6 +889,8 @@ export class ImportService {
 
     // FIX B#12: Validate IDs are unique across entity types
     this.validateCrossEntityIdUniqueness(exportData, errors);
+
+    warnings.push(...(await this.unresolvedReferenceWarnings(exportData)));
 
     // FIX A#6: Validate entity metadata doesn't conflict with provenance fields
     this.validateMetadataProvenanceConflicts(exportData, warnings);
@@ -1604,6 +1615,16 @@ export class ImportService {
         seenIds.add(p.id);
       }
 
+      for (const field of ['evidence_event_ids', 'affected_arc_ids'] as const) {
+        const named: unknown = p[field];
+        if (named === undefined || named === null || Array.isArray(named)) continue;
+        errors.push({
+          path: `${path}.${field}`,
+          message: `Pressure ${field} must be a list of ids`,
+          code: 'INVALID_TYPE',
+        });
+      }
+
       // Validate evidence_event_ids - now errors instead of warnings
       if (Array.isArray(p.evidence_event_ids)) {
         p.evidence_event_ids.forEach((eventId, i) => {
@@ -1757,10 +1778,8 @@ export class ImportService {
     // Build event index for arc membership lookup
     const eventArcMembership = new Map<string, string[]>();
     (exportData.events || []).forEach((event) => {
-      if (event.metadata && (event.metadata as Record<string, unknown>).arc_ids) {
-        const arcIds = (event.metadata as Record<string, unknown>).arc_ids as string[];
-        eventArcMembership.set(event.id, arcIds);
-      }
+      const arcIds = (event.metadata as Record<string, unknown> | undefined)?.arc_ids;
+      if (Array.isArray(arcIds)) eventArcMembership.set(event.id, arcIds as string[]);
     });
 
     // FIX #1: Validate events within arc boundaries
@@ -1833,8 +1852,32 @@ export class ImportService {
   }
 
   /**
+   * The references into graphs that are not here. A reference is a note on an
+   * entity and joins nothing, so it is kept, with a warning: the graph may be
+   * on the server the file came from, or have been deleted since.
+   */
+  private async unresolvedReferenceWarnings(data: ExportData): Promise<ImportWarning[]> {
+    if (!Array.isArray(data.crossGraphRefs)) return [];
+    const there = new Map<string, boolean>();
+    const warnings: ImportWarning[] = [];
+    for (const [index, ref] of data.crossGraphRefs.entries()) {
+      const graphId: unknown = ref?.referencedGraphId;
+      if (typeof graphId !== 'string' || graphId === '') continue;
+      if (!there.has(graphId))
+        there.set(graphId, (await this.graphRepository.findById(graphId).catch(() => null)) !== null);
+      if (there.get(graphId)) continue;
+      warnings.push({
+        path: `$.data.crossGraphRefs[${index}].referencedGraphId`,
+        message: `The reference from ${ref.localEntityType} "${ref.localEntityId}" is to a graph that is not here (${graphId}); it is kept as it is`,
+        code: 'REFERENCE_NOT_FOUND',
+      });
+    }
+    return warnings;
+  }
+
+  /**
    * FIX #2: Validate cross-graph references
-   * Checks that referenced graphs actually exist
+   * Checks that the graphs links name actually exist
    */
   async validateCrossGraphReferences(data: AlthistoryExport): Promise<ImportError[]> {
     const errors: ImportError[] = [];
@@ -1879,24 +1922,6 @@ export class ImportService {
           errors.push({
             path: `${path}.effectGraphId`,
             message: `Cross-graph reference to non-existent graph: ${rel.effectGraphId}`,
-            code: 'ORPHAN_REFERENCE',
-          });
-        }
-      }
-    }
-
-    // Check crossGraphRefs if present
-    const crossGraphRefs = exportData.crossGraphRefs || [];
-    for (let i = 0; i < crossGraphRefs.length; i++) {
-      const ref = crossGraphRefs[i];
-      const path = `$.data.crossGraphRefs[${i}]`;
-
-      if (ref.referencedGraphId) {
-        const exists = await graphExists(ref.referencedGraphId);
-        if (!exists) {
-          errors.push({
-            path: `${path}.referencedGraphId`,
-            message: `Cross-graph reference to non-existent graph: ${ref.referencedGraphId}`,
             code: 'ORPHAN_REFERENCE',
           });
         }
@@ -2586,6 +2611,7 @@ export class ImportService {
 
     const state: ActiveImport = {
       cancel: false,
+      stopped: new AbortController(),
       tooLate: false,
       requestedBy: options.userId,
       done: Promise.resolve(),
@@ -2686,6 +2712,7 @@ export class ImportService {
     if (!state || !isRequester(state.requestedBy, requestedBy)) return 'not-running';
     if (state.tooLate) return 'too-late';
     state.cancel = true;
+    state.stopped.abort(new ImportStoppedError());
     return 'cancelling';
   }
 
@@ -2818,6 +2845,20 @@ export class ImportService {
   }
 
   private async executeImportInternal(
+    importData: AlthistoryExport,
+    options: ImportOptions,
+    jobId?: string
+  ): Promise<ImportResult> {
+    // Into a graph that is there: the only write on it, from the state the
+    // plan is made against to the live store it leaves, so no entity the
+    // import relies on goes meanwhile.
+    const run = () => this.executeImportNow(importData, options, jobId);
+    if (!options.graphId || options.mode === 'create-new') return run();
+    const signal = jobId ? this.activeImports.get(jobId)?.stopped.signal : undefined;
+    return withGraphWrite(options.graphId, run, { signal });
+  }
+
+  private async executeImportNow(
     importData: AlthistoryExport,
     options: ImportOptions,
     jobId?: string

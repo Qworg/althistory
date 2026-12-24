@@ -454,7 +454,7 @@ describe('the live change feed over the WebSocket', () => {
       expect(String(change.summary)).toBe('Added 2 events in a batch');
     });
 
-    it('delivers the updates of a failed atomic transaction, which the rollback leaves in place, and not the creates it undid', async () => {
+    it('delivers nothing of a failed atomic transaction, whose updates and creates are all put back', async () => {
       const existing = await agentAddsEvent(graphA, 'Before the transaction');
       const client = await watcher(readerKey, graphA);
       const res = await request(app)
@@ -478,9 +478,6 @@ describe('the live change feed over the WebSocket', () => {
         })
         .expect(400);
       expect(res.body.result.rollbackPerformed).toBe(true);
-      const change = await client.nextOf('change');
-      expect(change).toMatchObject({ kind: 'entities', operation: 'update', graphId: graphA });
-      expect(change.entities).toEqual([{ type: 'event', id: existing }]);
       await settle();
       expect(client.drain().filter((message) => message.type === 'change')).toEqual([]);
     });

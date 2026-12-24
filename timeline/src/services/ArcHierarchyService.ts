@@ -19,7 +19,11 @@
  *   3. An arc lies within its own parent's time span. Arcs of different
  *      branches overlap freely at any level, and a root is constrained by no
  *      other arc. (A 400.)
- *   4. Deleting an arc lifts its children: each moves to the deleted arc's
+ *   4. An event lies within the arc it is in (`entityRules.ts`): a span that
+ *      would leave behind an event of the arc is refused, naming the events (a
+ *      400). An event already outside it does not block an edit that leaves it
+ *      no further out.
+ *   5. Deleting an arc lifts its children: each moves to the deleted arc's
  *      parent (or becomes top level if it had none) and takes its subtree with
  *      it, one level up. A child that would not lie within its new parent
  *      refuses the delete (a 400). The deleted arc's events stay, unassigned,
@@ -52,6 +56,20 @@ import type { Event } from '@/models/Event';
 import type { ArcRepository } from '@/repositories/ArcRepository';
 import type { EventRepository } from '@/repositories/EventRepository';
 import { ValidationError } from '@/utils/errors';
+import {
+  type ArcSpan,
+  type PlacedEvent,
+  type PlacementProblem,
+  arcSpan,
+  arcsOf,
+  metadataProblem,
+  placedEvent,
+  placementProblems,
+  refuseArcSpan,
+  refusePlacement,
+  sameValue,
+  withoutArcs,
+} from './entityRules';
 import { createLogger } from '@/utils/logger';
 import type { ArcEdit, GraphWriteVersioningService } from './GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
@@ -144,6 +162,20 @@ export type PlanStep =
   | { kind: 'create'; data: ArcParentRequest & { id?: string; name?: string } }
   | { kind: 'update'; id: string; data: ArcParentRequest }
   | { kind: 'delete'; id: string };
+
+/** What an event step of a batch gives of what the arcs it names are judged by. */
+type EventFields = { description?: string; timestamp?: Date | string; metadata?: Record<string, unknown> };
+
+/**
+ * An event step of the same batch: not the hierarchy's to run, but judged with
+ * it, as an event must lie within the arc the batch leaves it in.
+ */
+export type EventStep =
+  | { kind: 'create-event'; data: EventFields & { id?: string } }
+  | { kind: 'update-event'; id: string; data: EventFields }
+  | { kind: 'delete-event'; id: string };
+
+const isEventStep = (step: PlanStep | EventStep): step is EventStep => step.kind.endsWith('-event');
 
 /** What a problem is about, for `validate-hierarchy` and the reconcile pass. */
 export interface HierarchyProblem {
@@ -680,6 +712,139 @@ export class ArcHierarchySession {
     return found;
   }
 
+  /** The arcs as they were before the session's steps, for the events judged against them. */
+  private async spansBefore(ids: Iterable<string>): Promise<Map<string, ArcSpan | null>> {
+    const spans = new Map<string, ArcSpan | null>();
+    for (const id of ids) {
+      if (spans.has(id)) continue;
+      const base = this.base?.get(id);
+      const arc = base || this.base ? null : await this.arcOf(id);
+      spans.set(id, base ? { ...base } : arc ? arcSpan(arc) : null);
+    }
+    return spans;
+  }
+
+  /**
+   * Each event of a batch against the arc the batch leaves it in, and each
+   * event of an arc whose span it changes: judged once, against the end state,
+   * so an arc and its events can move together in either order. Refuses (a
+   * 400) an event left outside its arc, or in no arc of the graph, unless it
+   * was already, and is no further out.
+   */
+  private async judgePlacement(steps: Array<PlanStep | EventStep>, plan: ArcHierarchyPlan): Promise<void> {
+    const { eventRepository } = this.repositories;
+    if (!eventRepository) return;
+    // The arcs that were there and whose span the steps change.
+    const moved = new Set<string>();
+    for (const step of steps) {
+      if (step.kind !== 'update') continue;
+      const [before, after] = [this.base?.get(step.id), plan.get(step.id)];
+      if (before && after && !(sameValue(before.start, after.start) && sameValue(before.end, after.end)))
+        moved.add(step.id);
+    }
+    // The events the steps write, as they leave them; an arc's delete lets go of the events in it.
+    const before = new Map<string, PlacedEvent>();
+    const after = new Map<string, EventFields & { id: string }>();
+    let unnamed = 0;
+    for (const step of steps) {
+      if (step.kind === 'delete') {
+        for (const event of after.values()) event.metadata = withoutArcs(event.metadata, (id) => id === step.id);
+      } else if (step.kind === 'create-event') {
+        const id = typeof step.data.id === 'string' && step.data.id ? step.data.id : `\u0000new-${unnamed++}`;
+        after.set(id, { ...step.data, id });
+      } else if (step.kind === 'delete-event') {
+        after.delete(step.id);
+      } else if (step.kind === 'update-event') {
+        const stored = after.has(step.id) ? null : await eventRepository.findById(step.id);
+        const current = after.get(step.id) ?? stored;
+        if (!current) continue;
+        if (stored) before.set(step.id, placedEvent(stored));
+        after.set(step.id, {
+          id: step.id,
+          description: step.data.description ?? current.description,
+          timestamp: step.data.timestamp ?? current.timestamp,
+          metadata: step.data.metadata ?? current.metadata,
+        });
+      }
+    }
+    const written = [...after.values()].map((event) => placedEvent(event));
+    const gone = new Set(steps.flatMap((step) => (step.kind === 'delete-event' ? [step.id] : [])));
+    const kept: PlacedEvent[] = [];
+    if (moved.size > 0) {
+      for (const event of await eventRepository.findAll()) {
+        if (after.has(event.id) || gone.has(event.id)) continue;
+        const arcs = arcsOf(event.metadata).filter((id) => moved.has(id));
+        if (arcs.length > 0) kept.push({ ...placedEvent(event), arcs });
+      }
+    }
+    const named = new Set([...written, ...before.values(), ...kept].flatMap((event) => event.arcs));
+    if (named.size === 0) return;
+    const was = await this.spansBefore(named);
+    // The end state's, where the plan holds the graph's arcs or a step wrote the arc; else as stored.
+    const created = new Set(steps.flatMap((step) => (step.kind === 'create' && step.data.id ? [step.data.id] : [])));
+    const is = (id: string): ArcSpan | null | undefined => (this.base || created.has(id) ? plan.get(id) : was.get(id));
+    const wasOf = (id: string): ArcSpan | null | undefined => was.get(id);
+    const problems = [...written, ...kept].flatMap((event) => {
+      const old = before.get(event.id) ?? (after.has(event.id) ? undefined : event);
+      return placementProblems(event, is, old ? { event: old, arcOf: wasOf } : undefined);
+    });
+    if (problems.length === 0) return;
+    const inMoved = problems.filter((problem) => problem.kind === 'outside' && moved.has(problem.arcId));
+    if (inMoved.length > 0) refuseArcSpan(inMoved, await this.when());
+    refusePlacement(problems, await this.when());
+  }
+
+  /**
+   * The events the steps, as they went, left outside their arc or in none of
+   * the graph, against the graph before them: none when every step landed as
+   * the preflight judged it, some when a step failed (an arc's move undone
+   * after its events had moved, say). Only those further out than they were.
+   * `before` holds the events the steps updated, as they were; `created`, the
+   * ids of the ones they made.
+   */
+  async displacedEvents(before: ReadonlyMap<string, Event>, created: Iterable<string>): Promise<PlacementProblem[]> {
+    const { eventRepository } = this.repositories;
+    if (!eventRepository) return [];
+    const fresh = new Set(created);
+    const ids = new Set([...before.keys(), ...fresh]);
+    if (this.arcSpansChanged()) for (const event of await eventRepository.findAll()) ids.add(event.id);
+    const problems: PlacementProblem[] = [];
+    const spans = new Map<string, ArcSpan | null>();
+    for (const id of ids) {
+      const event = await eventRepository.findById(id);
+      if (!event) continue;
+      const now = placedEvent(event);
+      const old = before.get(id);
+      const wasEvent = old ? placedEvent(old) : fresh.has(id) ? undefined : now;
+      for (const arcId of now.arcs) {
+        if (spans.has(arcId)) continue;
+        const arc = await this.repositories.arcRepository.findById(arcId);
+        spans.set(arcId, arc ? arcSpan(arc) : null);
+      }
+      const was = await this.spansBefore(wasEvent?.arcs ?? []);
+      problems.push(
+        ...placementProblems(
+          now,
+          (arcId) => spans.get(arcId),
+          wasEvent && { event: wasEvent, arcOf: (arcId) => was.get(arcId) }
+        )
+      );
+    }
+    return problems;
+  }
+
+  /** Whether an arc that was there before now has another span. */
+  private arcSpansChanged(): boolean {
+    return [...this.arcWrites].some(([id, { before }]) => {
+      const now = this.current.get(id);
+      return (
+        before !== null &&
+        now !== undefined &&
+        !(sameValue(before.start_time, now.start_time) && sameValue(before.end_time, now.end_time))
+      );
+    });
+  }
+
   /** An arc as the store holds it now. */
   async peek(id: string): Promise<Arc | null> {
     return this.arcOf(id);
@@ -718,7 +883,8 @@ export class ArcHierarchySession {
    * Judge steps against the state they end in, writing nothing. Throws a 400
    * if that state is not a valid hierarchy. Call before the first write.
    */
-  async preflight(steps: PlanStep[]): Promise<void> {
+  async preflight(allSteps: Array<PlanStep | EventStep>): Promise<void> {
+    const steps = allSteps.filter((step): step is PlanStep => !isEventStep(step));
     const needsBase = await this.needsBase(steps);
     const dry = new ArcHierarchyPlan(needsBase ? await this.load() : new Map(), await this.when());
     this.planned.clear();
@@ -751,6 +917,7 @@ export class ArcHierarchySession {
       }
     }
     dry.validate();
+    await this.judgePlacement(allSteps, dry);
     this.target = dry;
     this.targetHasBase = needsBase;
   }
@@ -777,7 +944,8 @@ export class ArcHierarchySession {
       const parent = !planned && !plannedParent && named?.value ? await this.arcOf(named.value) : null;
       request.level = planned ? planned.level : plannedParent ? plannedParent.level + 1 : parent ? parent.level + 1 : 0;
     }
-    if (named && named.value) request.metadata = withParent(request.metadata, named.value);
+    // The metadata records the parent that was decided, so a top-level arc's names none.
+    if (named && (named.value || request.metadata)) request.metadata = withParent(request.metadata, named.value);
     // Judged by the preflight (against the end state) when there was one.
     const created = await this.repositories.arcRepository.create(request, { validated: this.target !== undefined });
     this.current.set(created.id, created);
@@ -805,7 +973,8 @@ export class ArcHierarchySession {
     if (!planned || !node) {
       // Nothing about its place changes: its parent stays recorded as it was.
       const recorded = recordedParent(existing.metadata);
-      if (request.metadata !== undefined && recorded) request.metadata = withParent(request.metadata, recorded);
+      if (request.metadata && (recorded || 'parentArcId' in request.metadata))
+        request.metadata = withParent(request.metadata, recorded);
       return this.write(id, request, false);
     }
     return this.write(
@@ -871,9 +1040,8 @@ export class ArcHierarchySession {
     const { eventRepository } = this.repositories;
     if (!eventRepository) return;
     for (const event of await eventRepository.findAll()) {
-      const metadata = event.metadata;
-      if (!metadata || (metadata.arcId !== arcId && metadata.arc_id !== arcId)) continue;
-      const { arcId: _a, arc_id: _b, ...rest } = metadata;
+      const rest = withoutArcs(event.metadata, (id) => id === arcId);
+      if (rest === event.metadata) continue;
       const after = await eventRepository.update(event.id, { metadata: rest });
       if (!after) continue;
       const first = this.eventWrites.get(event.id);
@@ -931,8 +1099,7 @@ export class ArcHierarchySession {
         const before = write.before.metadata ?? {};
         if (!current || current.metadata?.arcId !== undefined || current.metadata?.arc_id !== undefined) continue;
         const removed: Record<string, unknown> = {};
-        if (before.arcId !== undefined) removed.arcId = before.arcId;
-        if (before.arc_id !== undefined) removed.arc_id = before.arc_id;
+        for (const key of ['arcId', 'arc_id', 'arc_ids']) if (before[key] !== undefined) removed[key] = before[key];
         await eventRepository.update(id, { metadata: { ...(current.metadata ?? {}), ...removed } });
       } catch (error) {
         logger.error('Could not give an event back its arc', error, { id });
@@ -962,11 +1129,8 @@ export class ArcHierarchySession {
       const named = stepRefs.get(event.id);
       // Only a reference a step of the batch wrote: an event the batch only edited otherwise keeps what it had.
       if (!named || !metadata) continue;
-      const ours = [metadata.arcId, metadata.arc_id].some(
-        (ref) => typeof ref === 'string' && gone.has(ref) && named.has(ref)
-      );
-      if (!ours) continue;
-      const { arcId: _a, arc_id: _b, ...rest } = metadata;
+      const rest = withoutArcs(metadata, (id) => gone.has(id) && named.has(id));
+      if (rest === metadata) continue;
       try {
         await eventRepository.update(event.id, { metadata: rest });
         this.clearedEvents.add(event.id);
@@ -1039,6 +1203,11 @@ export class ArcHierarchySession {
     return [...this.eventWrites.keys()];
   }
 
+  /** An event a deleted arc let go of, as it was before that. */
+  eventBefore(id: string): Event | undefined {
+    return this.eventWrites.get(id)?.before;
+  }
+
   /** Whether the session did more than the one write its caller asked for. */
   get cascaded(): boolean {
     return this.moved().length > 0 || this.eventWrites.size > 0;
@@ -1090,6 +1259,21 @@ export function describeMoves(name: string, kind: 'delete' | 'update', moved: nu
   return `Edited arc “${name}” and moved ${moved === 1 ? '1 descendant arc' : `${moved} descendant arcs`} with it`;
 }
 
+/** Whether an edit that does not move an arc gives it only what it already holds. */
+function changesNothing(arc: Arc, updates: UpdateArcRequest & ArcParentRequest): boolean {
+  if (metadataProblem(updates.metadata)) return false;
+  // The parent its metadata records stays recorded when the request leaves it out.
+  const recorded = recordedParent(arc.metadata);
+  const metadata = updates.metadata && recorded ? withParent(updates.metadata, recorded) : updates.metadata;
+  return (
+    sameValue(updates.name ?? arc.name, arc.name) &&
+    sameValue(updates.description ?? arc.description, arc.description) &&
+    sameValue(updates.start_time ?? arc.start_time, arc.start_time) &&
+    sameValue(updates.end_time ?? arc.end_time, arc.end_time) &&
+    sameValue(metadata ?? arc.metadata, arc.metadata)
+  );
+}
+
 export class ArcHierarchyService {
   constructor(private readonly versioning: GraphWriteVersioningService) {}
 
@@ -1121,6 +1305,9 @@ export class ArcHierarchyService {
   ): Promise<Arc | null> {
     const session = this.open(graphId, repositories);
     await session.preflight([{ kind: 'update', id, data: updates }]);
+    // An edit that changes nothing is not written, nor versioned as one.
+    const existing = await session.peek(id);
+    if (existing && !session.decided && changesNothing(existing, updates)) return existing;
     let updated: Arc | null;
     try {
       updated = await session.update(id, updates);

@@ -37,7 +37,8 @@ import {
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
 import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeWayMerge';
-import type { ExportProblem } from './mergeExportCheck';
+import { problemsMade } from './mergeExportCheck';
+import type { GraphProblem, GraphRule } from './exportable';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import {
@@ -47,6 +48,7 @@ import {
   storedCalendarSet,
   toAxisTime,
 } from '@althistory/calendar';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
 
@@ -90,11 +92,11 @@ export interface GraphServiceConfig {
   /** Removes the live data of a graph that is being permanently deleted. */
   removeLiveData?: (graphId: string) => Promise<void>;
   /**
-   * What the importer would refuse in the export of these contents of a graph
-   * (see `mergeExportCheck.ts`). A merge that would add such a problem is
-   * refused; without the check, only the merge's own checks are made.
+   * The rules an import checks that these contents of a graph break (see
+   * `mergeExportCheck.ts`). A merge that would break one is refused; without
+   * the check, only the merge's own checks are made.
    */
-  exportProblems?: (graph: IGraph, data: ResolvedGraphData) => Promise<ExportProblem[]>;
+  exportProblems?: (graph: IGraph, data: ResolvedGraphData) => Promise<GraphProblem[]>;
 }
 
 /** The graph a branch was made from, when it is deleted. */
@@ -105,6 +107,19 @@ export interface DeletedParent {
   /** False when it was permanently deleted. */
   restorable: boolean;
 }
+
+/** The merge's own anomalies that say the same as a broken rule. */
+const SAID_BY_THE_MERGE: Partial<Record<GraphRule, ReadonlyArray<MergeAnomaly['type']>>> = {
+  causal_order: ['temporal_inversion'],
+  causal_cycle: ['causal_cycle', 'temporal_inversion'],
+  link_self: ['causal_cycle'],
+  link_event_missing: ['orphan_relationship'],
+  arc_parent_missing: ['orphan_reference'],
+  pressure_reference: ['orphan_reference'],
+  arc_parent_cycle: ['arc_cycle'],
+  // No level fits an arc that is its own ancestor.
+  arc_level: ['arc_cycle'],
+};
 
 /** A merge worked out and not written (see `GraphService.planMerge`). */
 interface MergePlan {
@@ -676,6 +691,10 @@ export class GraphService {
    * Rollback a graph to a specific version
    */
   async rollbackGraph(graphId: string, version: number, userId?: string): Promise<VersionRef> {
+    return withGraphWrite(graphId, () => this.rollbackGraphNow(graphId, version, userId));
+  }
+
+  private async rollbackGraphNow(graphId: string, version: number, userId?: string): Promise<VersionRef> {
     await this.usableGraph(graphId);
 
     // Verify the target version exists
@@ -779,6 +798,14 @@ export class GraphService {
     if (request.sourceGraphId === targetGraphId) {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }
+    // A preview writes nothing, so it waits for no one.
+    if (request.dryRun) return this.mergeGraphNow(targetGraphId, request);
+    // The only write on the target, from the head it is computed against (and
+    // held to the versions expected) to the live store it leaves.
+    return withGraphWrite(targetGraphId, () => this.mergeGraphNow(targetGraphId, request));
+  }
+
+  private async mergeGraphNow(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
     const targetGraph = await this.usableGraph(targetGraphId, 'Target graph not found');
     const sourceGraph = await this.usableGraph(request.sourceGraphId, 'Source graph not found');
 
@@ -990,7 +1017,7 @@ export class GraphService {
       );
     }
 
-    const anomalies = this.detectMergeAnomalies(result.merged, result.changes);
+    const anomalies = this.detectMergeAnomalies(result.merged, result.changes, targetData);
     const warnings: MergeWarning[] = [];
     if (reason) warnings.push(twoWayWarning(reason, targetGraph.name, sourceGraph.name));
     for (const { graphId, missing } of found.gaps) {
@@ -1010,30 +1037,22 @@ export class GraphService {
       const now = await this.exportProblems(targetGraph, result.merged);
       // A problem the target has already is not this merge's doing, and refusing
       // every merge for it would make the graph unmergeable rather than repair it.
-      const before = new Set(
-        now.length > 0 ? (await this.exportProblems(targetGraph, targetData)).map((each) => each.key) : []
+      const { made, kept } = problemsMade(
+        now,
+        now.length > 0 ? await this.exportProblems(targetGraph, targetData) : []
       );
       const said = new Set(anomalies.map((anomaly) => anomaly.type));
-      for (const problem of now) {
-        if (before.has(problem.key)) continue;
+      for (const { rule, entityType, entityId, message } of made) {
         // Named above already, in the terms of the merge.
-        if (problem.code === 'CAUSAL_PARADOX' && (said.has('temporal_inversion') || said.has('causal_cycle'))) continue;
-        if (problem.code === 'ORPHAN_REFERENCE' && (said.has('orphan_relationship') || said.has('orphan_reference')))
-          continue;
-        if (problem.code === 'ARC_HIERARCHY_VIOLATION' && said.has('arc_cycle')) continue;
-        anomalies.push({
-          type: 'invalid_export',
-          message: problem.message,
-          details: { code: problem.code, ...problem.record },
-        });
+        if (SAID_BY_THE_MERGE[rule]?.some((type) => said.has(type))) continue;
+        anomalies.push({ type: 'invalid_export', message, details: { rule, entityType, entityId } });
       }
-      const kept = now.filter((problem) => before.has(problem.key)).length;
       if (kept > 0) {
         warnings.push({
           code: 'TARGET_ALREADY_INVALID',
           message:
-            `“${targetGraph.name}” already has ${kept === 1 ? 'a problem' : `${kept} problems`} that an import of its ` +
-            'export would refuse. The merge leaves this as it is.',
+            `“${targetGraph.name}” already has ${kept === 1 ? 'a problem' : `${kept} problems`} that its export has to ` +
+            `change or leave out ${kept === 1 ? 'a record' : 'records'} for. The merge leaves this as it is.`,
         });
       }
     }
@@ -1095,7 +1114,27 @@ export class GraphService {
    * checked too, because they carry references: an arc names its parent, a
    * pressure the events and arcs it rests on. A blended payload can move those.
    */
-  private detectMergeAnomalies(merged: ResolvedGraphData, changes: EntityChanges): MergeAnomaly[] {
+  private detectMergeAnomalies(
+    merged: ResolvedGraphData,
+    changes: EntityChanges,
+    target: ResolvedGraphData
+  ): MergeAnomaly[] {
+    const found = this.findAnomalies(merged, changes, target);
+    if (found.length === 0) return found;
+    // A record the merge changes may have been wrong in the target already, and in the same way.
+    const all = (['event', 'arc', 'relationship', 'pressure'] as const).flatMap((type) =>
+      Object.entries(target[`${type}s`]).map(([id, data]) => ({ type, id, data }))
+    );
+    const nothing: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
+    const identity = ({ type, details }: MergeAnomaly): string => JSON.stringify([type, details]);
+    const held = new Set(
+      this.findAnomalies(target, { added: all, modified: [], deleted: [] }, nothing).map((each) => identity(each))
+    );
+    return found.filter((each) => !held.has(identity(each)));
+  }
+
+  /** The anomalies that rest on what `changes` names; a loop `before` holds as it is, is not among them. */
+  private findAnomalies(merged: ResolvedGraphData, changes: EntityChanges, before: ResolvedGraphData): MergeAnomaly[] {
     const anomalies: MergeAnomaly[] = [];
     const candidateEvents = merged.events;
     const candidateRels = merged.relationships;
@@ -1191,6 +1230,12 @@ export class GraphService {
       }
     }
 
+    const edge = (causeId: unknown, effectId: unknown): string => JSON.stringify([causeId, effectId]);
+    const edgesBefore = new Set(
+      cycles.length > 0
+        ? Object.values(before.relationships).map((rel) => edge(rel.cause_event_id, rel.effect_event_id))
+        : []
+    );
     for (const cycle of cycles) {
       // A cycle that the merge did not touch is not this merge's doing.
       const involvesChange = cycle.some(
@@ -1198,6 +1243,7 @@ export class GraphService {
           changedEventIds.has(eventId) || (edgeSource.get(eventId) ?? []).some((relId) => changedRelIds.has(relId))
       );
       if (!involvesChange) continue;
+      if (cycle.slice(1).every((effectId, at) => edgesBefore.has(edge(cycle[at], effectId)))) continue;
 
       anomalies.push({
         type: 'causal_cycle',
@@ -1344,7 +1390,7 @@ export class GraphService {
     // `ImportService` refuses a circular arc hierarchy, so a merge that
     // creates one would produce a graph that can no longer be exported and
     // re-imported.
-    const arcCycle = this.detectArcHierarchyCycle(candidateArcs, changedArcIds);
+    const arcCycle = this.detectArcHierarchyCycle(candidateArcs, changedArcIds, before.arcs);
     if (arcCycle) {
       anomalies.push({
         type: 'arc_cycle',
@@ -1359,12 +1405,16 @@ export class GraphService {
   /**
    * Find a cycle in the arc hierarchy, if the merge created one.
    *
-   * Only arcs the merge changed can start a cycle, so the walk starts there.
+   * Only arcs the merge changed can start a cycle, so the walk starts there. A
+   * loop whose arcs all have the same parents in the target is not the merge's.
    */
   private detectArcHierarchyCycle(
     candidateArcs: Record<string, Record<string, unknown>>,
-    changedArcIds: Set<string>
+    changedArcIds: Set<string>,
+    targetArcs: Record<string, Record<string, unknown>>
   ): string[] | null {
+    const parentIn = (arcs: Record<string, Record<string, unknown>>, id: string): string | null =>
+      hasOwn(arcs, id) ? parentOfArc(arcs[id]) : null;
     for (const startId of changedArcIds) {
       const path: string[] = [];
       const seen = new Set<string>();
@@ -1372,8 +1422,9 @@ export class GraphService {
 
       while (currentId !== undefined) {
         if (seen.has(currentId)) {
-          const cycleStart = path.indexOf(currentId);
-          return [...path.slice(cycleStart), currentId];
+          const loop = path.slice(path.indexOf(currentId));
+          if (loop.every((id) => parentIn(candidateArcs, id) === parentIn(targetArcs, id))) break;
+          return [...loop, currentId];
         }
         seen.add(currentId);
         path.push(currentId);

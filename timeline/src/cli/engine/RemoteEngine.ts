@@ -54,7 +54,7 @@ import {
 } from '../utils/exitCodes';
 import { toGenerationResultDto } from './simulationMapper';
 import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../validation/GraphValidator';
-import { exportResult, renderExport } from '../export/GraphExporter';
+import { exportResult } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { readDocumentArgument } from '../utils/userPath';
 import { importRefusal } from '../export/importRefusal';
@@ -229,6 +229,15 @@ export class RemoteEngine implements IEngine {
    */
   private graphHeaders(graphId?: string): Record<string, string> {
     return graphId ? { [GRAPH_ID_HEADER]: graphId } : {};
+  }
+
+  /** The error `handleError` throws for `error`. */
+  private failureOf(error: unknown, context: string): Error {
+    try {
+      return this.handleError(error, context);
+    } catch (failure) {
+      return failure instanceof Error ? failure : new Error(String(failure));
+    }
   }
 
   private handleError(error: unknown, context: string): never {
@@ -1484,10 +1493,30 @@ export class RemoteEngine implements IEngine {
   }
 
   /**
+   * Send one write of a repair, and again while another change holds the graph:
+   * direct mode waits its turn too, and half a repair (a link removed, its
+   * reversal refused) is worse than a late one.
+   */
+  private async repairWrite<T>(repairs: RepairProgress, send: () => Promise<T>): Promise<T> {
+    for (let waited = 0; ; ) {
+      try {
+        const answer = await send();
+        repairs.saved += 1;
+        return answer;
+      } catch (err) {
+        if (!isGraphBusy(err) || waited >= REPAIR_WAIT_MS) throw err;
+        const wait = retryAfterMs(err) ?? 1000;
+        waited += wait;
+        await this.sleep(wait);
+      }
+    }
+  }
+
+  /**
    * The graph's data, reached through the same interface the direct engine
    * uses, so both engines run the same validator.
    */
-  private remoteScopedServices(graphId: string): ScopedGraphServices {
+  private remoteScopedServices(graphId: string, repairs: RepairProgress): ScopedGraphServices {
     const findEvent = async (id: string): Promise<Event | null> => {
       try {
         const res = await this.client.get(`/api/events/${segment(id)}`, {
@@ -1518,23 +1547,27 @@ export class RemoteEngine implements IEngine {
         },
         findById: findEvent,
         update: async (id, updates): Promise<Event | null> => {
-          const res = await this.client.put(
-            `/api/events/${segment(id)}`,
-            {
-              ...(updates.description !== undefined ? { description: updates.description } : {}),
-              ...(updates.timestamp !== undefined ? { timestamp: updates.timestamp } : {}),
-              ...(updates.actor !== undefined ? { actor: updates.actor } : {}),
-              ...(updates.target !== undefined ? { target: updates.target } : {}),
-              ...(updates.metadata !== undefined ? { metadata: updates.metadata } : {}),
-            },
-            { headers: this.graphHeaders(graphId) }
+          const res = await this.repairWrite(repairs, () =>
+            this.client.put(
+              `/api/events/${segment(id)}`,
+              {
+                ...(updates.description !== undefined ? { description: updates.description } : {}),
+                ...(updates.timestamp !== undefined ? { timestamp: updates.timestamp } : {}),
+                ...(updates.actor !== undefined ? { actor: updates.actor } : {}),
+                ...(updates.target !== undefined ? { target: updates.target } : {}),
+                ...(updates.metadata !== undefined ? { metadata: updates.metadata } : {}),
+              },
+              { headers: this.graphHeaders(graphId) }
+            )
           );
           return this.toEvent(unwrap(res.data));
         },
         delete: async (id: string): Promise<boolean> => {
-          await this.client.delete(`/api/events/${segment(id)}`, {
-            headers: this.graphHeaders(graphId),
-          });
+          await this.repairWrite(repairs, () =>
+            this.client.delete(`/api/events/${segment(id)}`, {
+              headers: this.graphHeaders(graphId),
+            })
+          );
           return true;
         },
       },
@@ -1545,24 +1578,28 @@ export class RemoteEngine implements IEngine {
         },
         findById: findArc,
         update: async (id, updates): Promise<Arc | null> => {
-          const res = await this.client.put(
-            `/api/arcs/${segment(id)}`,
-            {
-              ...(updates.name !== undefined ? { name: updates.name } : {}),
-              ...(updates.description !== undefined ? { description: updates.description } : {}),
-              ...(updates.start_time !== undefined ? { start_time: updates.start_time } : {}),
-              ...(updates.end_time !== undefined ? { end_time: updates.end_time } : {}),
-              ...(updates.level !== undefined ? { level: updates.level } : {}),
-              ...(updates.metadata !== undefined ? { metadata: updates.metadata } : {}),
-            },
-            { headers: this.graphHeaders(graphId) }
+          const res = await this.repairWrite(repairs, () =>
+            this.client.put(
+              `/api/arcs/${segment(id)}`,
+              {
+                ...(updates.name !== undefined ? { name: updates.name } : {}),
+                ...(updates.description !== undefined ? { description: updates.description } : {}),
+                ...(updates.start_time !== undefined ? { start_time: updates.start_time } : {}),
+                ...(updates.end_time !== undefined ? { end_time: updates.end_time } : {}),
+                ...(updates.level !== undefined ? { level: updates.level } : {}),
+                ...(updates.metadata !== undefined ? { metadata: updates.metadata } : {}),
+              },
+              { headers: this.graphHeaders(graphId) }
+            )
           );
           return this.toArc(unwrap(res.data));
         },
         delete: async (id: string): Promise<boolean> => {
-          await this.client.delete(`/api/arcs/${segment(id)}`, {
-            headers: this.graphHeaders(graphId),
-          });
+          await this.repairWrite(repairs, () =>
+            this.client.delete(`/api/arcs/${segment(id)}`, {
+              headers: this.graphHeaders(graphId),
+            })
+          );
           return true;
         },
       },
@@ -1587,26 +1624,30 @@ export class RemoteEngine implements IEngine {
           });
         },
         createCausalLink: async (cause: Event, effect: Event, relationship: CausalRelationship) => {
-          await this.client.post(
-            '/api/causal/link',
-            {
-              causeEventId: cause.id,
-              effectEventId: effect.id,
-              relationship: {
-                type: relationship.relationship_type,
-                strength: relationship.weight,
-                confidence: relationship.confidence,
-                evidence: relationship.evidence,
+          await this.repairWrite(repairs, () =>
+            this.client.post(
+              '/api/causal/link',
+              {
+                causeEventId: cause.id,
+                effectEventId: effect.id,
+                relationship: {
+                  type: relationship.relationship_type,
+                  strength: relationship.weight,
+                  confidence: relationship.confidence,
+                  evidence: relationship.evidence,
+                },
               },
-            },
-            { headers: this.graphHeaders(graphId) }
+              { headers: this.graphHeaders(graphId) }
+            )
           );
         },
         deleteCausalLink: async (causeId: string, effectId: string) => {
-          await this.client.delete('/api/causal/link', {
-            data: { causeEventId: causeId, effectEventId: effectId },
-            headers: this.graphHeaders(graphId),
-          });
+          await this.repairWrite(repairs, () =>
+            this.client.delete('/api/causal/link', {
+              data: { causeEventId: causeId, effectEventId: effectId },
+              headers: this.graphHeaders(graphId),
+            })
+          );
         },
       },
     };
@@ -1729,15 +1770,27 @@ export class RemoteEngine implements IEngine {
    * for -- and can repair them the same way.
    */
   async validateGraph(graphId: string, strict?: boolean, autoRepair?: boolean): Promise<ValidationReportDto> {
+    const repairs: RepairProgress = { saved: 0 };
     try {
       const validator = new GraphValidator();
-      return await validator.validate(graphId, this.remoteScopedServices(graphId), {
+      return await validator.validate(graphId, this.remoteScopedServices(graphId, repairs), {
         strict,
         autoRepair,
         crossGraphLookup: this.createCrossGraphLookup(graphId),
         calendar: (await this.getGraph(graphId).catch(() => undefined))?.calendar,
       });
     } catch (err) {
+      if (repairs.saved > 0) {
+        // The answer to the one that failed says "nothing was saved", which is true of it alone.
+        const cause = this.failureOf(err, 'validating graph');
+        const why = isGraphBusy(err) ? 'The graph stayed busy with another change.' : cause.message;
+        throw new CLIError(
+          `The repair stopped part-way; ${repairs.saved === 1 ? 'the one change it saved is' : `the ${repairs.saved} changes it saved are`} kept. Run it again to finish. ${why}`,
+          cause instanceof CLIError ? cause.exitCode : ExitCode.GENERAL_ERROR,
+          'REPAIR_INCOMPLETE',
+          { saved: repairs.saved }
+        );
+      }
       return this.handleError(err, 'validating graph');
     }
   }
@@ -1761,7 +1814,7 @@ export class RemoteEngine implements IEngine {
 
       // The document as the daemon wrote it for `json`, else rendered from it,
       // exactly as the direct engine renders its own (`renderExport`).
-      return await exportResult(graphId, format, renderExport(document, format), outputPath);
+      return await exportResult(graphId, format, document, outputPath);
     } catch (err) {
       return this.handleError(err, 'exporting graph');
     }
@@ -2038,6 +2091,21 @@ export class RemoteEngine implements IEngine {
         `a job still "${lastStatus}" ${Math.round(DEFAULT_STALE_JOB_THRESHOLD_MS / 60000)} minutes after it began was probably lost with a daemon restart)`
     );
   }
+}
+
+/** What a repair has saved so far, a request for each change. */
+interface RepairProgress {
+  saved: number;
+}
+
+/** How long one change of a repair waits, in all, for a graph another change holds. */
+const REPAIR_WAIT_MS = 120_000;
+
+/** Whether the daemon refused a write because another change held the graph. */
+function isGraphBusy(err: unknown): boolean {
+  if (!axios.isAxiosError(err) || err.response?.status !== 503) return false;
+  const body: unknown = err.response.data;
+  return isRecord(body) && isRecord(body.error) && body.error.code === 'GRAPH_BUSY';
 }
 
 /** How long a 429 or 503 asked the client to wait (`Retry-After`, in seconds or as a date), capped at a minute. */

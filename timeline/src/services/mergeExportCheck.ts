@@ -1,95 +1,69 @@
 /**
- * What the importer would refuse in the export of a merge's result.
+ * What a merge's result would break of the rules an import checks, that the
+ * target does not break already.
  *
- * A graph this app writes must import again. Rather than keep a second list of
- * the importer's rules, the merge asks the importer: the merged graph's own
- * export is checked by each step an import runs, and nothing is written.
+ * An export is always written so that it imports, by changing or leaving out
+ * what breaks a rule (`exportable.ts`). So a merge is judged by those findings,
+ * not by its export: one that would break a rule is refused, and what the
+ * target broke before it is only said, as it is for a write of one record.
  */
 
-import { formatHistoricalTimestamp, storedCalendarSet, toInstant } from '@althistory/calendar';
-import type { AlthistoryExport } from './ExportService';
-import { ImportService, withRecordedParents } from './ImportService';
-import { emptyGraphState, judgeEveryCheck, planImport } from './importPlan';
+import { toInstant } from '@althistory/calendar';
+import { arcSpan, distanceOutside } from './entityRules';
+import type { GraphProblem } from './exportable';
 
-export interface ExportProblem {
-  /** The same problem in another export of the graph has the same key, wherever its record is listed. */
-  key: string;
-  code: string;
-  message: string;
-  /** The record it is about, when it is about one. */
-  record?: { entityType: string; entityId: string };
+type Span = { start_time?: string; end_time?: string } | undefined;
+
+/** A loop of arcs, the same wherever it is entered. */
+function loopFrom(ids: readonly string[]): string[] {
+  const first = ids.reduce((least, id, at) => (id < ids[least] ? at : least), 0);
+  return [...ids.slice(first), ...ids.slice(0, first)];
 }
 
-/** The importer, for a document already in memory: the limit on an upload's size is not a rule about the graph. */
-class DocumentCheck extends ImportService {
-  validateSize(): null {
-    return null;
+/** The problem, however the records it is about are named or worded now. */
+function keyOf({ rule, entityType, entityId, message, details }: GraphProblem): string {
+  switch (rule) {
+    // The parents of every arc in the loop, whichever of them the finding names.
+    case 'arc_parent_cycle':
+      return JSON.stringify([rule, loopFrom((details?.loop as string[] | undefined) ?? [entityId])]);
+    case 'event_within_arc':
+      return JSON.stringify([rule, entityId, details?.arcId]);
+    case 'arc_within_parent':
+      return JSON.stringify([rule, entityId, details?.parentArcId]);
+    default:
+      return JSON.stringify([rule, entityType, entityId, details ?? message]);
   }
 }
 
-const SECTIONS = {
-  events: 'event',
-  arcs: 'arc',
-  causalRelationships: 'relationship',
-  inferredPressures: 'pressure',
-} as const;
+/** How far each moment the finding is about lies outside the arc it should be in. */
+function distances({ rule, details }: GraphProblem): bigint[] {
+  const outside = (moments: Array<string | undefined>, span: Span): bigint[] =>
+    moments.map((moment) =>
+      distanceOutside(moment === undefined ? undefined : toInstant(moment), arcSpan({ id: '', name: '', ...span }))
+    );
+  if (rule === 'event_within_arc') return outside([details?.timestamp as string], details?.span as Span);
+  if (rule === 'arc_within_parent') {
+    const span = details?.span as Span;
+    return outside([span?.start_time, span?.end_time], details?.parentSpan as Span);
+  }
+  return [];
+}
 
-/** A stored moment, as the importer's messages quote it. */
-const STORED_MOMENT = /(?<![\w-])[+-]?\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
-
-export function createExportCheck(dataDir: string): (document: AlthistoryExport) => Promise<ExportProblem[]> {
-  const importer = new DocumentCheck({ dataDir });
-
-  return async (exported) => {
-    const problems = new Map<string, ExportProblem>();
-    const document = withRecordedParents(exported);
-    const shownIn = storedCalendarSet(document.metadata.calendar);
-    /** A message for the person merging: its dates as the graph shows them, not as they are stored. */
-    const inWords = (message: string): string => {
-      const said = message.replace(STORED_MOMENT, (text) => {
-        const moment = toInstant(text);
-        return Number.isNaN(moment.getTime()) ? text : formatHistoricalTimestamp(moment, 'en-US', shownIn);
-      });
-      // A message that gave a world's date and then the stored one now says it twice.
-      return shownIn
-        ? said.replace(/([^()"]+) \(([^()]+)\)/g, (all, a: string, b: string) => (a.endsWith(b) ? a : all))
-        : said;
-    };
-    const add = (errors: ReadonlyArray<{ path: string; message: string; code: string }>): void => {
-      for (const { path, message, code } of errors) {
-        const at = /^\$\.data\.(events|arcs|causalRelationships|inferredPressures)\[(\d+)\]/.exec(path);
-        const section = at?.[1] as keyof typeof SECTIONS | undefined;
-        const listed = section ? (document.data[section] as Array<{ id?: unknown }>)[Number(at![2])] : undefined;
-        const record =
-          section && typeof listed?.id === 'string'
-            ? { entityType: SECTIONS[section], entityId: listed.id }
-            : undefined;
-        const key = `${code}|${record ? `${record.entityType}:${record.entityId}` : ''}|${message}`;
-        if (!problems.has(key))
-          problems.set(key, { key, code, message: inWords(message), ...(record ? { record } : {}) });
-      }
-    };
-
-    // Every step an import runs, each whatever the one before it found: a
-    // problem the graph had already must not hide one the merge makes.
-    add((await importer.validateFormat(document)).errors);
-    const { data: read, calendar } = await importer.readDates(document, { mode: 'create-new' });
-    add(importer.validateTemporalConstraints(read));
-    add(await importer.validateCrossGraphReferences(read));
-    try {
-      const graph = emptyGraphState();
-      const plan = planImport({
-        document: read,
-        graph,
-        mode: 'create-new',
-        graphId: undefined,
-        settle: () => undefined,
-        calendar,
-      });
-      add(judgeEveryCheck(plan, graph).map(({ error }) => error));
-    } catch {
-      // Records too malformed to plan: the format check above has named them.
-    }
-    return [...problems.values()];
-  };
+/**
+ * The problems of the merged graph (`now`) that the target (`before`) does not
+ * have, or has less of: a record further outside its arc than it was. `kept`
+ * counts the others.
+ */
+export function problemsMade(
+  now: readonly GraphProblem[],
+  before: readonly GraphProblem[]
+): { made: GraphProblem[]; kept: number } {
+  const had = new Map(before.map((problem) => [keyOf(problem), problem]));
+  const made = now.filter((problem) => {
+    const was = had.get(keyOf(problem));
+    if (!was) return true;
+    const far = distances(was);
+    return distances(problem).some((distance, at) => distance > far[at]);
+  });
+  return { made, kept: now.length - made.length };
 }

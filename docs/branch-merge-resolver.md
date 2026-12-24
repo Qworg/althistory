@@ -112,7 +112,7 @@ conflict unresolved, so a merge cannot go through with a record nobody looked at
 ## 3. Merging
 
 `conflictResolution` is `keep-target` or `keep-source`, for every conflict at
-once, or `manual`, with a choice for each conflict keyed
+once, or `manual` (when left out), with a choice for each conflict keyed
 `${entityType}:${entityId}`. With `manual` and a conflict left out, nothing is
 written and the answer is the `409` above. A strategy only settles conflicts; it
 never overrides what one side alone changed.
@@ -182,7 +182,7 @@ make it unmergeable.
 | `orphan_relationship` | a link to an event that is not there |
 | `orphan_reference` | an arc in a parent, or a pressure on an event or arc, that is not there |
 | `arc_cycle` | arcs inside each other |
-| `invalid_export` | an export that the importer would refuse for any other reason, such as an event outside its arc. The importer's own checks are asked (`services/mergeExportCheck.ts`), so the two cannot disagree |
+| `invalid_export` | an export that the importer would refuse for any other reason, such as an event outside its arc. The findings an export is settled by are asked (`services/exportable.ts`), so a merge never makes a graph whose export would have to change or leave out a record |
 
 ## 4. Comparing in the app
 

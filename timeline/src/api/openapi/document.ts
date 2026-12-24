@@ -70,6 +70,10 @@ const ERROR_RESPONSES: Record<string, string> = {
   500: 'The server failed to complete the request.',
 };
 
+/** What a write to a graph answers when another write held the graph for too long. */
+const GRAPH_BUSY_RESPONSE =
+  'The graph is busy with another change (`GRAPH_BUSY`): an import, a merge or a long batch held it for longer than a request waits (`GRAPH_WRITE_WAIT_MS`, 5 seconds by default). Nothing was saved; try again after `Retry-After`.';
+
 const AUTH_ERROR_RESPONSES: Record<string, string> = {
   401: 'No API key was presented, or the key is not valid.',
   403: 'The key may not perform this operation on this graph.',
@@ -455,10 +459,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   GraphData: {
     type: 'object',
     properties: {
-      events: { type: 'object' },
-      arcs: { type: 'object' },
-      relationships: { type: 'object' },
-      pressures: { type: 'object' },
+      events: { type: 'array', items: { type: 'object' } },
+      arcs: { type: 'array', items: { type: 'object' } },
+      relationships: { type: 'array', items: { type: 'object' } },
+      pressures: { type: 'array', items: { type: 'object' } },
     },
   },
   MergeRequest: {
@@ -469,8 +473,9 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         enum: ['keep-target', 'keep-source', 'manual'],
         description:
-          'How conflicts are settled: one side for all of them, or `manual`, each by its entry in `manualResolutions` ' +
-          '(one without an entry refuses the merge). It decides conflicts only; what one side changed applies whatever it is.',
+          'How conflicts are settled: one side for all of them, or `manual` (when left out), each by its entry in ' +
+          '`manualResolutions` (one without an entry refuses the merge). It decides conflicts only; what one side changed ' +
+          'applies whatever it is.',
       },
       manualResolutions: {
         type: 'object',
@@ -489,7 +494,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       },
       expectedSourceVersion: { type: 'integer', nullable: true, description: 'The same, for `sourceVersion`.' },
     },
-    required: ['sourceGraphId', 'conflictResolution'],
+    required: ['sourceGraphId'],
   },
   MergeReport: {
     type: 'object',
@@ -825,6 +830,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           type: { type: 'string', enum: ['direct', 'indirect', 'contributory'] },
           relationship_type: { type: 'string', enum: ['direct', 'indirect', 'contributory'] },
           weight: { type: 'number', minimum: 0, maximum: 1 },
+          strength: { type: 'number', minimum: 0, maximum: 1, description: 'Another name for `weight`.' },
           confidence: { type: 'number', minimum: 0, maximum: 1 },
           evidence: { type: 'string', minLength: 1, pattern: '\\S', maxLength: TEXT_LIMITS.evidence },
         },
@@ -1002,10 +1008,31 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       success: { type: 'boolean' },
-      created: { type: 'integer' },
-      failed: { type: 'integer' },
-      errors: { type: 'array', items: { type: 'object' } },
+      created: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'The ids of the entities made (of a link, its two event ids joined by `_`).',
+      },
+      failed: {
+        type: 'array',
+        description:
+          'Every item that was not made, by its index in the request, with why: refused, skipped (`onError: "skip"`) or left out by `validation: "lenient"`. `success` is true only when it is empty.',
+        items: {
+          type: 'object',
+          properties: { index: { type: 'integer' }, error: { type: 'string' } },
+          required: ['index', 'error'],
+        },
+      },
+      validationWarnings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { index: { type: 'integer' }, warning: { type: 'string' } },
+          required: ['index', 'warning'],
+        },
+      },
     },
+    required: ['success', 'created', 'failed'],
   },
   ApiKey: {
     type: 'object',
@@ -1014,7 +1041,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       name: { type: 'string' },
       keyPrefix: { type: 'string' },
       permissions: { type: 'array', items: { type: 'string' } },
-      allowedGraphs: { type: 'array', items: { type: 'string' } },
+      allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
       isActive: { type: 'boolean' },
       expiresAt: { type: 'string', format: 'date-time' },
     },
@@ -1088,7 +1115,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       name: { type: 'string' },
       key: { type: 'string' },
       permissions: { type: 'array', items: { type: 'string' } },
-      allowedGraphs: { type: 'array', items: { type: 'string' } },
+      allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
       rateLimit: { type: 'object' },
     },
     required: ['id', 'key'],
@@ -1166,6 +1193,192 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       warnings: { type: 'array', items: { type: 'object' } },
     },
     required: ['valid'],
+  },
+  ExportCheckReport: {
+    type: 'object',
+    properties: {
+      valid: { type: 'boolean' },
+      errors: { type: 'array', items: { type: 'string' } },
+      warnings: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['valid', 'errors', 'warnings'],
+  },
+  GraphValidationReport: {
+    type: 'object',
+    properties: {
+      valid: { type: 'boolean' },
+      errors: {
+        type: 'object',
+        description:
+          'What a write or an import would refuse, by kind: `temporal` (dates, their order, an event outside its arc, ' +
+          'an arc outside its parent), `causal` (a cause after its effect, a loop, a score out of range), `referential` ' +
+          '(an event, an arc or a parent that is not there) and `data` (missing text, an unusable id or metadata).',
+        properties: Object.fromEntries(
+          ['temporal', 'causal', 'referential', 'data'].map((kind) => [
+            kind,
+            {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { type: { type: 'string' }, message: { type: 'string' } },
+                required: ['type', 'message'],
+              },
+            },
+          ])
+        ),
+        required: ['temporal', 'causal', 'referential', 'data'],
+      },
+      warnings: { type: 'array', items: { type: 'object' } },
+      suggestions: {
+        type: 'object',
+        properties: {
+          missingArcs: { type: 'array', items: { type: 'object' } },
+          missingRelationships: { type: 'array', items: { type: 'object' } },
+        },
+      },
+    },
+    required: ['valid', 'errors', 'warnings'],
+  },
+  IncrementalValidationReport: {
+    type: 'object',
+    properties: {
+      valid: { type: 'boolean' },
+      conflicts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            type: {
+              type: 'string',
+              description:
+                '`invalid_data`, `duplicate_id`, `missing_reference`, `temporal_containment`, `temporal_order` or ' +
+                '`causal_cycle`.',
+            },
+            entityType: { type: 'string', enum: ['event', 'arc', 'relationship'] },
+            entityId: { type: 'string' },
+            message: { type: 'string' },
+          },
+          required: ['type', 'entityType', 'entityId', 'message'],
+        },
+      },
+      wouldCreate: {
+        type: 'object',
+        properties: {
+          events: { type: 'integer' },
+          arcs: { type: 'integer' },
+          relationships: { type: 'integer' },
+        },
+      },
+    },
+    required: ['valid', 'conflicts', 'wouldCreate'],
+  },
+  CausalLinkCheck: {
+    type: 'object',
+    properties: {
+      cause: { $ref: '#/components/schemas/Event' },
+      effect: { $ref: '#/components/schemas/Event' },
+      relationship: { type: 'object' },
+      validation: {
+        type: 'object',
+        properties: {
+          isValid: { type: 'boolean' },
+          errors: { type: 'array', items: { type: 'string' } },
+          warnings: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['isValid', 'errors', 'warnings'],
+      },
+    },
+    required: ['cause', 'effect', 'validation'],
+  },
+  EventPlacementCheck: {
+    type: 'object',
+    properties: {
+      event: { $ref: '#/components/schemas/Event' },
+      validations: {
+        type: 'array',
+        description: 'One for each arc asked about, in order.',
+        items: {
+          type: 'object',
+          properties: {
+            arc: { $ref: '#/components/schemas/Arc' },
+            isValid: { type: 'boolean' },
+            message: { type: 'string', description: 'Why not, when it is not valid.' },
+            timestamp: { type: 'string' },
+            arcTimeRange: { $ref: '#/components/schemas/TimeRange' },
+          },
+          required: ['arc', 'isValid'],
+        },
+      },
+      overallValid: { type: 'boolean' },
+    },
+    required: ['event', 'validations', 'overallValid'],
+  },
+  ArcNestingCheck: {
+    type: 'object',
+    properties: {
+      parent: { $ref: '#/components/schemas/Arc' },
+      child: { $ref: '#/components/schemas/Arc' },
+      isValid: { type: 'boolean' },
+      message: { type: 'string', description: 'Why not, when it is not valid.' },
+      parentTimeRange: { $ref: '#/components/schemas/TimeRange' },
+      childTimeRange: { $ref: '#/components/schemas/TimeRange' },
+    },
+    required: ['parent', 'child', 'isValid'],
+  },
+  CausalCycle: {
+    type: 'object',
+    properties: {
+      events: { type: 'array', items: { type: 'string' }, description: 'The ids around the loop.' },
+      relationships: { type: 'array', items: { type: 'object' } },
+      paradox_severity: { type: 'number' },
+    },
+    required: ['events', 'relationships', 'paradox_severity'],
+  },
+  TemporalGaps: {
+    type: 'object',
+    properties: {
+      gaps: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            start: { type: 'string' },
+            end: { type: 'string', description: 'The first moment after the gap.' },
+            durationMs: { type: 'number' },
+            previous: { $ref: '#/components/schemas/TemporalGapEdge' },
+            next: { $ref: '#/components/schemas/TemporalGapEdge' },
+          },
+          required: ['start', 'end', 'durationMs', 'previous', 'next'],
+        },
+      },
+    },
+    required: ['gaps'],
+  },
+  TemporalGapEdge: {
+    type: 'object',
+    nullable: true,
+    description: 'The event or arc at that side of the gap; null where the gap meets the end of the range.',
+    properties: {
+      id: { type: 'string' },
+      name: { type: 'string', description: "The event's description, or the arc's name." },
+    },
+    required: ['id', 'name'],
+  },
+  CompletenessReport: {
+    type: 'object',
+    properties: {
+      gaps: {
+        type: 'object',
+        properties: {
+          temporalGaps: { type: 'array', items: { type: 'object' } },
+          actorGaps: { type: 'array', items: { type: 'object' } },
+          causalGaps: { type: 'array', items: { type: 'object' } },
+        },
+      },
+      overallCompleteness: { type: 'number' },
+      suggestions: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['gaps', 'overallCompleteness', 'suggestions'],
   },
   IngestPreview: {
     type: 'object',
@@ -1262,8 +1475,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     description:
       'A span of time in a body. Every route that takes one takes `startTime`/`endTime`, and `start`/`end` as the ' +
       'same thing; a query string takes `startTime` and `endTime` as two parameters. Each bound is an ISO 8601 ' +
-      "instant (`1843-11-20` or `1843-11-20T14:30:00Z`), as the timeline's responses give one; a date alone is " +
-      'its first moment, at either end.',
+      "date or date and time (`1843-11-20` or `1843-11-20T14:30:00Z`), as the timeline's responses give one; a " +
+      'day, a month or a year alone is the whole of it: its first moment as the start, its last as the end. In a ' +
+      "graph with world calendars a bound may be a date in the world's notation, and an ISO month or year is refused.",
+
     // Not `format: date-time`, which a date alone (`1843-11-20`) does not meet: an ISO 8601 date or date and time.
     properties: {
       startTime: { type: 'string', description: 'An ISO 8601 date, or date and time.', example: '1843-11-20' },
@@ -1407,7 +1622,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       },
       checks: {
         type: 'array',
-        items: { type: 'string', enum: ['temporal', 'causal', 'referential', 'all'] },
+        items: { type: 'string', enum: ['temporal', 'causal', 'referential', 'data', 'all'] },
         description: "Which checks to run; `['all']` when left out.",
       },
     },
@@ -1586,6 +1801,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         enum: ['merge', 'replace', 'create-new'],
         description:
+          'Left out: merge when targetGraphId is given, else create-new (which reads no target). ' +
           'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
       },
       conflictResolution: {
@@ -1643,6 +1859,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         enum: ['merge', 'replace', 'create-new'],
         description:
+          'Left out: merge when targetGraphId is given, else create-new (which reads no target). ' +
           'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
       },
       conflictResolution: {
@@ -1976,11 +2193,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       results: { type: 'array', items: { type: 'object' } },
       rollbackPerformed: {
         type: 'boolean',
-        description: 'Whether an atomic rollback undid everything the transaction created.',
+        description:
+          'Whether an atomic rollback put everything back: what the transaction created, changed, moved and deleted.',
       },
       rollbackFailures: {
         type: 'array',
-        description: 'What an atomic rollback could not undo; it stays in the graph and is versioned.',
+        description: 'What an atomic rollback could not put back; it stays as it is in the graph and is versioned.',
         items: {
           type: 'object',
           properties: { type: { type: 'string' }, id: { type: 'string' }, error: { type: 'string' } },
@@ -2184,6 +2402,9 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
           ? Object.fromEntries(
               Object.entries(AUTH_ERROR_RESPONSES).map(([code, description]) => [code, errorResponse(description)])
             )
+          : {}),
+        ...((spec.graphScoped && route.method.toLowerCase() !== 'get') || spec.waitsForGraph
+          ? { 503: errorResponse(GRAPH_BUSY_RESPONSE) }
           : {}),
         ...Object.fromEntries(
           Object.entries(spec.responses ?? {}).map(([code, description]) => [code, { description }])

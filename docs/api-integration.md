@@ -300,11 +300,13 @@ Clients that must not depend on the active graph should always send
 
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
-that is omitted. A key restricted to some graphs gets `403` for a
+that is omitted (or `mode` is `create-new`). A key restricted to some graphs gets `403` for a
 `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
 
-**What an import's `mode` does.** `create-new` makes a new graph from the
+**What an import's `mode` does.** Left out, it is `merge` when `targetGraphId` is
+given and `create-new` when it is not (it used to be `create-new` either way, so
+the target was ignored). A target that does not exist is a `404`. `create-new` makes a new graph from the
 document. `merge` adds the document to `targetGraphId`: an id the graph already
 holds is a conflict, settled by `conflictResolution` (`skip` keeps the graph's
 own, `overwrite` takes the document's, `rename` imports the document's under a
@@ -411,7 +413,8 @@ records its date's precision the same way. Only an ISO day keeps a
 precision its form read); a month, a year or a date in the world's notation
 states its own. Responses give each date's place on the
 timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
-the temporal and inference routes take those ISO instants.
+the temporal and inference routes take those, a date alone, and in a graph with
+world calendars a date in the world's notation.
 
 **A time range is spelled one way.** In a body it is an object with
 `startTime` and `endTime` (`start` and `end` are read as the same thing), as
@@ -423,21 +426,41 @@ read, but is deprecated. The OpenAPI document names the body form `TimeRange`.
 Either query bound may be given alone (from a moment on, or up to one), and a
 start that is not before the end is a `400`.
 
-> **A date alone is its first moment, at either end of a range.** A filter or
-> range bound of `1900` or `1900-01-01` means `1900-01-01T00:00:00Z`, so
-> `endTime=1900` keeps events *before* 1900 and leaves out one at
-> `1900-01-01T12:00`. To include all of a day, month or year, give the first
-> moment after it as `endTime` (`endTime=1901`), or a time
-> (`endTime=1900-12-31T23:59:59.999Z`). Only an arc's stored `end_time` is read
-> as the last moment of the period it names.
+> **A day, a month or a year alone is the whole of it, at either end of a
+> range.** As a start, `1900` is `1900-01-01T00:00:00Z`; as an end it is the last
+> moment of 1900, so `startTime=1900&endTime=1900` is that year and
+> `endTime=1900-06-15` includes the 15th. A bound with a time is that moment. An
+> arc's `end_time` is read the same way, and so are an export's
+> `filters.timeRange` and a copy's `timeRange`. (An end used to be its first
+> moment, which left the day it named out.) In a graph with world calendars a
+> bound may be written in the world's notation (`Thaw 312 AR`), and an ISO month
+> or year, which is no period of that world, is a `400`.
 
 ## What a write is checked for
 
 Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
 `/api/causal/link`, every `POST /api/batch/*` route and the [write stream](#writing-over-a-websocket))
-applies the same rules, and `POST /api/causal/validate` and
-`POST /api/validate/incremental` check by them, so a check passes exactly what a
-write would store:
+applies the same rules, which are the importer's too, and
+`POST /api/causal/validate`, `POST /api/validate/graph` and
+`POST /api/validate/incremental` check by them, and what a graph holds its
+export can restore. (`POST /api/validate/graph` checks a graph as an import
+would: what an import takes but no write does -- an id with a slash, text over
+its limit, an event in an arc that is not there -- is among its `warnings`.)
+
+- **An event lies within the arc it is placed in.** `metadata.arcId` names an arc
+  of the graph (a `400` otherwise), and the event's date is within its span
+  (`TEMPORAL_CONSTRAINT`, `400`, naming the event, the arc and its dates). A
+  change to an arc's dates that would leave events of it outside is refused the
+  same way, naming up to five of them. A batch is judged by the state it ends in,
+  so one transaction can move an arc and its events together. A graph from
+  before this rule can hold events outside their arc: they can still be edited,
+  as long as the edit does not take them further out, `GET
+  /api/temporal/constraints` lists them, as it lists whatever else an import
+  would refuse, and an export
+  [writes them without the arc and keeps the originals](export-format.md#what-an-export-settles).
+- **An `id` a client gives is usable text**: not empty, no space at its ends, at
+  most 200 characters, no slash, backslash or control character. `metadata`, if
+  given, is an object.
 
 - **Text has a length limit**, in characters: an event's `description` 50,000,
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
@@ -490,7 +513,21 @@ write would store:
   `events`, `arcs` and/or `relationships` lists); an empty body is a `400`, not
   a pass. It reports, as conflicts, what a write would refuse: missing fields,
   text over its limit, a link without evidence or of an unknown type, and a
-  link whose cause follows its effect.
+  link whose cause follows its effect; an event outside its arc, or an arc outside
+  its parent or at a level that does not fit it, or that is its own ancestor,
+  among the additions or in the graph; an unusable or repeated `id`, or one the
+  graph has for another kind of record;
+  and a link from an event to itself, or one that closes a loop. An item that is
+  not an object is a `400`.
+- **Writes to one graph take turns.** Each request reads, checks and writes as
+  the only write on its graph, so what it checked still holds when it writes: a
+  link created while one of its events is deleted is either removed with the
+  event or a `404`. Writes to different graphs do not wait for each other. (A link
+  left without its event by an earlier version can be removed with `DELETE
+  /api/causal/link`.)
+- **An update that changes nothing records no version.** It answers `200` with the
+  entity as it is; a body that is not an object, or names no field that can be
+  changed, is a `400`.
 
 ## Arc hierarchy
 
@@ -564,20 +601,23 @@ or `delete_*` of an id that is not there fails with the reason ("Not found: …"
 as a step that throws does.
 
 - With `atomic` (the default), any failed step ends the transaction with a `400`
-  (`TRANSACTION_FAILED`, `rollbackPerformed: true`). What it **undoes**: the
-  entities it created (events, links and arcs) and every arc write (updates,
-  deletes, lifted children, unassigned events). What it **does not undo**: an
-  `update_event`, `delete_event` or link change made before the failing step; those
-  stay in the graph (and are versioned), except that an `update_event` that put an
-  event in an arc the failure undid loses that arc reference (with a `warning` on
-  its step). It is not a database transaction. If the rollback itself cannot
-  undo something (an arc another request has since made again with the id it
-  deleted, say), `rollbackPerformed` is `false` and `result.rollbackFailures`
-  lists each entity (`type`, `id`, `error`); what was not undone stays in the
-  graph and is versioned.
+  (`TRANSACTION_FAILED`, `rollbackPerformed: true`) and **nothing changes**: what
+  the steps created is removed, and what they updated, moved or deleted is put
+  back as it was (a deleted event with its links). No version is recorded and the
+  feed says nothing. It is not a database transaction: if something cannot be put
+  back (the store refuses a write, say), `rollbackPerformed` is `false` and
+  `result.rollbackFailures` lists each entity (`type`, `id`, `error`); that much
+  stays in the graph and is versioned.
 - Without it, the other steps carry on, and a transaction with any failed step
   answers `207` with `success: false` (before, a step that did not apply left it a
   `200`).
+
+**A batch of creates says what it left out.** `POST /api/batch/events` and
+`/relationships` list every item they did not make in `failed` (`index`,
+`error`), whether it was refused, passed over by `onError: "skip"` or left out by
+`validation: "lenient"`; `success` is `true` and the answer `201` only when that
+list is empty, else `207`. A `validation` other than `strict`, `lenient` or
+`skip`, or an `onError` other than `abort`, `skip` or `collect`, is a `400`.
 
 **A batch answered `500` may have landed.** In local mode a batch (and a
 transaction) records its version, and then saves the graph's live store once
@@ -593,11 +633,11 @@ making them twice. There are no idempotency keys for batches.
 is carried out (a create the store refuses, say), every arc write the batch made
 is put back, whether `atomic` is set or not, and every arc step that had
 succeeded is reported as failed with "not applied: another arc step in this batch
-failed" (`207`; `400` for an atomic transaction, which undoes the arc writes and
-the entities it created, as above). Event and link steps of a non-atomic
+failed" (`207`; `400` for an atomic transaction, which puts everything back, as
+above). Event and link steps of a non-atomic
 transaction keep their own per-step results. When the arc steps are undone, an
 event that a step had put in an arc that was then not made **loses that
-reference**: a kept `update_event` (in an atomic transaction too) that named the
+reference**: an `update_event` that named the
 arc ends up in no arc, and its step carries a `warning` saying so. An event the
 batch only edited without naming the arc is left as it was, and so is one that
 named the id before the batch, unless a step of the batch writes that reference
@@ -644,7 +684,7 @@ first:
 | `target` | its target is this name; repeated, any of them. With `actor`, both must match. |
 | `involving` | its actor **or** its target is this name (an actor's own events, on either side); repeated, any of them. |
 | `q` | its description, actor or target holds this text, in any case (`q=treaty` finds "The Treaty of Paris"). |
-| `startTime`, `endTime` | it is at or after, at or before, the instant. Either may be given alone (`filters.timeRange` echoes the missing one as `null`); equal, they are the events at that instant. |
+| `startTime`, `endTime` | it is within them. A day, a month or a year alone is the whole of it, so the same day as both is that day (see [Dates](#dates)). Either may be given alone (`filters.timeRange` echoes the missing one as `null`). |
 
 Names are trimmed, as stored names are. "In any case" means both sides are
 lowercased: there is no Unicode case folding, so `q=strasse` does not find
@@ -654,6 +694,15 @@ echoes each list as the name when one was given and the list when several
 were. No index serves `q`: it reads every event of the graph the other filters
 leave, so on a very large graph a search costs a pass over its events (in cloud
 mode a seek of the graph's events by time, then a test of each).
+
+`GET /api/arcs` applies `level`, `startTime` and `endTime` together in the same way:
+an arc matches a range it overlaps. `GET /api/temporal/overlaps` pages the same
+arcs. `GET /api/temporal/gaps` answers the stretches of a range with no event
+(`type=events`, the default) or no arc (`type=arcs`), in order, each with its
+`start`, `end`, `durationMs` and what is on either side (`previous` and `next`:
+an `id` and a `name`, or `null` at an end of the range). `minGapDuration` is in
+milliseconds (an hour by default). An event dated to a month or a year is taken
+to fill it.
 
 `GET /api/events/stats/actors` lists the names the events give as actor or
 target, the most involved first, each with how many events it is in
@@ -730,6 +779,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
 | `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
@@ -756,6 +806,7 @@ still gets a `requestId`.
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
@@ -772,6 +823,22 @@ finish rather than leave the live graph and its version history disagreeing; you
 then get that write's own reply (a late `201`), not a `408`. So the rule is
 simple: a `408` is never a partial or a completed write. A batch or an import
 that has already committed its first entity likewise runs to its end.
+
+### A `503` `GRAPH_BUSY` means try again
+
+A graph takes one write at a time, so a write behind an import, a merge or a
+long batch waits its turn. The wait does not count against the request's time
+budget. After `GRAPH_WRITE_WAIT_MS` (5 s by default) the write is answered `503`
+`GRAPH_BUSY` with a `Retry-After`: nothing was saved, and the same request can be
+sent again. On the stream the message's `ack` has `success: false` and the code
+`GRAPH_BUSY`. A write whose client closed the connection while it waited is
+dropped. Jobs wait as long as it takes, reads never wait, and a request that has
+saved part of its work already (a simulation past its first step) waits and
+finishes rather than stop half-way.
+
+A long import into an existing graph therefore makes every other edit to that
+graph wait, or answer `503`, until it is done. An import into a new graph holds
+up nothing.
 
 Log the `requestId` on any non-2xx: it is the only thing that ties your failed
 request to a server log line.
