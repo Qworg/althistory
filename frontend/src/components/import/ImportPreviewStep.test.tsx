@@ -293,4 +293,41 @@ describe('ImportPreviewStep', () => {
       expect(screen.getByRole('button', { name: 'Loading...' })).toBeInTheDocument()
     })
   })
+
+  describe('what is kept, and what would be refused (#173)', () => {
+    const renderStep = (preview: ImportPreview, hasConflicts = false) =>
+      render(
+        <ImportPreviewStep
+          preview={preview}
+          mode="merge"
+          onModeChange={mockOnModeChange}
+          onContinue={mockOnContinue}
+          onBack={mockOnBack}
+          hasConflicts={hasConflicts}
+        />
+      )
+
+    it('counts what the graph keeps', () => {
+      renderStep(createPreviewMock({ toSkip: { events: 47, arcs: 0, relationships: 0, pressures: 0 } }))
+      expect(screen.getByText('Already in the Graph, Kept')).toBeInTheDocument()
+      expect(screen.getByText('47')).toBeInTheDocument()
+    })
+
+    it('counts only the conflicts there is something to choose about', () => {
+      const [conflict] = previewWithConflicts.conflicts
+      renderStep(
+        createPreviewMock({
+          conflicts: [conflict!, { ...conflict!, id: 'conflict-2', entityId: 'event-2', severity: 'warning', identical: true }],
+        }),
+        true
+      )
+      expect(screen.getByText(/There are 1 conflict/)).toBeInTheDocument()
+    })
+
+    it('says why the import would be refused', () => {
+      renderStep(createPreviewMock({ errors: [{ path: '$.metadata.checksum', message: 'The file was changed', code: 'CHECKSUM_MISMATCH' }] }))
+      expect(screen.getByText('This import would be refused')).toBeInTheDocument()
+      expect(screen.getByText('The file was changed')).toBeInTheDocument()
+    })
+  })
 })

@@ -143,13 +143,20 @@ export class JobService extends EventEmitter {
   /**
    * Initialize the service
    */
-  async initialize(): Promise<void> {
+  async initialize({ settleOthers = true }: { settleOthers?: boolean } = {}): Promise<void> {
     if (this.initialized) return;
 
     await this.jobRepository.initialize();
     await this.exportService.initialize();
     await this.graphRepository.initialize();
 
+    if (settleOthers) await this.settleInterruptedJobs();
+
+    this.initialized = true;
+  }
+
+  /** Settle the jobs a stopped process left: requeue its exports, and fail what no one will take up. */
+  private async settleInterruptedJobs(): Promise<void> {
     // Re-queue interrupted exports FIRST. At startup no process owns any
     // `processing` row, and `recoverStalledJobs` fails every row older than the
     // timeout -- which includes any export interrupted by a crash when the
@@ -165,8 +172,6 @@ export class JobService extends EventEmitter {
     }
 
     await this.failOrphanedNonExportJobs();
-
-    this.initialized = true;
   }
 
   /**

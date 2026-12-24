@@ -503,18 +503,22 @@ function reconcileGraphId(request: CreateExportJobRequest, resolvedGraphId: stri
   }
 }
 
+/** What an export may be filtered by. */
+const EXPORT_FILTERS = ['timeRange', 'actors', 'targets', 'arcIds', 'eventIds'] as const;
+
 function validateFilters(filters: ExportFilters): void {
   if (filters.timeRange) {
-    const start = queryInstant(filters.timeRange.start);
-    const end = queryInstant(filters.timeRange.end);
+    const { timeRange } = filters;
+    const start = timeRange.start === undefined ? null : queryInstant(timeRange.start);
+    const end = timeRange.end === undefined ? null : queryInstant(timeRange.end);
 
-    if (isNaN(start.getTime())) {
+    if (start && isNaN(start.getTime())) {
       throw new ValidationError('Invalid start date in timeRange', 'filters.timeRange.start', filters.timeRange.start);
     }
-    if (isNaN(end.getTime())) {
+    if (end && isNaN(end.getTime())) {
       throw new ValidationError('Invalid end date in timeRange', 'filters.timeRange.end', filters.timeRange.end);
     }
-    if (compareInstants(start, end) > 0) {
+    if (start && end && compareInstants(start, end) > 0) {
       throw new ValidationError('Start date must be before end date', 'filters.timeRange');
     }
   }
@@ -643,6 +647,12 @@ function parseExportBody(body: unknown, resolvedGraphId: string): CreateExportJo
   if (scope === 'filtered' && !filters) {
     throw new ValidationError('Filters are required when scope is "filtered"', 'filters');
   }
+  if (scope === 'filtered' && filters && Object.keys(filters).length === 0) {
+    throw new ValidationError(
+      `The filters name nothing to filter by: give at least one of ${EXPORT_FILTERS.join(', ')}, or export with scope "full"`,
+      'filters'
+    );
+  }
   if (scope === 'full' && filters) {
     throw new ValidationError('Filters are only applied when scope is "filtered"', 'filters');
   }
@@ -725,6 +735,12 @@ function parseExportQuery(query: RequestWithContainer['query'], resolvedGraphId:
   if (scope === 'filtered' && !filters) {
     throw new ValidationError('Filters are required when scope is "filtered"', 'filters');
   }
+  if (scope === 'filtered' && filters && Object.keys(filters).length === 0) {
+    throw new ValidationError(
+      `The filters name nothing to filter by: give at least one of ${EXPORT_FILTERS.join(', ')}, or export with scope "full"`,
+      'filters'
+    );
+  }
   if (scope === 'full' && filters) {
     // `exportGraph` only applies predicates when the scope says filtered, so
     // accepting filters here would acknowledge them and then export everything.
@@ -784,6 +800,15 @@ function parseBoolean(value: unknown, name: string): boolean | undefined {
  * comma-separated string. Shared by the query and body parsers.
  */
 function asExportFilters(raw: Record<string, unknown>): ExportFilters {
+  // One this server does not know used to be dropped, and the "filtered"
+  // export was the whole graph (#166).
+  const unknown = Object.keys(raw).filter((key) => !(EXPORT_FILTERS as readonly string[]).includes(key));
+  if (unknown.length > 0) {
+    throw new ValidationError(
+      `Unknown filter: ${unknown.join(', ')}. An export is filtered by ${EXPORT_FILTERS.join(', ')}`,
+      `filters.${unknown[0]}`
+    );
+  }
   const actors = toStringList(raw.actors, 'actors');
   const targets = toStringList(raw.targets, 'targets');
   const arcIds = toStringList(raw.arcIds, 'arcIds');
@@ -820,16 +845,22 @@ function toStringList(value: unknown, name: string): string[] | undefined {
   return strings.length > 0 ? strings : undefined;
 }
 
+/** The range asked for; an end left out, or empty, leaves that end open, and with neither there is no range. */
 function toTimeRange(value: unknown): ExportFilters['timeRange'] | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new ValidationError('filters[timeRange] must provide start and end', 'filters.timeRange');
+    throw new ValidationError('filters[timeRange] must be an object with a start, an end or both', 'filters.timeRange');
   }
 
-  const range = value as Record<string, unknown>;
-  if (typeof range.start !== 'string' || typeof range.end !== 'string') {
-    throw new ValidationError('filters[timeRange] must provide string start and end values', 'filters.timeRange');
+  const { start, end, ...unknown } = value as Record<string, unknown>;
+  if (Object.keys(unknown).length > 0) {
+    throw new ValidationError('filters[timeRange] takes only start and end', 'filters.timeRange');
   }
-
-  return { start: range.start, end: range.end };
+  for (const bound of [start, end]) {
+    if (bound !== undefined && typeof bound !== 'string') {
+      throw new ValidationError('filters[timeRange] start and end must be strings', 'filters.timeRange');
+    }
+  }
+  if (!start && !end) return undefined;
+  return { ...(start ? { start: start as string } : {}), ...(end ? { end: end as string } : {}) };
 }

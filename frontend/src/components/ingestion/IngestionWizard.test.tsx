@@ -450,9 +450,8 @@ describe('IngestionWizard', () => {
     await extractFromText(user)
 
     // Untick every event but keep the arc checked, so the approve button is
-    // enabled while `approvedEventIds` will be empty. The backend maps an empty
-    // array to "unspecified" and falls back to each event's stored `selected`
-    // flag, so the request must also carry `selected: false` for both events.
+    // enabled while `approvedEventIds` will be empty, which the backend reads as
+    // no events. The request also carries `selected: false` for both events.
     // evt-2 starts unticked (below the preselect threshold); untick evt-1.
     await user.click(screen.getByLabelText('Select event evt-1'))
 
@@ -752,10 +751,25 @@ describe('IngestionWizard', () => {
       const note = within(panel).getByRole('note')
       expect(note).toHaveTextContent('This graph keeps the Reckoning of the Rising and 1 other calendar.')
       expect(note).toHaveTextContent('“Lowtide 1, 1 AR”')
+      expect(within(panel).getByLabelText('Time range start')).toHaveAttribute('placeholder', 'e.g. Lowtide 1, 1 AR')
       await user.click(within(panel).getByLabelText('Use LLM extraction'))
       expect(within(panel).getByRole('note')).toHaveTextContent('the pattern reader only reads Gregorian dates')
+    })
 
-      expect(within(panel).getByLabelText('Time range start')).toHaveAttribute('placeholder', 'e.g. Lowtide 1, 1 AR')
+    // The pattern reader uses neither the range nor the locale (#166).
+    it('offers a time range and a locale only for the model', async () => {
+      const user = userEvent.setup()
+      renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+      await user.click(screen.getByRole('tab', { name: 'Text' }))
+      const panel = screen.getByRole('tabpanel')
+      expect(within(panel).getByLabelText('Time range start')).toBeInTheDocument()
+      expect(within(panel).getByLabelText('Locale')).toBeInTheDocument()
+
+      await user.click(within(panel).getByLabelText('Use LLM extraction'))
+      for (const field of ['Time range start', 'Time range end', 'Locale']) {
+        expect(within(panel).queryByLabelText(field)).not.toBeInTheDocument()
+      }
+      expect(within(panel).getByLabelText(/Default actors/)).toBeInTheDocument()
     })
 
     it('shows no note in a graph without a calendar', async () => {

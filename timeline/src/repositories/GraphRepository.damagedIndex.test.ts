@@ -57,6 +57,7 @@ describe('GraphRepository with a damaged index', () => {
 
   it.each([
     ['branch', (id: string) => repository.branch(id, 'Refused branch')],
+    ['activate', (id: string) => repository.activate(id)],
     ['delete', (id: string) => repository.delete(id)],
     ['remove for good', (id: string) => repository.hardDelete(id)],
   ])('refuses to %s before it writes anything, so the next start finds the graphs as they were', async (_what, act) => {
@@ -115,8 +116,11 @@ describe('GraphRepository with a damaged index', () => {
     await fs.rm(indexPath());
     expect(await repository.indexIsReadable()).toBe(true);
     expect((await repository.findAll()).total).toBe(0);
-    // The first graph makes the index, even with no start in between.
-    const first = await repository.create({ name: 'First' });
-    expect((await repository.findAll()).graphs.map((graph) => graph.id)).toEqual([first.id]);
+  });
+
+  it('makes the index, and its folder, with the first graph when nothing has been set up', async () => {
+    const fresh = new GraphRepository({ dataDir: path.join(dataDir, 'fresh') });
+    const first = await fresh.create({ name: 'First' });
+    expect((await fresh.findAll()).graphs.map((graph) => graph.id)).toEqual([first.id]);
   });
 });

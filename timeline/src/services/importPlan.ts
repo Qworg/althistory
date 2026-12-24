@@ -620,7 +620,7 @@ function orderRefusals(plan: ImportPlan, graph: ImportGraphState, { stored, fina
 }
 
 /** The parent an arc names: its `parent_arc_id`, else its metadata's `parentArcId` (the order the export reads). */
-function parentOf(arc: Record<string, unknown>): string | null {
+export function parentOf(arc: Record<string, unknown>): string | null {
   const field = arc.parent_arc_id;
   if (typeof field === 'string' && field.trim() !== '') return field.trim();
   const metadata = arc.metadata;

@@ -571,13 +571,11 @@ describe('CausalRelationshipModal', () => {
     const weightSlider = screen.getByDisplayValue('0.8')
     const confidenceSlider = screen.getByDisplayValue('0.9')
     const typeSelect = screen.getByRole('combobox', { name: /relationship type/i })
-    const targetGraphSelect = screen.getByRole('combobox', { name: /target graph/i })
     const evidenceTextarea = screen.getByDisplayValue('Strong evidence for this relationship')
     
     expect(weightSlider).toBeDisabled()
     expect(confidenceSlider).toBeDisabled()
     expect(typeSelect).toBeDisabled()
-    expect(targetGraphSelect).toBeDisabled()
     expect(evidenceTextarea).toBeDisabled()
     
     // Wait for the operation to complete
@@ -643,69 +641,29 @@ describe('CausalRelationshipModal', () => {
     localStorage.clear()
   })
 
-  describe('Cross-graph reference handling', () => {
-    it('renders available target graphs and allows selecting a foreign graph', async () => {
-      const availableGraphs = [
-        { id: 'foreign-graph-1', name: 'Branch Timeline Alpha' },
-        { id: 'foreign-graph-2', name: 'Branch Timeline Beta' }
-      ]
+  // A link joins two events of one graph: a graph chosen here was thrown away on save (#166).
+  it('offers no other graph to link to', async () => {
+    render(
+      <CausalRelationshipModal
+        eventPool={mockEvents}
+        relationship={mockRelationship}
+        isOpen={true}
+        onClose={mockOnClose}
+        onSave={mockOnSave}
+      />
+    )
 
-      render(
-        <CausalRelationshipModal
-          eventPool={mockEvents}
-          relationship={mockRelationship}
-          isOpen={true}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-          availableGraphs={availableGraphs}
-        />
-      )
+    expect(screen.queryByText(/target graph|cross-graph/i)).not.toBeInTheDocument()
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
 
-      const targetGraphSelect = screen.getByRole('combobox', { name: /target graph/i })
-      expect(targetGraphSelect).toBeInTheDocument()
-      expect(screen.getByText('Branch Timeline Alpha (Cross-Graph)')).toBeInTheDocument()
-
-      // Select foreign graph
-      await user.selectOptions(targetGraphSelect, 'foreign-graph-1')
-      expect(targetGraphSelect).toHaveValue('foreign-graph-1')
-
-      // Should display cross-graph alert banner
-      expect(screen.getByRole('status')).toHaveTextContent(/Cross-Graph Reference/i)
-
-      // Save changes with cross-graph reference
-      const saveButton = screen.getByText('Save Changes')
-      await user.click(saveButton)
-
-      await waitFor(() => {
-        expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', {
-          isCrossGraph: true,
-          effectGraphId: 'foreign-graph-1'
-        }, 'rel1')
-      })
-    })
-
-    it('initializes in cross-graph mode when relationship already has cross-graph metadata', () => {
-      const crossGraphRel: CausalRelationship = {
-        ...mockRelationship,
-        isCrossGraph: true,
-        effectGraphId: 'foreign-graph-99'
-      }
-
-      render(
-        <CausalRelationshipModal
-          eventPool={mockEvents}
-          relationship={crossGraphRel}
-          isOpen={true}
-          onClose={mockOnClose}
-          availableGraphs={[{ id: 'foreign-graph-99', name: 'Alternate History 99' }]}
-        />
-      )
-
-      const targetGraphSelect = screen.getByRole('combobox', { name: /target graph/i })
-      expect(targetGraphSelect).toHaveValue('foreign-graph-99')
-      expect(screen.getByRole('status')).toHaveTextContent(/Cross-Graph Reference/i)
+    // Only what was edited is sent, and nothing about another graph.
+    fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: 'A letter' } })
+    await user.click(screen.getByText('Save Changes'))
+    await waitFor(() => {
+      expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', { evidence: 'A letter' }, 'rel1')
     })
   })
+
   describe('while the form is open', () => {
     const createProps = {
       relationship: null,

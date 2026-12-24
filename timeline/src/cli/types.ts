@@ -49,6 +49,7 @@ export interface GraphSummaryDto {
   id: string;
   name: string;
   description?: string;
+  /** The newest version of its history (`v3`); `none` when it has none, `unknown` when it could not be read. */
   currentVersion: string;
   parentGraphId?: string;
   branchPointVersion?: string;
@@ -59,6 +60,46 @@ export interface GraphSummaryDto {
   relationshipCount?: number;
   /** The world's own calendars, when the graph has them (see `@althistory/calendar`). */
   calendar?: WorldCalendarSet;
+}
+
+export interface VersionDto {
+  /** As `graph rollback` takes it: "v3". */
+  version: string;
+  timestamp: string;
+  operation: string;
+  description?: string;
+  /** A name the author gave the version. */
+  label?: string;
+}
+
+/** An extraction waiting in the app for someone to approve it. */
+export interface IngestionJobDto {
+  jobId: string;
+  status: string;
+  source: string;
+  createdAt: string;
+  events: number;
+  arcs: number;
+  relationships: number;
+}
+
+/** What a staged extraction holds, by the ids `ingest approve --events` takes. */
+export interface IngestionReviewDto {
+  jobId: string;
+  status: string;
+  /** `selected` is false for a row staged for the reviewer to tick: an approval without ids leaves it out. */
+  events: (EventDto & { selected: boolean })[];
+  arcs: (ArcDto & { selected: boolean })[];
+  relationships: CausalRelationshipDto[];
+  validationIssues: { entityId: string; severity: string; message: string }[];
+}
+
+export interface ApproveIngestionOptions {
+  /** The graph to write into; or give `graphName` for a new one. */
+  graphId?: string;
+  graphName?: string;
+  /** Only these events (and the links between them); default: everything staged. */
+  eventIds?: string[];
 }
 
 export interface EventDto {
@@ -177,6 +218,8 @@ export interface IngestTextOptions {
   temperature?: number;
   groupArcs?: boolean;
   inferCauses?: boolean;
+  /** Without the app, group and infer when the two above are left out (the app does neither). */
+  enrichByDefault?: boolean;
   minConfidence?: number;
   dryRun?: boolean;
   graphName?: string;
@@ -237,6 +280,8 @@ export interface IngestResultDto {
     events: number;
     arcs: number;
     relationships: number;
+    /** The command that writes it. */
+    approve?: string;
   };
   entities: {
     events: EventDto[];
@@ -305,6 +350,8 @@ export interface GenerateBranchOptions {
   provider?: 'openai' | 'anthropic';
   model?: string;
   dryRun?: boolean;
+  /** Keep the source's events after the point of divergence in the branch (default: they are left out). */
+  keepLaterEvents?: boolean;
 }
 
 export interface GenerateExpandOptions {
@@ -362,4 +409,6 @@ export interface GenerationResultDto {
   arcs: ArcDto[];
   relationships: CausalRelationshipDto[];
   validation: ValidationReportDto;
+  /** A branch: how many of the source's events after the divergence were left out of it. */
+  droppedLaterEvents?: number;
 }

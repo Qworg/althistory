@@ -13,8 +13,7 @@ import type {
   PreviewImportOptions,
   ExecuteImportOptions,
 } from '@/hooks/useImport'
-import type { APIError } from '@/services/api'
-import { apiClient } from '@/services/api'
+import { apiClient, APIError } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { ImportValidationResult, ImportPreview, ImportResult, AlthistoryExport } from '@/types'
 
@@ -586,6 +585,33 @@ describe('ImportWizard', () => {
       )
     })
 
+    // A record the graph holds unchanged is no conflict to settle (#173).
+    it('asks nothing about records the graph already holds unchanged', async () => {
+      const same = { ...conflictOnE.conflicts[0]!, id: 'conflict-event-S', entityId: 'S', severity: 'warning' as const, identical: true as const }
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue({ ...conflictOnE, conflicts: [conflictOnE.conflicts[0]!, same] })
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      expect(await screen.findByText('0 / 1 resolved')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Overwrite All' }))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      await waitFor(() =>
+        expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ manualResolutions: { 'conflict-event-E': 'overwrite' } })
+        )
+      )
+    })
+
+    it('goes straight to the import when every record is the same', async () => {
+      const same = { ...conflictOnE.conflicts[0]!, severity: 'warning' as const, identical: true as const }
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue({ ...conflictOnE, conflicts: [same] })
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+      expect(await screen.findByRole('button', { name: 'Start Import' })).toBeInTheDocument()
+    })
+
     it('still blocks on every other problem', async () => {
       const orphan = { path: '$.data.causalRelationships[0].cause_event_id', message: 'Relationship references non-existent cause event: Q', code: 'ORPHAN_REFERENCE' as const }
       vi.mocked(mockValidateMutation.mutateAsync).mockImplementation(async ({ mode }) =>
@@ -724,6 +750,53 @@ describe('ImportWizard', () => {
           expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
         } finally {
           getJob.mockRestore()
+        }
+      })
+
+      it('says a cancelled import imported nothing, not that it failed (#157)', async () => {
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 40, cancellable: true } as never)
+        const cancelJob = vi.spyOn(apiClient.import, 'cancelJob').mockImplementation(async () => {
+          getJob.mockResolvedValue({ id: 'job-1', status: 'cancelled', progress: 40, cancellable: false } as never)
+          return { message: 'Import cancellation requested', jobId: 'job-1' }
+        })
+        try {
+          await startAsync()
+          await user.click(await screen.findByRole('button', { name: 'Cancel Import' }))
+          expect(await screen.findByRole('heading', { name: 'Import Cancelled' })).toHaveFocus()
+          expect(screen.getByText('Nothing was imported. Your graphs are as they were.')).toBeInTheDocument()
+          expect(screen.queryByText('Import Failed')).not.toBeInTheDocument()
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+          expect(screen.getByRole('button', { name: 'Import Again' })).toBeEnabled()
+        } finally {
+          getJob.mockRestore()
+          cancelJob.mockRestore()
+        }
+      })
+
+      it('says when it is too late to cancel, and shows how the import ended (#157)', async () => {
+        useGlobalStore.getState().clearErrors()
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 90, cancellable: true } as never)
+        const cancelJob = vi.spyOn(apiClient.import, 'cancelJob').mockImplementation(async () => {
+          getJob.mockResolvedValue({ id: 'job-1', status: 'processing', progress: 90, cancellable: false } as never)
+          throw new APIError('Too late to cancel', 409, 'IMPORT_NOT_CANCELLABLE')
+        })
+        try {
+          await startAsync()
+          await user.click(await screen.findByRole('button', { name: 'Cancel Import' }))
+          expect(
+            await screen.findByText('Too late to cancel: the import is being saved and will finish.')
+          ).toBeInTheDocument()
+          expect(screen.queryByRole('button', { name: 'Cancel Import' })).not.toBeInTheDocument()
+          expect(useGlobalStore.getState().errors).toEqual([])
+          getJob.mockResolvedValue({ id: 'job-1', status: 'completed', progress: 100, result: successfulImportResult } as never)
+          expect(await screen.findByText('Import Complete')).toBeInTheDocument()
+        } finally {
+          getJob.mockRestore()
+          cancelJob.mockRestore()
         }
       })
 

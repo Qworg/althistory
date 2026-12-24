@@ -206,6 +206,8 @@ describe('pressures let go of deleted events, and filtered exports import (#81)'
   it('names in a pressure only the events and arcs the filtered document holds', async () => {
     const { graphId, e1, child, parent } = await graphWithPressure('Event filter');
 
+    // An event comes with its arc, and the arc with its parent (#166).
+    await send('put', graphId, `/api/events/${e1}`, { metadata: { arcId: child } }).expect(200);
     const byEvent = await exported(graphId, { eventIds: [e1] });
     expect(byEvent.data.inferredPressures).toEqual([
       expect.objectContaining({ id: 'pr1', evidence_event_ids: [e1], affected_arc_ids: [parent, child] }),

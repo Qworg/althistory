@@ -33,6 +33,8 @@ export class JobRepository {
   private initialized = false;
   private cleanupInterval?: NodeJS.Timeout;
   private readonly cleanupIntervalMs: number;
+  /** Each job's file writes, one after another (see `persistJob`). */
+  private readonly writes: Map<string, Promise<void>> = new Map();
 
   constructor(config: JobRepositoryConfig) {
     this.dataDir = config.dataDir;
@@ -136,6 +138,8 @@ export class JobRepository {
     if (!job) return false;
 
     this.jobs.delete(id);
+    // A write still under way would put the file back.
+    await this.writes.get(id)?.catch(() => undefined);
 
     const jobPath = path.join(this.jobsDir, `${id}.json`);
     try {
@@ -276,11 +280,24 @@ export class JobRepository {
     }
   }
 
-  private async persistJob(job: AsyncJob): Promise<void> {
+  /**
+   * Write a job's file, after any write of it still under way, and as the job
+   * is when the write begins: a progress write that lands late cannot put a
+   * job that has ended back to `processing`.
+   */
+  private persistJob(job: AsyncJob): Promise<void> {
     const jobPath = path.join(this.jobsDir, `${job.id}.json`);
-    // Atomically: a crash mid-write left a file that does not parse, and the
-    // job was then lost (a copy's job is how its half-made graph is found).
-    await writeFileAtomically(jobPath, JSON.stringify(job.toJSON(), null, 2));
+    const write = (this.writes.get(job.id) ?? Promise.resolve())
+      .catch(() => undefined)
+      // Atomically: a crash mid-write left a file that does not parse, and the
+      // job was then lost (a copy's job is how its half-made graph is found).
+      .then(() => writeFileAtomically(jobPath, JSON.stringify(job.toJSON(), null, 2)));
+    this.writes.set(job.id, write);
+    const settled = (): void => {
+      if (this.writes.get(job.id) === write) this.writes.delete(job.id);
+    };
+    void write.then(settled, settled);
+    return write;
   }
 }
 

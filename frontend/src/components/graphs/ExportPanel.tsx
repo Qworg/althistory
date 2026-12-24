@@ -113,18 +113,18 @@ export const ExportPanel = memo(function ExportPanel({
     setFilters(prev => ({ ...prev, [key]: value }))
   }, [])
 
-  // The two time-range bounds are edited independently while ExportFilters
-  // requires both, so the not-yet-entered bound falls back to an empty string.
+  // The two time-range bounds are edited independently, and either may stand alone.
   const handleTimeRangeChange = useCallback((bound: 'start' | 'end', value: string) => {
     setRangeText(prev => ({ ...prev, [bound]: value }))
     // Text that names no date sends nothing (the field says why, and the export waits).
     const instant = value.trim() === '' ? '' : dateFieldIso(value, { calendar: worldCalendar, edge: bound })
     setFilters(prev => {
-      const previous = prev.timeRange
-      const timeRange = bound === 'start'
-        ? { start: instant, end: previous?.end ?? '' }
-        : { start: previous?.start ?? '', end: instant }
-      return { ...prev, timeRange }
+      // An end left empty is open; with both empty there is no range.
+      const { timeRange: previous, ...rest } = prev
+      const start = bound === 'start' ? instant : previous?.start
+      const end = bound === 'end' ? instant : previous?.end
+      if (!start && !end) return rest
+      return { ...rest, timeRange: { ...(start ? { start } : {}), ...(end ? { end } : {}) } }
     })
   }, [worldCalendar])
 
@@ -143,6 +143,9 @@ export const ExportPanel = memo(function ExportPanel({
   const rangeUnread =
     scope === 'filtered' &&
     ((rangeText.start.trim() !== '' && !filters.timeRange?.start) || (rangeText.end.trim() !== '' && !filters.timeRange?.end))
+
+  // With nothing chosen, "only some events" would be all of them.
+  const filtersEmpty = scope === 'filtered' && !rangeUnread && !filters.timeRange && !filters.actors?.length
 
   if (!activeGraphId) {
     return (
@@ -333,9 +336,14 @@ export const ExportPanel = memo(function ExportPanel({
                 A date in the range is not one this graph can read: fix it, or clear it, to export.
               </p>
             )}
+            {filtersEmpty && (
+              <p className="text-xs text-ink-muted" role="status">
+                Choose a date or an actor to export only some events.
+              </p>
+            )}
             <button
               onClick={handleExport}
-              disabled={isCreating || rangeUnread}
+              disabled={isCreating || rangeUnread || filtersEmpty}
               className="w-full px-4 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 text-sm font-medium"
             >
               {isCreating ? 'Preparing…' : 'Prepare export file'}

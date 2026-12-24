@@ -20,6 +20,10 @@ export interface ImportExecuteStepProps {
   onCancel?: () => void
   /** FIX #17: Whether cancellation is in progress */
   isCancelling?: boolean
+  /** The import is saving its result and will finish: Cancel is no longer offered. */
+  isTooLateToCancel?: boolean
+  /** The last attempt was cancelled, and imported nothing. */
+  isCancelled?: boolean
   /** Set when the import replaces a graph: the last step then says what that deletes, and where the current state is kept. */
   replaces?: { graphName: string; deletes: EntityCounts; currentVersion: number | null } | null
 }
@@ -43,11 +47,12 @@ function listed({ events, arcs, relationships, pressures }: EntityCounts): strin
 /** What replacing a graph does to it, said before it is done. */
 function ReplaceWarning({ graphName, deletes, currentVersion }: NonNullable<ImportExecuteStepProps['replaces']>) {
   const going = listed(deletes)
+  const count = deletes.events + deletes.arcs + deletes.relationships + deletes.pressures
   return (
     <div className="rounded-lg border border-danger/40 bg-danger/10 p-4 text-sm text-ink">
       <p className="font-medium">
         {going
-          ? `This deletes ${going} that are not in the file.`
+          ? `This deletes ${going} that ${count === 1 ? 'is' : 'are'} not in the file.`
           : 'Nothing is deleted: everything in the graph is in the file too.'}
       </p>
       <p className="mt-1 text-ink-secondary">
@@ -102,6 +107,8 @@ export function ImportExecuteStep({
   onCancel,
   isCancelling = false,
   replaces = null,
+  isTooLateToCancel = false,
+  isCancelled = false,
 }: ImportExecuteStepProps) {
   const hasStarted = isExecuting || result !== null || error !== null
   const isSuccess = result?.success === true
@@ -111,13 +118,17 @@ export function ImportExecuteStep({
     <div className="space-y-6">
       <div className="text-center">
         <h3 className="text-lg font-medium text-ink">
-          {!hasStarted && (replaces ? `Replace “${replaces.graphName}”?` : 'Ready to Import')}
+          {!hasStarted &&
+            (isCancelled ? 'Import Cancelled' : replaces ? `Replace “${replaces.graphName}”?` : 'Ready to Import')}
           {isExecuting && 'Importing...'}
           {isSuccess && 'Import Complete'}
           {isFailed && 'Import Failed'}
         </h3>
         <p className="mt-1 text-sm text-ink-muted">
-          {!hasStarted && !replaces && 'Click the button below to start the import process'}
+          {!hasStarted &&
+            (isCancelled
+              ? 'Nothing was imported. Your graphs are as they were.'
+              : !replaces && 'Click the button below to start the import process')}
           {isExecuting && 'Please wait while your data is being imported'}
           {isSuccess && 'Your data has been successfully imported'}
           {isFailed && 'There was an error during the import process'}
@@ -156,10 +167,14 @@ export function ImportExecuteStep({
                 />
               </div>
               <p className="text-sm text-ink-muted text-center">
-                {isCancelling ? 'Cancelling import...' : 'Processing entities...'}
+                {isCancelling
+                  ? 'Cancelling import...'
+                  : isTooLateToCancel
+                  ? 'Too late to cancel: the import is being saved and will finish.'
+                  : 'Processing entities...'}
               </p>
               {/* FIX #17: Cancel button for async imports */}
-              {onCancel && !isCancelling && (
+              {onCancel && !isCancelling && !isTooLateToCancel && (
                 <div className="flex justify-center mt-2">
                   <button
                     type="button"
@@ -282,8 +297,9 @@ export function ImportExecuteStep({
       )}
 
       {/* Pre-execute State */}
+      {/* Also after a cancelled attempt: the button below replaces the graph all the same. */}
       {!hasStarted && replaces && <ReplaceWarning {...replaces} />}
-      {!hasStarted && !replaces && (
+      {!hasStarted && !replaces && !isCancelled && (
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
           <div className="flex">
             <svg
@@ -328,7 +344,7 @@ export function ImportExecuteStep({
               replaces ? 'bg-danger hover:bg-danger/90 focus:ring-danger' : 'bg-success hover:bg-success/90 focus:ring-green-500'
             }`}
           >
-            {replaces ? 'Replace graph' : 'Start Import'}
+            {replaces ? 'Replace graph' : isCancelled ? 'Import Again' : 'Start Import'}
           </button>
         )}
 

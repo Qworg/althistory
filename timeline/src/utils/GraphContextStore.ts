@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { LocalGraphStore } from './LocalGraphStore';
+import { LocalGraphStore, syncedSidecarPath } from './LocalGraphStore';
 import { loadConfig } from './config';
 import { DataCorruptionError, LocalStorageError, NotFoundError, ValidationError } from './errors';
 
@@ -304,6 +304,16 @@ export class GraphContextStore {
     if (entry) {
       await this.shutdownQuietly(entry.promise, graphId);
     }
+  }
+
+  /**
+   * Remove one graph's store for good: evicted, as `evict` does it (refused
+   * while a lease is held), then its file and its sidecar.
+   */
+  async remove(graphId: string): Promise<void> {
+    await this.evict(graphId);
+    const file = this.getFilePath(graphId);
+    await Promise.all([file, syncedSidecarPath(file)].map((name) => fs.rm(name, { force: true })));
   }
 
   /**

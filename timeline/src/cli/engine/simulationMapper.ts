@@ -20,7 +20,8 @@ function toEventDto(event: Event, graphId: string): EventDto {
     id: event.id,
     graphId,
     description: event.description,
-    timestamp: event.timestamp.toISOString(),
+    // A run through the app arrives as JSON, where the timestamp is already text.
+    timestamp: typeof event.timestamp === 'string' ? event.timestamp : event.timestamp.toISOString(),
     actor: event.actor,
     target: event.target,
     ...(importance !== undefined ? { importance } : {}),

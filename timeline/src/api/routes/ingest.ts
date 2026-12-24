@@ -22,7 +22,7 @@
  * `services/ingestion/index.ts`. It has no separate report file.
  */
 
-import { Router, RequestHandler, Response, NextFunction } from 'express';
+import { Router, Request, RequestHandler, Response, NextFunction } from 'express';
 import { getContainer } from '@/container';
 import {
   AuthenticatedRequest,
@@ -44,7 +44,7 @@ import {
 } from '@althistory/calendar';
 import { ValidationError, NotFoundError, UpstreamServiceError } from '../../utils/errors';
 import { readTimeRange } from '../../services/ingestion/timeRange';
-import { ImportService } from '../../services/ImportService';
+import { ImportService, type ImportServiceConfig } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import {
   FetchHttpClient,
@@ -64,6 +64,7 @@ import {
   IngestionJobNotFoundError,
   IngestionOrchestrator,
   IngestionValidationError,
+  NewTargetGraph,
 } from '../../services/ingestion/IngestionOrchestrator';
 import {
   ExtractionContext,
@@ -77,6 +78,10 @@ export interface IngestRouterConfig {
   dataDir: string;
   /** Brings a graph's live store up to its version head after an approved import. */
   onHeadReplaced?: HeadReplacedHook;
+  /** Remove every live entity of a graph (a new graph whose import failed). */
+  clearLiveStore?: ImportServiceConfig['clearLiveStore'];
+  /** Announce a graph an import made. */
+  onGraphCreated?: ImportServiceConfig['onGraphCreated'];
   /** Injectable HTTP boundary; defaults to a `fetch`-backed client. */
   httpClient?: HttpClient;
   /**
@@ -93,7 +98,14 @@ export interface IngestRouterConfig {
    * the graph repository's; a test seam.
    */
   graphCalendar?: (graphId: string) => Promise<WorldCalendarSet | GraphCalendar | undefined>;
+  /** Makes and removes the graph an approval with `graphName` writes into; a test seam. */
+  graphs?: { create(name: string): Promise<string>; remove(graphId: string): Promise<void> };
 }
+
+const containerGraphs: NonNullable<IngestRouterConfig['graphs']> = {
+  create: async (name) => (await getContainer().graphService.createGraph({ name })).id,
+  remove: (graphId) => getContainer().graphService.removeGraph(graphId),
+};
 
 /**
  * Scope a request to the graph its `X-Graph-Id` names, and check the key may
@@ -157,6 +169,18 @@ function stringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const strings = value.filter((entry): entry is string => typeof entry === 'string');
   return strings.length > 0 ? strings : undefined;
+}
+
+/**
+ * The ids an approval names. A list that is present is what was chosen, even
+ * when empty; one that is not a list of ids is refused rather than read as absent.
+ */
+function idList(value: unknown, field: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new ValidationError(`${field} must be a list of ids`, field, value);
+  }
+  return value as string[];
 }
 
 function parseTimeRange(value: unknown): { start: string; end: string } | undefined {
@@ -240,9 +264,9 @@ function parseApproveRequest(value: unknown): ApproveIngestionRequest {
   const mode = body.mode;
   const conflictResolution = body.conflictResolution;
   return {
-    approvedEventIds: stringArray(body.approvedEventIds),
-    approvedArcIds: stringArray(body.approvedArcIds),
-    approvedRelationshipIds: stringArray(body.approvedRelationshipIds),
+    approvedEventIds: idList(body.approvedEventIds, 'approvedEventIds'),
+    approvedArcIds: idList(body.approvedArcIds, 'approvedArcIds'),
+    approvedRelationshipIds: idList(body.approvedRelationshipIds, 'approvedRelationshipIds'),
     edits: parseEdits(body.edits),
     targetGraphId: typeof body.targetGraphId === 'string' ? body.targetGraphId : undefined,
     mode: mode === 'merge' || mode === 'replace' || mode === 'create-new' ? mode : undefined,
@@ -307,7 +331,12 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
     // across concurrent ingestions, not just within one crawl.
     const httpClient = config.httpClient ?? new PoliteHttpClient(new FetchHttpClient());
     const llmClient = config.llmClient !== undefined ? config.llmClient : createLLMClient(config.llm);
-    const importService = new ImportService({ dataDir: config.dataDir, onHeadReplaced: config.onHeadReplaced });
+    const importService = new ImportService({
+      dataDir: config.dataDir,
+      onHeadReplaced: config.onHeadReplaced,
+      clearLiveStore: config.clearLiveStore,
+      onGraphCreated: config.onGraphCreated,
+    });
     // The extractor registry. See the disclosure at the top of
     // `services/ingestion/index.ts` before assuming a source does more than it
     // does: `wikipedia` and the pattern half of `text` are complete; the
@@ -426,6 +455,24 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
     })
   );
 
+  /** GET /api/ingest/jobs — the caller's own jobs, newest first, with what each holds. */
+  router.get(
+    '/jobs',
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      res.status(200).json({
+        jobs: orchestrator.listJobs(ownerKeyId(req)).map((job) => ({
+          id: job.id,
+          source: job.source,
+          status: job.status,
+          createdAt: job.createdAt,
+          events: job.extraction.events.length,
+          arcs: job.extraction.arcs.length,
+          relationships: job.extraction.relationships.length,
+        })),
+      });
+    })
+  );
+
   /** GET /api/ingest/jobs/:id — job status. */
   router.get(
     '/jobs/:id',
@@ -467,31 +514,75 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
    * the target. This prevents an authenticated caller from importing into a
    * graph the key cannot access.
    */
+  const graphs = config.graphs ?? containerGraphs;
+  const namesNewGraph = (req: Request): boolean => isRecord(req.body) && req.body.graphName !== undefined;
+  /** Scope to the target graph, unless the approval is to make one. */
+  const unlessNewGraph =
+    (handler: RequestHandler): RequestHandler =>
+    (req, res, next: NextFunction) => {
+      if (namesNewGraph(req)) {
+        next();
+        return;
+      }
+      handler(req, res, next);
+    };
+  /** Making a graph takes what `POST /api/graphs` takes. */
+  const mayCreateGraph: RequestHandler = (req, res, next) => {
+    if (namesNewGraph(req)) {
+      (authorize('write:graphs') as RequestHandler)(req, res, next);
+      return;
+    }
+    next();
+  };
+
   router.post(
     '/jobs/:id/approve',
-    resolveGraphContext() as RequestHandler,
-    authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
+    mayCreateGraph,
+    unlessNewGraph(resolveGraphContext()),
+    unlessNewGraph(authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const approve = parseApproveRequest(req.body);
-      const resolvedGraphId = requireGraphId(req);
-      if (approve.targetGraphId && approve.targetGraphId !== resolvedGraphId) {
-        throw new ValidationError(
-          'targetGraphId does not match the resolved graph context',
-          'targetGraphId',
-          approve.targetGraphId
-        );
-      }
-      approve.targetGraphId = resolvedGraphId;
-
-      try {
+      let newGraph: NewTargetGraph | undefined;
+      let target: { calendar?: WorldCalendarSet } | undefined;
+      if (namesNewGraph(req)) {
+        const { graphName } = req.body as Record<string, unknown>;
+        if (typeof graphName !== 'string' || graphName.trim() === '') {
+          throw new ValidationError('graphName must be the name of the new graph', 'graphName', graphName);
+        }
+        if (approve.targetGraphId || req.get(GRAPH_ID_HEADER) !== undefined) {
+          throw new ValidationError(
+            'Give graphName for a new graph, or X-Graph-Id for one that exists, not both',
+            'graphName',
+            graphName
+          );
+        }
+        if (approve.mode === 'create-new') {
+          // The import would make a second graph beside the empty one.
+          throw new ValidationError('graphName makes the new graph: leave mode "create-new" out', 'mode', approve.mode);
+        }
+        newGraph = { create: () => graphs.create(graphName), remove: (graphId) => graphs.remove(graphId) };
+        target = { calendar: undefined };
+      } else {
+        const resolvedGraphId = requireGraphId(req);
+        if (approve.targetGraphId && approve.targetGraphId !== resolvedGraphId) {
+          throw new ValidationError(
+            'targetGraphId does not match the resolved graph context',
+            'targetGraphId',
+            approve.targetGraphId
+          );
+        }
+        approve.targetGraphId = resolvedGraphId;
         // The reviewer's dates are read with the target graph's calendars; a
         // graph that cannot be read leaves them to the job's (the import then
         // reports the graph itself).
-        const target = await graphCalendar(resolvedGraphId).then(
+        target = await graphCalendar(resolvedGraphId).then(
           (calendar) => ({ calendar: storedCalendarSet(calendar) ?? undefined }),
           () => undefined
         );
-        const result = await orchestrator.approve(req.params.id, approve, ownerKeyId(req), target);
+      }
+
+      try {
+        const result = await orchestrator.approve(req.params.id, approve, ownerKeyId(req), target, newGraph);
         res.status(200).json(result);
       } catch (error) {
         if (error instanceof IngestionJobNotFoundError) {

@@ -76,7 +76,8 @@ export function ImportPreviewStep({
   hasConflicts,
   isLoading = false,
 }: ImportPreviewStepProps) {
-  const { toCreate, toUpdate, toDelete, warnings } = preview
+  const { toCreate, toUpdate, toDelete, toSkip, warnings, errors = [] } = preview
+  const openCount = preview.conflicts.filter((conflict) => !conflict.identical).length
   const modeHeadingId = useId()
 
   return (
@@ -132,7 +133,7 @@ export function ImportPreviewStep({
       </div>
 
       {/* Change Summary */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <CountCard
           title="To Create"
           counts={toCreate}
@@ -149,6 +150,13 @@ export function ImportPreviewStep({
           counts={toDelete}
           colorClass="bg-red-50 text-red-800"
         />
+        {toSkip && (
+          <CountCard
+            title="Already in the Graph, Kept"
+            counts={toSkip}
+            colorClass="bg-subtle text-ink-secondary"
+          />
+        )}
       </div>
 
       {/* No Changes Message */}
@@ -180,10 +188,26 @@ export function ImportPreviewStep({
                 Conflicts Detected
               </h3>
               <p className="mt-1 text-sm text-yellow-700">
-                There are {preview.conflicts.length} conflict(s) that need to be resolved before importing.
+                There are {openCount} conflict(s) that need to be resolved before importing.
+                The counts above keep the graph's version of each; your choices can change them.
               </p>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Why it would be refused as it stands */}
+      {errors.length > 0 && (
+        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+          <h4 className="text-sm font-medium text-red-800 mb-2">
+            {hasConflicts ? 'Would be refused if every conflict is skipped' : 'This import would be refused'}
+          </h4>
+          <ul className="space-y-1 text-sm text-red-700 max-h-32 overflow-y-auto">
+            {errors.slice(0, 5).map((error, index) => (
+              <li key={index}>{error.message}</li>
+            ))}
+            {errors.length > 5 && <li>And {errors.length - 5} more</li>}
+          </ul>
         </div>
       )}
 

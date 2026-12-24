@@ -320,7 +320,7 @@ describe('GraphCopyModal', () => {
     expect(screen.getByText('Use current filters')).toBeInTheDocument()
     expect(screen.getByText('Actors')).toBeInTheDocument()
     expect(screen.getByText('Targets')).toBeInTheDocument()
-    expect(screen.getByLabelText(/Confidence threshold/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Least confidence a link needs/)).toHaveValue('0')
   })
 
   it('should populate filter configuration with current filters', async () => {
@@ -340,7 +340,6 @@ describe('GraphCopyModal', () => {
     expect(mockUseGraphCopy.setSelectedFilter).toHaveBeenCalledWith({
       actors: ['Actor A'],
       targets: ['Target X'],
-      event_types: [],
       confidence_threshold: 0.5
     })
   })
@@ -459,6 +458,7 @@ describe('GraphCopyModal', () => {
     // Select filtered copy
     const filteredRadio = screen.getByLabelText(/Filtered copy/)
     await user.click(filteredRadio)
+    await user.selectOptions(screen.getByLabelText('Actors'), ['Actor A'])
 
     const createButton = screen.getByText('Create copy')
     await user.click(createButton)
@@ -493,9 +493,28 @@ describe('GraphCopyModal', () => {
     expect(mockUseGraphCopy.createFilteredCopy).toHaveBeenCalledWith({
       actors: ['Actor A'],
       targets: ['Target X'],
-      event_types: [],
-      confidence_threshold: 0.5
+      confidence_threshold: 0
     })
+  })
+
+  // An empty filter copied the whole graph and called it filtered (#166).
+  it('asks for something to filter by before it makes a filtered copy', async () => {
+    const user = userEvent.setup()
+    vi.mocked(useGraphCopy).mockReturnValue({
+      ...mockUseGraphCopy,
+      copyState: { ...mockUseGraphCopy.copyState, copyName: 'Filtered Copy' }
+    })
+    render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
+    await user.click(screen.getByLabelText(/Filtered copy/))
+
+    const create = screen.getByRole('button', { name: 'Create copy' })
+    expect(create).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('Choose an actor, a target or a confidence')
+
+    fireEvent.change(screen.getByLabelText(/Least confidence a link needs/), { target: { value: '0.7' } })
+    expect(create).toBeEnabled()
+    await user.click(create)
+    expect(mockUseGraphCopy.createFilteredCopy).toHaveBeenCalledWith({ actors: [], targets: [], confidence_threshold: 0.7 })
   })
 
   it('should disable create button when copy name is empty', () => {

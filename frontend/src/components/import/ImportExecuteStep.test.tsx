@@ -121,6 +121,20 @@ describe('ImportExecuteStep', () => {
       expect(mockOnExecute).toHaveBeenCalledTimes(1)
     })
 
+    it('warns again after a cancelled replace, which the button would do all the same', () => {
+      renderComponent({
+        isCancelled: true,
+        replaces: {
+          graphName: 'The Engine Age',
+          deletes: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+          currentVersion: 4,
+        },
+      })
+      expect(screen.getByRole('heading', { name: 'Import Cancelled' })).toBeInTheDocument()
+      expect(screen.getByText('This deletes 1 event that is not in the file.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Replace graph' })).toBeInTheDocument()
+    })
+
     it('names version 0 too: a branch or an imported graph is all in it', () => {
       renderComponent({
         replaces: {

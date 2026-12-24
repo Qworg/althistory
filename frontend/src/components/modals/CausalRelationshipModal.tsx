@@ -33,7 +33,6 @@ export interface CausalRelationshipModalProps {
    * read "Unknown Event".
    */
   eventPool: readonly Event[]
-  availableGraphs?: Array<{ id: string; name: string }>
   /**
    * Create mode: why the pair cannot be linked now (say, someone linked it
    * while the form was open), shown in the form with its button disabled.
@@ -51,10 +50,7 @@ const NEW_LINK: CausalRelationshipData = {
   weight: 0.5,
   evidence: '',
   confidence: 0.7,
-  relationship_type: 'direct',
-  isCrossGraph: false,
-  effectGraphId: undefined,
-  causeGraphId: undefined
+  relationship_type: 'direct'
 }
 
 /** The form as `link` fills it. */
@@ -63,10 +59,7 @@ function formOf(link: CausalRelationship): CausalRelationshipData {
     weight: link.weight,
     evidence: link.evidence,
     confidence: link.confidence,
-    relationship_type: link.relationship_type,
-    isCrossGraph: Boolean(link.isCrossGraph || link.effectGraphId || link.causeGraphId),
-    effectGraphId: link.effectGraphId,
-    causeGraphId: link.causeGraphId
+    relationship_type: link.relationship_type
   }
 }
 
@@ -76,7 +69,6 @@ const FIELD_NAMES: Partial<Record<keyof CausalRelationshipData, string>> = {
   confidence: 'confidence',
   relationship_type: 'relationship type',
   evidence: 'evidence',
-  effectGraphId: 'target graph',
 }
 
 export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = ({
@@ -89,7 +81,6 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   causeEventId,
   effectEventId,
   eventPool,
-  availableGraphs,
   cannotCreateReason = null,
   currentLinks,
   linksAreComplete = false,
@@ -102,8 +93,6 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   // What the form was filled with: what differs from it was edited, and an
   // edit sends only that.
   const filledWith = useRef<CausalRelationshipData>(NEW_LINK)
-  // Why the last save or removal failed, said in the form.
-  const [graphsList, setGraphsList] = useState<Array<{ id: string; name: string }>>(availableGraphs || [])
   const [isLoading, setIsLoading] = useState(false)
   // Evidence is required: shown inline, under the field, once a save was tried
   // without it, and cleared as soon as the person types some.
@@ -118,8 +107,6 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     formNow.current = formData
   }, [formData])
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
-  const graphNames = useRef(new Map<string, string>())
-  graphNames.current = new Map(graphsList.map((graph) => [graph.id, graph.name]))
 
   const addError = useGlobalStore((state) => state.addError)
 
@@ -127,28 +114,6 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     (id: string) => eventPool.find(e => e.id === id),
     [eventPool]
   )
-
-  // Load available graphs for cross-graph reference selection
-  useEffect(() => {
-    if (availableGraphs && availableGraphs.length > 0) {
-      setGraphsList(availableGraphs)
-      return
-    }
-    if (isOpen && typeof apiClient.graphs?.getAll === 'function') {
-      const result = apiClient.graphs.getAll()
-      if (result && typeof result.then === 'function') {
-        result
-          .then(res => {
-            if (res?.graphs) {
-              setGraphsList(res.graphs.map(g => ({ id: g.id, name: g.name })))
-            }
-          })
-          .catch(() => {
-            // Gracefully continue with local-only if graphs endpoint unavailable
-          })
-      }
-    }
-  }, [isOpen, availableGraphs])
 
   // The form is filled when it opens (edit mode) or reset for a new pair
   // (create mode) -- not when the events are refetched, which used to wipe
@@ -185,7 +150,6 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     }
     const said = (field: keyof CausalRelationshipData) => {
       const value = next[field]
-      if (field === 'effectGraphId') return graphNames.current.get(String(value)) ?? (value ? 'another graph' : 'this graph')
       return typeof value === 'number' ? value.toFixed(2) : String(value ?? '')
     }
     const named = (fields: Array<keyof CausalRelationshipData>) => fields.filter((field) => FIELD_NAMES[field])
@@ -256,10 +220,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         weight: formData.weight,
         evidence: formData.evidence.trim(),
         confidence: formData.confidence,
-        relationship_type: formData.relationship_type,
-        ...(formData.isCrossGraph ? { isCrossGraph: true } : {}),
-        ...(formData.effectGraphId ? { effectGraphId: formData.effectGraphId } : {}),
-        ...(formData.causeGraphId ? { causeGraphId: formData.causeGraphId } : {})
+        relationship_type: formData.relationship_type
       }
 
       if (isCreateMode && onCreate && causeEventId && effectEventId) {
@@ -500,49 +461,6 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   <option value="indirect">Indirect</option>
                   <option value="contributory">Contributory</option>
                 </select>
-              </div>
-
-              {/* Target Graph / Cross-Graph Reference */}
-              <div>
-                <label htmlFor="target-graph-select" className="block text-sm font-medium text-ink-secondary mb-2">
-                  Target Graph (Cross-Graph Reference)
-                </label>
-                <select
-                  id="target-graph-select"
-                  aria-label="Target Graph"
-                  value={formData.effectGraphId || ''}
-                  onChange={(e) => {
-                    const targetId = e.target.value
-                    if (targetId) {
-                      setFormData(prev => ({
-                        ...prev,
-                        effectGraphId: targetId,
-                        isCrossGraph: true
-                      }))
-                    } else {
-                      setFormData(prev => ({
-                        ...prev,
-                        effectGraphId: undefined,
-                        isCrossGraph: false
-                      }))
-                    }
-                  }}
-                  className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected focus:border-transparent text-sm"
-                  disabled={isLoading}
-                >
-                  <option value="">Current Graph (Local Link)</option>
-                  {graphsList.map((graph) => (
-                    <option key={graph.id} value={graph.id}>
-                      {graph.name} (Cross-Graph)
-                    </option>
-                  ))}
-                </select>
-                {formData.isCrossGraph && (
-                  <div className="mt-2 flex items-center gap-2 p-2 bg-purple-50 border border-purple-200 rounded-md text-xs text-purple-700" role="status">
-                    <span className="font-semibold">⚡ Cross-Graph Reference:</span>
-                    <span>This link connects across timeline boundaries to target graph {formData.effectGraphId}.</span>
-                  </div>
-                )}
               </div>
 
               {/* Evidence */}
