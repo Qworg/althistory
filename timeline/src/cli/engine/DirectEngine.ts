@@ -1,5 +1,14 @@
-import { ArcHierarchyService } from '@/services/ArcHierarchyService';
-import { CausalParadoxError, ValidationError } from '@/utils/errors';
+import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
+import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
+import { withGraphWrite } from '@/utils/graphWriteLock';
+import type { GraphScopedRepositories } from '@/container';
+import {
+  CausalParadoxError,
+  GraphBeingCopiedError,
+  NotFoundError,
+  TemporalConstraintError,
+  ValidationError,
+} from '@/utils/errors';
 import { IEngine, type GenerationRunHooks } from './IEngine';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import type { GenerationHooks } from '../generator/GenerationHooks';
@@ -193,6 +202,49 @@ export class DirectEngine implements IEngine {
     return this.getInitializedContainer();
   }
 
+  /** "Not found" (exit 4), naming the graph, for one that does not exist or was deleted. */
+  private async requireGraph(id: string): Promise<void> {
+    const container = await this.getInitializedContainer();
+    await container.graphService.requireGraph(id).catch((error) => this.refuseGraph(error, id));
+  }
+
+  /** The repositories of a graph that exists. */
+  private async scopedTo(id: string): Promise<GraphScopedRepositories> {
+    const container = await this.getInitializedContainer();
+    return container.existingGraphRepositories(id).catch((error) => this.refuseGraph(error, id));
+  }
+
+  /** The service's refusal of a graph, as the CLI answers it. */
+  private refuseGraph(error: unknown, id: string): never {
+    if (error instanceof NotFoundError) throw new NotFoundErrorCLI(`Graph not found: ${id}`);
+    if (error instanceof GraphBeingCopiedError) throw new CLIError(error.message);
+    throw error;
+  }
+
+  /**
+   * Refuse an event the write would leave where it does not fit: in an arc the
+   * graph does not hold, or outside the arc's span, unless it already was
+   * (`entityRules.ts`, the rule every door applies).
+   */
+  private async requirePlacement(
+    graphId: string,
+    scoped: GraphScopedRepositories,
+    event: Parameters<typeof placedEvent>[0],
+    before?: Event
+  ): Promise<void> {
+    try {
+      await assertEventPlacement(
+        { arcRepository: scoped.arcRepository, when: async () => momentText(await this.calendarOf(graphId)) },
+        placedEvent(event),
+        before && placedEvent(before)
+      );
+    } catch (error) {
+      if (error instanceof ValidationError || error instanceof TemporalConstraintError)
+        throw new ValidationErrorCLI(error.message);
+      throw error;
+    }
+  }
+
   /**
    * Save every live store without evicting it. Each write is saved before it
    * returns, but a multi-entity command saves once when it ends (see
@@ -292,6 +344,8 @@ export class DirectEngine implements IEngine {
 
   async diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(sourceId);
+    await this.requireGraph(targetId);
     const sourceData = await container.graphRepository.checkout(sourceId);
     const targetData = await container.graphRepository.checkout(targetId);
 
@@ -340,7 +394,11 @@ export class DirectEngine implements IEngine {
     await container.graphService.deleteGraph(id);
   }
 
-  async createEvent(
+  async createEvent(...[graphId, data]: Parameters<IEngine['createEvent']>): ReturnType<IEngine['createEvent']> {
+    return withGraphWrite(graphId, () => this.createEventNow(graphId, data));
+  }
+
+  private async createEventNow(
     graphId: string,
     data: {
       description: string;
@@ -353,16 +411,20 @@ export class DirectEngine implements IEngine {
   ): Promise<EventDto> {
     refuseOverTextLimits(data, ['description', 'actor', 'target']);
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     const read = readAgentTimestamp(data.timestamp, await this.worldCalendarFor(graphId, data.timestamp));
-
-    const created = await scoped.eventRepository.create({
+    const badMetadata = metadataProblem(data.metadata);
+    if (badMetadata) throw new ValidationErrorCLI(badMetadata);
+    const event = {
       description: data.description,
       timestamp: toInstant(read.iso),
       actor: data.actor || 'Unknown',
       target: data.target || 'None',
       metadata: { importance: data.importance ?? 1, ...precisionMetadata(read), ...(data.metadata || {}) },
-    });
+    };
+    await this.requirePlacement(graphId, scoped, event);
+
+    const created = await scoped.eventRepository.create(event);
 
     try {
       await container.graphWriteVersioningService.recordEvent(graphId, created, 'create');
@@ -385,8 +447,8 @@ export class DirectEngine implements IEngine {
     graphId: string,
     filters?: { actor?: string; search?: string; from?: string; to?: string }
   ): Promise<EventDto[]> {
-    const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    await this.getInitializedContainer();
+    const scoped = await this.scopedTo(graphId);
     let events = await scoped.eventRepository.findAll();
 
     if (filters?.actor) {
@@ -432,8 +494,8 @@ export class DirectEngine implements IEngine {
   }
 
   async getEvent(graphId: string, eventId: string): Promise<EventDto> {
-    const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    await this.getInitializedContainer();
+    const scoped = await this.scopedTo(graphId);
     const event = await scoped.eventRepository.findById(eventId);
     if (!event) {
       throw new NotFoundErrorCLI(`Event not found: ${eventId} in graph ${graphId}`);
@@ -450,13 +512,19 @@ export class DirectEngine implements IEngine {
   }
 
   async updateEvent(
+    ...[graphId, eventId, data]: Parameters<IEngine['updateEvent']>
+  ): ReturnType<IEngine['updateEvent']> {
+    return withGraphWrite(graphId, () => this.updateEventNow(graphId, eventId, data));
+  }
+
+  private async updateEventNow(
     graphId: string,
     eventId: string,
     data: Partial<{ description: string; timestamp: string; actor?: string; target?: string }>
   ): Promise<EventDto> {
     refuseOverTextLimits(data, ['description', 'actor', 'target']);
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     const updatePayload: UpdateEventRequest = {};
     if (data.description !== undefined) updatePayload.description = data.description;
     if (data.actor !== undefined) updatePayload.actor = data.actor;
@@ -474,6 +542,9 @@ export class DirectEngine implements IEngine {
           if (error instanceof CausalParadoxError) throw new ValidationErrorCLI(error.message);
           throw error;
         }
+        // Nor may it leave the event outside the arc it is in.
+        const moved = { ...existing.toJSON(), ...updatePayload };
+        await this.requirePlacement(graphId, scoped, moved, existing);
       }
     }
 
@@ -499,9 +570,13 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  async deleteEvent(graphId: string, eventId: string): Promise<void> {
+  async deleteEvent(...[graphId, eventId]: Parameters<IEngine['deleteEvent']>): ReturnType<IEngine['deleteEvent']> {
+    return withGraphWrite(graphId, () => this.deleteEventNow(graphId, eventId));
+  }
+
+  private async deleteEventNow(graphId: string, eventId: string): Promise<void> {
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     const deleted = await scoped.eventRepository.delete(eventId);
     if (!deleted) {
       throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
@@ -517,13 +592,17 @@ export class DirectEngine implements IEngine {
     }
   }
 
-  async createArc(
+  async createArc(...[graphId, data]: Parameters<IEngine['createArc']>): ReturnType<IEngine['createArc']> {
+    return withGraphWrite(graphId, () => this.createArcNow(graphId, data));
+  }
+
+  private async createArcNow(
     graphId: string,
     data: { name: string; startTime: string; endTime: string; description?: string; parentArcId?: string }
   ): Promise<ArcDto> {
     refuseOverTextLimits(data, ['name', 'description']);
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     // Read as the event tools read a time, and as the remote engine reads it.
     const start = toInstant(
       readAgentTimestamp(data.startTime, await this.worldCalendarFor(graphId, data.startTime)).iso
@@ -570,8 +649,8 @@ export class DirectEngine implements IEngine {
   }
 
   async listArcs(graphId: string): Promise<ArcDto[]> {
-    const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    await this.getInitializedContainer();
+    const scoped = await this.scopedTo(graphId);
     const arcs = await scoped.arcRepository.findAll();
     return arcs.map((a) => ({
       id: a.id,
@@ -586,8 +665,8 @@ export class DirectEngine implements IEngine {
   }
 
   async getArc(graphId: string, arcId: string): Promise<ArcDto> {
-    const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    await this.getInitializedContainer();
+    const scoped = await this.scopedTo(graphId);
     const arc = await scoped.arcRepository.findById(arcId);
     if (!arc) {
       throw new NotFoundErrorCLI(`Arc not found: ${arcId} in graph ${graphId}`);
@@ -604,16 +683,21 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  async deleteArc(graphId: string, arcId: string): Promise<void> {
+  async deleteArc(...[graphId, arcId]: Parameters<IEngine['deleteArc']>): ReturnType<IEngine['deleteArc']> {
+    return withGraphWrite(graphId, () => this.deleteArcNow(graphId, arcId));
+  }
+
+  private async deleteArcNow(graphId: string, arcId: string): Promise<void> {
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     // Its child arcs move up to its parent (or to the top), and the delete is
     // versioned as the API's is: left alone, the version head kept the arc.
     const { deleted } = await new ArcHierarchyService(container.graphWriteVersioningService)
       .deleteArc(graphId, { arcRepository: scoped.arcRepository, eventRepository: scoped.eventRepository }, arcId)
       .catch((error) => {
         // A child that would not fit its new parent refuses the delete.
-        if (error instanceof ValidationError) throw new ValidationErrorCLI(error.message);
+        if (error instanceof ValidationError || error instanceof TemporalConstraintError)
+          throw new ValidationErrorCLI(error.message);
         throw error;
       });
     if (!deleted) {
@@ -627,9 +711,15 @@ export class DirectEngine implements IEngine {
    * The arc is recorded on the event's metadata, which is where the
    * validator, the exporters and the dot renderer look for it.
    */
-  async assignEventToArc(graphId: string, eventId: string, arcId: string): Promise<EventDto> {
+  async assignEventToArc(
+    ...[graphId, eventId, arcId]: Parameters<IEngine['assignEventToArc']>
+  ): ReturnType<IEngine['assignEventToArc']> {
+    return withGraphWrite(graphId, () => this.assignEventToArcNow(graphId, eventId, arcId));
+  }
+
+  private async assignEventToArcNow(graphId: string, eventId: string, arcId: string): Promise<EventDto> {
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
 
     const event = await scoped.eventRepository.findById(eventId);
     if (!event) {
@@ -640,9 +730,9 @@ export class DirectEngine implements IEngine {
       throw new NotFoundErrorCLI(`Arc not found: ${arcId} in graph ${graphId}`);
     }
 
-    const updated = await scoped.eventRepository.update(eventId, {
-      metadata: { ...(event.metadata || {}), arcId },
-    });
+    const metadata = { ...(event.metadata || {}), arcId };
+    await this.requirePlacement(graphId, scoped, { ...event.toJSON(), metadata }, event);
+    const updated = await scoped.eventRepository.update(eventId, { metadata });
     if (!updated) {
       throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
     }
@@ -666,15 +756,24 @@ export class DirectEngine implements IEngine {
   }
 
   async createCausalLink(
+    ...[graphId, data]: Parameters<IEngine['createCausalLink']>
+  ): ReturnType<IEngine['createCausalLink']> {
+    return withGraphWrite(graphId, () => this.createCausalLinkNow(graphId, data));
+  }
+
+  private async createCausalLinkNow(
     graphId: string,
     data: { causeId: string; effectId: string; weight?: number; type?: string; reasoning?: string }
   ): Promise<CausalRelationshipDto> {
     // Every link says why: refused before anything is read.
     const evidence = readLinkEvidence(data.reasoning);
     if (evidence === undefined) throw new ValidationErrorCLI(LINK_EVIDENCE_REQUIRED);
+    if (data.weight !== undefined && !isScore(data.weight)) {
+      throw new ValidationErrorCLI('The weight of a link must be a number between 0 and 1');
+    }
 
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
 
     // Verify temporal constraint: the cause may not follow the effect
     const cause = await scoped.eventRepository.findById(data.causeId);
@@ -721,8 +820,8 @@ export class DirectEngine implements IEngine {
   }
 
   async listCausalLinks(graphId: string): Promise<CausalRelationshipDto[]> {
-    const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    await this.getInitializedContainer();
+    const scoped = await this.scopedTo(graphId);
     const rels = await scoped.causalService.getAllRelationships();
     return rels.map((r) => ({
       id: r.id,
@@ -735,9 +834,15 @@ export class DirectEngine implements IEngine {
     }));
   }
 
-  async deleteCausalLink(graphId: string, causeId: string, effectId: string): Promise<void> {
+  async deleteCausalLink(
+    ...[graphId, causeId, effectId]: Parameters<IEngine['deleteCausalLink']>
+  ): ReturnType<IEngine['deleteCausalLink']> {
+    return withGraphWrite(graphId, () => this.deleteCausalLinkNow(graphId, causeId, effectId));
+  }
+
+  private async deleteCausalLinkNow(graphId: string, causeId: string, effectId: string): Promise<void> {
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     const deletedId = await scoped.causalService.deleteCausalLink(causeId, effectId);
     // Versioned as the API's delete is, or a rollback or an export would
     // still hold the link.
@@ -749,8 +854,8 @@ export class DirectEngine implements IEngine {
   }
 
   async findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }> {
-    const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    await this.getInitializedContainer();
+    const scoped = await this.scopedTo(graphId);
     const fromEvent = await scoped.eventRepository.findById(fromId);
     if (!fromEvent) throw new NotFoundErrorCLI(`Event not found: ${fromId}`);
     const toEvent = await scoped.eventRepository.findById(toId);
@@ -805,7 +910,8 @@ export class DirectEngine implements IEngine {
       dryRun?: boolean;
     }
   ): Promise<IngestResultDto> {
-    return deferLiveStoreSaves(() => this.persistExtractedEntitiesNow(target, extracted, options));
+    const persist = () => deferLiveStoreSaves(() => this.persistExtractedEntitiesNow(target, extracted, options));
+    return target.graphId && !options.dryRun ? withGraphWrite(target.graphId, persist) : persist();
   }
 
   private async persistExtractedEntitiesNow(
@@ -1173,6 +1279,7 @@ export class DirectEngine implements IEngine {
   }
 
   async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {
+    if (graphId) await this.requireGraph(graphId);
     // The graph is made (without -g) only once the text has been read and checked.
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Ingested Text History' };
     const llmClient =
@@ -1196,6 +1303,7 @@ export class DirectEngine implements IEngine {
   }
 
   async ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto> {
+    if (graphId) await this.requireGraph(graphId);
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Web Document Ingestion' };
     const llmClient = createLLMClient({
       provider: options.provider,
@@ -1226,6 +1334,7 @@ export class DirectEngine implements IEngine {
   }
 
   async ingestWikidata(graphId: string | undefined, options: IngestWikidataOptions): Promise<IngestResultDto> {
+    if (graphId) await this.requireGraph(graphId);
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Wikidata Ingestion' };
     const extractor = new WikidataExtractor({
       httpClient: this.httpClient ?? new PoliteHttpClient(new FetchHttpClient()),
@@ -1261,6 +1370,7 @@ export class DirectEngine implements IEngine {
 
   async generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(options.sourceGraphId);
     const llmClient = createLLMClient({
       provider: options.provider,
       model: options.model,
@@ -1276,6 +1386,7 @@ export class DirectEngine implements IEngine {
 
   async generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(options.graphId);
     const llmClient = createLLMClient({
       provider: options.provider,
       model: options.model,
@@ -1291,6 +1402,7 @@ export class DirectEngine implements IEngine {
 
   async generateSimulate(options: GenerateSimulateOptions): Promise<GenerationResultDto> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(options.graphId);
 
     const request: SimulationRequest = {
       graphId: options.graphId,
@@ -1316,11 +1428,11 @@ export class DirectEngine implements IEngine {
 
   async validateGraph(graphId: string, strict?: boolean, autoRepair?: boolean): Promise<ValidationReportDto> {
     const container = await this.getInitializedContainer();
-    const scoped = await container.graphScopedRepositories(graphId);
+    const scoped = await this.scopedTo(graphId);
     const validator = new GraphValidator();
     const calendar = await this.calendarOf(graphId);
     // An auto-repair writes many entities: saved once, when it is done (#56).
-    return deferLiveStoreSaves(() =>
+    const validate = () =>
       validator.validate(graphId, scoped, {
         strict,
         autoRepair,
@@ -1334,8 +1446,8 @@ export class DirectEngine implements IEngine {
             id,
             updates
           ),
-      })
-    );
+      });
+    return autoRepair ? withGraphWrite(graphId, () => deferLiveStoreSaves(validate)) : validate();
   }
 
   /**
@@ -1404,10 +1516,7 @@ export class DirectEngine implements IEngine {
    */
   async exportGraph(graphId: string, format: ExportFormat = 'json', outputPath?: string): Promise<ExportResultDto> {
     const container = await this.getInitializedContainer();
-    const graph = await container.graphRepository.findById(graphId);
-    if (!graph) {
-      throw new NotFoundErrorCLI(`Graph not found: ${graphId}`);
-    }
+    await this.requireGraph(graphId);
     const options: ExportOptions = { graphId, scope: 'full', includeProvenance: false };
     const service = container.exportService;
     let document: string;

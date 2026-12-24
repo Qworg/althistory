@@ -110,7 +110,9 @@ import { StreamSessionManager } from './StreamSession';
 import type { StreamSession, StreamSessionRefusalReason } from './StreamSession';
 import type { CreateEventRequest } from '@/models/Event';
 import type { CreateArcRequest } from '@/models/Arc';
-import { ArcHierarchySession } from '@/services/ArcHierarchyService';
+import { ArcHierarchySession, momentText } from '@/services/ArcHierarchyService';
+import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { CausalRelationshipType } from '@/models/relationships';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import { isRecord, readNonEmptyString } from './StreamProtocol';
@@ -1180,15 +1182,12 @@ export class StreamHandler {
       }
     }
 
-    if (entityType === 'event') {
-      await this.writeEvent(ws, context, data, requestId);
-      return;
-    }
-    if (entityType === 'arc') {
-      await this.writeArc(ws, context, data, requestId);
-      return;
-    }
-    await this.writeRelationship(ws, context, data, requestId);
+    // The only write on its graph, from its checks to its version.
+    await withGraphWrite(context.graphId, async () => {
+      if (entityType === 'event') await this.writeEvent(ws, context, data, requestId);
+      else if (entityType === 'arc') await this.writeArc(ws, context, data, requestId);
+      else await this.writeRelationship(ws, context, data, requestId);
+    });
   }
 
   // --- The live change feed -------------------------------------------------
@@ -1467,7 +1466,12 @@ export class StreamHandler {
     }
 
     try {
-      const { eventRepository } = await this.deps.graphScopedRepositories(context.graphId);
+      const { eventRepository, arcRepository } = await this.deps.graphScopedRepositories(context.graphId);
+      // As every write of an event: an arc it names must be one of the graph's, and hold its date.
+      await assertEventPlacement(
+        { arcRepository, when: async () => momentText(await this.calendarOf(context.graphId)) },
+        placedEvent(converted.value)
+      );
       if (!this.mayPersist(ws, context, 'event', requestId)) {
         return;
       }
@@ -1985,6 +1989,11 @@ async function toCreateEventRequest(
     return { ok: false, error: time.error };
   }
 
+  const badMetadata = metadataProblem(data.metadata);
+  if (badMetadata) {
+    return { ok: false, error: badMetadata };
+  }
+
   const value: CreateEventRequest = { description, actor, target, timestamp: time.value.date };
   const metadata = newDateMetadata(isRecord(data.metadata) ? data.metadata : undefined, undefined, {
     precision: time.value.precision ?? 'day',
@@ -2060,8 +2069,11 @@ interface StreamCausalRelationshipInput {
 function toCreateCausalRelationshipInput(data: Record<string, unknown>): Converted<StreamCausalRelationshipInput> {
   const causeEventId = readNonEmptyString(data, 'cause_event_id') ?? readNonEmptyString(data, 'causeEventId');
   const effectEventId = readNonEmptyString(data, 'effect_event_id') ?? readNonEmptyString(data, 'effectEventId');
-  const weight = typeof data.weight === 'number' && !Number.isNaN(data.weight) ? data.weight : 0.5;
-  const confidence = typeof data.confidence === 'number' && !Number.isNaN(data.confidence) ? data.confidence : 0.8;
+  const weight = data.weight ?? 0.5;
+  const confidence = data.confidence ?? 0.8;
+  if (!isScore(weight) || !isScore(confidence)) {
+    return { ok: false, error: `${isScore(weight) ? 'confidence' : 'weight'} must be a number between 0 and 1` };
+  }
   // Required, as at every door: `reasoning` is accepted as an older name for it.
   const evidence = readLinkEvidence(data.evidence) ?? readLinkEvidence(data.reasoning);
   // An unknown type is refused, as at POST /api/causal/link (#86), not stored as `direct`.

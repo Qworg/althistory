@@ -8,6 +8,8 @@
  * Pass 5: Integrity verification pass ensuring temporal constraints and DAG acyclicity
  */
 
+import { arcSpan, distanceOutside } from '@/services/entityRules';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
@@ -273,6 +275,11 @@ function lowerFirst(text: string): string {
 export function parseTimeWindow(value: string, calendar?: WorldCalendarSet): { start: number; end: number } {
   const { start, end } = parseTimeWindowExact(value, calendar);
   return { start: Number(start), end: Number(end) };
+}
+
+/** The arc a generated event is recorded in: the one made to hold it, when its date is within that arc. */
+function inArc(arc: Arc, timestamp: string): { arcId?: string } {
+  return distanceOutside(toInstant(timestamp), arcSpan(arc)) === 0n ? { arcId: arc.id } : {};
 }
 
 /**
@@ -1000,7 +1007,7 @@ export class TimelineGenerator {
         timestamp: toInstant(e.timestamp),
         actor: e.actor,
         target: e.target,
-        metadata: { ...dateMetadataOf(e), importance: e.importance, arcId: arc.id },
+        metadata: { ...dateMetadataOf(e), importance: e.importance, ...inArc(arc, e.timestamp) },
       });
       try {
         await container.graphWriteVersioningService.recordEvent(branchedGraphId, created, 'create');
@@ -1278,42 +1285,48 @@ export class TimelineGenerator {
         expansionEnd = instantOfAxisTime(windowEnd) ?? new Date(NaN);
       }
     }
-    const createdArc = await scoped.arcRepository.create({
-      name: expansionArcName,
-      description: expansionParent
-        ? `Sub-arc of ${expansionParent.name} holding ${count} interpolated events`
-        : `Arc holding ${count} interpolated events`,
-      start_time: expansionStart,
-      end_time: expansionEnd,
-      level: expansionParent ? expansionParent.level + 1 : 0,
-      metadata: expansionParent ? { parentArcId: expansionParent.id } : {},
+    const createdArc = await withGraphWrite(options.graphId, async () => {
+      const made = await scoped.arcRepository.create({
+        name: expansionArcName,
+        description: expansionParent
+          ? `Sub-arc of ${expansionParent.name} holding ${count} interpolated events`
+          : `Arc holding ${count} interpolated events`,
+        start_time: expansionStart,
+        end_time: expansionEnd,
+        level: expansionParent ? expansionParent.level + 1 : 0,
+        metadata: expansionParent ? { parentArcId: expansionParent.id } : {},
+      });
+      // Recorded in the graph's history, like everything else the generator
+      // writes: a merge or rollback rebuilds the live store from that history,
+      // and an unrecorded expansion vanished from the graph.
+      try {
+        await container.graphWriteVersioningService.recordArc(options.graphId, made, 'create');
+      } catch {
+        // Best effort
+      }
+      return made;
     });
-    // Recorded in the graph's history, like everything else the generator
-    // writes: a merge or rollback rebuilds the live store from that history,
-    // and an unrecorded expansion vanished from the graph.
-    try {
-      await container.graphWriteVersioningService.recordArc(options.graphId, createdArc, 'create');
-    } catch {
-      // Best effort
-    }
     run.written.arcs += 1;
     run.report('arcs', 'Wrote the expansion arc');
 
     const createdEvents: EventDto[] = [];
     for (const e of intermediateEvents) {
       run.checkpoint();
-      const created = await scoped.eventRepository.create({
-        description: e.description,
-        timestamp: toInstant(e.timestamp),
-        actor: e.actor,
-        target: e.target,
-        metadata: { ...dateMetadataOf(e), importance: e.importance, arcId: createdArc.id },
+      const created = await withGraphWrite(options.graphId, async () => {
+        const made = await scoped.eventRepository.create({
+          description: e.description,
+          timestamp: toInstant(e.timestamp),
+          actor: e.actor,
+          target: e.target,
+          metadata: { ...dateMetadataOf(e), importance: e.importance, ...inArc(createdArc, e.timestamp) },
+        });
+        try {
+          await container.graphWriteVersioningService.recordEvent(options.graphId, made, 'create');
+        } catch {
+          // Best effort
+        }
+        return made;
       });
-      try {
-        await container.graphWriteVersioningService.recordEvent(options.graphId, created, 'create');
-      } catch {
-        // Best effort
-      }
       createdEvents.push({
         id: created.id,
         graphId: options.graphId,

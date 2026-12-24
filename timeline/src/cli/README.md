@@ -5,8 +5,9 @@ JSON on stdout, writes its progress to stderr, and answers with a semantic
 exit code (`0` success, `1` general error, `2` validation failed, `3`
 authentication failed, `4` not found, `5` connection failed). The codes mean
 the same in both modes: a service's own refusal in direct mode (a weight out
-of range, a cause after its effect, a missing entity) exits `2` or `4`, as the
-daemon's answer does in remote mode, and an error's `meta.mode` names the mode
+of range, a cause after its effect, an event outside its arc, a missing entity,
+a graph that does not exist or was deleted) exits `2` or `4`, as the daemon's
+answer does in remote mode, and an error's `meta.mode` names the mode
 the command ran in, or would have (a flag the CLI refuses before it chooses).
 `bin/althistory` runs the TypeScript without type-checking it each time
 (`TS_NODE_TRANSPILE_ONLY`, on unless you set it to `false`), which cuts a

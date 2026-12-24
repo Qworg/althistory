@@ -18,6 +18,7 @@ import type { GraphScopedRepositories } from '@/container';
 import { createLogger } from '@/utils/logger';
 import { deferLiveStoreSaves, flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { fitText } from '@/utils/inputLimits';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 
 /**
  * Domains the simulation engine can evolve a timeline through.
@@ -356,65 +357,68 @@ export class SimulationService {
       const step: SimulationStep = { index, event, pressure };
 
       if (!dryRun) {
-        const persisted = await repositories.eventRepository.create({
-          description: event.description,
-          actor: event.actor,
-          target: event.target,
-          timestamp: event.timestamp,
-          metadata: event.metadata,
-        });
-        await this.record(
-          graphId,
-          index,
-          kept,
-          'event',
-          persisted.id,
-          persisted.id,
-          () => this.recorder?.recordEvent(graphId, persisted, 'create', { undoneOnFailure: true }),
-          async () => void (await repositories.eventRepository.delete(persisted.id))
-        );
-        kept.events.push(persisted.id);
-
-        const relationship = this.buildRelationship(stepDomain, pressure, aggressiveness);
-        const link = await repositories.causalService.createCausalLink(precursor, persisted, relationship);
-        try {
+        // The milestone, its link and their versions in one turn on the graph.
+        await withGraphWrite(graphId, async () => {
+          const persisted = await repositories.eventRepository.create({
+            description: event.description,
+            actor: event.actor,
+            target: event.target,
+            timestamp: event.timestamp,
+            metadata: event.metadata,
+          });
           await this.record(
             graphId,
             index,
             kept,
-            'relationship',
-            link.id,
+            'event',
             persisted.id,
-            () => this.recorder?.recordRelationship(graphId, link, 'create', { undoneOnFailure: true }),
-            () => repositories.causalService.deleteCausalLinkById(link)
+            persisted.id,
+            () => this.recorder?.recordEvent(graphId, persisted, 'create', { undoneOnFailure: true }),
+            async () => void (await repositories.eventRepository.delete(persisted.id))
           );
-        } catch (error) {
-          // The milestone stays, versioned (the error's `kept` names it): a
-          // stream client is sent it, without its link, before the error --
-          // once it is on disk, as every step is. A failure to report it is
-          // logged; the error the caller gets is still why the run stopped.
-          if (onStep) {
-            try {
-              await flushDeferredLiveStoreSaves();
-              await onStep({ index, event: persisted, pressure });
-            } catch (reportError) {
-              simulationLogger.error('The milestone a failed link left could not be reported', reportError, {
-                graphId,
-                step: index + 1,
-                milestoneId: persisted.id,
-              });
-            }
-          }
-          throw error;
-        }
-        kept.relationships.push(link.id);
+          kept.events.push(persisted.id);
 
-        step.event = persisted;
-        step.causalLink = link;
-        relationships.push(link);
-        generatedEvents.push(persisted);
-        previousEvent = persisted;
-        cursorEvent = persisted;
+          const relationship = this.buildRelationship(stepDomain, pressure, aggressiveness);
+          const link = await repositories.causalService.createCausalLink(precursor, persisted, relationship);
+          try {
+            await this.record(
+              graphId,
+              index,
+              kept,
+              'relationship',
+              link.id,
+              persisted.id,
+              () => this.recorder?.recordRelationship(graphId, link, 'create', { undoneOnFailure: true }),
+              () => repositories.causalService.deleteCausalLinkById(link)
+            );
+          } catch (error) {
+            // The milestone stays, versioned (the error's `kept` names it): a
+            // stream client is sent it, without its link, before the error --
+            // once it is on disk, as every step is. A failure to report it is
+            // logged; the error the caller gets is still why the run stopped.
+            if (onStep) {
+              try {
+                await flushDeferredLiveStoreSaves();
+                await onStep({ index, event: persisted, pressure });
+              } catch (reportError) {
+                simulationLogger.error('The milestone a failed link left could not be reported', reportError, {
+                  graphId,
+                  step: index + 1,
+                  milestoneId: persisted.id,
+                });
+              }
+            }
+            throw error;
+          }
+          kept.relationships.push(link.id);
+
+          step.event = persisted;
+          step.causalLink = link;
+          relationships.push(link);
+          generatedEvents.push(persisted);
+          previousEvent = persisted;
+          cursorEvent = persisted;
+        });
       } else {
         generatedEvents.push(event);
         previousEvent = event;

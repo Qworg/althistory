@@ -3,7 +3,7 @@
  */
 
 import { toAxisTime } from '@althistory/calendar';
-import type { WorldCalendarSet } from '@althistory/calendar';
+import type { AxisTime, WorldCalendarSet } from '@althistory/calendar';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,9 +11,11 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
+import { type ExportAdjustments, exportableData } from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
 import { NotFoundError } from '../utils/errors';
 import { createLogger, ILogger } from '../utils/logger';
+import { rangeBound } from '../utils/rangeBound';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import { type ExportVersion, READABLE_EXPORT_VERSIONS, exportVersionOf } from '../utils/exportVersion';
 
@@ -37,6 +39,8 @@ export interface ExportMetadata {
   graphVersion: number;
   checksum: string;
   filters?: ExportFilters;
+  /** What was settled so that the document can be imported; absent when nothing was (see exportable.ts). */
+  adjustments?: ExportAdjustments;
   /** The graph's own calendar, when it has one. Outside the checksum, like the rest of `metadata`. */
   calendar?: WorldCalendarSet;
 }
@@ -254,6 +258,12 @@ const DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD = 10_000;
 /**
  * Service for exporting graph data
  */
+/** A filter's range on the axis; null where a bound names no time (which matches nothing). */
+interface FilterRange {
+  start: AxisTime | null;
+  end: AxisTime | null;
+}
+
 /** An arc's parent: its own field, or the `parentArcId` its metadata records. */
 function parentArcIdOf(field: unknown, metadata: unknown): string | null {
   if (typeof field === 'string' && field) return field;
@@ -323,7 +333,7 @@ export class ExportService {
       // tree either way -- while the guard exists to stop this method building
       // the *document*, which is the allocation on top of the tree.
       data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
-      scoped = isFiltered ? this.applyFilters(data, options.filters!) : data;
+      scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
@@ -341,7 +351,9 @@ export class ExportService {
       );
     }
 
-    // Convert to export format
+    // Convert to export format, as an import takes it back
+    const settled = exportableData(scoped, options.graphId, data.arcs);
+    scoped = settled.data;
     const exportData = this.convertToExportFormat(scoped);
 
     // Req 4.4: embed the referenced entity when the caller asked for it and
@@ -366,6 +378,7 @@ export class ExportService {
         graphVersion: versionRef?.version ?? 0,
         checksum: '', // Will be calculated
         filters: options.scope === 'filtered' ? options.filters : undefined,
+        ...(settled.adjustments ? { adjustments: settled.adjustments } : {}),
         ...(graph.calendar ? { calendar: graph.calendar } : {}),
       },
       data: exportData,
@@ -443,7 +456,10 @@ export class ExportService {
     }
 
     const data = await this.graphRepository.checkout(options.graphId, options.version);
-    const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
+    const scoped =
+      options.scope === 'filtered' && options.filters
+        ? this.applyFilters(data, options.filters, (await this.graphRepository.findById(options.graphId))?.calendar)
+        : data;
 
     return (
       Object.keys(scoped.events).length +
@@ -491,7 +507,11 @@ export class ExportService {
     const versionRef = await this.resolveVersionRef(options);
     const data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
 
-    const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
+    const { data: scoped, adjustments } = exportableData(
+      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
+      options.graphId,
+      data.arcs
+    );
 
     const filePath = outputPath || path.join(this.dataDir, 'exports', `export_${options.graphId}_${Date.now()}.json`);
     await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
@@ -518,6 +538,7 @@ export class ExportService {
       graphVersion: versionRef?.version ?? 0,
       checksum,
       filters: options.scope === 'filtered' ? options.filters : undefined,
+      ...(adjustments ? { adjustments } : {}),
       ...(graph.calendar ? { calendar: graph.calendar } : {}),
     };
 
@@ -780,7 +801,18 @@ export class ExportService {
 
   // Private helper methods
 
-  private applyFilters(data: ResolvedGraphData, filters: ExportFilters): ResolvedGraphData {
+  private applyFilters(
+    data: ResolvedGraphData,
+    filters: ExportFilters,
+    calendar: WorldCalendarSet | undefined
+  ): ResolvedGraphData {
+    // The range on the axis, exactly: a double cannot order moments a second
+    // apart past ±285,000 years. An end without a time is the whole of the
+    // day, month or year it names.
+    const range = filters.timeRange && {
+      start: toAxisTime(rangeBound(filters.timeRange.start, 'start', calendar)),
+      end: toAxisTime(rangeBound(filters.timeRange.end, 'end', calendar)),
+    };
     const result: ResolvedGraphData = {
       events: {},
       arcs: {},
@@ -790,14 +822,14 @@ export class ExportService {
 
     // Filter events
     for (const [id, event] of Object.entries(data.events)) {
-      if (this.eventMatchesFilters(event as Record<string, unknown>, filters)) {
+      if (this.eventMatchesFilters(event as Record<string, unknown>, filters, range)) {
         result.events[id] = event;
       }
     }
 
     // Filter arcs
     for (const [id, arc] of Object.entries(data.arcs)) {
-      if (this.arcMatchesFilters(arc as Record<string, unknown>, filters)) {
+      if (this.arcMatchesFilters(arc as Record<string, unknown>, filters, range)) {
         result.arcs[id] = arc;
       }
     }
@@ -850,7 +882,11 @@ export class ExportService {
     return result;
   }
 
-  private eventMatchesFilters(event: Record<string, unknown>, filters: ExportFilters): boolean {
+  private eventMatchesFilters(
+    event: Record<string, unknown>,
+    filters: ExportFilters,
+    range: FilterRange | undefined
+  ): boolean {
     // Check specific event IDs
     if (filters.eventIds && filters.eventIds.length > 0) {
       if (!filters.eventIds.includes(event.id as string)) {
@@ -859,11 +895,9 @@ export class ExportService {
     }
 
     // Check time range
-    if (filters.timeRange) {
-      // Exactly, on the axis: a double cannot order moments a second apart past ±285,000 years.
+    if (range) {
       const timestamp = toAxisTime(event.timestamp);
-      const start = toAxisTime(filters.timeRange.start);
-      const end = toAxisTime(filters.timeRange.end);
+      const { start, end } = range;
 
       if (timestamp === null || start === null || end === null || timestamp < start || timestamp > end) {
         return false;
@@ -887,7 +921,11 @@ export class ExportService {
     return true;
   }
 
-  private arcMatchesFilters(arc: Record<string, unknown>, filters: ExportFilters): boolean {
+  private arcMatchesFilters(
+    arc: Record<string, unknown>,
+    filters: ExportFilters,
+    range: FilterRange | undefined
+  ): boolean {
     // Check specific arc IDs
     if (filters.arcIds && filters.arcIds.length > 0) {
       if (!filters.arcIds.includes(arc.id as string)) {
@@ -896,11 +934,10 @@ export class ExportService {
     }
 
     // Check time range (arc must overlap with filter range)
-    if (filters.timeRange) {
+    if (range) {
       const arcStart = toAxisTime(arc.start_time);
       const arcEnd = toAxisTime(arc.end_time);
-      const filterStart = toAxisTime(filters.timeRange.start);
-      const filterEnd = toAxisTime(filters.timeRange.end);
+      const { start: filterStart, end: filterEnd } = range;
       if (arcStart === null || arcEnd === null || filterStart === null || filterEnd === null) return false;
 
       // Arc overlaps if it starts before filter ends and ends after filter starts

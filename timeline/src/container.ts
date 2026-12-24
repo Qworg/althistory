@@ -129,6 +129,8 @@ export interface ServiceContainer {
   // Graph-scoped repositories and the live-store registry they draw from
   graphContextStore: GraphContextStore;
   graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
+  /** The same, refusing (`NotFoundError`) a graph that does not exist or was deleted. */
+  existingGraphRepositories(graphId: string): Promise<GraphScopedRepositories>;
 
   // Phase 1 I/O repositories
   graphRepository: GraphRepository;
@@ -345,6 +347,15 @@ export class Container implements ServiceContainer {
       });
     }
     return this._graphContextStore;
+  }
+
+  /**
+   * The repositories of a graph that exists, for a caller that takes a graph's
+   * id from a person or a program and does not go through `graphContext`.
+   */
+  async existingGraphRepositories(graphId: string): Promise<GraphScopedRepositories> {
+    await this.graphService.requireGraph(graphId);
+    return this.graphScopedRepositories(graphId);
   }
 
   /**

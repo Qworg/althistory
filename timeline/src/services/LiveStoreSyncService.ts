@@ -32,6 +32,7 @@ import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
 import { AppError, LiveStoreRebuildPendingError } from '@/utils/errors';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { detachedFromRequest, rethrowCancellation } from '@/utils/requestBudget';
 
 /** How long after a failed retry of a graph's rebuild the next may start. */
@@ -193,6 +194,13 @@ export class LiveStoreSyncService {
   }
 
   async materialize(graphId: string, reason: ReplacedReason = 'sync'): Promise<MaterializeResult> {
+    // No write lands while the live store is replaced: it would be cleared
+    // away, or written to a store half of the old graph and half of the new.
+    // (The operation that replaced the head usually holds the turn already.)
+    return withGraphWrite(graphId, () => this.materializeNow(graphId, reason));
+  }
+
+  private async materializeNow(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
     const previous = this.inFlight.get(graphId);
     const run = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(() =>
       this.replace(graphId, reason)

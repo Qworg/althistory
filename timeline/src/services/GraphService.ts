@@ -26,6 +26,8 @@ import { validateMergedEntity, describeMergedEntityProblems } from './mergedEnti
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { type WorldCalendarSet, calendarSetFromInput, toAxisTime } from '@althistory/calendar';
+import { assertSafeGraphId } from '@/utils/GraphContextStore';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
 
@@ -235,7 +237,7 @@ export class GraphService {
   }
 
   /**
-   * A graph to read or change: missing is a 404, and a copy still filling is
+   * A graph to read or change: missing or deleted is a 404, and a copy still filling is
    * a 409, since it is incomplete until the copy ends (#47).
    */
   private async usableGraph(
@@ -243,13 +245,32 @@ export class GraphService {
     notFound = 'Graph not found'
   ): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
     const graph = await this.graphRepository.findById(id);
-    if (!graph) {
+    // A deleted graph is not found, as `X-Graph-Id` answers.
+    if (!graph || graph.status === 'deleted') {
       throw new NotFoundError(notFound, 'Graph', id);
     }
     if (graph.status === 'copying') {
       throw new GraphBeingCopiedError(id);
     }
     return graph;
+  }
+
+  /**
+   * Refuse a graph that cannot be read or written as an open one: one that
+   * does not exist or was deleted is not found, as `X-Graph-Id` answers, and
+   * one still being copied is refused. What opens a live store by a graph's id
+   * asks first (`Container.existingGraphRepositories`): the store is made on
+   * first use, so a mistyped id read from, and wrote to, a graph nobody could
+   * see.
+   */
+  async requireGraph(id: string): Promise<void> {
+    try {
+      assertSafeGraphId(id);
+    } catch (error) {
+      if (error instanceof ValidationError) throw new NotFoundError('Graph not found', 'Graph', id);
+      throw error;
+    }
+    await this.usableGraph(id);
   }
 
   /**
@@ -445,6 +466,10 @@ export class GraphService {
    * Rollback a graph to a specific version
    */
   async rollbackGraph(graphId: string, version: number, userId?: string): Promise<VersionRef> {
+    return withGraphWrite(graphId, () => this.rollbackGraphNow(graphId, version, userId));
+  }
+
+  private async rollbackGraphNow(graphId: string, version: number, userId?: string): Promise<VersionRef> {
     await this.usableGraph(graphId);
 
     // Verify the target version exists
@@ -528,6 +553,11 @@ export class GraphService {
    * actually merged.
    */
   async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
+    // The only write on the target, from the head it is computed against to the live store it leaves.
+    return withGraphWrite(targetGraphId, () => this.mergeGraphNow(targetGraphId, request));
+  }
+
+  private async mergeGraphNow(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
     // Rate limit merge operations (expensive)
     if (!this.rateLimiter.canProceed('merge')) {
       throw new ValidationError(

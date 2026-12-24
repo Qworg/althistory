@@ -48,6 +48,7 @@ import type { VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
+import { withGraphWrite } from '../utils/graphWriteLock';
 import {
   type ImportGraphState,
   type ImportPlan,
@@ -319,6 +320,12 @@ export class ImportService {
   /** Whether a copy is still filling the graph: nothing is imported into it, nor validated against it, until it completes (#47). */
   async isBeingCopied(graphId: string): Promise<boolean> {
     return (await this.graphRepository.findById(graphId).catch(() => null))?.status === 'copying';
+  }
+
+  /** Whether a graph is there to import into (a deleted one is not). */
+  async hasGraph(graphId: string): Promise<boolean> {
+    const graph = await this.graphRepository.findById(graphId);
+    return graph !== null && graph !== undefined && graph.status !== 'deleted';
   }
 
   /**
@@ -2651,6 +2658,18 @@ export class ImportService {
   }
 
   private async executeImportInternal(
+    importData: AlthistoryExport,
+    options: ImportOptions,
+    jobId?: string
+  ): Promise<ImportResult> {
+    // Into a graph that is there: the only write on it, from the state the
+    // plan is made against to the live store it leaves, so no entity the
+    // import relies on goes meanwhile.
+    const run = () => this.executeImportNow(importData, options, jobId);
+    return options.graphId && options.mode !== 'create-new' ? withGraphWrite(options.graphId, run) : run();
+  }
+
+  private async executeImportNow(
     importData: AlthistoryExport,
     options: ImportOptions,
     jobId?: string
