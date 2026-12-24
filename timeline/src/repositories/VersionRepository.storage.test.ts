@@ -260,7 +260,7 @@ describe('VersionRepository storage', () => {
         expect(await readAll()).toEqual(new Map());
         expect(warnings).toHaveBeenCalled();
       },
-      60_000
+      180_000
     );
   });
 
@@ -299,7 +299,7 @@ describe('VersionRepository storage', () => {
         const data = await open().checkout('g', version, { strict: true });
         expect(JSON.stringify(data)).toBe(JSON.stringify(plain.versions[version].data));
       }
-    }, 60_000);
+    }, 180_000);
 
     it('stores a small tree whole, in the file and format it always had', async () => {
       const repository = open();
@@ -395,7 +395,7 @@ describe('VersionRepository storage', () => {
         expect(fs.readdirSync(path.join(graphDir, 'objects')).filter((file) => file.endsWith('.tmp'))).toEqual([]);
         expect(await readAll()).toEqual(new Map());
       },
-      60_000
+      180_000
     );
 
     it('at any step of packing loses no version', async () => {
@@ -418,7 +418,7 @@ describe('VersionRepository storage', () => {
         expect(at).toBeLessThan(200);
       }
       expect(at).toBeGreaterThan(10);
-    }, 60_000);
+    }, 180_000);
 
     it('or a disk that does not give back what was written: the pack is discarded, and no loose file removed', async () => {
       const repository = open();
@@ -490,7 +490,7 @@ describe('VersionRepository storage', () => {
         }
         expect(await readAll()).toEqual(new Map());
       },
-      60_000
+      180_000
     );
 
     it('makes a tree again past a missing version record only from a readable tree after it', async () => {

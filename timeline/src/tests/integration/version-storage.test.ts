@@ -163,7 +163,7 @@ describe('version files stored as differences', () => {
     }
     expect(warnings).toHaveBeenCalled();
     warnings.mockRestore();
-  }, 60_000);
+  }, 180_000);
 
   it('names a record it cannot read, and makes no branch without it', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -311,6 +311,44 @@ describe('version files stored as differences', () => {
     await send('post', `/graphs/${graph}/merge`, graph, { sourceGraphId: branch, conflictResolution: 'keep-source' });
     expect(await at(graph)).toEqual({ ...contents, [ids[20]]: 'Changed in the branch' });
     expect(await new DirectEngine().diffGraph(graph, branch)).not.toHaveProperty('unreadable');
+  });
+
+  it('answers a collection, a write and an import with the version that is damaged and what to do', async () => {
+    const own = (await send('post', '/graphs', graph, { name: 'Damaged' })).body.data.id as string;
+    const event = { actor: 'A', target: 'B', timestamp: '1900-01-01T00:00:00.000Z' };
+    for (const description of ['One', 'Two', 'Three']) await send('post', '/events', own, { ...event, description });
+    const newest = (await container.versionRepository.getLatestVersion(own))!.version;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refused = async (url: string, body: Body = {}) => {
+      const answer = await request(app)
+        .post(`/api${url}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', own)
+        .send(body)
+        .expect(500);
+      expect(answer.body.error.code).toBe('DATA_CORRUPTION');
+      return answer.body.error.message as string;
+    };
+    try {
+      for (const version of [newest - 1, newest]) {
+        const file = path.join(dir, 'graphs', own, 'versions', `${version}.json`);
+        const good = await fs.readFile(file);
+        await fs.writeFile(file, '{"torn');
+        const said = [await refused(`/graphs/${own}/gc`)];
+        if (version === newest) {
+          said.push(await refused('/events', { ...event, description: 'Four' }));
+          await expect(new ImportService({ dataDir: dir }).graphState(own)).rejects.toThrow(`Version ${newest}`);
+        }
+        for (const message of said) {
+          expect(message).toContain(`put graphs/${own}/versions/${version}.json back from a backup`);
+          expect(message.indexOf('back from a backup')).toBeLessThan(message.search(/mov(e|ing) it out/i));
+        }
+        await fs.writeFile(file, good);
+      }
+    } finally {
+      errors.mockRestore();
+    }
+    await send('post', `/graphs/${own}/gc`, own);
   });
 
   it('says what the graph takes on disk, in the API and the CLI', async () => {

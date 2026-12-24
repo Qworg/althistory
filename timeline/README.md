@@ -362,18 +362,20 @@ data/
   could let a commit number itself over it or a collection delete what it
   names. The error and the log say which file it is and why:
   - **Damaged** (torn by a crash before writes were atomic, or corrupted on
-    disk). If it is the newest version, the graph records no new version
-    (each write still lands in the live store); stop the app and move
-    `graphs/<graphId>/versions/<n>.json` out of the data directory, and the
-    next write records version `n` again; the writes made while versions were
-    not recorded stay in the live store but never reach the history (a later
-    edit of each such entity versions it). If it is an older one, versions are
-    still recorded and packing leaves it loose, but garbage collection
-    refuses to run. Put the file back from a backup if there is one. If not,
-    leave it: only `n` cannot be opened, and a collection only frees disk
-    space. Moving it out lets collections run again, and they then remove for
-    good the records that only `n` has. A file that holds the record of
-    another version is damaged too.
+    disk). If it is the newest version, the graph records no new version: a
+    write fails, and is undone or, a deletion for one, stays in the live store
+    only. Stop the app and put `graphs/<graphId>/versions/<n>.json` back from
+    a backup if there is one. If not, move it out of the data directory, and
+    the next write records version `n` again. What the damaged version
+    changed, and the writes made while versions were not recorded, then stay
+    in the live store only and never reach the history (a later edit of each
+    such entity versions it). If it is an older one, versions are still
+    recorded and packing leaves it loose, but garbage collection refuses to
+    run. Put the file back from a backup if there is one. If not, leave it:
+    only `n` cannot be opened, and a collection only frees disk space. Moving
+    it out lets collections run again, and they then remove for good the
+    records that only `n` has. A file that holds the record of another version
+    is damaged too.
   - **Not readable** (`EACCES`, `EMFILE`, `EIO`): the file may be intact, so
     do not move it; fix the permissions, the open-file limit or the disk, and
     carry on. A version left loose this way while packing passed it stays

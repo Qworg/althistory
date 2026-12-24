@@ -389,12 +389,14 @@ function isVersionRef(value: unknown, number: number): value is VersionRef {
  * account for (what it names would be deleted).
  *
  * `damaged`: the file was read but is not a version (torn by a crash before
- * writes were atomic, or corrupted). Otherwise reading it failed (`code`:
+ * writes were atomic, or corrupted). Otherwise reading it failed (`readCode`:
  * EACCES, EMFILE, EIO...), and the file may be fine.
  */
-export class UnreadableVersionError extends Error {
+export class UnreadableVersionError extends DataCorruptionError {
+  /** The code it is answered with, as for any other damage; the file system's own is `readCode`. */
+  readonly code = 'DATA_CORRUPTION';
   readonly damaged: boolean;
-  readonly code: string | undefined;
+  readonly readCode: string | undefined;
 
   constructor(
     public readonly graphId: string,
@@ -405,24 +407,28 @@ export class UnreadableVersionError extends Error {
     const damaged = cause === undefined || code === undefined;
     const file = `graphs/${graphId}/versions/${version}.json`;
     const effect = latest
-      ? 'The graph records no new version until it can be read (each write still lands in the live store).'
+      ? 'The graph records no new version until it can be read: a write fails, and is undone or (a deletion, for one) stays in the live store only.'
       : 'Versions are still recorded, but packing leaves it loose and garbage collection of the graph refuses to run until it can be read.';
     const advice =
       code === 'ENOENT'
         ? `${file} was listed and then vanished: most likely an operation running at the same time (a pack) moved it. Retry; nothing needs moving.`
         : damaged
           ? latest
-            ? `It is damaged: to recover, stop the app and move ${file} out of the data directory. The next write then records version ${version} again, so the history goes on from version ${version - 1}; ` +
-              'the writes made while versions were not recorded stay in the live store but never reach the history.'
+            ? `It is damaged: stop the app and put ${file} back from a backup of the data directory if there is one. If not, move it out of the data directory: the next write then records version ${version} again, on top of what came before it. ` +
+              `What the damaged version ${version} changed, and the writes made while versions were not recorded, then stay in the live store only and never reach the history.`
             : `It is damaged: put ${file} back from a backup of the data directory if there is one. If not, leave it where it is: only version ${version} cannot be opened, and a collection only frees disk space. ` +
               'Moving it out lets collections run again, and they then remove for good the records that only that version has.'
           : `Reading ${file} failed with ${code}: the file may be intact, so do not move it; fix the cause (permissions, open files, the disk) and retry.`;
     super(
-      `Version ${version} of graph ${graphId} is stored but cannot be read. ${effect} ${advice} (See "Durability in local mode" in timeline/README.md.)`
+      `Version ${version} of graph ${graphId} is stored but cannot be read. ${effect} ${advice} (See "Durability in local mode" in timeline/README.md.)`,
+      file,
+      undefined,
+      undefined,
+      undefined,
+      cause instanceof Error ? cause : undefined
     );
-    this.name = 'UnreadableVersionError';
     this.damaged = damaged;
-    this.code = code;
+    this.readCode = code;
   }
 }
 
