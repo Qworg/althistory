@@ -106,7 +106,10 @@ each precision, a time, years before and in each era) is written and read
 back, and a set whose text reads as another date, or that another of its
 calendars' notations also matches (the same shape, whichever date it would
 name there), is refused with the text that collides. Text that names a
-day, month or year that does not exist is refused, with the reason.
+day, month or year that does not exist is refused, with the reason; so is an
+hour past the day's, and a time that follows its date without a comma, with
+the text to write. Other text is refused with an example of a date and of a
+date with its time.
 Structured input (`{ calendar, era, year, month, day, hour, minute, second }`)
 is accepted by the API's event, arc and batch routes, under the same rules as
 text (a year past the next era's start is that era's, and is refused); the

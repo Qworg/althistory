@@ -211,6 +211,8 @@ function deeper(a: WorldParseDepth | undefined, b: WorldParseDepth | undefined):
 
 interface CompiledForm {
   pattern: RegExp
+  /** The same date with its time after a space alone: no date, but text to say more of than that. */
+  commaLeftOut?: RegExp
   /** The template's placeholders, in the order its groups capture them. */
   dateOrder: string[]
   timeOrder: string[]
@@ -241,6 +243,7 @@ function formsOf(calendar: CompiledCalendar): CompiledForm[] {
     const date = templatePattern(spec.template, { month: alternation(spec.festival ? festivals : allParts), day: number, year })
     return {
       pattern: new RegExp(`^${date.source}${spec.timed ? `(?:\\s*,\\s*${time.source})?` : ''}$`, 'iu'),
+      commaLeftOut: spec.timed ? new RegExp(`^(${date.source})\\s+(${time.source})$`, 'iu') : undefined,
       dateOrder: date.order,
       timeOrder: spec.timed ? time.order : [],
       precision: spec.precision,
@@ -330,8 +333,20 @@ export function parseWorldDate(calendar: CompiledCalendar, input: string): World
     return { ok: true, calendar: definition.id, fields, precision: form.precision, position, timed: timeValues.hour !== undefined }
   }
   if (best.reason) return { ok: false, ...best.reason }
-  const example = formatWorldFields(calendar, { year: 312, part: 0, day: 4, hour: 0, minute: 0, second: 0 })
-  return { ok: false, error: `"${input.trim()}" is not a date in ${definition.name}: write one as "${example}"` }
+  for (const { commaLeftOut, dateOrder } of formsOf(calendar)) {
+    const match = commaLeftOut?.exec(text)
+    if (!match) continue
+    // Read as it was meant, so that an hour the day lacks is said, not only the comma.
+    const meant = `${match[1]!}, ${match[dateOrder.length + 2]!}`
+    const read = parseWorldDate(calendar, meant)
+    return read.ok ? { ok: false, error: `a time follows its date after a comma: write "${meant}"`, read: 'fields' } : read
+  }
+  const { hoursPerDay, minutesPerHour } = calendar.time
+  const day = { year: 312, part: 0, day: Math.min(4, partLengths(calendar, 312)[0]!), hour: 0, minute: 0, second: 0 }
+  const example = formatWorldFields(calendar, day)
+  const time = { hour: Math.floor((hoursPerDay * 2) / 3), minute: Math.floor(minutesPerHour / 2) }
+  const timed = formatWorldFields(calendar, { ...day, ...time }, 'day', true)
+  return { ok: false, error: `"${input.trim()}" is not a date in ${definition.name}: write one as "${example}", or with a time "${timed}"` }
 }
 
 /**
