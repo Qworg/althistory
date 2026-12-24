@@ -58,7 +58,7 @@ describe('CounterfactualTimelineCanvas', () => {
     )
 
     // The lanes are named in the SVG margin, with the full name in a <title>.
-    const svg = screen.getByRole('img')
+    const svg = screen.getByRole('group', { name: /^Timelines of/ })
     expect(svg).toHaveTextContent('Prime History')
     expect(svg).toHaveTextContent('Halifax Government')
     expect(screen.getByText('Point of divergence')).toBeInTheDocument()
@@ -350,7 +350,7 @@ describe('CounterfactualTimelineCanvas', () => {
           width={1020}
         />
       )
-      expect(container.querySelector('svg[role="img"]')).toHaveAttribute('width', '1020')
+      expect(container.querySelector('svg[role="group"]')).toHaveAttribute('width', '1020')
     })
 
     it('fills the container width reported by ResizeObserver', () => {
@@ -379,7 +379,7 @@ describe('CounterfactualTimelineCanvas', () => {
       act(() => {
         callback!([{ contentRect: { width: 640 } } as ResizeObserverEntry], {} as ResizeObserver)
       })
-      expect(container.querySelector('svg[role="img"]')).toHaveAttribute('width', '640')
+      expect(container.querySelector('svg[role="group"]')).toHaveAttribute('width', '640')
 
       unmount()
       expect(disconnect).toHaveBeenCalled()
@@ -408,7 +408,7 @@ describe('CounterfactualTimelineCanvas', () => {
       act(() => {
         callback!([{ contentRect: { width: 340 } } as ResizeObserverEntry], {} as ResizeObserver)
       })
-      const svg = container.querySelector('svg[role="img"]')!
+      const svg = container.querySelector('svg[role="group"]')!
       expect(svg).toHaveAttribute('width', '340')
       // The plot starts 96px in, not 140px, leaving it most of the width.
       const plot = Array.from(svg.querySelectorAll('g')).find(g => g.querySelector('clipPath, [clip-path]'))

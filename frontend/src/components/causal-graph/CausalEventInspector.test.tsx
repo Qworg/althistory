@@ -1,6 +1,7 @@
 import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
+import { axe } from 'vitest-axe'
 import { renderWithProviders } from '@/test/utils'
 import type { CausalRelationship, Event } from '@/types'
 import { CausalEventInspector } from './CausalEventInspector'
@@ -108,5 +109,15 @@ describe('CausalEventInspector with a key that may only read (#178)', () => {
     expect(onEditLink).not.toHaveBeenCalled()
     expect(onDeleteLink).not.toHaveBeenCalled()
     setBrowserKey(null)
+  })
+})
+
+describe('its markup (#183)', () => {
+  it('has no term outside a valid list', async () => {
+    const one = { ...event('one', 'The mill burns'), metadata: { confidence: 0.8 } }
+    const { container } = renderWithProviders(<CausalEventInspector event={one} events={[one]} relationships={[]} onSelectEvent={vi.fn()} onEdit={vi.fn()} />)
+    expect(screen.getByText('Confidence')).toBeInTheDocument()
+    for (const term of container.querySelectorAll('dt')) expect(term.parentElement?.parentElement?.tagName).toBe('DL')
+    expect(await axe(container)).toHaveNoViolations()
   })
 })

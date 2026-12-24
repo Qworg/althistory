@@ -157,29 +157,27 @@ export const CausalEventInspector = memo(function CausalEventInspector({
         </div>
       </div>
       <GeneratedMarker event={event} />
-      <dl className="space-y-3">
-        <div>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3">
+        <div className="col-span-2">
           <dt className="text-xs font-medium text-ink-muted">Description</dt>
           <dd>{event.description}</dd>
         </div>
-        <div>
+        <div className="col-span-2">
           <dt className="text-xs font-medium text-ink-muted">Actor → target</dt>
           <dd>
             <ActorLink name={event.actor} /> → <ActorLink name={event.target} />
           </dd>
         </div>
-        <div className="flex gap-6">
-          <div>
-            <dt className="text-xs font-medium text-ink-muted">Date</dt>
-            <dd className="font-mono-code">{formatEventDate(event)}</dd>
-          </div>
-          {confidence !== null && (
-            <div>
-              <dt className="text-xs font-medium text-ink-muted">Confidence</dt>
-              <dd className="font-mono-code">{confidence.toFixed(2)}</dd>
-            </div>
-          )}
+        <div>
+          <dt className="text-xs font-medium text-ink-muted">Date</dt>
+          <dd className="font-mono-code">{formatEventDate(event)}</dd>
         </div>
+        {confidence !== null && (
+          <div>
+            <dt className="text-xs font-medium text-ink-muted">Confidence</dt>
+            <dd className="font-mono-code">{confidence.toFixed(2)}</dd>
+          </div>
+        )}
       </dl>
       {/* The panel is narrow, so the lists stack. */}
       <EventCausesEffects

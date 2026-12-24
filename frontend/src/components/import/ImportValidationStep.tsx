@@ -47,7 +47,7 @@ function ErrorItem({ error }: { error: ImportError }) {
       <div>
         <span className="font-medium text-red-800">{error.code}</span>
         <span className="text-red-700">: {error.message}</span>
-        <span className="text-red-500 text-sm block">{error.path}</span>
+        <span className="text-red-700 text-sm block">{error.path}</span>
       </div>
     </li>
   )
@@ -66,7 +66,7 @@ function WarningItem({ warning }: { warning: ImportWarning }) {
       <div>
         <span className="font-medium text-yellow-800">{warning.code}</span>
         <span className="text-yellow-700">: {warning.message}</span>
-        <span className="text-yellow-500 text-sm block">{warning.path}</span>
+        <span className="text-yellow-800 text-sm block">{warning.path}</span>
       </div>
     </li>
   )
@@ -181,27 +181,25 @@ export function ImportValidationStep({
             <dt className="text-sm text-ink-muted">Pressures</dt>
             <dd className="text-2xl font-semibold text-ink">{summary.pressureCount}</dd>
           </div>
+          {summary.temporalRange && (
+            <div className="col-span-full pt-4 border-t border-line">
+              <dt className="text-sm text-ink-muted">Time Range</dt>
+              <dd className="text-sm text-ink">
+                {formatHistoricalDate(summary.temporalRange.start, undefined, calendar ?? null)} -{' '}
+                {formatHistoricalDate(summary.temporalRange.end, undefined, calendar ?? null)}
+              </dd>
+            </div>
+          )}
+          {summary.actors.length > 0 && (
+            <div className="col-span-full min-w-0">
+              <dt className="text-sm text-ink-muted">Actors ({summary.actors.length})</dt>
+              <dd className="text-sm text-ink truncate">
+                {summary.actors.slice(0, 5).join(', ')}
+                {summary.actors.length > 5 && ` and ${summary.actors.length - 5} more`}
+              </dd>
+            </div>
+          )}
         </dl>
-        
-        {summary.temporalRange && (
-          <div className="mt-4 pt-4 border-t border-line">
-            <dt className="text-sm text-ink-muted">Time Range</dt>
-            <dd className="text-sm text-ink">
-              {formatHistoricalDate(summary.temporalRange.start, undefined, calendar ?? null)} -{' '}
-              {formatHistoricalDate(summary.temporalRange.end, undefined, calendar ?? null)}
-            </dd>
-          </div>
-        )}
-        
-        {summary.actors.length > 0 && (
-          <div className="mt-2">
-            <dt className="text-sm text-ink-muted">Actors ({summary.actors.length})</dt>
-            <dd className="text-sm text-ink truncate">
-              {summary.actors.slice(0, 5).join(', ')}
-              {summary.actors.length > 5 && ` and ${summary.actors.length - 5} more`}
-            </dd>
-          </div>
-        )}
       </div>
 
       {/* Errors */}
