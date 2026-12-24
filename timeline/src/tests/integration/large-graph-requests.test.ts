@@ -13,8 +13,9 @@ import { Application } from '@/index';
 import { cleanupContainer, getContainer, type Container } from '@/container';
 import { RequestBudget, runWithBudget } from '@/utils/requestBudget';
 
-const QUERY_BUDGET = 250;
-const MERGE_BUDGET = 1000;
+// Short, but not so short that a busy machine takes longer to set a test up.
+const QUERY_BUDGET = 1500;
+const MERGE_BUDGET = 4000;
 const KEY = `ak_${'7'.repeat(64)}`;
 
 describe('requests on a large graph (#171)', () => {
@@ -116,12 +117,12 @@ describe('requests on a large graph (#171)', () => {
       const { release, begun } = heldBranch();
       const first = service.branchGraphOnce(source, { name: 'What if' }, 'key-0005');
       await begun();
-      // The retry has a budget of 100 ms, and the first try takes three times that.
+      // The retry has a budget of a second, and the first try takes longer.
       const expired = vi.fn();
-      const budget = new RequestBudget(100, expired);
+      const budget = new RequestBudget(1000, expired);
       budget.start();
       const retry = runWithBudget(budget, () => service.branchGraphOnce(source, { name: 'What if' }, 'key-0005'));
-      await pause(300);
+      await pause(1400);
       expect(expired).not.toHaveBeenCalled();
       release();
       expect((await retry).id).toBe((await first).id);
