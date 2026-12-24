@@ -4,11 +4,11 @@ import { describeIngestError } from './ingestErrors'
 
 describe('describeIngestError', () => {
   it('turns a server failure fetching Wikipedia into a next step, keeping the server text as detail', () => {
-    const view = describeIngestError(new APIError('Internal server error', 500), 'wikipedia')
+    const view = describeIngestError(new APIError('Internal server error', 502), 'wikipedia')
     expect(view.message).toMatch(/couldn't fetch from Wikipedia/)
     expect(view.message).toMatch(/Text tab/)
     expect(view.message).not.toMatch(/Internal server error/)
-    expect(view.detail).toBe('500: Internal server error')
+    expect(view.detail).toBe('502: Internal server error')
     expect(view.offerText).toBe(true)
   })
 
@@ -40,7 +40,14 @@ describe('describeIngestError', () => {
     expect(describeIngestError(new APIError('Network error', 0, 'NETWORK_ERROR'), 'text').message).toMatch(/Couldn't reach/)
   })
 
-  it('reassures that a failed import added nothing', () => {
-    expect(describeIngestError(new Error('boom'), 'import').message).toMatch(/nothing was added/)
+  it('says a failed import may have been written', () => {
+    expect(describeIngestError(new Error('boom'), 'import').message).toMatch(/may have been written/)
+  })
+})
+
+describe('a fault of the server itself', () => {
+  it('is not blamed on being offline', () => {
+    const view = describeIngestError(new APIError('Internal server error', 500), 'wikipedia')
+    expect(view.message).not.toMatch(/offline/)
   })
 })

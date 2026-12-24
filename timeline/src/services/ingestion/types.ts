@@ -27,6 +27,7 @@ export interface ExtractedEvent {
   description: string;
   actor: string;
   target: string;
+  /** Empty when no date was read: the reviewer gives one before the row can be imported. */
   timestamp: string;
   /**
    * How much of `timestamp` the source actually stated. "In March 1871" is
@@ -36,6 +37,8 @@ export interface ExtractedEvent {
   datePrecision?: 'day' | 'month' | 'year';
   /** The world calendar a month or year was given in ("Flooding 312 TC" is the Tide-count's). */
   dateCalendar?: string;
+  /** The year was written with no BC or AD and under four digits: the era it was read with. */
+  eraAssumed?: 'BC' | 'AD';
   confidence: number;
   source: ExtractionSource;
   /** Whether the reviewer has selected this entity for import. */
@@ -82,6 +85,8 @@ export interface ExtractionResult {
   skippedSentences?: number;
   /** The skipped sentences, up to 20, so a reviewer can see and date them. */
   skippedSentenceTexts?: string[];
+  /** Dates written in full that do not exist ("31 February 1900"), up to 20: reported, never changed. */
+  impossibleDates?: Array<{ date: string; sentence: string }>;
   /**
    * Why the language model's answer was not used, or not all of it: the
    * provider refused the request (a retired model, a bad key, a rate limit
@@ -149,7 +154,8 @@ export interface ValidationIssue {
 /** Result of an extraction, held for review before import. */
 export interface IngestionPreview {
   jobId: string;
-  status: 'review';
+  /** 'imported' says the entities are in a graph already, and the extraction is empty. */
+  status: 'extracting' | 'review' | 'importing' | 'imported' | 'failed';
   extraction: ExtractionResult;
   validationIssues: ValidationIssue[];
 }

@@ -1797,7 +1797,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
         {/* Suggestion Manager panel (Suggest Links) */}
         {enableSuggestions && showSuggestionManager && activeTool === 'suggestions' && toolTargetEventId && !suggestionsLoading && (
-          <div className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto">
+          <div className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto">
             {suggestions.length > 0 || recentlyRejected ? (
               <CausalSuggestionManager
                 suggestions={suggestions}
@@ -2059,7 +2059,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
               <p className="text-sm text-ink-secondary">
                 {!isInitialized ? 'Initializing causal graph...' :
                  pathExplorationLoading ? 'Exploring causal paths...' :
-                 'Loading AI suggestions...'}
+                 'Looking for links…'}
               </p>
             </div>
           </div>

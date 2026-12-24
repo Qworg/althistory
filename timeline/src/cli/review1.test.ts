@@ -30,7 +30,7 @@ import { runCLI } from './index';
 import type { Permission } from '@/models/ApiKey';
 
 const TEXT =
-  'On 4 July 1776 the Congress adopted the Declaration. On 30 April 1789 Washington took office as President.';
+  'On 4 July 1776, the Congress adopted the Declaration. On 19 October 1781, Washington defeated Cornwallis.';
 
 async function cli(args: string[]) {
   const out: string[] = [];
@@ -151,12 +151,23 @@ describe('the first review of the CLI fixes', () => {
     const stage = async (engine: RemoteEngine) =>
       (await engine.ingestText(undefined, TEXT, { mode: 'pattern' })).pendingReview!.jobId;
 
-    it('is done by the app, for a key limited to other graphs too, with nothing left empty', async () => {
-      const own = (await direct.createGraph('Own')).id;
-      const limited = new RemoteEngine(url, await keyFor(['ingest', 'write:graphs'], [own]));
-      const result = await limited.approveIngestion(await stage(limited), { graphName: 'Limited approval' });
+    it('is done by the app, with nothing left empty', async () => {
+      const engine = new RemoteEngine(url, await keyFor(['ingest', 'write:graphs']));
+      const result = await engine.approveIngestion(await stage(engine), { graphName: 'Approved' });
       expect(result.imported.events).toBe(2);
       expect(await direct.listEvents(result.graphId)).toHaveLength(2);
+    });
+
+    it('is refused for a key limited to certain graphs, which could not open it (#178)', async () => {
+      const own = (await direct.createGraph('Own')).id;
+      const limited = new RemoteEngine(url, await keyFor(['ingest', 'write:graphs'], [own]));
+      const jobId = await stage(limited);
+      await expect(limited.approveIngestion(jobId, { graphName: 'Limited approval' })).rejects.toThrow(
+        /limited to certain graphs/
+      );
+      expect(await names()).not.toContain('Limited approval');
+      // The review is still there, for a graph the key may open.
+      expect((await limited.approveIngestion(jobId, { graphId: own })).imported.events).toBe(2);
     });
 
     it('takes the permission creating a graph takes, and makes none without it', async () => {
@@ -341,6 +352,32 @@ describe('the first review of the CLI fixes', () => {
       });
     });
 
+    it('says in a direct ingest which years had no era written', async () => {
+      const text = 'In 451, Attila invaded Gaul.';
+      const without = await direct.ingestText(undefined, text, { mode: 'pattern', dryRun: true });
+      expect(without.eventsCreated).toBe(0);
+      expect(without.leftOut).toMatchObject({ eraAssumed: 1 });
+
+      const asked = { mode: 'pattern' as const, dryRun: true, includeAssumedEra: true };
+      const result = await direct.ingestText(undefined, text, asked);
+      expect(result.entities.events[0]!.metadata).toMatchObject({ eraAssumed: 'AD' });
+      expect(result.leftOut).toBeUndefined();
+      await expect(remote.ingestText(undefined, text, asked)).rejects.toThrow(/includeAssumedEra/);
+    });
+
+    it('never starts a generated history at a year whose era was assumed', async () => {
+      const draft = await direct.generateTimeline({
+        premise: 'Another vote',
+        divergencePoint: 'Gore wins Florida by 537 in 2000',
+        dryRun: true,
+      });
+      expect(JSON.stringify(draft)).toContain('"2000-01-01');
+      expect(JSON.stringify(draft)).not.toContain('"0537-');
+      await expect(
+        direct.generateTimeline({ premise: 'A', divergencePoint: 'In 451, Attila dies', dryRun: true })
+      ).rejects.toThrow(/BC or AD.*start date/s);
+    });
+
     it('takes a fragment through the app as it does directly', async () => {
       const event = (id: string, year: number) => ({
         id,
@@ -402,5 +439,63 @@ describe('the first review of the CLI fixes', () => {
   it('takes a whole number of versions only', async () => {
     const graphId = (await direct.createGraph('Whole')).id;
     expect((await cli(['graph', 'versions', graphId, '--limit', '2.5', '--direct'])).code).toBe(2);
+  });
+});
+
+describe('reviews after the ingest changes', () => {
+  /** A stand-in for the app: records what an approval sends, and refuses it as after a restart. */
+  async function app(answer: (path: string) => [number, unknown]) {
+    const bodies: unknown[] = [];
+    const server = await new Promise<http.Server>((resolve) => {
+      const listening = http
+        .createServer((req, res) => {
+          let text = '';
+          req.on('data', (chunk) => (text += chunk));
+          req.on('end', () => {
+            if (req.method === 'POST') bodies.push(JSON.parse(text));
+            const [status, body] = answer(req.url!);
+            res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+          });
+        })
+        .listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'ak_x');
+    const close = () => {
+      server.closeAllConnections();
+      server.close();
+    };
+    return { engine, bodies, close };
+  }
+
+  it('confirms a repeat import only when asked, and says how', async () => {
+    const message = 'may already have been imported: approve again with "confirmReimport": true.';
+    const { engine, bodies, close } = await app(() => [409, { error: { code: 'INGESTION_JOB_STATE', message } }]);
+    try {
+      await expect(engine.approveIngestion('job-1', { graphId: 'g' })).rejects.toThrow(/--confirm-reimport/);
+      await tool(engine, 'althistory_approve_ingestion', { jobId: 'job-1', graphId: 'g', confirmReimport: true });
+      expect(bodies).toEqual([{}, { confirmReimport: true }]);
+    } finally {
+      close();
+    }
+  });
+
+  it('shows in the review which years had no era written', async () => {
+    const row = {
+      tempId: 'e1',
+      description: 'd',
+      timestamp: '0451-01-01T00:00:00Z',
+      eraAssumed: 'AD',
+      selected: false,
+    };
+    const { engine, close } = await app((path) => [
+      200,
+      path.endsWith('/preview') ? { jobId: 'j', extraction: { events: [row] } } : { status: 'review' },
+    ]);
+    try {
+      const review = await engine.getIngestionReview('j');
+      expect(review.events[0]).toMatchObject({ selected: false, metadata: { eraAssumed: 'AD' } });
+    } finally {
+      close();
+    }
   });
 });

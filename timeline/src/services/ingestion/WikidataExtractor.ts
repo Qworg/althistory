@@ -28,7 +28,15 @@
  * start, not its conclusion.
  */
 
-import { compareAxisTime, isoBeyondRange, parseIsoInstant, toAxisTime } from '@althistory/calendar';
+import {
+  type AxisTime,
+  compareAxisTime,
+  isoBeyondRange,
+  isoOfAxisTime,
+  parseIsoInstant,
+  toAxisTime,
+} from '@althistory/calendar';
+import { ValidationError } from '../../utils/errors';
 import { DataSource } from '../ExportService';
 import { HttpClient, JsonValue, parseJsonBody, wikimediaUserAgent } from './http';
 import { newTempId } from './ids';
@@ -122,33 +130,61 @@ function clampLimit(limit: number | undefined): number {
   return Math.max(1, Math.min(HARD_LIMIT, Math.floor(limit)));
 }
 
-/** Build the SPARQL text for a query type. `customQuery` wins verbatim. */
-export function buildSparqlQuery(input: WikidataExtractionInput, limit: number): string {
+/** An axis time as an XSD dateTime literal: no plus sign, and no zeros beyond four year digits. */
+function xsdDateTime(time: AxisTime): string {
+  const iso = isoOfAxisTime(time)
+    .replace(/^\+?/, '')
+    .replace(/^(-?)0+(?=\d{4}-)/, '$1');
+  return `"${iso}"^^xsd:dateTime`;
+}
+
+/** A Wikidata item id given as a parameter, or a refusal naming the parameter. */
+function itemId(value: string, parameter: string, example: string): string {
+  if (!/^Q\d+$/.test(value)) {
+    throw new ValidationError(
+      `parameters.${parameter} must be a Wikidata id such as ${example}, not "${value}"`,
+      `parameters.${parameter}`,
+      value
+    );
+  }
+  return value;
+}
+
+/**
+ * Build the SPARQL text for a query type. `customQuery` wins verbatim. A range
+ * is put in the query, so the row limit counts rows inside it (Req 8.4).
+ */
+export function buildSparqlQuery(
+  input: WikidataExtractionInput,
+  limit: number,
+  range?: { start: AxisTime; end: AxisTime }
+): string {
+  const within = range ? `  FILTER(?date >= ${xsdDateTime(range.start)} && ?date <= ${xsdDateTime(range.end)})` : '';
   if (input.queryType === 'custom') {
     if (!input.customQuery || input.customQuery.trim().length === 0) {
-      throw new Error('A custom Wikidata query requires a non-empty query string');
+      throw new ValidationError('A custom Wikidata query requires a non-empty query string', 'customQuery');
     }
     return input.customQuery.trim();
   }
 
   if (input.queryType === 'person-timeline') {
-    const person = input.parameters?.person;
-    if (!person || !/^Q\d+$/.test(person)) {
-      throw new Error('person-timeline requires parameters.person to be a Wikidata id such as Q42');
-    }
+    const person = itemId(input.parameters?.person ?? '', 'person', 'Q42');
     return [
       'SELECT ?person ?personLabel ?date ?precision ?eventLabel WHERE {',
       `  VALUES ?person { wd:${person} }`,
       `  { ${datedBy('person', 'P569')} BIND("birth" AS ?eventLabel) }`,
       '  UNION',
       `  { ${datedBy('person', 'P570')} BIND("death" AS ?eventLabel) }`,
+      within,
       '  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }',
       `} LIMIT ${limit}`,
-    ].join('\n');
+    ]
+      .filter((line) => line.length > 0)
+      .join('\n');
   }
 
   const subject = input.parameters?.subject;
-  const subjectClause = subject && /^Q\d+$/.test(subject) ? `  VALUES ?event { wd:${subject} }\n` : '';
+  const subjectClause = subject ? `  VALUES ?event { wd:${itemId(subject, 'subject', 'Q83224')} }\n` : '';
   const classBranches = EVENT_CLASS_QIDS.map((qid) => `{ ?event wdt:P31/wdt:P279* wd:${qid} . }`).join(' UNION ');
   return [
     'SELECT ?event ?eventLabel ?date ?precision ?placeLabel WHERE {',
@@ -157,6 +193,7 @@ export function buildSparqlQuery(input: WikidataExtractionInput, limit: number):
     `  { ${datedBy('event', 'P585')} }`,
     '  UNION',
     `  { ${datedBy('event', 'P580')} }`,
+    within,
     '  OPTIONAL { ?event wdt:P276 ?place . }',
     '  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }',
     `} LIMIT ${limit}`,
@@ -353,7 +390,8 @@ export class WikidataExtractor implements Extractor<WikidataExtractionInput> {
 
   async extract(input: WikidataExtractionInput, context?: ExtractionContext): Promise<ExtractionResult> {
     const limit = clampLimit(input.limit);
-    const query = buildSparqlQuery(input, limit);
+    const range = context?.defaultTimeRange;
+    const query = buildSparqlQuery(input, limit, range ? readTimeRange(range, context?.calendar) : undefined);
     const entityType = input.queryType === 'person-timeline' ? 'person' : 'event';
 
     const response = await this.httpClient.request({
@@ -417,7 +455,8 @@ export class WikidataExtractor implements Extractor<WikidataExtractionInput> {
         tempId: newTempId('wikidata'),
         description: `${fact.personLabel} — ${fact.label}`,
         actor: fact.personLabel,
-        target: fact.label,
+        // A birth or a death is the person's own.
+        target: fact.personLabel,
         timestamp: fact.date,
         ...(fact.datePrecision !== 'day' ? { datePrecision: fact.datePrecision } : {}),
         confidence: 0.9,
@@ -427,16 +466,18 @@ export class WikidataExtractor implements Extractor<WikidataExtractionInput> {
       };
     }
 
+    // An item with no English label has no name to act under: left for the reviewer.
+    const named = !/^Q\d+$/.test(fact.label);
     return {
       tempId: newTempId('wikidata'),
       description: fact.label,
-      actor: fact.label,
-      target: fact.placeLabel || fact.label,
+      actor: named ? fact.label : '',
+      target: fact.placeLabel || (named ? fact.label : ''),
       timestamp: fact.date,
       ...(fact.datePrecision !== 'day' ? { datePrecision: fact.datePrecision } : {}),
-      confidence: 0.9,
+      confidence: named ? 0.9 : 0.5,
       source: { type: 'wikidata', wikidataId: fact.entityId, url: wikidataUrl, extractedAt },
-      selected: true,
+      selected: named,
       edited: false,
     };
   }

@@ -210,6 +210,15 @@ describe('Generation routes (real auth)', () => {
     });
   });
 
+  describe('the date in a point of divergence', () => {
+    it.each(['The 1500 ships sink', 'The 300 Spartans win'])('is not a count: %s', async (divergencePoint) => {
+      const res = await post('/api/generate/timeline', generateKey)
+        .send({ premise: 'A premise', divergencePoint, dryRun: true })
+        .expect(400);
+      expect(res.body.error.message).toContain('No date could be read');
+    });
+  });
+
   describe('the job', () => {
     it('answers 202 with the running job and where to read it, and completes with a result that names its source', async () => {
       const res = await post('/api/generate/timeline', generateKey)

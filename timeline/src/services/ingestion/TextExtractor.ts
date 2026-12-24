@@ -18,6 +18,11 @@
  * `enrichDescription` is deliberately NOT called from here or from anywhere
  * else in production code yet. See the disclosure in `./index.ts`.
  *
+ * The pattern path does not guess what a sentence does not plainly say: an
+ * actor or target it cannot read is left empty. In a graph with a world
+ * calendar it reads dates in the world's notation, and a sentence with none
+ * becomes an undated row for the reviewer to date.
+ *
  * Selection rule, on both paths: an entity whose actor or target is empty is
  * emitted with `selected: false`. `validateExtraction` and `ImportService` both
  * treat an empty actor or target as an error, and the approval default imports
@@ -31,13 +36,17 @@ import { DataSource } from '../ExportService';
 import { LLMClient, describeLLMError } from '../llm/LLMClient';
 import { newTempId } from './ids';
 import {
+  DateMatch,
   DatePrecision,
-  extractCapitalizedEntities,
-  extractDates,
+  datesReader,
+  findDates,
+  findWorldDates,
+  guessParties,
   splitSentences,
   stripLeadingDate,
   shapedConfidence,
 } from './text-patterns';
+import { ValidationError } from '../../utils/errors';
 import {
   ExtractedEvent,
   ExtractedRelationship,
@@ -55,12 +64,69 @@ export interface TextExtractorDeps {
 const TEXT_SOURCE_TYPE = 'text-extraction';
 const LLM_SOURCE_TYPE = 'llm-generated';
 
+/** The most a row with an empty actor or target scores: below the review's preselection. */
+export const INCOMPLETE_CONFIDENCE = 0.5;
+/** Pasted text longer than this is refused: read it in parts. */
+export const MAX_TEXT_LENGTH = 500_000;
+/** What an undated row scores: there is nothing to import until someone dates it. */
+export const UNDATED_CONFIDENCE = 0.2;
+
 /** Confidence for a pattern match, from date precision and field completeness. */
 export function patternConfidence(precision: DatePrecision, hasActor: boolean, hasTarget: boolean): number {
   let confidence = precision === 'day' ? 0.6 : precision === 'month' ? 0.5 : 0.4;
   if (hasActor) confidence += 0.15;
   if (hasTarget) confidence += 0.15;
+  if (!hasActor || !hasTarget) return Math.min(INCOMPLETE_CONFIDENCE, confidence);
   return Math.min(0.95, confidence);
+}
+
+/**
+ * A pattern row's actor, target and score, from its sentence and date. A row is
+ * `sure` only when the sentence's shape is plain (see `guessParties`); any
+ * other scores below the review's preselection.
+ */
+export function patternParties(
+  sentence: string,
+  precision: DatePrecision,
+  defaultActor?: string
+): { actor: string; target: string; confidence: number; sure: boolean } {
+  const parties = guessParties(sentence);
+  // The default is for a sentence that names no actor, never over the one it names.
+  const actor = parties.actor || defaultActor || '';
+  const target = parties.target === actor ? '' : parties.target;
+  const base = patternConfidence(precision, actor.length > 0, target.length > 0);
+  const confidence = shapedConfidence(base - (parties.turned ? 0.1 : 0), sentence, target);
+  const sure = parties.sure && actor.length > 0 && target.length > 0;
+  return { actor, target, confidence: sure ? confidence : Math.min(INCOMPLETE_CONFIDENCE, confidence), sure };
+}
+
+/** "from September 1793 to July 1794" is one span, not two events: its start is kept. */
+function withoutRangeEnds(sentence: string, dates: DateMatch[]): DateMatch[] {
+  return dates.filter((date, i) => {
+    const before = dates[i - 1];
+    if (!before) return true;
+    const between = sentence.slice(before.index + before.raw.length, date.index);
+    return !/^\s*(?:to|until|till|and|\u2013|\u2014|-)\s*$/.test(between);
+  });
+}
+
+/**
+ * A sentence with several dates as one part per date, where its clauses each
+ * hold one ("elected in 1229, and by 1241 he ruled"); else the whole sentence
+ * at its first date, so two events never share a description.
+ */
+function datedParts(sentence: string, dates: DateMatch[]): Array<{ text: string; date: DateMatch }> {
+  if (dates.length > 1) {
+    const clauses = sentence.split(/;\s+|,\s+(?:and|but|then|while|until)\s+/);
+    const parts = clauses.map((clause) => ({ clause, dates: findDates(clause).dates }));
+    if (parts.length === dates.length && parts.every((part) => part.dates.length === 1)) {
+      return parts.map((part, i) => ({
+        text: part.clause.charAt(0).toUpperCase() + part.clause.slice(1),
+        date: dates[i]!,
+      }));
+    }
+  }
+  return dates.slice(0, 1).map((date) => ({ text: sentence, date }));
 }
 
 function averageConfidence(events: ExtractedEvent[]): number {
@@ -80,6 +146,13 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
   }
 
   async extract(input: TextExtractionInput, context?: ExtractionContext): Promise<ExtractionResult> {
+    // Before any model is asked.
+    if (input.text.length > MAX_TEXT_LENGTH) {
+      throw new ValidationError(
+        `The text is too long to read at once (over ${MAX_TEXT_LENGTH.toLocaleString('en-US')} characters). Paste it in parts.`,
+        'text'
+      );
+    }
     const wantsLLM = input.useLLM !== false && this.llmClient !== null;
 
     if (wantsLLM && this.llmClient) {
@@ -158,56 +231,72 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
     // The sentences themselves (up to a page of them), so the review can show
     // what was left out and let the reviewer date it, not only count it.
     const skippedSentenceTexts: string[] = [];
+    const impossibleDates: Array<{ date: string; sentence: string }> = [];
+    const calendar = context?.calendar;
+    const defaultActor = context?.defaultActors?.[0];
 
+    const add = (description: string, sentence: string, date: DateMatch | null): void => {
+      const key = `${description}\u0000${date?.iso ?? ''}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const parties = patternParties(sentence, date?.precision ?? 'year', defaultActor);
+      // An era nobody wrote is for the reviewer to confirm.
+      const assumed = date?.eraAssumed;
+      // So is a date the text only gives as a limit ("until 1940").
+      const unsure = Boolean(assumed || date?.bound);
+      events.push({
+        tempId: newTempId('text'),
+        description,
+        actor: parties.actor,
+        target: parties.target,
+        timestamp: date?.iso ?? '',
+        datePrecision: date?.precision,
+        confidence: !date
+          ? UNDATED_CONFIDENCE
+          : unsure
+            ? Math.min(INCOMPLETE_CONFIDENCE, parties.confidence)
+            : parties.confidence,
+        ...(assumed ? { eraAssumed: assumed } : {}),
+        source: { type: 'text', extractedAt },
+        selected: parties.sure && date !== null && !unsure,
+        edited: false,
+      });
+    };
+
+    const read = datesReader(text);
     for (const sentence of splitSentences(text)) {
-      // The patterns read Gregorian dates ("1312", "March 4, 1871"). In a world
-      // those are no dates of its (Req 16): every sentence goes to the review
-      // undated, for the reviewer to date in the world's notation, rather than
-      // stored as a Gregorian day the world shows as another year.
-      const dates = context?.calendar ? [] : extractDates(sentence);
-      if (dates.length === 0) {
-        skippedSentences += 1;
-        if (skippedSentenceTexts.length < 20 && sentence.trim()) skippedSentenceTexts.push(sentence.trim());
+      // In a world, "1312" is no date of its (Req 16): only its own notation is
+      // read, and a sentence without one goes to the review undated.
+      if (calendar) {
+        const [date] = findWorldDates(sentence, calendar);
+        add(date ? stripLeadingDate(sentence, date.raw) : sentence, sentence, date ?? null);
         continue;
       }
-
-      const entities = extractCapitalizedEntities(sentence);
-      const defaultActor = context?.defaultActors?.[0];
-      const actor = defaultActor ?? entities[0] ?? '';
-      // With a single named entity there is nothing to point the target at, so
-      // it repeats the actor; `validateExtraction` only requires that it is not
-      // empty. With no named entity at all both stay empty and the row is left
-      // unselected (see the class comment).
-      const target = entities.find((entity) => entity !== actor) ?? actor;
-      const selected = actor.length > 0 && target.length > 0;
-
-      for (const date of dates) {
-        const dedupeKey = `${sentence}\u0000${date.iso}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-
-        events.push({
-          tempId: newTempId('text'),
-          // One date: drop it from the head of the description (the event
-          // carries it). With several, the sentence says which is which.
-          description: dates.length === 1 ? stripLeadingDate(sentence, date.raw) : sentence,
-          actor,
-          target,
-          timestamp: date.iso,
-          datePrecision: date.precision,
-          confidence: shapedConfidence(
-            patternConfidence(date.precision, actor.length > 0, target.length > 0),
-            sentence,
-            target
-          ),
-          source: { type: 'text', extractedAt },
-          selected,
-          edited: false,
-        });
+      const found = read(sentence);
+      for (const date of found.impossible) {
+        if (impossibleDates.length < 20) impossibleDates.push({ date, sentence });
+      }
+      const dates = withoutRangeEnds(sentence, found.dates);
+      if (dates.length === 0) {
+        skippedSentences += 1;
+        if (skippedSentenceTexts.length < 20) skippedSentenceTexts.push(sentence.slice(0, 500));
+        continue;
+      }
+      for (const part of datedParts(sentence, dates)) {
+        // One date: drop it from the head of the description (the event
+        // carries it). A range keeps it, or "to July 1794" would be left.
+        const only = found.dates.length === 1 || part.text !== sentence;
+        // A range stays in the words: its end is nowhere else.
+        add(only && !part.date.range ? stripLeadingDate(part.text, part.date.raw) : part.text, part.text, part.date);
       }
     }
 
-    return { ...this.toResult(events, 'text', []), skippedSentences, skippedSentenceTexts };
+    return {
+      ...this.toResult(events, 'text', []),
+      skippedSentences,
+      skippedSentenceTexts,
+      ...(impossibleDates.length > 0 ? { impossibleDates } : {}),
+    };
   }
 
   private toResult(

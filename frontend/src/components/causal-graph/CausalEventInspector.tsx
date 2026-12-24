@@ -1,5 +1,6 @@
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { memo, useEffect, useMemo, useRef } from 'react'
+import { GeneratedMarker } from '@/components/timeline/GeneratedMarker'
 import type { CausalRelationship, Event } from '@/types'
 import { formatEventDate } from '@/utils/historicalTime'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
@@ -152,6 +153,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
           )}
         </div>
       </div>
+      <GeneratedMarker event={event} />
       <dl className="space-y-3">
         <div>
           <dt className="text-xs font-medium text-ink-muted">Description</dt>
