@@ -48,6 +48,7 @@ import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, for
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { arcMoved, eventMoved, type MovedBy, type ArcBounds, type EventMoment } from '@/hooks/graphEdits'
+import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -184,6 +185,12 @@ export function TimelineView() {
   const shownFilterKeyRef = useRef(filterKeyNow)
   if (!searchingServer) shownFilterKeyRef.current = filterKeyNow
   const shownFilterKey = shownFilterKeyRef.current
+  useAnnounceFilterResult(activeFilters, {
+    shown: events.length,
+    total: timelineEvents.largerThanPage ? null : fetchedEvents.length,
+    pending: searchingServer || eventsLoading,
+    saidByView: timelineEvents.largerThanPage,
+  })
 
   // The span the timeline draws (its axis, before padding): the events and
   // arcs shown. The window of a larger graph is fetched only inside it, since

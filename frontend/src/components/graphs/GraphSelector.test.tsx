@@ -437,8 +437,12 @@ describe('GraphSelector', () => {
       
       render(<GraphSelector />)
       
+      // aria-disabled, not disabled: the button holds the focus meanwhile (#170).
       const button = screen.getByRole('button')
-      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toBeDisabled()
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
     })
   })
 

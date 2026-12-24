@@ -3,6 +3,7 @@ import { render, screen, act, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { TimelineView } from './TimelineView'
 import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
@@ -185,6 +186,7 @@ describe('TimelineView direct-manipulation handlers', () => {
   afterEach(() => setTabGraphId(null))
 
   beforeEach(() => {
+    resetAnnouncements()
     vi.clearAllMocks()
     mocks.timelineProps.current = null
     mocks.updateEvent.mockImplementation(keep)
@@ -704,7 +706,8 @@ describe('TimelineView direct-manipulation handlers', () => {
       vi.mocked(apiClient.events.getById).mockResolvedValue({ ...events[0]!, timestamp: '1066-11-05T00:00:00.000Z' })
       mocks.updateEvent.mockClear()
       await ctrlZ()
-      expect(await screen.findByText('Nothing was undone: "Battle of Hastings" has been changed elsewhere since.')).toHaveAttribute('role', 'status')
+      expect(await screen.findByText('Nothing was undone: "Battle of Hastings" has been changed elsewhere since.')).toBeInTheDocument()
+      expect(currentAnnouncements().slice(-1)[0]?.text).toBe('Nothing was undone: "Battle of Hastings" has been changed elsewhere since.')
       expect(mocks.updateEvent).not.toHaveBeenCalled()
       expect(screen.getByRole('button', { name: /^Undo/ })).toBeDisabled()
     })
@@ -859,7 +862,9 @@ describe('TimelineView direct-manipulation handlers', () => {
       await act(async () => {
         await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
       })
-      expect(screen.getByText(/^Moved "Battle of Hastings" to/)).toHaveAttribute('role', 'status')
+      // Drawn by the status line, and said once by the app's announcer (#170).
+      expect(screen.getByText(/^Moved "Battle of Hastings" to/)).toBeInTheDocument()
+      expect(currentAnnouncements().map((line) => line.text)).toEqual([expect.stringMatching(/^Moved "Battle of Hastings" to/)])
 
       mocks.updateEvent.mockClear()
       await act(async () => {

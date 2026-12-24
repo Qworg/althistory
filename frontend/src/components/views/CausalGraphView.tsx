@@ -26,6 +26,7 @@ import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useInspectorIsSheet } from '@/hooks/useMediaQuery'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
+import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
 import { EditStatusBar } from './EditStatusBar'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { CausalEventInspector } from '@/components/causal-graph/CausalEventInspector'
@@ -226,6 +227,13 @@ export function CausalGraphView() {
   )
 
   const isLoading = eventsLoading || relationshipsLoading || partLoading
+  // A part of a large graph is said by its own line (causal-part-notice).
+  useAnnounceFilterResult(activeFilters, {
+    shown: filteredEvents.length,
+    total: capped ? null : fetchedEvents.length,
+    pending: isLoading || searchingServer,
+    saidByView: capped,
+  })
 
   // The links drawn: those whose two events are both shown. The canvas is
   // given these alone: a link to an event a filter hides was drawn as a

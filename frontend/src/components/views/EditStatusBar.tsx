@@ -10,8 +10,8 @@ const KEY = 'font-mono-code text-xs text-ink-muted [@media(pointer:coarse)]:hidd
 
 /**
  * The latest change to the graph, with undo and redo: what says a save was
- * kept. role="status" so the outcome of a drag, a save, an undo or a redo is
- * announced, not only drawn.
+ * kept. The line is said by the history itself (useEditHistory), so it is no
+ * live region of its own: it would be read again each time it is mounted.
  */
 export function EditStatusBar({ history, className = '' }: { history: EditHistory; className?: string }) {
   // ⌘Z on Apple platforms, Ctrl+Z elsewhere (the handler accepts both).
@@ -21,7 +21,7 @@ export function EditStatusBar({ history, className = '' }: { history: EditHistor
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line bg-subtle px-3 py-1.5 text-xs text-ink-secondary ${className}`}>
       {/* On a phone the line takes a row of its own, above the buttons. */}
-      <span role="status" aria-live="polite" className="min-w-0 basis-full [overflow-wrap:anywhere] sm:flex-1 sm:basis-0">
+      <span data-testid="edit-status" className="min-w-0 basis-full [overflow-wrap:anywhere] sm:flex-1 sm:basis-0">
         {message.charAt(0).toUpperCase() + message.slice(1)}
       </span>
       <div className="flex items-center gap-1.5">

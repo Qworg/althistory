@@ -6,6 +6,7 @@ import { ActorPerspectiveView } from './ActorPerspectiveView'
 import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { Event, Arc } from '@/types'
 import type { ActorEventData, ActorTimelineProps } from '@/components/timeline/ActorTimeline'
 import type { ActorSelectorProps } from '@/components/actor/ActorSelector'
@@ -203,6 +204,55 @@ describe('ActorPerspectiveView', () => {
     
     // The real store: the view reads the filters and the shared selection from it.
     useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters }, selectedEvents: [], selectedArcs: [] })
+  })
+
+  // #170: the list went with the choice, and focus with it to the page body.
+  describe('choosing an actor from the list', () => {
+    beforeEach(() => resetAnnouncements())
+    const said = () => currentAnnouncements().map((line) => line.text)
+
+    it('moves the focus to the actor’s heading, and says whose events are shown, once', async () => {
+      renderWithQueryClient(<ActorPerspectiveView />)
+      const row = screen.getByRole('button', { name: /^Bob/ })
+      row.focus()
+      fireEvent.click(row)
+      expect(screen.getByRole('heading', { name: 'Timeline for Bob' })).toHaveFocus()
+      await waitFor(() => expect(said()).toEqual(['Showing Bob, 2 events']))
+    })
+
+    it('moves it to the "No Events Found" heading when a filter hides them all', () => {
+      useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters, searchQuery: 'zzzz' } })
+      renderWithQueryClient(<ActorPerspectiveView />)
+      fireEvent.click(screen.getByRole('button', { name: /^Bob/ }))
+      expect(screen.getByRole('heading', { name: 'No Events Found' })).toHaveFocus()
+    })
+
+    it('says what a filter leaves of the actor’s events', async () => {
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Alice')
+      act(() => useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters, targets: ['Bob'] } }))
+      await waitFor(() => expect(said()).toEqual(['Showing 1 of 4 events']), { timeout: 3000 })
+    })
+
+    // #182: the panel is under the timeline, past the fold.
+    it('brings the statistics into view when they are switched on', () => {
+      const scrolled = vi.fn()
+      const original = Element.prototype.scrollIntoView
+      Element.prototype.scrollIntoView = scrolled
+      const viewport = useGlobalStore.getState().sessionData
+      const show = (showStats: boolean) =>
+        act(() =>
+          useGlobalStore.setState({
+            sessionData: { ...viewport, viewportState: { ...viewport.viewportState, actorPerspective: { layout: 'chronological', showStats } } },
+          })
+        )
+      show(false)
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Alice')
+      show(true)
+      expect(scrolled).toHaveBeenCalledTimes(1)
+      expect(scrolled.mock.contexts[0]).toContainElement(screen.getByTestId('actor-stats'))
+      expect(said()).toContain('Statistics shown, under the timeline')
+      Element.prototype.scrollIntoView = original
+    })
   })
 
   describe('Initial Render', () => {

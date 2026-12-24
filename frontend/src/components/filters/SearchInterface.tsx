@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useId, useRef } from 'react'
 import { useDebounce } from '@/hooks/useDebounce'
 
 export interface SearchSuggestion {
@@ -77,6 +77,15 @@ export function SearchInterface({
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const debouncedValue = useDebounce(value, 300)
+  const listId = useId()
+  const listShown = isOpen && showSuggestions && filteredSuggestions.length > 0
+  // Focus stays in the field: the option the arrow keys are on is named by
+  // aria-activedescendant, so it is read as they move.
+  const optionId = (index: number) => `${listId}-option-${index}`
+  const activeOption = listShown && highlightedIndex >= 0 ? optionId(highlightedIndex) : undefined
+  useEffect(() => {
+    if (activeOption) document.getElementById(activeOption)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeOption])
 
   // Filter suggestions based on search value
   useEffect(() => {
@@ -220,7 +229,9 @@ export function SearchInterface({
           placeholder={placeholder}
           className="w-full pl-10 pr-10 py-2 border border-line rounded-md bg-card text-ink shadow-sm focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
           aria-label="Search"
-          aria-expanded={isOpen}
+          aria-expanded={listShown}
+          aria-controls={listShown ? listId : undefined}
+          aria-activedescendant={activeOption}
           aria-haspopup="listbox"
           aria-autocomplete="list"
           role="combobox"
@@ -276,10 +287,11 @@ export function SearchInterface({
       </div>
 
       {/* Suggestions dropdown */}
-      {isOpen && showSuggestions && filteredSuggestions.length > 0 && (
+      {listShown && (
         <div data-overlay-open className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-60 overflow-auto">
           <ul
             ref={listRef}
+            id={listId}
             role="listbox"
             aria-label="Search suggestions"
             className="py-1"
@@ -287,6 +299,7 @@ export function SearchInterface({
             {filteredSuggestions.map((suggestion, index) => (
               <li
                 key={suggestion.id}
+                id={optionId(index)}
                 role="option"
                 aria-selected={index === highlightedIndex}
                 className={`px-4 py-2 cursor-pointer flex items-start space-x-3 ${

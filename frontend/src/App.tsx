@@ -3,6 +3,7 @@ import { DEMO_MODE } from '@/demo/flag'
 import { MainLayout } from '@/components/layout/MainLayout'
 import { AppRoutes } from '@/components/routing/AppRoutes'
 import { ErrorBoundary } from '@/components/notifications/ErrorBoundary'
+import { Announcer } from '@/components/a11y/Announcer'
 import { NotificationCenter } from '@/components/notifications/NotificationCenter'
 import { useStoreInitialization } from '@/hooks/useStoreInitialization'
 
@@ -29,6 +30,7 @@ function App() {
         </MainLayout>
       </ErrorBoundary>
       <NotificationCenter />
+      <Announcer />
     </Router>
   )
 }

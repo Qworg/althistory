@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router'
 import { ActorTimeline } from '@/components/timeline/ActorTimeline'
 import { ActorSelector } from '@/components/actor/ActorSelector'
@@ -18,6 +18,9 @@ import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { useAnnounceSettled, announce } from '@/components/a11y/announcer'
+import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
+import { scrollBehavior } from '@/utils/motion'
 import { EditStatusBar } from './EditStatusBar'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 
@@ -357,6 +360,49 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
   // The header's count: past a page, the actor's events (or matches) by the server's count.
   const headerCount = actorPartial ? actorTotal : actorStats.eventCount
 
+  // The actor chosen, said once its events are read; a filter's effect on them
+  // likewise. (The list before an actor is chosen is not filtered.)
+  const isReading = eventsLoading || arcsLoading || actorLoading
+  const count = `${headerCount.toLocaleString('en')} ${headerCount === 1 ? 'event' : 'events'}`
+  useAnnounceSettled(
+    selectedActor,
+    isReading ? null : selectedActor ? `Showing ${selectedActor}, ${count}` : `No actor chosen: ${actorCount.toLocaleString('en')} listed`,
+    300
+  )
+  const actorTotalUnfiltered = useMemo(
+    () => (capped ? null : fetchedEvents.filter((event) => event.actor === selectedActor || event.target === selectedActor).length),
+    [capped, fetchedEvents, selectedActor]
+  )
+  useAnnounceFilterResult(activeFilters, {
+    shown: headerCount,
+    total: actorTotalUnfiltered,
+    pending: isReading || (capped && selectedActor !== '' && actorPagesQuery.isFetching),
+    saidByView: selectedActor === '',
+  })
+
+  // A name chosen from the list goes with the list, and focus with it: it
+  // moves to the heading of what the choice opened, once that is there.
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const chosenFromList = useRef(false)
+  useEffect(() => {
+    if (!chosenFromList.current || !selectedActor || isReading) return
+    chosenFromList.current = false
+    headingRef.current?.focus({ preventScroll: true })
+    headingRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+  }, [selectedActor, isReading])
+
+  // The statistics are under the timeline, mostly past the fold: switched on,
+  // they are brought into view, so that the button is seen to do something.
+  const statsRef = useRef<HTMLDivElement>(null)
+  const statsShown = useRef(showStats)
+  useEffect(() => {
+    if (statsShown.current === showStats) return
+    statsShown.current = showStats
+    if (!selectedActor) return
+    announce(showStats ? 'Statistics shown, under the timeline' : 'Statistics hidden')
+    if (showStats) statsRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+  }, [showStats, selectedActor])
+
   const handleActorSelect = useCallback((actor: string) => {
     // Choosing the actor that is already selected is not a switch: the
     // selection must survive it. The selector does call back on a re-pick, and
@@ -515,7 +561,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
       {selectedActor && actorEvents.length > 0 && (
         <div ref={setTimelineContainer} className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
           <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 mb-4">
-            <h3 className="font-display text-xl font-semibold text-ink">
+            <h3 ref={headingRef} tabIndex={-1} className="font-display text-xl font-semibold text-ink">
               Timeline for {selectedActor}
             </h3>
             {/* The figures that matter at a glance, in one line; the full
@@ -616,7 +662,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
       {/* Actor statistics, after the actor's timeline (S shows or hides them) */}
       {selectedActor && showStats && (
-        <div className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
+        <div ref={statsRef} className="scroll-mb-20 bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
           <ActorStats actor={selectedActor} stats={actorStats} />
         </div>
       )}
@@ -637,7 +683,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
               </svg>
             </div>
-            <h3 className="font-display text-xl font-semibold text-ink mb-2">No Events Found</h3>
+            <h3 ref={headingRef} tabIndex={-1} className="font-display text-xl font-semibold text-ink mb-2">No Events Found</h3>
             <p className="text-ink-secondary">
               No events found for actor "{selectedActor}". Try selecting a different actor.
             </p>
@@ -662,7 +708,10 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   <li key={entry.name} className="border-b border-line last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0">
                     <button
                       type="button"
-                      onClick={() => handleActorSelect(entry.name)}
+                      onClick={() => {
+                        chosenFromList.current = true
+                        handleActorSelect(entry.name)
+                      }}
                       className="group flex w-full items-baseline justify-between gap-3 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded-sm"
                     >
                       <span className="min-w-0 truncate font-medium text-ink group-hover:text-baseline">{entry.name}</span>

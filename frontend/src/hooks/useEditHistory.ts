@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { announce } from '@/components/a11y/announcer'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { keyAccess, sayWhyNot, useKeyAccess, type KeyAccess } from '@/hooks/useKeyAccess'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
@@ -84,6 +85,15 @@ function messageOf(message: HistoryState['message']): string | null {
   return message.step ? `${message.step}: ${text}` : text
 }
 
+/**
+ * Says the latest line, here and not where it is drawn: the status line is
+ * mounted anew by each view, and again when it moves into a phone's sheet.
+ */
+function say(message: HistoryState['message']): void {
+  const text = messageOf(message)
+  if (text) announce(text.charAt(0).toUpperCase() + text.slice(1))
+}
+
 /** The history kept under `name` for `key`, or a new one (kept, when named, in its place). */
 function historyFor(name: string | undefined, key: unknown): HistoryState {
   const held = name ? kept.get(name) : undefined
@@ -145,7 +155,7 @@ export interface EditHistory {
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
   /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. `madeIn` as for {@link record}. */
-  clear: (because?: string | (() => string | null), madeIn?: unknown) => void
+  clear: (because?: string | (() => string | null), madeIn?: unknown, options?: { saidElsewhere?: boolean }) => void
 }
 
 /**
@@ -194,13 +204,14 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
-  const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown) => {
+  const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown, options?: { saidElsewhere?: boolean }) => {
     if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
     history.current.past = []
     history.current.future = []
     history.current.waiting = []
     history.current.epoch += 1
     history.current.message = because ? { text: because } : null
+    if (!options?.saidElsewhere) say(history.current.message)
     rerender()
   }, [rerender])
 
@@ -221,6 +232,7 @@ export function useEditHistory({
     // What was asked for before this change was made does not mean this change.
     history.current.waiting = []
     history.current.message = { entry, step: null }
+    say(history.current.message)
     rerender()
   }, [limit, rerender])
 
@@ -236,9 +248,12 @@ export function useEditHistory({
     held.busy = true
     try {
       for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
+        const shown = held.message
         if (!(await runStep(held, next))) held.waiting = []
-        if (history.current === held) rerender()
-        else for (const view of held.views) view()
+        if (history.current === held) {
+          if (held.message !== shown) say(held.message)
+          rerender()
+        } else for (const view of held.views) view()
       }
     } finally {
       held.busy = false
