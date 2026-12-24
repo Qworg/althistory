@@ -592,8 +592,13 @@ describe('the arc hierarchy', () => {
 
   it('answers one of two deletes of the same arc or event at once with a 404, not a 500 (#179)', async () => {
     const graphId = await graphOf('cli', [arcSpec('twice', 0, 1900, 1950)]);
-    const event = await asKey(request(app).post('/api/events'), graphId)
-      .send({ id: 'twice-event', description: 'E', actor: 'A', target: 'B', timestamp: '1910-01-01T00:00:00.000Z' });
+    const event = await asKey(request(app).post('/api/events'), graphId).send({
+      id: 'twice-event',
+      description: 'E',
+      actor: 'A',
+      target: 'B',
+      timestamp: '1910-01-01T00:00:00.000Z',
+    });
     expect(event.status).toBe(201);
     const statuses = async (url: string): Promise<number[]> =>
       (await Promise.all([1, 2].map(() => asKey(request(app).delete(url), graphId)))).map((r) => r.status).sort();
