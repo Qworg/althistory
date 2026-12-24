@@ -2056,6 +2056,71 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       dryRun: { type: 'boolean' },
     },
   },
+  HistoryCheck: {
+    type: 'object',
+    properties: {
+      graphId: { type: 'string' },
+      checked: {
+        type: 'object',
+        properties: {
+          events: { type: 'integer' },
+          arcs: { type: 'integer' },
+          relationships: { type: 'integer' },
+        },
+      },
+      totals: {
+        type: 'object',
+        description: 'How many findings there are at each level.',
+        properties: { problem: { type: 'integer' }, thin: { type: 'integer' }, idea: { type: 'integer' } },
+      },
+      findings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string' },
+            level: { type: 'string', enum: ['problem', 'thin', 'idea'] },
+            total: { type: 'integer' },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  message: { type: 'string' },
+                  entities: {
+                    type: 'array',
+                    description:
+                      'The events and arcs it is about. `missing` marks one the graph names but does not hold.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        type: { type: 'string', enum: ['event', 'arc'] },
+                        id: { type: 'string' },
+                        name: { type: 'string', description: "An event's description, or an arc's name." },
+                        timestamp: { type: 'string' },
+                        metadata: { type: 'object' },
+                        start_time: { type: 'string' },
+                        end_time: { type: 'string' },
+                        missing: { type: 'boolean' },
+                      },
+                      required: ['type', 'id'],
+                    },
+                  },
+                  start: { type: 'string' },
+                  end: { type: 'string' },
+                  count: { type: 'integer' },
+                  details: { type: 'object' },
+                },
+                required: ['message', 'entities'],
+              },
+            },
+          },
+          required: ['kind', 'level', 'total', 'items'],
+        },
+      },
+    },
+    required: ['graphId', 'checked', 'totals', 'findings'],
+  },
   GenerationJob: {
     type: 'object',
     properties: {
