@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useEffect } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { ActorTimeline } from '@/components/timeline/ActorTimeline'
 import { ActorSelector } from '@/components/actor/ActorSelector'
 import { ActorStats } from '@/components/actor/ActorStats'
@@ -11,13 +11,19 @@ import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
-import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
+import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
 import { historicalYear, formatEventDate } from '@/utils/historicalTime'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { useUpdateEvent } from '@/hooks/useAPI'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
+import { useActiveGraphId } from '@/hooks/useGraphs'
+import { EventDetailModal } from '@/components/modals'
+import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
+import { ActorLink } from './ActorLink'
 import { EditStatusBar } from './EditStatusBar'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 
@@ -47,6 +53,12 @@ export interface ActorStats {
 /** How many actors the opening list shows; the picker holds the rest. */
 const ACTOR_INDEX_LIMIT = 12
 
+/** How many of an actor's events its list shows at first, and each time more are asked for. */
+const EVENT_LIST_STEP = 100
+
+const PANEL_BUTTON =
+  'inline-flex min-h-9 items-center rounded-md border border-line bg-card px-3 py-1 text-sm font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected aria-disabled:cursor-not-allowed aria-disabled:opacity-60'
+
 /** How long a change to the filters must settle before the server is asked again. */
 const SERVER_FILTER_SETTLE_MS = 300
 
@@ -70,6 +82,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
   const arcsQuery = useArcs()
   const { data: fetchedEvents = [], isLoading: eventsLoading } = eventsQuery
   const { data: fetchedArcs = [], isLoading: arcsLoading } = arcsQuery
+  const clearFilters = useGlobalStore((state) => state.clearFilters)
   const { activeFilters, sessionData, updateSessionData, selectedEvents, setSelectedEvents, setSelectedArcs } = useGlobalStore(
     useShallow((state) => ({
       activeFilters: state.activeFilters,
@@ -354,8 +367,55 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
       ...(actorPartial ? { note: partialNote(actorEvents.length, actorTotal, entryState) } : {})
     }
   }, [selectedActor, actorEvents, actorPartial, actorEntry, entryState, actorTotal])
+  // What the actor has whatever the filters: an actor with none is not in the
+  // graph, and one with some that shows none has them hidden by the filters.
+  const filtersActive = hasActiveFilters(activeFilters)
+  const nothingShown = selectedActor !== '' && !actorLoading && actorEvents.length === 0
+  const existenceQuery = useActorEntry(capped && nothingShown && filtersActive && !listedEntry, selectedActor)
+  const unfilteredCount = useMemo((): number | null => {
+    if (!selectedActor) return null
+    if (capped) return listedEntry?.events ?? existenceQuery.data?.events ?? (existenceQuery.data === null ? 0 : null)
+    return fetchedEvents.filter((event) => event.actor === selectedActor || event.target === selectedActor).length
+  }, [capped, listedEntry, existenceQuery.data, fetchedEvents, selectedActor])
+  // Names that differ only in how they are written ("Ada", "ada") are two actors here.
+  const alsoWritten = useMemo(() => {
+    const byFold = new Map<string, string[]>()
+    for (const name of availableActors) {
+      const key = name.trim().toLocaleLowerCase()
+      if (key) byFold.set(key, [...(byFold.get(key) ?? []), name])
+    }
+    return byFold
+  }, [availableActors])
+  const variantsOf = (name: string) => (alsoWritten.get(name.trim().toLocaleLowerCase()) ?? []).filter((other) => other !== name)
+  const twins = useMemo(() => [...alsoWritten.values()].filter((names) => names.length > 1), [alsoWritten])
+
+  // The selected event can be changed from here, as in the other two views.
+  const activeGraphId = useActiveGraphId()
+  const editing = useKeyAccess('write:events')
+  const updateEvent = useUpdateEvent()
+  const [editedEvent, setEditedEvent] = useState<Event | null>(null)
+  const { recorded } = editHistory
+  const handleEventSave = async (updates: Partial<Event>, extras?: EventSaveExtras) => {
+    if (!editedEvent) return
+    const before = sourceEvents.find((event) => event.id === editedEvent.id) ?? editedEvent
+    const outcome = await updateEvent.mutateAsync({
+      id: before.id,
+      ...(activeGraphId ? { graphId: activeGraphId } : {}),
+      data: updates,
+      ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
+    })
+    if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`)
+    else recorded.eventEdited(before, { ...before, ...updates })
+    setEditedEvent(null)
+  }
+
+  const [listOpen, setListOpen] = useState(false)
+  const [listed, setListed] = useState(EVENT_LIST_STEP)
+  useEffect(() => setListed(EVENT_LIST_STEP), [selectedActor])
+
   // The header's count: past a page, the actor's events (or matches) by the server's count.
   const headerCount = actorPartial ? actorTotal : actorStats.eventCount
+  const hiddenByFilters = filtersActive && !actorPartial && unfilteredCount !== null && unfilteredCount > headerCount
 
   const handleActorSelect = useCallback((actor: string) => {
     // Choosing the actor that is already selected is not a switch: the
@@ -501,6 +561,18 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
           onActorSelect={handleActorSelect}
           className="mb-6"
         />
+        {selectedActor && nothingShown === false && variantsOf(selectedActor).length > 0 && (
+          <p className="-mt-3 mb-3 text-xs text-ink-secondary" data-testid="actor-also-written">
+            Also written{' '}
+            {variantsOf(selectedActor).map((name, i) => (
+              <span key={name}>
+                {i > 0 && ', '}
+                <ActorLink name={name} />
+              </span>
+            ))}
+            : counted as another actor.
+          </p>
+        )}
         {/* The picker holds the summary's first page: say so, and how to reach the rest. */}
         {capped && actorCount > ACTOR_SUMMARY_LIMIT && (
           <p className="-mt-4 text-xs text-ink-muted" data-testid="actor-picker-limit">
@@ -524,7 +596,9 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
               {/* Past a page, the actor's events (or its matches) are the server's count, not those loaded.
                   The figures after it are the server's too when its totals stand for the actor's;
                   otherwise they are the loaded events', and say so. */}
-              {headerCount.toLocaleString()} {headerCount === 1 ? 'event' : 'events'}
+              {headerCount.toLocaleString()}
+              {hiddenByFilters && <> of {unfilteredCount!.toLocaleString()}</>}{' '}
+              {headerCount === 1 && !hiddenByFilters ? 'event' : 'events'}
               {actorPartial && actorEntry && <> ({actorEvents.length.toLocaleString()} loaded)</>}
               {actorPartial && !actorEntry ? <> · of the {actorEvents.length.toLocaleString()} loaded: </> : ' · '}
               {actorStats.relationshipMetrics.asActor.toLocaleString()} as actor ·{' '}
@@ -568,6 +642,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
               width={timelineWidth}
               height={340}
               onEventSelect={handleEventSelect}
+              selectedEventId={selectedEvent?.id ?? null}
               className="w-full"
             />
           </div>
@@ -586,11 +661,11 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                 </div>
                 <div>
                   <dt className="text-xs font-medium text-ink-muted">Actor</dt>
-                  <dd className="text-ink">{selectedEvent.actor}</dd>
+                  <dd className="text-ink">{selectedEvent.actor === selectedActor ? selectedEvent.actor : <ActorLink name={selectedEvent.actor} />}</dd>
                 </div>
                 <div>
                   <dt className="text-xs font-medium text-ink-muted">Target</dt>
-                  <dd className="text-ink">{selectedEvent.target}</dd>
+                  <dd className="text-ink">{selectedEvent.target === selectedActor ? selectedEvent.target : <ActorLink name={selectedEvent.target} />}</dd>
                 </div>
                 <div>
                   <dt className="text-xs font-medium text-ink-muted">Timestamp</dt>
@@ -609,13 +684,55 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   </dd>
                 </div>
               </dl>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button type="button" onClick={() => setEditedEvent(selectedEvent)} {...gated(editing)} className={PANEL_BUTTON}>
+                  Edit event
+                </button>
+                <Link to={`/timeline?event=${encodeURIComponent(selectedEvent.id)}`} className={PANEL_BUTTON}>
+                  Show on the timeline
+                </Link>
+                <Link to={`/causal-graph?event=${encodeURIComponent(selectedEvent.id)}`} className={PANEL_BUTTON}>
+                  Show its causes and effects
+                </Link>
+              </div>
             </section>
           )}
+
+          {/* The same history to read in order, each title in full. */}
+          <details className="mt-4 text-sm" open={listOpen} onToggle={(toggled) => setListOpen(toggled.currentTarget.open)}>
+            <summary className="cursor-pointer rounded-sm font-medium text-ink-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-selected">
+              Read the events in order
+            </summary>
+            {listOpen && (
+              <>
+                <ol className="mt-2 divide-y divide-line" aria-label={`${selectedActor}’s events in order`}>
+                  {actorEvents.slice(0, listed).map((event) => (
+                    <li key={event.id}>
+                      <button
+                        type="button"
+                        onClick={() => handleEventSelect(event)}
+                        aria-pressed={event.id === selectedEvent?.id}
+                        className={`flex w-full flex-wrap items-baseline gap-x-3 rounded-sm px-1 py-1.5 text-left hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected ${event.id === selectedEvent?.id ? 'bg-selected/10' : ''}`}
+                      >
+                        <span className="font-mono-code shrink-0 text-xs text-ink-muted">{formatEventDate(event)}</span>
+                        <span className="min-w-0 flex-1 basis-60 text-ink">{event.description}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+                {actorEvents.length > listed && (
+                  <button type="button" onClick={() => setListed((shown) => shown + EVENT_LIST_STEP)} className={`mt-2 ${PANEL_BUTTON}`}>
+                    Show more of the {actorEvents.length.toLocaleString()}
+                  </button>
+                )}
+              </>
+            )}
+          </details>
         </div>
       )}
 
       {/* Actor statistics, after the actor's timeline (S shows or hides them) */}
-      {selectedActor && showStats && (
+      {selectedActor && showStats && !nothingShown && (
         <div className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
           <ActorStats actor={selectedActor} stats={actorStats} />
         </div>
@@ -628,20 +745,32 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
         </div>
       )}
 
-      {/* Empty state */}
-      {selectedActor && actorEvents.length === 0 && !actorLoading && (
+      {/* Nothing to show: hidden by the filters, or no such actor. */}
+      {nothingShown && (
         <div className="bg-card border border-line rounded-lg shadow-sm p-6">
-          <div className="text-center py-12">
-            <div className="text-ink-muted mb-4">
-              <svg className="mx-auto h-12 w-12" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-              </svg>
+          {filtersActive && unfilteredCount !== 0 ? (
+            <EmptyGraphState kind="filtered" noun={`events of ${selectedActor}`} onClearFilters={clearFilters} />
+          ) : (
+            <div className="mx-auto max-w-prose py-12 text-center" data-testid="unknown-actor">
+              <h3 className="font-display text-xl font-semibold text-ink">No one is called “{selectedActor}”</h3>
+              <p className="mt-2 text-sm text-ink-secondary">
+                {variantsOf(selectedActor).length > 0 ? (
+                  <>
+                    Did you mean{' '}
+                    {variantsOf(selectedActor).map((name, i) => (
+                      <span key={name}>
+                        {i > 0 && ' or '}
+                        <ActorLink name={name} />
+                      </span>
+                    ))}
+                    ? Capitals count in a name.
+                  </>
+                ) : (
+                  'No event in this graph has that actor or target. Choose another above.'
+                )}
+              </p>
             </div>
-            <h3 className="font-display text-xl font-semibold text-ink mb-2">No Events Found</h3>
-            <p className="text-ink-secondary">
-              No events found for actor "{selectedActor}". Try selecting a different actor.
-            </p>
-          </div>
+          )}
         </div>
       )}
 
@@ -656,7 +785,15 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
               <h3 className="font-display text-xl font-semibold text-ink">Actors in this graph</h3>
               <p className="mt-1 text-sm text-ink-secondary">
                 Most involved first. Choose one to see its history from its side.
+                {filtersActive && ' Counts cover the whole history, not only what the filters show.'}
               </p>
+              {twins.length > 0 && (
+                <p className="mt-1 text-xs text-ink-secondary" data-testid="actor-twins">
+                  Counted apart, though the names differ only in capitals or spaces:{' '}
+                  {twins.slice(0, 3).map((names) => names.map((name) => `“${name}”`).join(' and ')).join('; ')}
+                  {twins.length > 3 && `; and ${(twins.length - 3).toLocaleString()} more`}.
+                </p>
+              )}
               <ul className="mt-4 grid gap-x-6 sm:grid-cols-2 xl:grid-cols-3" aria-label="Actors, most involved first">
                 {actorIndex.slice(0, ACTOR_INDEX_LIMIT).map(entry => (
                   <li key={entry.name} className="border-b border-line last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0">
@@ -684,6 +821,10 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             </>
           )}
         </div>
+      )}
+
+      {editedEvent && (
+        <EventDetailModal event={editedEvent} isOpen graphId={activeGraphId} onClose={() => setEditedEvent(null)} onSave={handleEventSave} />
       )}
     </div>
   )
