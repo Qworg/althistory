@@ -255,7 +255,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       setBranchError(branchFailureText(error, branchName))
       setMadeBefore(branchToOpen(error))
     }
-  }, [branchSource, branchName, branchDescription, branchGraph])
+  }, [branchSource, branchName, branchDescription, branchGraph, setOutcome])
 
   const handleSwitchAndClose = useCallback((graphId: string) => {
     leavingEdit(() => {
