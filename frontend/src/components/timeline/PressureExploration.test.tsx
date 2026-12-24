@@ -106,7 +106,7 @@ describe('PressureExploration', () => {
 
     const summary = screen.getByTestId('pressure-summary')
     expect(summary).toHaveTextContent(
-      '3 pressures detected · economic, social, political · average confidence 0.80'
+      '3 pressures detected · economic, social, political · average keyword strength 0.80'
     )
     // Each type is its own text node, so it can be found exactly (the media
     // tour waits for "economic" to know the pressures have loaded).
@@ -123,7 +123,7 @@ describe('PressureExploration', () => {
     render(<PressureExploration />)
 
     expect(screen.getByTestId('pressure-summary')).toHaveTextContent(
-      '1 of 3 pressures shown · economic · average confidence 0.90 · 2 below 0.75'
+      '1 of 3 pressures shown · economic · average keyword strength 0.90 · 2 below 0.75'
     )
   })
 

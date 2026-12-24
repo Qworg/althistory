@@ -4,7 +4,6 @@ import { useDialog } from '@/components/modals/useDialog'
 import { Event, CausalSuggestion } from '@/types'
 import { SuggestionWithState, SuggestionFeedback } from '@/hooks/useCausalSuggestions'
 import {
-  getConfidenceStyle,
   getFeedbackRatingStyle,
   formatRatingForDisplay,
   createInitialFeedback,
@@ -156,8 +155,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-line">
           <div className="flex items-center space-x-3">
-            <div className="w-3 h-3 bg-selected rounded-full animate-pulse"></div>
-            <h3 className="font-display text-xl font-semibold text-ink">AI Suggestions</h3>
+            <h3 className="font-display text-xl font-semibold text-ink">Suggested links</h3>
           </div>
           <div className="flex items-center space-x-2 text-sm text-ink-secondary">
             <span>{visibleSuggestions.length} {visibleSuggestions.length === 1 ? 'suggestion' : 'suggestions'}</span>
@@ -171,6 +169,10 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
             )}
           </div>
         </div>
+
+        <p className="px-4 py-2 border-b border-line text-xs text-ink-muted">
+          Found by rule: events up to 30 days apart that share an actor, target or words. No language model is used.
+        </p>
 
         {/* What was just rejected, and the way back. Always mounted, so a
             screen reader hears it arrive. */}
@@ -195,7 +197,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
         </div>
 
         {/* Suggestions List */}
-        <div className="max-h-96 overflow-y-auto">
+        <div>
           {visibleSuggestions.map((suggestion) => {
             const causeEvent = eventsById.get(suggestion.cause_event_id)
             const effectEvent = eventsById.get(suggestion.effect_event_id)
@@ -220,10 +222,6 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                       <span className="text-sm font-medium text-ink">
                         Suggested Causal Link
                       </span>
-                      <div className="flex items-center space-x-1">
-                        <div className="w-2 h-2 bg-selected rounded-full" aria-hidden="true"></div>
-                        <span className="text-xs text-ink-muted">AI Generated</span>
-                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
                       <span>Confidence: {(suggestion.confidence * 100).toFixed(0)}%</span>
@@ -242,6 +240,32 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                       </svg>
                     </button>
                   </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={() => acceptSuggestion(suggestion)}
+                      disabled={suggestion.isProcessing}
+                      className="px-3 py-1 bg-success text-on-accent text-sm rounded-md hover:bg-success/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                      {suggestion.isProcessing ? 'Creating...' : 'Accept'}
+                    </button>
+                    <button
+                      onClick={() => onSuggestionReject?.(suggestion)}
+                      disabled={suggestion.isProcessing}
+                      className="px-3 py-1 bg-danger text-on-accent text-sm rounded-md hover:bg-danger/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                  <button
+                    onClick={() => showFeedbackForSuggestion(suggestion)}
+                    className="px-3 py-1 text-ink-secondary text-sm border border-line rounded-md hover:bg-subtle transition-colors"
+                  >
+                    Feedback
+                  </button>
                 </div>
 
                 {/* Causal Relationship Visualization */}
@@ -286,50 +310,8 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
 
                 {/* Reasoning */}
                 <div className="mb-3 p-3 bg-subtle rounded-lg">
-                  <div className="text-xs font-medium text-ink-secondary mb-1">AI Reasoning:</div>
-                  <div className="text-sm text-ink-secondary italic">
-                    "{suggestion.reasoning}"
-                  </div>
-                </div>
-
-                {/* Confidence Indicator */}
-                <div className="mb-3">
-                  <div className="flex items-center justify-between text-xs text-ink-secondary mb-1">
-                    <span>Confidence Level</span>
-                    <span>{(suggestion.confidence * 100).toFixed(0)}%</span>
-                  </div>
-                  <div className="w-full bg-line rounded-full h-2">
-                    <div
-                      className={`h-2 rounded-full transition-all duration-300 ${getConfidenceStyle(suggestion.confidence).progressBarColor}`}
-                      style={{ width: `${suggestion.confidence * 100}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Action Buttons */}
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <button
-                      onClick={() => acceptSuggestion(suggestion)}
-                      disabled={suggestion.isProcessing}
-                      className="px-3 py-1 bg-success text-on-accent text-sm rounded-md hover:bg-success/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    >
-                      {suggestion.isProcessing ? 'Creating...' : 'Accept'}
-                    </button>
-                    <button
-                      onClick={() => onSuggestionReject?.(suggestion)}
-                      disabled={suggestion.isProcessing}
-                      className="px-3 py-1 bg-danger text-on-accent text-sm rounded-md hover:bg-danger/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                  <button
-                    onClick={() => showFeedbackForSuggestion(suggestion)}
-                    className="px-3 py-1 text-ink-secondary text-sm border border-line rounded-md hover:bg-subtle transition-colors"
-                  >
-                    Feedback
-                  </button>
+                  <div className="text-xs font-medium text-ink-secondary mb-1">Why</div>
+                  <div className="text-sm text-ink-secondary">{suggestion.reasoning}</div>
                 </div>
 
                 {/* User Feedback Display */}
@@ -361,7 +343,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
             </svg>
             <p className="text-lg font-medium mb-2">No suggestions available</p>
             <p className="text-sm">
-              The AI couldn't find any potential causal relationships for this event.
+              No event within 30 days shares an actor, target or words with this one.
             </p>
           </div>
         )}
@@ -437,7 +419,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                       className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected"
                       rows={2}
                       maxLength={SUGGESTION_FEEDBACK_TEXT_LIMIT}
-                      placeholder="Suggest improvements for future AI suggestions..."
+                      placeholder="What would make the suggestions better?"
                     />
                   </div>
                 </div>

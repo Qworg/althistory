@@ -170,7 +170,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
           ))}
         </>
       )}
-      {' · average confidence '}
+      {' · average keyword strength '}
       <span className="font-mono-code">{formatConfidence(pressureStats.averageConfidence)}</span>
       {hiddenCount > 0 && (
         <>
@@ -207,6 +207,9 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
         role={error ? 'alert' : undefined}
       >
         {summary}
+      </p>
+      <p className="mt-1 text-xs text-ink-muted">
+        Inferred automatically by matching words in your events. Not part of your history; they change as events change.
       </p>
 
       <div id={regionId} hidden={!isExpanded} className="mt-4 space-y-5">

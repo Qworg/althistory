@@ -40,6 +40,7 @@ vi.mock('@/services/api', () => ({
       approve: vi.fn(),
       deleteJob: vi.fn(),
     },
+    system: { health: vi.fn(async () => ({})) },
   },
   APIError: class APIError extends Error {
     constructor(message: string) {
@@ -678,6 +679,34 @@ describe('IngestionWizard', () => {
     expect(current()).toHaveTextContent('Review')
   })
 
+  describe('without a language model (#162)', () => {
+    it('says so on the Text tab and above the rows read by rules', async () => {
+      vi.mocked(apiClient.system.health).mockResolvedValue({ languageModel: { configured: false } })
+      const user = userEvent.setup()
+      const preview = makePreview()
+      preview.extraction.events = preview.extraction.events.map((event) => ({
+        ...event,
+        source: { ...event.source, type: 'text' as const },
+      }))
+      preview.extraction.impossibleDates = [{ date: '31 February 1900', sentence: 'On 31 February 1900 it rained.' }]
+      mockedText.mockResolvedValue(preview)
+      renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+
+      await user.click(screen.getByRole('tab', { name: 'Text' }))
+      const panel = screen.getByRole('tabpanel')
+      const box = within(panel).getByLabelText('Use LLM extraction')
+      await waitFor(() => expect(box).toBeDisabled())
+      expect(box).not.toBeChecked()
+      expect(panel).toHaveTextContent('No language model is set up on this server')
+
+      await extractFromText(user)
+      expect(mockedText).toHaveBeenLastCalledWith(expect.objectContaining({ useLLM: false }))
+      expect(await screen.findByText(/read by text rules, not a language model/)).toBeInTheDocument()
+      expect(screen.getByText('31 February 1900')).toBeInTheDocument()
+      vi.mocked(apiClient.system.health).mockResolvedValue({})
+    })
+  })
+
   describe('text about an invented world', () => {
     afterEach(() => {
       useWorldCalendarStore.getState().setCalendar(null)
@@ -734,7 +763,7 @@ describe('IngestionWizard', () => {
       expect(note).toHaveTextContent('This graph keeps the Reckoning of the Rising and 1 other calendar.')
       expect(note).toHaveTextContent('“Lowtide 1, 1 AR”')
       await user.click(within(panel).getByLabelText('Use LLM extraction'))
-      expect(within(panel).getByRole('note')).toHaveTextContent('the pattern reader only reads Gregorian dates')
+      expect(within(panel).getByRole('note')).toHaveTextContent('only dates written in its own way')
 
       expect(within(panel).getByLabelText('Time range start')).toHaveAttribute('placeholder', 'e.g. Lowtide 1, 1 AR')
     })

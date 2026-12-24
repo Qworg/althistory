@@ -121,7 +121,7 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
       <section aria-label="Simulate forward" className="text-sm text-ink">
         <p className="text-ink-secondary">
           Extend <span className="font-semibold text-ink">{graphName}</span> forward in steps,
-          driven by the pressures inferred from its history.
+          driven by the pressures inferred from its history. The events are template sentences: no language model is used.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
@@ -193,7 +193,7 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
 
         <div className="text-sm text-ink-secondary flex flex-col gap-1 mt-3">
           <label htmlFor="simulation-premise" className="font-semibold text-ink">Premise (optional)</label>
-          <span id="simulation-premise-hint" className="text-xs text-ink-muted">A what-if to steer the run; it is recorded on every simulated event.</span>
+          <span id="simulation-premise-hint" className="text-xs text-ink-muted">Recorded on every simulated event; it does not change what is generated.</span>
           <input
             id="simulation-premise"
             aria-describedby="simulation-premise-hint"

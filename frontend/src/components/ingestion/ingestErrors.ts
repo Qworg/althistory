@@ -65,7 +65,8 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
     // Validation: the server names the field, which is the useful part.
     return { message: serverText ?? 'The request was not accepted. Check the fields and try again.', offerText: false }
   }
-  if (remote) {
+  // Only a gateway's answer says the other service was the trouble.
+  if (remote && (status === 502 || status === 504 || status === undefined)) {
     return {
       message: `The server couldn't fetch from ${remote}. It may be offline or unable to reach the internet. Paste the article's text into the Text tab instead, or try again later.`,
       detail,
@@ -76,7 +77,7 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
     message:
       source === 'import'
         ? 'The import failed on the server, and nothing was added. Your review is kept: try again.'
-        : 'The extraction failed on the server. Try again; if it keeps failing, try a shorter passage.',
+        : 'The extraction failed on the server. Try again; if it keeps failing, try a shorter passage or a narrower request.',
     detail,
     offerText: false,
   }

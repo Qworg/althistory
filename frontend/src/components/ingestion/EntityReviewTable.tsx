@@ -388,30 +388,38 @@ export function EntityReviewTable({
       )}
       {/* Laid out at the dialog's width, so nothing is cut off sideways; the
           scroll is only a last resort on a narrow screen. */}
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[40rem] table-fixed divide-y divide-line text-sm">
+      {/* On a phone each row is a card, so the date and confidence are not off the edge. */}
+      {entityType === 'event' && (
+        <p className="mb-2 text-xs text-ink-muted">
+          Confidence is how sure the reader is of the date, actor and target. Rows at {PRESELECT_THRESHOLD} or more
+          start ticked.
+        </p>
+      )}
+      <div className="sm:overflow-x-auto">
+        <table role="table" className="block w-full divide-y divide-line text-sm table-fixed sm:table sm:min-w-[40rem]">
           <caption className="sr-only">
             Extracted {label}: {selectedCount} of {entities.length} selected
           </caption>
-          <colgroup>
+          <colgroup className="hidden sm:table-column-group">
             <col className="w-9" />
             {columns.map((column) => (
               <col key={column.key} className={column.width} />
             ))}
           </colgroup>
-          <thead className="bg-subtle">
-            <tr>
-              <th scope="col" className="px-2 py-2 text-left">
+          <thead role="rowgroup" className="block bg-subtle sm:table-header-group">
+            <tr role="row" className="flex flex-wrap items-center sm:table-row">
+              <th role="columnheader" scope="col" className="px-2 py-2 text-left">
                 <input
                   type="checkbox"
                   aria-label={`Select all ${entityType} entities`}
                   checked={allSelected}
                   onChange={() => (allSelected ? onDeselectAll() : onSelectAll())}
-                  className="h-4 w-4 rounded border-line text-baseline focus:ring-selected"
+                  className="h-5 w-5 rounded border-line text-baseline focus:ring-selected sm:h-4 sm:w-4"
                 />
               </th>
               {columns.map((column) => (
                 <th
+                  role="columnheader"
                   key={column.key}
                   scope="col"
                   aria-sort={
@@ -437,7 +445,7 @@ export function EntityReviewTable({
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-line bg-card">
+          <tbody role="rowgroup" className="block divide-y divide-line bg-card sm:table-row-group">
             {sortedEntities.map((entity) => {
               const rowIssues = issuesByEntity.get(entity.tempId) ?? []
               const hasError = rowIssues.some((issue) => issue.severity === 'error')
@@ -448,12 +456,14 @@ export function EntityReviewTable({
                   key={entity.tempId}
                   id={rowId}
                   data-invalid={hasError ? 'true' : undefined}
-                  className={`${entity.selected ? '' : 'opacity-60'} ${
+                  role="row"
+                  className={`grid grid-cols-[auto_minmax(0,1fr)] content-start sm:table-row ${entity.selected ? '' : 'opacity-60'} ${
                     hasError ? 'bg-red-50/60 dark:bg-red-950/30' : ''
                   }`}
                 >
                   <td
-                    className={`px-2 py-2 align-top ${
+                    role="cell"
+                    className={`row-span-[12] px-2 py-2 align-top ${
                       hasError ? 'border-l-2 border-l-red-500' : 'border-l-2 border-l-transparent'
                     }`}
                   >
@@ -463,7 +473,7 @@ export function EntityReviewTable({
                       aria-describedby={issuesId}
                       checked={entity.selected}
                       onChange={() => onToggleSelection(entity.tempId)}
-                      className="h-4 w-4 rounded border-line text-baseline focus:ring-selected"
+                      className="h-5 w-5 rounded border-line text-baseline focus:ring-selected sm:h-4 sm:w-4"
                     />
                   </td>
                   {columns.map((column, columnIndex) => {
@@ -475,7 +485,10 @@ export function EntityReviewTable({
                       hasError ? 'border-red-400' : 'border-line'
                     }`
                     return (
-                      <td key={column.key} className="px-2 py-2 align-top">
+                      <td role="cell" key={column.key} className="col-start-2 block min-w-0 px-2 py-1 align-top sm:table-cell sm:py-2">
+                        <span aria-hidden="true" className="mb-0.5 block text-xs font-medium text-ink-muted sm:hidden">
+                          {column.label}
+                        </span>
                         {edit && column.kind === 'date' ? (
                           <ReviewDateField
                             label={fieldLabel}

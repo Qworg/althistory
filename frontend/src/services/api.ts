@@ -1184,6 +1184,14 @@ class APIClient {
         },
     }
 
+    system = {
+        /** What the server can do; `languageModel` is absent from an older server. */
+        health: async (): Promise<{ languageModel?: { configured: boolean } }> => {
+            const response = await this.client.get('/health')
+            return response.data
+        },
+    }
+
     // Graph Management operations
     graphs = {
         /**

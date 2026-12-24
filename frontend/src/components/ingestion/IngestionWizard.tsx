@@ -26,6 +26,7 @@ import { buildEventLookup, entityLabel, reviewRowId } from './reviewLabels'
 import { knownNames } from './reviewMatching'
 import { useEvents } from '@/hooks/useEvents'
 import { useActiveGraph } from '@/hooks/useGraphs'
+import { useModelConfigured } from '@/hooks/useModelConfigured'
 import { WikipediaIngestTab } from './WikipediaIngestTab'
 import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
@@ -59,6 +60,14 @@ const ENTITY_TYPE_LABELS: Record<IngestionValidationIssue['entityType'], string>
   event: 'Event',
   arc: 'Arc',
   relationship: 'Relationship',
+}
+
+/** Whether the rows came from pattern rules alone, which a reviewer should know before trusting them. */
+function readByRules({ events }: ExtractionResult): boolean {
+  return (
+    events.some((event) => event.source?.type === 'text' || event.source?.type === 'wikipedia') &&
+    !events.some((event) => event.source?.type === 'llm')
+  )
 }
 
 /** Scrolls a review row into view and focuses its first field. */
@@ -127,6 +136,7 @@ export function IngestionWizard({
   const { data: graphEvents } = useEvents({ limit: 1000 })
   // Named on the commit button, so where the events go is never a guess.
   const { data: activeGraph } = useActiveGraph()
+  const modelAvailable = useModelConfigured(isOpen)
   const graphContext = useMemo(
     () => (graphEvents && graphEvents.length > 0 ? { names: knownNames(graphEvents), events: graphEvents } : undefined),
     [graphEvents]
@@ -183,12 +193,12 @@ export function IngestionWizard({
     setJobId(response.jobId)
     // Extractors mark every row selected; the review starts from what
     // deserves to be ticked instead (see reviewDefaults).
-    setExtraction(applyReviewDefaults(response.extraction, span))
+    setExtraction(applyReviewDefaults(response.extraction, span, graphEvents))
     setIssues(response.validationIssues)
     setEdits({})
     setError(null)
     setStep('review')
-  }, [span])
+  }, [span, graphEvents])
 
   const runExtraction = useCallback(
     async (run: () => Promise<IngestResponse>, source: IngestSource) => {
@@ -284,7 +294,7 @@ export function IngestionWizard({
       if (collection === 'events') {
         return {
           ...previous,
-          events: previous.events.map((event) => ({ ...event, selected: event.confidence >= threshold })),
+          events: previous.events.map((event) => ({ ...event, selected: event.confidence >= threshold && Boolean(event.timestamp) })),
         }
       }
       if (collection === 'arcs') {
@@ -651,6 +661,7 @@ export function IngestionWizard({
                 isSubmitting={isSubmitting}
                 formId={sourceFormId('text')}
                 onCanSubmitChange={reportText}
+                modelAvailable={modelAvailable}
               />
             </div>
           </div>
@@ -660,6 +671,25 @@ export function IngestionWizard({
       {step === 'review' && extraction && (
         <div>
           {extraction.llmError && <ModelErrorNotice reason={extraction.llmError} />}
+          {readByRules(extraction) && (
+            <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink" role="note">
+              These rows were read by text rules, not a language model
+              {modelAvailable === false ? ' (none is set up on this server)' : ''}. Check actor, target and date. A row
+              missing one of them starts unticked.
+            </p>
+          )}
+          {extraction.impossibleDates && extraction.impossibleDates.length > 0 && (
+            <div className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
+              <h3 className="font-medium">Dates that do not exist, left out</h3>
+              <ul className="mt-1 space-y-0.5 text-xs text-ink-secondary">
+                {extraction.impossibleDates.map(({ date, sentence }, index) => (
+                  <li key={`${index}:${date}`}>
+                    <span className="font-mono-code">{date}</span> in “{sentence}”
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {(extraction.skippedSentences ?? 0) > 0 && (
             <SkippedSentences
               count={extraction.skippedSentences ?? 0}

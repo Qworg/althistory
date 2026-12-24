@@ -70,12 +70,11 @@ export const SkippedSentences = memo(function SkippedSentences({
                       id={inputId}
                       value={value}
                       onChange={(e) => setDates((prev) => ({ ...prev, [index]: e.target.value }))}
-                      placeholder="1862 or 1862-05"
-                      inputMode="numeric"
+                      placeholder="1862, 1862-05 or 44 BC"
                       aria-invalid={invalid || undefined}
                       className="w-36 rounded-md border border-line bg-card px-2 py-1 font-mono-code text-xs text-ink placeholder:text-ink-placeholder focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected/30"
                     />
-                    {invalid && <span className="mt-0.5 text-xs text-danger">Use YYYY, YYYY-MM or YYYY-MM-DD</span>}
+                    {invalid && <span className="mt-0.5 text-xs text-danger">Use YYYY, YYYY-MM or YYYY-MM-DD, with BC if needed</span>}
                   </div>
                 )}
               </li>

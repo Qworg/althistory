@@ -85,6 +85,11 @@ export function eventSource(event: Event): EventSource | null {
     origin = pressure
       ? `Simulated forward from ${/^[aeiou]/i.test(pressure) ? 'an' : 'a'} ${pressure} pressure`
       : 'Simulated'
+    if (meta.generationSource === 'template') origin += ' (template text, no language model)'
+  } else if (meta.generationSource === 'template') {
+    origin = 'Template placeholder, not history (no language model was used)'
+  } else if (meta.generationSource === 'model') {
+    origin = 'Written by an LLM, not from a source'
   } else {
     const extraction = str('extractionSource')
     if (extraction && extraction !== 'llm') {
@@ -92,6 +97,9 @@ export function eventSource(event: Event): EventSource | null {
       origin = meta.aiGenerated === true ? `Extracted from ${label} by an LLM` : `Extracted from ${label}`
     } else if (extraction === 'llm' || meta.aiGenerated === true) {
       origin = 'Extracted by an LLM'
+    }
+    if (meta.extractionMethod === 'rules') {
+      origin = `${origin ?? 'Extracted'} by text rules: check actor, target and date`
     }
   }
 
