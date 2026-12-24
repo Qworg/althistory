@@ -471,6 +471,7 @@ export class McpServer {
             graphId: optionalString(args.graphId),
             graphName: optionalString(args.graphName),
             eventIds: args.eventIds as string[] | undefined,
+            confirmReimport: args.confirmReimport === true,
           });
           break;
         }

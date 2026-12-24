@@ -1030,11 +1030,15 @@ export class RemoteEngine implements IEngine {
             actor: readOptionalString(event.actor),
             target: readOptionalString(event.target),
             // Its date's precision and calendar, so it is shown as the server read it (as in direct mode).
-            metadata: datePrecisionMetadata({
-              precision:
-                event.datePrecision === 'month' || event.datePrecision === 'year' ? event.datePrecision : 'day',
-              calendar: typeof event.dateCalendar === 'string' ? event.dateCalendar : undefined,
-            }),
+            metadata: {
+              ...datePrecisionMetadata({
+                precision:
+                  event.datePrecision === 'month' || event.datePrecision === 'year' ? event.datePrecision : 'day',
+                calendar: typeof event.dateCalendar === 'string' ? event.dateCalendar : undefined,
+              }),
+              // A year nobody gave an era: the reviewer confirms it.
+              ...(event.eraAssumed === 'BC' || event.eraAssumed === 'AD' ? { eraAssumed: event.eraAssumed } : {}),
+            },
           };
         }),
         arcs: arcs.map((entry) => {
@@ -1177,6 +1181,7 @@ export class RemoteEngine implements IEngine {
         {
           ...(options.graphName ? { graphName: options.graphName } : {}),
           ...(options.eventIds ? { approvedEventIds: options.eventIds } : {}),
+          ...(options.confirmReimport ? { confirmReimport: true } : {}),
         },
         { headers: options.graphId ? this.graphHeaders(options.graphId) : {}, timeout: WRITE_TIMEOUT_MS }
       );
@@ -1195,7 +1200,9 @@ export class RemoteEngine implements IEngine {
       const body = axios.isAxiosError(err) ? (err.response?.data as unknown) : undefined;
       const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
       if (axios.isAxiosError(err) && err.response?.status === 409 && failure?.code !== 'GRAPH_BEING_COPIED') {
-        throw new ValidationErrorCLI(`Cannot approve ingestion job ${jobId}: ${readString(failure?.message)}`);
+        const reason = readString(failure?.message);
+        const how = reason.includes('confirmReimport') ? ' (--confirm-reimport on the command line)' : '';
+        throw new ValidationErrorCLI(`Cannot approve ingestion job ${jobId}: ${reason}${how}`);
       }
       return this.handleError(err, `approving ingestion job ${jobId}`);
     }

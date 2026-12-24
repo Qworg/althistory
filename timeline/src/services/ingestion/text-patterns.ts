@@ -28,7 +28,7 @@ export interface DateMatch {
   /** ISO-8601 timestamp. Missing day/month components default to 01. */
   iso: string;
   precision: DatePrecision;
-  /** The match is a range, dated at its start: its words stay in the description. */
+  /** A range (dated at its start) or a part of a year: its words stay in the description. */
   range?: boolean;
   /** A year of one to three digits written with no BC or AD: the era it was read with. */
   eraAssumed?: 'BC' | 'AD';
@@ -324,6 +324,17 @@ function matchDates(text: string): RawMatch[] {
   );
   each('\\b(?:[Tt]he|[Ee]arly|[Ll]ate|[Mm]id[- ])\\s*(1\\d{2}0|20\\d0)s\\b', '', (m) =>
     push(m[1]!, m.index + m[0].indexOf(m[1]!), Number(m[1]), 1, 1, 'year', 1)
+  );
+
+  // "early 1812", "mid-1812", "the winter of 1812": the year, the words kept.
+  each(
+    `\\b(?:(?:early|late|mid|middle of|start of|beginning of|end of|fall of|(?:spring|summer|autumn|winter)(?: of)?)[ -])(1\\d{3}|20\\d{2})\\b${NO_ERA}`,
+    'i',
+    (m) => {
+      if (standsAsYear(text, m.index + m[0].length, false)) {
+        push(m[0], m.index, Number(m[1]), 1, 1, 'year', 1, { range: true });
+      }
+    }
   );
 
   const accepted: RawMatch[] = [];

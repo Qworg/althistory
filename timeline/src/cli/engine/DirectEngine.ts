@@ -1026,6 +1026,8 @@ export class DirectEngine implements IEngine {
             metadata: {
               ...datePrecisionMetadata({ precision: e.datePrecision ?? 'day', calendar: e.dateCalendar }),
               extractionMethod: extractionMethodOf(e.source.type),
+              // A year nobody gave an era: say so, as the review does.
+              ...(e.eraAssumed ? { eraAssumed: e.eraAssumed } : {}),
             },
           })),
           arcs: arcs.map((a) => ({
@@ -1065,6 +1067,8 @@ export class DirectEngine implements IEngine {
         metadata: {
           ...datePrecisionMetadata({ precision: e.datePrecision ?? 'day', calendar: e.dateCalendar }),
           extractionMethod: extractionMethodOf(e.source.type),
+          // A year nobody gave an era: say so, as the review does.
+          ...(e.eraAssumed ? { eraAssumed: e.eraAssumed } : {}),
         },
       });
       tempIdToRealEvent.set(e.tempId, created);

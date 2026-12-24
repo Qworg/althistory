@@ -341,6 +341,12 @@ describe('the first review of the CLI fixes', () => {
       });
     });
 
+    it('says in a direct ingest which years had no era written', async () => {
+      const text = 'In 451, Attila invaded Gaul.';
+      const result = await direct.ingestText(undefined, text, { mode: 'pattern', dryRun: true });
+      expect(result.entities.events[0]!.metadata).toMatchObject({ eraAssumed: 'AD' });
+    });
+
     it('takes a fragment through the app as it does directly', async () => {
       const event = (id: string, year: number) => ({
         id,
@@ -402,5 +408,63 @@ describe('the first review of the CLI fixes', () => {
   it('takes a whole number of versions only', async () => {
     const graphId = (await direct.createGraph('Whole')).id;
     expect((await cli(['graph', 'versions', graphId, '--limit', '2.5', '--direct'])).code).toBe(2);
+  });
+});
+
+describe('reviews after the ingest changes', () => {
+  /** A stand-in for the app: records what an approval sends, and refuses it as after a restart. */
+  async function app(answer: (path: string) => [number, unknown]) {
+    const bodies: unknown[] = [];
+    const server = await new Promise<http.Server>((resolve) => {
+      const listening = http
+        .createServer((req, res) => {
+          let text = '';
+          req.on('data', (chunk) => (text += chunk));
+          req.on('end', () => {
+            if (req.method === 'POST') bodies.push(JSON.parse(text));
+            const [status, body] = answer(req.url!);
+            res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+          });
+        })
+        .listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'ak_x');
+    const close = () => {
+      server.closeAllConnections();
+      server.close();
+    };
+    return { engine, bodies, close };
+  }
+
+  it('confirms a repeat import only when asked, and says how', async () => {
+    const message = 'may already have been imported: approve again with "confirmReimport": true.';
+    const { engine, bodies, close } = await app(() => [409, { error: { code: 'INGESTION_JOB_STATE', message } }]);
+    try {
+      await expect(engine.approveIngestion('job-1', { graphId: 'g' })).rejects.toThrow(/--confirm-reimport/);
+      await tool(engine, 'althistory_approve_ingestion', { jobId: 'job-1', graphId: 'g', confirmReimport: true });
+      expect(bodies).toEqual([{}, { confirmReimport: true }]);
+    } finally {
+      close();
+    }
+  });
+
+  it('shows in the review which years had no era written', async () => {
+    const row = {
+      tempId: 'e1',
+      description: 'd',
+      timestamp: '0451-01-01T00:00:00Z',
+      eraAssumed: 'AD',
+      selected: false,
+    };
+    const { engine, close } = await app((path) => [
+      200,
+      path.endsWith('/preview') ? { jobId: 'j', extraction: { events: [row] } } : { status: 'review' },
+    ]);
+    try {
+      const review = await engine.getIngestionReview('j');
+      expect(review.events[0]).toMatchObject({ selected: false, metadata: { eraAssumed: 'AD' } });
+    } finally {
+      close();
+    }
   });
 });

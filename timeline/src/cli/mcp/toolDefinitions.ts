@@ -772,6 +772,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           items: { type: 'string' },
           description: 'Only these events from the review (default: those it shows as selected)',
         },
+        confirmReimport: {
+          type: 'boolean',
+          description:
+            'Only after an approval was refused because a restart cut off an earlier import: write it anyway, once the author has checked the graph',
+        },
       },
       required: ['jobId'],
     },

@@ -65,7 +65,8 @@ result.
 ### What the patterns read
 
 Dates written in full or as a month or a year, with `BC`, `BCE`, `AD`, `CE`,
-years below 1000, ordinals (`3rd of March 1871`) and decades. A range is one
+years below 1000, ordinals (`3rd of March 1871`), decades and parts of a year
+(`early 1812`, `mid-1812`, `the winter of 1812`, read as the year). A range is one
 date, at its start (`218-201 BC`, `between 1914 and 1918`, `July 1-3, 1863`,
 `6 April - 29 May 1453`, `March-April 1917`), and its words stay in the
 description. A leading date is removed from a description only when a comma

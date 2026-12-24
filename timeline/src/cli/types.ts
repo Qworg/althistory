@@ -101,6 +101,8 @@ export interface ApproveIngestionOptions {
   graphName?: string;
   /** Only these events (and the links between them); default: everything staged. */
   eventIds?: string[];
+  /** Approve a review whose earlier import a restart cut off, and which may be in the graph already. */
+  confirmReimport?: boolean;
 }
 
 export interface EventDto {

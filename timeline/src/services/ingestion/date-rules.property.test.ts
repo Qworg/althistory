@@ -132,6 +132,27 @@ function iso(year: number, name: string, day: number): string {
   return `${year}-${String(number).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+describe('a part of a year', () => {
+  const PARTS = ['early ', 'late ', 'mid-', 'the summer of ', 'summer of ', 'the winter of ', 'spring ', 'the end of '];
+
+  it('is read as the year, and keeps its words', async () => {
+    many(() => {
+      const year = random(1100, 1990);
+      for (const part of PARTS) {
+        const sentence = `In ${part}${year} the army marched north.`;
+        const found = findDates(sentence).dates.map((date) => [date.iso, date.precision]);
+        expect([sentence, found]).toEqual([sentence, [[`${year}-01-01T00:00:00Z`, 'year']]]);
+      }
+    });
+    const { events } = await new TextExtractor().extract({ text: 'Early 1812, Napoleon invaded Russia.' });
+    expect(events[0]!.description).toBe('Early 1812, Napoleon invaded Russia.');
+  });
+
+  it('is no year when it counts something', () => {
+    expect(years('By late summer of 1500 men only a few remained.')).toEqual([]);
+  });
+});
+
 describe('a description', () => {
   it('keeps the sentence unless a comma sets the date off', async () => {
     const extractor = new TextExtractor();
