@@ -45,7 +45,8 @@ export function useExportJobs(options?: { status?: string; limit?: number; offse
  * Hook to get a single export job with polling for active jobs
  */
 export function useExportJob(jobId: string | null | undefined) {
-  return useQuery({
+  const queryClient = useQueryClient()
+  const job = useQuery({
     queryKey: exportKeys.job(jobId!),
     queryFn: () => apiClient.export.getJob(jobId!),
     enabled: !!jobId,
@@ -56,6 +57,15 @@ export function useExportJob(jobId: string | null | undefined) {
       return isActive ? 2000 : false // Poll every 2 seconds while active
     },
   })
+  // The list and its counts were read while it ran, and may have stopped asking.
+  const status = job.data?.status
+  const ended = status !== undefined && status !== 'pending' && status !== 'processing'
+  useEffect(() => {
+    if (!ended) return
+    void queryClient.invalidateQueries({ queryKey: exportKeys.jobs() })
+    void queryClient.invalidateQueries({ queryKey: exportKeys.stats() })
+  }, [ended, jobId, queryClient])
+  return job
 }
 
 /**
