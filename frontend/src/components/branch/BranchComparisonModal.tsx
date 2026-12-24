@@ -783,7 +783,9 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 <span className="font-mono-code">{metrics.sharedEventsCount}</span>{' '}
                 {metrics.sharedEventsCount === 1 ? 'event' : 'events'}
               </dd>
-              <dd className="text-xs text-ink-secondary mt-0.5">In both, before the split</dd>
+              <dd className="text-xs text-ink-secondary mt-0.5">
+                {metrics.pointOfDivergence ? 'In both, before the split' : 'The same in both'}
+              </dd>
             </div>
             <div className={STAT}>
               <dt className="text-xs text-ink-muted">Branch changes</dt>
