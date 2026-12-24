@@ -204,7 +204,7 @@ async function toConflicts(page: Page, doc: ExportDocument, conflicts: number) {
 
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'Import an export file' })).toBeVisible()
-  await expect(dialog.getByText('Imports into Main Timeline')).toBeVisible()
+  await expect(dialog.getByText('Into Main Timeline or as a new graph')).toBeVisible()
 
   // Upload: the file input the "Click to browse" button opens.
   await dialog.locator('input[type="file"]').setInputFiles({

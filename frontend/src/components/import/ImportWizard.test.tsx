@@ -288,10 +288,10 @@ describe('ImportWizard', () => {
       expect(steps[3]).toHaveTextContent('Step 4 of 4: Import')
     })
 
-    it('names the graph the import writes into', () => {
+    it('names the graph the file would go into, before a mode is chosen', () => {
       renderComponent({ targetGraphName: 'The Engine Age' })
       expect(screen.getByText('The Engine Age')).toBeInTheDocument()
-      expect(screen.getByText(/Imports into/)).toBeInTheDocument()
+      expect(screen.getByText(/as a new graph: you choose once the file is read/)).toBeInTheDocument()
     })
   })
 

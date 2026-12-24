@@ -1,0 +1,36 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { RestoreReplaced } from './RestoreReplaced'
+import { useRollbackGraph } from '@/hooks/useGraphs'
+
+vi.mock('@/hooks/useGraphs')
+const mutateAsync = vi.fn()
+
+beforeEach(() => {
+  mutateAsync.mockReset()
+  vi.mocked(useRollbackGraph).mockReturnValue({ mutateAsync, isPending: false } as unknown as ReturnType<typeof useRollbackGraph>)
+})
+
+describe('taking back a replace (#180)', () => {
+  it('restores the version before it, in the graph that was replaced', async () => {
+    mutateAsync.mockResolvedValue({ id: 'g1', restoredAsVersion: 52 })
+    render(<RestoreReplaced graphId="g1" version={50} />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Restore version 50' }))
+    expect(mutateAsync).toHaveBeenCalledWith({ id: 'g1', version: 50 })
+    expect(await screen.findByRole('status')).toHaveTextContent('Restored version 50 as version 52.')
+  })
+
+  it('says why it could not, and can be tried again', async () => {
+    mutateAsync.mockRejectedValue(new Error('Version 50 is damaged'))
+    render(<RestoreReplaced graphId="g1" version={50} />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Restore version 50' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t restore version 50: Version 50 is damaged')
+    expect(screen.getByRole('button', { name: 'Restore version 50' })).toBeEnabled()
+  })
+
+  it('offers nothing when the graph had no version before', () => {
+    const { container } = render(<RestoreReplaced graphId="g1" version={0} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+})
