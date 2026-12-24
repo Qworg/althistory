@@ -567,20 +567,23 @@ or `delete_*` of an id that is not there fails with the reason ("Not found: …"
 as a step that throws does.
 
 - With `atomic` (the default), any failed step ends the transaction with a `400`
-  (`TRANSACTION_FAILED`, `rollbackPerformed: true`). What it **undoes**: the
-  entities it created (events, links and arcs) and every arc write (updates,
-  deletes, lifted children, unassigned events). What it **does not undo**: an
-  `update_event`, `delete_event` or link change made before the failing step; those
-  stay in the graph (and are versioned), except that an `update_event` that put an
-  event in an arc the failure undid loses that arc reference (with a `warning` on
-  its step). It is not a database transaction. If the rollback itself cannot
-  undo something (an arc another request has since made again with the id it
-  deleted, say), `rollbackPerformed` is `false` and `result.rollbackFailures`
-  lists each entity (`type`, `id`, `error`); what was not undone stays in the
-  graph and is versioned.
+  (`TRANSACTION_FAILED`, `rollbackPerformed: true`) and **nothing changes**: what
+  the steps created is removed, and what they updated, moved or deleted is put
+  back as it was (a deleted event with its links). No version is recorded and the
+  feed says nothing. It is not a database transaction: if something cannot be put
+  back (the store refuses a write, say), `rollbackPerformed` is `false` and
+  `result.rollbackFailures` lists each entity (`type`, `id`, `error`); that much
+  stays in the graph and is versioned.
 - Without it, the other steps carry on, and a transaction with any failed step
   answers `207` with `success: false` (before, a step that did not apply left it a
   `200`).
+
+**A batch of creates says what it left out.** `POST /api/batch/events` and
+`/relationships` list every item they did not make in `failed` (`index`,
+`error`), whether it was refused, passed over by `onError: "skip"` or left out by
+`validation: "lenient"`; `success` is `true` and the answer `201` only when that
+list is empty, else `207`. A `validation` other than `strict`, `lenient` or
+`skip`, or an `onError` other than `abort`, `skip` or `collect`, is a `400`.
 
 **A batch answered `500` may have landed.** In local mode a batch (and a
 transaction) records its version, and then saves the graph's live store once
@@ -596,11 +599,11 @@ making them twice. There are no idempotency keys for batches.
 is carried out (a create the store refuses, say), every arc write the batch made
 is put back, whether `atomic` is set or not, and every arc step that had
 succeeded is reported as failed with "not applied: another arc step in this batch
-failed" (`207`; `400` for an atomic transaction, which undoes the arc writes and
-the entities it created, as above). Event and link steps of a non-atomic
+failed" (`207`; `400` for an atomic transaction, which puts everything back, as
+above). Event and link steps of a non-atomic
 transaction keep their own per-step results. When the arc steps are undone, an
 event that a step had put in an arc that was then not made **loses that
-reference**: a kept `update_event` (in an atomic transaction too) that named the
+reference**: an `update_event` that named the
 arc ends up in no arc, and its step carries a `warning` saying so. An event the
 batch only edited without naming the arc is left as it was, and so is one that
 named the id before the batch, unless a step of the batch writes that reference

@@ -944,7 +944,8 @@ export class ArcHierarchySession {
       const parent = !planned && !plannedParent && named?.value ? await this.arcOf(named.value) : null;
       request.level = planned ? planned.level : plannedParent ? plannedParent.level + 1 : parent ? parent.level + 1 : 0;
     }
-    if (named && named.value) request.metadata = withParent(request.metadata, named.value);
+    // The metadata records the parent that was decided, so a top-level arc's names none.
+    if (named && (named.value || request.metadata)) request.metadata = withParent(request.metadata, named.value);
     // Judged by the preflight (against the end state) when there was one.
     const created = await this.repositories.arcRepository.create(request, { validated: this.target !== undefined });
     this.current.set(created.id, created);
@@ -972,7 +973,8 @@ export class ArcHierarchySession {
     if (!planned || !node) {
       // Nothing about its place changes: its parent stays recorded as it was.
       const recorded = recordedParent(existing.metadata);
-      if (request.metadata !== undefined && recorded) request.metadata = withParent(request.metadata, recorded);
+      if (request.metadata && (recorded || 'parentArcId' in request.metadata))
+        request.metadata = withParent(request.metadata, recorded);
       return this.write(id, request, false);
     }
     return this.write(
@@ -1199,6 +1201,11 @@ export class ArcHierarchySession {
   /** The events a deleted arc let go of. */
   eventIds(): string[] {
     return [...this.eventWrites.keys()];
+  }
+
+  /** An event a deleted arc let go of, as it was before that. */
+  eventBefore(id: string): Event | undefined {
+    return this.eventWrites.get(id)?.before;
   }
 
   /** Whether the session did more than the one write its caller asked for. */

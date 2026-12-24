@@ -355,7 +355,7 @@ describe('the arc hierarchy, fifth review', () => {
           expect(await headEvents(graphId)).toEqual(await liveEvents(graphId));
         });
 
-        it('warns only on the kept update_event, not on the create_event the rollback removes', async () => {
+        it('puts an update_event back with everything else, so no step has a warning', async () => {
           const graphId = await graphOf(kind, tree);
           await asKey(request(app).post('/api/events'), graphId)
             .send({ id: 'E7', description: 'E7', actor: 'A', target: 'B', timestamp: iso(1850) })
@@ -384,8 +384,7 @@ describe('the arc hierarchy, fifth review', () => {
             true
           );
           const steps = response.body.result.results as Array<{ type: string; warning?: string }>;
-          expect(steps.find((step) => step.type === 'create_event')?.warning).toBeUndefined();
-          expect(steps.find((step) => step.type === 'update_event' && step.warning !== undefined)).toBeDefined();
+          expect(steps.filter((step) => step.warning !== undefined)).toEqual([]);
           expect(await liveEvents(graphId)).toEqual({ E7: {} });
         });
       });
@@ -417,8 +416,8 @@ describe('the arc hierarchy, fifth review', () => {
         });
       });
 
-      describe('LOW 3: an atomic failure that keeps an update_event says what it dropped', () => {
-        it('warns on the kept step whose arc was undone, in the 400 body', async () => {
+      describe('LOW 3: an atomic failure puts an update_event back', () => {
+        it('with nothing to warn of in the 400 body', async () => {
           const graphId = await graphOf(kind, tree);
           await asKey(request(app).post('/api/events'), graphId)
             .send({ id: 'E7', description: 'E7', actor: 'A', target: 'B', timestamp: iso(1850) })
@@ -436,10 +435,7 @@ describe('the arc hierarchy, fifth review', () => {
             true
           );
           expect(response.status).toBe(400);
-          const kept = response.body.result.results.find(
-            (step: { type: string; success: boolean }) => step.type === 'update_event' && step.success
-          );
-          expect(kept.warning).toMatch(/its arc was not applied/);
+          expect(response.body.result.rollbackPerformed).toBe(true);
           expect((await liveEvents(graphId)).E7).toEqual({});
           expect(await headEvents(graphId)).toEqual(await liveEvents(graphId));
           await expectConsistent(graphId);

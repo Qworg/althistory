@@ -782,10 +782,31 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       success: { type: 'boolean' },
-      created: { type: 'integer' },
-      failed: { type: 'integer' },
-      errors: { type: 'array', items: { type: 'object' } },
+      created: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'The ids of the entities made (of a link, its two event ids joined by `_`).',
+      },
+      failed: {
+        type: 'array',
+        description:
+          'Every item that was not made, by its index in the request, with why: refused, skipped (`onError: "skip"`) or left out by `validation: "lenient"`. `success` is true only when it is empty.',
+        items: {
+          type: 'object',
+          properties: { index: { type: 'integer' }, error: { type: 'string' } },
+          required: ['index', 'error'],
+        },
+      },
+      validationWarnings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { index: { type: 'integer' }, warning: { type: 'string' } },
+          required: ['index', 'warning'],
+        },
+      },
     },
+    required: ['success', 'created', 'failed'],
   },
   ApiKey: {
     type: 'object',
@@ -1876,11 +1897,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       results: { type: 'array', items: { type: 'object' } },
       rollbackPerformed: {
         type: 'boolean',
-        description: 'Whether an atomic rollback undid everything the transaction created.',
+        description:
+          'Whether an atomic rollback put everything back: what the transaction created, changed, moved and deleted.',
       },
       rollbackFailures: {
         type: 'array',
-        description: 'What an atomic rollback could not undo; it stays in the graph and is versioned.',
+        description: 'What an atomic rollback could not put back; it stays as it is in the graph and is versioned.',
         items: {
           type: 'object',
           properties: { type: { type: 'string' }, id: { type: 'string' }, error: { type: 'string' } },

@@ -49,6 +49,7 @@ import {
   withoutArcs,
 } from '@/services/entityRules';
 import type { Event } from '@/models/Event';
+import { TransactionUndo, type UndoFailure } from './batchUndo';
 import { TemporalConstraintError, errorCodeOf } from '@/utils/errors';
 import { momentText } from '@/services/ArcHierarchyService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
@@ -362,8 +363,10 @@ async function graphScopedCausalService(req: Request): Promise<CausalService> {
 }
 
 // Batch operation types
-type ValidationMode = 'strict' | 'lenient' | 'skip';
-type ErrorHandlingMode = 'abort' | 'skip' | 'collect';
+const VALIDATION_MODES = ['strict', 'lenient', 'skip'] as const;
+type ValidationMode = (typeof VALIDATION_MODES)[number];
+const ERROR_MODES = ['abort', 'skip', 'collect'] as const;
+type ErrorHandlingMode = (typeof ERROR_MODES)[number];
 
 interface BatchEventRequest {
   /** Optional; when given it must be the graph `X-Graph-Id` scopes the request to. */
@@ -418,6 +421,7 @@ interface BatchTransactionRequest {
 interface BatchResult {
   success: boolean;
   created: string[];
+  /** Every item that was not made, with why: refused, skipped, or left out by lenient validation. */
   failed: Array<{ index: number; error: string }>;
   validationWarnings?: Array<{ index: number; warning: string }>;
 }
@@ -566,6 +570,7 @@ batchRoutes.post(
         if (warnings.length > 0) {
           result.validationWarnings!.push(...warnings.map((w) => ({ index: i, warning: w })));
           if (validation === 'lenient') {
+            result.failed.push({ index: i, error: `Validation failed: ${warnings.join(', ')}` });
             continue;
           }
           throw new Error(`Validation failed: ${warnings.join(', ')}`);
@@ -611,16 +616,11 @@ batchRoutes.post(
           );
         }
 
-        if (onError === 'skip') {
-          continue;
-        }
-
         result.failed.push({ index: i, error: errorMessage });
-        result.success = false;
       }
     }
 
-    // Set success based on failure count
+    // Every item that was not made is in `failed`, however it was left out.
     result.success = result.failed.length === 0;
 
     await versionCreated(req, 'events', result.created, eventRepository);
@@ -867,6 +867,7 @@ batchRoutes.post(
               throw new Error(`Validation failed: ${warnings.join(', ')}`);
             }
             if (validation === 'lenient') {
+              result.failed.push({ index: i, error: `Validation failed: ${warnings.join(', ')}` });
               continue;
             }
           }
@@ -930,12 +931,7 @@ batchRoutes.post(
           );
         }
 
-        if (onError === 'skip') {
-          continue;
-        }
-
         result.failed.push({ index: i, error: errorMessage });
-        result.success = false;
       }
     }
 
@@ -1109,9 +1105,6 @@ batchRoutes.post(
       rollbackPerformed: false,
     };
 
-    const createdIds: Array<
-      { type: 'event' | 'arc'; id: string } | { type: 'relationship'; id: string; stored: StoredCausalRelationship }
-    > = [];
     // A link is announced under the id the graph gave it, not the cause_effect key the response uses.
     const liveIds = new Map<string, string>();
     // What a step wrote, read back for the version once the transaction is
@@ -1136,9 +1129,8 @@ batchRoutes.post(
         return res.status(400).json(createBatchError(req, errorCodeOf(error), error.message));
       throw error;
     }
-    // Every event a step updates, as it was; its date and arc are given back if they end up apart.
-    const updatedEvents = new Map<string, Event>();
-    const createdEvents = (): string[] => createdIds.flatMap(({ type, id }) => (type === 'event' ? [id] : []));
+    // What every step finds, to put back if the transaction fails.
+    const undo = new TransactionUndo(eventRepository, causalService, arcSession);
 
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
@@ -1154,7 +1146,7 @@ batchRoutes.post(
               >[0]
             );
             opResult = { success: true, id: event.id };
-            createdIds.push({ type: 'event', id: event.id });
+            undo.createdEvents.push(event.id);
             touched.events.add(event.id);
             break;
           }
@@ -1167,7 +1159,6 @@ batchRoutes.post(
               >[0]
             );
             opResult = { success: true, id: arc.id };
-            createdIds.push({ type: 'arc', id: arc.id });
             touched.arcs.add(arc.id);
             break;
           }
@@ -1186,17 +1177,16 @@ batchRoutes.post(
               current ? { metadata: current.metadata } : { metadata: {} }
             );
             // A new date is judged as PUT judges it, against the graph as this
-            // step finds it (#59), atomic or not: the rollback does not undo an
-            // update, so no step may leave a link out of order. A cause and its
-            // effect that both move later go effect first. (Link creation
-            // checks its own step.)
+            // step finds it (#59), atomic or not: a transaction that is not
+            // atomic keeps the steps that landed, so none may leave a link out
+            // of order. A cause and its effect that both move later go effect
+            // first. (Link creation checks its own step.)
             if (current && typeof dated.timestamp === 'string') {
               await causalService.assertRetimingKeepsCausalOrder(current, toInstant(dated.timestamp));
             }
+            undo.keepEvent(stored);
             const updatedEvent = await eventRepository.update(eventId, dated);
             if (updatedEvent) touched.events.add(eventId);
-            if (stored && !updatedEvents.has(eventId) && !createdEvents().includes(eventId))
-              updatedEvents.set(eventId, stored);
             opResult = { success: !!updatedEvent, id: eventId };
             break;
           }
@@ -1214,6 +1204,8 @@ batchRoutes.post(
 
           case 'delete_event': {
             const deleteEventId = (op.data as { id: string }).id;
+            undo.keepEvent(await eventRepository.findById(deleteEventId));
+            await undo.keepLinks();
             const deletedEvent = await eventRepository.delete(deleteEventId);
             if (deletedEvent) {
               touched.events.add(deleteEventId);
@@ -1255,7 +1247,7 @@ batchRoutes.post(
             const relId = `${relData.cause_event_id}_${relData.effect_event_id}`;
             opResult = { success: true, id: relId };
             const pair = { cause_event_id: relData.cause_event_id, effect_event_id: relData.effect_event_id };
-            createdIds.push({ type: 'relationship', id: relId, stored });
+            undo.createdLinks.push(stored);
             touched.link(pair);
             liveIds.set(relId, stored.id);
             break;
@@ -1269,6 +1261,7 @@ batchRoutes.post(
 
           case 'delete_relationship': {
             const deleteRelData = op.data as { cause_event_id: string; effect_event_id: string };
+            await undo.keepLinks();
             const deletedId = await causalService.deleteCausalLink(
               deleteRelData.cause_event_id,
               deleteRelData.effect_event_id
@@ -1296,128 +1289,21 @@ batchRoutes.post(
         result.success = false;
 
         if (atomic) {
-          // Rollback all created entities
-          const rolledBack = new Set<string>();
-          const failures: Array<{ type: string; id: string; error: string }> = [];
-          const failed = (type: string, id: string, rollbackError: unknown): void => {
-            logger.error('Rollback failed', rollbackError, { type, id });
-            failures.push({
-              type,
-              id,
-              error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-            });
-          };
-          const removeCreated = async (created: (typeof createdIds)[number]): Promise<void> => {
-            try {
-              switch (created.type) {
-                case 'event':
-                  await eventRepository.delete(created.id);
-                  break;
-                case 'arc':
-                  await arcRepository.delete(created.id);
-                  break;
-                case 'relationship':
-                  // This link, by its id: by its events would take another
-                  // link between the same two (the user's own, older one).
-                  await causalService.deleteCausalLinkById(created.stored);
-                  break;
-              }
-              rolledBack.add(created.id);
-            } catch (rollbackError) {
-              failed(created.type, created.id, rollbackError);
-            }
-          };
-          // The links and events the transaction created go first: an arc it
-          // deleted comes back with its id, which an event it created may hold.
-          const createdNewestFirst = [...createdIds].reverse();
-          for (const created of createdNewestFirst) {
-            if (created.type !== 'arc') await removeCreated(created);
-          }
-          // The arcs go back as they were, whatever the transaction did to them
-          // (created, moved, lifted, deleted), so nothing of them lands.
-          const arcIds = arcSession.arcIds();
-          arcIds.forEach((id) => touched.arcs.add(id));
-          let arcsRestored = false;
-          try {
-            const made = arcSession.createdArcIds();
-            const arcFailures = await arcSession.undo();
-            arcFailures.forEach(({ id, error }) => failures.push({ type: 'arc', id, error }));
-            arcsRestored = arcFailures.length === 0;
-            // An event a step of this transaction put in an arc that is now gone no longer names it.
-            await arcSession.clearReferences(made, arcRefsWrittenBy(operations, result.results));
-            arcSession.clearedEventIds().forEach((id) => touched.events.add(id));
-          } catch (rollbackError) {
-            failed('arc', '*', rollbackError);
-          }
-          if (arcsRestored) {
-            for (const step of result.results)
-              if (/_arc$/.test(step.type) && step.id !== undefined) rolledBack.add(step.id);
-            arcIds.forEach((id) => rolledBack.add(id));
-          } else {
-            for (const created of createdNewestFirst) {
-              if (created.type === 'arc') await removeCreated(created);
-            }
-          }
-
-          // Whether everything the transaction created was undone: what was
-          // not is listed, versioned as it stands, and announced.
+          // All of it goes back: what it created, changed, moved and deleted.
+          // Nothing of it was versioned, so then there is nothing to record or
+          // announce; what could not be put back is listed, versioned as it
+          // stands, and announced.
+          const failures = await undo.undo();
           result.rollbackPerformed = failures.length === 0;
-          if (failures.length > 0) result.rollbackFailures = failures;
-
-          // The updates stay, but an event moved along with an arc that is back
-          // where it was would now lie outside it: the events the transaction
-          // re-dated go back to their dates and arcs together.
-          const displaced = arcsRestored ? await arcSession.displacedEvents(updatedEvents, []) : [];
-          if (displaced.length > 0) {
-            for (const [id, before] of updatedEvents) {
-              try {
-                await restorePlace(eventRepository, before);
-                touched.events.add(id);
-                for (const step of result.results)
-                  if (step.success && step.id === id && step.type === 'update_event')
-                    step.warning =
-                      'its arc was not applied (the transaction failed), so its date and arc are as they were';
-              } catch (rollbackError) {
-                failed('event', id, rollbackError);
-              }
-            }
-            result.rollbackPerformed = failures.length === 0;
-            if (failures.length > 0) result.rollbackFailures = failures;
-          }
-
-          // A step that stays (an update_event) and put an event in an arc that is gone says so; an
-          // event the rollback has just deleted (made earlier in this transaction) is not one that stays.
-          const cleared = new Set(arcSession.clearedEventIds());
-          for (const step of result.results) {
-            if (
-              step.success &&
-              step.id !== undefined &&
-              step.type === 'update_event' &&
-              cleared.has(step.id) &&
-              !rolledBack.has(step.id)
-            ) {
-              step.warning = 'its arc was not applied (the transaction failed), so the event is in no arc';
-            }
-          }
-
-          // The rollback undoes only what the transaction created. The updates
-          // and deletes that ran before the failing step stay in the store, and
-          // so does anything whose rollback failed: version them, and tell
-          // whoever has the graph open. What was created and removed again nets
-          // to nothing.
-          await versionAfterFailure(
-            req,
-            { eventRepository, arcRepository, causalService },
-            touched,
-            absorbArcMoves(
+          if (failures.length > 0) {
+            result.rollbackFailures = failures;
+            await versionAfterFailure(
+              req,
+              { eventRepository, arcRepository, causalService },
               touched,
-              arcSession,
-              stepsOf(
-                result.results.filter((step) => !(step.id !== undefined && rolledBack.has(step.id))),
-                liveIds
-              )
-            )
-          );
+              leftSteps(absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds)), failures)
+            );
+          }
 
           return res.status(400).json({
             ...createBatchError(req, 'TRANSACTION_FAILED', `Transaction failed at operation ${i}: ${errorMessage}`, {
@@ -1461,7 +1347,7 @@ batchRoutes.post(
         // An event step failed, and the arc it was to follow moved without it: the arcs go back.
         if (
           result.results.some((step) => !step.success) &&
-          (await arcSession.displacedEvents(updatedEvents, createdEvents())).length > 0
+          (await arcSession.displacedEvents(undo.events, undo.createdEvents)).length > 0
         ) {
           absorbArcMoves(touched, arcSession, []);
           await arcSession.undo();
@@ -1475,7 +1361,7 @@ batchRoutes.post(
         }
       }
       // An event that moved with an arc which was then put back lies outside it: it leaves the arc.
-      for (const { event, arcId } of await placementLeft(arcSession, updatedEvents, createdEvents(), result)) {
+      for (const { event, arcId } of await placementLeft(arcSession, undo.events, undo.createdEvents, result)) {
         const stored = await eventRepository.findById(event.id);
         if (!stored) continue;
         await eventRepository.update(event.id, {
@@ -1487,21 +1373,32 @@ batchRoutes.post(
             step.warning = 'its arc was not applied (another step in this batch failed), so the event is in no arc';
       }
     } catch (error) {
-      await arcSession
-        .undo()
-        .catch((rollbackError) => logger.error('Rollback of the arc hierarchy failed', rollbackError));
+      if (atomic) await undo.undo();
+      else
+        await arcSession
+          .undo()
+          .catch((rollbackError) => logger.error('Rollback of the arc hierarchy failed', rollbackError));
       throw error;
     }
 
-    // A transaction whose version cannot be committed is not undone (its
-    // updates and deletes have no before-image here): the error propagates and
-    // the feed says the change is not versioned, as for a single update.
-    await versionBatch(
-      req,
-      { eventRepository, arcRepository, causalService },
-      touched,
-      absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds))
-    );
+    // An atomic transaction whose version cannot be committed is put back, as
+    // a batch of creates is. One that is not atomic stays, as a single update
+    // does: the error propagates and the feed says it is not versioned.
+    const steps = absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds));
+    try {
+      await versionBatch(req, { eventRepository, arcRepository, causalService }, touched, steps, {
+        undoOnFailure: atomic,
+      });
+    } catch (versionError) {
+      if (atomic) {
+        const failures = await undo.undo();
+        await flushDeferredLiveStoreSaves();
+        req.container.graphWriteVersioningService.announceBatch(requireGraphId(req), leftSteps(steps, failures), {
+          notVersioned: true,
+        });
+      }
+      throw versionError;
+    }
     res.status(result.success ? 200 : 207).json(result);
   })
 );
@@ -1517,16 +1414,9 @@ async function placementLeft(
   return session.displacedEvents(before, created);
 }
 
-/** Give an event back the date and the arc it had, and what its metadata says of them; the rest stays as it is. */
-async function restorePlace(eventRepository: EventRepository, before: Event): Promise<void> {
-  const current = await eventRepository.findById(before.id);
-  if (!current) return;
-  const metadata: Record<string, unknown> = { ...(current.metadata ?? {}) };
-  for (const key of ['arcId', 'arc_id', 'arc_ids', 'datePrecision', 'dateCalendar']) {
-    if (before.metadata?.[key] === undefined) delete metadata[key];
-    else metadata[key] = before.metadata[key];
-  }
-  await eventRepository.update(before.id, { timestamp: before.timestamp, metadata });
+/** The steps whose entity a rollback could not put back (all of a kind for `*`), to announce. */
+function leftSteps(steps: BatchStep[], failures: UndoFailure[]): BatchStep[] {
+  return steps.filter((step) => failures.some(({ type, id }) => type === step.type && (id === '*' || id === step.id)));
 }
 
 /** A transaction step's new event or arc: refused for an id or metadata it cannot be stored with. */
@@ -1561,6 +1451,15 @@ function validateBatchRequest(
   const graphMismatch = bodyGraphMismatch(request.graphId, resolvedGraphId);
   if (graphMismatch) {
     return graphMismatch;
+  }
+
+  for (const [name, values] of [
+    ['validation', VALIDATION_MODES],
+    ['onError', ERROR_MODES],
+  ] as const) {
+    const given = request[name];
+    if (given !== undefined && given !== null && !(values as readonly unknown[]).includes(given))
+      return `${name} must be one of ${values.join(', ')}; got ${JSON.stringify(given)}`;
   }
 
   const items = (request as unknown as Record<string, unknown[]>)[type];
