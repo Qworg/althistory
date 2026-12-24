@@ -127,7 +127,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Merge',
     aliases: ['conflict'],
     definition:
-      'Combining a branch into another graph. Where the two disagree about the same event, arc, link or pressure, you choose which side to keep before the merge is committed.',
+      'Combining a branch into another graph. What only one of them changed or deleted since they last matched is taken as it is. Where both changed the same event, arc, link or pressure, or one deleted what the other changed, you choose which to keep before the merge is committed.',
   },
 ]
 

@@ -815,7 +815,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         }}
         // The original is the graph copied, not the one open now (#111);
         // a copy recorded before its source was kept falls back to the open one.
-        initialBaselineGraphId={comparisonData?.sourceGraphId ?? activeGraphId ?? undefined}
+        // Opened from the toolbar, the dialog picks: a branch against its parent (#155).
+        initialBaselineGraphId={comparisonData ? (comparisonData.sourceGraphId ?? activeGraphId ?? undefined) : undefined}
         initialCounterfactualGraphId={comparisonData?.copiedGraphId}
         originalGraphName={comparisonData?.originalName || ''}
         copiedGraphName={comparisonData?.copiedName || ''}

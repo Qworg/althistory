@@ -1,5 +1,6 @@
 import { useId, useState, type InputHTMLAttributes } from 'react'
 import type { DateBoundEdge } from '@althistory/calendar'
+import type { GraphCalendar } from '@/types'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { type DateFieldKind, isNativeDateValue, nativeStep, readDateFieldValue } from '@/utils/dateField'
 
@@ -11,6 +12,8 @@ interface DateFieldProps extends NativeProps {
   onChange: (value: string) => void
   /** A date alone, or a date and a time, when the graph has no world calendar. */
   kind: DateFieldKind
+  /** The calendar it is read in; the open graph's when left out. */
+  calendar?: GraphCalendar | null
   /** Which end of a month or a year an untimed world date stands for. */
   edge?: DateBoundEdge
 }
@@ -21,8 +24,9 @@ interface DateFieldProps extends NativeProps {
  * 312 AR", "Thaw 312 AR, 06:30"), with what it cannot read said once the
  * field is left.
  */
-export function DateField({ value, onChange, kind, edge = 'start', className, onBlur, ...rest }: DateFieldProps) {
-  const calendar = useWorldCalendar()
+export function DateField({ value, onChange, kind, calendar: given, edge = 'start', className, onBlur, ...rest }: DateFieldProps) {
+  const open = useWorldCalendar()
+  const calendar = given === undefined ? open : given
   const errorId = useId()
   const [touched, setTouched] = useState(false)
   const [typed, setTyped] = useState(false)

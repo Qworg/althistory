@@ -23,8 +23,10 @@ import {
   FOOTER_ROW,
   FOOTER_ACTIONS,
   countNoun,
+  joinList,
   quoted,
 } from './branchUi'
+import { comparableGraphs, defaultPair, relationOf } from './comparePair'
 import { CausalGraphComponent } from '@/components/causal-graph/CausalGraphComponent'
 import { formatEventDate } from '@/utils/historicalTime'
 
@@ -53,21 +55,23 @@ type ActiveTab = 'timeline' | 'causal' | 'diff' | 'summary'
 type DiffFilter = 'changes' | 'all' | 'divergent' | 'shared' | 'baseline_only' | 'modified'
 type DiffStatus = 'shared' | 'divergent_added' | 'baseline_only' | 'modified'
 
-interface GraphDataState {
+interface GraphContents {
   events: Event[]
   arcs: Arc[]
   relationships: CausalRelationship[]
-  isLoading: boolean
-  error: string | null
 }
 
-const EMPTY_DATA: GraphDataState = {
-  events: [],
-  arcs: [],
-  relationships: [],
-  isLoading: false,
-  error: null,
-}
+/**
+ * One side of the comparison. `contents` is there only once all of that graph
+ * has been read: with none, or part, nothing can be said about what is the
+ * same, so the comparison shows no figures and offers no merge (#155).
+ */
+type SideState =
+  | { status: 'none' | 'loading'; contents: null }
+  | { status: 'failed'; contents: null; error: string }
+  | { status: 'ready'; contents: GraphContents }
+
+const NOTHING: GraphContents = { events: [], arcs: [], relationships: [] }
 
 const ICON_PROPS = {
   className: 'w-4 h-4 shrink-0',
@@ -143,7 +147,7 @@ function describeDifference(item: EventComparisonItem, calendars: ComparisonCale
     case 'divergent_added':
       return 'Happens only in the branch'
     case 'baseline_only':
-      return 'Dropped by the branch'
+      return 'Not in the branch'
     case 'shared':
       return 'Same in both'
     case 'modified':
@@ -180,61 +184,43 @@ function DivergenceDiamond() {
   )
 }
 
-/** Fetch one graph's events, arcs and relationships, unless they were handed in. */
+/** Read the whole of one graph, unless its contents were handed in. */
 function useGraphData(
   isOpen: boolean,
   graphId: string,
   provided: BranchComparisonModalProps['originalData'],
-  reloadToken: number,
-  fallbackError: string
-): GraphDataState {
-  const [data, setData] = useState<GraphDataState>(EMPTY_DATA)
+  reloadToken: number
+): SideState {
+  // What was read, and for which graph: another graph's is never shown as this one's.
+  const [read, setRead] = useState<{ graphId: string; token: number; contents?: GraphContents; error?: string } | null>(null)
 
   useEffect(() => {
-    if (!isOpen) return
-
-    if (provided) {
-      setData({ ...provided, isLoading: false, error: null })
-      return
-    }
-
-    if (!graphId) return
-
+    if (!isOpen || provided || !graphId) return
     let cancelled = false
-    setData(prev => ({ ...prev, isLoading: true, error: null }))
-
+    const keep = (result: { contents?: GraphContents; error?: string }) => {
+      if (!cancelled) setRead({ graphId, token: reloadToken, ...result })
+    }
     Promise.all([
-      apiClient.events.getAll(undefined, { graphId }),
+      apiClient.events.getEvery({ graphId }),
       apiClient.arcs.getAll(undefined, { graphId }),
       apiClient.causal.getRelationships({ graphId }),
     ])
-      .then(([events, arcs, relationships]) => {
-        if (!cancelled) {
-          setData({
-            events: events || [],
-            arcs: arcs || [],
-            relationships: relationships || [],
-            isLoading: false,
-            error: null,
-          })
-        }
-      })
-      .catch(err => {
-        if (!cancelled) {
-          setData(prev => ({
-            ...prev,
-            isLoading: false,
-            error: err instanceof Error ? err.message : fallbackError,
-          }))
-        }
-      })
+      .then(([events, arcs, relationships]) => keep({ contents: { events, arcs, relationships } }))
+      .catch(err => keep({ error: err instanceof Error ? err.message : 'The request failed' }))
 
     return () => {
       cancelled = true
     }
-  }, [isOpen, graphId, provided, reloadToken, fallbackError])
+  }, [isOpen, graphId, provided, reloadToken])
 
-  return data
+  return useMemo((): SideState => {
+    if (provided) return { status: 'ready', contents: provided }
+    if (!graphId) return { status: 'none', contents: null }
+    if (read?.graphId !== graphId || read.token !== reloadToken) return { status: 'loading', contents: null }
+    return read.contents
+      ? { status: 'ready', contents: read.contents }
+      : { status: 'failed', contents: null, error: read.error ?? '' }
+  }, [provided, graphId, read, reloadToken])
 }
 
 /**
@@ -254,7 +240,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
 }) => {
   const activeGraphId = useActiveGraphId()
   const { data: graphsData } = useGraphs()
-  const graphList = useMemo(() => graphsData?.graphs ?? [], [graphsData])
+  const graphList = useMemo(() => comparableGraphs(graphsData?.graphs ?? []), [graphsData])
   const switchGraphMutation = useSwitchGraph()
 
   const baseId = useId()
@@ -311,28 +297,24 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
     }
     if (seeded.current.for !== key) seeded.current = { for: key, baseline: false, counterfactual: false }
 
-    if (!seeded.current.baseline) {
-      const baseline = initialBaselineGraphId || activeGraphId || graphList[0]?.id
-      if (baseline) {
-        setBaselineGraphId(baseline)
-        seeded.current.baseline = true
-      }
+    const pair = defaultPair(graphList, activeGraphId, {
+      baseline: initialBaselineGraphId,
+      branch: initialCounterfactualGraphId,
+    })
+    if (!seeded.current.baseline && pair.baseline) {
+      setBaselineGraphId(pair.baseline)
+      seeded.current.baseline = true
     }
-
-    if (!seeded.current.counterfactual) {
-      // Else the first graph that is not the baseline
-      const counterfactual =
-        initialCounterfactualGraphId ||
-        (graphList.length > 1 ? graphList.find(g => g.id !== (initialBaselineGraphId || activeGraphId))?.id : undefined)
-      if (counterfactual) {
-        setCounterfactualGraphId(counterfactual)
-        seeded.current.counterfactual = true
-      }
+    if (!seeded.current.counterfactual && pair.branch) {
+      setCounterfactualGraphId(pair.branch)
+      seeded.current.counterfactual = true
     }
   }, [isOpen, initialBaselineGraphId, initialCounterfactualGraphId, activeGraphId, graphList])
 
-  const baselineData = useGraphData(isOpen, baselineGraphId, originalData, reloadToken, 'Could not load the baseline')
-  const counterfactualData = useGraphData(isOpen, counterfactualGraphId, copiedData, reloadToken, 'Could not load the branch')
+  const baselineSide = useGraphData(isOpen, baselineGraphId, originalData, reloadToken)
+  const counterfactualSide = useGraphData(isOpen, counterfactualGraphId, copiedData, reloadToken)
+  const baselineData = baselineSide.contents ?? NOTHING
+  const counterfactualData = counterfactualSide.contents ?? NOTHING
 
   // Each graph's own world calendar, not the open graph's: comparing two other
   // graphs must not label their dates in a third one's years. A graph of the
@@ -452,13 +434,16 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
 
   if (!isOpen) return null
 
-  const isLoading = baselineData.isLoading || counterfactualData.isLoading
-  const loadError = baselineData.error
-    ? `Could not load ${quoted(resolvedBaselineName)}: ${baselineData.error}`
-    : counterfactualData.error
-      ? `Could not load ${quoted(resolvedCounterfactualName)}: ${counterfactualData.error}`
-      : null
-  const canMerge = Boolean(baselineGraphId && counterfactualGraphId && baselineGraphId !== counterfactualGraphId)
+  const sameGraph = Boolean(baselineGraphId && baselineGraphId === counterfactualGraphId) && !(originalData && copiedData)
+  const failed = [
+    baselineSide.status === 'failed' ? { name: resolvedBaselineName, error: baselineSide.error } : null,
+    counterfactualSide.status === 'failed' ? { name: resolvedCounterfactualName, error: counterfactualSide.error } : null,
+  ].filter(side => side !== null)
+  const isLoading = failed.length === 0 && (baselineSide.status === 'loading' || counterfactualSide.status === 'loading')
+  // Nothing is said about the two, and no merge is offered, until both are read whole.
+  const ready = baselineSide.status === 'ready' && counterfactualSide.status === 'ready' && !sameGraph
+  const relation = relationOf(graphsData?.graphs ?? [], baselineGraphId, counterfactualGraphId)
+  const canMerge = ready && Boolean(baselineGraphId && counterfactualGraphId && baselineGraphId !== counterfactualGraphId)
   const canSwitch = Boolean(counterfactualGraphId && counterfactualGraphId !== activeGraphId)
   const panelId = `${baseId}-panel`
   const tabId = (id: ActiveTab) => `${baseId}-tab-${id}`
@@ -484,7 +469,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             follows carries its own confirmation. */}
         {canMerge && (
           <button ref={mergeOpenerRef} type="button" onClick={() => setStep('merge')} className={SECONDARY_BUTTON}>
-            Merge into baseline…
+            {relation === 'unrelated' ? 'Merge unrelated graph…' : 'Merge into baseline…'}
           </button>
         )}
     </>
@@ -553,7 +538,9 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             sourceGraphName={resolvedCounterfactualName}
             targetData={baselineData}
             sourceData={counterfactualData}
+            calendars={calendars}
             onMerged={reload}
+            onStale={reload}
             onRestored={reload}
           />
         ) : (
@@ -578,6 +565,10 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 disabled={Boolean(originalData)}
                 className={`${FIELD} w-full`}
               >
+                {/* None chosen, or one the list does not hold: the picker says so, not another graph's name. */}
+                {!graphList.some(g => g.id === baselineGraphId) && (
+                  <option value={baselineGraphId}>{baselineGraphId || originalData ? resolvedBaselineName : 'Choose a graph'}</option>
+                )}
                 {graphList.map(g => (
                   <option key={`base-opt-${g.id}`} value={g.id}>
                     {optionLabel(g)}
@@ -597,6 +588,10 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 disabled={Boolean(copiedData)}
                 className={`${FIELD} w-full`}
               >
+                {/* None chosen, or one the list does not hold: the picker says so, not another graph's name. */}
+                {!graphList.some(g => g.id === counterfactualGraphId) && (
+                  <option value={counterfactualGraphId}>{counterfactualGraphId || copiedData ? resolvedCounterfactualName : 'Choose a graph'}</option>
+                )}
                 {graphList.map(g => (
                   <option key={`cf-opt-${g.id}`} value={g.id}>
                     {optionLabel(g)}
@@ -606,12 +601,66 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             </div>
           </div>
 
-          {loadError && (
-            <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-md p-3">
-              {loadError}
+          {failed.length > 0 && (
+            <div role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-md p-3 space-y-2">
+              <p>
+                Couldn’t load {joinList(failed.map(side => quoted(side.name)))}, so there is nothing to compare yet.
+              </p>
+              {failed[0]?.error && <p>{failed[0].error}</p>}
+              <button type="button" onClick={reload} className={SECONDARY_BUTTON}>
+                Try again
+              </button>
+            </div>
+          )}
+
+          {sameGraph && <p className="text-ink-secondary">Choose two different graphs to compare.</p>}
+          {!sameGraph && (baselineSide.status === 'none' || counterfactualSide.status === 'none') && (
+            <p className="text-ink-secondary">
+              {baselineGraphId && !counterfactualGraphId
+                ? `Choose the graph to compare with ${quoted(resolvedBaselineName)}.`
+                : 'Choose the two graphs to compare.'}
             </p>
           )}
 
+          {isLoading && !sameGraph && (
+            <div role="status" className="flex items-center justify-center gap-3 py-24 text-ink-secondary">
+              <svg className="animate-spin h-5 w-5 text-baseline" viewBox="0 0 24 24" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+              </svg>
+              Loading both histories…
+            </div>
+          )}
+
+          {ready && relation === 'unrelated' && (
+            <p role="note" className="rounded-md border border-line bg-subtle p-3 text-ink">
+              {quoted(resolvedCounterfactualName)} is not a branch of {quoted(resolvedBaselineName)}. Merging would pour
+              all of {quoted(resolvedCounterfactualName)} into {quoted(resolvedBaselineName)}.
+            </p>
+          )}
+          {ready && relation === 'reversed' && (
+            <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-subtle p-3 text-ink">
+              <p>
+                This is the other way round: {quoted(resolvedBaselineName)} is the branch, made from{' '}
+                {quoted(resolvedCounterfactualName)}.
+              </p>
+              {!originalData && !copiedData && !originalGraphName && !copiedGraphName && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBaselineGraphId(counterfactualGraphId)
+                    setCounterfactualGraphId(baselineGraphId)
+                  }}
+                  className={SECONDARY_BUTTON}
+                >
+                  Swap sides
+                </button>
+              )}
+            </div>
+          )}
+
+          {ready && (
+          <>
           {/* At-a-glance figures: one rule-separated strip, two columns on a
               phone, four in a row from md */}
           <p className="sm:hidden border-y border-line py-2 text-xs text-ink-secondary">
@@ -723,15 +772,6 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             // sheet itself scrolls, so the panel takes its natural height.
             className="focus:outline-none lg:h-[clamp(20rem,calc(100vh-31rem),32rem)] lg:overflow-y-auto"
           >
-            {isLoading ? (
-              <div role="status" className="flex items-center justify-center py-24 lg:h-full lg:py-0 text-ink-secondary gap-3">
-                <svg className="animate-spin h-5 w-5 text-baseline" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                </svg>
-                Loading both histories…
-              </div>
-            ) : (
               <>
                 {activeTab === 'timeline' && (
                   <CounterfactualTimelineCanvas
@@ -903,8 +943,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                     </p>
                     {([
                       ['What the branch adds', 'divergent_added'],
-                      ['What it changes', 'modified'],
-                      ['What it drops', 'baseline_only'],
+                      ['What differs', 'modified'],
+                      ['Only in the baseline', 'baseline_only'],
                     ] as const).map(([heading, status]) => {
                       const items = eventDiffItems.filter(i => i.status === status)
                       if (items.length === 0) return null
@@ -933,8 +973,9 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                   </div>
                 )}
               </>
-            )}
           </div>
+          </>
+          )}
         </div>
         )}
       </ModalBase>

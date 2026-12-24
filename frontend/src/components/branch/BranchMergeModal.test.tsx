@@ -1,4 +1,4 @@
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BranchMergeModal } from './BranchMergeModal'
 import { renderWithProviders } from '@/test/utils'
@@ -9,14 +9,12 @@ vi.mock('@/services/api', () => ({
   apiClient: {
     graphs: {
       mergeDetailed: vi.fn(),
-      getVersions: vi.fn(),
       rollback: vi.fn(),
     },
   },
 }))
 
 const mergeDetailedMock = vi.mocked(apiClient.graphs.mergeDetailed)
-const getVersionsMock = vi.mocked(apiClient.graphs.getVersions)
 const rollbackMock = vi.mocked(apiClient.graphs.rollback)
 
 const conflict: MergeConflict = {
@@ -69,7 +67,6 @@ const defaultProps = {
 describe('BranchMergeModal', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    getVersionsMock.mockResolvedValue([])
   })
 
   it('does not render when closed', () => {
@@ -166,55 +163,239 @@ describe('BranchMergeModal', () => {
     })
   })
 
-  it('states the consequences in plain terms, with real counts and versions', async () => {
-    getVersionsMock.mockResolvedValueOnce([
-      {
-        version: 47,
-        commitHash: 'abc',
-        timestamp: '2026-01-01T00:00:00Z',
-        message: 'edit',
-        changes: {
-          eventsAdded: 0, eventsModified: 0, eventsDeleted: 0,
-          arcsAdded: 0, arcsModified: 0, arcsDeleted: 0,
-          relationshipsAdded: 0, relationshipsModified: 0, relationshipsDeleted: 0,
-        },
-      },
-    ])
-    mergeDetailedMock.mockResolvedValueOnce({ success: true, dryRun: true, graph: makeGraph() })
+  it('states the consequences the server worked out, deletions included', async () => {
+    const change = (entityType: 'event' | 'arc', entityId: string, kind: 'added' | 'modified' | 'deleted', label: string) =>
+      ({ entityType, entityId, change: kind, label })
+    mergeDetailedMock.mockResolvedValueOnce({
+      success: true,
+      dryRun: true,
+      graph: makeGraph(),
+      mode: 'three-way',
+      targetVersion: 47,
+      sourceVersion: 3,
+      changes: [
+        change('event', 'e2', 'added', 'Clerks strike'),
+        change('event', 'e3', 'added', 'Engine burned'),
+        change('arc', 'a2', 'modified', 'The Clerical Age'),
+        change('event', 'e9', 'deleted', 'The Engine opens'),
+      ],
+    })
 
-    renderWithProviders(
-      <BranchMergeModal
-        {...defaultProps}
-        targetGraphName="The Engine Age"
-        sourceGraphName="Clerks Prevail"
-        targetData={{
-          events: [{ id: 'e1' }],
-          arcs: [{ id: 'a1' }],
-          relationships: [{ id: 'r1' }],
-        }}
-        sourceData={{
-          events: [{ id: 'e1' }, { id: 'e2' }, { id: 'e3' }],
-          arcs: [{ id: 'a1' }, { id: 'a2' }],
-          relationships: [{ id: 'r1' }],
-        }}
-      />
-    )
+    renderWithProviders(<BranchMergeModal {...defaultProps} targetGraphName="The Engine Age" sourceGraphName="Clerks Prevail" />)
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
 
     const summary = await screen.findByTestId('merge-summary')
-    expect(summary).toHaveTextContent(
-      'Merging adds 2 events and 1 arc from “Clerks Prevail” into “The Engine Age”.'
-    )
-    expect(summary).toHaveTextContent('Nothing in “The Engine Age” is deleted.')
-    expect(summary).toHaveTextContent(
-      'This creates version 48; version 47 stays in Version history and can be restored.'
-    )
-    expect(getVersionsMock).toHaveBeenCalledWith('graph-1', 1)
+    expect(summary).toHaveTextContent('Merging adds 2 events, changes 1 arc and deletes 1 event in “The Engine Age”.')
+    expect(summary).not.toHaveTextContent('Nothing in')
+    expect(summary).toHaveTextContent('This creates version 48; version 47 stays in Version history and can be restored.')
+    // The deletion is first, in a list that is open because of it.
+    const list = screen.getByTestId('merge-changes')
+    expect(list.firstElementChild).toHaveTextContent('DeletedThe Engine opens (event)')
+    expect(list.closest('details')).toHaveAttribute('open')
 
     // Nothing to pick, so no conflict instructions or controls.
     expect(screen.queryByText(/to resolve/)).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Keep baseline')).not.toBeInTheDocument()
-    expect(screen.queryByText(/Fast-forward/i)).not.toBeInTheDocument()
+  })
+
+  it('offers no merge when the baseline has it all already', async () => {
+    mergeDetailedMock.mockResolvedValueOnce({ success: true, dryRun: true, upToDate: true, changes: [], targetVersion: 4, sourceVersion: 2 })
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    expect(await screen.findByTestId('merge-summary')).toHaveTextContent('there is nothing to merge')
+    expect(screen.queryByRole('button', { name: 'Merge branch' })).not.toBeInTheDocument()
+  })
+
+  it('shows what the server warns of', async () => {
+    mergeDetailedMock.mockResolvedValueOnce({
+      success: true,
+      dryRun: true,
+      mode: 'two-way',
+      changes: [],
+      warnings: [{ code: 'CALENDAR_MISMATCH', message: 'The two graphs keep different world calendars.' }],
+    })
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    expect(await screen.findByRole('note')).toHaveTextContent('different world calendars')
+  })
+
+  it('sends the versions it previewed; if either moved, shows the merge as it is now and keeps the answers that still hold', async () => {
+    const changed = { ...secondConflict, sourceVersion: { id: 'a1', name: 'Branch arc, renamed' } }
+    const onStale = vi.fn()
+    mergeDetailedMock
+      .mockResolvedValueOnce({ success: false, dryRun: true, conflicts: [conflict, secondConflict], changes: [], targetVersion: 5, sourceVersion: 2 })
+      .mockResolvedValueOnce({ success: false, stale: true, conflicts: [conflict, changed], changes: [], targetVersion: 5, sourceVersion: 3 })
+      .mockResolvedValueOnce({ success: true, graph: makeGraph(), newVersion: 6 })
+    renderWithProviders(<BranchMergeModal {...defaultProps} onStale={onStale} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    await screen.findByTestId('merge-conflict-event:e1')
+    fireEvent.click(screen.getByRole('button', { name: 'Use branch for all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was merged')
+    expect(onStale).toHaveBeenCalledTimes(1)
+    expect(mergeDetailedMock.mock.calls[1]![1]).toMatchObject({ expectedTargetVersion: 5, expectedSourceVersion: 2 })
+    expect(screen.getByText('1 of 2 resolved')).toBeInTheDocument()
+    expect(within(screen.getByTestId('merge-conflict-event:e1')).getByLabelText('Use branch')).toBeChecked()
+    const arc = within(screen.getByTestId('merge-conflict-arc:a1'))
+    expect(arc.getByLabelText('Use branch')).not.toBeChecked()
+
+    fireEvent.click(arc.getByLabelText('Keep baseline'))
+    fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+    await screen.findByRole('heading', { name: 'Merged' })
+    expect(mergeDetailedMock.mock.calls[2]![1]).toMatchObject({ expectedTargetVersion: 5, expectedSourceVersion: 3 })
+  })
+
+  it('answers for all clear what was found wrong with the answers before', async () => {
+    mergeDetailedMock.mockResolvedValueOnce({
+      success: false,
+      dryRun: true,
+      conflicts: [conflict],
+      anomalies: [{ type: 'causal_cycle', message: 'Causal cycle detected' }],
+    })
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    await screen.findByText(/Causal cycle detected/)
+    fireEvent.click(screen.getByRole('button', { name: 'Keep baseline for all' }))
+    expect(screen.queryByText(/Causal cycle detected/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Merge branch' })).toBeEnabled()
+  })
+
+  it('puts an edit against a deletion as a choice of the two, with what rests on it', async () => {
+    mergeDetailedMock.mockResolvedValueOnce({
+      success: false,
+      dryRun: true,
+      conflicts: [
+        { ...conflict, sourceVersion: null, reason: 'source-deleted' },
+        {
+          entityType: 'event',
+          entityId: 'e7',
+          targetVersion: null,
+          sourceVersion: { id: 'e7', description: 'The Bank opens' },
+          reason: 'target-deleted',
+          dependents: [{ entityType: 'relationship', entityId: 'l1' }],
+          suggestedResolution: 'keep-target',
+        },
+      ],
+    } as never)
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    const first = within(await screen.findByTestId('merge-conflict-event:e1'))
+    expect(first.getByText('Deleted in the branch, but changed in the baseline since they last matched.')).toBeInTheDocument()
+    expect(first.getAllByRole('radio')).toHaveLength(2)
+    expect(first.getByLabelText('Delete it, as the branch did')).toBeInTheDocument()
+    const second = within(screen.getByTestId('merge-conflict-event:e7'))
+    expect(second.getByText('Deleted in the baseline, but the branch has since given it 1 causal link.')).toBeInTheDocument()
+    expect(second.getByLabelText('Bring it back from the branch')).toBeInTheDocument()
+  })
+
+  it('calls events, links and what a refusal mentions by their names, not their ids', async () => {
+    mergeDetailedMock.mockResolvedValueOnce({
+      success: false,
+      dryRun: true,
+      conflicts: [
+        {
+          entityType: 'relationship',
+          entityId: 'rel_1',
+          targetVersion: { id: 'rel_1', cause_event_id: 'evt_1', effect_event_id: 'evt_2', weight: 0.5 },
+          sourceVersion: { id: 'rel_1', cause_event_id: 'evt_1', effect_event_id: 'evt_2', weight: 0.8 },
+          suggestedResolution: 'keep-target',
+        },
+      ],
+      anomalies: [{ type: 'temporal_inversion', message: "Event 'evt_2' is before evt_1" }],
+    })
+    renderWithProviders(
+      <BranchMergeModal
+        {...defaultProps}
+        targetData={{ events: [{ id: 'evt_1', description: 'Rain' }], arcs: [] }}
+        sourceData={{ events: [{ id: 'evt_2', description: 'Flood' }], arcs: [] }}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    expect(within(await screen.findByTestId('merge-conflict-relationship:rel_1')).getByText('Rain → Flood')).toBeInTheDocument()
+    expect(screen.getByText(/Event “Flood” is before “Rain”/)).toBeInTheDocument()
+  })
+
+  it('starts each combined field on the side that changed it, and refuses a date or number it cannot use', async () => {
+    const base = { id: 'e1', description: 'Landing', actor: 'A', target: 'N', timestamp: '1944-06-06T00:00:00.000Z', metadata: {} }
+    mergeDetailedMock
+      .mockResolvedValueOnce({
+        success: false,
+        dryRun: true,
+        conflicts: [
+          {
+            entityType: 'event',
+            entityId: 'e1',
+            baseVersion: base,
+            targetVersion: { ...base, actor: 'Allied Command' },
+            sourceVersion: { ...base, timestamp: '1944-07-01T00:00:00.000Z', metadata: { datePrecision: 'month' } },
+            reason: 'both-changed',
+            suggestedResolution: 'keep-target',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ success: true, graph: makeGraph(), newVersion: 2 })
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    await screen.findByText('Differs on: actor, date')
+    fireEvent.click(screen.getByLabelText('Combine fields'))
+
+    // The month reads as a month, not as its first day.
+    expect(screen.getByRole('button', { name: 'Branch: Jul 1944' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Baseline: Allied Command' })).toHaveAttribute('aria-pressed', 'true')
+    const merge = screen.getByRole('button', { name: 'Merge branch' })
+    expect(merge).toBeEnabled()
+
+    const date = screen.getByLabelText('Custom value for date')
+    fireEvent.change(date, { target: { value: '' } })
+    expect(date).toHaveAttribute('aria-invalid', 'true')
+    expect(merge).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Branch: Jul 1944' }))
+    fireEvent.change(screen.getByLabelText('Custom value for actor'), { target: { value: '  ' } })
+    expect(screen.getByText('The actor can’t be blank.')).toBeInTheDocument()
+    expect(merge).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Baseline: Allied Command' }))
+    fireEvent.click(merge)
+
+    await screen.findByRole('heading', { name: 'Merged' })
+    expect(mergeDetailedMock.mock.calls[1]![1].manualResolutions).toEqual({
+      'event:e1': {
+        strategy: 'merged',
+        value: { ...base, actor: 'Allied Command', timestamp: '1944-07-01T00:00:00.000Z', metadata: { datePrecision: 'month' } },
+      },
+    })
+  })
+
+  it('keeps combined answers, and what was refused, when the merge is refused', async () => {
+    const refused = { type: 'temporal_inversion' as const, message: 'The effect is before its cause' }
+    mergeDetailedMock
+      .mockResolvedValueOnce({ success: false, conflicts: [conflict], dryRun: true })
+      .mockResolvedValueOnce({ success: false, conflicts: [{ ...conflict }], anomalies: [refused] })
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    await screen.findByTestId('merge-conflict-event:e1')
+    fireEvent.click(screen.getByLabelText('Combine fields'))
+    fireEvent.change(screen.getByLabelText('Custom value for description'), { target: { value: 'Mine' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+    await screen.findByText(/would leave the history inconsistent \(1\)/)
+    expect(screen.getByLabelText('Custom value for description')).toHaveValue('Mine')
+  })
+
+  it('says which merged records the app cannot show', async () => {
+    mergeDetailedMock
+      .mockResolvedValueOnce({ success: true, dryRun: true })
+      .mockResolvedValueOnce({
+        success: true,
+        newVersion: 1,
+        rebuild: { skipped: [{ type: 'event', id: 'e4', reason: 'it has no date' }] },
+      } as never)
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    await screen.findByTestId('merge-summary')
+    fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('1 record of the merged version cannot be shown in the app:e4: it has no date')
+    // The first version made over none still has one to go back to.
+    expect(screen.getByRole('button', { name: 'Restore version 0' })).toBeInTheDocument()
   })
 
   it('says how many records differ when there are conflicts', async () => {
