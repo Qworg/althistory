@@ -96,8 +96,7 @@ import {
   SimulationResult,
   GraphMergeRequest,
   GraphMergeResponse,
-  MergeConflict,
-  MergeAnomaly
+  RestoredEvent
 } from '@/types'
 
 // Shape of the error bodies the API returns alongside a non-2xx status.
@@ -607,6 +606,35 @@ class APIClient {
                     config.headers = { 'X-Graph-Id': options.graphId }
                 }
                 const response: AxiosResponse<{ success: boolean; data: Event[] }> = await this.client.get('/events', config)
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /**
+         * Every event of a graph, page by page: `getAll` sends one page (fifty
+         * events unless a limit says otherwise), which is not enough for a
+         * caller that says what a graph holds or lacks (#154).
+         */
+        getEvery: async (options?: GraphScope): Promise<Event[]> => {
+            try {
+                const { items } = await everyPage<Event>(async (limit, offset) => {
+                    const response: AxiosResponse<{ success: boolean } & ListPage<Event>> =
+                        await this.client.get('/events', { params: { limit, offset }, ...scopedTo(options) })
+                    return response.data
+                })
+                return items
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Take back an event's deletion: it returns under the same id, with its links. */
+        restore: async (id: string, options?: GraphScope): Promise<RestoredEvent> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: RestoredEvent }> =
+                    await this.client.post(`/events/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1313,32 +1341,26 @@ class APIClient {
             request: GraphMergeRequest
         ): Promise<GraphMergeResponse> => {
             try {
-                const response: AxiosResponse<{
-                    success: boolean
-                    data?: Graph
-                    newVersion?: number
-                    dryRun?: boolean
-                    conflicts?: MergeConflict[]
-                    anomalies?: MergeAnomaly[]
-                }> = await this.client.post(`/graphs/${targetGraphId}/merge`, request)
+                const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
+                    await this.client.post(`/graphs/${targetGraphId}/merge`, request)
+                const { data: graph, ...report } = response.data
                 return {
+                    ...report,
                     success: true,
-                    graph: response.data.data,
-                    newVersion: response.data.newVersion,
-                    dryRun: response.data.dryRun === true,
-                    conflicts: response.data.conflicts ?? [],
-                    anomalies: response.data.anomalies ?? [],
+                    graph,
+                    dryRun: report.dryRun === true,
+                    conflicts: report.conflicts ?? [],
+                    anomalies: report.anomalies ?? [],
                 }
             } catch (error) {
                 if (axios.isAxiosError(error) && error.response?.status === 409) {
                     const body: unknown = error.response.data
-                    const conflicts = typeof body === 'object' && body !== null && Array.isArray((body as { conflicts?: unknown }).conflicts)
-                        ? ((body as { conflicts: MergeConflict[] }).conflicts)
-                        : []
-                    const anomalies = typeof body === 'object' && body !== null && Array.isArray((body as { anomalies?: unknown }).anomalies)
-                        ? ((body as { anomalies: MergeAnomaly[] }).anomalies)
-                        : []
-                    return { success: false, conflicts, anomalies, dryRun: request.dryRun === true }
+                    // Only a refused merge carries its report; any other 409
+                    // (a graph still being copied, say) is an error like the rest.
+                    if (typeof body === 'object' && body !== null && Array.isArray((body as GraphMergeResponse).conflicts)) {
+                        const report = body as GraphMergeResponse
+                        return { ...report, success: false, anomalies: report.anomalies ?? [], dryRun: request.dryRun === true }
+                    }
                 }
                 handleAPIError(error as AxiosError)
             }

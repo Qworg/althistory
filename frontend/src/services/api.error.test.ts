@@ -67,6 +67,16 @@ describe('API error reporting', () => {
     ).rejects.toThrow(/timestamp must stay a string/);
   });
 
+  it('gives a merge refused with its report back whole, and throws any other 409', async () => {
+    const report = { success: false, stale: true, conflicts: [], anomalies: [], changes: [], targetVersion: 7, sourceVersion: 3 }
+    const post = vi.fn().mockRejectedValueOnce(serverError(409, report)).mockRejectedValueOnce(serverError(409, { message: 'The graph is being copied' }))
+    mockTransport(post)
+    const { apiClient } = await import('./api')
+    const merge = () => apiClient.graphs.mergeDetailed('graph-1', { sourceGraphId: 'graph-2', conflictResolution: 'manual' })
+    await expect(merge()).resolves.toMatchObject({ success: false, stale: true, targetVersion: 7, sourceVersion: 3 })
+    await expect(merge()).rejects.toThrow('The graph is being copied')
+  })
+
   it("reports a refused import with the server's reason, and its errors in the details", async () => {
     const errors = [{ path: '$.metadata.checksum', code: 'CHECKSUM_MISMATCH', message: 'Checksum validation failed' }]
     mockTransport(

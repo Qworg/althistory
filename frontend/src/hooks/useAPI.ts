@@ -30,6 +30,7 @@ import {
   CausalPath,
   CausalSuggestion,
   CopyResult,
+  RestoredEvent,
   EntityFilter,
   TimeRange
 } from '@/types'
@@ -474,6 +475,26 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
 
       // Every write is a new version: refresh the graph's metadata and version head
+      queryClient.invalidateQueries({ queryKey: graphKeys.all })
+    },
+    networkMode: WRITE_NETWORK_MODE,
+    ...options
+  })
+}
+
+/**
+ * Take back an event's deletion: it returns under the same id, with its links.
+ * Not queued offline: what comes back depends on what the graph holds then.
+ */
+export function useRestoreEvent(options?: UseMutationOptions<RestoredEvent, Error, string>) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (id: string) => sentTo(() => apiClient.events.restore(id)),
+    onSuccess: (restored) => {
+      patchTimelineEvents(queryClient, { kind: 'create', event: restored.event }, writtenGraph(restored))
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
+      queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
     networkMode: WRITE_NETWORK_MODE,
