@@ -33,6 +33,7 @@ import * as crypto from 'crypto';
 import { type WorldCalendarSet, compareInstants, toInstant } from '@althistory/calendar';
 import { type CausalPair, isSimultaneous, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import { type ArcNode, type HierarchyProblem, ArcHierarchyPlan, momentText } from './ArcHierarchyService';
+import { arcsOf } from './entityRules';
 import type {
   AlthistoryExport,
   ExportedArc,
@@ -627,16 +628,6 @@ function parentOf(arc: Record<string, unknown>): string | null {
   const recorded =
     metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
   return typeof recorded === 'string' && recorded.trim() !== '' ? recorded.trim() : null;
-}
-
-/** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */
-function arcsOf(metadata: unknown): string[] {
-  if (!metadata || typeof metadata !== 'object') return [];
-  const { arcId, arc_ids: arcIds } = metadata as { arcId?: unknown; arc_ids?: unknown };
-  const named = typeof arcId === 'string' && arcId !== '' ? [arcId] : [];
-  if (Array.isArray(arcIds))
-    for (const id of arcIds) if (typeof id === 'string' && id !== '' && !named.includes(id)) named.push(id);
-  return named;
 }
 
 /** A graph's arc as the hierarchy holds it. */
