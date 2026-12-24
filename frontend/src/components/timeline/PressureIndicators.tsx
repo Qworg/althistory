@@ -17,7 +17,7 @@ import {
 import { formatHistoricalRange } from '@/utils/historicalTime'
 // The arc bar's height (TimelineArc draws it from `yScale(level)` down). A
 // pressure bar sits on the arc's lower edge, inside the arc's own lane.
-import { ARC_BAR_HEIGHT, arcHandles } from './timelineLayout'
+import { ARC_BAR_HEIGHT, PRESSURE_TOUCH_PX, arcHandles } from './timelineLayout'
 
 /**
  * A pressure type's mark: circle (economic), square (social), triangle
@@ -50,6 +50,8 @@ export interface PressureIndicatorsProps {
   timeScale: (date: Date) => number
   yScale: (level: number) => number
   arcLevelMap: Map<string, number>
+  /** A finger's targets: 44px deep from the arc bar's middle down (the layout leaves the room). */
+  touch?: boolean
   /**
    * The chart's <svg>. Its parent element (the positioned timeline container)
    * is where the HTML tooltip is portalled, since an HTML tooltip cannot live
@@ -112,6 +114,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
   timeScale,
   yScale,
   arcLevelMap,
+  touch = false,
   svgRef,
   onPressureClick,
   onPressureHover,
@@ -138,8 +141,8 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
       return { ...indicator, y: onArcLane(yScale(level), indicator.height) }
     })
     // The bar's ends are the arc's resize handles: the pressures leave them free.
-    return calculatePressurePositions(rawIndicators, { laneHeight: ARC_BAR_HEIGHT, inset: (width) => arcHandles(width).inside })
-  }, [pressures, arcs, timeScale, yScale, arcLevelMap])
+    return calculatePressurePositions(rawIndicators, { laneHeight: ARC_BAR_HEIGHT, inset: (width) => arcHandles(width).inside, targetWidth: touch ? PRESSURE_TOUCH_PX : undefined })
+  }, [pressures, arcs, timeScale, yScale, arcLevelMap, touch])
 
   // Place the tooltip next to a viewport point, relative to the container it
   // is portalled into, flipping it left near the container's right edge.
@@ -230,6 +233,16 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
             }}
             onBlur={leave}
           >
+            {d.target && (
+              <rect
+                className="pressure-target"
+                x={d.target.x}
+                y={yScale(arcLevelMap.get(d.arc.id) ?? 0) + ARC_BAR_HEIGHT / 2}
+                width={d.target.width}
+                height={PRESSURE_TOUCH_PX}
+                fill="transparent"
+              />
+            )}
             {/* Keyboard focus outline; the bar itself is only 4px tall. */}
             <rect
               className="pressure-focus-ring opacity-0 group-focus-visible:opacity-100"
@@ -257,13 +270,15 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
               strokeDasharray={kept ? undefined : '4 3'}
               data-tentative={kept ? undefined : true}
               rx={2}
+              // Bars share the arc's width; the targets share it out.
+              pointerEvents={d.target ? 'none' : undefined}
               style={{ transition: 'opacity 150ms ease, stroke-width 150ms ease' }}
             />
             {/* The type's mark is a shape as well as a colour (see
                 PressureTypeMark), so the types read apart without colour. */}
             {/* At the bar's right: its left end holds the arc's own
                 expand/collapse square. Left out where it would reach a handle. */}
-            {d.markX - 5 >= d.x && (
+            {(d.target || d.markX - 5 >= d.x) && (
               <PressureTypeMark type={d.pressure.pressure_type} cx={d.markX} cy={d.y + d.height / 2} color={d.color} hollow={!kept} />
             )}
             {kept && <rect

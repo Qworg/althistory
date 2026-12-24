@@ -239,8 +239,8 @@ const MIN_BAR_WIDTH = 3
  */
 export function calculatePressurePositions(
   indicators: PressureIndicatorData[],
-  { laneHeight = 16, inset = () => 0 }: { laneHeight?: number; inset?: (arcWidth: number) => number } = {}
-): Array<PressureIndicatorData & { markX: number }> {
+  { laneHeight = 16, inset = () => 0, targetWidth }: { laneHeight?: number; inset?: (arcWidth: number) => number; targetWidth?: number } = {}
+): Array<PressureIndicatorData & { markX: number; target?: { x: number; width: number } }> {
   const onArc = new Map<string, PressureIndicatorData[]>()
   for (const indicator of indicators) onArc.set(indicator.arc.id, [...(onArc.get(indicator.arc.id) ?? []), indicator])
   return [...onArc.values()].flatMap((stack) =>
@@ -251,7 +251,15 @@ export function calculatePressurePositions(
       const free = Math.max(0, Math.min(inset(indicator.width), (indicator.width - MIN_BAR_WIDTH) / 2))
       const width = Math.max(MIN_BAR_WIDTH, indicator.width - 2 * free)
       const x = indicator.x + (indicator.width - width) / 2
-      return { ...indicator, x, width, height, y: indicator.y + indicator.height - height - index * pitch, markX: x + width - 5 - index * 10 }
+      const placed = { ...indicator, x, width, height, y: indicator.y + indicator.height - height - index * pitch }
+      if (targetWidth === undefined) return { ...placed, markX: x + width - 5 - index * 10 }
+      // For a finger: the width between the arc's handles shared out among its
+      // pressures, each with its mark in the middle of its own share. A narrow
+      // arc's lone one overhangs it.
+      const all = Math.max(width, targetWidth)
+      const share = all / stack.length
+      const target = { x: indicator.x + (indicator.width - all) / 2 + (stack.length - 1 - index) * share, width: share }
+      return { ...placed, markX: target.x + share / 2, target }
     })
   )
 }

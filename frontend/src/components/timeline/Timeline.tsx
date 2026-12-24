@@ -38,6 +38,7 @@ import {
   DIVERGENCE_BAND_HEIGHT,
   EVENT_STEM_LENGTH,
   arcRowY,
+  COARSE_POINTER,
   computeTimelineLayout,
   DOCKED_SHEET_BELOW_PX,
   NARROW_ARC_PX,
@@ -492,6 +493,7 @@ const Timeline = memo(function Timeline({
     return links.filter(link => ids.has(link.causeId) && ids.has(link.effectId))
   }, [links, events])
   const hasLinks = drawableLinks.length > 0
+  const pressureTouch = COARSE_POINTER && showPressureIndicators && pressures.some(pressure => pressure.isVisible)
   const layout = useMemo(
     () =>
       computeTimelineLayout({
@@ -499,9 +501,10 @@ const Timeline = memo(function Timeline({
         hasGhostLane: hasGhost,
         hasDivergence,
         hasLinks,
+        pressureTouch,
         margin,
       }),
-    [maxArcLevel, hasGhost, hasDivergence, hasLinks, margin]
+    [maxArcLevel, hasGhost, hasDivergence, hasLinks, pressureTouch, margin]
   )
   const ripple = useMemo(() => computeRipple(selectedEventId, drawableLinks), [selectedEventId, drawableLinks])
   // What each event sets in motion, shown at rest as mark size and link
@@ -783,8 +786,8 @@ const Timeline = memo(function Timeline({
   )
 
   // Y position of an arc row's bar, from the layout's arc top.
-  const arcTop = layout.arcTop
-  const yScale = useCallback((level: number) => arcRowY(level, arcTop), [arcTop])
+  const { arcTop, arcPitch } = layout
+  const yScale = useCallback((level: number) => arcRowY(level, arcTop, arcPitch), [arcTop, arcPitch])
 
   // A mark's radius at rest. On a narrow canvas the marks sit close, so the
   // whole reach scale shrinks rather than letting the large marks overlap.
@@ -2661,6 +2664,7 @@ const Timeline = memo(function Timeline({
                 timeScale={timeScaleWrapper}
                 yScale={yScaleWrapper}
                 arcLevelMap={arcLevelMap}
+                touch={pressureTouch}
                 svgRef={svgRef as React.RefObject<SVGSVGElement>}
                 onPressureClick={onPressureSelect}
                 onPressureHover={onPressureHover}

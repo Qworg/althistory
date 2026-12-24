@@ -227,6 +227,44 @@ describe('PressureIndicators', () => {
     expect(container.querySelectorAll('.pressure-type-indicator')).toHaveLength(count)
   })
 
+  // #182: a bar 10 to 12 px high was all a finger had.
+  it.each([1, 2, 4])('gives a finger 44 px targets for %i pressures on one arc, side by side, each under its own mark', (count) => {
+    const wide = (date: Date) => (date.getTime() - Date.parse(arc.start_time)) / 1e7
+    const onPressureClick = vi.fn()
+    const { container } = render(
+      <Harness touch timeScale={wide} onPressureClick={onPressureClick} pressures={Array.from({ length: count }, (_, i) => pressure(`p${i}`))} />
+    )
+    const targets = [...container.querySelectorAll('.pressure-target')].map((element) => ({
+      element,
+      id: element.closest('[data-pressure-id]')!.getAttribute('data-pressure-id'),
+      x: Number(element.getAttribute('x')),
+      width: Number(element.getAttribute('width')),
+    }))
+    expect(targets).toHaveLength(count)
+    for (const { element, id, width } of targets) {
+      expect(width).toBeGreaterThanOrEqual(44)
+      expect(element).toHaveAttribute('height', '44')
+      // The arc keeps the upper half of its bar.
+      expect(element).toHaveAttribute('y', '48')
+      fireEvent.click(element)
+      expect(onPressureClick).toHaveBeenLastCalledWith(expect.objectContaining({ id }))
+    }
+    const across = [...targets].sort((a, b) => a.x - b.x)
+    across.slice(1).forEach((target, i) => expect(target.x).toBeGreaterThanOrEqual(across[i]!.x + across[i]!.width - 0.001))
+    // A bar runs over every share: only the targets take the tap.
+    for (const bar of container.querySelectorAll('.pressure-bar')) expect(bar).toHaveAttribute('pointer-events', 'none')
+  })
+
+  it('gives the pressure of an arc narrower than a finger a whole target, centred on it', () => {
+    const narrow = (date: Date) => 100 + (date.getTime() - Date.parse(arc.start_time)) / 2.6e8 // 10 px
+    const { container } = render(<Harness touch timeScale={narrow} />)
+    const target = container.querySelector('.pressure-target')!
+    const middle = (narrow(new Date(arc.start_time)) + narrow(new Date(arc.end_time))) / 2
+    expect(target).toHaveAttribute('width', '44')
+    expect(Number(target.getAttribute('x')) + 22).toBeCloseTo(middle, 1)
+    expect(container.querySelector('.pressure-type-indicator')).not.toBeNull()
+  })
+
   it('leaves the handles of a short arc free too', () => {
     const narrow = (date: Date) => (date.getTime() - Date.parse(arc.start_time)) / 2.6e8 // 10 px
     const { container } = render(<Harness timeScale={narrow} />)

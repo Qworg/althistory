@@ -52,7 +52,7 @@ export const ARC_BAR_HEIGHT = 16
  * with at least half of each outside the bar (see `arcHandles`).
  */
 const COARSE_HANDLE_PX = 22
-const COARSE_POINTER =
+export const COARSE_POINTER =
   typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 
 /**
@@ -76,6 +76,13 @@ export const ARC_TOP = 16
 export const DIVERGENCE_BAND_HEIGHT = 24
 /** Clear space between the lowest arc bar and the top of the event labels. */
 const ARC_TO_LABELS_GAP = 10
+/**
+ * How deep a pressure's target is for a finger. The arc keeps the upper half of
+ * its bar, so the target starts at the bar's middle, and the rows stand that
+ * much further apart (it ends above the next row's label).
+ */
+export const PRESSURE_TOUCH_PX = 44
+const PRESSURE_TOUCH_BELOW_BAR = PRESSURE_TOUCH_PX - ARC_BAR_HEIGHT / 2
 /** From the event mark's centre up to the top of its highest label row. */
 const EVENT_LABEL_CLEARANCE = -Math.min(...TIMELINE_LABEL_CONFIG.rowOffsets) + TIMELINE_LABEL_CONFIG.fontSize
 /** Length of the stem drawn below each event mark. */
@@ -106,12 +113,16 @@ export interface TimelineLayoutInput {
   hasDivergence?: boolean
   /** Whether causal links are drawn (they take a band under the stems). */
   hasLinks?: boolean
+  /** Whether the arcs carry pressures a finger must reach (they take room under each arc row). */
+  pressureTouch?: boolean
   margin?: TimelineMargin
 }
 
 export interface TimelineLayout {
   /** y of the top of the level-0 arc bar. */
   arcTop: number
+  /** From one arc row to the next. */
+  arcPitch: number
   /** y of the event marks' centres. */
   eventY: number
   /** y of the ghosted baseline lane, or null when there is none. */
@@ -136,8 +147,8 @@ export interface TimelineLayout {
 }
 
 /** y of the top of the bar for an arc render level. */
-export function arcRowY(level: number, arcTop: number): number {
-  return arcTop + level * ARC_LEVEL_HEIGHT
+export function arcRowY(level: number, arcTop: number, pitch: number = ARC_LEVEL_HEIGHT): number {
+  return arcTop + level * pitch
 }
 
 export function computeTimelineLayout({
@@ -145,11 +156,14 @@ export function computeTimelineLayout({
   hasGhostLane = false,
   hasDivergence = false,
   hasLinks = false,
+  pressureTouch = false,
   margin = DEFAULT_TIMELINE_MARGIN,
 }: TimelineLayoutInput): TimelineLayout {
   const arcTop = (hasDivergence ? DIVERGENCE_BAND_HEIGHT : 0) + ARC_TOP
+  const arcPitch = pressureTouch ? ARC_BAR_HEIGHT + PRESSURE_TOUCH_BELOW_BAR + 14 : ARC_LEVEL_HEIGHT
+  const underArcs = pressureTouch ? PRESSURE_TOUCH_BELOW_BAR : ARC_TO_LABELS_GAP
   const arcsBottom =
-    maxArcLevel >= 0 ? arcRowY(maxArcLevel, arcTop) + ARC_BAR_HEIGHT + ARC_TO_LABELS_GAP : arcTop - ARC_TOP
+    maxArcLevel >= 0 ? arcRowY(maxArcLevel, arcTop, arcPitch) + ARC_BAR_HEIGHT + underArcs : arcTop - ARC_TOP
   const eventY = arcsBottom + EVENT_LABEL_CLEARANCE
   const linkBand = hasLinks ? { top: eventY + EVENT_STEM_LENGTH, height: LINK_BAND_HEIGHT } : null
   // What sits under the track: the link band when there is one, else the stems.
@@ -162,10 +176,11 @@ export function computeTimelineLayout({
   )
   return {
     arcTop,
+    arcPitch,
     eventY,
     ghostY,
     linkBand,
-    plateTopLimit: maxArcLevel >= 0 ? Math.max(0, arcsBottom - ARC_TO_LABELS_GAP) : hasDivergence ? 0 : -margin.top + 2,
+    plateTopLimit: maxArcLevel >= 0 ? Math.max(0, arcsBottom - underArcs) : hasDivergence ? 0 : -margin.top + 2,
     axisY,
     innerHeight: axisY,
     height: margin.top + axisY + margin.bottom,
